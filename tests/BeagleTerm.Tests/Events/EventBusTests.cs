@@ -179,7 +179,7 @@ public class EventBusTests
     }
 
     [Theory]
-    [InlineData("""{"selectors":["tag:build"]}""")]
+    [InlineData("""{"selectors":["role:tester"]}""")]
     [InlineData("""{"selectors":["nonsense"]}""")]
     [InlineData("""{"types":["Not A Type"]}""")]
     public async Task ABadFilter_IsRefusedWithAReason(string body)
@@ -281,6 +281,21 @@ public class EventBusTests
     {
         var bus = new EventBus { Sink = _ => throw new IOException("disk") };
         Assert.NotNull(bus.Emit(EventTypes.Custom, EventSubject.None));
+    }
+
+    [Fact]
+    public void AWatcher_IsWokenByWhatItMatches_UntilDisposed()
+    {
+        var bus = new EventBus();
+        var woken = 0;
+        var watch = bus.Watch(e => e.Subject.ProcessId == "p1", () => woken++);
+
+        bus.Emit(EventTypes.ProcessExited, new EventSubject("p2"));
+        bus.Emit(EventTypes.ProcessExited, new EventSubject("p1"));
+        watch.Dispose();
+        bus.Emit(EventTypes.ProcessExited, new EventSubject("p1"));
+
+        Assert.Equal(1, woken);
     }
 
     // ---- producers --------------------------------------------------------------------------

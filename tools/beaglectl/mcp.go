@@ -495,6 +495,8 @@ func terminalMCPTools() []mcpTool {
 				"secrets": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
 					"description": "Names of keys the user stored in BeagleTerm (Settings > Secrets) to set in the command's environment, e.g. [\"OPENAI_API_KEY\"]. " +
 						"Resolved by the host's session server; you never see the value. secret_list says which are held. Never ask the user for a key."},
+				"tags": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+					"description": "Labels for events_watch's tag: selector, e.g. [\"team:refactor\"]."},
 			}},
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				command := strListArg(a, "command")
@@ -510,7 +512,7 @@ func terminalMCPTools() []mcpTool {
 					cwd = abs
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
-					opID, procID, err := startOperation(c, cwd, command, nil, strListArg(a, "secrets")...)
+					opID, procID, err := startOperation(c, cwd, command, nil, strListArg(a, "tags"), strListArg(a, "secrets")...)
 					if err != nil {
 						return "", err
 					}

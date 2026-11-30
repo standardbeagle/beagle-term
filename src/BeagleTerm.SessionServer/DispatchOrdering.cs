@@ -226,6 +226,8 @@ internal static class DispatchOrdering
             // Reads the process index and the desktop rows; owns no stream.
             "process.unplaced",
             "process.resolvePath",
+            // A label on the daemon's side of a process; it touches nothing the process's chain orders.
+            "process.tag",
             // A wait reads activity for up to an hour: queued on the process's chain it would hold its input.
             "process.waitActivity",
             // A request to the window, not to the process: nothing of the process's own is touched.

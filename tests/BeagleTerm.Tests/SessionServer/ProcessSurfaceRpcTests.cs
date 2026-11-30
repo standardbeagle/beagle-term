@@ -219,6 +219,74 @@ public class ProcessSurfaceRpcTests
     }
 
     [Fact]
+    public async Task WaitActivity_IsWokenByAnEventAboutItsProcess_NotOnlyByThePoll()
+    {
+        var (h, proc, c, sink) = Rig();
+        var bus = new BeagleTerm.SessionServer.Events.EventBus();
+        h.Bus = bus;
+        proc.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
+        h.ActivityWaitPoll = TimeSpan.FromHours(1);     // the poll would never come round within the test
+        var wait = CallAsync(h, c, sink, "process.waitActivity", new { processId = "p1", until = "idle" });
+        await Task.Delay(50);
+
+        proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        bus.Emit(BeagleTerm.SessionServer.Events.EventTypes.ProcessState, new BeagleTerm.SessionServer.Events.EventSubject("p1"));
+
+        var reply = await wait.WaitAsync(Bound);
+        Assert.Equal("reached", reply.GetProperty("result").GetProperty("outcome").GetString());
+    }
+
+    // process.tag: labels the tag: selector picks events by (docs/design/process-model §4.2).
+
+    [Fact]
+    public async Task Tag_AddsRemovesAndClears_InOrder_AndListActivityShowsThem()
+    {
+        var (h, _, c, sink) = Rig();
+        var reply = await CallAsync(h, c, sink, "process.tag", new { processId = "p1", add = new[] { "team:refactor", "role:tester", "team:refactor" } });
+        Assert.Equal(["team:refactor", "role:tester"], reply.GetProperty("result").GetProperty("tags").EnumerateArray().Select(t => t.GetString()));
+
+        reply = await CallAsync(h, c, sink, "process.tag", new { processId = "p1", remove = new[] { "team:refactor" }, add = new[] { "role:lead" } });
+        Assert.Equal(["role:tester", "role:lead"], reply.GetProperty("result").GetProperty("tags").EnumerateArray().Select(t => t.GetString()));
+
+        reply = await CallAsync(h, c, sink, "process.listActivity", new { });
+        var row = reply.GetProperty("result").GetProperty("processes")[0];
+        Assert.Equal(2, row.GetProperty("tags").GetArrayLength());
+
+        reply = await CallAsync(h, c, sink, "process.tag", new { processId = "p1", clear = true, add = new[] { "solo" } });
+        Assert.Equal(["solo"], reply.GetProperty("result").GetProperty("tags").EnumerateArray().Select(t => t.GetString()));
+    }
+
+    [Fact]
+    public async Task Tag_RefusesABadTag_TooMany_AndAProcessThatIsNotLive()
+    {
+        var (h, _, c, sink) = Rig();
+        var reply = await CallAsync(h, c, sink, "process.tag", new { processId = "p1", add = new[] { "has space" } });
+        Assert.Equal("bad-tags", reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+
+        reply = await CallAsync(h, c, sink, "process.tag", new { processId = "p1", add = Enumerable.Range(0, ProcessRpcHandler.MaxTags + 1).Select(i => "t" + i).ToArray() });
+        Assert.True(reply.TryGetProperty("error", out _));
+
+        reply = await CallAsync(h, c, sink, "process.tag", new { processId = "ghost", add = new[] { "x" } });
+        Assert.Equal("not-found", reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task ATaggedProcess_ExitEvent_CarriesItsTags_ForATagSelector_AndTheTagsGoWithIt()
+    {
+        var (h, _, c, sink) = Rig();
+        var bus = new BeagleTerm.SessionServer.Events.EventBus();
+        h.Bus = bus;
+        await CallAsync(h, c, sink, "process.tag", new { processId = "p1", add = new[] { "team:refactor" } });
+
+        h.OnProcessExited("sm", "p1", 0);
+
+        var (filter, _) = BeagleTerm.SessionServer.Events.EventFilter.Parse(["tag:team:refactor"], ["process.exited"]);
+        var exited = Assert.Single(bus.Recent(filter!));
+        Assert.Equal("p1", exited.Subject.ProcessId);
+        Assert.Empty(h.TagsOf("p1"));
+    }
+
+    [Fact]
     public async Task WaitActivity_IsBounded_AndTimesOutWithTheCurrentRow()
     {
         var (h, proc, c, sink) = Rig();

@@ -21,6 +21,7 @@ type startOptions struct {
 	timeoutSec float64  // -1 when not given
 	reportTo   string   // parent terminal to tell when this one needs input or finishes; "self" = $BEAGLE_PROCESS_ID
 	secrets    []string // names the daemon resolves from this host's leases into the command's environment
+	tags       []string // labels for the tag: event selector
 	command    []string
 }
 
@@ -42,6 +43,11 @@ func parseStartArgs(args []string) (startOptions, error) {
 			opts.reportTo = args[i]
 		case strings.HasPrefix(a, "--report-to="):
 			opts.reportTo = strings.TrimPrefix(a, "--report-to=")
+		case a == "--tag" && i+1 < len(args):
+			i++
+			opts.tags = append(opts.tags, args[i])
+		case strings.HasPrefix(a, "--tag="):
+			opts.tags = append(opts.tags, strings.TrimPrefix(a, "--tag="))
 		case a == "--wait":
 			opts.wait = true
 		case a == "--secret" && i+1 < len(args):
@@ -72,7 +78,8 @@ func parseStartArgs(args []string) (startOptions, error) {
 // be absolute for the daemon's host. Shared by the CLI and the MCP server, so it never exits.
 // secrets are names the daemon resolves from its own leases (process.spawn {secrets}): the value never
 // passes through this process.
-func startOperation(client *Client, cwd string, command []string, env map[string]string, secrets ...string) (opID, processID string, err error) {
+// tags label the process for the tag: event selector; the daemon refuses a malformed one.
+func startOperation(client *Client, cwd string, command []string, env map[string]string, tags []string, secrets ...string) (opID, processID string, err error) {
 	if len(command) == 0 {
 		return "", "", fmt.Errorf("nothing to run")
 	}
@@ -105,6 +112,9 @@ func startOperation(client *Client, cwd string, command []string, env map[string
 	}
 	if len(secrets) > 0 {
 		params["secrets"] = secrets
+	}
+	if len(tags) > 0 {
+		params["tags"] = tags
 	}
 	spawned, err := client.Call("process.spawn", params)
 	if err != nil {
@@ -143,7 +153,7 @@ func cmdOpStart(args []string, host string) {
 	}
 	defer client.Close()
 
-	opID, processID, err := startOperation(client, cwd, opts.command, reportEnv(opts.reportTo), opts.secrets...)
+	opID, processID, err := startOperation(client, cwd, opts.command, reportEnv(opts.reportTo), opts.tags, opts.secrets...)
 	if err != nil {
 		fatal(err.Error())
 	}

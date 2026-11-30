@@ -6,7 +6,7 @@ namespace BeagleTerm.SessionServer.Events;
 
 /// <summary>What an event is about. Null fields are unknown or do not apply.</summary>
 internal sealed record EventSubject(string? ProcessId = null, string? PaneId = null, string? SessionManagerId = null,
-    string? DesktopId = null)
+    string? DesktopId = null, IReadOnlyList<string>? Tags = null)
 {
     public static readonly EventSubject None = new();
 }
@@ -31,6 +31,8 @@ internal sealed record BeagleEvent(string Id, long Seq, long At, string Type, Ev
             paneId = Subject.PaneId,
             sessionManagerId = Subject.SessionManagerId,
             desktopId = Subject.DesktopId,
+            // The process's tags as they stood when it happened: a tag: selector matches an exit too.
+            tags = Subject.Tags is { Count: > 0 } t ? t : null,
         },
         data = Data,
         cause = Cause is null ? null : new { ruleId = Cause.RuleId, eventId = Cause.EventId, hop = Cause.Hop },
@@ -99,10 +101,10 @@ internal sealed class EventFilter
             var colon = s.IndexOf(':');
             if (colon <= 0 || colon == s.Length - 1 || s.Length > 256) return (null, $"Not a selector: '{EventTypes.Bound(s, 64)}'");
             var kind = s[..colon];
-            if (kind is not ("process" or "pane" or "desktop" or "sm"))
-                return (null, kind == "tag" || kind == "role" || kind == "address" || kind == "host"
+            if (kind is not ("process" or "pane" or "desktop" or "sm" or "tag"))
+                return (null, kind == "role" || kind == "address" || kind == "host"
                     ? $"Selector '{kind}:' is not supported by this daemon yet"
-                    : $"Not a selector: '{EventTypes.Bound(s, 64)}' (process:, pane:, desktop:, sm: or *)");
+                    : $"Not a selector: '{EventTypes.Bound(s, 64)}' (process:, pane:, desktop:, sm:, tag: or *)");
             parsed.Add((kind, s[(colon + 1)..]));
         }
         foreach (var t in types)
@@ -124,6 +126,7 @@ internal sealed class EventFilter
                 case "process" when e.Subject.ProcessId == value: return true;
                 case "pane" when e.Subject.PaneId == value: return true;
                 case "sm" when e.Subject.SessionManagerId == value: return true;
+                case "tag" when e.Subject.Tags is { } tags && tags.Contains(value): return true;
                 case "desktop":
                     var desktop = e.Subject.DesktopId ?? (e.Subject.ProcessId is { } pid ? desktopOf?.Invoke(pid) : null);
                     if (desktop == value) return true;
@@ -205,6 +208,8 @@ internal sealed class EventBus
                 catch (Exception ex) { ServerLog.Log($"events: sink failed: {ex.GetType().Name}"); }
                 foreach (var sub in _subs.Values)
                     if (sub.Filter.Matches(e)) sub.Offer(e, ref _dropped);
+                foreach (var w in _watchers)
+                    if (w.Match(e)) w.Wake();
                 return e;
             }
         }
@@ -233,6 +238,26 @@ internal sealed class EventBus
         var list = held.Where(e => (sinceMs is not { } since || e.At >= since) && (untilMs is not { } until || e.At <= until)
             && filter.Matches(e, DesktopOf)).ToList();
         return list.Count <= limit ? list : list.Skip(list.Count - limit).ToList();
+    }
+
+    private readonly List<Watcher> _watchers = new();
+
+    private sealed record Watcher(Func<BeagleEvent, bool> Match, Action Wake);
+
+    /// <summary>
+    /// An in-daemon listener: <paramref name="wake"/> runs (under the bus lock, so it must only signal) for
+    /// each event <paramref name="match"/> accepts, until disposed. For waits that would otherwise poll.
+    /// </summary>
+    public IDisposable Watch(Func<BeagleEvent, bool> match, Action wake)
+    {
+        var w = new Watcher(match, wake);
+        lock (_lock) _watchers.Add(w);
+        return new Unwatch(this, w);
+    }
+
+    private sealed class Unwatch(EventBus bus, Watcher w) : IDisposable
+    {
+        public void Dispose() { lock (bus._lock) bus._watchers.Remove(w); }
     }
 
     internal enum SinceVerdict { None, Ok, Gap }

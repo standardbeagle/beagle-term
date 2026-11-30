@@ -59,10 +59,15 @@ Each daemon reports what happens on its host as events: `process.started`, `proc
     beaglectl events query --since 1h --type operation.finished
     beaglectl events emit build.done --payload '{"ok":true}'    # a custom event about your terminal
 
-Selectors (any matches): `*`, `process:<id>`, `pane:%N`, `sm:<id>`, `desktop:<id>`. Types: an
+Selectors (any matches): `*`, `process:<id>`, `pane:%N`, `sm:<id>`, `desktop:<id>`, `tag:<tag>`. Types: an
 exact type, a prefix such as `process.*`, or `*`. `watch --since <id>` resumes after an id you saw.
 If the daemon no longer holds that id, or has restarted, it says so as a gap. `watch` exits 0 after
 `--count` events and 124 on `--timeout`. All take `--host`.
+
+Tags label terminals so a team can be watched as one. Set them with `beaglectl tag <id|%N|self>
+team:refactor role:tester` (`--remove <tag>`, `--clear`; with no tags it prints the set), or with
+`op start --tag <t>` (MCP: `run_command {tags}`). Every event about a tagged terminal carries its
+tags, including its exit. A tag is a label, never a permission.
 
 MCP: `events_watch` long-polls. It returns as soon as events arrive, or `timedOut` after
 `wait_seconds`. Pass its `lastId` back as `since_id` and no event is missed between calls.

@@ -164,7 +164,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal Events.EventSubject EventSubjectOf(ManagedProcess managed) => new(
         ProcessId: managed.Id,
         PaneId: _panes.TryGet(managed.Id, out var pane) ? PaneRegistry.PaneId(pane.Number) : null,
-        SessionManagerId: managed.Model.SessionManagerId);
+        SessionManagerId: managed.Model.SessionManagerId,
+        Tags: TagsOf(managed.Id) is { Count: > 0 } tags ? tags : null);
 
     /// <summary>
     /// Publishes a command's terminal (<see cref="SessionHostTerminal"/>) as a process of <paramref name="sm"/>, owned by
@@ -264,9 +265,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         RegisterPaneMethods();
         RegisterUnplacedMethods();
         RegisterResolvePathMethods();
+        RegisterTagMethods();
         _panes.Changed = (processId, pane, opened) => Bus?.Emit(
             opened ? Events.EventTypes.PaneOpened : Events.EventTypes.PaneClosed,
-            new Events.EventSubject(ProcessId: processId, PaneId: PaneRegistry.PaneId(pane.Number)),
+            new Events.EventSubject(ProcessId: processId, PaneId: PaneRegistry.PaneId(pane.Number),
+                Tags: TagsOf(processId) is { Count: > 0 } tags ? tags : null),
             new { window = PaneRegistry.WindowId(pane.Window), title = Events.EventTypes.Bound(pane.Title, 128) });
     }
 
@@ -395,6 +398,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // user's key, and for a process nobody resumes, an honoured stop is a hang.
         var jobControl = request.GetParam("jobControl") is not { ValueKind: JsonValueKind.False };
 
+        // Labels for the tag: selector (op start --tag), set before process.started so that event carries them.
+        var (tags, tagsError) = ReadTags(request, "tags");
+        if (tags is null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, tagsError!, new { reason = "bad-tags" }, cancellationToken);
+            return;
+        }
+
         // Where it starts, decided here rather than inside the spawn, so the reply can say: a
         // restart has to start it in the same place, and the session's cwd may have moved by then.
         cwd ??= sm.Cwd;
@@ -422,6 +433,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 if (parentPid is not null && (spawner.ProcessId == parentPid || spawner.IsWindow))
                     _provenParent[managed.Id] = parentPid;
             }
+            SetInitialTags(managed.Id, tags);
             WireIndexed(managed);
             _operations?.Begin("process", managed.Id, sessionManagerId, command);
 
@@ -605,7 +617,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     }
 
     /// <summary>One process's activity row: the shape of process.listActivity and process.waitActivity.</summary>
-    private static object ActivityRow(ManagedProcess managed, ActivityClassifier.Verdict? verdict)
+    private object ActivityRow(ManagedProcess managed, ActivityClassifier.Verdict? verdict)
     {
         var m = managed.Model;
         return new
@@ -622,6 +634,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             evidence = verdict?.Evidence,
             background = ActivityPublisher.BackgroundPayload(verdict?.Background),
             lastOutputAt = managed.LastOutputAt?.ToString("O"),
+            tags = TagsOf(m.Id) is { Count: > 0 } tags ? tags : null,
         };
     }
 
@@ -656,6 +669,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             : MaxActivityWait;
         var wait = new ActivityWait(until, request.GetParam("afterChange") is { ValueKind: JsonValueKind.True });
         var deadline = DateTime.UtcNow + timeout;
+        // Woken by the bus when this process changes state or exits; the poll stays as the fallback for
+        // what raises no event (a verdict that moved between activity ticks).
+        using var wake = new SemaphoreSlim(0, 1);
+        using var watch = Bus?.Watch(e => e.Subject.ProcessId == processId, () =>
+        {
+            try { wake.Release(); } catch (SemaphoreFullException) { /* already signalled */ }
+        });
 
         while (true)
         {
@@ -682,7 +702,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 return;
             }
             var left = deadline - now;
-            await Task.Delay(left < ActivityWaitPoll ? left : ActivityWaitPoll, ct);
+            await wake.WaitAsync(left < ActivityWaitPoll ? left : ActivityWaitPoll, ct);
         }
     }
 
@@ -1554,6 +1574,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         _panes.Forget(processId);
+        ForgetTags(processId);
         lock (_suspensionSent) _suspensionSent.Remove(processId);
     }
 

@@ -96,6 +96,8 @@ func main() {
 		cmdMsg(args)
 	case "events":
 		cmdEvents(args)
+	case "tag":
+		cmdTag(args)
 	case "secret":
 		cmdSecret(args)
 	case "paths":
@@ -128,7 +130,7 @@ Usage:
   beaglectl widget <id>             Get widget data by ID
   beaglectl report                  Open the problem-report form in the running window
   beaglectl send <type> <json>      Send an arbitrary message
-  beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
+  beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
                                 it keeps running after this process exits ("--wait" mirrors its exit code)
   (every "op" command takes --host wsl://[Distro] | ssh://[user@]host[:port], or BEAGLE_HOST)
   beaglectl activity list [--needs-input]   Every live process and what it is doing (waiting on you / working / idle)
@@ -192,6 +194,7 @@ Usage:
   (term commands take --host like "op")
   beaglectl events watch|query|emit   What happens on this host's daemon as it happens: terminals starting, changing
                                 state, exiting; messages, operations, desktops, panes; custom events (beaglectl events --help)
+  beaglectl tag <proc> team:x role:y   Label a terminal for --select tag:… (beaglectl tag --help)
   beaglectl surface pin|post|ask|wait|close|list   Show notes, tables, charts, forms or HTML beside this terminal and
                                 collect the user's answer (beaglectl surface --help)
   beaglectl docs [list|view|review] [<file|dir>]   Browse plans and dev docs beside this terminal and review them:
