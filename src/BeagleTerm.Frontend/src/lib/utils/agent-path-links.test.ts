@@ -112,3 +112,23 @@ describe('linkifyPaths', () => {
     expect(pathLinkFromEvent(event)).toEqual({ path: 'lib/x.ts', line: 7, column: 2 });
   });
 });
+
+describe('Claude Code status lines', () => {
+  // Pasted from a real recap: each names exactly one file, written relative to where the agent works.
+  const lines: Array<[string, string]> = [
+    ['Referenced file docs/design/spec-hub-features.md', 'docs/design/spec-hub-features.md'],
+    ['Read ../../../../../tmp/claude-1000/-home-beagle-work-core-track/bea7b6d7/scratchpad/spec-prod-issues.md (51 lines)',
+      '../../../../../tmp/claude-1000/-home-beagle-work-core-track/bea7b6d7/scratchpad/spec-prod-issues.md'],
+    ['Read v2/tests/Worktrack.Tests/Engine/Agents/ProviderRefusalTests.cs (92 lines)', 'v2/tests/Worktrack.Tests/Engine/Agents/ProviderRefusalTests.cs'],
+    ['Read .claude/rules/test-containers-belong-to-a-tman-run.md (28 lines)', '.claude/rules/test-containers-belong-to-a-tman-run.md'],
+  ];
+  it.each(lines)('%s', (line, path) => {
+    const found = findPaths(line);
+    expect(found.map((m) => m.path)).toEqual([path]);
+    expect(line.slice(found[0].start, found[0].end)).toBe(path);
+  });
+
+  it('a skills line names no file', () => {
+    expect(findPaths('Skills restored (artifact-design, worktrack-testing)')).toEqual([]);
+  });
+});
