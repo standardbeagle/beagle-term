@@ -174,7 +174,7 @@ test.describe('Process docking', () => {
     await expect(dockCards(page)).toHaveCount(1);
   });
 
-  test('docked cards sort by their drag handle, and the order survives a reload', async ({ localPage: page }) => {
+  test('docked cards sort by dragging the card or its handle, and the order survives a reload', async ({ localPage: page }) => {
     test.setTimeout(150_000);
 
     await addSecondProcess(page);
@@ -184,18 +184,40 @@ test.describe('Process docking', () => {
     const ids = () => dockCards(page).evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')));
     const [first, second] = await ids();
 
-    // Drag the second card's handle (the strip on its left) above the first.
-    const handles = dockSidebar(page).getByTestId('dock-drag-handle');
-    await expect(handles).toHaveCount(2);
-    const from = (await handles.nth(1).boundingBox())!;
-    const to = (await handles.nth(0).boundingBox())!;
+    // Drag the second card by its body (not the handle) above the first: the whole card is grabbed.
+    const box = async (n: number) => (await dockCards(page).nth(n).locator('.dock-name').boundingBox())!;
+    let from = await box(1);
+    let to = await box(0);
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
     await page.mouse.down();
-    await page.mouse.move(to.x + to.width / 2, to.y + 2, { steps: 8 });
+    await page.mouse.move(to.x + to.width / 2, to.y - 4, { steps: 10 });
+    await expect(dockSidebar(page).locator('.sortable-item.dragging')).toHaveCount(1);
     await page.mouse.up();
     await expect.poll(ids).toEqual([second, first]);
+    // Released: nothing is left lifted.
+    await expect(dockSidebar(page).locator('.sortable-item.dragging')).toHaveCount(0);
 
-    // Alt+Down on the focused card moves it back down: the keyboard reaches the same order.
+    // The handle on the left drags too.
+    const handles = dockSidebar(page).getByTestId('dock-drag-handle');
+    await expect(handles).toHaveCount(2);
+    from = (await handles.nth(1).boundingBox())!;
+    to = (await handles.nth(0).boundingBox())!;
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, to.y - 4, { steps: 10 });
+    await page.mouse.up();
+    await expect.poll(ids).toEqual([first, second]);
+
+    // A plain click still selects instead of dragging.
+    await dockCards(page).nth(1).locator('.dock-name').click();
+    await expect.poll(ids).toEqual([first, second]);
+
+    // Back to second-first by the keyboard below, from first-second.
+    await dockCards(page).last().focus();
+    await page.keyboard.press('Alt+ArrowUp');
+    await expect.poll(ids).toEqual([second, first]);
+
+    // Alt+Down on the focused card moves it back down; Alt+Up brings it up again.
     await dockCards(page).first().focus();
     await page.keyboard.press('Alt+ArrowDown');
     await expect.poll(ids).toEqual([first, second]);

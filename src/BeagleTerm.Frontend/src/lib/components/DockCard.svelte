@@ -377,12 +377,34 @@
     flex-wrap: wrap; /* the mini terminal and progress bar take a full row below the header */
   }
 
+  .dock-card {
+    transition: background-color 0.15s ease, border-color 0.2s ease, box-shadow 0.2s ease,
+      transform 0.12s ease, opacity 0.2s ease;
+  }
+
   .dock-card:hover {
     background-color: var(--bg-hover, var(--bg-secondary));
   }
 
+  /* Pressed: a small give under the finger or pointer, before the click or the drag. */
+  .dock-card:active {
+    transform: scale(0.985);
+  }
+
+  /* Selected (the desktop's foreground process): the accent border, with a soft glow that eases in. */
   .dock-card.foreground {
     border-color: var(--accent, #4a9eff);
+    box-shadow: 0 0 0 1px var(--accent, #4a9eff), 0 0 10px -2px var(--accent, #4a9eff);
+  }
+
+  .dock-card:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--accent, #4a9eff);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dock-card { transition: none; }
+    .dock-card:active { transform: none; }
   }
 
   .dock-card.exited {
