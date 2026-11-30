@@ -94,6 +94,8 @@ func main() {
 		os.Exit(tmuxMain(args))
 	case "msg":
 		cmdMsg(args)
+	case "events":
+		cmdEvents(args)
 	case "secret":
 		cmdSecret(args)
 	case "paths":
@@ -188,6 +190,8 @@ Usage:
   beaglectl desktop focus <desktop|process>    Bring it forward (switches tab only if the window has focus)
   beaglectl desktop split <process> [--beside <process>] [--down] [--off]
   (term commands take --host like "op")
+  beaglectl events watch|query|emit   What happens on this host's daemon as it happens: terminals starting, changing
+                                state, exiting; messages, operations, desktops, panes; custom events (beaglectl events --help)
   beaglectl surface pin|post|ask|wait|close|list   Show notes, tables, charts, forms or HTML beside this terminal and
                                 collect the user's answer (beaglectl surface --help)
   beaglectl docs [list|view|review] [<file|dir>]   Browse plans and dev docs beside this terminal and review them:

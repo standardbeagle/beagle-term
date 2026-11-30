@@ -48,6 +48,14 @@ wait exits 0 when the state is reached, 124 on timeout, 125 when there is no suc
 
 Prefer the mailbox for an agent: typing interrupts it. See the beagleterm-messaging skill.
 
+## Wait for what happens next
+
+    beaglectl events watch --select pane:%2 --type process.exited --count 1 --timeout 600
+    beaglectl events query --since 1h --type operation.finished
+
+Terminals starting, changing state, ending a turn or exiting; messages, operations, desktops and
+panes; and custom events (`beaglectl events emit`). See the beagleterm-operations skill.
+
 ## Say what you are doing
 
 Inside a terminal BeagleTerm started, an agent hook can report its state so the dock and the status
@@ -60,7 +68,7 @@ bar show it: `beaglectl activity report --state needs-input|working|idle` (uses 
 
 exposes the same verbs as tools (terminal_list, terminal_read, terminal_send, terminal_key,
 terminal_wait, terminal_kill, run_command, operation_*, process_list, message_send,
-message_read, message_ack) plus PowerShell objects as JSON, and one `ui` tool for the window's
+message_read, message_ack, events_watch, events_emit) plus PowerShell objects as JSON, and one `ui` tool for the window's
 editors, viewers, panels, chats, dock and browser panels (`ui {domain: "help"}` lists its verbs).
 
 ## More

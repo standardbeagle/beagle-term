@@ -29,7 +29,23 @@ type Client struct {
 	token string
 	// silence is how long Call waits for ANY line from the daemon before giving up (0: forever).
 	silence time.Duration
+	// notes holds server-pushed notifications Call read past while waiting for its reply (an
+	// events.subscribe's catch-up can arrive before the reply itself), for NextNotification. Bounded.
+	notes []Notification
 }
+
+// Notification is one server-pushed JSON-RPC notification.
+type Notification struct {
+	Method string
+	Params json.RawMessage
+}
+
+// maxHeldNotes bounds what Call keeps for NextNotification; past it the oldest are lost, which a
+// reader of events sees as a gap in the ids (and the daemon's own queue is smaller than this).
+const maxHeldNotes = 4096
+
+// ErrWaitTimeout is NextNotification's "nothing arrived in time". The connection is closed by then.
+var ErrWaitTimeout = errors.New("timed out waiting")
 
 // SilenceEnv overrides the read deadline in seconds; 0 turns it off.
 const SilenceEnv = "BEAGLE_RPC_SILENCE_SECONDS"
@@ -56,9 +72,10 @@ const ProcessTokenEnv = "BEAGLE_PROCESS_TOKEN"
 // callerTokenMethods are the method prefixes whose daemon handlers derive the caller from its token:
 // the mailbox and sender (msg.*), a surface's owner (surface.*), what a terminal may type into, end or
 // split (process.*, pane.*, operation.*), and which terminal a window command comes from (window.*:
-// the window opens what it asks for beside it). The daemon ignores a claimed as/from/caller that the token
+// the window opens what it asks for beside it), and whose terminal a custom event is about (events.emit).
+// The daemon ignores a claimed as/from/caller that the token
 // does not back, so an old beaglectl that sends none acts as no terminal.
-var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window."}
+var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window.", "events."}
 
 func wantsCallerToken(method string) bool {
 	for _, p := range callerTokenMethods {
@@ -169,6 +186,7 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 			continue
 		}
 		if resp.Method != "" || resp.ID == nil {
+			c.hold(line, resp.Method)
 			continue
 		}
 		if got, ok := resp.ID.(float64); !ok || int64(got) != id {
@@ -188,6 +206,57 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 		}
 
 		return resp.Result, nil
+	}
+}
+
+func (c *Client) hold(line []byte, method string) {
+	if method == "" || method == "$/progress" {
+		return
+	}
+	var n struct {
+		Params json.RawMessage `json:"params"`
+	}
+	_ = json.Unmarshal(line, &n)
+	if len(c.notes) >= maxHeldNotes {
+		c.notes = c.notes[1:]
+	}
+	c.notes = append(c.notes, Notification{Method: method, Params: n.Params})
+}
+
+// NextNotification returns the next server-pushed notification (other than $/progress), first from
+// those Call held, then from the wire, waiting at most timeout (<= 0: until the connection ends).
+// ErrWaitTimeout leaves the connection closed: a watcher that times out is done with it.
+func (c *Client) NextNotification(timeout time.Duration) (Notification, error) {
+	if len(c.notes) > 0 {
+		n := c.notes[0]
+		c.notes = c.notes[1:]
+		return n, nil
+	}
+	var expired atomic.Bool
+	var t *time.Timer
+	if timeout > 0 {
+		t = time.AfterFunc(timeout, func() {
+			expired.Store(true)
+			_ = c.closer.Close()
+		})
+		defer t.Stop()
+	}
+	for {
+		line, err := c.reader.ReadBytes('\n')
+		if err != nil {
+			if expired.Load() {
+				return Notification{}, ErrWaitTimeout
+			}
+			return Notification{}, err
+		}
+		var n struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(line, &n) != nil || n.Method == "" || n.Method == "$/progress" {
+			continue
+		}
+		return Notification{Method: n.Method, Params: n.Params}, nil
 	}
 }
 

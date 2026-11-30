@@ -122,6 +122,8 @@ func (s *mcpServer) handleLine(line []byte) {
 				"terminal, tell the user before retrying with force. " +
 				"To coordinate with another agent: process_list, then message_send (mailbox by default; typed only for a " +
 				"program that reads just its screen), and message_read with wait_seconds to wait for an answer. " +
+				"To wait for whatever happens next (a terminal exiting or needing input, a message, an operation finishing) " +
+				"instead of polling: events_watch, passing back its lastId as since_id. " +
 				"For the window's editors, viewers, panels, chats, dock and browser panels: ui {domain:\"help\"}.",
 		})
 	case "ping":
@@ -272,7 +274,7 @@ var destructive = map[string]any{"destructiveHint": true}
 
 func mcpTools() []mcpTool {
 	return append(append(append(append(append(terminalMCPTools(), guiMCPTools()...), messagingMCPTools()...),
-		surfaceMCPTools()...), desktopMCPTools()...), uiMCPTool())
+		surfaceMCPTools()...), desktopMCPTools()...), append(eventsMCPTools(), uiMCPTool())...)
 }
 
 func terminalMCPTools() []mcpTool {

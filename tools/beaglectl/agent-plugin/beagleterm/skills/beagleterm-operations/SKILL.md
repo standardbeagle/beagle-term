@@ -1,6 +1,6 @@
 ---
 name: beagleterm-operations
-description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), and report or watch activity states - needs-input, working, idle - for terminals and agents. Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them, and when an agent's state should show in BeagleTerm's dock.
+description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), report or watch activity states - needs-input, working, idle - for terminals and agents, and watch the daemon's event stream (beaglectl events watch|query|emit, events_watch and events_emit MCP tools) instead of polling. Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them or on whatever happens next across terminals, and when an agent's state should show in BeagleTerm's dock.
 ---
 
 # Operations and activity
@@ -46,3 +46,24 @@ To report your own state from an agent hook (uses `BEAGLE_PROCESS_ID`, set in ev
 `beaglectl hooks install claude|codex|gemini [--project] [--dry-run]` merges ready-made hooks
 into that CLI's settings so its state is reported automatically (it backs up the file first;
 `hooks print` shows them).
+
+## Events: wait for whatever happens next
+
+Each daemon reports what happens on its host as events: `process.started`, `process.state`
+(needs-input / working / idle), `process.turnEnded`, `process.notify`, `process.exited`,
+`message.received`, `operation.finished`, `desktop.changed`, `pane.opened`, `pane.closed`, and
+`custom`. They are facts about terminals, never their output (use `term read` for a screen).
+
+    beaglectl events watch --select pane:%3 --type process.exited --count 1 --timeout 600
+    beaglectl events watch --type 'process.*' --json            # one JSON event per line, until Ctrl-C
+    beaglectl events query --since 1h --type operation.finished
+    beaglectl events emit build.done --payload '{"ok":true}'    # a custom event about your terminal
+
+Selectors (any matches): `*`, `process:<id>`, `pane:%N`, `sm:<id>`, `desktop:<id>`. Types: an
+exact type, a prefix such as `process.*`, or `*`. `watch --since <id>` resumes after an id you saw.
+If the daemon no longer holds that id, or has restarted, it says so as a gap. `watch` exits 0 after
+`--count` events and 124 on `--timeout`. All take `--host`.
+
+MCP: `events_watch` long-polls. It returns as soon as events arrive, or `timedOut` after
+`wait_seconds`. Pass its `lastId` back as `since_id` and no event is missed between calls.
+Read `gaps` to learn when one was. `events_emit` raises a custom event.
