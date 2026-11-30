@@ -138,6 +138,13 @@ test.describe('interview', () => {
       await tabs(page).nth(askTab).click();
       await typeIn(page, terminals(page).last(), `& $bc interview close iv-${token}`);
       await expect(page.locator(`${active} [data-testid="surface-iv-${token}"]`)).toHaveCount(0, { timeout: 30_000 });
+    } catch (error) {
+      const seen = await screens(page).catch(() => '');
+      const strips = await page.evaluate(() => [...document.querySelectorAll('[data-testid^="surface"]')]
+        .map((el) => `${el.getAttribute('data-testid')} hidden=${!!el.closest('.hidden')}`)).catch(() => []);
+      console.log(`[interview] terminals on the active desktop:\n${seen.trimEnd().slice(-3000)}\n`
+        + `[interview] surface elements: ${JSON.stringify(strips)}\n[interview] answers file: ${existsSync(out1) ? readFileSync(out1, 'utf8') : '(none)'}`);
+      throw error;
     } finally {
       await context.close();
       await closeAllSessions().catch(() => {});
