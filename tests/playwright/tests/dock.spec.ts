@@ -23,6 +23,15 @@ const dockCards = (page: Page) => page.locator('aside.dock-sidebar .dock-card');
  * reached — so every test here needs two.
  */
 async function addSecondProcess(page: Page): Promise<number> {
+  // The rail unfolds a desktop by itself only when it goes from one process to two, and the
+  // unfolded set is not kept across a reload — so after one, a desktop with several processes is
+  // folded and has no rows to count or right-click. Unfold it (ArrowRight on its row).
+  const folded = page.locator('[role="treeitem"][aria-selected="true"][aria-expanded="false"]');
+  if (await folded.count()) {
+    await folded.first().focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('[role="treeitem"][aria-selected="true"][aria-expanded="true"]')).toHaveCount(1, { timeout: 5_000 });
+  }
   // Count first and assert a RELATIVE increase. resetAppState prunes extra desktops but not
   // extra processes within one, so a desktop carries processes over from earlier tests —
   // asserting an absolute count of 2 passes only for whichever test happens to run first.
