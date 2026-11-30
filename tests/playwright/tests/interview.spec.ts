@@ -15,7 +15,7 @@
  */
 
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -73,6 +73,15 @@ test.describe('interview', () => {
 
     const context = await browser.newContext();
     const page = await context.newPage();
+    const frames: string[] = [];
+    page.on('websocket', (ws) => {
+      const keep = (dir: string) => (f: { payload: string | Buffer }) => {
+        const t = String(f.payload);
+        if (/"type":"(surface:|sm:connected)/.test(t) && frames.length < 40) frames.push(`${dir} ${t.slice(0, 400)}`);
+      };
+      ws.on('framereceived', keep('<-'));
+      ws.on('framesent', keep('->'));
+    });
     try {
       await closeAllSessions();
       await page.goto('/?auto-session');
@@ -144,6 +153,11 @@ test.describe('interview', () => {
         .map((el) => `${el.getAttribute('data-testid')} hidden=${!!el.closest('.hidden')}`)).catch(() => []);
       console.log(`[interview] terminals on the active desktop:\n${seen.trimEnd().slice(-3000)}\n`
         + `[interview] surface elements: ${JSON.stringify(strips)}\n[interview] answers file: ${existsSync(out1) ? readFileSync(out1, 'utf8') : '(none)'}`);
+      const { BEAGLE_PROCESS_TOKEN: _t, BEAGLE_PROCESS_ID: _p, BEAGLE_DAEMON_SOCKET: _s, ...env } = process.env;
+      const listed = spawnSync(bc, ['surface', 'list'], { encoding: 'utf8', timeout: 20_000,
+        env: { ...env, BEAGLETERM_INSTANCE: process.env.BEAGLETERM_INSTANCE ?? 'e2e' } });
+      console.log(`[interview] daemon surface list (exit ${listed.status}): ${(listed.stdout || listed.stderr || '').slice(0, 1500)}`);
+      console.log(`[interview] surface frames:\n${frames.join('\n')}`);
       throw error;
     } finally {
       await context.close();
