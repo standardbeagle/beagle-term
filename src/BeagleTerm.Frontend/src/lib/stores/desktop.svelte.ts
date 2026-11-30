@@ -53,6 +53,7 @@ import { restartInlinePty } from './inline-pty-restart';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
+import { taskOrderStore } from './task-order.svelte';
 import { taskStore } from './tasks.svelte';
 import { appendCappedOutputs } from './execution-output-cap';
 import { produce } from '$lib/utils/copy-on-write';
@@ -813,6 +814,7 @@ function createDesktopStore() {
     // Everything else the page keyed by this desktop: its dock rail (persisted, so it used to be
     // written back on every save for a desktop that no longer exists), its tab badge, its split.
     dockStore.forgetDesktop(id);
+    taskOrderStore.forgetDesktop(id);
     clearDesktopUnread(id);
     forgetSplitPref(id);
     // Its processes are gone, tab or detached: so is everything the page held for them. A shut
@@ -1792,6 +1794,11 @@ function createDesktopStore() {
     splitPairFor,
     /** Shows a running terminal no desktop shows as a pane on `desktopId` (the dock's Unplaced section). */
     adoptTerminal: tmuxPanes.adopt,
+    /**
+     * Moves a process to another open desktop, still running (the rail's drag; tmux join-pane
+     * uses the same path). False when it cannot: unknown, detached, or already there.
+     */
+    moveProcess: moveProcessToDesktop,
     /** The live pane layout drawn for a desktop, or null (desktop-panes.ts). */
     visiblePaneLayout: (desktopId: string) => panes.visibleLayout(desktopId),
     /** A drag on a pane border; saved once, on release. */

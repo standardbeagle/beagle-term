@@ -69,11 +69,18 @@
     onRename?: (name: string) => void;
     /** The edit ended, committed or not. */
     onRenameDone?: () => void;
+    /** A press on the row: the tree decides whether it becomes a drag (utils/pointer-drag.ts). */
+    onPressDrag?: (e: PointerEvent) => void;
+    /** Where the row is being dragged to, relative to its place; null while it is not. */
+    dragOffset?: { x: number; y: number } | null;
+    /** Just dropped somewhere it could not go: it animates back instead of jumping. */
+    settling?: boolean;
   }
 
   let {
     node, now, tabStop, posinset, setsize, onActivate, level = 2, crumb,
-    processId, processType, foreground = false, onContextMenu, onClose, renaming = false, onRename, onRenameDone
+    processId, processType, foreground = false, onContextMenu, onClose, renaming = false, onRename, onRenameDone,
+    onPressDrag, dragOffset = null, settling = false
   }: Props = $props();
 
   let renameValue = $state('');
@@ -142,6 +149,11 @@
   data-process-type={processType}
   data-foreground={foreground || undefined}
   class:foreground
+  class:draggable={!!onPressDrag}
+  class:dragging={!!dragOffset}
+  class:settling
+  style:transform={dragOffset ? `translate(${dragOffset.x}px, ${dragOffset.y}px) scale(1.02)` : null}
+  onpointerdown={onPressDrag ? (e) => { if (!renaming) onPressDrag(e); } : undefined}
   aria-current={foreground ? 'true' : undefined}
   onclick={() => { if (!renaming) onActivate(node); }}
   oncontextmenu={onContextMenu ? (e) => { e.preventDefault(); onContextMenu(e); } : undefined}
@@ -200,6 +212,28 @@
     border: 1px solid var(--accent, var(--border-color));
     border-radius: 3px;
     padding: 0 4px;
+  }
+
+  /* A row that can be dragged to another desktop must not select its text on the way. */
+  .node.draggable {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /* Lifted: it follows the pointer above the rows it passes, toward a desktop to drop on. */
+  .node.dragging {
+    z-index: 10;
+    cursor: grabbing;
+    background: var(--surface-base, var(--bg-secondary));
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--accent, #4a9eff);
+  }
+
+  .node.settling {
+    transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.2s ease;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .node.settling { transition: none; }
   }
 
   /* The process in front on its desktop: what a taskbar's active tab used to say. */

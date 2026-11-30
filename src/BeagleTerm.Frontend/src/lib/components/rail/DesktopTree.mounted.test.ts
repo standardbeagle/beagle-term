@@ -336,3 +336,144 @@ describe('processes are managed from their rows (no process taskbar)', () => {
     }
   });
 });
+
+describe('dragging in the tree (the SortableList gesture, utils/pointer-drag.ts)', () => {
+  const procRow = (id: string) => host!.querySelector<HTMLElement>(`[data-testid="process-row"][data-process-id="${id}"]`)!;
+  const block = (id: string) => host!.querySelector<HTMLElement>(`[data-desktop-block="${id}"]`)!;
+  const down = (el: HTMLElement, y: number, init: PointerEventInit = {}) =>
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, button: 0, clientX: 10, clientY: y, ...init }));
+  const move = (y: number) =>
+    window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerId: 1, clientX: 10, clientY: y }));
+  const up = (y: number) => window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, clientX: 10, clientY: y }));
+  const desktopKeys = () => visibleKeys().filter((k) => k!.startsWith('desktop:'));
+  const processIds = (d: string) => desktopStore.desktops.find((x) => x.id === d)!.processes.map((p) => p.id);
+
+  /** happy-dom lays nothing out: give each desktop's block a band 100px tall, A above B. */
+  function layOut() {
+    const rect = (top: number, bottom: number) =>
+      ({ top, bottom, left: 0, right: 300, width: 300, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    tree().getBoundingClientRect = () => rect(0, 200);
+    block('dA').getBoundingClientRect = () => rect(0, 100);
+    block('dB').getBoundingClientRect = () => rect(100, 200);
+  }
+
+  it("each desktop is one block holding its row and its children, outside the tree's ARIA", async () => {
+    railStore.setExpanded('dA', true);
+    await render();
+    expect(block('dA').getAttribute('role')).toBe('none');
+    expect(block('dA').contains(row('desktop:dA'))).toBe(true);
+    expect(block('dA').querySelector('[role="group"]')).toBeTruthy();
+    // No HTML5 drag is left: it never worked on touch.
+    expect(row('desktop:dA').hasAttribute('draggable')).toBe(false);
+  });
+
+  it('dragging a desktop past another lifts it, and release sends ONE desktop:reorder', async () => {
+    await render();
+    down(row('desktop:dA'), 10);
+    move(12); // under the slop: still a press
+    await settle();
+    expect(row('desktop:dA').classList).not.toContain('dragging');
+    move(40);
+    move(60);
+    move(80);
+    await settle();
+    expect(row('desktop:dA').classList).toContain('dragging');
+    // It slid below B while in hand; nothing is sent until release.
+    expect(desktopKeys()).toEqual(['desktop:dB', 'desktop:dA']);
+    expect(sent('desktop:reorder')).toHaveLength(0);
+    up(80);
+    await settle();
+    expect(sent('desktop:reorder')).toEqual([expect.objectContaining({ fromIndex: 0, toIndex: 1 })]);
+    expect(desktopStore.desktops.map((d) => d.id)).toEqual(['dB', 'dA']);
+    expect(host!.querySelector('.card.dragging')).toBeNull();
+  });
+
+  it('the click that ends a drag does not open the desktop; a press that never moves does', async () => {
+    await render();
+    down(row('desktop:dB'), 110);
+    move(60);
+    up(60);
+    row('desktop:dB').click();
+    await settle();
+    expect(desktopStore.activeDesktopId).toBe('dA');
+
+    await new Promise((r) => setTimeout(r, 0)); // the swallow lasts one tick
+    down(row('desktop:dB'), 110);
+    up(110);
+    row('desktop:dB').click();
+    await settle();
+    expect(desktopStore.activeDesktopId).toBe('dB');
+  });
+
+  it("a press on a row control (the chevron) is the control's, never a drag", async () => {
+    railStore.setExpanded('dA', true);
+    await render();
+    down(row('desktop:dA').querySelector<HTMLElement>('.chev')!, 10);
+    move(80);
+    await settle();
+    expect(host!.querySelector('.card.dragging')).toBeNull();
+    up(80);
+    await settle();
+    expect(sent('desktop:reorder')).toHaveLength(0);
+  });
+
+  it('a touch drags only after a hold; a quick swipe is left to scroll', async () => {
+    await render();
+    down(row('desktop:dA'), 10, { pointerType: 'touch' });
+    move(40); // moved before the hold: a swipe
+    await settle();
+    expect(host!.querySelector('.card.dragging')).toBeNull();
+    up(40);
+
+    down(row('desktop:dA'), 10, { pointerType: 'touch' });
+    await new Promise((r) => setTimeout(r, 320));
+    await settle();
+    expect(row('desktop:dA').classList).toContain('dragging');
+    move(80);
+    up(80);
+    await settle();
+    expect(sent('desktop:reorder')).toHaveLength(1);
+  });
+
+  it('a process dragged onto another desktop moves there, and that desktop is marked while over it', async () => {
+    railStore.setExpanded('dA', true);
+    await render();
+    layOut();
+    down(procRow('pA2'), 40);
+    move(60);
+    await settle();
+    expect(procRow('pA2').classList).toContain('dragging');
+    expect(row('desktop:dB').hasAttribute('data-drop-target')).toBe(false); // still over its own desktop
+    move(150);
+    await settle();
+    expect(row('desktop:dB').hasAttribute('data-drop-target')).toBe(true);
+    up(150);
+    await settle();
+    expect(processIds('dA')).toEqual(['pA1']);
+    expect(processIds('dB')).toEqual(['pB1', 'pB2', 'pA2']);
+    expect(sent('desktop:addProcess')).toEqual([expect.objectContaining({ desktopId: 'dB' })]);
+    expect(railStore.isExpanded('dB')).toBe(true);
+  });
+
+  it('a process released over its own desktop goes back, and nothing is sent', async () => {
+    railStore.setExpanded('dA', true);
+    await render();
+    layOut();
+    down(procRow('pA2'), 40);
+    move(90);
+    up(90);
+    await settle();
+    expect(sent('desktop:addProcess')).toHaveLength(0);
+    expect(processIds('dA')).toEqual(['pA1', 'pA2']);
+  });
+
+  it('a cancelled drag (pointercancel) changes nothing', async () => {
+    await render();
+    down(row('desktop:dA'), 10);
+    move(80);
+    window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 }));
+    await settle();
+    expect(sent('desktop:reorder')).toHaveLength(0);
+    expect(desktopStore.desktops.map((d) => d.id)).toEqual(['dA', 'dB']);
+  });
+});

@@ -73,13 +73,12 @@
     onRename: (newName: string) => void;
     onRenameHandled?: () => void;
     onContextMenu?: (e: MouseEvent) => void;
-    onDragStart?: (e: DragEvent) => void;
-    onDragOver?: (e: DragEvent) => void;
-    onDragLeave?: (e: DragEvent) => void;
-    onDrop?: (e: DragEvent) => void;
-    onDragEnd?: (e: DragEvent) => void;
+    /** A press on the row: the tree decides whether it becomes a drag (utils/pointer-drag.ts). */
+    onPressDrag?: (e: PointerEvent) => void;
+    /** This desktop is being dragged (lifted). */
     dragging?: boolean;
-    dropPosition?: 'above' | 'below' | null;
+    /** A process being dragged would move to this desktop if released here. */
+    dropTarget?: boolean;
   }
 
   let {
@@ -110,13 +109,9 @@
     onRename,
     onRenameHandled,
     onContextMenu,
-    onDragStart,
-    onDragOver,
-    onDragLeave,
-    onDrop,
-    onDragEnd,
+    onPressDrag,
     dragging = false,
-    dropPosition = null
+    dropTarget = false
   }: Props = $props();
 
   let renaming = $state(false);
@@ -227,8 +222,7 @@
   class:has-news={hasNews && !needsInput}
   class:collapsed
   class:dragging
-  class:drop-above={dropPosition === 'above'}
-  class:drop-below={dropPosition === 'below'}
+  class:drop-target={dropTarget}
   role="treeitem"
   aria-level={1}
   aria-posinset={posinset}
@@ -240,17 +234,13 @@
   data-row-key={`desktop:${desktop.id}`}
   aria-live={needsInput || hasNews ? 'polite' : undefined}
   aria-label={accessibleName}
-  draggable={!renaming}
+  data-drop-target={dropTarget || undefined}
   style:border-left-color={isActive && profileColor ? profileColor : undefined}
   title={collapsed ? desktop.name : 'Double-click to rename'}
   onclick={onActivate}
   ondblclick={() => void startRename()}
   oncontextmenu={(e) => onContextMenu?.(e)}
-  ondragstart={(e) => onDragStart?.(e)}
-  ondragover={(e) => onDragOver?.(e)}
-  ondragleave={(e) => onDragLeave?.(e)}
-  ondrop={(e) => onDrop?.(e)}
-  ondragend={(e) => onDragEnd?.(e)}
+  onpointerdown={(e) => { if (!renaming) onPressDrag?.(e); }}
 >
   {#if !collapsed}
     <!--
@@ -343,6 +333,9 @@
   .card {
     position: relative;
     display: flex;
+    /* A mouse drag picks the row up (DesktopTree); it must not select its text on the way. */
+    -webkit-user-select: none;
+    user-select: none;
     align-items: center;
     gap: 8px;
     min-height: 40px;
@@ -379,23 +372,18 @@
     --bdg-bg: var(--surface-base);
   }
 
+  /* Lifted: the tree moves the desktop's block; the row carries the shadow and the accent edge. */
   .card.dragging {
-    opacity: 0.4;
+    cursor: grabbing;
+    background: var(--surface-base);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--accent);
   }
 
-  .card.drop-above::after,
-  .card.drop-below::after {
-    content: '';
-    position: absolute;
-    left: 0;
-    right: 0;
-    height: 2px;
-    background: var(--accent);
-    pointer-events: none;
+  /* A process dragged over this desktop lands here on release. */
+  .card.drop-target {
+    box-shadow: inset 0 0 0 2px var(--accent);
+    background: var(--rail-hover);
   }
-
-  .card.drop-above::after { top: -2px; }
-  .card.drop-below::after { bottom: -2px; }
 
   .chev {
     flex: none;

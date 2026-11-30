@@ -195,3 +195,73 @@ test('close toast: names the desktop and what kept running, Undo brings it back'
   await expect(tabs(page)).toHaveCount(2, { timeout: 15_000 });
   await expect(toast).toHaveCount(0);
 });
+
+// ── Dragging (the SortableList gesture, shared through utils/pointer-drag.ts) ──────────────────
+
+const block = (page: Page, desktopId: string) => tree(page).locator(`[data-desktop-block="${desktopId}"]`);
+
+/** Mouse-drags from `from` to (x, y), in small steps so the 5px slop is crossed on the way. */
+async function mouseDragTo(page: Page, from: ReturnType<Page['locator']>, x: number, y: number): Promise<void> {
+  const box = (await from.boundingBox())!;
+  await page.mouse.move(box.x + 40, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x, y, { steps: 12 });
+}
+
+test('drag: a desktop reorders by its row, a process row moves to another desktop, and a touch hold drags', async ({ localPage: page }) => {
+  await addConnectedDesktop(page);
+  const idAt = async (n: number) => idOf(tabs(page).nth(n));
+  const order = async () => [await idAt(0), await idAt(1)];
+  const firstId = await idAt(0);
+  const secondId = await idAt(1);
+  await expect(tabs(page).nth(1)).toHaveClass(/active/);
+
+  // The first desktop, dropped on the lower part of the second's block, goes below it. Nothing is
+  // sent until release, and release is not a click: the dragged desktop is not opened by it.
+  let to = (await block(page, secondId).boundingBox())!;
+  await mouseDragTo(page, tabs(page).nth(0), to.x + 40, to.y + to.height * 0.85);
+  await expect(page.locator('.sidebar .tab.dragging')).toHaveCount(1);
+  await page.mouse.up();
+  await expect.poll(order).toEqual([secondId, firstId]);
+  await expect(page.locator('.sidebar .tab.dragging')).toHaveCount(0);
+  await expect(tree(page).locator(`[data-row-key="desktop:${firstId}"]`)).not.toHaveClass(/active/);
+
+  // A process row of the open desktop, dropped on the other desktop's row, moves there running.
+  const openRow = tree(page).locator(`[data-row-key="desktop:${secondId}"]`);
+  if ((await openRow.getAttribute('aria-expanded')) !== 'true') {
+    await openRow.hover();
+    await openRow.locator('.chev').dispatchEvent('mousedown');
+  }
+  const proc = group(page, secondId).locator('[data-testid="process-row"]').first();
+  await expect(proc).toBeVisible({ timeout: 10_000 });
+  const processId = (await proc.getAttribute('data-process-id'))!;
+  const firstRow = tree(page).locator(`[data-row-key="desktop:${firstId}"]`);
+  const onto = (await firstRow.boundingBox())!;
+  await mouseDragTo(page, proc, onto.x + 40, onto.y + onto.height / 2);
+  await expect(firstRow).toHaveAttribute('data-drop-target', 'true');
+  await page.mouse.up();
+  // It lands under the other desktop, which unfolds to show it, and is listed once.
+  await expect(group(page, firstId).locator(`[data-process-id="${processId}"]`)).toHaveCount(1, { timeout: 10_000 });
+  await expect(tree(page).locator(`[data-process-id="${processId}"]`)).toHaveCount(1);
+  await expect(page.getByTestId('rail-live')).toContainText('Moved');
+
+  // Touch: a press held past the hold time picks the desktop up, and the finger moves it. The shared
+  // page has no touch emulation, so the pointer events the gesture listens to are synthesised.
+  const from = (await tabs(page).nth(0).boundingBox())!;
+  to = (await block(page, firstId).boundingBox())!;
+  const touch = { pointerType: 'touch', pointerId: 77, isPrimary: true, button: 0 };
+  const x = from.x + 40;
+  const startY = from.y + from.height / 2;
+  await tabs(page).nth(0).dispatchEvent('pointerdown', { ...touch, clientX: x, clientY: startY });
+  await page.waitForTimeout(450);
+  await expect(page.locator('.sidebar .tab.dragging')).toHaveCount(1);
+  await page.evaluate(({ touch, x, from, to }) => {
+    for (let i = 1; i <= 10; i++) {
+      window.dispatchEvent(new PointerEvent('pointermove',
+        { ...touch, bubbles: true, cancelable: true, clientX: x, clientY: from + ((to - from) * i) / 10 }));
+    }
+    window.dispatchEvent(new PointerEvent('pointerup', { ...touch, bubbles: true, clientX: x, clientY: to }));
+  }, { touch, x, from: startY, to: to.y + to.height - 2 });
+  await expect.poll(order).toEqual([firstId, secondId]);
+  await expect(page.locator('.sidebar .tab.dragging')).toHaveCount(0);
+});

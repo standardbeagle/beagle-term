@@ -87,4 +87,48 @@ describe('SortableList', () => {
     expect(onReorder).not.toHaveBeenCalled();
     expect(host!.querySelector('.dragging')).toBeNull();
   });
+
+  // happy-dom lays nothing out (every offset is 0), so a drag downward lands the item last.
+  const move = (y: number) =>
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 5, clientY: y, cancelable: true }));
+  const up = (y: number) => window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: 5, clientY: y }));
+
+  it('the handle drags at once, and release reports the new order exactly once', async () => {
+    const onReorder = render(rows);
+    await tick();
+    const handle = itemEl('a').querySelector<HTMLElement>('[data-testid="sortable-handle"]')!;
+    handle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, button: 0, clientX: 5, clientY: 5 }));
+    await tick();
+    expect(itemEl('a').classList).toContain('dragging');
+    move(30);
+    move(60);
+    await tick();
+    expect(onReorder).not.toHaveBeenCalled();
+    up(60);
+    await tick();
+    expect(onReorder).toHaveBeenCalledTimes(1);
+    expect(onReorder).toHaveBeenCalledWith(['b', 'c', 'a']);
+    expect(host!.querySelector('.dragging')).toBeNull();
+  });
+
+  it('a touch on the item drags only after a hold; moving first is a swipe', async () => {
+    const onReorder = render(rows);
+    await tick();
+    const touchDown = () => itemEl('a').dispatchEvent(new PointerEvent('pointerdown',
+      { bubbles: true, cancelable: true, pointerId: 1, button: 0, pointerType: 'touch', clientX: 5, clientY: 5 }));
+    touchDown();
+    move(40);
+    await tick();
+    expect(host!.querySelector('.dragging')).toBeNull();
+    up(40);
+
+    touchDown();
+    await new Promise((r) => setTimeout(r, 320));
+    await tick();
+    expect(itemEl('a').classList).toContain('dragging');
+    move(60);
+    up(60);
+    await tick();
+    expect(onReorder).toHaveBeenCalledWith(['b', 'c', 'a']);
+  });
 });

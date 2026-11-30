@@ -25,6 +25,7 @@
   import { installLinkHandling } from '$lib/stores/link-open.svelte';
   import DockSidebar from '$lib/components/DockSidebar.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
+  import { taskOrderStore } from '$lib/stores/task-order.svelte';
   import ProcessPicker from '$lib/components/ProcessPicker.svelte';
   import GotoOverlay from '$lib/components/GotoOverlay.svelte';
   import AgentSummary from '$lib/components/AgentSummary.svelte';
@@ -526,6 +527,7 @@
     notificationStore.initialize();
     modelHistoryStore.initialize();
     dockStore.initialize();
+    taskOrderStore.initialize();
     connectionStore.initialize();
     sessionStore.initialize();
     sessionManagerStore.initialize();
@@ -718,6 +720,7 @@
       settingsStore.cleanup();
       pluginRegistry.cleanup();
       dockStore.cleanup();
+      taskOrderStore.cleanup();
       notificationStore.destroy();
       transferStore.destroy();
     };

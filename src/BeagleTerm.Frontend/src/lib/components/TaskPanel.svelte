@@ -12,6 +12,8 @@
   import {
     taskStore, hostDisplayName, workerDaemonProcessId, type Task, type TaskRefusal
   } from '$lib/stores/tasks.svelte';
+  import { taskOrderStore } from '$lib/stores/task-order.svelte';
+  import SortableList from './SortableList.svelte';
 
   interface Props {
     desktopId: string;
@@ -27,7 +29,8 @@
     return (pid && desktopStore.locateDaemonProcessPane(pid)?.executionId) || null;
   });
 
-  const tasks = $derived(taskStore.tasksFor(desktopId));
+  // The daemon's tasks, in this window's order (dragged or Alt+arrowed).
+  const tasks = $derived(taskOrderStore.ordered(desktopId, taskStore.tasksFor(desktopId)));
   let refusals = $state<Record<string, TaskRefusal>>({});
   let notes = $state<Record<string, string>>({});
   let busy = $state<Record<string, boolean>>({});
@@ -93,7 +96,18 @@
   }
 </script>
 
-{#each tasks as task (task.id)}
+<!-- Tasks sort like the docked cards: drag the card (or its handle), or Alt+Up/Down on one of its
+     buttons. The order is this window's (task-order.svelte.ts); the tasks themselves are the daemon's. -->
+{#if tasks.length > 0}
+<SortableList
+  items={tasks}
+  key={(t) => t.id}
+  onReorder={(ids) => taskOrderStore.reorder(desktopId, ids)}
+  handleTestId="task-drag-handle"
+  gap="4px"
+  label="Tasks"
+>
+  {#snippet item(task)}
   {@const bound = taskStore.isBound(task)}
   {@const worker = workerPane(task)}
   <div class="task-card" data-testid="task-card" data-task-host={task.hostKey}>
@@ -133,7 +147,9 @@
       {/if}
     </div>
   </div>
-{/each}
+  {/snippet}
+</SortableList>
+{/if}
 
 <style>
   .task-card { border: 1px solid var(--border-color); border-radius: 4px; padding: 6px; font-size: 12px; }
