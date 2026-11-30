@@ -1,0 +1,191 @@
+# Events: what happens on a host, as it happens
+
+Each session-server daemon reports what happens on its host as **events**. A terminal starts,
+changes state, ends a turn, raises a notification or exits. A message arrives, an operation finishes,
+a desktop changes, a pane opens or closes. A process can also raise a custom event. Agents and scripts
+subscribe to these instead of polling `term list` / `activity list`. This is P3 of
+`docs/design/process-model/DESIGN.md` (§4.1, §4.2, §4.8).
+
+Scope: the events of **one daemon** (one host). Use `--host` to watch another host. Fan-out across
+hosts (`--all-hosts`) and rules ("when X then Y", §4.3) are not built yet.
+
+## Where it lives
+
+| Piece | File |
+|---|---|
+| Records, types, filter, bus (ring, subscriptions, watchers) | `src/BeagleTerm.SessionServer/Events/EventBus.cs` |
+| `events.*` RPCs | `src/BeagleTerm.SessionServer/Events/EventRpcHandler.cs` |
+| Bounded on-disk log | `src/BeagleTerm.SessionServer/Events/EventLog.cs` |
+| Wiring (log, desktop lookup, producers' `Bus`) | `SessionServer.WireEvents()` |
+| Tags (`process.tag`) | `src/BeagleTerm.SessionServer/ProcessRpcHandler.Tags.cs` |
+| Schema, held by C# and Go | `tests/fixtures/event-schema.v1.json` |
+| CLI and MCP tools | `tools/beaglectl/events.go`, `tools/beaglectl/tag.go` |
+
+Producers emit where the fact is already known; none of them polls for it:
+
+| Type | Emitted by | `data` |
+|---|---|---|
+| `process.started` | `ProcessRpcHandler.WireIndexed` | `command` (the program, never its arguments), `name`, `kind` |
+| `process.state` | `ActivityPublisher.EmitChanges`, on a change of verdict | `from`, `to` (`needs-input`/`working`/`idle`/`unknown`), `evidence` |
+| `process.turnEnded` | `ActivityPublisher`, when an agent's turn ends | `said` (bounded) |
+| `process.notify` | the activity tick; `RetireExited` for a program's last words | `title`, `body` |
+| `process.exited` | `ProcessRpcHandler.OnProcessExited` | `exitCode` |
+| `message.received` | `MessageRpcHandler.HandleSend`, about the recipient | `messageId`, `thread`, `from`, `mode`, never the text |
+| `operation.finished` | `OperationRpcHandler.PushFinished` | `operationId`, `state`, `exitCode` |
+| `desktop.changed` | `DesktopChangeFeed.Publish` | `op`, `rev` |
+| `pane.opened` / `pane.closed` | `PaneRegistry.Changed` | `window`, `title` |
+| `custom` | `events.emit` | `name`, `payload` |
+
+**Events never carry terminal output, message text or command arguments.** They are written to a log,
+so carrying those would make the log a second transcript, and a command line can hold a token. Free
+text that is carried (`evidence`, `said`, `title`, `body`) is reduced to one line and bounded
+(`EventTypes.Bound`).
+
+## The event (schema v1)
+
+```json
+{ "v": 1, "id": "e-3f2a9c01-41", "at": 1764400000000,
+  "source": { "daemonInstanceId": "3f2a9c01-…", "machine": "buildhost3" },
+  "type": "process.exited",
+  "subject": { "processId": "p-7", "paneId": "%3", "sessionManagerId": "sm-1", "desktopId": null,
+               "tags": ["team:refactor"] },
+  "data": { "exitCode": 0 },
+  "cause": null }
+```
+
+- `id` is `e-<first 8 hex of the daemon instance>-<seq>`. The sequence restarts with the daemon, and
+  the prefix tells two daemons' ids apart.
+- `at` is unix milliseconds.
+- `subject.desktopId` is filled in only when a subscriber asks by desktop. The lookup reads the
+  desktop rows, so it is done lazily and never once per event regardless.
+- `subject.tags` is the process's tags as they stood when the event happened.
+- `cause` is reserved for rules (§4.6).
+
+`tests/fixtures/event-schema.v1.json` is the contract. `EventSchemaTests` validates what the real
+producers emit against it. `events_schema_test.go` validates its examples and checks that the CLI
+reads them. Both implement only the JSON Schema subset its `$comment` lists. A new type, or a new
+required field, is a version bump: change the fixture, both validators and this table together.
+
+## Wire methods (daemon JSON-RPC, `events.*`)
+
+All four are `Unordered` in `DispatchOrdering`. None owns a stream, so none may queue behind a
+process's input chain.
+
+### `events.subscribe {selectors?, types?, sinceId?, subscriptionId?}` → `{subscriptionId, gap, daemonInstanceId}`
+
+- **Selectors** (any may match; none means all): `*`, `process:<id>`, `pane:%N`, `sm:<id>`,
+  `desktop:<id>`, `tag:<tag>`. `role:`, `address:` and `host:` are refused as *not supported by this
+  daemon yet*.
+- **Types** (any may match): an exact type, a prefix such as `process.*`, or `*`. There are at most
+  32 terms on each axis, and a bad filter is refused with `reason: bad-filter`.
+- `sinceId` replays every held event after that id, in order, before live ones. If the ring no longer
+  holds it, or it is another daemon instance's id, the reply says `gap: true` and an `events.gap
+  {reason: "evicted-or-restarted"}` notification is sent first.
+- Limits: 32 subscriptions per client and 512 per daemon (`reason: limit`).
+
+A subscription's events arrive as `events.event {subscriptionId, event}` notifications. They can
+arrive before the subscribe reply, because the replay is written as soon as the subscription exists.
+A client must therefore hold notifications while it waits for the reply; beaglectl's `Client` does.
+
+### `events.unsubscribe {subscriptionId}` → `{unsubscribed}`
+
+A client's subscriptions also end when it disconnects (`CleanupClient`).
+
+### `events.emit {name, payload?}` → `{id, emitted}`
+
+Raises a `custom` event.
+
+- `name`: 1–64 of `[A-Za-z0-9._:-]`, starting with a letter or digit.
+- `payload`: a JSON object of at most 4096 bytes.
+- **The subject is never a claim.** It is the caller's own process, proven by its token
+  (`CallerIdentity`, `callerToken` on every `events.*` call beaglectl makes). Only a live process is
+  named; anyone else's custom event has no subject.
+
+### `events.query {selectors?, types?, since?, until?, limit?}` → `{events, fromLog, daemonInstanceId}`
+
+`since` and `until` are unix milliseconds. The query reads the ring first. A `since` older than the
+ring's oldest event also reads the log, and `fromLog` says the log contributed. The latest `limit`
+events are returned (default 200, at most 1000), oldest first.
+
+## Delivery and bounds
+
+- **Order.** Sequence number, ring, log hand-off and fan-out happen in one critical section, so every
+  subscriber and the log see events in sequence order. A client resuming from the last id it saw
+  cannot skip one that overtook it.
+- **The ring** holds the last 4096 events per daemon, in memory.
+- **A slow subscriber never slows the daemon.** Each subscription has a queue of 1024 events
+  (`DropWrite`). An event it cannot take is counted. After the next successful write the subscriber
+  is told `events.gap {reason: "overflow", lost}`, and it may re-query or resubscribe with `sinceId`.
+- **`Emit` never throws and never blocks** on I/O. A failing log sink is logged and skipped.
+- `health` reports `events {subscriptions, droppedDeliveries, log, droppedLogWrites}`.
+
+## The log (incidental data)
+
+`<data dir>/events/<yyyy-MM-dd>.jsonl` holds one file per UTC day. It is written by one task through
+a bounded channel (4096 entries), and a full channel drops the append and counts it.
+
+| Setting | Default |
+|---|---|
+| `BEAGLE_EVENT_LOG=off` | disables the log (the ring and subscriptions still work) |
+| `BEAGLE_EVENT_LOG_DAYS` | 7. Whole days older than this are removed |
+| `BEAGLE_EVENT_LOG_BYTES` | 64 MB (64 KB minimum). The oldest days are removed while over it, then appends are dropped |
+
+Today's file is never removed, and neither is anything in the directory that is not a day file. An
+append below the `DiskSpaceGuard` free-space floor is dropped and counted rather than written. Unlike
+a transcript, the log is incidental: limits apply to it, and losing it loses no user data.
+
+## Tags
+
+Tags are labels on a live process, such as `team:refactor` or `role:tester`. They are held by the
+daemon in memory and go when the process does.
+
+- **Set them** with `process.tag {processId | target: "%N", add?, remove?, clear?}`, which returns
+  `{processId, tags}`. Removals and `clear` apply before additions, so `clear` + `add` replaces the
+  set. They can also be set at spawn with `tags` on `process.spawn` (`op start --tag`,
+  `run_command {tags}`), which happens before `process.started`, so that event carries them.
+- **Bounds:** at most 16 tags per process, each 1–64 of `[A-Za-z0-9._:-]` (`reason: bad-tags` /
+  `too-many`).
+- Every event about the process carries its tags, including its exit. `process.listActivity` rows
+  (`term list`) show them.
+- **A tag is a label, never an authorization.** Nothing reads one to decide who may do what, which is
+  why any client may tag any live process.
+
+Not yet: mirroring tags into the desktop row so that a restart keeps them (§4.2).
+
+## `term wait` on the bus
+
+`process.waitActivity` (beaglectl `term wait`, MCP `terminal_wait`) subscribes an in-daemon watcher
+(`EventBus.Watch`) for its process. Any event about that process wakes the wait at once, for example
+a state change or an exit. The poll (`ActivityWaitPoll`) stays as the fallback for a verdict that
+changes between activity ticks. The wait is still decided by the daemon and the CLI does not poll.
+
+## CLI and MCP
+
+```
+beaglectl events watch [--select S]... [--type T]... [--since <id>] [--count N] [--timeout <s>] [--json] [--host H]
+beaglectl events query [--since 10m|2h|3d|<RFC 3339>|<unix ms>] [--until …] [--limit N] [--select S]... [--type T]...
+beaglectl events emit <name> [--payload '{…}']
+beaglectl tag <id|%N|self> [tag ...] [--remove <tag>]... [--clear]
+beaglectl op start --tag team:x -- <cmd>
+```
+
+`watch` exits 0 after `--count` events and 124 on `--timeout`, and reports a gap on stderr.
+
+MCP:
+
+- `events_watch {selectors, types, since_id, wait_seconds (≤300), max_events (≤500)}` long-polls. It
+  returns as soon as events arrive (after a 250 ms settle, so a burst comes back together), or
+  `timedOut` after `wait_seconds`. Pass its `lastId` back as `since_id` and no event is missed between
+  calls. `gaps` says when one was.
+- `events_emit {name, payload}`.
+
+## Tests
+
+| What | Where |
+|---|---|
+| Filters, order, `sinceId`, gaps, limits, emit, query, producers | `tests/BeagleTerm.Tests/Events/EventBusTests.cs` |
+| Log days, retention, size bound, low disk | `tests/BeagleTerm.Tests/Events/EventLogTests.cs` |
+| Schema (real producers) | `tests/BeagleTerm.Tests/Events/EventSchemaTests.cs` |
+| Tags, bus-woken waits | `tests/BeagleTerm.Tests/SessionServer/ProcessSurfaceRpcTests.cs` |
+| CLI, MCP long-poll, held notifications, schema examples | `tools/beaglectl/events_test.go`, `events_schema_test.go`, `tag_test.go` |
+| End to end, against a real daemon | `tests/playwright/tests/events.spec.ts` |

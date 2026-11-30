@@ -1,0 +1,88 @@
+{
+  "$comment": "BeagleTerm event schema v1 (docs/features/events.md). A JSON Schema SUBSET held to by two validators: EventSchemaTests (C#, over events the daemon really emits) and events_schema_test.go (Go, over the examples, which the CLI must also read). Keywords used, and the only ones either validator implements: type (string or list), required, properties, additionalProperties (false), enum, const, pattern, items, minimum, and the non-standard dataByType (event.data checked against the entry for event.type). Change the schema, the validators and docs/features/events.md together; a new type is a version bump.",
+  "type": "object",
+  "required": ["v", "id", "at", "source", "type", "subject", "data"],
+  "additionalProperties": false,
+  "properties": {
+    "v": { "const": 1 },
+    "id": { "type": "string", "pattern": "^e-[0-9a-f]{8}-[1-9][0-9]*$" },
+    "at": { "type": "integer", "minimum": 0 },
+    "source": {
+      "type": "object",
+      "required": ["daemonInstanceId", "machine"],
+      "additionalProperties": false,
+      "properties": {
+        "daemonInstanceId": { "type": "string" },
+        "machine": { "type": "string" }
+      }
+    },
+    "type": {
+      "enum": ["process.started", "process.state", "process.exited", "process.turnEnded", "process.notify",
+               "message.received", "operation.finished", "desktop.changed", "pane.opened", "pane.closed", "custom"]
+    },
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "processId": { "type": ["string", "null"] },
+        "paneId": { "type": ["string", "null"], "pattern": "^%[0-9]+$" },
+        "sessionManagerId": { "type": ["string", "null"] },
+        "desktopId": { "type": ["string", "null"] },
+        "tags": { "type": ["array", "null"], "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:\\-]{0,63}$" } }
+      }
+    },
+    "data": { "type": ["object", "null"] },
+    "cause": {
+      "type": ["object", "null"],
+      "required": ["hop"],
+      "additionalProperties": false,
+      "properties": {
+        "ruleId": { "type": ["string", "null"] },
+        "eventId": { "type": ["string", "null"] },
+        "hop": { "type": "integer", "minimum": 0 }
+      }
+    }
+  },
+  "dataByType": {
+    "process.started": { "type": "object", "required": ["command", "kind"], "properties": {
+      "command": { "type": ["string", "null"] }, "name": { "type": ["string", "null"] }, "kind": { "type": "string" } } },
+    "process.state": { "type": "object", "required": ["to"], "properties": {
+      "from": { "type": ["string", "null"] }, "to": { "enum": ["needs-input", "working", "idle", "unknown"] },
+      "evidence": { "type": ["string", "null"] } } },
+    "process.exited": { "type": "object", "required": ["exitCode"], "properties": { "exitCode": { "type": "integer" } } },
+    "process.turnEnded": { "type": "object", "properties": { "said": { "type": ["string", "null"] } } },
+    "process.notify": { "type": "object", "properties": {
+      "title": { "type": ["string", "null"] }, "body": { "type": ["string", "null"] } } },
+    "message.received": { "type": "object", "required": ["messageId"], "properties": {
+      "messageId": { "type": "string" }, "thread": { "type": ["string", "null"] },
+      "from": { "type": ["string", "null"] }, "mode": { "type": ["string", "null"] } } },
+    "operation.finished": { "type": "object", "required": ["operationId", "state"], "properties": {
+      "operationId": { "type": "string" }, "state": { "type": "string" }, "exitCode": { "type": ["integer", "null"] } } },
+    "desktop.changed": { "type": "object", "required": ["op", "rev"], "properties": {
+      "op": { "type": "string" }, "rev": { "type": "integer" } } },
+    "pane.opened": { "type": "object", "properties": {
+      "window": { "type": ["string", "null"] }, "title": { "type": ["string", "null"] } } },
+    "pane.closed": { "type": "object", "properties": {
+      "window": { "type": ["string", "null"] }, "title": { "type": ["string", "null"] } } },
+    "custom": { "type": "object", "required": ["name", "payload"], "properties": {
+      "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:\\-]{0,63}$" },
+      "payload": { "type": "object" } } }
+  },
+  "examples": [
+    { "v": 1, "id": "e-3f2a9c01-41", "at": 1764400000000,
+      "source": { "daemonInstanceId": "3f2a9c01-aaaa-bbbb-cccc-000000000000", "machine": "buildhost3" },
+      "type": "process.exited",
+      "subject": { "processId": "p-7", "paneId": "%3", "sessionManagerId": "sm-1", "desktopId": null, "tags": ["team:refactor"] },
+      "data": { "exitCode": 0 }, "cause": null },
+    { "v": 1, "id": "e-3f2a9c01-42", "at": 1764400000100,
+      "source": { "daemonInstanceId": "3f2a9c01-aaaa-bbbb-cccc-000000000000", "machine": "buildhost3" },
+      "type": "process.state",
+      "subject": { "processId": "p-8", "paneId": "%4", "sessionManagerId": "sm-1", "desktopId": "d-1", "tags": null },
+      "data": { "from": "working", "to": "needs-input", "evidence": "Approve the migration?" }, "cause": null },
+    { "v": 1, "id": "e-3f2a9c01-43", "at": 1764400000200,
+      "source": { "daemonInstanceId": "3f2a9c01-aaaa-bbbb-cccc-000000000000", "machine": "buildhost3" },
+      "type": "custom",
+      "subject": { "processId": "p-8", "paneId": "%4", "sessionManagerId": null, "desktopId": null },
+      "data": { "name": "build.done", "payload": { "ok": true } } }
+  ]
+}
