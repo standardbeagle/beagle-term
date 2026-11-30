@@ -329,3 +329,146 @@ func TestInterview_ARankTheUserAddedTo_ComesBackLabelled_AndJunkIsDropped(t *tes
 		t.Fatalf("added %v accepted %v", a["added"], a["acceptedRecommendation"])
 	}
 }
+
+func TestInterviewQuestions_BucketsAndPickOrder_AreCheckedNow(t *testing.T) {
+	qs, err := normalizeQuestions(mustJSON(t, `[
+	  {"id":"scope","title":"Sort the scope","kind":"buckets","buckets":["Must",{"id":"wont","label":"Won't"}],
+	   "options":[{"id":"auth","label":"Auth","bucket":"b1"},{"id":"sso","label":"SSO","bucket":"wont"},"Audit log"]},
+	  {"id":"top","title":"Pick your top two, in order","kind":"pickorder","max":2,
+	   "options":[{"id":"a","label":"A","recommended":true},{"id":"b","label":"B"},{"id":"c","label":"C","recommended":true}]}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := qs[0]
+	if bl := b["buckets"].([]any); bl[0].(map[string]any)["id"] != "b1" || bl[1].(map[string]any)["label"] != "Won't" {
+		t.Fatalf("buckets are normalised: %v", bl)
+	}
+	rec := b["recommended"].(map[string]any)
+	if fmt.Sprint(rec["b1"]) != "[auth]" || fmt.Sprint(rec["wont"]) != "[sso]" {
+		t.Fatalf("an item's bucket is the recommendation: %v", rec)
+	}
+	if _, has := b["options"].([]any)[0].(map[string]any)["bucket"]; has {
+		t.Fatal("the bucket hint moves into recommended")
+	}
+	p := qs[1]
+	if p["min"] != 1.0 || p["max"] != 2.0 || fmt.Sprint(p["recommended"]) != "[a c]" {
+		t.Fatalf("pickorder defaults: min %v max %v rec %v", p["min"], p["max"], p["recommended"])
+	}
+
+	for bad, want := range map[string]string{
+		`[{"title":"x","kind":"buckets","buckets":["only"],"options":["a"]}]`:                                   "2 to 6 buckets",
+		`[{"title":"x","kind":"buckets","buckets":["A","B"],"options":[]}]`:                                     "1 to 24",
+		`[{"title":"x","kind":"buckets","buckets":["A","B"],"options":[{"label":"a","bucket":"zz"}]}]`:          "not one of the buckets",
+		`[{"title":"x","kind":"buckets","buckets":["A","B"],"options":["a"],"recommended":{"b1":["o1","o1"]}}]`: "placed twice",
+		`[{"title":"x","kind":"pickorder","options":["a","b"],"min":3}]`:                                        "min <= max",
+		`[{"title":"x","kind":"pickorder","options":["a","b","c"],"max":1,"recommended":["o1","o2"]}]`:          "between min and max",
+		`[{"title":"x","kind":"pickorder","options":["a","b"],"recommended":["o1","o1"]}]`:                      "twice",
+	} {
+		if _, err := normalizeQuestions(mustJSON(t, bad)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want an error about %q, got %v", bad, want, err)
+		}
+	}
+}
+
+func TestInterview_BucketsAndPickOrderAnswers_ComeBackLabelled(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p1")
+	qs := `[{"id":"scope","title":"Sort the scope","kind":"buckets","buckets":[{"id":"must","label":"Must"},{"id":"wont","label":"Won't"}],
+	   "options":[{"id":"auth","label":"Auth","bucket":"must"},{"id":"sso","label":"SSO","bucket":"wont"},{"id":"log","label":"Audit log"}]},
+	  {"id":"top","title":"Top two","kind":"pickorder","max":2,"options":["A","B","C"],"recommended":["o3","o1"]}]`
+	c := &fakeCaller{answers: map[string][]string{
+		"surface.list": {`{"surfaces":[]}`},
+		"surface.waitEvent": {`{"events":[]}`, answerEvent(1, `{
+		  "scope":{"buckets":{"must":["auth","added-1","bogus"],"wont":["sso","auth"]},"added":[{"id":"added-1","label":"Billing"}]},
+		  "top":{"order":["o3","o1"]}}`)},
+	}}
+	res, err := runInterview(c, interviewRequest{Questions: mustJSON(t, qs)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := res["answers"].([]any)
+	scope := a[0].(map[string]any)
+	if fmt.Sprint(scope["buckets"]) != "map[must:[auth added-1] wont:[sso]]" {
+		t.Fatalf("buckets: %v", scope["buckets"])
+	}
+	if fmt.Sprint(scope["labels"]) != "map[must:[Auth Billing] wont:[SSO]]" || fmt.Sprint(scope["added"]) != "[Billing]" {
+		t.Fatalf("labels %v added %v", scope["labels"], scope["added"])
+	}
+	if fmt.Sprint(scope["unplaced"]) != "[Audit log]" || scope["acceptedRecommendation"] == true {
+		t.Fatalf("unplaced %v accepted %v", scope["unplaced"], scope["acceptedRecommendation"])
+	}
+	top := a[1].(map[string]any)
+	if fmt.Sprint(top["labels"]) != "[C A]" || top["acceptedRecommendation"] != true {
+		t.Fatalf("pickorder: %v", top)
+	}
+	if text := res["text"].(string); !strings.Contains(text, "Sort the scope: Must: Auth, Billing; Won't: SSO") ||
+		!strings.Contains(text, "Top two: C > A (recommended)") {
+		t.Fatalf("decision lines: %q", text)
+	}
+}
+
+func TestInterview_SendWhatIAnswered_SkipsComeBackToAskLater_WithTimesAndAHint(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p1")
+	c := &fakeCaller{answers: map[string][]string{
+		"surface.list": {`{"surfaces":[]}`},
+		"surface.waitEvent": {`{"events":[]}`, `{"events":[{"type":"action","actionId":"answer","values":{"round":1,"partial":true,
+		  "answers":{"store":{"choice":"sqlite","seconds":40.4},"q2":{"skipped":true,"seconds":3}}}}]}`},
+	}}
+	res, err := runInterview(c, interviewRequest{Questions: mustJSON(t, twoQuestions)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["status"] != "answered" || fmt.Sprint(res["skipped"]) != "[q2]" {
+		t.Fatalf("status %v skipped %v", res["status"], res["skipped"])
+	}
+	a := res["answers"].([]any)
+	if first := a[0].(map[string]any); first["seconds"] != 40.0 {
+		t.Fatalf("seconds: %v", first["seconds"])
+	}
+	if second := a[1].(map[string]any); second["skipped"] != true || second["unanswered"] != nil {
+		t.Fatalf("skipped answer: %v", second)
+	}
+	// One answered, one skipped: the next round holds no more than the user got through (at least 2).
+	if res["nextRoundHint"] != 2 {
+		t.Fatalf("nextRoundHint %v", res["nextRoundHint"])
+	}
+	if h := c.last("surface.update")["data"].(map[string]any)["history"].([]any); len(h) != 1 {
+		t.Fatalf("a skipped question is not a decision: %v", h)
+	}
+	if !strings.Contains(res["text"].(string), "(skipped, ask again later)") {
+		t.Fatalf("text: %q", res["text"])
+	}
+}
+
+func TestNextRoundHint_IsTwoMinutesOfAttention_CappedBySkips(t *testing.T) {
+	ans := func(specs ...string) []any {
+		var out []any
+		for _, s := range specs {
+			m := map[string]any{}
+			if s == "skip" {
+				m["skipped"] = true
+			} else if s != "" {
+				var v float64
+				fmt.Sscan(s, &v)
+				m["seconds"] = v
+			}
+			out = append(out, m)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name string
+		in   []any
+		want int
+	}{
+		{"quick answers ask for more", ans("10", "12", "14", "12"), 8},
+		{"slow answers ask for fewer", ans("60", "60", "60"), 2},
+		{"forty seconds each is three", ans("40", "40", "40", "40", "40"), 3},
+		{"skips cap the hint at what was answered", ans("10", "10", "10", "skip", "skip"), 3},
+		{"no timings: one more than asked", ans("", "", ""), 4},
+		{"everything skipped: the floor", ans("skip", "skip"), 2},
+	} {
+		if got := nextRoundHint(tc.in); got != tc.want {
+			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
