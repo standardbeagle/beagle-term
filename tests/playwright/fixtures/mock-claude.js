@@ -155,6 +155,19 @@ function onUserMessage(content) {
   } else if (hostPrompts && content === '/ask') {
     askHost('question', 'AskUserQuestion', { questions: [{ question: 'Which color?', header: 'Color',
       options: [{ label: 'red', description: '' }, { label: 'blue', description: '' }], multiSelect: false }] });
+  } else if (content.startsWith('/run ')) {
+    // `/run {"cmd":[exe, ...args],"stdin":"..."}`: runs a program AS this chat's process (it inherits
+    // BEAGLE_PROCESS_ID and its token), the way the real CLI's Bash tool would, and answers with its
+    // exit code and output once it ends. Lets a spec have the chat's own agent post a surface.
+    let spec;
+    try { spec = JSON.parse(content.slice(5)); } catch (e) { emitResponse(String(e), 'RUN error: '); turnOpen = false; return; }
+    const child = require('child_process').spawn(spec.cmd[0], spec.cmd.slice(1), { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    child.on('error', (e) => { out += String(e); });
+    child.on('close', (code) => { emitResponse(`exit=${code} ${out.trim()}`, 'RUN: '); turnOpen = false; });
+    child.stdin.end(spec.stdin || '');
   } else if (content === '/hang') {
     emitText('Working on it...', null);
   } else {

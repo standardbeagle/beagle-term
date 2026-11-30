@@ -16,6 +16,7 @@
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { startPendingAttempt } from '$lib/stores/agent-attempt';
   import type { Snippet } from 'svelte';
+  import SurfaceStrip from './surfaces/SurfaceStrip.svelte';
 
   /** Provider display configuration. */
   export interface AiChatProviderConfig {
@@ -70,6 +71,11 @@
      * Providers that do not report tool calls simply never create such messages.
      */
     toolBatch?: Snippet<[string]>;
+    /**
+     * The daemon process the agent runs as, when the chat has one (/claude): what that agent posts —
+     * an interview round, a plan to approve — is drawn above the transcript, as above a terminal.
+     */
+    surfaceOwner?: string | null;
     /** Extra content in header-left (model selector). */
     headerExtra?: Snippet;
     /** Extra content in header-right before background/close buttons (abort button). */
@@ -118,7 +124,7 @@
   }
 
   let {
-    session, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
+    session, surfaceOwner = null, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
     inputEnabledDuringProcessing = false, processingPlaceholder,
     desktopId,
     onClose, onBackground, onInsertCommand,
@@ -664,6 +670,8 @@
       Formatting is unavailable ({markdownRenderer.error}); replies are shown as plain text.
     </div>
   {/if}
+
+  {#if surfaceOwner}<SurfaceStrip processId={surfaceOwner} />{/if}
 
   <div class="messages" bind:this={messagesRef}>
     {#each session.messages as message (message.id)}

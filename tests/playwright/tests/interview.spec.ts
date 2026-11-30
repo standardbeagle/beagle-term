@@ -21,7 +21,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, textarea, tabs, addDesktop, isWindows } from '../fixtures';
+import { closeAllSessions, textarea, tabs, addDesktop, isWindows, claudeChat, chatHeader } from '../fixtures';
 
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
@@ -52,14 +52,19 @@ function readJson(path: string): Record<string, unknown> | null {
   try { return text ? JSON.parse(text) : null; } catch { return null; }
 }
 
+function buildCli(token: string): { dir: string; bc: string } {
+  const dir = mkdtempSync(join(tmpdir(), `beagle-interview-e2e-${token}-`));
+  const bc = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
+  execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
+  return { dir, bc };
+}
+
 test.describe('interview', () => {
   test.setTimeout(300_000);
 
   test('a tile asks, the page above it is answered, and the answers reach the waiting command', async ({ browser }) => {
     const token = randomUUID().slice(0, 8);
-    const dir = mkdtempSync(join(tmpdir(), `beagle-interview-e2e-${token}-`));
-    const bc = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
-    execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
+    const { dir, bc } = buildCli(token);
 
     const questions = join(dir, 'round1.json');
     writeFileSync(questions, JSON.stringify([
@@ -189,6 +194,49 @@ test.describe('interview', () => {
       throw error;
     } finally {
       await context.close();
+      await closeAllSessions().catch(() => {});
+    }
+  });
+  test('a /claude chat asks, and the page is drawn above its transcript', async ({ page }) => {
+    const token = randomUUID().slice(0, 8);
+    const { bc } = buildCli(token);
+    const questions = JSON.stringify([{ id: 'pick', title: `Pick one ${token}`,
+      options: [{ id: 'a', label: 'Alpha', recommended: true }, { id: 'b', label: 'Beta' }] }]);
+
+    await closeAllSessions();
+    await page.goto('/?auto-session');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    await textarea(page).fill('/claude');
+    await textarea(page).press('Enter');
+    await expect(claudeChat(page)).toBeVisible({ timeout: 8_000 });
+    await expect(chatHeader(page), 'no init from the CLI (is BEAGLE_CLAUDE_PATH the mock?)')
+      .not.toContainText('Starting...', { timeout: 20_000 });
+    const chat = page.locator(`${active} .claude-layer`);
+    const input = chat.locator('.input-area textarea');
+    await expect(input).toBeEnabled({ timeout: 10_000 });
+
+    // The chat's own process asks (mock-claude's /run is the real CLI's Bash tool): the surface is
+    // owned by the chat's BEAGLE_PROCESS_ID, which no tile or terminal on the desktop has.
+    try {
+      await input.fill(`/run ${JSON.stringify({ cmd: [bc, 'interview', 'ask', `iv-${token}`, '--title', `Chat ${token}`,
+        '--questions', '-', '--wait', '120'], stdin: questions })}`);
+      await input.press('Enter');
+
+      const card = chat.locator(`[data-testid="surface-iv-${token}"]`);
+      await expect(card, 'the interview was not drawn in the chat that asked').toBeVisible({ timeout: 45_000 });
+      const frame = card.frameLocator('iframe');
+      await expect(frame.getByText(`Pick one ${token}`)).toBeVisible({ timeout: 15_000 });
+      await frame.getByRole('button', { name: 'Accept all recommendations' }).click();
+      await frame.getByRole('button', { name: 'Send answers' }).click();
+
+      // The answer reaches the agent: the program it ran printed it, and the chat shows that.
+      await expect(chat.locator('.messages')).toContainText('"status": "answered"', { timeout: 60_000 });
+      await expect(chat.locator('.messages')).toContainText('"choice": "a"');
+    } catch (error) {
+      const msgs = await chat.locator('.messages').innerText().catch(() => '');
+      console.log(`[interview chat] messages:\n${msgs.slice(-2000)}`);
+      throw error;
+    } finally {
       await closeAllSessions().catch(() => {});
     }
   });

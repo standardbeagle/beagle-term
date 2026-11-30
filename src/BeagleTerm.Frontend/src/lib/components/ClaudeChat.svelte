@@ -298,6 +298,12 @@
   const controlsEnabled = $derived(controls !== null && !recovered);
 
   let processId: string | null = null;
+  /**
+   * The same id, reactive, for what the claude in this chat posts (an interview round, a plan to
+   * approve: surfaces are owned by its BEAGLE_PROCESS_ID). A plain mirror rather than making
+   * `processId` a $state: teardown reads `processId`, and a signal read there is the batch's old value.
+   */
+  let surfaceOwner = $state<string | null>(null);
 
   /**
    * True while what arrives on the pipe is HISTORY: a reattach's ring replay (a pipes process
@@ -946,7 +952,7 @@
 
     /** Binds this chat to its process: id, output stream, and the desktop linkage a reload uses. */
     function bindProcess(pid: string) {
-      processId = pid;
+      processId = pid; surfaceOwner = processId;
       lifecycle.adopt(pid);
 
       // Tell the backend which desktop owns this chat, so a reload can reattach rather than
@@ -1055,7 +1061,7 @@
       if (stuck && processId === stuck) {
         unsubProcessOutput?.();
         unsubProcessOutput = null;
-        processId = null;
+        processId = null; surfaceOwner = processId;
         // Already gone (it exited after the budget ran out): there is nothing left to kill.
         if (!lifecycle.gone) void closeClaudeProcess(stuck, sessionManagerId, { recovered: cliExited });
         lifecycle.unbind();
@@ -1070,7 +1076,7 @@
     if (attachProcessId && recovered) {
       // Not adopted, not attached: there is no process. The id is bound only so the close path
       // knows which stream and which record to forget; the session stays disconnected.
-      processId = attachProcessId;
+      processId = attachProcessId; surfaceOwner = processId;
       lifecycle.adopt(attachProcessId);
       if (!sess.sessionId) {
         flushSync(() => {
@@ -1083,7 +1089,7 @@
     } else if (sess.sessionId && sess.daemonRestarted) {
       // Remounted after the daemon restart took its CLI: shown as the casualty it is. Nothing is
       // rebound — the pipe is gone — but the id stays bound so the close discards its stream.
-      processId = sess.sessionId;
+      processId = sess.sessionId; surfaceOwner = processId;
       lifecycle.adopt(sess.sessionId);
       showDaemonRestarted(sess);
     } else if (sess.sessionId) {
@@ -1187,7 +1193,7 @@
         void closeClaudeProcess(payload.processId, sessionManagerId, { recovered: true });
         unsubProcessOutput?.();
         unsubProcessOutput = null;
-        processId = null;
+        processId = null; surfaceOwner = processId;
         lifecycle.unbind();
         // flushSync: unbinds from a WS handler — paint now.
         flushSync(() => {
@@ -1375,6 +1381,7 @@
 
 <AiChat
   {session}
+  {surfaceOwner}
   {reattachFailure}
   {recoveredNotice}
   {desktopId}
