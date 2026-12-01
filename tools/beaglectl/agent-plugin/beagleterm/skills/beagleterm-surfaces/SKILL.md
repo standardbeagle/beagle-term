@@ -41,6 +41,12 @@ For a choice, give one action per option. For free text, use a form; its fields 
 On `timeout` the question stays up, and `surface_wait_event {surface_id: "plan", wait_seconds: 600}`
 keeps waiting. Close it with `surface_close` once it is answered and no longer useful.
 
+A surface you wait on is a review: it is listed under its project and in the user's inbox until
+answered. An answer moves it to the project's archive (question and answer, kept across restarts);
+so does a dismissal, and a close or exit before the answer files it as withdrawn. Your answer
+arrives exactly as before. `beaglectl surface list --archived` lists the archive (newest first),
+`beaglectl surface archived <archiveId>` prints one entry with what it asked.
+
 ## Show results
 
 `surface_post {id, kind, data, title?, placement?, actions?}`. `placement` is `panel` (the default,

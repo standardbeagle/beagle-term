@@ -199,6 +199,13 @@ public sealed class SessionServer : IAsyncDisposable
     /// <c>SessionStore()</c> trap again; <c>TestHygieneInvariantTests.R7</c> keeps tests off the
     /// parameterless constructor.
     /// </summary>
+    /// <summary>The review archive (<c>reviews.db</c>) beside this daemon's other data; a test daemon's in its temp root.</summary>
+    private static Surfaces.ReviewArchive OpenReviewArchive(string? isolatedStateRoot)
+    {
+        var path = Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "reviews.db");
+        return new Surfaces.ReviewArchive(path, new DiskSpaceGuard(path, DiskSpaceGuard.FloorFromEnvironment(), "review archive writes"));
+    }
+
     internal static SessionServer CreateIsolatedForTests() =>
         new(Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
             $"remote-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}"));
@@ -230,7 +237,7 @@ public sealed class SessionServer : IAsyncDisposable
         _desktopHandler = new DesktopRpcHandler(new LayoutService(new SessionStore(Path.Combine(
             isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db")), msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
-        _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
+        _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve, archive: OpenReviewArchive(_isolatedStateRoot));
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
         _callers.NameOf = _processHandler.NameOf;
         _processHandler.ProcessGone = pid =>
@@ -247,6 +254,7 @@ public sealed class SessionServer : IAsyncDisposable
             AdoptCommandTerminal = _processHandler.AdoptCommandTerminal,
         };
         _processHandler.Repos = _smHandler.Repos;
+        _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
@@ -312,7 +320,7 @@ public sealed class SessionServer : IAsyncDisposable
         _desktopHandler = new DesktopRpcHandler(new LayoutService(new SessionStore(Path.Combine(
             _isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db")), msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
-        _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
+        _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve, archive: OpenReviewArchive(_isolatedStateRoot));
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
         _callers.NameOf = _processHandler.NameOf;
         _processHandler.ProcessGone = pid =>
@@ -329,6 +337,7 @@ public sealed class SessionServer : IAsyncDisposable
             AdoptCommandTerminal = _processHandler.AdoptCommandTerminal,
         };
         _processHandler.Repos = _smHandler.Repos;
+        _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);

@@ -122,6 +122,65 @@ frontend treats that host as having no surfaces.
 - GUIs subscribe per host with `surface.list {subscribe:true}` on every `sm:connected`. A client's
   subscription ends with its connection. On reconnect the GUI re-lists rather than trusting what it held.
 
+## Reviews: what waits on the user, and the archive of what was answered
+
+A **review** is a surface its emitter is waiting on: `surface.waitEvent {surfaceId, waitMs>0}` on a
+live surface marks it `review: {state:"pending", since, cwd, repo}` (`SurfaceRpcHandler.HandleWaitEvent`).
+`surface_ask`, `beaglectl surface ask`, interviews and `beaglectl docs` all wait this way, so they
+are all reviews. A surface nobody waits on — a pinned note, a progress bar — is not one. Consent
+questions the daemon posts itself are not reviews either. `since` is the first wait, kept across
+retried waits. `cwd` and `repo` are the asking terminal's (its pane's cwd, else its launch
+directory). The repo is resolved through the daemon's `RepoIdentityCache`, so a review files under
+the same project key the Projects lens uses.
+
+The daemon decides when a review ends and files it in its **archive** (`ReviewArchive`):
+
+| What happened | Outcome | Who |
+|---|---|---|
+| the user pressed an action (not `partial`) | `submitted`, with the action and values | `surface.action` |
+| the user closed it (`by:"user"`) | `dismissed` | `surface.close` |
+| the emitter closed it, or its terminal exited | `withdrawn` | `surface.close`, `OnProcessGone` |
+
+**Submit does not delete.** The surface stays in the store as `review.state:"submitted"`. The window
+leaves it off the strip. The emitter's event is unchanged. If the emitter then posts or updates the
+surface again, for example an interview's "thinking…" or its next round, the submitted mark is
+cleared, so the surface shows again. The next wait makes it pending again, and each answered round
+is its own archive entry. A press marks the review submitted atomically, under the store lock, so
+two presses file it once. An interview's upload chunks are sent with `partial:true` and do not
+count as an answer.
+
+**Dismissing archives.** A user's dismiss of a pending review is filed as `dismissed`, so the
+archive shows that a question was put and turned down. Closing a surface that was never pending
+files nothing.
+
+**Storage and bounds.** The archive lives in `reviews.db` in the daemon's data directory, on the host
+that ran the asking terminal. It uses SQLite in WAL mode, `synchronous=NORMAL` and no pooling. A
+frame's `data.html` is stored once per distinct page (SHA-256), so an interview's rounds share one
+copy of the page.
+
+The archive holds at most 1000 entries and 64 MB. Over either limit, the oldest entries go first,
+never the one being added. Each eviction is logged and announced as `surface.archiveRemoved
+{archiveIds, reason:"over-cap"}`. **Nothing is removed by age:** an answer is the record of a
+decision, and a count-and-byte bound already caps the file.
+
+Writes check `DiskSpaceGuard` first. If the file cannot be opened, the archive runs in memory, logs
+why and leaves the file untouched. A write that fails keeps the entry in memory as `saved:false`.
+The window shows "not saved" for it rather than losing it silently.
+
+**Wire.**
+- `surface.archiveList {limit?}` → `{entries, persistent, maxEntries}`. The entries are newest first and carry no `data`.
+- `surface.archiveGet {archiveId}` → `{entry}`, with `data` and its page put back. An unknown id is refused as `no-review`.
+- `surface.archived {entry}` and `surface.archiveRemoved` broadcast to subscribers. The GUI relays them host-wide as `surface:archived` / `surface:archiveRemoved`.
+- `surface:listArchive` / `surface:getArchived` are the window's relays.
+- From an agent: `beaglectl surface list --archived` and `beaglectl surface archived <id>`.
+
+**In the window.**
+- The **Inbox** lists each pending review under "To review": the title, "waiting for your answer", who asked, the desktop and project, and since when.
+- The **Projects** lens ends with **Reviews**, grouped by project key (else by folder). Each group shows its pending reviews and an "Archive" fold, newest first.
+- A pending row brings the asking desktop forward and focuses the panel. The panel expands, scrolls into view and flashes. The focus request is held in the surfaces store, so a card that mounts later still answers it.
+- An archived row opens an inline read-only view. It shows the question (a closed card with no actions; a frame page is not re-run, and an interview shows its question list) and the answer, relabelled by field label, question title and option label.
+- The archive is re-read from each host on `sm:connected`, so it survives a reload and a daemon restart.
+
 ## Apps
 
 - `beaglectl docs`: reviewing plans. `review <file>` posts the doc as a form (Approve / Request

@@ -23,6 +23,9 @@ const surfaceUsage = `beaglectl surface — show things beside this terminal and
   beaglectl surface close <id> [--owner <processId>]               Remove one; --owner: a surface left by a
                                     terminal that has exited (anyone may close those)
   beaglectl surface list                                            Every surface on this host (JSON)
+  beaglectl surface list --archived                                 Closed reviews on this host, newest first (JSON):
+                                    asked surfaces the user answered or dismissed, or their asker withdrew
+  beaglectl surface archived <archiveId>                            One closed review, with what it asked (JSON)
 
 Kinds: markdown table chart form list progress frame. "-" reads the text or JSON from stdin.
 Your surfaces are your terminal's: the daemon knows it from BEAGLE_PROCESS_TOKEN (outside a BeagleTerm
@@ -101,7 +104,23 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 
 	switch sub {
 	case "list", "ls":
-		raw, code := call("surface.list", map[string]any{})
+		method := "surface.list"
+		if hasFlag(args, "--archived") {
+			// Closed review panels on this host, newest first: what was asked and what became of it.
+			method = "surface.archiveList"
+		}
+		raw, code := call(method, map[string]any{})
+		if code != 0 {
+			return code
+		}
+		fmt.Fprintln(out, string(raw))
+		return 0
+
+	case "archived":
+		if len(args) != 1 {
+			return fail("usage: beaglectl surface archived <archiveId>")
+		}
+		raw, code := call("surface.archiveGet", map[string]any{"archiveId": args[0]})
 		if code != 0 {
 			return code
 		}

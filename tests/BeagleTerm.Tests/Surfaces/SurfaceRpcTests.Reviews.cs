@@ -1,0 +1,190 @@
+using System.Text.Json;
+using BeagleTerm.SessionServer.Surfaces;
+using Xunit;
+
+namespace BeagleTerm.Tests.Surfaces;
+
+/// <summary>
+/// Review panels: a surface its emitter waits on is pending (the daemon's mark, on the wire); the
+/// user's answer files it in the archive and takes it off the strip, without changing what the
+/// emitter receives; a dismissal or a withdrawal is filed too; a part of an answer is not an answer.
+/// </summary>
+public partial class SurfaceRpcTests
+{
+    private static async Task<Rig> RigWithAPendingReviewAsync(ReviewArchive? archive = null)
+    {
+        var rig = NewRig(archive: archive ?? new ReviewArchive(null));
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan", waitMs = 20 }));
+        return rig;
+    }
+
+    private static JsonElement Listed(JsonElement listReply) =>
+        Assert.Single(Result(listReply).GetProperty("surfaces").EnumerateArray());
+
+    [Fact]
+    public async Task APostedSurface_IsNotAReview_UntilItsEmitterWaitsOnIt()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Assert.Null(rig.Handler.Store.Get("p-agent", "plan")!.Review);
+        // A wait on nothing in particular is not waiting on THIS surface.
+        Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", waitMs = 20 }));
+        Assert.Null(rig.Handler.Store.Get("p-agent", "plan")!.Review);
+
+        Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan", waitMs = 20 }));
+        var review = rig.Handler.Store.Get("p-agent", "plan")!.Review!;
+        Assert.Equal(SurfaceReview.Pending, review.State);
+
+        var wire = Listed(await CallAsync(rig, rig.Gui, "surface.list", new { })).GetProperty("review");
+        Assert.Equal("pending", wire.GetProperty("state").GetString());
+        Assert.True(DateTime.TryParse(wire.GetProperty("since").GetString(), out _));
+    }
+
+    [Fact]
+    public async Task AWaitRetried_KeepsTheFirstMoment()
+    {
+        var rig = await RigWithAPendingReviewAsync();
+        var since = rig.Handler.Store.Get("p-agent", "plan")!.Review!.Since;
+        await Task.Delay(15);
+        Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan", waitMs = 20 }));
+        Assert.Equal(since, rig.Handler.Store.Get("p-agent", "plan")!.Review!.Since);
+    }
+
+    [Fact]
+    public async Task Submit_FilesTheQuestionAndTheAnswer_AndTheEmitterStillGetsIt()
+    {
+        var rig = await RigWithAPendingReviewAsync();
+        // A watching client (not the one pressing, whose own reply would share its sink with the broadcast).
+        Result(await CallAsync(rig, rig.Stranger, "surface.list", new { subscribe = true }));
+
+        var waiting = CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan", waitMs = 10_000 });
+        var reply = Result(await CallAsync(rig, rig.Gui, "surface.action", new
+        {
+            ownerProcessId = "p-agent", id = "plan", actionId = "reject", values = new { comment = "split commit 2" },
+        }));
+        var archiveId = reply.GetProperty("archiveId").GetString();
+        Assert.NotNull(archiveId);
+
+        // The emitter's answer is exactly what it always was.
+        var e = Assert.Single(Result(await waiting.WaitAsync(Bound)).GetProperty("events").EnumerateArray());
+        Assert.Equal("reject", e.GetProperty("actionId").GetString());
+        Assert.Equal("split commit 2", e.GetProperty("values").GetProperty("comment").GetString());
+
+        // Archived: question, answer, asker.
+        var entry = rig.Handler.Archive.Get(archiveId!)!;
+        Assert.Equal("submitted", entry.Outcome);
+        Assert.Equal("reject", entry.ActionId);
+        Assert.Equal("Request changes", entry.ActionLabel);
+        Assert.Equal("split commit 2", entry.Values!.Value.GetProperty("comment").GetString());
+        Assert.Equal("Plan: ship surfaces", entry.Title);
+        Assert.Contains("Daemon store", entry.Data.GetProperty("markdown").GetString());
+        Assert.Equal("claude", entry.EmitterName);
+
+        // Not deleted: still in the store, marked answered (off the strip), and announced.
+        Assert.Equal(SurfaceReview.Submitted, rig.Handler.Store.Get("p-agent", "plan")!.Review!.State);
+        var archived = await NotificationAsync(rig.Stranger, "surface.archived");
+        Assert.Equal(archiveId, archived.GetProperty("entry").GetProperty("archiveId").GetString());
+    }
+
+    [Fact]
+    public async Task ASecondPress_DoesNotFileItTwice()
+    {
+        var rig = await RigWithAPendingReviewAsync();
+        await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" });
+        var second = Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" }));
+        Assert.False(second.TryGetProperty("archiveId", out var id) && id.ValueKind == JsonValueKind.String);
+        Assert.Equal(1, rig.Handler.Archive.Count);
+    }
+
+    [Fact]
+    public async Task APartOfAnAnswer_IsDelivered_ButFilesNothing()
+    {
+        var rig = await RigWithAPendingReviewAsync();
+        var part = Result(await CallAsync(rig, rig.Gui, "surface.action",
+            new { ownerProcessId = "p-agent", id = "plan", actionId = "approve", partial = true }));
+        Assert.True(part.GetProperty("delivered").GetBoolean());
+        Assert.Equal(0, rig.Handler.Archive.Count);
+        Assert.Equal(SurfaceReview.Pending, rig.Handler.Store.Get("p-agent", "plan")!.Review!.State);
+    }
+
+    [Fact]
+    public async Task AnAnsweredReview_PublishedAgain_IsLiveAgain_AndItsNextWaitMakesItPending()
+    {
+        var rig = await RigWithAPendingReviewAsync();
+        await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" });
+
+        // An interview's "thinking…" or next round: something new to show, so it is back on the strip.
+        Result(await CallAsync(rig, rig.Cli, "surface.update", new { @as = "p-agent", id = "plan", data = new { markdown = "round 2" } }));
+        Assert.Null(rig.Handler.Store.Get("p-agent", "plan")!.Review);
+
+        Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan", waitMs = 20 }));
+        Assert.Equal(SurfaceReview.Pending, rig.Handler.Store.Get("p-agent", "plan")!.Review!.State);
+        await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" });
+        Assert.Equal(2, rig.Handler.Archive.Count);   // one entry per round answered
+    }
+
+    [Fact]
+    public async Task APendingReview_RedrawnByItsEmitter_StaysPending()
+    {
+        var rig = await RigWithAPendingReviewAsync();
+        Result(await CallAsync(rig, rig.Cli, "surface.update", new { @as = "p-agent", id = "plan", data = new { markdown = "# Plan v2" } }));
+        Assert.Equal(SurfaceReview.Pending, rig.Handler.Store.Get("p-agent", "plan")!.Review!.State);
+    }
+
+    [Fact]
+    public async Task Dismiss_FilesItAsDismissed()
+    {
+        var rig = await RigWithAPendingReviewAsync();
+        Result(await CallAsync(rig, rig.Gui, "surface.close", new { ownerProcessId = "p-agent", id = "plan", by = "user" }));
+        var entry = Assert.Single(rig.Handler.Archive.List());
+        Assert.Equal("dismissed", entry.Outcome);
+        Assert.Null(entry.ActionId);
+    }
+
+    [Fact]
+    public async Task ClosingASurfaceNobodyWaitedOn_FilesNothing()
+    {
+        var rig = NewRig(archive: new ReviewArchive(null));
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Result(await CallAsync(rig, rig.Gui, "surface.close", new { ownerProcessId = "p-agent", id = "plan", by = "user" }));
+        Assert.Equal(0, rig.Handler.Archive.Count);
+    }
+
+    [Fact]
+    public async Task TheEmitterClosingIt_OrExiting_FilesItAsWithdrawn()
+    {
+        var rig = await RigWithAPendingReviewAsync();
+        Result(await CallAsync(rig, rig.Cli, "surface.close", new { @as = "p-agent", id = "plan" }));
+        Assert.Equal("withdrawn", Assert.Single(rig.Handler.Archive.List()).Outcome);
+
+        var exited = await RigWithAPendingReviewAsync();
+        exited.Processes.ProcessGone!("p-agent");
+        Assert.Equal("withdrawn", Assert.Single(exited.Handler.Archive.List()).Outcome);
+        Assert.Null(exited.Handler.Store.Get("p-agent", "plan")?.Review);
+    }
+
+    [Fact]
+    public async Task ArchiveList_AndGet_AnswerAnyClient_NewestFirst()
+    {
+        var rig = await RigWithAPendingReviewAsync();
+        await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" });
+
+        var list = Result(await CallAsync(rig, rig.Cli, "surface.archiveList", new { }));
+        var row = Assert.Single(list.GetProperty("entries").EnumerateArray());
+        Assert.Equal("submitted", row.GetProperty("outcome").GetString());
+        Assert.False(row.TryGetProperty("data", out var d) && d.ValueKind != JsonValueKind.Null);   // the list carries no content
+
+        var id = row.GetProperty("archiveId").GetString();
+        var full = Result(await CallAsync(rig, rig.Stranger, "surface.archiveGet", new { archiveId = id })).GetProperty("entry");
+        Assert.Contains("Daemon store", full.GetProperty("data").GetProperty("markdown").GetString());
+        Assert.Equal("no-review", Reason(await CallAsync(rig, rig.Cli, "surface.archiveGet", new { archiveId = "rv-nope" })));
+    }
+
+    [Fact]
+    public void TheArchiveRpcs_HaveADispatchPolicy()
+    {
+        Assert.True(BeagleTerm.SessionServer.DispatchOrdering.HasPolicy("surface.archiveList"));
+        Assert.True(BeagleTerm.SessionServer.DispatchOrdering.HasPolicy("surface.archiveGet"));
+    }
+}

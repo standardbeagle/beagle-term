@@ -60,26 +60,134 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     /// <summary>Asks the user in the window, on a surface of the terminal concerned (<see cref="OwnershipGuard"/>).</summary>
     internal UserConsent Consent { get; }
 
-    public SurfaceRpcHandler(Func<string, MessageRpcHandler.Peer?> resolve, SurfaceStore? store = null)
+    /// <summary>Closed review panels (<see cref="ReviewArchive"/>): answered, dismissed or withdrawn.</summary>
+    internal ReviewArchive Archive { get; }
+
+    /// <summary>The repository a directory is in (the daemon's shared cache when wired). Never throws.</summary>
+    internal Func<string?, BeagleTerm.Capabilities.RepoIdentity> ResolveRepo { get; set; } = SafeResolve;
+
+    public SurfaceRpcHandler(Func<string, MessageRpcHandler.Peer?> resolve, SurfaceStore? store = null,
+        ReviewArchive? archive = null)
     {
         _resolve = resolve;
         Store = store ?? new SurfaceStore();
+        Archive = archive ?? new ReviewArchive(null);
         Consent = new UserConsent(Store);
         Store.Changed = r => Broadcast("surface.changed", new { surface = Wire(r) });
         Store.Removed = (owner, id, reason) => Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
+        Archive.Evicted = (ids, reason) => Broadcast("surface.archiveRemoved", new { archiveIds = ids, reason });
         Register("surface.post", HandlePost);
         Register("surface.update", HandleUpdate);
         Register("surface.close", HandleClose);
         Register("surface.list", HandleList);
         Register("surface.action", HandleAction);
         Register("surface.waitEvent", HandleWaitEvent);
+        Register("surface.archiveList", HandleArchiveList);
+        Register("surface.archiveGet", HandleArchiveGet);
+    }
+
+    private static BeagleTerm.Capabilities.RepoIdentity SafeResolve(string? cwd)
+    {
+        try { return Capabilities.RepoIdentityResolver.Resolve(cwd); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"surface: repo identity read failed ({ex.GetType().Name})");
+            return BeagleTerm.Capabilities.RepoIdentity.Failed;
+        }
     }
 
     /// <summary>The owner process has gone (exit or prune). Wired from <see cref="ProcessRpcHandler.ProcessGone"/>.</summary>
     internal void OnProcessGone(string processId)
     {
         Consent.ForgetProcess(processId);
+        // A question its asker can no longer take an answer to: kept, as withdrawn, before the store drops it.
+        foreach (var r in Store.List().Where(r => r.OwnerProcessId == processId)) ArchiveReview(r, "withdrawn", null, null);
         Store.OwnerGone(processId);
+    }
+
+    // ---- reviews ------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Files <paramref name="r"/> in the archive when it is a pending review. The one place an entry
+    /// is made, for every way a review ends: <c>submitted</c> (the user answered), <c>dismissed</c>
+    /// (the user closed it unanswered), <c>withdrawn</c> (the emitter closed it, or exited, first).
+    /// </summary>
+    private ReviewEntry? ArchiveReview(SurfaceRecord r, string outcome, string? actionId, JsonElement? values)
+    {
+        if (r.Review is not { State: SurfaceReview.Pending } review || UserConsent.IsConsent(r)) return null;
+        var label = actionId is null ? null : r.Actions.FirstOrDefault(a => a.Id == actionId)?.Label;
+        var entry = Archive.Add(new ReviewEntry(ReviewArchive.NewId(), r.Id, r.OwnerProcessId, r.Emitter.Name,
+            r.Emitter.PaneId, r.Kind, r.Title, outcome, actionId, label, values?.Clone(), r.Data, review.Cwd, review.Repo,
+            review.Since, DateTime.UtcNow));
+        ServerLog.Log($"surface: review {r.OwnerProcessId}/{r.Id} {outcome} → archive {entry.ArchiveId}{(entry.Saved ? "" : " (memory only)")}");
+        Broadcast("surface.archived", new { entry = ArchiveWire(entry, withData: false) });
+        return entry;
+    }
+
+    private SurfaceReview NewReview(MessageRpcHandler.Peer owner)
+    {
+        var cwd = CwdOf(owner);
+        BeagleTerm.Capabilities.RepoIdentity? repo = null;
+        if (cwd is not null)
+        {
+            try { repo = ResolveRepo(cwd); }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"surface: repo identity read for a review failed ({ex.GetType().Name})");
+                repo = BeagleTerm.Capabilities.RepoIdentity.Failed;
+            }
+        }
+        return new SurfaceReview(SurfaceReview.Pending, DateTime.UtcNow, cwd, repo);
+    }
+
+    /// <summary>Where a terminal is now: its pane's cwd (kept current), else where it was started.</summary>
+    private static string? CwdOf(MessageRpcHandler.Peer owner) => owner.Pane?.Cwd ?? owner.Process.LaunchCwd;
+
+    internal static object ArchiveWire(ReviewEntry e, bool withData) => new
+    {
+        archiveId = e.ArchiveId,
+        id = e.SurfaceId,
+        ownerProcessId = e.OwnerProcessId,
+        emitter = new { processId = e.OwnerProcessId, name = e.EmitterName, paneId = e.PaneId },
+        kind = e.Kind,
+        title = e.Title,
+        outcome = e.Outcome,
+        actionId = e.ActionId,
+        actionLabel = e.ActionLabel,
+        values = e.Values,
+        data = withData ? e.Data : (JsonElement?)null,
+        cwd = e.Cwd,
+        repo = e.Repo,
+        askedAt = e.AskedAt.ToString("O"),
+        closedAt = e.ClosedAt.ToString("O"),
+        saved = e.Saved,
+    };
+
+    /// <summary>
+    /// <c>surface.archiveList {limit?}</c>: closed reviews, newest first, without the question's
+    /// content (fetch one with <c>surface.archiveGet</c>). Read-only; any authenticated client.
+    /// </summary>
+    private async Task HandleArchiveList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var limit = Math.Clamp(GetIntParam(request, "limit") ?? ReviewArchive.MaxEntries, 1, ReviewArchive.MaxEntries);
+        await client.ReplyAsync(request, new
+        {
+            entries = Archive.List(limit).Select(e => ArchiveWire(e, withData: false)).ToArray(),
+            persistent = Archive.IsPersistent,
+            maxEntries = ReviewArchive.MaxEntries,
+        }, ct);
+    }
+
+    /// <summary><c>surface.archiveGet {archiveId}</c>: one closed review with what it asked.</summary>
+    private async Task HandleArchiveGet(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var id = request.GetStringParam("archiveId");
+        if (!IsCleanId(id) || Archive.Get(id!) is not { } entry)
+        {
+            await RefuseAsync(client, request, new("No such review", new { reason = "no-review" }), ct);
+            return;
+        }
+        await client.ReplyAsync(request, new { entry = ArchiveWire(entry, withData: true) }, ct);
     }
 
     /// <summary>Clients subscribed to surface changes now (tests).</summary>
@@ -121,6 +229,9 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         state = r.State,
         seq = r.Seq,
         updatedAt = r.UpdatedAt.ToString("O"),
+        review = r.Review is { } v
+            ? new { state = v.State, since = v.Since.ToString("O"), cwd = v.Cwd, repo = v.Repo }
+            : null,
     };
 
     private static object EventWire(SurfaceEvent e) => new
@@ -292,14 +403,14 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, bad, ct);
             return;
         }
-        var put = Store.Put(outcome.Record!);
+        var (put, stored) = Store.PutAndGet(outcome.Record!);
         if (PutRefusal(put) is { } refusal)
         {
             await RefuseAsync(client, request, refusal, ct);
             return;
         }
-        ServerLog.Log($"surface.post: {owner.Id}/{outcome.Record!.Id} kind={outcome.Record.Kind} placement={outcome.Record.Placement} bytes={outcome.Record.Bytes}");
-        await client.ReplyAsync(request, new { surface = Wire(outcome.Record) }, ct);
+        ServerLog.Log($"surface.post: {owner.Id}/{stored.Id} kind={stored.Kind} placement={stored.Placement} bytes={stored.Bytes}");
+        await client.ReplyAsync(request, new { surface = Wire(stored) }, ct);
     }
 
     /// <summary>
@@ -328,12 +439,13 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, bad, ct);
             return;
         }
-        if (PutRefusal(Store.Put(outcome.Record!)) is { } refusal)
+        var (put, stored) = Store.PutAndGet(outcome.Record!);
+        if (PutRefusal(put) is { } refusal)
         {
             await RefuseAsync(client, request, refusal, ct);
             return;
         }
-        await client.ReplyAsync(request, new { surface = Wire(outcome.Record!) }, ct);
+        await client.ReplyAsync(request, new { surface = Wire(stored) }, ct);
     }
 
     internal (SurfaceRecord? Record, Refusal? Refusal) Build(MessageRpcHandler.Peer owner, string carrier,
@@ -423,11 +535,14 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             await client.ReplyAsync(request, new { closed = true, id, ownerProcessId = ownerId }, ct);
             return;
         }
-        if (!IsCleanId(id) || !Store.Remove(ownerId, id!, reason))
+        var closing = IsCleanId(id) ? Store.Get(ownerId, id!) : null;
+        if (closing is null || !Store.Remove(ownerId, id!, reason))
         {
             await NoSurfaceAsync(client, request, ct);
             return;
         }
+        // A review closed unanswered is still a review: the user's dismissal, or its asker withdrawing it.
+        ArchiveReview(closing, byUser ? "dismissed" : "withdrawn", null, null);
         if (byUser) Store.Raise(ownerId, id!, "dismissed", null, null);
         else if (named is not null && ownerId == named && Store.IsOwnerGone(named))
             ServerLog.Log($"surface.close: {named}/{id} closed for its gone owner by client {client.Id[..Math.Min(8, client.Id.Length)]}");
@@ -512,7 +627,15 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             return;
         }
         ServerLog.Log($"surface.action: {ownerId}/{id} action={actionId}");
-        await client.ReplyAsync(request, new { delivered = true }, ct);
+        // The answer is the emitter's now. A pending review is filed and leaves the strip; a PART of
+        // an answer still being sent (an interview sketch's upload, `partial`) completes nothing.
+        var partial = request.GetParam("partial") is { ValueKind: JsonValueKind.True };
+        // Pending → submitted under the store's lock first, so two presses racing file it once.
+        string? archiveId = null;
+        if (!partial && Store.SetReview(ownerId, id!, r => r.Review is { State: SurfaceReview.Pending } rv
+                ? rv with { State = SurfaceReview.Submitted } : r.Review) is { } changed)
+            archiveId = ArchiveReview(changed.Before, "submitted", actionId, values)?.ArchiveId;
+        await client.ReplyAsync(request, new { delivered = true, archiveId }, ct);
     }
 
     private async Task HandleWaitEvent(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -532,6 +655,13 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             ? $"Waiting for your answer: {shown.Title ?? surfaceId}"
             : null;
         IReadOnlyList<SurfaceEvent> events = [];
+        // The same evidence makes it a review panel: pending until the user answers or closes it, and
+        // filed under the project its terminal is in now. A wait on a review already pending (a retry
+        // after a timeout) keeps its first moment and its project.
+        if (asks is not null && Store.Get(owner.Id, surfaceId!) is { } asked && !UserConsent.IsConsent(asked))
+            Store.SetReview(owner.Id, surfaceId!, r => r.Review is { State: SurfaceReview.Pending } pending
+                ? pending
+                : NewReview(owner));
         if (asks is not null) owner.Process.BeginUserWait(asks);
         try
         {

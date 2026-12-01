@@ -143,6 +143,48 @@ describe('ended surfaces', () => {
   });
 });
 
+describe('surfaces: reviews', () => {
+  beforeEach(() => {
+    surfaces.reset();
+    mockTryRequest.mockReset();
+  });
+
+  it('reads the review mark the daemon set', () => {
+    const s = parseSurface(wire('q', {
+      review: { state: 'pending', since: '2026-12-01T10:00:00Z', cwd: '/src/app' }
+    }), 'sm1');
+    expect(s?.review).toMatchObject({ state: 'pending', since: '2026-12-01T10:00:00Z', cwd: '/src/app' });
+    expect(parseSurface(wire('q', { review: { state: 'bogus', since: 'x' } }), 'sm1')?.review).toBeUndefined();
+  });
+
+  it('takes an answered review off the strip, and keeps a pending one on it', () => {
+    surfaces.changed({ sessionId: 'sm1', surface: wire('a', { placement: 'panel', review: { state: 'pending', since: 't' } }) });
+    surfaces.changed({ sessionId: 'sm1', surface: wire('b', { placement: 'panel', review: { state: 'submitted', since: 't' } }) });
+    expect(surfaces.forProcess('p1', 'panel').map((s) => s.id)).toEqual(['a']);
+    // Still held: answered is archived, not deleted.
+    expect(surfaces.all.map((s) => s.id).sort()).toEqual(['a', 'b']);
+  });
+
+  it('sends a part of an answer as partial, and a whole one without', async () => {
+    mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+    surfaces.changed({ sessionId: 'sm1', surface: wire('q') });
+    await surfaces.act(surfaces.get('sm1', 'p1', 'q')!, 'upload', { part: 1 }, { partial: true });
+    expect(mockTryRequest).toHaveBeenLastCalledWith('surface:action', expect.objectContaining({ actionId: 'upload', partial: true }));
+    await surfaces.act(surfaces.get('sm1', 'p1', 'q')!, 'approve');
+    expect(mockTryRequest.mock.lastCall?.[1]).not.toHaveProperty('partial');
+  });
+
+  it('holds a focus request until the card answers that one', () => {
+    surfaces.requestFocus({ ownerProcessId: 'p1', id: 'q' });
+    const req = surfaces.focusRequest!;
+    expect(req.key).toBe('p1\u001fq');
+    surfaces.clearFocus(req.at - 1);
+    expect(surfaces.focusRequest).not.toBeNull();
+    surfaces.clearFocus(req.at);
+    expect(surfaces.focusRequest).toBeNull();
+  });
+});
+
 describe('parseSurface', () => {
   it('reads an unknown effect as an event and an unknown placement as a panel', () => {
     const s = parseSurface(wire('x', { placement: 'everywhere', actions: [{ id: 'a', label: 'A', effect: { type: 'run' } }] }), 'sm1');

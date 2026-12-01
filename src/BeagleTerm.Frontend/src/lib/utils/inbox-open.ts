@@ -11,6 +11,7 @@ import { connectionStore } from '$lib/stores/connection.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
 import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
+import { surfaces } from '$lib/stores/surfaces.svelte';
 import type { InboxAct } from './inbox-items';
 import { openNode, type ChatSelector } from './rail-open';
 import { hostReconnect } from './connection-summary';
@@ -30,7 +31,7 @@ export interface InboxActContext {
 
 /** Whether the act moves the user to the work (and so should move focus there). */
 export function actGoes(act: InboxAct): boolean {
-  return act.act === 'open' || act.act === 'go-terminal' || act.act === 'answer-in-chat';
+  return act.act === 'open' || act.act === 'go-terminal' || act.act === 'answer-in-chat' || act.act === 'open-review';
 }
 
 export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void {
@@ -41,6 +42,13 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       // An ended turn's row is read by being opened.
       if (act.act === 'open' && act.settles) turnOutcomes.settle(act.settles);
       openNode(act.ref, ctx.chats);
+      if (!ctx.stay) ctx.focusWork?.();
+      return;
+    case 'open-review':
+      // Its terminal first (its desktop comes forward), then its card: expanded, scrolled to, flashed.
+      if (act.ref) openNode(act.ref, ctx.chats);
+      else ctx.say?.('Its terminal is not on an open desktop.');
+      surfaces.requestFocus({ ownerProcessId: act.ownerProcessId, id: act.surfaceId });
       if (!ctx.stay) ctx.focusWork?.();
       return;
     case 'show-dialog':
