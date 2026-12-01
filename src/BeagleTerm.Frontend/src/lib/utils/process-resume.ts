@@ -253,8 +253,63 @@ export function planRestart(commandLine: string, cwd: string | null | undefined,
   return { ok: true, run: restartInvocation(commandLine, cwd, rules) };
 }
 
-/** What a Restart did: started, or not, with the reason the user is shown in its place. */
-export type RestartResult = { ok: true } | { ok: false; message: string };
+/**
+ * What the marker offers when the start directory is not recorded and nothing could prove it: the
+ * user picks one. The refusal above stands for every AUTOMATED restart (a replace's casualties,
+ * restore) — nothing that runs unattended ever picks a directory. An explicit, visible, editable
+ * choice is not the silent wrong-project restart it guards against: the user sees where it will run.
+ */
+export const RESTART_CHOOSE_CWD =
+  'The directory this terminal was started in is not recorded. Choose where to run it: it starts in that directory, and a program like claude continues that directory\'s project.';
+
+/**
+ * What a Restart did: started, or not, with the reason the user is shown in its place. A refusal
+ * for want of a directory carries `chooseCwd`: the marker turns it into "Restart in…" with
+ * `suggested` (the owner shell's current directory, else the host's home) prefilled, and the
+ * restart is asked again with the user's choice. `message` is still the refusal, for a caller
+ * that cannot ask (an automated restart reports it as is).
+ */
+export type RestartResult =
+  | { ok: true }
+  | { ok: false; message: string; chooseCwd?: { suggested?: string } };
+
+/** A directory the user picked for a restart, explicitly, in the marker. */
+export interface RestartChoice {
+  cwd: string;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The Claude Code conversation an argv names, when it names exactly one: `--resume <id>`,
+ * `-r <id>`, `--resume=<id>`, `--session-id <id>`, or `claude attach <id>`. That id is what the
+ * host can map to the conversation's directory (`~/.claude/projects/<dir>/<id>.jsonl` records its
+ * `cwd`). Null for `--continue` or a bare `claude`: "the newest conversation of the directory" is
+ * a function OF the directory, so it cannot be turned back into one — and it is never guessed.
+ */
+export function claudeSessionIdIn(argv: readonly string[]): string | null {
+  const at = programIndex(argv);
+  if (at < 0 || programName(argv[at]) !== 'claude') return null;
+  const args = argv.slice(at + 1);
+  if (args[0] === 'attach' && args[1] && UUID.test(args[1])) return args[1];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') break;
+    if (a === '--resume' || a === '-r' || a === '--session-id') {
+      const v = args[i + 1];
+      if (v && UUID.test(v)) return v;
+      continue;
+    }
+    const eq = /^--(?:resume|session-id)=(.+)$/.exec(a);
+    if (eq && UUID.test(eq[1])) return eq[1];
+  }
+  return null;
+}
+
+/** The argv a record ran, or the typed line split, for reading what it names. */
+export function recordArgv(rec: Pick<RestartRecord, 'command' | 'argv'>): string[] {
+  return rec.argv && rec.argv.length > 0 ? [...rec.argv] : splitCommandLine(rec.command);
+}
 
 /** The parts of a recorded inline terminal a restart is planned from. */
 export interface RestartRecord {

@@ -45,6 +45,7 @@ internal sealed class PtyMessageHandler : IMessageHandler
         register("pty:detach", p => { HandlePtyDetach(p); return Task.CompletedTask; });
         register("pty:resolveCommand", HandlePtyResolveCommandAsync);
         register("pty:resolveLaunch", HandlePtyResolveLaunchAsync);
+        register("pty:recoverCwd", HandlePtyRecoverCwdAsync);
         register("pty:iframe:postMessage", HandlePtyIframePostMessageAsync);
         register("pty:iframe:release", p => { HandlePtyIframeRelease(p); return Task.CompletedTask; });
         register("session:rename", p => { HandleSessionRename(p); return Task.CompletedTask; });
@@ -210,6 +211,34 @@ internal sealed class PtyMessageHandler : IMessageHandler
         {
             DiagnosticLog.Log($"[PtyMessageHandler] HandlePtyResolveLaunch failed: {ex}");
             _sender.ReplyError("pty:resolveLaunch", ids, ErrorSanitizer.ForClient(ex));
+        }
+    }
+
+    /// <summary>
+    /// <c>pty:recoverCwd {sessionManagerId, claudeSessionId}</c> → <c>pty:recoverCwd:result {cwd}</c>:
+    /// where a lost terminal's claude conversation was started, proven by the session's host from
+    /// the conversation's own file (<c>procinfo.claudeSessionCwd</c>). <c>cwd</c> null means the host
+    /// could not prove one, and the restart asks the user instead.
+    /// </summary>
+    private async Task HandlePtyRecoverCwdAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var claudeSessionId = JsonPayload.String(payload, "claudeSessionId");
+        try
+        {
+            await HandlerYield.OffReadThread();
+            string? cwd = null;
+            if (!string.IsNullOrEmpty(claudeSessionId)
+                && await SessionContextResolution.ResolveBridgeAsync(_sessionContextManager, ids.RoutingSessionId) is { } bridge)
+            {
+                cwd = await new BeagleTerm.App.Capabilities.ProcessInfoProxy(bridge).ClaudeSessionCwdAsync(claudeSessionId);
+            }
+            _sender.Reply("pty:recoverCwd", ids, new Dictionary<string, object?> { ["cwd"] = cwd });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[PtyMessageHandler] HandlePtyRecoverCwd failed: {ex}");
+            _sender.ReplyError("pty:recoverCwd", ids, ErrorSanitizer.ForClient(ex));
         }
     }
 

@@ -13,9 +13,10 @@
  */
 
 import {
-  attachToBackgroundSession, backgroundSessionIn, planRecordedRestart,
-  type RestartInvocation, type RestartRecord, type RestartResult, type ResumeRule
+  attachToBackgroundSession, backgroundSessionIn, planRecordedRestart, recordArgv,
+  type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeRule
 } from '$lib/utils/process-resume';
+import { startCwdFor, type StartCwd, type StartCwdDeps } from './restart-cwd';
 import { onceInlinePtyExited, type InlinePtyExit } from './inline-pty-exits';
 import { resolveLaunch } from './launch';
 import { stripShellPrefix } from '$lib/utils/command-line';
@@ -38,6 +39,11 @@ export interface InlinePtyRestartDeps {
    * Defaults to the inline terminal's own hand-off (inline-pty-exits.ts).
    */
   onceExited?(executionId: string, listener: (exit: InlinePtyExit) => void): () => void;
+  /**
+   * How a record with no directory gets one (restart-cwd.ts): proven from the claude conversation
+   * its argv names, else asked of the user with a suggestion.
+   */
+  cwd?: StartCwdDeps;
 }
 
 /**
@@ -103,7 +109,9 @@ export function restartInlinePty(
   deps: InlinePtyRestartDeps,
   ownerProcessId: string,
   rec: RestartRecord,
-  sessionManagerId?: string
+  sessionManagerId?: string,
+  /** The directory the user picked in the marker's "Restart in…"; never passed by an automated restart. */
+  choice?: RestartChoice
 ): RestartResult | Promise<RestartResult> {
   const spawnRun = (run: RestartInvocation) => deps.spawn(ownerProcessId, run.label, {
     command: run.command,
@@ -112,22 +120,31 @@ export function restartInlinePty(
     ...(run.cwd ? { cwd: run.cwd } : {})
   });
 
-  const start = (resolvedArgv?: string[] | null): RestartResult => {
-    // In the directory it was started in, resumed the way its program resumes (claude
-    // --continue): a bare re-run in the fresh session's `~` was a different project.
-    const plan = planRecordedRestart(rec, deps.rules(), resolvedArgv);
-    if (!plan.ok) return plan;
-    const run = plan.run;
-    const id = spawnRun(run);
-    if (id) followBackgroundRefusal(id, run, spawnRun, deps.onceExited);
-    return id ? { ok: true } : { ok: false, message: RESTART_OWNER_GONE };
+  const withCwd = (where: StartCwd): RestartResult | Promise<RestartResult> => {
+    // No directory recorded, none proven, none chosen: refused, with the question the marker asks.
+    if (!where.ok) return where.refusal;
+    const placed: RestartRecord = { ...rec, cwd: where.cwd };
+
+    const start = (resolvedArgv?: string[] | null): RestartResult => {
+      // In the directory it was started in, resumed the way its program resumes (claude
+      // --continue): a bare re-run in the fresh session's `~` was a different project.
+      const plan = planRecordedRestart(placed, deps.rules(), resolvedArgv);
+      if (!plan.ok) return plan;
+      const run = plan.run;
+      const id = spawnRun(run);
+      if (id) followBackgroundRefusal(id, run, spawnRun, deps.onceExited);
+      return id ? { ok: true } : { ok: false, message: RESTART_OWNER_GONE };
+    };
+
+    // Nothing to resolve: argv recorded, or an empty line.
+    const line = stripShellPrefix(placed.command);
+    if ((placed.argv && placed.argv.length > 0) || line.length === 0) return start();
+    // A host that cannot answer is not a reason to refuse: the typed line runs, and a program the
+    // host does not have is reported on the new block by the daemon.
+    const resolve = deps.resolve ?? resolveLaunch;
+    return resolve(line, { sessionManagerId, cwd: where.cwd }).then((argv) => start(argv), () => start());
   };
 
-  // Nothing to resolve: argv recorded, a refusal coming anyway (no directory), or an empty line.
-  const line = stripShellPrefix(rec.command);
-  if ((rec.argv && rec.argv.length > 0) || !rec.cwd || line.length === 0) return start();
-  // A host that cannot answer is not a reason to refuse: the typed line runs, and a program the
-  // host does not have is reported on the new block by the daemon.
-  const resolve = deps.resolve ?? resolveLaunch;
-  return resolve(line, { sessionManagerId, cwd: rec.cwd }).then((argv) => start(argv), () => start());
+  const where = startCwdFor(rec.cwd, recordArgv(rec), sessionManagerId, choice, deps.cwd);
+  return where instanceof Promise ? where.then(withCwd) : withCwd(where);
 }

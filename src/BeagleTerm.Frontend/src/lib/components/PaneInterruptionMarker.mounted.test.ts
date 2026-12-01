@@ -15,13 +15,14 @@ const h = vi.hoisted(() => ({
   dismissLostSession: vi.fn(),
   dismissSession: vi.fn(),
   takeOverProcess: vi.fn(),
-  reason: 'daemon-restarted' as string
+  reason: 'daemon-restarted' as string,
+  needsCwd: false
 }));
 
 vi.mock('$lib/stores/interruptions.svelte', () => ({
   interruptions: {
     reasonFor: () => h.reason,
-    entryFor: () => ({ sessionManagerId: 'sm-1', restart: h.restart, holderClientId: 'client-other' }),
+    entryFor: () => ({ sessionManagerId: 'sm-1', restart: h.restart, restartNeedsCwd: () => h.needsCwd, holderClientId: 'client-other' }),
     dismissSession: (...a: unknown[]) => h.dismissSession(...a)
   },
   describeLostSession: () => 'The session server restarted; this terminal ended.'
@@ -96,6 +97,66 @@ describe('PaneInterruptionMarker Restart', () => {
     await clickRestart();
     expect(h.dismissLostSession).not.toHaveBeenCalled();
     expect(host!.querySelector('[data-testid="restart-failure"]')?.textContent).toContain('bridge down');
+  });
+
+  it('Dismiss retires the lost session through the store (tombstone, record, inbox, dock card)', async () => {
+    await click('dismiss-interruption');
+    expect(h.dismissLostSession).toHaveBeenCalledWith('p-1');
+  });
+});
+
+// A record from before rows carried `cwd`: Restart only ever said "Not restarted", and the user's
+// one way out was Dismiss, which gave up the conversation. Now the user picks the directory —
+// shown and editable, run only on confirm.
+describe('PaneInterruptionMarker Restart in…', () => {
+  const refusal = { ok: false, message: 'Not restarted: no directory.', chooseCwd: { suggested: '/home/u/proj' } };
+
+  beforeEach(async () => {
+    h.needsCwd = true;
+    await mountMarker('daemon-restarted');
+  });
+  afterEach(() => { h.needsCwd = false; });
+
+  const input = () => host!.querySelector('[data-testid="restart-cwd-input"]') as HTMLInputElement | null;
+
+  it('says it will ask, and asks instead of failing, prefilled with the suggestion', async () => {
+    expect(host!.querySelector('[data-testid="restart-interruption"]')?.textContent?.trim()).toBe('Restart in…');
+    h.restart.mockReturnValue(refusal);
+    await clickRestart();
+    expect(h.restart).toHaveBeenCalledWith('p-1');
+    expect(input()?.value).toBe('/home/u/proj');
+    expect(host!.querySelector('[data-testid="restart-failure"]')).toBeNull();
+    expect(h.dismissLostSession).not.toHaveBeenCalled();
+  });
+
+  it('runs only in the directory the user confirms, then settles the tombstone', async () => {
+    h.restart.mockReturnValueOnce(refusal).mockResolvedValueOnce({ ok: true });
+    await clickRestart();
+    const box = input()!;
+    box.value = '/srv/other';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    expect(h.restart).toHaveBeenCalledTimes(1);
+    await click('restart-cwd-confirm');
+    expect(h.restart).toHaveBeenLastCalledWith('p-1', { cwd: '/srv/other' });
+    expect(h.dismissLostSession).toHaveBeenCalledWith('p-1');
+  });
+
+  it('Cancel closes the choice and runs nothing', async () => {
+    h.restart.mockReturnValue(refusal);
+    await clickRestart();
+    await click('restart-cwd-cancel');
+    expect(input()).toBeNull();
+    expect(h.restart).toHaveBeenCalledTimes(1);
+    expect(host!.querySelector('[data-testid="restart-interruption"]')).not.toBeNull();
+  });
+
+  it('a restart refused in the chosen directory says why and keeps the tombstone', async () => {
+    h.restart.mockReturnValueOnce(refusal).mockResolvedValueOnce({ ok: false, message: 'Not restarted: the tab is gone.' });
+    await clickRestart();
+    await click('restart-cwd-confirm');
+    expect(host!.querySelector('[data-testid="restart-failure"]')?.textContent).toBe('Not restarted: the tab is gone.');
+    expect(h.dismissLostSession).not.toHaveBeenCalled();
   });
 });
 

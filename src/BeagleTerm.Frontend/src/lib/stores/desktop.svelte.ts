@@ -48,8 +48,9 @@ import { createTmuxPanes } from './tmux-panes';
 import { processSuspension } from './process-suspension.svelte';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
-import type { RestartRecord } from '$lib/utils/process-resume';
+import { recordArgv, type RestartChoice, type RestartRecord } from '$lib/utils/process-resume';
 import { restartInlinePty } from './inline-pty-restart';
+import { restartNeedsChoice, suggestRestartCwd } from './restart-cwd';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
@@ -722,11 +723,12 @@ function createDesktopStore() {
   // tab has usually replaced by the time Restart is clicked — the daemon restarted, and the tab
   // reconnected under a new one (the backend retires the old) — so the restart was asked of a
   // manager that no longer exists.
-  const restartInline = (ownerProcessId: string, rec: RestartRecord, sessionManagerId?: string) =>
+  const restartInline = (ownerProcessId: string, rec: RestartRecord, sessionManagerId?: string, choice?: RestartChoice) =>
     restartInlinePty({
       rules: () => settingsStore.effectiveResumeRules,
-      spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info)
-    }, ownerProcessId, rec, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId);
+      spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info),
+      cwd: { suggest: suggestRestartCwd }
+    }, ownerProcessId, rec, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId, choice);
   const restore = createDesktopRestore({
     ctx,
     exec,
@@ -739,6 +741,7 @@ function createDesktopStore() {
     forgetAgentSession,
     forgetInlinePtySession,
     restartInlinePty: restartInline,
+    restartCwd: { suggest: suggestRestartCwd },
     restorePaneLayout: (desktopId, payload) => panes.restore(desktopId, payload)
   });
 
@@ -1334,9 +1337,13 @@ function createDesktopStore() {
     completePtyExecution: (executionId, exitCode) => exec.completePtyExecution(executionId, exitCode, 'lost'),
     dropFromReverify: (sessionId) => restore.dropInlinePty(sessionId),
     forgetRecord: (sessionId) => forgetInlinePtySession(sessionId),
-    spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId) => {
+    spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId, choice) => {
       const rec = sessionId ? restore.recordedPty(sessionId) : undefined;
-      return restartInline(ownerProcessId, { command: commandLine, argv: rec?.argv, cwd: rec?.cwd }, sessionManagerId);
+      return restartInline(ownerProcessId, { command: commandLine, argv: rec?.argv, cwd: rec?.cwd }, sessionManagerId, choice);
+    },
+    restartNeedsCwd: (sessionId, commandLine) => {
+      const rec = restore.recordedPty(sessionId);
+      return restartNeedsChoice(rec?.cwd, recordArgv({ command: commandLine, argv: rec?.argv }));
     },
     removeBlock: (ownerProcessId, executionId) => exec.removeExecutions(ownerProcessId, (e) => e.id !== executionId)
   });

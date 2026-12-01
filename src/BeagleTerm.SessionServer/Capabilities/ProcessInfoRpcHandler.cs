@@ -27,6 +27,31 @@ internal sealed class ProcessInfoRpcHandler : CapabilityHandler
     public ProcessInfoRpcHandler()
     {
         Register(ProcessInfoCapabilityMethods.Sample, HandleSample);
+        Register(ProcessInfoCapabilityMethods.ClaudeSessionCwd, HandleClaudeSessionCwd);
+    }
+
+    /// <summary>Where the projects directory is read from; a test seam (never an env var in a test).</summary>
+    internal Func<string> ClaudeProjectsRoot { get; init; } = ClaudeSessionDirectory.DefaultProjectsRoot;
+
+    /// <summary>
+    /// <c>procinfo.claudeSessionCwd {sessionId}</c> → <c>{cwd, reason}</c>: the directory a claude
+    /// conversation was started in, from its own file on this host (<see cref="ClaudeSessionDirectory"/>).
+    /// </summary>
+    private async Task HandleClaudeSessionCwd(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+        var sessionId = request.GetParam("sessionId") is { ValueKind: JsonValueKind.String } s ? s.GetString() : null;
+        try
+        {
+            var root = ClaudeProjectsRoot();
+            var answer = await Task.Run(() => ClaudeSessionDirectory.Locate(root, sessionId), cancellationToken);
+            await client.WriteResponseAsync(request.Id, answer, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, ProcessInfoCapabilityMethods.ClaudeSessionCwd, ex,
+                cancellationToken);
+        }
     }
 
     private async Task HandleSample(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
