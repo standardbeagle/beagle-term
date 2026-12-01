@@ -17,6 +17,8 @@
   import FileTransferStatus from './FileTransferStatus.svelte';
   import FileInfoPanel from './FileInfoPanel.svelte';
   import type { FilePopovers } from './file-popovers.svelte';
+  import { INITIAL_ROWS } from './file-listing-state.svelte';
+  import { VIRTUAL_MIN_ROWS, covers, scrollParentOf, windowAround, windowFor, type RowWindow } from './row-window';
 
   interface Props {
     ls: FileListingState;
@@ -37,9 +39,61 @@
 
   const isTree = $derived(variant === 'tree');
   const allRows = $derived(ls.visibleRows);
-  const rows = $derived(allRows.length > ls.renderLimit ? allRows.slice(0, ls.renderLimit) : allRows);
 
-  $effect(() => { ls.growTo(allRows.length); });
+  // A big listing keeps only the rows near the viewport in the DOM (row-window.ts); a small one renders them
+  // all, grown in chunks after the first paint.
+  const virtual = $derived(allRows.length > VIRTUAL_MIN_ROWS);
+  let win = $state<RowWindow>({ start: 0, end: INITIAL_ROWS });
+  /** One row's height in px, measured from a rendered row; the spacers are sized with it. */
+  let rowH = $state(0);
+  // @ts-ignore bound via bind:this in template
+  let topSpacer = $state<HTMLDivElement>(undefined!);
+  const winStart = $derived(virtual ? Math.min(win.start, allRows.length) : 0);
+  const winEnd = $derived(virtual ? Math.min(win.end, allRows.length) : allRows.length);
+  const rows = $derived(
+    virtual ? allRows.slice(winStart, winEnd)
+    : allRows.length > ls.renderLimit ? allRows.slice(0, ls.renderLimit) : allRows
+  );
+
+  $effect(() => { if (!virtual) ls.growTo(allRows.length); });
+
+  /** Moves the window to what the scroller shows, when it has scrolled past the rendered part. */
+  function placeWindow() {
+    if (!virtual || !topSpacer || !treeEl) return;
+    if (!rowH) {
+      const r = treeEl.querySelector<HTMLElement>('.row[data-tree-row]');
+      const h = r?.getBoundingClientRect().height ?? 0;
+      if (h > 0) rowH = h;
+    }
+    const scroller = scrollParentOf(treeEl);
+    const view = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+    const total = allRows.length;
+    const wanted = windowFor(total, rowH, topSpacer.getBoundingClientRect().top, view.top, view.bottom);
+    if (!covers(win, wanted, total)) win = wanted;
+  }
+
+  let placeQueued = false;
+  function queuePlace() {
+    if (placeQueued) return;
+    placeQueued = true;
+    requestAnimationFrame(() => { placeQueued = false; placeWindow(); });
+  }
+
+  $effect(() => {
+    if (!virtual || !treeEl) return;
+    const scroller = scrollParentOf(treeEl);
+    const target: HTMLElement | Window = scroller ?? window;
+    target.addEventListener('scroll', queuePlace, { passive: true });
+    window.addEventListener('resize', queuePlace);
+    queuePlace();
+    return () => {
+      target.removeEventListener('scroll', queuePlace);
+      window.removeEventListener('resize', queuePlace);
+    };
+  });
+  // The listing grew (it streams) or re-sorted: the terminal may have followed it to the bottom without a scroll
+  // event reaching here first.
+  $effect(() => { if (virtual) { void allRows; queuePlace(); } });
 
   function actionsOf(e: FileEntry): ObjectActionDef[] {
     return rowActions.actionsFor(e.obj, isRemote);
@@ -80,7 +134,12 @@
     ls.focusedId = id;
     if (!id || !treeEl) return;
     const idx = allRows.findIndex((r) => r.entry.id === id);
-    if (idx >= ls.renderLimit) {
+    if (virtual) {
+      if (idx >= 0 && (idx < winStart || idx >= winEnd)) {
+        win = windowAround(idx, allRows.length);
+        flushSync();
+      }
+    } else if (idx >= ls.renderLimit) {
       ls.renderLimit = allRows.length;
       flushSync();
     }
@@ -192,6 +251,7 @@
     </div>
   {/if}
 
+  {#if virtual}<div class="fl-spacer" bind:this={topSpacer} style:height="{winStart * (rowH || 22)}px" aria-hidden="true"></div>{/if}
   {#each rows as row (row.entry.id)}
     {@const e = row.entry}
     {@const isExpanded = ls.expanded.has(e.id)}
@@ -283,7 +343,9 @@
     {/if}
   {/each}
 
-  {#if rows.length < allRows.length}
+  {#if virtual}
+    <div class="fl-spacer" style:height="{(allRows.length - winEnd) * (rowH || 22)}px" aria-hidden="true"></div>
+  {:else if rows.length < allRows.length}
     <div class="fl-more" aria-live="polite">… {allRows.length - rows.length} more</div>
   {/if}
 </div>
@@ -302,6 +364,7 @@
   .fl-long :global(.col-perms) { grid-column: 7; padding-left: 2ch; }
   .fl-long :global(.col-owner) { grid-column: 8; padding-left: 2ch; }
   .tree-root { padding: 1px 6px 0 calc(2.6em + 2px); }
+  .fl-spacer { flex: none; }
 
   /* Narrow panes drop the least important columns first: owner, then mode, then date. */
   @container file-listing (max-width: 640px) {

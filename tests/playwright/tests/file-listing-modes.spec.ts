@@ -254,3 +254,42 @@ test('a full-screen terminal hides the command bar instead of leaving it disable
   await page.keyboard.type('exit');
   await page.keyboard.press('Enter');
 });
+
+test('a big listing keeps only the rows near the screen; Home, End and scrolling reach every row', async ({ localPage: page }) => {
+  const n = 3000;
+  const listing = await openListing(page, [
+    `$d = Join-Path ([IO.Path]::GetTempPath()) ("flbig_" + "${randomUUID().slice(0, 8)}")`,
+    'New-Item -ItemType Directory -Path $d -Force | Out-Null',
+    `foreach ($i in 1..${n}) { [IO.File]::WriteAllText((Join-Path $d ('f{0:D5}.txt' -f $i)), '') }`,
+    'Get-ChildItem $d -File',
+  ].join('; '));
+  await setMode(listing, 'long');
+  await expect(listing.getByTestId('file-listing-summary')).toContainText(`${n}`, { timeout: 60_000 });
+
+  // Windowed (row-window.ts): a few hundred rows at most, never all of them, and the spacers keep the
+  // listing's full height so the terminal scrolls as if every row were there.
+  const rows = listing.locator('[data-tree-row]');
+  await expect.poll(() => rows.count()).toBeLessThan(600);
+  expect(await rows.count()).toBeGreaterThan(0);
+  const rowH = await rows.first().evaluate((el) => el.getBoundingClientRect().height);
+  const height = await listing.locator('.fl-long').evaluate((el) => el.getBoundingClientRect().height);
+  expect(height).toBeGreaterThan(rowH * n * 0.9);
+
+  // The keyboard reaches rows that were not rendered.
+  await rows.first().focus();
+  await page.keyboard.press('End');
+  await expect(page.locator(`${ACTIVE} [data-tree-row]:focus`)).toContainText(`f${String(n).padStart(5, '0')}.txt`);
+  await page.keyboard.press('Home');
+  await expect(page.locator(`${ACTIVE} [data-tree-row]:focus`)).toContainText('f00001.txt');
+
+  // So does scrolling: the middle of the listing renders once it is on screen.
+  const mid = `f${String(n / 2).padStart(5, '0')}.txt`;
+  await listing.locator('.fl-long').evaluate((el, at) => {
+    let p = el.parentElement;
+    while (p && !/(auto|scroll)/.test(getComputedStyle(p).overflowY)) p = p.parentElement;
+    if (!p) return;
+    const top = el.getBoundingClientRect().top - p.getBoundingClientRect().top;
+    p.scrollTop += top + el.getBoundingClientRect().height * at;
+  }, 0.5);
+  await expect(listing.locator('[data-tree-row]', { hasText: mid })).toBeInViewport({ timeout: 5_000 });
+});
