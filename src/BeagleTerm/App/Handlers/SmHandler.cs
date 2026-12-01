@@ -47,6 +47,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         _notificationRouter = new BridgeNotificationRouter(sender, new Dictionary<string, string>
         {
             ["sm.output"] = "sm:output",
+            ["sm.outputs"] = "sm:outputs",
             ["sm.object"] = "sm:object",
             ["sm.objects"] = "sm:objects",
             ["sm.error"] = "sm:exec:error",
@@ -228,6 +229,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // This GUI reads rows in batches (sm.objects → sm:objects); a daemon that does not know the flag ignores it
         // and sends sm.object per row, which is still forwarded.
         rpcParams["objectBatches"] = true;
+        // And its text in batches (sm.outputs → sm:outputs, OutputLineBatch); likewise ignored by an older daemon.
+        rpcParams["outputBatches"] = true;
 
         // `routePty: true` — the caller has not decided whether this command needs a terminal and
         // wants it decided here, in the same request (see ExecRouteAsync). Without it the command

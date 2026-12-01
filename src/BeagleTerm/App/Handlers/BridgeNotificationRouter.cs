@@ -304,7 +304,7 @@ internal sealed class BridgeNotificationRouter : IDisposable
     /// </summary>
     internal static readonly IReadOnlySet<string> HotMethods = new HashSet<string>(StringComparer.Ordinal)
     {
-        "sm.output", "sm.object", "sm.objects", "sm.error", "process.output",
+        "sm.output", "sm.outputs", "sm.object", "sm.objects", "sm.error", "process.output",
     };
 
     private readonly bool _fastPath;

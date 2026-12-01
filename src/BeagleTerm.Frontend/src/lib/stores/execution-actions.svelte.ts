@@ -36,6 +36,13 @@ interface SmOutputPayload {
   output: OutputBlock;
 }
 
+/** `sm:outputs` — a batch of an execution's lines, in order (the daemon's OutputLineBatch). */
+interface SmOutputsPayload {
+  sessionId: string;
+  executionId: string;
+  outputs: OutputBlock[];
+}
+
 
 interface SmObjectPayload {
   sessionId: string;
@@ -1178,6 +1185,19 @@ export function createExecutionActions(ctx: DesktopContext) {
         bufferOutput(processId, payload.executionId, [
           { type: 'text', block: payload.output }
         ]);
+      })
+    );
+
+    // sm:outputs — the same lines in batches: one frame is one place in the execution's order, held or buffered whole,
+    // as sm:objects is. `1..10000 | % { "line $_" }` used to be 10,000 sm:output frames on every hop.
+    unsubs.push(
+      on<SmOutputsPayload>('sm:outputs', function onSmOutputs(payload) {
+        if (!payload.executionId || !Array.isArray(payload.outputs) || payload.outputs.length === 0) return;
+        if (stops.isDismissed(payload.executionId)) return;
+        perfCommandFirstOutput(payload.executionId);
+        const processId = ctx.getExecutionProcess(payload.executionId);
+        if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmOutputs(payload));
+        bufferOutput(processId, payload.executionId, payload.outputs.map((block) => ({ type: 'text' as const, block })));
       })
     );
 

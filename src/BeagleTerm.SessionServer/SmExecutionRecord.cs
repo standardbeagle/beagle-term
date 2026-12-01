@@ -34,6 +34,23 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
     /// </summary>
     public ObjectRowBatch? Rows { get; set; }
 
+    /// <summary>
+    /// The execution's held text lines when its client asked for <c>sm.outputs</c> batches (<see cref="OutputLineBatch"/>);
+    /// null sends each line as its own <c>sm.output</c>. Under the report lock, like <see cref="Rows"/>.
+    /// </summary>
+    public OutputLineBatch? Lines { get; set; }
+
+    /// <summary>
+    /// Sends whatever is held — rows or lines; at most one of them holds anything, since adding to either flushes
+    /// the other first. Every other report about the execution, and its settlement, calls this first. Under the
+    /// report lock.
+    /// </summary>
+    public void FlushHeldLocked()
+    {
+        Rows?.FlushLocked();
+        Lines?.FlushLocked();
+    }
+
     /// <summary>The drain loop is about to run it. False: it was cancelled first and must not run.</summary>
     public bool TryStart() => Interlocked.CompareExchange(ref _phase, Running, Queued) == Queued;
 

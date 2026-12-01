@@ -9,7 +9,7 @@ import { attachPerf, longTasks, mark, waitForText, wireSummary, type LongTasks, 
  * Enter until the last item is on screen and until the prompt is idle, the page's long tasks meanwhile, and the
  * wire's frames by type.
  *
- *   text-N      N lines of string output (`1..N | % { "line $_" }`) — one `sm:output` per line?
+ *   text-N      N lines of string output (`1..N | % { "line $_" }`) — `sm:outputs` batches (was one `sm:output` a line)
  *   text-cap    3x the 10,000-record block cap: past it every flush drops the head of the block
  *   objects-N   N generic objects (ObjectTable, not the file listing)
  *   restore     reload after `ls` of N files: the desktop's timeline comes back through sm:getHistory
@@ -133,7 +133,15 @@ test.describe("output path performance", () => {
       const idleMs = Date.now() - t0;
       const earlier = await page.locator(`${active}.execution-block`, { hasText: "before-the-listing" }).count();
       note += earlier ? "; earlier block restored" : "; earlier block NOT restored";
+      // The daemon keeps a bounded number of rows per command (BEAGLE_CONSOLE_HISTORY_ROWS), and says so in the block.
+      const marked = await page.locator(`${active}.execution-block`, { hasText: "keeps the first" }).count();
+      note += marked ? "; truncation marked" : "; no truncation marker";
       rows.push({ scenario: "restore", shownMs, idleMs, longTasks: await longTasks(page), wire: wireSummary(wire), note });
+      // Recorded first, then held: a 10,000-row listing used to evict its own Command entry and everything before it,
+      // so the reload brought back neither.
+      expect(shownMs, "the listing comes back after a reload").toBeGreaterThan(0);
+      expect(earlier, "the block before the listing comes back too").toBeGreaterThan(0);
+      if (N > 2000) expect(marked, "a listing restored without all its rows says so").toBeGreaterThan(0);
     } finally { await ctx.close(); }
   });
 
