@@ -46,7 +46,14 @@ internal static class SessionEnvironmentLauncher
         var (program, rest) = SplitProgram(commandLine);
         if (SessionEnvironmentTickets.TokenFromProgramPath(program) is not { } token) return false;
 
-        exitCode = Run(token, rest, args);
+        try
+        {
+            exitCode = Run(token, rest, args);
+        }
+        finally
+        {
+            SessionEnvironmentTickets.ReleaseWindowsTicket(token);
+        }
         return true;
     }
 

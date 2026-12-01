@@ -14,9 +14,15 @@ namespace BeagleTerm.PowerShell;
 /// <para>
 /// <b>Windows:</b> a JSON file naming the target executable and the environment to start it
 /// with, read (and deleted) by the session server's launcher mode. The launcher learns which
-/// ticket is its own from its program path, <c>&lt;launcher dir&gt;\beagle-ticket-&lt;token&gt;\..\&lt;launcher exe&gt;</c>:
-/// Win32 resolves the <c>..</c> lexically (the ticket directory never exists), and the child's
-/// command line keeps the path as written.
+/// ticket is its own from its program path, <c>&lt;ticket dir&gt;\beagle-ticket-&lt;token&gt;\&lt;launcher exe&gt;</c>,
+/// where <c>beagle-ticket-&lt;token&gt;</c> is a directory junction to the launcher's own directory
+/// (so the apphost finds its assembly beside it), removed as the launcher takes the ticket.
+/// The path has to be one that is already canonical: ps-bash runs a program that a terminal-hosting
+/// runspace starts through <c>Invoke-BashNative</c>, which looks the path up again, and a lookup
+/// normalizes it. The first form, <c>&lt;launcher dir&gt;\beagle-ticket-&lt;token&gt;\..\&lt;launcher exe&gt;</c>,
+/// came back from that lookup as the bare launcher, which then ran with no ticket and printed its
+/// usage instead of the command. It remains the fallback where a junction cannot be made (a ticket
+/// directory not on NTFS): PowerShell's own native-command start keeps it as written.
 /// </para>
 /// <para>
 /// <b>Unix:</b> a self-deleting <c>sh</c> script that <c>exec</c>s <c>env</c> with the session's
@@ -92,6 +98,9 @@ internal static class SessionEnvironmentTickets
         var file = Path.Combine(Directory, token + ".json");
         File.WriteAllText(file, JsonSerializer.Serialize(ticket), new UTF8Encoding(false));
         var launcherDir = Path.GetDirectoryName(launcherPath)!;
+        var junction = Path.Combine(Directory, TicketMarker + token);
+        if (OperatingSystem.IsWindows() && WindowsJunction.TryCreate(junction, launcherDir))
+            return Path.Combine(junction, Path.GetFileName(launcherPath));
         return Path.Combine(launcherDir, TicketMarker + token, "..", Path.GetFileName(launcherPath));
     }
 
@@ -130,6 +139,16 @@ internal static class SessionEnvironmentTickets
         {
             try { File.Delete(file); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    /// <summary>
+    /// Removes a Windows ticket's junction. The launcher calls it last, once it no longer needs its
+    /// own directory: it was started through the junction, so that is where its runtime looks for
+    /// anything it has not loaded yet.
+    /// </summary>
+    internal static void ReleaseWindowsTicket(string token)
+    {
+        if (OperatingSystem.IsWindows()) WindowsJunction.TryRemove(Path.Combine(Directory, TicketMarker + token));
     }
 
     /// <summary>
@@ -197,6 +216,19 @@ internal static class SessionEnvironmentTickets
                     if (File.GetLastWriteTimeUtc(file) < cutoff) File.Delete(file);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            // A ticket's junction outlives it when its command never started. Removed as a link, never
+            // recursively, which would reach through it into the launcher's own directory.
+            if (OperatingSystem.IsWindows())
+            {
+                foreach (var dir in System.IO.Directory.EnumerateDirectories(Directory, TicketMarker + "*"))
+                {
+                    try
+                    {
+                        if (System.IO.Directory.GetLastWriteTimeUtc(dir) < cutoff) WindowsJunction.TryRemove(dir);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }

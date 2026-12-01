@@ -17,7 +17,7 @@ test.beforeEach(async ({ localPage }) => {
 
 test('xterm refits after viewport resize and remains interactive', async ({ localPage: page }) => {
   await page.setViewportSize({ width: 900, height: 600 });
-  await textarea(page).fill('/x pwsh');
+  await textarea(page).fill('/x pwsh -NoProfile');
   await textarea(page).press('Enter');
 
   await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
@@ -45,7 +45,7 @@ test('dragging the handle resizes the terminal and the height survives a desktop
 }) => {
   test.setTimeout(90_000);
 
-  await textarea(page).fill('/x pwsh');
+  await textarea(page).fill('/x pwsh -NoProfile');
   await textarea(page).press('Enter');
   await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
 
@@ -106,7 +106,7 @@ test('a running inline terminal fits its output instead of holding the full heig
 }) => {
   test.setTimeout(90_000);
 
-  await textarea(page).fill('/x pwsh');
+  await textarea(page).fill('/x pwsh -NoProfile');
   await textarea(page).press('Enter');
   await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
   await expect.poll(() => readXtermContent(page), { timeout: 20_000 }).toContain('PS ');

@@ -59,7 +59,10 @@ test('the divider resizes the panes, and the split and its width survive a reloa
   await expect(page.getByTestId('split-panes')).toBeVisible({ timeout: 5_000 });
 
   const handle = page.getByTestId('split-handle');
-  const widthOf = async (id: string) => (await page.getByTestId(id).boundingBox())!.width;
+  // Measure the pane's COLUMN: an unfocused pane may be drawn as a glance (live panes), its blocks
+  // hidden (display:none) so the pane itself has no box — the column is what the divider sizes.
+  const widthOf = async (id: string) =>
+    (await page.getByTestId('layout-pane').filter({ has: page.getByTestId(id) }).boundingBox())!.width;
   const before = await widthOf('pane-main');
   await handle.focus();
   await page.keyboard.press('ArrowRight');

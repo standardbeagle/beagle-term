@@ -23,7 +23,7 @@ test.beforeEach(async ({ localPage }) => {
 test.describe('PTY sessions survive desktop tab switches', () => {
   test('/x pwsh in Desktop 1 then switch to Desktop 2 and back preserves PTY', async ({ localPage: page }) => {
     // Start /x pwsh on Desktop 1
-    await textarea(page).fill('/x pwsh');
+    await textarea(page).fill('/x pwsh -NoProfile');
     await textarea(page).press('Enter');
 
     // Verify PTY opened
@@ -53,7 +53,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
 
   test('PTY content persists across desktop switches', async ({ localPage: page }) => {
     // Start PTY
-    await textarea(page).fill('/x pwsh');
+    await textarea(page).fill('/x pwsh -NoProfile');
     await textarea(page).press('Enter');
 
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
@@ -89,7 +89,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
   test('live PTY is NOT respawned on desktop switch (unique marker survives)', async ({ localPage: page }) => {
     const marker = 'beagle-survive-marker-9c2f1';
 
-    await textarea(page).fill('/x pwsh');
+    await textarea(page).fill('/x pwsh -NoProfile');
     await textarea(page).press('Enter');
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
     await expect(xtermContainer(page)).toContainText('PS', { timeout: 15_000 });
@@ -161,7 +161,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
 
   test('Closing Desktop 2 while Desktop 1 has active PTY preserves Desktop 1 state', async ({ localPage: page }) => {
     // Start PTY on Desktop 1
-    await textarea(page).fill('/x pwsh');
+    await textarea(page).fill('/x pwsh -NoProfile');
     await textarea(page).press('Enter');
 
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
@@ -184,7 +184,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
 
   test('No duplicate processes created when switching between desktops', async ({ localPage: page }) => {
     // Start PTY on Desktop 1
-    await textarea(page).fill('/x pwsh');
+    await textarea(page).fill('/x pwsh -NoProfile');
     await textarea(page).press('Enter');
 
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
@@ -213,7 +213,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
 
   test('PTY in Desktop 1 does not interfere with Desktop 2 empty state', async ({ localPage: page }) => {
     // Start PTY on Desktop 1
-    await textarea(page).fill('/x pwsh');
+    await textarea(page).fill('/x pwsh -NoProfile');
     await textarea(page).press('Enter');
 
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
@@ -239,7 +239,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     // glyph measures 0 wide, so the rows' letter-spacing came out a whole cell and the first frame
     // on switching back was double-spaced. Automation never runs WebGL, so this does what that
     // dispose does (`setRenderer(_createRenderer())`) to the hidden terminal directly.
-    await textarea(page).fill('/x pwsh');
+    await textarea(page).fill('/x pwsh -NoProfile');
     await textarea(page).press('Enter');
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
     await page.evaluate(() => {

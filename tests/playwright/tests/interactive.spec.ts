@@ -210,7 +210,7 @@ test.describe('PTY keystroke handling', () => {
   });
 
   test('Tab completion works in PTY pwsh', async ({ localPage: page }) => {
-    await textarea(page).fill('/x pwsh');
+    await textarea(page).fill('/x pwsh -NoProfile');
     await textarea(page).press('Enter');
 
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });

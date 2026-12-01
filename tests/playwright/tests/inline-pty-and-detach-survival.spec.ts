@@ -54,7 +54,7 @@ async function addSecondProcess(page: Page): Promise<void> {
 test('inline PTY survives switching PowerShell tabs within the same desktop', async ({ localPage: page }) => {
   const marker = 'beagle-proc-tab-marker-4e7b2';
 
-  await textarea(page).fill('/x pwsh');
+  await textarea(page).fill('/x pwsh -NoProfile');
   await textarea(page).press('Enter');
   await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
   await expect(xtermContainer(page)).toContainText('PS', { timeout: 15_000 });

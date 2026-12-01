@@ -55,7 +55,7 @@ test('/x pwsh then exit returns to main command input', async ({ localPage: page
 });
 
 test('/x pwsh exposes xterm buffer text for assertions', async ({ localPage: page }) => {
-  await textarea(page).fill('/x pwsh');
+  await textarea(page).fill('/x pwsh -NoProfile');
   await textarea(page).press('Enter');
 
   await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });

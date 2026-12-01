@@ -106,6 +106,17 @@ test.describe('desktop-level PTY tile', () => {
       // ---- reload -------------------------------------------------------------------------
       await page.goto('/');
       await expect(tabs(page)).toHaveCount(1, { timeout: 30_000 });
+      // The rail starts folded after a reload (it unfolds by itself only on the crossing from one
+      // process to two), and a folded desktop shows no process rows to count: unfold it.
+      const desktopRow = page.locator('[role="treeitem"][aria-selected="true"]').first();
+      await expect.poll(async () => (await processTabs(page).count()) === 2
+        || (await desktopRow.getAttribute('aria-expanded').catch(() => null)) === 'false',
+        { timeout: 30_000, message: 'the tile was not restored' }).toBe(true);
+      if ((await desktopRow.getAttribute('aria-expanded')) === 'false') {
+        await desktopRow.focus();
+        await page.keyboard.press('ArrowRight');
+        await expect(desktopRow).toHaveAttribute('aria-expanded', 'true', { timeout: 5_000 });
+      }
       await expect(processTabs(page), 'the tile was not restored').toHaveCount(2, { timeout: 30_000 });
       const tileTab = processTabs(page).filter({ hasText: 'pwsh' }).last();
       await tileTab.click();
