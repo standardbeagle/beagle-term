@@ -1,0 +1,104 @@
+import type { TerminalOutput, ObjectData } from '$lib/types';
+
+/**
+ * An execution's outputs as the groups its block renders: consecutive objects of one kind (with columns) as one
+ * table, everything else one group per record.
+ *
+ * `key` is the group's identity for the keyed {#each}, and it must survive two things:
+ *  - an append: an existing group keeps its key when a later one is added (without a key, Svelte retyped the item in
+ *    place and an appended group after a PTY destroyed the InlinePtyTerminal and its live session view);
+ *  - the cap dropping records from the HEAD (execution-output-cap.ts). Keys used to be the index of the group's first
+ *    record, so past MAX_OUTPUTS every flush renamed every group: each of 10,000 lines was re-parsed and its DOM
+ *    replaced once a frame, and 30,000 lines of output never finished drawing (>300 s; 10,000 took 3.6 s).
+ *
+ * So a key belongs to a RECORD, minted the first time the record is grouped and kept with it (a WeakMap, so a
+ * remount after a desktop switch finds the same keys, and a listing its remembered view mode). An object group takes
+ * the key its records were stamped with: when the cap drops the group's first record, the next one still carries the
+ * group's key, so the table is updated rather than remounted.
+ */
+export type OutputGroup = { key: string } & (
+  | { type: 'text'; block: TerminalOutput & { type: 'text' } }
+  | { type: 'objects'; objects: ObjectData[] }
+  | { type: 'error'; message: string }
+  | { type: 'info'; message: string }
+  | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
+  | { type: 'ai-response'; output: TerminalOutput & { type: 'ai-response' } }
+);
+
+const recordKeys = new WeakMap<TerminalOutput, string>();
+let nextKey = 0;
+
+function keyOf(output: TerminalOutput, prefix: string): string {
+  let key = recordKeys.get(output);
+  if (key === undefined) {
+    key = `${prefix}:${nextKey++}`;
+    recordKeys.set(output, key);
+  }
+  return key;
+}
+
+const groupCache = new WeakMap<readonly TerminalOutput[], OutputGroup[]>();
+
+export function groupOutputs(outputs: readonly TerminalOutput[]): OutputGroup[] {
+  const cached = groupCache.get(outputs);
+  if (cached) return cached;
+
+  const groups: OutputGroup[] = [];
+  let run: TerminalOutput[] = [];
+  let runKind: string | null = null;
+
+  function flushObjects() {
+    if (run.length === 0) return;
+    // The run's key: what its first record was stamped with as part of this run, else a new one. Every record of the
+    // run is stamped, so the key outlives the record that minted it.
+    const key = keyOf(run[0], 'objects');
+    for (let j = 1; j < run.length; j++) if (!recordKeys.has(run[j])) recordKeys.set(run[j], key);
+    groups.push({ key, type: 'objects', objects: run.map((o) => (o as TerminalOutput & { type: 'object' }).data) });
+    run = [];
+    runKind = null;
+  }
+
+  for (const output of outputs) {
+    if (output.type === 'object') {
+      const kind = output.data.kind;
+      const hasColumns = !!output.data.columns?.length;
+      if (hasColumns && (runKind === null || runKind === kind)) {
+        run.push(output);
+        runKind = kind;
+        continue;
+      }
+      flushObjects();
+      if (hasColumns) {
+        run.push(output);
+        runKind = kind;
+      } else {
+        groups.push({ key: keyOf(output, 'objects'), type: 'objects', objects: [output.data] });
+      }
+    } else if (output.type === 'pty') {
+      flushObjects();
+      groups.push({
+        key: keyOf(output, 'pty'),
+        type: 'pty',
+        command: output.command,
+        args: output.args,
+        host: output.host,
+        psSessionId: output.psSessionId,
+        attachSessionId: output.attachSessionId,
+        sessionManagerId: output.sessionManagerId,
+        cwd: output.cwd
+      });
+    } else {
+      flushObjects();
+      if (output.type === 'text') groups.push({ key: keyOf(output, 'text'), type: 'text', block: output });
+      else if (output.type === 'error') groups.push({ key: keyOf(output, 'error'), type: 'error', message: output.message });
+      else if (output.type === 'info') groups.push({ key: keyOf(output, 'info'), type: 'info', message: output.message });
+      else if (output.type === 'ai-response') groups.push({ key: keyOf(output, 'ai-response'), type: 'ai-response', output });
+    }
+  }
+  flushObjects();
+
+  // Skip caching while an ai-response is still streaming — its content is mutated in place and the cache would serve
+  // stale data.
+  if (!groups.some((g) => g.type === 'ai-response' && !g.output.done)) groupCache.set(outputs, groups);
+  return groups;
+}

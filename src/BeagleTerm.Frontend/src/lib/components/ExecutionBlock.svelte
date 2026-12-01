@@ -4,26 +4,12 @@
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import type { SpawnedLaunch } from '$lib/stores/launch';
-  import type { Execution, TerminalOutput, ObjectData } from '$lib/types';
+  import type { Execution } from '$lib/types';
   import { stopControlFor, stopControlLabel } from '$lib/utils/execution-stop';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { titleWorthShowing } from '$lib/utils/terminal-context';
-
-  /**
-   * `key` is the group's identity for the keyed {#each}: its type plus the index of the
-   * FIRST output it covers. Outputs are only ever appended, so an existing group keeps its
-   * key when a later one is inserted — without a key, Svelte retyped the item in place and an
-   * appended group after a PTY destroyed the InlinePtyTerminal (and its live session view).
-   */
-  type OutputGroup = { key: string } & (
-    | { type: 'text'; block: TerminalOutput & { type: 'text' } }
-    | { type: 'objects'; objects: ObjectData[] }
-    | { type: 'error'; message: string }
-    | { type: 'info'; message: string }
-    | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
-    | { type: 'ai-response'; output: TerminalOutput & { type: 'ai-response' } }
-  );
+  import { groupOutputs } from './output-groups';
 
   let copyLabel = $state('Copy');
 
@@ -103,84 +89,6 @@
   );
   // Header-only blocks (an `ls`-less `cd`, a silent command) sit tight against the next prompt.
   const hasContent = $derived(execution.outputs.length > 0 || !!execution.lostSessionId);
-
-  // Group consecutive object outputs of the same kind into tables
-  const groupCache = new WeakMap<TerminalOutput[], OutputGroup[]>();
-
-  function groupOutputs(outputs: TerminalOutput[]): OutputGroup[] {
-    const cached = groupCache.get(outputs);
-    if (cached) return cached;
-
-    const groups: OutputGroup[] = [];
-    let currentObjects: ObjectData[] = [];
-    let currentKind: string | null = null;
-    let currentStart = 0;
-
-    function flushObjects() {
-      if (currentObjects.length > 0) {
-        groups.push({ key: `objects:${currentStart}`, type: 'objects', objects: currentObjects });
-        currentObjects = [];
-        currentKind = null;
-      }
-    }
-
-    for (let i = 0; i < outputs.length; i++) {
-      const output = outputs[i];
-      if (output.type === 'object') {
-        const kind = output.data.kind;
-        const hasColumns = !!output.data.columns?.length;
-        const canGroup = hasColumns && (currentKind === null || currentKind === kind);
-        if (canGroup) {
-          if (currentObjects.length === 0) currentStart = i;
-          currentObjects.push(output.data);
-          currentKind = kind;
-        } else {
-          flushObjects();
-          if (hasColumns) {
-            currentStart = i;
-            currentObjects.push(output.data);
-            currentKind = kind;
-          } else {
-            groups.push({ key: `objects:${i}`, type: 'objects', objects: [output.data] });
-          }
-        }
-      } else if (output.type === 'pty') {
-        flushObjects();
-        groups.push({
-          key: `pty:${i}`,
-          type: 'pty',
-          command: output.command,
-          args: output.args,
-          host: output.host,
-          psSessionId: output.psSessionId,
-          attachSessionId: output.attachSessionId,
-          sessionManagerId: output.sessionManagerId,
-          cwd: output.cwd
-        });
-      } else {
-        flushObjects();
-        if (output.type === 'text') {
-          groups.push({ key: `text:${i}`, type: 'text', block: output });
-        } else if (output.type === 'error') {
-          groups.push({ key: `error:${i}`, type: 'error', message: output.message });
-        } else if (output.type === 'info') {
-          groups.push({ key: `info:${i}`, type: 'info', message: output.message });
-        } else if (output.type === 'ai-response') {
-          groups.push({ key: `ai-response:${i}`, type: 'ai-response', output });
-        }
-      }
-    }
-
-    flushObjects();
-
-    // Skip caching when an ai-response is still streaming — its content
-    // is mutated in place and the cache would serve stale data.
-    const hasStreamingAi = groups.some(g => g.type === 'ai-response' && !g.output.done);
-    if (!hasStreamingAi) {
-      groupCache.set(outputs, groups);
-    }
-    return groups;
-  }
 </script>
 
 <!-- data-execution-id: a `pending-…` id means the daemon has not started the command yet. -->

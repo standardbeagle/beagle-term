@@ -1,0 +1,53 @@
+import { describe, it, expect } from 'vitest';
+import type { TerminalOutput } from '$lib/types';
+import { groupOutputs } from './output-groups';
+import { appendCappedOutputs } from '$lib/stores/execution-output-cap';
+
+const text = (n: number) => ({ type: 'text', block: { content: `line ${n}` } }) as unknown as TerminalOutput;
+const row = (n: number, kind = 'file') =>
+  ({ type: 'object', data: { kind, columns: [{ name: 'Name' }], properties: { Name: `f${n}` } } }) as unknown as TerminalOutput;
+
+describe('groupOutputs keys', () => {
+  it('a group keeps its key when the cap drops records from the head', () => {
+    let outputs = appendCappedOutputs([], Array.from({ length: 10 }, (_, i) => text(i)), { maxOutputs: 10 });
+    const before = new Map(groupOutputs(outputs).map((g) => [g.type === 'text' ? g.block.block.content : '', g.key]));
+
+    outputs = appendCappedOutputs(outputs, [text(10), text(11)], { maxOutputs: 10 });
+    const after = groupOutputs(outputs);
+
+    expect(after).toHaveLength(10);
+    // Every surviving line is the same group it was: nothing to re-render, only two to add and two to drop.
+    for (const g of after.slice(0, 8)) {
+      const content = g.type === 'text' ? g.block.block.content : '';
+      expect(g.key).toBe(before.get(content));
+    }
+    expect(new Set(after.map((g) => g.key)).size).toBe(10);
+  });
+
+  it('an object table keeps its key when its first rows are dropped', () => {
+    let outputs = appendCappedOutputs([], [text(0), row(1), row(2), row(3)], { maxOutputs: 4 });
+    const table = groupOutputs(outputs).find((g) => g.type === 'objects')!;
+
+    outputs = appendCappedOutputs(outputs, [row(4), row(5)], { maxOutputs: 4 });
+    const groups = groupOutputs(outputs);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].key).toBe(table.key);
+    expect(groups[0].type === 'objects' && groups[0].objects).toHaveLength(4);
+  });
+
+  it('an appended group does not rename the ones before it', () => {
+    const first = appendCappedOutputs([], [row(1), text(2)]);
+    const keys = groupOutputs(first).map((g) => g.key);
+    const next = appendCappedOutputs(first, [row(3, 'process'), text(4)]);
+    expect(groupOutputs(next).map((g) => g.key).slice(0, 2)).toEqual(keys);
+    expect(new Set(groupOutputs(next).map((g) => g.key)).size).toBe(4);
+  });
+
+  it('separate runs of one kind are separate groups with separate keys', () => {
+    const outputs = [row(1), text(2), row(3)];
+    const groups = groupOutputs(outputs);
+    expect(groups.map((g) => g.type)).toEqual(['objects', 'text', 'objects']);
+    expect(groups[0].key).not.toBe(groups[2].key);
+  });
+});
