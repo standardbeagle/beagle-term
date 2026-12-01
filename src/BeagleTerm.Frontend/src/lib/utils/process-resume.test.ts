@@ -1,8 +1,34 @@
 import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_RESUME_RULES, RESTART_NEEDS_CWD, hasOption, mergeRules, planRecordedRestart, planRestart, planTileRestart, programIndex,
-  programName, restartInvocation, backgroundSessionIn, attachToBackgroundSession
+  programName, restartInvocation, backgroundSessionIn, attachToBackgroundSession, claudeSessionIdIn, recordArgv
 } from './process-resume';
+
+describe('claudeSessionIdIn names a conversation only when the argv does', () => {
+  const id = '3de68b43-0f5c-4a3e-9d2b-0123456789ab';
+
+  it('reads --resume, -r, --resume=, --session-id and attach', () => {
+    expect(claudeSessionIdIn(['claude', '--resume', id])).toBe(id);
+    expect(claudeSessionIdIn(['claude', '--dangerously-skip-permissions', '-r', id])).toBe(id);
+    expect(claudeSessionIdIn(['claude', `--resume=${id}`])).toBe(id);
+    expect(claudeSessionIdIn(['claude', '--session-id', id])).toBe(id);
+    expect(claudeSessionIdIn(['env', 'X=1', 'nohup', '/usr/bin/claude', 'attach', id])).toBe(id);
+  });
+
+  it('is null for --continue, a bare claude, a non-uuid, an operand, or another program', () => {
+    expect(claudeSessionIdIn(['claude', '--continue', '--dangerously-skip-permissions'])).toBeNull();
+    expect(claudeSessionIdIn(['claude'])).toBeNull();
+    expect(claudeSessionIdIn(['claude', '--resume'])).toBeNull();
+    expect(claudeSessionIdIn(['claude', '--resume', '../../etc/passwd'])).toBeNull();
+    expect(claudeSessionIdIn(['claude', '--', '--resume', id])).toBeNull();
+    expect(claudeSessionIdIn(['opencode', '--resume', id])).toBeNull();
+  });
+
+  it('reads a record by its argv, else by its typed line', () => {
+    expect(recordArgv({ command: '/x claude -r ' + id })).toEqual(['claude', '-r', id]);
+    expect(recordArgv({ command: 'cdsp', argv: ['claude', '-c'] })).toEqual(['claude', '-c']);
+  });
+});
 
 const rules = mergeRules(undefined);
 

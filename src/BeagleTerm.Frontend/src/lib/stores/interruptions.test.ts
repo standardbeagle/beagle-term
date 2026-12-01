@@ -24,7 +24,11 @@ vi.mock('$lib/stores/messages', () => ({
     if (!handlers.has(type)) handlers.set(type, new Set());
     handlers.get(type)!.add(handler);
     return () => { handlers.get(type)?.delete(handler); };
-  })
+  }),
+  // rail-cells (the Inbox projection) reaches rpc.ts, which subscribes to these at load.
+  send: vi.fn(),
+  onConnectionChange: vi.fn(() => () => {}),
+  discardQueued: vi.fn()
 }));
 
 function emit(type: string, payload: unknown) {
@@ -34,6 +38,7 @@ function emit(type: string, payload: unknown) {
 import { interruptions, describeInterruption, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { hostRecovery } from './host-recovery.svelte';
+import { projectInterruptions } from './rail-cells';
 
 beforeEach(() => {
   interruptions.reset();
@@ -316,6 +321,50 @@ describe('forOwner', () => {
     });
 
     expect(interruptions.forOwner('proc-a')).toBe('held-elsewhere');
+  });
+
+  it('carries whether the restart will have to ask where, and the user\'s choice through to it', () => {
+    const restart = vi.fn(() => ({ ok: true as const }));
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted',
+      ownerProcessId: 'proc-a', restart, restartNeedsCwd: (id) => id === 'p-1'
+    });
+    const entry = interruptions.entryFor('p-1')!;
+    expect(entry.restartNeedsCwd?.('p-1')).toBe(true);
+    entry.restart?.('p-1', { cwd: '/home/u/proj' });
+    expect(restart).toHaveBeenCalledWith('p-1', { cwd: '/home/u/proj' });
+  });
+});
+
+/**
+ * The reported case: one owner ("claude" on buildhost2) holding two lost inline terminals. Dismiss on
+ * each must clear every surface that shows the loss — the dock card asks `forOwner`, the rail and
+ * the Inbox's "To review" row read `projectInterruptions` through `stillLost` (rail.svelte.ts) —
+ * and retire each record so a reload does not bring it back.
+ */
+describe('Dismiss clears the Inbox row and the dock card', () => {
+  it('leaves nothing projected, owned or casualty once both tombstones are dismissed', () => {
+    const retire = vi.fn();
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2'], reason: 'daemon-restarted',
+      ownerProcessId: 'proc-claude', what: 'terminal', retire
+    });
+    const project = () => projectInterruptions(
+      interruptions.interruptions,
+      (s, reason) => interruptions.reasonFor(s) === reason,
+      (p) => (p === 'proc-claude' ? 'desk-1' : undefined)
+    );
+    expect(project().get('desk-1')?.items).toHaveLength(1);
+
+    interruptions.dismissSession('p-1');
+    expect(project().get('desk-1')?.items[0].sessionIds).toEqual(['p-2']);
+    expect(interruptions.forOwner('proc-claude')).toBe('daemon-restarted');
+
+    interruptions.dismissSession('p-2');
+    expect(project().size).toBe(0);
+    expect(interruptions.forOwner('proc-claude')).toBeUndefined();
+    expect(interruptions.restartCasualtiesFor('proc-claude')).toEqual([]);
+    expect(retire.mock.calls).toEqual([['p-1'], ['p-2']]);
   });
 });
 

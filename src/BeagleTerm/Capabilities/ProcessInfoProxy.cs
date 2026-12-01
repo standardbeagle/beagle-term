@@ -41,4 +41,26 @@ internal sealed class ProcessInfoProxy
             return new(null, "The session's host returned a malformed process sample");
         }
     }
+
+    /// <summary>
+    /// The directory a claude conversation was started in, as the host proves it from the
+    /// conversation's own file; null when it cannot (an older daemon, an unknown id, no record).
+    /// The caller then asks the user — a null is never a reason to pick a directory.
+    /// </summary>
+    public async Task<string?> ClaudeSessionCwdAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        var response = await _bridge
+            .SendRequestAsync(ProcessInfoCapabilityMethods.ClaudeSessionCwd, new ClaudeSessionCwdRequest(sessionId), cancellationToken)
+            .ConfigureAwait(false);
+        if (response.IsError || response.Result is not { } result) return null;
+        try
+        {
+            var answer = result.Deserialize<ClaudeSessionCwdResponse>(Options);
+            return string.IsNullOrEmpty(answer?.Cwd) ? null : answer.Cwd;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 }

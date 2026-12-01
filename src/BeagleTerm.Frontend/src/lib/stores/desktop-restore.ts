@@ -49,7 +49,9 @@ import type { OpenSessionRequest } from './process-session';
 import { fallbackForegroundProcessId, endingOf, processPresence, endExecution, type EndReason } from './desktop-shared';
 import { rememberAgentLaunch } from './agent-attachment';
 import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
-import { mergeRules, planTileRestart, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeRule } from '$lib/utils/process-resume';
+import { mergeRules, planTileRestart, recordArgv, type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeRule } from '$lib/utils/process-resume';
+import { tileArgv } from '$lib/utils/desktop-pty-tile';
+import { restartNeedsChoice, startCwdFor, type StartCwd, type StartCwdDeps } from './restart-cwd';
 import { followBackgroundRefusal } from './inline-pty-restart';
 import { agentProcesses } from './agent-processes.svelte';
 import { dockStore } from './dock.svelte';
@@ -221,9 +223,17 @@ export interface RestoreDeps {
    * Starts a recorded inline terminal again under its owner, on its host (desktop.svelte.ts owns
    * it: the same act serves the backend's `process:interrupted` path).
    */
-  restartInlinePty(ownerProcessId: string, rec: RestartRecord, sessionManagerId: string): RestartResult | Promise<RestartResult>;
+  restartInlinePty(ownerProcessId: string, rec: RestartRecord, sessionManagerId: string, choice?: RestartChoice): RestartResult | Promise<RestartResult>;
+  /** How a tile with no recorded directory gets one (restart-cwd.ts); defaults to the host lookup and no suggestion. */
+  restartCwd?: StartCwdDeps;
   /** The desktop's pane layout, from its `panes` attachment (desktop-panes.ts). */
   restorePaneLayout?(desktopId: string, payload: unknown): void;
+}
+
+/** A tile's recorded argv as one list (command first), for what it names. */
+function tileArgvList(p: { command?: string | null; args?: readonly string[] | null }): string[] {
+  const t = tileArgv({ command: p.command, args: p.args });
+  return [...(t.command ? [t.command] : []), ...t.args];
 }
 
 /** A recorded argv, only when it is a non-empty list of strings. */
@@ -1978,11 +1988,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // Restart: the record holds the command as typed (`/x pwsh -NoLogo`, or a bare command
         // from /attach); a fresh inline PTY under the same owner, on the same host, is spawned
         // from it. The record itself is retired by the marker's dismiss that follows.
-        restart: (sessionId) => {
+        // A record with no directory is proven one from its claude conversation where it names
+        // one, else asked of the user ("Restart in…", `choice`); never placed by itself.
+        restart: (sessionId, choice) => {
           const rec = mine.find((r) => r.sessionId === sessionId);
           return deps.restartInlinePty(ownerProcessId, {
             command: rec?.command ?? '', argv: rec?.argv, cwd: rec?.cwd
-          }, sessionManagerId);
+          }, sessionManagerId, choice);
+        },
+        restartNeedsCwd: (sessionId) => {
+          const rec = mine.find((r) => r.sessionId === sessionId);
+          return restartNeedsChoice(rec?.cwd, recordArgv({ command: rec?.command ?? '', argv: rec?.argv }));
         }
       });
     }
@@ -2355,32 +2371,43 @@ export function createDesktopRestore(deps: RestoreDeps) {
           // Once only: a second invocation (a double click, the marker and the dock card both
           // offering it) would append a second spawn block, and two processes would run in the
           // tile with only one of them ever recorded.
-          restart: (): RestartResult => {
+          // The tile's own argv, for what it names (a claude conversation the host can place).
+          restartNeedsCwd: () => restartNeedsChoice(p.startCwd, tileArgvList(p)),
+          restart: (_sessionId: string, choice?: RestartChoice): RestartResult | Promise<RestartResult> => {
             if (restarted) return { ok: true };
-            // In the directory the tile was started in, resumed the way its program resumes. With
-            // no directory recorded it is refused: run in the fresh session's home it would be a
-            // different project, and a claude tile would silently start an empty conversation.
-            const plan = planTileRestart(p.command, p.args, p.startCwd, deps.resumeRules?.() ?? mergeRules(undefined));
-            // Refused: said on the marker, which stays (a toast-less error on whichever tab is in
-            // front was the whole report, and the tombstone was dismissed regardless).
-            if (!plan.ok) return { ok: false, message: plan.message };
-            restarted = true;
-            ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
             // On the tile's CURRENT session manager: by the time Restart is clicked the tab has
             // usually reconnected under a new one and the backend has retired the one this loss
             // was verified against.
-            const current = ctx.getDesktops().find((d) => d.id === desktopId)
+            const currentManager = () => ctx.getDesktops().find((d) => d.id === desktopId)
               ?.processes.find((x) => x.id === processId)?.sessionManagerId ?? sessionManagerId;
-            const spawnInTile = (run: RestartInvocation) => exec.createDesktopPtyTerminal(
-              processId,
-              { command: run.command, args: run.args },
-              { sessionManagerId: current, ...(run.cwd ? { cwd: run.cwd } : {}) });
-            const executionId = spawnInTile(plan.run);
-            // A `claude --continue` refused because its conversation runs in the background is
-            // followed by `claude attach <id>`, as on an inline restart (inline-pty-restart.ts).
-            if (executionId) followBackgroundRefusal(executionId, plan.run, spawnInTile);
-            flushSync();
-            return { ok: true };
+            const startIn = (where: StartCwd): RestartResult => {
+              if (restarted) return { ok: true };
+              // No directory recorded, none provable from its claude conversation, none chosen:
+              // refused, and the marker asks ("Restart in…"). Run in the fresh session's home it
+              // would be a different project, and a claude tile would silently start an empty
+              // conversation — so nothing places it but the record, the host's proof, or the user.
+              if (!where.ok) return where.refusal;
+              // In that directory, resumed the way its program resumes.
+              const plan = planTileRestart(p.command, p.args, where.cwd, deps.resumeRules?.() ?? mergeRules(undefined));
+              // Refused: said on the marker, which stays (a toast-less error on whichever tab is in
+              // front was the whole report, and the tombstone was dismissed regardless).
+              if (!plan.ok) return { ok: false, message: plan.message };
+              restarted = true;
+              ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
+              const current = currentManager();
+              const spawnInTile = (run: RestartInvocation) => exec.createDesktopPtyTerminal(
+                processId,
+                { command: run.command, args: run.args },
+                { sessionManagerId: current, ...(run.cwd ? { cwd: run.cwd } : {}) });
+              const executionId = spawnInTile(plan.run);
+              // A `claude --continue` refused because its conversation runs in the background is
+              // followed by `claude attach <id>`, as on an inline restart (inline-pty-restart.ts).
+              if (executionId) followBackgroundRefusal(executionId, plan.run, spawnInTile);
+              flushSync();
+              return { ok: true };
+            };
+            const where = startCwdFor(p.startCwd, tileArgvList(p), currentManager(), choice, deps.restartCwd);
+            return where instanceof Promise ? where.then(startIn) : startIn(where);
           }
         });
         flushSync();

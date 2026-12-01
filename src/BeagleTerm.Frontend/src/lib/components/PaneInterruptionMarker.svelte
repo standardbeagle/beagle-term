@@ -21,6 +21,7 @@
   import { interruptions, describeLostSession } from '$lib/stores/interruptions.svelte';
   import { processStore } from '$lib/stores/process.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { RESTART_CHOOSE_CWD, type RestartChoice } from '$lib/utils/process-resume';
 
   interface Props {
     /** The session (a `process.*` id for a PTY) this pane is bound to. */
@@ -74,38 +75,89 @@
   let busy = $state(false);
 
   /**
+   * Where the user has chosen to run a restart whose directory is not recorded and could not be
+   * proven ("Restart in…"). Open while the user decides; the path is shown and editable, and
+   * nothing runs until they confirm it.
+   */
+  let choosing = $state<{ value: string } | null>(null);
+
+  /** Whether Restart will have to ask: said on the button, so it never promises a plain restart. */
+  const needsCwd = $derived(entry?.restartNeedsCwd?.(sessionId) ?? false);
+
+  /**
    * Runs the lost command again in this pane. The reporter's own act (it knows the command and
    * the host). Only once it says it started is the tombstone dismissed, exactly as if the user had —
    * the new block is the answer to the loss. A refusal stays here with its reason: dismissing
-   * regardless is what made a refused restart vanish without a word.
+   * regardless is what made a refused restart vanish without a word. A refusal for want of a
+   * directory (`chooseCwd`) opens the choice instead, prefilled with the reporter's suggestion.
    */
-  async function restart() {
+  async function restart(choice?: RestartChoice) {
     const run = entry?.restart;
     if (!run || busy) return;
     busy = true;
     actionFailure = null;
     try {
-      const result = await run(sessionId);
-      if (result.ok) desktopStore.dismissLostSession(sessionId);
-      else actionFailure = result.message;
+      const result = await (choice ? run(sessionId, choice) : run(sessionId));
+      if (result.ok) {
+        choosing = null;
+        desktopStore.dismissLostSession(sessionId);
+      } else if (result.chooseCwd && !choice) {
+        choosing = { value: result.chooseCwd.suggested ?? '' };
+      } else {
+        actionFailure = result.message;
+      }
     } catch (err) {
       actionFailure = `Not restarted: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
       busy = false;
     }
   }
+
+  function restartHere() {
+    const cwd = choosing?.value.trim();
+    if (!cwd) return;
+    void restart({ cwd });
+  }
 </script>
 
 {#if reason}
   <div class="pane-interruption" data-testid="pane-interruption" data-reason={reason}>
     <span class="text">{describeLostSession(reason, entry?.detail)}</span>
+    {#if choosing}
+      <div class="choose-cwd" data-testid="restart-cwd">
+        <span class="choose-note">{RESTART_CHOOSE_CWD}</span>
+        <label class="choose-row">
+          <span>Run in</span>
+          <!-- svelte-ignore a11y_autofocus -->
+          <input
+            type="text"
+            class="choose-input"
+            data-testid="restart-cwd-input"
+            spellcheck="false"
+            autocomplete="off"
+            autofocus
+            bind:value={choosing.value}
+            onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); restartHere(); } else if (e.key === 'Escape') choosing = null; }}
+            disabled={busy}
+          />
+        </label>
+        <span class="choose-actions">
+          <button type="button" class="marker-btn" data-testid="restart-cwd-confirm" onclick={restartHere} disabled={busy || !choosing.value.trim()}>
+            {busy ? 'Restarting…' : 'Restart here'}
+          </button>
+          <button type="button" class="marker-btn" data-testid="restart-cwd-cancel" onclick={() => (choosing = null)} disabled={busy}>
+            Cancel
+          </button>
+        </span>
+      </div>
+    {/if}
     {#if actionFailure}
       <span class="failure" role="alert" data-testid="restart-failure">{actionFailure}</span>
     {/if}
     <span class="actions">
-      {#if reason === 'daemon-restarted' && entry?.restart}
-        <button type="button" class="marker-btn" data-testid="restart-interruption" onclick={restart} disabled={busy}>
-          {busy ? 'Restarting…' : 'Restart'}
+      {#if reason === 'daemon-restarted' && entry?.restart && !choosing}
+        <button type="button" class="marker-btn" data-testid="restart-interruption" onclick={() => restart()} disabled={busy}>
+          {busy ? 'Restarting…' : needsCwd ? 'Restart in…' : 'Restart'}
         </button>
       {/if}
       {#if reason === 'held-elsewhere' || reason === 'unverified'}
@@ -144,6 +196,37 @@
     flex-basis: 100%;
     order: 3;
     color: var(--intent-error);
+  }
+
+  .choose-cwd {
+    flex-basis: 100%;
+    order: 4;
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xs);
+  }
+
+  .choose-row {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+  }
+
+  .choose-input {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-mono, monospace);
+    font-size: inherit;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    padding: 2px 6px;
+  }
+
+  .choose-actions {
+    display: flex;
+    gap: var(--spacing-xs);
   }
 
   .actions {

@@ -678,7 +678,12 @@ the loss its pane holds: `disconnected` for a restart, `needs-input` for held-el
 `restart(sessionId)` from the reporter that knows the command, its owner process and its host —
 the pane marker only renders the button. For an inline PTY it spawns the recorded command line
 (`/x pwsh -NoLogo` → `pwsh`, `['-NoLogo']`) as a fresh block under the same owner, then dismisses
-the tombstone. A recovered agent chat offers its restart through the shared shell's notice
+the tombstone. It runs in the record's `cwd`; a record without one (older rows) is never run in a
+guessed directory: a claude argv that names its conversation (`--resume`/`-r`/`--session-id`/`attach
+<uuid>`) is placed by the host from that conversation's own file (`procinfo.claudeSessionCwd`,
+`ClaudeSessionDirectory` — UUID-only, contained in `~/.claude/projects`), and anything else
+(`--continue`, a bare `claude`) makes the button "Restart in…", an editable path prefilled with the
+owner shell's cwd (`restart-cwd.ts`). An automated restart passes no choice, so it still refuses. A recovered agent chat offers its restart through the shared shell's notice
 (`recoveredNotice.onRestart`), and the overlay stack performs it (close, `tick`, open) because only
 it can. Where the provider kept the conversation the restart RESUMES rather than starts over, and
 the button says which: Claude re-spawns with `--resume <session_id>` (the id is on the CLI's init
