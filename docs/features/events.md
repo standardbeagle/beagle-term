@@ -64,8 +64,10 @@ text that is carried (`evidence`, `said`, `title`, `body`) is reduced to one lin
 
 `tests/fixtures/event-schema.v1.json` is the contract. `EventSchemaTests` validates what the real
 producers emit against it. `events_schema_test.go` validates its examples and checks that the CLI
-reads them. Both implement only the JSON Schema subset its `$comment` lists. A new type, or a new
-required field, is a version bump: change the fixture, both validators and this table together.
+reads them. Both implement only the JSON Schema subset its `$comment` lists. A new event type is
+additive and stays in v1 (the `fleet.*` types
+were added this way); add it to the fixture, both validators and this table together. A change to
+an existing type — a new required field, a renamed or retyped one — is a version bump.
 
 ## Wire methods (daemon JSON-RPC, `events.*`)
 
