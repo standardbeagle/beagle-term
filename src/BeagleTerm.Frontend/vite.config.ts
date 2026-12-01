@@ -21,6 +21,10 @@ export const BUILD_TARGET = 'es2022';
 export default defineConfig({
   plugins: [svelte()],
   base: './',
+  // A parallel E2E run starts one dev server per lane from this directory
+  // (scripts/start-frontend.ps1). Each gets its own dependency-optimizer cache, so two servers
+  // never rewrite node_modules/.vite under each other. Unset: Vite's default.
+  ...(process.env.BEAGLE_VITE_CACHE_DIR ? { cacheDir: process.env.BEAGLE_VITE_CACHE_DIR } : {}),
   build: {
     target: BUILD_TARGET,
     outDir: '../BeagleTerm/wwwroot',

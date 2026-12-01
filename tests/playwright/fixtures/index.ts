@@ -2,7 +2,7 @@ import type { Page, Locator, Browser, BrowserContext } from "@playwright/test";
 import { test, expect } from "@playwright/test";
 import { resolve } from "node:path";
 import { getPlaywrightBuildLayout } from "./build-layout";
-import { FIXTURE_SERVER_DIR } from "./remote-layout";
+import { E2E_INSTANCE, FIXTURE_SERVER_DIR } from "./remote-layout";
 
 /**
  * Platform detection for test skip logic (WSL/Docker fixtures, etc.).
@@ -471,8 +471,8 @@ export async function backendHealthy(timeoutMs = 3_000): Promise<boolean> {
 /**
  * The E2E instance's local session daemons, read from their discovery files.
  *
- * The runtime dir is `%TEMP%eagle-term-<uid>-<instance>`; the E2E backend runs as instance
- * `e2e`, so its dirs end in `-e2e`. The file is three lines: socket path, pid, start ticks
+ * The runtime dir is `%TEMP%eagle-term-<uid>-<instance>`; this worker's E2E backend runs as
+ * instance E2E_INSTANCE (`e2e`, or a lane's `e2e-wN`), so its dirs end in `-<instance>`. The file is three lines: socket path, pid, start ticks
  * (see LocalServerDiscovery.Endpoint).
  */
 export function e2eSessionDaemons(): { infoPath: string; pid: number }[] {
@@ -481,7 +481,9 @@ export function e2eSessionDaemons(): { infoPath: string; pid: number }[] {
   const tmp = process.env.TEMP ?? process.env.TMP ?? "/tmp";
   const out: { infoPath: string; pid: number }[] = [];
   for (const dir of fs.readdirSync(tmp)) {
-    if (!dir.startsWith("beagle-term-") || !dir.endsWith("-e2e")) continue;
+    // This worker's instance only: `e2e`, or a lane's `e2e-wN` (fixtures/lanes.ts). `-e2e` is not
+    // a suffix of `-e2e-w1`, so lane 0 never kills a sibling lane's daemon, nor the reverse.
+    if (!dir.startsWith("beagle-term-") || !dir.endsWith(`-${E2E_INSTANCE}`)) continue;
     const infoPath = path.join(tmp, dir, "local-server.info");
     try {
       const lines = fs.readFileSync(infoPath, "utf8").split(/\r?\n/);
@@ -624,6 +626,15 @@ async function establishSession(page: Page, url: string): Promise<void> {
  * run specs through tman (`tman e2e1 <spec>`) so a killed run's fixtures are reaped too.
  */
 export async function checkSshFixture(): Promise<boolean> {
+  // A fixture that answered stays up for the run (nothing stops the containers mid-run), so a
+  // worker asks once; a "no" is asked again, since setup may still be bringing it up.
+  if (sshFixtureUp) return true;
+  sshFixtureUp = await probeSshFixture();
+  return sshFixtureUp;
+}
+let sshFixtureUp = false;
+
+async function probeSshFixture(): Promise<boolean> {
   try {
     const { execSync } = await import("child_process");
 
@@ -750,6 +761,15 @@ export async function getDefaultWslDistro(): Promise<string | null> {
  * for UTF-8 explicitly makes the answer the same from every launcher.
  */
 export async function listWslDistros(): Promise<string[]> {
+  // Registration does not change during a run, and each `wsl -l` is a wsl.exe start: once per
+  // worker. A failure (WSL absent) is not cached, so the caller's throw is the same every time.
+  if (wslDistros) return [...wslDistros];
+  wslDistros = await readWslDistros();
+  return [...wslDistros];
+}
+let wslDistros: string[] | null = null;
+
+async function readWslDistros(): Promise<string[]> {
   const { execSync } = await import("child_process");
   const out = execSync("wsl -l -q", {
     encoding: "utf8",
@@ -1183,7 +1203,14 @@ export async function checkWslFixture(): Promise<boolean> {
   if (process.platform !== "win32") {
     return false;
   }
+  // pwsh in the distro does not come and go during a run: a yes is asked once per worker.
+  if (wslFixtureUp) return true;
+  wslFixtureUp = await probeWslFixture();
+  return wslFixtureUp;
+}
+let wslFixtureUp = false;
 
+async function probeWslFixture(): Promise<boolean> {
   try {
     const { execSync } = await import("child_process");
     // Check if WSL is installed and has at least one distro

@@ -313,6 +313,62 @@ alias "frontend" {
     stall "24h"
 }
 
+// ---- E2E lanes (BEAGLE_E2E_WORKERS > 1) ----
+//
+// A parallel E2E run gives each Playwright worker its own stack (tests/playwright/fixtures/lanes.ts):
+// lane N = backend on 5280+N as INSTANCE `e2e-wN` + a Vite dev server on 5273+N proxying to it.
+// Lane 0 is `backend-e2e` + `frontend` above. scripts/run-e2e.ps1 starts and stops these; they are
+// separate aliases, not one alias with arguments, because tman keys a run's log and lock file on the
+// alias (`.tman/<alias>.log`), and three lanes writing one log is no log at all.
+
+alias "backend-e2e-w1" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/start-backend-e2e.ps1" "-Port" "5281" "-Instance" "e2e-w1" "-FrontendPort" "5274"
+    service true
+    max-time "24h"
+    stall "24h"
+}
+
+alias "frontend-w1" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/start-frontend.ps1" "-Port" "5274" "-BackendPort" "5281"
+    service true
+    max-time "24h"
+    stall "24h"
+}
+
+alias "backend-e2e-w2" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/start-backend-e2e.ps1" "-Port" "5282" "-Instance" "e2e-w2" "-FrontendPort" "5275"
+    service true
+    max-time "24h"
+    stall "24h"
+}
+
+alias "frontend-w2" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/start-frontend.ps1" "-Port" "5275" "-BackendPort" "5282"
+    service true
+    max-time "24h"
+    stall "24h"
+}
+
+alias "backend-e2e-w3" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/start-backend-e2e.ps1" "-Port" "5283" "-Instance" "e2e-w3" "-FrontendPort" "5276"
+    service true
+    max-time "24h"
+    stall "24h"
+}
+
+alias "frontend-w3" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/start-frontend.ps1" "-Port" "5276" "-BackendPort" "5283"
+    service true
+    max-time "24h"
+    stall "24h"
+}
+
 // ---- release / install ----
 
 // Windows desktop app (Photino) -> publish/win-x64.

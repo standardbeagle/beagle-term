@@ -8,14 +8,23 @@
 # the app, so nothing looks wrong until remote E2E specs fail for reasons nowhere in the
 # diff. If the flag set changes, change it here; both supervisors pick it up.
 #
-# Usage: ./scripts/start-backend-e2e.ps1 [-Port 5280] [-NoWatch] [-NoBuild]
+# Usage: ./scripts/start-backend-e2e.ps1 [-Port 5280] [-Instance e2e] [-FrontendPort 5273] [-NoWatch] [-NoBuild]
+# A parallel run's lane N passes -Port 528N -Instance e2e-wN -FrontendPort 527(3+N)
+# (tests/playwright/fixtures/lanes.ts). -FrontendPort is added to BEAGLE_FRONTEND_PORT, the
+# backend's WebSocket origin allowlist: without it a lane's page (origin :5274) is refused with 403.
 
 param(
     [int]$Port = 5280,
+    [string]$Instance = 'e2e',
+    [int]$FrontendPort = 0,
     [switch]$NoWatch,
     [switch]$NoBuild
 )
 
+if ($FrontendPort -gt 0) {
+    $env:BEAGLE_FRONTEND_PORT = (@("$FrontendPort") + @("$env:BEAGLE_FRONTEND_PORT" -split ',' | Where-Object { $_.Trim() })) -join ','
+}
+
 & (Join-Path $PSScriptRoot 'start-backend.ps1') -Port $Port -NoWatch:$NoWatch -NoBuild:$NoBuild `
-    -SshTestState -IsolatedRuntime -ClaudeMock -AcpMock -CopilotMock
+    -SshTestState -IsolatedRuntime -Instance $Instance -ClaudeMock -AcpMock -CopilotMock
 exit $LASTEXITCODE

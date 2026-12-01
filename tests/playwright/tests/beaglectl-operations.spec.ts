@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
+import { E2E_INSTANCE } from '../fixtures/remote-layout';
 import {
   waitForSession,
   closeAllSessions,
@@ -22,7 +23,7 @@ import {
  * every assertion is made through the CLI's exit status and output.
  */
 
-const instance = process.env.BEAGLETERM_INSTANCE ?? 'e2e';
+const instance = E2E_INSTANCE;
 const cliDir = resolve(__dirname, '../../../tools/beaglectl');
 let beaglectl = '';
 let goMissing = false;
