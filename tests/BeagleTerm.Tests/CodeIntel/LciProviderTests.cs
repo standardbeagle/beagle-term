@@ -316,11 +316,15 @@ public sealed class LciProviderTests : IDisposable
     [Fact]
     public async Task AServerThatStoppedAnswering_IsRediscoveredOnce_ThenReportedUnavailable()
     {
+        // The rediscovery finds no live server and ends by waiting out the listen budget, so this
+        // test pays all of it: a short one, since what is asserted is the answer after giving up.
+        // (It was the class's 5s, the longest test in the gate's parallel phase.)
+        var provider = new LciProvider(_host, listenWait: TimeSpan.FromMilliseconds(200), pollInterval: TimeSpan.FromMilliseconds(1));
         _host.Answer("/search", new { results = Array.Empty<object>() });
-        Assert.True((await _provider.SearchAsync(_project.Root, new CodeSearchQuery("x", CodeSearchModes.Literal, [], 10, false), None)).Available);
+        Assert.True((await provider.SearchAsync(_project.Root, new CodeSearchQuery("x", CodeSearchModes.Literal, [], 10, false), None)).Available);
 
         _host.PostThrows = new HttpRequestException("connection refused");
-        var answer = await _provider.SearchAsync(_project.Root, new CodeSearchQuery("x", CodeSearchModes.Literal, [], 10, false), None);
+        var answer = await provider.SearchAsync(_project.Root, new CodeSearchQuery("x", CodeSearchModes.Literal, [], 10, false), None);
 
         Assert.False(answer.Available);
         Assert.Equal(CodeIntelReasons.ProviderUnavailable, answer.Reason);
