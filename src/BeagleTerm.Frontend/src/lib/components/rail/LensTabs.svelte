@@ -18,6 +18,16 @@
   export function lensesNeedIcons(segments: { labelWidth: number; segmentWidth: number }[], padding = 16): boolean {
     return segments.some((s) => s.labelWidth + padding > s.segmentWidth);
   }
+
+  /**
+   * A label's natural width, shown or hidden. Shown, it is an inline span (its scrollWidth is 0);
+   * hidden in icon mode it is a zero-width clipped box (its offsetWidth is 0) whose scrollWidth is
+   * still the text's. Hidden at full width it stuck out of its overflow:hidden tab, which made the
+   * tab a scroll container wider than itself (scrollWidth 53 in a 41px tab at a 180px rail).
+   */
+  export function labelWidth(el: { offsetWidth: number; scrollWidth: number } | null | undefined): number {
+    return el ? Math.max(el.offsetWidth, el.scrollWidth) : 0;
+  }
 </script>
 
 <script lang="ts">
@@ -53,7 +63,7 @@
   function measure() {
     if (!listEl) return;
     const segments = [...listEl.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].map((b) => ({
-      labelWidth: b.querySelector<HTMLElement>('.lbl')?.offsetWidth ?? 0,
+      labelWidth: labelWidth(b.querySelector<HTMLElement>('.lbl')),
       segmentWidth: b.clientWidth
     }));
     measuredIcons = lensesNeedIcons(segments);
@@ -189,14 +199,17 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* Kept measurable while hidden: out of flow and invisible, never display:none. Pinned to the
-     tab's left edge: left at its static position (centred, after the icon) it stuck out past the
-     right edge and made the tab a scroll container wider than itself (scrollWidth 47 in a 41px tab
-     at a 180px rail with three lenses), which a focus could scroll the icon out of. */
+  /* Kept measurable while hidden: out of flow, invisible and ZERO-WIDTH with its overflow clipped,
+     never display:none — measure() reads its scrollWidth (labelWidth). At its natural width, even
+     pinned to the tab's left edge, it stuck out past the right edge and made the tab a scroll
+     container wider than itself (scrollWidth 53 in a 41px tab at a 180px rail with three lenses),
+     which a focus could scroll the icon out of. */
   .lens.icons .lbl {
     position: absolute;
     left: 0;
     top: 0;
+    width: 0;
+    overflow: hidden;
     visibility: hidden;
     pointer-events: none;
   }

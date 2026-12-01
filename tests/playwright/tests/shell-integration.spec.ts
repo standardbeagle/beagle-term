@@ -126,6 +126,12 @@ test('a finished block keeps its exit-status bars when its process is switched a
   await unfoldActiveDesktop(page); // the rail starts folded after a reload
   const processTabs = page.locator('.children[data-active] [data-testid="process-row"]');
   const before = Math.max(1, await processTabs.count());
+  // The process that ran bash: the row in front now, when there are rows (a reset can leave more
+  // than one terminal, so it is not always the first); with a single terminal there are none, and
+  // it is then the one row the new process is not.
+  const ranBash = (await processTabs.count())
+    ? await page.locator('.children[data-active] [data-testid="process-row"].foreground').getAttribute('data-process-id')
+    : null;
   await textarea(page).focus(); // the exited terminal would swallow the chord
   await page.keyboard.press('Shift+Alt+N');
   const auto = page.locator('.autocomplete-input');
@@ -136,7 +142,9 @@ test('a finished block keeps its exit-status bars when its process is switched a
   await expect(ok).toHaveCount(0);
   await expect(xtermContainer(page)).toHaveCount(0);
 
-  await processTabs.nth(0).click();
+  await (ranBash
+    ? page.locator(`.children[data-active] [data-testid="process-row"][data-process-id="${ranBash}"]`)
+    : page.locator('.children[data-active] [data-testid="process-row"]:not(.foreground)')).click();
 
   await expect(xtermContainer(page)).toContainText('DONE-SWITCH', { timeout: 10_000 });
   await expect(ok).toHaveCount(1, { timeout: 10_000 });

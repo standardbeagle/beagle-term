@@ -152,7 +152,9 @@ public class SessionEnvironmentTests
             new Dictionary<string, string> { ["BEAGLE_B10"] = "v" }, ["DROPPED"]);
 
         var programPath = SessionEnvironmentTickets.WriteWindowsTicket(launcher, ticket);
-        Assert.Equal(Path.GetFullPath(launcher), Path.GetFullPath(programPath));
+        // The launcher itself, reached through the ticket's junction, by a path a lookup leaves alone.
+        Assert.Equal(programPath, Path.GetFullPath(programPath));
+        Assert.True(File.Exists(programPath), programPath);
         var token = SessionEnvironmentTickets.TokenFromProgramPath(programPath)!;
 
         var taken = SessionEnvironmentTickets.TakeWindowsTicket(token);
@@ -162,6 +164,54 @@ public class SessionEnvironmentTests
         Assert.Equal("v", taken.Set["BEAGLE_B10"]);
         Assert.Equal(["DROPPED"], taken.Unset);
         Assert.Null(SessionEnvironmentTickets.TakeWindowsTicket(token));
+
+        // Released as a link: the junction goes, the launcher's directory stays.
+        SessionEnvironmentTickets.ReleaseWindowsTicket(token);
+        Assert.False(Directory.Exists(Path.GetDirectoryName(programPath)));
+        Assert.True(File.Exists(launcher));
+    }
+
+    /// <summary>
+    /// ps-bash runs a program a terminal-hosting runspace starts through Invoke-BashNative, which
+    /// looks the path up again — and a lookup normalizes <c>dir\beagle-ticket-…\..\exe</c> back to the
+    /// bare launcher, which then ran without its ticket and printed its usage instead of the command
+    /// (session-environment-isolation E2E). A ticket path must survive that normalization.
+    /// </summary>
+    [Fact]
+    public void AWindowsTicketPathSurvivesNormalization()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var launcher = Path.Combine(AppContext.BaseDirectory, "BeagleTerm.SessionServer.exe");
+        var programPath = SessionEnvironmentTickets.WriteWindowsTicket(launcher,
+            new SessionEnvironmentTickets.Ticket(@"C:\Windows\System32\cmd.exe", true, [], []));
+        var token = SessionEnvironmentTickets.TokenFromProgramPath(programPath)!;
+        try
+        {
+            Assert.Equal(token, SessionEnvironmentTickets.TokenFromProgramPath(Path.GetFullPath(programPath)));
+        }
+        finally
+        {
+            SessionEnvironmentTickets.TakeWindowsTicket(token);
+            SessionEnvironmentTickets.ReleaseWindowsTicket(token);
+        }
+    }
+
+    [Fact]
+    public void AJunctionNamesItsTargetTwice_AsTheMountPointLayoutRequires()
+    {
+        var buffer = WindowsJunction.MountPointBuffer(@"C:\app");
+        var substitute = System.Text.Encoding.Unicode.GetBytes(@"\??\C:\app");
+        var print = System.Text.Encoding.Unicode.GetBytes(@"C:\app");
+
+        Assert.Equal(0xA0000003u, BitConverter.ToUInt32(buffer, 0));
+        Assert.Equal(8 + substitute.Length + 2 + print.Length + 2, BitConverter.ToUInt16(buffer, 4));
+        Assert.Equal(0, BitConverter.ToUInt16(buffer, 8));
+        Assert.Equal(substitute.Length, BitConverter.ToUInt16(buffer, 10));
+        Assert.Equal(substitute.Length + 2, BitConverter.ToUInt16(buffer, 12));
+        Assert.Equal(print.Length, BitConverter.ToUInt16(buffer, 14));
+        Assert.Equal(substitute, buffer[16..(16 + substitute.Length)]);
+        Assert.Equal(print, buffer[(16 + substitute.Length + 2)..^2]);
+        Assert.Equal(buffer.Length, 8 + 8 + substitute.Length + 2 + print.Length + 2);
     }
 
     [Theory]

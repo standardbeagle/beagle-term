@@ -24,24 +24,44 @@ const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 const terminals = (page: Page) => page.locator(`${active} .inline-pty .xterm`);
 
-/** Every terminal on the active desktop, as text, with soft-wrapped rows joined back into their line. */
+/**
+ * Every terminal on the active desktop, as text, with soft-wrapped rows joined back into their line.
+ * An unfocused pane is drawn as a glance (live panes, 4f9d61ef): its real terminal stays mounted but
+ * hidden and need not be drawn, so for a glanced pane the entry also carries the daemon's screen as
+ * the glance holds it (process-preview store, keyed by the glance's data-screen-id), else whatever
+ * the glance shows. The same reading fake-tmux.spec.ts does.
+ */
 async function readTerminals(page: Page): Promise<string[]> {
-  return page.evaluate((selector) => [...document.querySelectorAll(selector)].map((el) => {
-    const term = (el as HTMLElement & {
-      __beagleXterm?: { buffer: { active: { length: number; getLine(i: number): { isWrapped: boolean; translateToString(trim?: boolean): string } | undefined } } };
-    }).__beagleXterm;
-    if (!term) return '';
-    const buffer = term.buffer.active;
-    const lines: string[] = [];
-    for (let i = 0; i < buffer.length; i++) {
-      const row = buffer.getLine(i);
-      // A row that continues on the next keeps its trailing blanks: they are part of the line.
-      const text = row?.translateToString(!buffer.getLine(i + 1)?.isWrapped) ?? '';
-      if (row?.isWrapped && lines.length > 0) lines[lines.length - 1] += text;
-      else lines.push(text);
-    }
-    return lines.join('\n');
-  }), `${active} .inline-pty .xterm`);
+  return page.evaluate(async (selector) => {
+    type Preview = { lines: string[]; screen?: { lines: string[] } };
+    // The full `.svelte.ts` path: the bare module id resolves to a second instance of the store.
+    const { processPreview } = (await import('/src/lib/stores/process-preview.svelte.ts' as string)) as {
+      processPreview: { get(id: string | undefined): Preview | undefined };
+    };
+    return [...document.querySelectorAll(selector)].map((el) => {
+      const term = (el as HTMLElement & {
+        __beagleXterm?: { buffer: { active: { length: number; getLine(i: number): { isWrapped: boolean; translateToString(trim?: boolean): string } | undefined } } };
+      }).__beagleXterm;
+      const lines: string[] = [];
+      if (term) {
+        const buffer = term.buffer.active;
+        for (let i = 0; i < buffer.length; i++) {
+          const row = buffer.getLine(i);
+          // A row that continues on the next keeps its trailing blanks: they are part of the line.
+          const text = row?.translateToString(!buffer.getLine(i + 1)?.isWrapped) ?? '';
+          if (row?.isWrapped && lines.length > 0) lines[lines.length - 1] += text;
+          else lines.push(text);
+        }
+      }
+      const glance = el.closest('[data-testid="layout-pane"]')?.querySelector<HTMLElement>('[data-testid="pane-glance"]');
+      if (glance) {
+        const preview = processPreview.get(glance.dataset.screenId);
+        const screen = preview?.screen?.lines ?? preview?.lines;
+        lines.push(screen?.length ? screen.join('\n') : (glance.textContent ?? ''));
+      }
+      return lines.join('\n');
+    });
+  }, `${active} .inline-pty .xterm`);
 }
 
 const allText = async (page: Page) => (await readTerminals(page)).join('\n');
@@ -54,6 +74,11 @@ async function indexShowing(page: Page, marker: string, exclude?: string): Promi
 }
 
 async function typeIn(page: Page, term: Locator, line: string): Promise<void> {
+  // A glanced pane's terminal is hidden: a click on its column makes it the live, focused pane.
+  if (!(await term.isVisible())) {
+    await term.locator('xpath=ancestor::*[@data-testid="layout-pane"][1]').click({ position: { x: 10, y: 10 } });
+    await expect(term).toBeVisible({ timeout: 10_000 });
+  }
   await term.click({ position: { x: 20, y: 6 } });
   await term.locator('.xterm-helper-textarea').focus();
   await page.keyboard.type(line);

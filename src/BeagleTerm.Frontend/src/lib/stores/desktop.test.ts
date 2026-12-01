@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { splitPane } from '$lib/utils/pane-layout';
 
 // Mock the messages module to capture registered handlers so tests can
 // simulate backend messages without a real WebSocket connection.
@@ -1129,5 +1130,36 @@ describe('foregrounding the split partner', () => {
     const pair = desktopStore.splitPairFor('d1');
     expect(pair).not.toBeNull();
     expect([pair!.main, pair!.split].sort()).toEqual(['d1-p0', 'd1-p1']);
+  });
+});
+
+describe('splitting beside a partner from a split that is not on screen', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    try { localStorage.clear(); } catch { /* best effort */ }
+  });
+
+  it('shows the foreground beside it instead of doing nothing', () => {
+    const emit = (type: string, payload: unknown) => handlers.get(type)?.forEach((h) => h(payload));
+    // An earlier split of p0 and p1, stored; the foreground is a later terminal, p2.
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
+        processes: [0, 1, 2].map((i) => ({ id: `d1-p${i}`, sessionId: `s${i}`, type: 'powershell', name: 'PowerShell', isForeground: i === 2 })),
+        attachments: [{ id: 'panes:d1', kind: 'panes', payload: { layout: splitPane(null, 'd1-p0', 'd1-p1', { dir: 'h' }) } }]
+      }]
+    });
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('d1-p2');
+    expect(desktopStore.splitPairFor('d1')).toBeNull();
+
+    // Ctrl+Alt+S: the partner after p2 is p0, a pane of the stored split.
+    desktopStore.toggleSplit('d1');
+    const pair = desktopStore.splitPairFor('d1');
+    expect(pair).not.toBeNull();
+    expect([pair!.main, pair!.split].sort()).toEqual(['d1-p0', 'd1-p2']);
   });
 });

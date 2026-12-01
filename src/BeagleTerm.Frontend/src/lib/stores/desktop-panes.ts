@@ -180,7 +180,10 @@ export function createDesktopPanes(deps: DesktopPanesDeps) {
     if (!d || !fg || fg === processId || !d.processes.some((p) => p.id === processId)) return;
     const current = layoutOf(d);
     const panes = leaves(current?.root);
-    if (hasPane(current, processId)) return;
+    // A stored layout without the foreground is not on screen (visibleLayout), so a partner that is
+    // one of ITS panes is no reason to refuse: that left Ctrl+Alt+S doing nothing on a desktop
+    // whose earlier split had moved on. Only a split already showing both is done.
+    if (hasPane(current, processId) && hasPane(current, fg)) return;
     if (panes.length > 2 && hasPane(current, fg)) {
       addPane(desktopId, processId, fg, { dir: 'h' });
       return;

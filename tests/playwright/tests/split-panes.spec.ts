@@ -6,6 +6,19 @@
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, runCommand } from '../fixtures';
 
+/** The rail starts folded after a reload; unfold the active desktop so its process rows exist. */
+async function unfoldActiveDesktop(page: import('@playwright/test').Page) {
+  const selected = '[role="treeitem"][aria-selected="true"]';
+  await expect(async () => {
+    const folded = page.locator(`${selected}[aria-expanded="false"]`);
+    if (await folded.count()) {
+      await folded.first().focus();
+      await page.keyboard.press('ArrowRight');
+    }
+    await expect(page.locator(`${selected}[aria-expanded="true"]`)).toHaveCount(1, { timeout: 1_000 });
+  }).toPass({ timeout: 30_000 });
+}
+
 test.describe.configure({ mode: 'serial' });
 
 test.beforeEach(async ({ localPage }) => {
@@ -59,14 +72,27 @@ test('the divider resizes the panes, and the split and its width survive a reloa
   await expect(page.getByTestId('split-panes')).toBeVisible({ timeout: 5_000 });
 
   const handle = page.getByTestId('split-handle');
-  const widthOf = async (id: string) => (await page.getByTestId(id).boundingBox())!.width;
+  // Measure the pane's COLUMN: an unfocused pane may be drawn as a glance (live panes), its blocks
+  // hidden (display:none) so the pane itself has no box — the column is what the divider sizes.
+  const widthOf = async (id: string) =>
+    (await page.getByTestId('layout-pane').filter({ has: page.getByTestId(id) }).boundingBox())!.width;
   const before = await widthOf('pane-main');
   await handle.focus();
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('ArrowRight');
   await expect.poll(() => widthOf('pane-main')).toBeGreaterThan(before + 20);
 
+  // The process in front (the right pane): a split is drawn only while its foreground is one of
+  // its panes, and the reload's own fresh terminal may come up in front instead.
+  const front = await page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-split') })
+    .getAttribute('data-process-id');
   await page.reload();
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+  const shown = await page.getByTestId('split-panes').waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false);
+  if (!shown) {
+    await unfoldActiveDesktop(page);
+    await page.locator(`.children[data-active] [data-testid="process-row"][data-process-id="${front}"]`).click();
+  }
   await expect(page.getByTestId('split-panes')).toBeVisible({ timeout: 30_000 });
   // The reload opens a fresh terminal beside the restored one; the first stays in its pane.
   await expect(page.getByTestId('pane-main')).toContainText('LEFT_MARK');
@@ -88,8 +114,10 @@ test('the window never scrolls sideways: splits, several terminals and a narrowe
   await page.setViewportSize({ width: narrow, height: original?.height ?? 800 });
   try {
     // Programmatic focus moves were what panned an overflowing shell; drive a few.
-    await page.getByTestId('pane-main').click({ position: { x: 10, y: 10 } });
-    await page.getByTestId('pane-split').click({ position: { x: 10, y: 10 } });
+    // Through the panes' columns: an unfocused pane may be a glance, its blocks hidden (no box).
+    const column = (id: string) => page.getByTestId('layout-pane').filter({ has: page.getByTestId(id) });
+    await column('pane-main').click({ position: { x: 10, y: 10 } });
+    await column('pane-split').click({ position: { x: 10, y: 10 } });
     await textarea(page).focus();
 
     const probe = () => page.evaluate(() => {
