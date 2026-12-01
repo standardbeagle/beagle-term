@@ -250,7 +250,7 @@ test.describe('fake tmux: windows are desktops, and panes tile', () => {
       // Tiled: a 3x2 grid — the boxes cover the area without overlapping.
       const boxes = (await Promise.all((await layoutPanes().all()).map((p) => p.boundingBox()))).filter((b) => b !== null);
       expect(boxes).toHaveLength(6);
-      // A grid of three columns of two (or two rows of three). Live panes (4f9d61ef) size each
+      // A grid of six: tmux's tiled gives three rows of two (either orientation is accepted). Live panes (4f9d61ef) size each
       // split by focus and activity, so the splits inside one column need not line up with the
       // next column's: the panes of a column share an x, and its rows are its own.
       const groups = (key: (b: NonNullable<typeof boxes[number]>) => number) => {
@@ -261,7 +261,7 @@ test.describe('fake tmux: windows are desktops, and panes tile', () => {
       const byColumn = groups((b) => b.x);
       const byRow = groups((b) => b.y);
       expect(
-        JSON.stringify(byColumn) === '[2,2,2]' || JSON.stringify(byRow) === '[3,3]',
+        ['[2,2,2]', '[3,3]'].includes(JSON.stringify(byColumn)) || ['[2,2,2]', '[3,3]'].includes(JSON.stringify(byRow)),
         `not a 3x2 grid: panes per column ${JSON.stringify(byColumn)}, per row ${JSON.stringify(byRow)}`
       ).toBe(true);
       for (let i = 0; i < boxes.length; i++) {

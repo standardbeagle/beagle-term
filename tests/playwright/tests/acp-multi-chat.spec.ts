@@ -156,7 +156,14 @@ test.describe('two /acp chats on one desktop', () => {
       // Escape in a split moves to the other pane and leaves the chat on screen.
       await shownInput(page).press('Escape');
       await expect(textarea(page)).toBeFocused({ timeout: 5_000 });
-      await expect(shown(page)).toBeVisible();
+      // Live panes (4f9d61ef): the unfocused, idle chat beside the shell is drawn as a glance, its
+      // chat slot hidden under it; it is its PANE that stays on screen. Clicking the pane hands
+      // it the focus back, and the chat is drawn again.
+      const chatPane = page.locator('.desktop-content:not(.hidden) [data-testid="layout-pane"]')
+        .filter({ has: page.locator('[data-testid="agent-host"]') });
+      await expect(chatPane, 'Escape in a split took the chat off screen').toBeVisible();
+      await chatPane.click();
+      await expect(shown(page)).toBeVisible({ timeout: 5_000 });
       await shown(page).getByTestId('chat-pane-mode').click();
       await expect(split, 'unsplit left the shell showing beside the chat').toHaveCount(0, { timeout: 5_000 });
       await expect(shownInput(page), 'unsplit did not leave the chat in front').toBeFocused({ timeout: 5_000 });
