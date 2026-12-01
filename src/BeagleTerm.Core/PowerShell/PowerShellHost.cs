@@ -556,7 +556,7 @@ public sealed class PowerShellHost : IDisposable
         {
             var result = BashTranspiler.Transpile(command);
 
-            if (result != null && result.Contains("Invoke-Bash", StringComparison.Ordinal))
+            if (result != null && IsGenuineBashTranspilation(result))
                 return KeepObjectsForObjectCmdlets(result);
 
             return null;
@@ -566,6 +566,29 @@ public sealed class PowerShellHost : IDisposable
             return null;
         }
     }
+
+    /// <summary>
+    /// Whether the transpiler's output runs a bash builtin of its own (<c>Invoke-Bash*</c>), which
+    /// is what says the line was written as bash rather than merely parsing as bash.
+    ///
+    /// <para>
+    /// PsBash 0.15 follows every resolved command with a signal check,
+    /// <c>; if ([PsBash.Cmdlets.ShellSignalPoll]::Pending) { Invoke-BashPendingSignals }</c>. That
+    /// trailer names an <c>Invoke-Bash</c> function too, so a PowerShell assignment such as
+    /// <c>$x = "v"</c> — bash reads it as running the command named by the empty <c>$x</c> — passed
+    /// for bash and ran as <c>&amp; (Resolve-BashCommand …) = "v"</c>: "The term '=' is not
+    /// recognized", and <c>$env:FOO = …</c> set nothing. The trailer is bookkeeping, not evidence,
+    /// so it is removed before looking.
+    /// </para>
+    /// </summary>
+    internal static bool IsGenuineBashTranspilation(string transpiled) =>
+        SignalPollTrailer.Replace(transpiled, string.Empty)
+            .Contains("Invoke-Bash", StringComparison.Ordinal);
+
+    private static readonly System.Text.RegularExpressions.Regex SignalPollTrailer = new(
+        @"if\s*\(\s*\[PsBash\.Cmdlets\.ShellSignalPoll\]::Pending\s*\)\s*\{\s*Invoke-BashPendingSignals\s*\}",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant |
+        System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>
     /// Removes the text flattening the transpiler puts in front of a PowerShell cmdlet that

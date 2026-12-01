@@ -218,7 +218,7 @@ test.describe('PTY keystroke handling', () => {
 
     await focusXterm(page);
     // pwsh is at its prompt (was a 1s sleep).
-    const prompts = async () => ((await readXtermContent(page)).match(/^PS .*>/gm) ?? []).length;
+    const prompts = async () => ((await readXtermContent(page)).match(/^(?:\([^)\n]*\) )?PS .*>/gm) ?? []).length;
     await expect.poll(prompts, { timeout: 30_000, message: 'pwsh never showed a prompt' }).toBeGreaterThan(0);
     const promptsBefore = await prompts();
 

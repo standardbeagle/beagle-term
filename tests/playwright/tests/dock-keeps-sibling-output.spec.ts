@@ -68,9 +68,9 @@ test('a block run before a dock still shows its output after docking, scrolling 
   // block has no process to attach to, so what it shows now is the screen it kept.
   const tabs = page.locator('.children[data-active] [data-testid="process-row"]');
   await tabs.filter({ hasText: 'pwsh' }).click();
-  await expect(tabs.filter({ hasText: 'pwsh' })).toHaveClass(/active/);
+  await expect(tabs.filter({ hasText: 'pwsh' })).toHaveClass(/foreground/);
   await tabs.filter({ hasText: 'PowerShell' }).click();
-  await expect(tabs.filter({ hasText: 'PowerShell' })).toHaveClass(/active/);
+  await expect(tabs.filter({ hasText: 'PowerShell' })).toHaveClass(/foreground/);
 
   const gitAgain = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').filter({ hasText: 'git --version' });
   await expect(gitAgain).toHaveCount(1);

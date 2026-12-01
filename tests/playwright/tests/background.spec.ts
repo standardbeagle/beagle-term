@@ -17,6 +17,24 @@ test('BG sidebar opens and shows empty state when no background tasks', async ({
   await bgBtn.click();
   await expect(sidebar(page)).toBeVisible();
 
+  // A terminal an earlier spec left running with no desktop (the e2e daemon outlives the
+  // backend's batch restarts, and a reset only stops the session managers THIS backend bound)
+  // is listed under Unplaced, and the dock is then rightly not empty. End those first: this
+  // test is about the empty state, not about what earlier specs leaked.
+  const unplaced = sidebar(page).locator('[data-testid="dock-unplaced"] [data-testid="unplaced-row"]');
+  const accept = (d: import('@playwright/test').Dialog) => void d.accept();
+  page.on('dialog', accept);
+  try {
+    for (let n = await unplaced.count(); n > 0; n--) {
+      const end = unplaced.first().getByRole('button', { name: 'End' });
+      if (!(await end.isEnabled().catch(() => false))) break;
+      await end.click();
+      await expect(unplaced).toHaveCount(n - 1, { timeout: 10_000 });
+    }
+  } finally {
+    page.off('dialog', accept);
+  }
+
   // Empty state should be present with no background items
   await expect(sidebar(page).locator('.empty-state')).toBeVisible();
   await expect(sidebar(page).locator('.empty-state')).toContainText('Nothing on the dock');

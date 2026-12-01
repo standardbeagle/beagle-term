@@ -66,6 +66,37 @@ public class BashTranspileStaticTests
         Assert.Equal(expected, PowerShellHost.KeepObjectsForObjectCmdlets(transpiled));
     }
 
+    [Theory]
+    [InlineData("$beagleTestVar = \"persist-value-12345\"")]
+    [InlineData("$env:BEAGLE_ENV_MARKER = \"desk-one\"")]
+    [InlineData("$global:beagleAttachMarker = \"m\"")]
+    public void APowerShellAssignment_IsNotTranspiled(string command)
+    {
+        // PsBash 0.15 parses these as bash (run the command the empty $x names) and appends its
+        // signal check, whose `Invoke-BashPendingSignals` made the result look like real bash: the
+        // assignment ran as `& (Resolve-BashCommand …) = "…"` and failed with "The term '=' is not
+        // recognized". Passed through, PowerShell runs it as written.
+        Assert.Null(PowerShellHost.TranspileBashStatic(command));
+    }
+
+    [Fact]
+    public void ABashBuiltin_IsStillTranspiled_WithItsSignalChecks()
+    {
+        var result = PowerShellHost.TranspileBashStatic("trap \"echo t\" INT; sleep 5");
+        Assert.NotNull(result);
+        Assert.Contains("Invoke-BashSleep", result);
+    }
+
+    [Theory]
+    [InlineData("& (Resolve-BashCommand -Words @(ConvertTo-BashWords $env:x)) = \"v\"; if ([PsBash.Cmdlets.ShellSignalPoll]::Pending) { Invoke-BashPendingSignals }", false)]
+    [InlineData("Invoke-BashSleep 5; if ([PsBash.Cmdlets.ShellSignalPoll]::Pending) { Invoke-BashPendingSignals }", true)]
+    [InlineData("Invoke-BashLs /tmp", true)]
+    [InlineData("Get-Process", false)]
+    public void TheSignalCheckTrailer_IsNotEvidenceOfBash(string transpiled, bool genuine)
+    {
+        Assert.Equal(genuine, PowerShellHost.IsGenuineBashTranspilation(transpiled));
+    }
+
     [Fact]
     public void TranspileBashStatic_WorksWithoutInstance()
     {

@@ -103,7 +103,7 @@ test('local: editor saves to its original owner after a same-desktop foreground 
     await page.keyboard.press('ControlOrMeta+A');
     await page.keyboard.insertText('owner-saved-after-switch');
     await processTabs(page).nth(1).click();
-    await expect(processTabs(page).nth(1)).toHaveClass(/active/);
+    await expect(processTabs(page).nth(1)).toHaveClass(/foreground/);
     await expect(fileEditor(page)).toBeVisible();
     await expect(cmContent(page)).toHaveText('owner-saved-after-switch');
     await expect(editorSaveBtn(page)).toBeEnabled();

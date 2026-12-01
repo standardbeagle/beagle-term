@@ -189,9 +189,14 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* Kept measurable while hidden: out of flow and invisible, never display:none. */
+  /* Kept measurable while hidden: out of flow and invisible, never display:none. Pinned to the
+     tab's left edge: left at its static position (centred, after the icon) it stuck out past the
+     right edge and made the tab a scroll container wider than itself (scrollWidth 47 in a 41px tab
+     at a 180px rail with three lenses), which a focus could scroll the icon out of. */
   .lens.icons .lbl {
     position: absolute;
+    left: 0;
+    top: 0;
     visibility: hidden;
     pointer-events: none;
   }

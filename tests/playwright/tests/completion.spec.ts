@@ -5,6 +5,10 @@ test.describe.configure({ mode: 'serial' });
 
 test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
+  // resetAppState leaves the input's text alone, and 'Escape … preserves textarea content' leaves
+  // 'Get-ChildItem -' in it on purpose. A test that TYPES (pressSequentially) rather than fills
+  // would append to it and complete 'Get-ChildItem -Get-ChildIt', which has no ghost.
+  await textarea(localPage).fill('');
 });
 
 test('phantom text or dropdown appears after Tab on partial command', async ({ localPage: page }) => {

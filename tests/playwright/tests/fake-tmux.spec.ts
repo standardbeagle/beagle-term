@@ -116,7 +116,7 @@ test.describe('fake tmux: a terminal is a tmux pane', () => {
       await expect(processTabs(page), 'the new pane did not become a tile on the leader\'s desktop')
         .toHaveCount(withLeader + 1, { timeout: 30_000 });
       // The leader keeps the focus (the teammate opens beside it, not over it)...
-      await expect(processTabs(page).nth(leaderIndex)).toHaveClass(/active/, { timeout: 10_000 });
+      await expect(processTabs(page).nth(leaderIndex)).toHaveClass(/foreground/, { timeout: 10_000 });
       // ...and the teammate is visible beside it, live: its own prompt.
       await expect(terminals(page)).toHaveCount(2, { timeout: 30_000 });
       await expect.poll(async () => (await readTerminals(page)).filter((t) => /PS [^\n]*>/.test(t)).length, {

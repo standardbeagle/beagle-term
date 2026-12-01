@@ -78,7 +78,7 @@ test('inline PTY survives switching PowerShell tabs within the same desktop', as
 
   // Back to the first process tab: the terminal must come back with its buffer intact.
   await processTabs(page).nth(ownTab).click();
-  await expect(processTabs(page).nth(ownTab)).toHaveClass(/active/, { timeout: 5_000 });
+  await expect(processTabs(page).nth(ownTab)).toHaveClass(/foreground/, { timeout: 5_000 });
   await expect(xtermContainer(page)).toBeVisible({ timeout: 5_000 });
 
   // A killed+respawned pwsh would have a fresh buffer — a new prompt and no marker.

@@ -125,7 +125,7 @@ test.describe('Local PTY edge cases', () => {
     // that arrives while it is still handling the interrupt, so wait for the prompt).
     await send(page, 'Write-Output "sleeping-$(40+2)"; Start-Sleep 60');
     await expect(xtermContainer(page)).toContainText('sleeping-42', { timeout: 10_000 });
-    const prompts = async () => ((await readXtermContent(page)).match(/^PS .*>/gm) ?? []).length;
+    const prompts = async () => ((await readXtermContent(page)).match(/^(?:\([^)\n]*\) )?PS .*>/gm) ?? []).length;
     const promptsBefore = await prompts();
     await page.keyboard.press('Control+C');
     await expect

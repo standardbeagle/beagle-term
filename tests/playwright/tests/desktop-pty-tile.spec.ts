@@ -84,7 +84,7 @@ test.describe('desktop-level PTY tile', () => {
 
       // The tile is its own process tab on this desktop, and it is in front.
       await expect(processTabs(page), 'the tile did not become a desktop process').toHaveCount(2, { timeout: 30_000 });
-      await expect(processTabs(page).last()).toHaveClass(/active/, { timeout: 10_000 });
+      await expect(processTabs(page).last()).toHaveClass(/foreground/, { timeout: 10_000 });
       await expect(xtermContainer(page), 'the tile has no terminal').toBeVisible({ timeout: 30_000 });
 
       // The args reached pwsh: only -EncodedCommand prints the marker.
@@ -109,7 +109,7 @@ test.describe('desktop-level PTY tile', () => {
       await expect(processTabs(page), 'the tile was not restored').toHaveCount(2, { timeout: 30_000 });
       const tileTab = processTabs(page).filter({ hasText: 'pwsh' }).last();
       await tileTab.click();
-      await expect(tileTab).toHaveClass(/active/, { timeout: 10_000 });
+      await expect(tileTab).toHaveClass(/foreground/, { timeout: 10_000 });
       await expect(xtermContainer(page), 'the restored tile has no terminal').toBeVisible({ timeout: 30_000 });
 
       // The SAME shell, reattached — not a respawn: $PID is the recorded pid.
