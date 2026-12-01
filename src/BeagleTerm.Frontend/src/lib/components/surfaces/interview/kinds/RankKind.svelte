@@ -42,7 +42,7 @@
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="row" data-rank-id={id} tabindex="0">
         <span class="pos">{order.indexOf(id) + 1}</span>
-        <span class="grow">{itemLabel(question, draft, id)}{#if isAdded(id)}<span class="added"> (added)</span>{/if}</span>
+        <span class="grow">{itemLabel(question, draft, id)}{#if isAdded(id)}{' '}<span class="added">(added)</span>{/if}</span>
         {#if isAdded(id) && !locked}
           <button type="button" class="small" aria-label="Remove {itemLabel(question, draft, id)}"
             onclick={() => removeAdded(draft, id)}>×</button>
