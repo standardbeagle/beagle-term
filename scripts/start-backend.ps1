@@ -27,6 +27,11 @@ param(
     # isolated the sockets and left CI writing the runner's real sessions.db).
     [switch]$IsolatedRuntime,
 
+    # The instance -IsolatedRuntime names. `e2e` is the single E2E stack; a parallel run's lane N
+    # is `e2e-wN` (tests/playwright/fixtures/lanes.ts, scripts/run-e2e.ps1), each with its own
+    # port, database, local daemon and remote install directory.
+    [string]$Instance = 'e2e',
+
     # Substitute tests/playwright/fixtures/mock-claude.js for the real Claude CLI, so the
     # /claude E2E tests are deterministic and need neither an API key nor network access.
     # The session server reads BEAGLE_CLAUDE_PATH at spawn time (SessionServer/AiCliOverride.cs)
@@ -66,9 +71,9 @@ if ($IsolatedRuntime) {
     # Setting only $env:UID isolated the sockets and left E2E writing the developer's real
     # desktops — the same half-measure that let the test suite migrate a live database.
     # Stable (not per-pid) so a restart reattaches to the same daemon rather than orphaning it.
-    $env:BEAGLETERM_INSTANCE = 'e2e'
+    $env:BEAGLETERM_INSTANCE = $Instance
     $env:UID = 'beagle-e2e'
-    Write-Host "Instance: e2e (own daemon namespace AND own database)" -ForegroundColor Gray
+    Write-Host "Instance: $Instance (own daemon namespace AND own database)" -ForegroundColor Gray
     # Headless: nobody can answer "replace the running session server?", so after a rebuild
     # every WSL/SSH connect timed out on the question and attached to the STALE daemon. This is
     # the documented auto-approve for fixtures that must run the build under test (see

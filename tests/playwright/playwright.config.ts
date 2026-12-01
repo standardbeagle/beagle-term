@@ -1,9 +1,16 @@
 import { defineConfig, devices } from '@playwright/test';
 import path from 'node:path';
 import { getPlaywrightBuildLayout, seedPlaywrightBuildRoot } from './fixtures/build-layout';
+import { applyLane, laneCount } from './fixtures/lanes';
 
 seedPlaywrightBuildRoot(process.pid);
 const buildLayout = getPlaywrightBuildLayout();
+
+// One app stack per worker (fixtures/lanes.ts). Evaluated in every worker process too, after
+// Playwright has set its TEST_PARALLEL_INDEX, so each worker's baseURL, BACKEND_PORT and instance
+// are its own lane's. BEAGLE_E2E_WORKERS unset is the single-stack run, unchanged.
+const lanes = laneCount();
+applyLane();
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5273';
 const backendPort = parseInt(process.env.BACKEND_PORT || '5280', 10);
@@ -55,7 +62,9 @@ process.env.BEAGLE_COPILOT_PATH = claudeMockEnvironment.BEAGLE_COPILOT_PATH;
 
 export default defineConfig({
   testDir: './tests',
-  workers: 1,
+  // More than one only with that many stacks up (scripts/run-e2e.ps1 starts them): a worker without
+  // its own stack would share another's, and the shared resets are why this was 1.
+  workers: lanes,
   retries: process.env.CI ? 1 : 0,
   reporter: [['html'], ['list']],
   globalSetup: './global-setup.ts',
@@ -77,7 +86,7 @@ export default defineConfig({
   //   Then:     cd tests/playwright && pnpm test
   //
   // For CI: Set CI=true to auto-start servers (requires Windows environment)
-  ...(process.env.CI && {
+  ...(process.env.CI && lanes === 1 && {
     webServer: [
       {
         command: 'node fixtures/start-backend.mjs',

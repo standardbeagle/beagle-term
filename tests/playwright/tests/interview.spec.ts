@@ -23,6 +23,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, tabs, addDesktop, isWindows, claudeChat, chatHeader } from '../fixtures';
+import { E2E_INSTANCE } from '../fixtures/remote-layout';
 
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
@@ -208,7 +209,7 @@ test.describe('interview', () => {
         + `[interview] surface elements: ${JSON.stringify(strips)}\n[interview] answers file: ${existsSync(out1) ? readFileSync(out1, 'utf8') : '(none)'}`);
       const { BEAGLE_PROCESS_TOKEN: _t, BEAGLE_PROCESS_ID: _p, BEAGLE_DAEMON_SOCKET: _s, ...env } = process.env;
       const listed = spawnSync(bc, ['surface', 'list'], { encoding: 'utf8', timeout: 20_000,
-        env: { ...env, BEAGLETERM_INSTANCE: process.env.BEAGLETERM_INSTANCE ?? 'e2e' } });
+        env: { ...env, BEAGLETERM_INSTANCE: E2E_INSTANCE } });
       console.log(`[interview] daemon surface list (exit ${listed.status}): ${(listed.stdout || listed.stderr || '').slice(0, 1500)}`);
       console.log(`[interview] surface frames:\n${frames.map((f) => f.slice(0, 300)).join('\n')}`);
       const state = await page.evaluate(async () => {

@@ -2,7 +2,7 @@ import type { Page, Locator, Browser, BrowserContext } from "@playwright/test";
 import { test, expect } from "@playwright/test";
 import { resolve } from "node:path";
 import { getPlaywrightBuildLayout } from "./build-layout";
-import { FIXTURE_SERVER_DIR } from "./remote-layout";
+import { E2E_INSTANCE, FIXTURE_SERVER_DIR } from "./remote-layout";
 
 /**
  * Platform detection for test skip logic (WSL/Docker fixtures, etc.).
@@ -451,8 +451,8 @@ export async function backendHealthy(timeoutMs = 3_000): Promise<boolean> {
 /**
  * The E2E instance's local session daemons, read from their discovery files.
  *
- * The runtime dir is `%TEMP%eagle-term-<uid>-<instance>`; the E2E backend runs as instance
- * `e2e`, so its dirs end in `-e2e`. The file is three lines: socket path, pid, start ticks
+ * The runtime dir is `%TEMP%eagle-term-<uid>-<instance>`; this worker's E2E backend runs as
+ * instance E2E_INSTANCE (`e2e`, or a lane's `e2e-wN`), so its dirs end in `-<instance>`. The file is three lines: socket path, pid, start ticks
  * (see LocalServerDiscovery.Endpoint).
  */
 export function e2eSessionDaemons(): { infoPath: string; pid: number }[] {
@@ -461,7 +461,9 @@ export function e2eSessionDaemons(): { infoPath: string; pid: number }[] {
   const tmp = process.env.TEMP ?? process.env.TMP ?? "/tmp";
   const out: { infoPath: string; pid: number }[] = [];
   for (const dir of fs.readdirSync(tmp)) {
-    if (!dir.startsWith("beagle-term-") || !dir.endsWith("-e2e")) continue;
+    // This worker's instance only: `e2e`, or a lane's `e2e-wN` (fixtures/lanes.ts). `-e2e` is not
+    // a suffix of `-e2e-w1`, so lane 0 never kills a sibling lane's daemon, nor the reverse.
+    if (!dir.startsWith("beagle-term-") || !dir.endsWith(`-${E2E_INSTANCE}`)) continue;
     const infoPath = path.join(tmp, dir, "local-server.info");
     try {
       const lines = fs.readFileSync(infoPath, "utf8").split(/\r?\n/);

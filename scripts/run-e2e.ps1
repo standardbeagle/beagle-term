@@ -7,6 +7,7 @@
 #   tman e2e detach [resume]                  # start the full run detached and return at once
 #   BEAGLE_E2E_SHARD=1/2 tman e2e             # this box's half of a split run (Select-Shard)
 #   pwsh scripts/run-e2e.ps1 shard-plan 2     # print the split, run nothing
+#   BEAGLE_E2E_WORKERS=3 tman e2e             # three app stacks, one playwright worker each (Lanes)
 #   tman e2e1 tests/pty.spec.ts               # one spec
 #   tman e2e1 --grep "keeps its cwd"          # filtered
 #
@@ -127,6 +128,158 @@ function Get-BackendCapacity {
     }
 }
 
+# ── Lanes: one app stack per Playwright worker (BEAGLE_E2E_WORKERS) ─────────────────────
+#
+# Every spec resets the backend it drives (closeAllSessions, resetAppState), so two workers on ONE
+# stack reset each other's sessions — which is why the suite has always run one worker. A lane is a
+# whole stack: lane 0 is the one a single-worker run uses (backend-e2e on 5280 as instance `e2e`,
+# frontend on 5273); lane N is backend-e2e-wN on 5280+N as instance `e2e-wN` (its own sessions.db,
+# local daemon, socket namespace, debug logs, and on every WSL/SSH host its own ~/.beagle-term-e2e-wN,
+# socket directory, deploy lock and daemon) plus frontend-wN on 5273+N, a Vite server proxying to
+# that backend (vite.config.ts reads BACKEND_PORT; one Vite cannot serve two backends, because the
+# page's WebSocket is its own origin's /ws). playwright.config.ts gives worker N lane N through
+# TEST_PARALLEL_INDEX (tests/playwright/fixtures/lanes.ts holds the same mapping — keep the two in
+# step).
+#
+# BEAGLE_E2E_WORKERS unset or 1 is the single-stack run, unchanged: same batches, same journal.
+# With more lanes only the specs Get-SerialReason clears run N-wide; the rest run afterwards, one
+# worker on lane 0, exactly as before.
+$lanes = 1
+if ($env:BEAGLE_E2E_WORKERS) {
+    if ($env:BEAGLE_E2E_WORKERS -notmatch '^\s*[1-4]\s*$') {
+        Write-Host "[e2e] BEAGLE_E2E_WORKERS='$($env:BEAGLE_E2E_WORKERS)' must be a whole number from 1 to 4" -ForegroundColor Red
+        exit 1
+    }
+    $lanes = [int]$env:BEAGLE_E2E_WORKERS
+}
+
+function Get-E2eLane([int]$Index) {
+    [pscustomobject]@{
+        Index = $Index; BackendPort = 5280 + $Index; FrontendPort = 5273 + $Index; Instance = "e2e-w$Index"
+        BackendName = "backend-w$Index"; BackendAlias = "backend-e2e-w$Index"
+        FrontendName = "frontend-w$Index"; FrontendAlias = "frontend-w$Index"
+    }
+}
+# Lanes 1..N-1 (lane 0 is the ordinary stack, handled where it always was).
+function Get-ExtraLanes([int]$Count = $script:lanes) {
+    if ($Count -le 1) { return @() }
+    @(1..($Count - 1) | ForEach-Object { Get-E2eLane $_ })
+}
+
+# Lane N's frontend is 5273+N, so a run whose lane 0 was moved off 5273 (BEAGLE_FRONTEND_PORT, a box
+# whose 5273 is another checkout's) has nowhere to put the others without guessing. Say so.
+function Assert-LanePorts {
+    if ($script:lanes -gt 1 -and $frontendPort -ne 5273) {
+        Write-Host "[e2e] $($script:lanes) lanes need frontends on 5273-$(5272 + $script:lanes), but BEAGLE_FRONTEND_PORT moved this run to $frontendPort. Run one worker, or free 5273." -ForegroundColor Red
+        exit 1
+    }
+}
+
+# Restarts lanes 1..N-1's backends, all at once, on the build lane 0's restart just made or found
+# (-NoBuild: N watchers building one project would fight over its bin/obj). $true when all answer.
+function Restart-LaneBackends {
+    $extra = @(Get-ExtraLanes)
+    if (-not $extra) { return $true }
+    $started = Get-Date
+    $wasUp = @($extra | Where-Object { Test-Url "http://127.0.0.1:$($_.BackendPort)/health" })
+    foreach ($l in $extra) {
+        Start-Process tman -ArgumentList @('run', '--name', $l.BackendName, '--replace', '--alias', $l.BackendAlias, '-NoBuild') `
+            -WindowStyle Hidden -WorkingDirectory $repo
+    }
+    # Down first, then up, as Restart-Backend does: an old backend answers /health until --replace
+    # has ended it. Only for lanes that were up; a lane that was down has nothing to wait out.
+    $goneBy = $started.AddSeconds(60)
+    $pending = [System.Collections.Generic.List[object]]::new(); $wasUp | ForEach-Object { $pending.Add($_) }
+    while ($pending.Count -gt 0 -and (Get-Date) -lt $goneBy) {
+        foreach ($l in @($pending)) { if (-not (Test-Url "http://127.0.0.1:$($l.BackendPort)/health")) { [void]$pending.Remove($l) } }
+        if ($pending.Count -gt 0) { Start-Sleep -Seconds 1 }
+    }
+    $deadline = $started.AddSeconds(300)
+    $down = @($extra)
+    while ($down.Count -gt 0 -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 1
+        $down = @($down | Where-Object { -not (Test-Url "http://127.0.0.1:$($_.BackendPort)/health") })
+    }
+    if ($down.Count -gt 0) {
+        Write-Host "[e2e] lane backend(s) did not come up: $(($down | ForEach-Object { "$($_.BackendName) (:$($_.BackendPort), .tman\$($_.BackendAlias).log)" }) -join ', ')" -ForegroundColor Red
+        return $false
+    }
+    Write-Host ("[e2e] {0} lane backend(s) healthy after {1:n0}s" -f $extra.Count, ((Get-Date) - $started).TotalSeconds) -ForegroundColor DarkGray
+    return $true
+}
+
+# Ends lanes 1..3's stacks of THIS checkout: backend, frontend and the lane instance's local daemon
+# (a lane daemon outlives its backend like any other, and three of them hold ~1 GB between runs).
+# Lane 0 is left exactly as a single-worker run leaves it.
+function Stop-LaneStacks {
+    $dll = Join-Path $repo 'src\BeagleTerm.SessionServer\bin\Debug\net10.0\BeagleTerm.SessionServer.dll'
+    foreach ($l in @(1..3 | ForEach-Object { Get-E2eLane $_ })) {
+        Stop-OwnTmanRun $l.BackendName
+        Stop-OwnTmanRun $l.FrontendName
+        if (Test-Path $dll) {
+            $saved = $env:BEAGLETERM_INSTANCE, $env:UID
+            try {
+                $env:BEAGLETERM_INSTANCE = $l.Instance; $env:UID = 'beagle-e2e'
+                & dotnet $dll --stop-local *> $null
+            } catch { } finally { $env:BEAGLETERM_INSTANCE, $env:UID = $saved }
+        }
+    }
+}
+
+# Why a spec must not share the machine with other lanes, or $null when it may.
+#
+# Lanes isolate everything that is the app's: databases, daemons, sockets, remote install
+# directories and deploy locks are per instance. What they cannot isolate is the machine:
+#   * specs that kill daemons or processes by pattern, or reset a WSL distro (@destructive,
+#     pkill/taskkill/Stop-Process), and the chaos scenarios that kill or fail what siblings use;
+#   * specs that read the OS clipboard (one per machine);
+#   * specs that measure time or throughput, or wait for a deadline to pass, which a loaded
+#     machine turns into failures (perf-*, connection-timeout, stalled-requests);
+#   * specs that drive remote hosts. Each lane deploys into its own ~/.beagle-term-e2e-wN, so this
+#     is caution rather than a known conflict: N lanes cold-deploying and starting daemons on the
+#     same eight containers and one distro is a load nothing has measured, and the fixtures are
+#     seeded for lane 0 only. BEAGLE_E2E_PARALLEL_REMOTE=1 lets the remote specs that pass the
+#     other checks run N-wide.
+# Matching on the spec's text means a NEW spec that touches any of this is serial by default.
+$serialSpecs = @{
+    'tests/connect-restore-robustness.spec.ts' = 'chaos: kills or fails what sibling specs depend on'
+    'tests/daemon-restart-recovery.spec.ts'    = 'chaos: restarts the session daemon'
+    'tests/detached-shell-retention.spec.ts'   = 'restarts the backend it runs on'
+    'tests/local-session-reattach.spec.ts'     = 'kills and reattaches the local daemon'
+    'tests/perf-connections.spec.ts'           = 'measures time'
+    'tests/perf-pty-throughput.spec.ts'        = 'measures throughput'
+    'tests/connection-timeout.spec.ts'         = 'waits out deadlines'
+    'tests/stalled-requests.spec.ts'           = 'waits out deadlines'
+}
+$serialPatterns = [ordered]@{
+    'kills processes or resets a distro' = '@destructive|\bpkill\b|\btaskkill\b|Stop-Process|BEAGLE_E2E_DAEMON_RESTART|BEAGLE_E2E_FAIL_RESTORE'
+    'reads the OS clipboard'             = '(?i)clipboard'
+}
+$remotePattern = 'wsl://|workspace://|ssh://|docker://|checkSshFixture|checkWslFixture|checkDockerFixture|checkNoDotnetFixture|checkWslSessionServer|wslCommand'
+function Get-SerialReason([string]$Spec) {
+    if ($serialSpecs.ContainsKey($Spec)) { return $serialSpecs[$Spec] }
+    $text = Get-Content (Join-Path $playwrightDir $Spec) -Raw -ErrorAction SilentlyContinue
+    if (-not $text) { return 'unreadable' }
+    foreach ($k in $serialPatterns.Keys) { if ($text -match $serialPatterns[$k]) { return $k } }
+    if ($env:BEAGLE_E2E_PARALLEL_REMOTE -ne '1' -and $text -match $remotePattern) { return 'drives a remote host' }
+    return $null
+}
+
+# The batches of a run: with one lane, consecutive groups of $Size exactly as always. With N lanes,
+# the specs that may run together go first in batches N times as large (each runs N-wide, so a
+# batch takes about as long as a single-lane one), then the serial ones in ordinary batches.
+function New-BatchPlan([string[]]$Specs, [int]$Size, [int]$Lanes) {
+    $chunk = { param($list, $n, $workers)
+        for ($i = 0; $i -lt $list.Count; $i += $n) {
+            [pscustomobject]@{ workers = $workers; specs = @($list[$i..([Math]::Min($i + $n - 1, $list.Count - 1))]) }
+        } }
+    if ($Lanes -le 1) { return @(& $chunk $Specs $Size 1) }
+    $parallel = [System.Collections.Generic.List[string]]::new()
+    $serial = [System.Collections.Generic.List[string]]::new()
+    foreach ($spec in $Specs) { if (Get-SerialReason $spec) { $serial.Add($spec) } else { $parallel.Add($spec) } }
+    @(& $chunk @($parallel) ($Size * $Lanes) $Lanes) + @(& $chunk @($serial) $Size 1)
+}
+
 # ── Restarting the backend between batches ───────────────────────────────────────────────
 #
 # The dev backend degrades as a run proceeds: PowerShell runspaces accumulate and session
@@ -157,6 +310,9 @@ function Restart-Backend {
     param([string]$Why)
     $runArgs = @('run', '--name', 'backend', '--replace', '--alias', 'backend-e2e')
     if ($script:backendBuilt) { $runArgs += '-NoBuild' }
+    # The first restart builds; a lane backend still up from an earlier run holds the DLLs it would
+    # write (MSB3021). The lanes restart below, on what this one built.
+    elseif ($script:lanes -gt 1) { foreach ($l in Get-ExtraLanes) { Stop-OwnTmanRun $l.BackendName } }
     Write-Host "[e2e] restarting backend$(if ($script:backendBuilt) { ' (no build)' }): $Why" -ForegroundColor Yellow
     $started = Get-Date
     Start-Process tman -ArgumentList $runArgs -WindowStyle Hidden
@@ -173,6 +329,7 @@ function Restart-Backend {
     if ($ok) {
         $script:backendBuilt = $true
         Write-Host ("[e2e] backend healthy after {0:n0}s" -f ((Get-Date) - $started).TotalSeconds) -ForegroundColor DarkGray
+        if ($script:lanes -gt 1) { $ok = Restart-LaneBackends }
     }
     return $ok
 }
@@ -194,20 +351,22 @@ function Restart-Backend {
 # -IsolatedRuntime), so its deployer takes ~/.beagle-term-e2e.deploy.lock and deploys into
 # ~/.beagle-term-e2e. That is the only lock cleared here — the default instance's
 # ~/.beagle-term.deploy.lock belongs to whatever else uses the host.
+# A parallel run's lanes are instances too (`e2e-wN`), each with its own lock, and each is cleared.
 $E2eInstance = 'e2e'
 function Clear-OrphanedDeployLocks {
-    $lockName = ".beagle-term-$E2eInstance.deploy.lock"
+    $lockNames = @(@($E2eInstance) + @(Get-ExtraLanes | ForEach-Object { $_.Instance }) | ForEach-Object { ".beagle-term-$_.deploy.lock" })
     & wsl.exe docker info *> $null
     if ($LASTEXITCODE -eq 0) {
         $names = @(& wsl.exe docker ps --filter 'name=beagleterm-ssh' --format '{{.Names}}' 2>$null) |
             ForEach-Object { "$_".Trim() } | Where-Object { $_ }
         foreach ($name in $names) {
-            & wsl.exe docker exec $name rm -rf "/home/testuser/$lockName" *> $null
+            & wsl.exe docker exec $name rm -rf @($lockNames | ForEach-Object { "/home/testuser/$_" }) *> $null
         }
     }
     $distro = $env:BEAGLE_E2E_WSL_DISTRO
     if ($distro -and $distro -ne 'default') {
-        & wsl.exe -d $distro -- sh -c "rm -rf `"`$HOME/$lockName`"" *> $null
+        $paths = ($lockNames | ForEach-Object { "`"`$HOME/$_`"" }) -join ' '
+        & wsl.exe -d $distro -- sh -c "rm -rf $paths" *> $null
     }
 }
 
@@ -272,8 +431,8 @@ function Stop-OwnTmanRun([string]$Name) {
     foreach ($id in $ids) { & tman kill $id --reason "run-e2e: restarting this checkout's $Name" 2>&1 | Out-Null }
 }
 
-function Get-FrontendListener {
-    $conn = Get-NetTCPConnection -LocalPort $frontendPort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+function Get-FrontendListener([int]$Port = $frontendPort) {
+    $conn = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $conn) { return $null }
     $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($conn.OwningProcess)" -ErrorAction SilentlyContinue
     if (-not $proc) { return $null }
@@ -292,34 +451,46 @@ function Get-FrontendSourceTime {
 }
 
 # $null when the frontend is up and serving this tree's current source; otherwise why it is not.
-function Confirm-Frontend {
-    $listener = Get-FrontendListener
+# Lane 0 by default; a lane's port, tman name and alias otherwise.
+function Confirm-Frontend([int]$Port = $frontendPort, [string]$Name = 'frontend', [string]$Alias = 'frontend') {
+    $url = "http://127.0.0.1:$Port/"
+    $command = "Start-Process tman -ArgumentList 'run','--name','$Name','--replace','--alias','$Alias' -WindowStyle Hidden"
+    $listener = Get-FrontendListener $Port
     if ($listener -and $listener.CommandLine -notlike "*$frontendDir*") {
-        return "port $frontendPort is held by something other than this tree's dev server (pid $($listener.Pid): $($listener.CommandLine)). Stop it, or move this run with BEAGLE_FRONTEND_PORT, then: $frontendCommand"
+        return "port $Port is held by something other than this tree's dev server (pid $($listener.Pid): $($listener.CommandLine)). Stop it, or move this run with BEAGLE_FRONTEND_PORT, then: $command"
     }
     $source = Get-FrontendSourceTime
     $stale = $listener -and $source -and $source -gt $listener.Started
-    if ($listener -and -not $stale -and (Test-Url $frontendUrl)) { return $null }
+    if ($listener -and -not $stale -and (Test-Url $url)) { return $null }
 
     if ($stale) {
-        Write-Host "[e2e] frontend (:$frontendPort) started $($listener.Started.ToString('HH:mm:ss')), before the newest source change ($($source.ToString('HH:mm:ss'))); restarting it for a fresh module graph" -ForegroundColor Yellow
+        Write-Host "[e2e] frontend (:$Port) started $($listener.Started.ToString('HH:mm:ss')), before the newest source change ($($source.ToString('HH:mm:ss'))); restarting it for a fresh module graph" -ForegroundColor Yellow
     } else {
-        Write-Host "[e2e] frontend (:$frontendPort) is not answering; starting it" -ForegroundColor Yellow
+        Write-Host "[e2e] frontend (:$Port) is not answering; starting it" -ForegroundColor Yellow
     }
     if ($listener) {
-        Stop-OwnTmanRun 'frontend'
+        Stop-OwnTmanRun $Name
         # Killing the runner does not always end vite: its node process can keep the port.
-        $left = Get-FrontendListener
+        $left = Get-FrontendListener $Port
         if ($left -and $left.CommandLine -like "*$frontendDir*") { Stop-Process -Id $left.Pid -Force -ErrorAction SilentlyContinue }
     }
-    Start-Process tman -ArgumentList 'run','--name','frontend','--replace','--alias','frontend' -WindowStyle Hidden -WorkingDirectory $repo
+    Start-Process tman -ArgumentList 'run','--name',$Name,'--replace','--alias',$Alias -WindowStyle Hidden -WorkingDirectory $repo
     $deadline = (Get-Date).AddSeconds(120)
     do {
         Start-Sleep -Seconds 1
-        $ok = Test-Url $frontendUrl
+        $ok = Test-Url $url
     } while (-not $ok -and (Get-Date) -lt $deadline)
     if ($ok) { return $null }
-    return "frontend (:$frontendPort) could not be started (2 min). Log: .tman\frontend.log. By hand: $frontendCommand"
+    return "frontend (:$Port) could not be started (2 min). Log: .tman\$Alias.log. By hand: $command"
+}
+
+# Every lane's frontend: lane 0 as always, then lanes 1..N-1. The first problem found, or $null.
+function Confirm-Frontends {
+    if ($why = Confirm-Frontend) { return $why }
+    foreach ($l in Get-ExtraLanes) {
+        if ($why = Confirm-Frontend -Port $l.FrontendPort -Name $l.FrontendName -Alias $l.FrontendAlias) { return "lane $($l.Index): $why" }
+    }
+    return $null
 }
 
 # WSL shuts a distro down once no Windows process holds it open, and systemd stops Docker with it:
@@ -384,7 +555,17 @@ if ($forward.Count -gt 0 -and $forward[0] -ne 'shard-plan') {
     }
     # Started or restarted here when down or stale (Confirm-Frontend): a stale module graph fails
     # the same specs on every targeted rerun, which is exactly when nobody suspects the server.
-    if ($why = Confirm-Frontend)        { $down += $why }
+    if ($lanes -gt 1) {
+        # Lanes for a targeted run: whatever is up is used; a lane that is down gets every extra
+        # lane restarted. Every spec forwarded here runs N-wide — Get-SerialReason is not consulted.
+        Assert-LanePorts
+        Write-Host "[e2e] BEAGLE_E2E_WORKERS=$($lanes): every forwarded spec runs $lanes-wide; the serial ones (Get-SerialReason) are not held back in a targeted run" -ForegroundColor Yellow
+        if (@(Get-ExtraLanes | Where-Object { -not (Test-Url "http://127.0.0.1:$($_.BackendPort)/health") }).Count -gt 0) {
+            if (-not (Restart-LaneBackends)) { $down += 'lane backend(s) did not come up healthy' }
+            else { Clear-OrphanedDeployLocks }
+        }
+    }
+    if ($why = Confirm-Frontends)       { $down += $why }
     if ($down) {
         $down | ForEach-Object { Write-Host "[e2e] $_" -ForegroundColor Red }
         exit 2
@@ -524,14 +705,15 @@ function Show-Status {
     if (-not $last) { Write-Host '[e2e] no full run has been recorded yet'; return }
     $run = Read-Run $last.FullName
     $batches = Read-Batches $last.FullName
-    $total = [Math]::Ceiling($run.specs.Count / $run.batchSize)
+    $total = if ($run.plan) { @($run.plan).Count } else { [Math]::Ceiling($run.specs.Count / $run.batchSize) }
     $finished = @($batches | Where-Object { -not $_.infrastructure } | ForEach-Object { $_.batch } | Sort-Object -Unique).Count
     $state = $run.state
     if ($state -eq 'running' -and -not (Get-Process -Id $run.pid -ErrorAction SilentlyContinue)) {
         $state = 'killed (its process is gone and it never recorded an end)'
     }
     $shardNote = if ($run.shard) { "  shard: $($run.shard.index)/$($run.shard.count) ($($run.specs.Count) of $($run.shard.of) specs)" } else { '' }
-    Write-Host "[e2e] run $($run.runId)  state: $state  commit: $($run.commit)$(if ($run.dirty) { ' (dirty)' })  batches: $finished/$total$shardNote"
+    $laneNote = if ($run.lanes -gt 1) { "  lanes: $($run.lanes)" } else { '' }
+    Write-Host "[e2e] run $($run.runId)  state: $state  commit: $($run.commit)$(if ($run.dirty) { ' (dirty)' })  batches: $finished/$total$shardNote$laneNote"
     if ($run.reason) { Write-Host "[e2e] stopped: $($run.reason)" -ForegroundColor Yellow }
     foreach ($b in $batches) {
         if ($b.infrastructure) {
@@ -539,8 +721,9 @@ function Show-Status {
             continue
         }
         $colour = if ($b.exitCode -eq 0) { 'Green' } else { 'Red' }
-        Write-Host ("  batch {0,2}  exit {1}  passed {2,3}  failed {3,3}  skipped {4,3}  {5,5:N1} min  free {6} -> {7} GB" -f `
-            $b.batch, $b.exitCode, $b.passed, $b.failed, $b.skipped, $b.minutes, $b.freeGbStart, $b.freeGbEnd) -ForegroundColor $colour
+        Write-Host ("  batch {0,2}  exit {1}  passed {2,3}  failed {3,3}  skipped {4,3}  {5,5:N1} min  free {6} -> {7} GB{8}" -f `
+            $b.batch, $b.exitCode, $b.passed, $b.failed, $b.skipped, $b.minutes, $b.freeGbStart, $b.freeGbEnd,
+            $(if ($b.workers -gt 1) { "  x$($b.workers) workers" } else { '' })) -ForegroundColor $colour
         foreach ($f in @($b.failures)) { Write-Host "      x $($f.file) > $($f.title)" -ForegroundColor Red }
         if ($b.didNotRun -gt 0) {
             Write-Host "      $($b.didNotRun) of those failed in under 5ms: a failed beforeAll, not a test that ran" -ForegroundColor Yellow
@@ -585,6 +768,9 @@ if ($modes.Contains('resume')) {
     # The spec list and batch size are the recorded ones, so batch N means what it meant.
     $specs = @($run.specs)
     $batchSize = [int]$run.batchSize
+    # So are the lanes and the plan: batch N of a 3-lane run is not batch N of a 1-lane one.
+    $lanes = if ($run.lanes) { [int]$run.lanes } else { 1 }
+    $plan = if ($run.plan) { @($run.plan) } else { @(New-BatchPlan $specs $batchSize 1) }
     Write-Host "[e2e] resuming run $($run.runId) ($(@(Read-Batches $runDir | Where-Object { -not $_.infrastructure }).Count) batch(es) already finished)" -ForegroundColor Cyan
 } else {
     $specs = @(Get-ChildItem (Join-Path $playwrightDir 'tests') -Filter '*.spec.ts' | Sort-Object Name | ForEach-Object { "tests/$($_.Name)" })
@@ -628,13 +814,22 @@ if ($modes.Contains('resume')) {
                                              estimateMs = $shard.estimateMs; estimatesMs = $shard.estimatesMs; table = $shard.table } } else { $null }
         specs     = $specs
     }
+    $plan = @(New-BatchPlan $specs $batchSize $lanes)
+    # Recorded only for a multi-lane run, so a single-lane run.json is what it always was.
+    if ($lanes -gt 1) {
+        $run | Add-Member -NotePropertyName lanes -NotePropertyValue $lanes
+        $run | Add-Member -NotePropertyName plan -NotePropertyValue $plan
+        $run | Add-Member -NotePropertyName serial -NotePropertyValue @($specs | ForEach-Object {
+            if ($r = Get-SerialReason $_) { [ordered]@{ spec = $_; reason = $r } } })
+    }
 }
+Assert-LanePorts
 $run.state = 'running'
 $run.reason = $null
 $run.pid = $PID
 Write-Run $runDir $run
 
-$totalBatches = [Math]::Ceiling($specs.Count / $batchSize)
+$totalBatches = $plan.Count
 
 function Stop-Run([string]$Reason) {
     # Infrastructure, not a test result. Leaves the run resumable and says exactly why.
@@ -765,13 +960,18 @@ function Get-TestTimings($Suite, [string]$File) {
 
 Write-DistroNotice
 Write-Host "[e2e] run $($run.runId)$(if ($run.shard) { " (shard $($run.shard.index)/$($run.shard.count))" }): $($specs.Count) spec files, $totalBatches batches of $batchSize, backend restarted $(if ($restartMode -eq 'auto') { 'when its session counts grow (BEAGLE_E2E_RESTART=auto)' } else { 'between each' }); journal in $runDir" -ForegroundColor Cyan
+if ($lanes -gt 1) {
+    $parallelBatches = @($plan | Where-Object { $_.workers -gt 1 })
+    $parallelSpecs = [int]($parallelBatches | ForEach-Object { @($_.specs).Count } | Measure-Object -Sum).Sum
+    Write-Host "[e2e] $lanes lanes: $parallelSpecs spec(s) in $($parallelBatches.Count) batch(es) $lanes-wide, then $($specs.Count - $parallelSpecs) serial spec(s) on lane 0 (Get-SerialReason)" -ForegroundColor Cyan
+}
 
 # A batch voided by its infrastructure is in the journal as evidence, not as a result: it is
 # not "done", so this run (or a resume) runs it again.
 $done = @{}
 foreach ($b in Read-Batches $runDir) { if (-not $b.infrastructure) { $done[[int]$b.batch] = $b } }
 
-if ($why = Confirm-Frontend) { Stop-Run $why }
+if ($why = Confirm-Frontends) { Stop-Run $why }
 
 # Before anything slow. A checkout whose tests/playwright was never installed (any fresh
 # worktree) spent ~20 minutes on fixture setup and then aborted batch 1 with "playwright exited
@@ -791,11 +991,11 @@ Set-Location $playwrightDir
 $firstBatch = $true
 for ($n = 1; $n -le $totalBatches; $n++) {
     if ($done.ContainsKey($n)) { continue }
-    $start = ($n - 1) * $batchSize
-    $batch = @($specs[$start..([Math]::Min($start + $batchSize - 1, $specs.Count - 1))])
+    $batch = @($plan[$n - 1].specs)
+    $workers = [int]$plan[$n - 1].workers
 
     $freeStart = Wait-ForMemory
-    if ($why = Confirm-Frontend) { Stop-Run "before batch ${n}: $why" }
+    if ($why = Confirm-Frontends) { Stop-Run "before batch ${n}: $why" }
     # Before the backend restart below: setup restarts the containers under any connection a
     # backend holds, and the backend this batch gets must come up against fixtures that are up.
     $fixturesRestarted = Repair-FixturesIfDown
@@ -819,7 +1019,9 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     }
     $firstBatch = $false
 
-    Write-Host "[e2e] batch $n/$totalBatches ($freeStart GB free): $($batch -join ' ')" -ForegroundColor Cyan
+    Write-Host "[e2e] batch $n/$totalBatches ($freeStart GB free$(if ($workers -gt 1) { ", $workers workers" })): $($batch -join ' ')" -ForegroundColor Cyan
+    # playwright.config.ts reads it: the worker count, and each worker's lane.
+    if ($workers -gt 1) { $env:BEAGLE_E2E_WORKERS = "$workers" } else { Remove-Item Env:BEAGLE_E2E_WORKERS -ErrorAction SilentlyContinue }
     $json = Join-Path $runDir "batch-$n.json"
     Remove-Item $json -ErrorAction SilentlyContinue
     $env:PLAYWRIGHT_JSON_OUTPUT_NAME = $json
@@ -829,7 +1031,7 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     $minutes = [math]::Round(((Get-Date) - $began).TotalMinutes, 1)
 
     $record = [ordered]@{
-        batch = $n; specs = $batch; exitCode = $exit; minutes = $minutes
+        batch = $n; specs = $batch; workers = $workers; exitCode = $exit; minutes = $minutes
         passed = $null; failed = $null; skipped = $null; flaky = $null; didNotRun = 0
         freeGbStart = $freeStart; freeGbEnd = (Get-FreeGb); endedAt = (Get-Date).ToString('o'); failures = @()
         infrastructure = $null; restartMode = $restartMode
@@ -841,6 +1043,12 @@ for ($n = 1; $n -le $totalBatches; $n++) {
         $lost = @()
         if (-not (Test-Url $frontendUrl))   { $lost += "frontend (:$frontendPort)" }
         if (-not (Test-Url $backendHealth)) { $lost += 'backend (:5280)' }
+        if ($workers -gt 1) {
+            foreach ($l in Get-ExtraLanes $workers) {
+                if (-not (Test-Url "http://127.0.0.1:$($l.FrontendPort)/")) { $lost += "lane $($l.Index) frontend (:$($l.FrontendPort))" }
+                if (-not (Test-Url "http://127.0.0.1:$($l.BackendPort)/health")) { $lost += "lane $($l.Index) backend (:$($l.BackendPort))" }
+            }
+        }
         if ($lost) { $record.infrastructure = "$($lost -join ' and ') went down during the batch" }
     }
     if (Test-Path $json) {
@@ -916,4 +1124,5 @@ if ($failedBatches) {
 exit 0
 } finally {
     if ($script:fixturesManaged) { Remove-RunFixtures }
+    if ($lanes -gt 1) { Stop-LaneStacks }
 }

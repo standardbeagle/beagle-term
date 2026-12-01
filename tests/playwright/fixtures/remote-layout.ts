@@ -8,8 +8,13 @@
  * -IsolatedRuntime, which `backend-e2e` passes; playwright.config.ts for the backend it starts),
  * so a spec that reads a version marker or resets a daemon on a host must use these paths — the
  * default ones belong to whatever else uses that host, and the backend never looks there.
+ *
+ * With more than one lane (fixtures/lanes.ts) each worker's backend is its own instance, `e2e-wN`;
+ * playwright.config.ts puts the worker's in BEAGLE_E2E_INSTANCE before any spec loads. Read from
+ * there and never from BEAGLETERM_INSTANCE, which a run launched from inside a BeagleTerm terminal
+ * inherits from that terminal's daemon (`dev`, `default`) and which names no E2E backend.
  */
-export const E2E_INSTANCE = 'e2e';
+export const E2E_INSTANCE = process.env.BEAGLE_E2E_INSTANCE?.trim() || 'e2e';
 
 /** The install directory under the remote user's home, without `~/`. */
 export const REMOTE_SERVER_DIR = `.beagle-term-${E2E_INSTANCE}`;

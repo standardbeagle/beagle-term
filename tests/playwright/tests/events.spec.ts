@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { test, expect } from '../fixtures/shared';
 import { isWindows } from '../fixtures';
+import { E2E_INSTANCE } from '../fixtures/remote-layout';
 
 /**
  * `beaglectl events` and `beaglectl tag` against a real daemon (docs/features/events.md).
@@ -13,7 +14,7 @@ import { isWindows } from '../fixtures';
  * a watch resumes from an id read back first (`--since`), which is the resume contract under test.
  */
 
-const instance = process.env.BEAGLETERM_INSTANCE ?? 'e2e';
+const instance = E2E_INSTANCE;
 const cliDir = resolve(__dirname, '../../../tools/beaglectl');
 let beaglectl = '';
 
