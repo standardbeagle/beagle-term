@@ -34,7 +34,13 @@ test('Get-Service returns objects with Status and Name columns', async ({ localP
   // Get-Service triggers module autoload which can be slow on first call
   await runCommand(page, 'Get-Service | Select-Object -First 3 Status, Name');
   const objectOutput = page.locator('.object-table-wrapper, .fallback-row').first();
-  await expect(objectOutput).toBeVisible({ timeout: 30_000 });
+  // A run launched from an SSH session (the E2E boxes) holds a network-logon token, and the
+  // Service Control Manager refuses it: "Cannot open Service Control Manager on computer '.'".
+  // That is the box, not the renderer — say so instead of timing out.
+  const noScm = page.locator('.desktop-content:not(.hidden)').getByText(/Cannot open Service Control Manager/).last();
+  await expect(objectOutput.or(noScm)).toBeVisible({ timeout: 30_000 });
+  test.skip(await noScm.isVisible(), 'this logon cannot open the Service Control Manager (network logon over SSH)');
+  await expect(objectOutput).toBeVisible();
 });
 
 test('hashtable output renders key-value pairs', async ({ localPage: page }) => {

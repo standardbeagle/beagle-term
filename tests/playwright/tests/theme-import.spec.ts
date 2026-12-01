@@ -40,4 +40,9 @@ test('importing a Ghostty theme applies its terminal colours and can be removed'
   await expect
     .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--term-bg').trim()))
     .not.toBe('#102030');
+
+  // The page is the worker's shared one: a Settings dialog left open covers the next spec's
+  // resetAppState clicks (window-commands timed out in its beforeEach on exactly that).
+  await page.getByRole('button', { name: 'Close settings' }).click();
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0);
 });
