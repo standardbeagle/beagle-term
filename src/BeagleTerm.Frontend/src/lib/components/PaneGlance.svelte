@@ -60,9 +60,9 @@
 </script>
 
 {#if mode === 'strip'}
-  <div class="glance-strip" data-testid="pane-glance" data-mode="strip" title={line}>{line}</div>
+  <div class="glance-strip" data-testid="pane-glance" data-mode="strip" data-screen-id={screenId} title={line}>{line}</div>
 {:else}
-  <div class="glance-text" data-testid="pane-glance" data-mode="text" aria-hidden="true"
+  <div class="glance-text" data-testid="pane-glance" data-mode="text" data-screen-id={screenId} aria-hidden="true"
     style:background-color={rows?.bg} style:color={rows?.fg}>
     {#if rows}
       <pre>{#if rows.runs}{#each rows.runs as row, i}{#each row as run}<span style={runStyle(run, rows.defaults)}>{run.t}</span>{/each}{#if i < rows.runs.length - 1}{'\n'}{/if}{/each}{:else}{rows.lines.join('\n')}{/if}</pre>

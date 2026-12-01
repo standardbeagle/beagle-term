@@ -26,24 +26,36 @@ const terminals = (page: Page) => page.locator(`${active} .inline-pty .xterm`);
 
 /**
  * Every terminal on the active desktop, as text (the leader and its teammate are side by side).
- * A small or unfocused pane is drawn as a glance (live panes, 4f9d61ef): the daemon's screen as
- * text, with the pane's real terminal mounted but hidden and not necessarily drawn. So each entry
- * is the terminal's buffer plus its pane's glance text, if the pane shows one.
+ * A small or unfocused pane is drawn as a glance (live panes, 4f9d61ef) and its real terminal,
+ * mounted but hidden, need not be drawn. A `strip` glance shows only the screen's LAST line (the
+ * prompt), so for a glanced pane the entry is the daemon's whole screen as the glance holds it
+ * (process-preview store, keyed by the glance's data-screen-id), else whatever the glance shows.
  */
 async function readTerminals(page: Page): Promise<string[]> {
-  return page.evaluate((selector) => [...document.querySelectorAll(selector)].map((el) => {
-    const term = (el as HTMLElement & {
-      __beagleXterm?: { buffer: { active: { length: number; getLine(i: number): { translateToString(trim?: boolean): string } | undefined } } };
-    }).__beagleXterm;
-    const rows: string[] = [];
-    if (term) {
-      const buffer = term.buffer.active;
-      for (let i = 0; i < buffer.length; i++) rows.push(buffer.getLine(i)?.translateToString(true) ?? '');
-    }
-    const glance = el.closest('[data-testid="layout-pane"]')?.querySelector('[data-testid="pane-glance"]');
-    if (glance?.textContent) rows.push(glance.textContent);
-    return rows.join('\n');
-  }), `${active} .inline-pty .xterm`);
+  return page.evaluate(async (selector) => {
+    type Preview = { lines: string[]; screen?: { lines: string[] } };
+    // The full `.svelte.ts` path: the bare module id resolves to a second instance of the store.
+    const { processPreview } = (await import('/src/lib/stores/process-preview.svelte.ts' as string)) as {
+      processPreview: { get(id: string | undefined): Preview | undefined };
+    };
+    return [...document.querySelectorAll(selector)].map((el) => {
+      const term = (el as HTMLElement & {
+        __beagleXterm?: { buffer: { active: { length: number; getLine(i: number): { translateToString(trim?: boolean): string } | undefined } } };
+      }).__beagleXterm;
+      const rows: string[] = [];
+      if (term) {
+        const buffer = term.buffer.active;
+        for (let i = 0; i < buffer.length; i++) rows.push(buffer.getLine(i)?.translateToString(true) ?? '');
+      }
+      const glance = el.closest('[data-testid="layout-pane"]')?.querySelector<HTMLElement>('[data-testid="pane-glance"]');
+      if (glance) {
+        const preview = processPreview.get(glance.dataset.screenId);
+        const screen = preview?.screen?.lines ?? preview?.lines;
+        rows.push(screen?.length ? screen.join('\n') : (glance.textContent ?? ''));
+      }
+      return rows.join('\n');
+    });
+  }, `${active} .inline-pty .xterm`);
 }
 
 /** The terminal on the active desktop whose screen shows `marker`. */

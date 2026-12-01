@@ -50,7 +50,28 @@ async function openAcp(p: Page): Promise<void> {
   const before = await agentTabs(p).count();
   await textarea(p).fill('/acp');
   await textarea(p).press('Enter');
-  await expect(agentTabs(p), '/acp did not add an agent process').toHaveCount(before + 1, { timeout: 8_000 });
+  try {
+    await expect(agentTabs(p), '/acp did not add an agent process').toHaveCount(before + 1, { timeout: 8_000 });
+  } catch (error) {
+    // Say which half is missing: the desktop never got an agent process, or the rail does not show it.
+    const seen = await p.evaluate(async () => {
+      const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+        desktopStore: { activeDesktop?: { processes: { id: string; type: string; name?: string }[] } };
+      };
+      return {
+        processes: (m.desktopStore.activeDesktop?.processes ?? []).map((x) => `${x.type}:${x.name ?? ''}:${x.id}`),
+        rows: [...document.querySelectorAll('[role="treeitem"]')].map((r) =>
+          `${r.getAttribute('aria-level')}|${r.getAttribute('aria-selected')}|${r.getAttribute('aria-expanded')}|`
+          + `${r.getAttribute('data-testid')}|${r.getAttribute('data-process-type')}|${(r.textContent ?? '').trim().slice(0, 60)}`),
+        activeGroups: document.querySelectorAll('.children[data-active]').length,
+        chatSlots: document.querySelectorAll('.chat-slot').length,
+        placeholder: document.querySelector('textarea')?.getAttribute('placeholder'),
+        toasts: [...document.querySelectorAll('[role="alert"], [role="status"], .toast')].map((t) => (t.textContent ?? '').trim().slice(0, 160)),
+      };
+    }).catch((e) => ({ error: String(e) }));
+    console.log(`[acp-multi-chat] /acp: ${JSON.stringify(seen, null, 1)}`);
+    throw error;
+  }
   await expect(shown(p), 'the new chat did not take the front').toBeVisible({ timeout: 8_000 });
   await expect(
     shownHeader(p),
