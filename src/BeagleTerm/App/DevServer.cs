@@ -38,15 +38,49 @@ public sealed class DevServer : IDisposable
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(TimeSpan.FromSeconds(2));
             var response = await bridge.SendRequestAsync("health", null, cts.Token);
-            if (response.Result is not { } r)
-                return null;
-            int? Count(string name) => r.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) ? n : null;
-            return new { sessionManagers = Count("sessionManagers"), detachedSessionManagers = Count("detachedSessionManagers") };
+            return response.Result is { } r ? DaemonCounts(r) : null;
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidOperationException)
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// The part of the daemon's <c>health</c> answer the E2E runner journals per batch.
+    ///
+    /// <para>
+    /// The manager counts alone cannot say whether the between-batch restart is still needed:
+    /// every spec's <c>closeAllSessions</c> disconnects every manager, so a count read after a
+    /// batch is the LAST spec's leftovers, never the batch's growth. What accumulated when the
+    /// restart was introduced was runspaces, so <c>liveHosts</c> (every PowerShell host the daemon
+    /// process holds, the spare included) and the daemon's own memory are carried too — a host
+    /// that outlives its manager shows here and nowhere else. A field an older daemon does not
+    /// send stays null.
+    /// </para>
+    /// </summary>
+    internal static object DaemonCounts(JsonElement health)
+    {
+        static JsonElement? Child(JsonElement? e, string name)
+            => e is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty(name, out var v) ? v : null;
+        static long? Number(JsonElement? e, string name)
+            => Child(e, name) is { ValueKind: JsonValueKind.Number } v && v.TryGetInt64(out var n) ? n : null;
+        static long? Mb(long? bytes) => bytes / (1024 * 1024);
+
+        var memory = Child(health, "memory");
+        var resources = Child(health, "resources");
+        return new
+        {
+            sessionManagers = Number(health, "sessionManagers"),
+            detachedSessionManagers = Number(health, "detachedSessionManagers"),
+            liveHosts = Number(memory, "liveHosts"),
+            workingSetMb = Mb(Number(memory, "workingSetBytes")),
+            heapMb = Mb(Number(memory, "heapSizeBytes")),
+            trackedExecutions = Number(resources, "trackedExecutions"),
+            operations = Number(resources, "operations"),
+            fileWatches = Number(resources, "fileWatches"),
+            eventSubscriptions = Number(Child(health, "events"), "subscriptions"),
+        };
     }
 
     private async Task<bool> HandleHttpRequestAsync(HttpListenerContext context, CancellationToken cancellationToken)

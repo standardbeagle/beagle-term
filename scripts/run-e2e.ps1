@@ -214,7 +214,7 @@ function Clear-OrphanedDeployLocks {
 function Get-RestartReason($Cap) {
     if ($null -eq $Cap) { return 'health endpoint unreachable' }
     if ($Cap.status -ne 'ok') { return "status=$($Cap.status)" }
-    $d = if ($Cap.daemon) { " daemon managers=$($Cap.daemon.sessionManagers) detached=$($Cap.daemon.detachedSessionManagers)" } else { ' daemon=?' }
+    $d = if ($Cap.daemon) { " daemon managers=$($Cap.daemon.sessionManagers) detached=$($Cap.daemon.detachedSessionManagers) hosts=$($Cap.daemon.liveHosts) ws=$($Cap.daemon.workingSetMb)MB" } else { ' daemon=?' }
     return "sessions=$($Cap.sessions) handles=$($Cap.processHandleCount)$d"
 }
 
@@ -234,6 +234,11 @@ function Test-RestartNeeded($Cap) {
     if ($null -eq $Cap -or $Cap.status -ne 'ok' -or $null -eq $Cap.daemon -or $null -eq $base -or $null -eq $base.daemon) { return $true }
     if ([int]$Cap.sessions -gt [int]$base.sessions + $restartSlack) { return $true }
     if ([int]$Cap.daemon.sessionManagers -gt [int]$base.daemon.sessionManagers + $restartSlack) { return $true }
+    # Runspaces are what accumulated when this restart was introduced, and a manager count read
+    # after a batch is only its last spec's leftovers (every spec's closeAllSessions disconnects
+    # all of them). A daemon too old to report liveHosts falls back to the manager count above.
+    if ($null -ne $Cap.daemon.liveHosts -and $null -ne $base.daemon.liveHosts -and
+        [int]$Cap.daemon.liveHosts -gt [int]$base.daemon.liveHosts + $restartSlack) { return $true }
     return $false
 }
 
