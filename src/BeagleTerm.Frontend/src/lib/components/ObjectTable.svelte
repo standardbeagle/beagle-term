@@ -10,6 +10,7 @@
   import FileListing from './file-listing/FileListing.svelte';
   import FileTransferStatus from './file-listing/FileTransferStatus.svelte';
   import { isFileKind } from './file-listing/file-entry';
+  import { VIRTUAL_MIN_ROWS, covers, scrollParentOf, windowAround, windowFor, type RowWindow } from './file-listing/row-window';
 
   interface Props {
     objects: ObjectData[];
@@ -304,6 +305,55 @@
     return acc;
   });
 
+  // A big table keeps only the rows near the viewport in the DOM, between two spacers sized at the measured row
+  // height (row-window.ts, as the file listing does). 5,000 generic objects were 5,000 live subgrid rows that Svelte
+  // walked on every streamed flush: seconds of long tasks before the prompt came back.
+  const virtual = $derived(visibleRows.length > VIRTUAL_MIN_ROWS);
+  let win = $state<RowWindow>({ start: 0, end: 160 });
+  let rowH = $state(0);
+  // @ts-ignore bound via bind:this in template
+  let topSpacer = $state<HTMLDivElement>(undefined!);
+  const winStart = $derived(virtual ? Math.min(win.start, visibleRows.length) : 0);
+  const winEnd = $derived(virtual ? Math.min(win.end, visibleRows.length) : visibleRows.length);
+  const windowRows = $derived(virtual ? visibleRows.slice(winStart, winEnd) : []);
+
+  /** Moves the window to what the scroller shows, when it has scrolled past the rendered part. */
+  function placeWindow() {
+    if (!virtual || !topSpacer || !gridEl) return;
+    if (!rowH) {
+      const r = gridEl.querySelector<HTMLElement>('.row[data-tree-row]');
+      const h = r?.getBoundingClientRect().height ?? 0;
+      if (h > 0) rowH = h;
+    }
+    const scroller = scrollParentOf(gridEl);
+    const view = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+    const total = visibleRows.length;
+    const wanted = windowFor(total, rowH, topSpacer.getBoundingClientRect().top, view.top, view.bottom);
+    if (!covers(win, wanted, total)) win = wanted;
+  }
+
+  let placeQueued = false;
+  function queuePlace() {
+    if (placeQueued) return;
+    placeQueued = true;
+    requestAnimationFrame(() => { placeQueued = false; placeWindow(); });
+  }
+
+  $effect(() => {
+    if (!virtual || !gridEl) return;
+    const scroller = scrollParentOf(gridEl);
+    const target: HTMLElement | Window = scroller ?? window;
+    target.addEventListener('scroll', queuePlace, { passive: true });
+    window.addEventListener('resize', queuePlace);
+    queuePlace();
+    return () => {
+      target.removeEventListener('scroll', queuePlace);
+      window.removeEventListener('resize', queuePlace);
+    };
+  });
+  // The table grew (it streams) or a row expanded: the terminal may have followed it without a scroll event here.
+  $effect(() => { if (virtual) { void visibleRows; queuePlace(); } });
+
   // Row that owns the single tab stop (roving tabindex). Falls back to the
   // first row so the tree is reachable via Tab before anything is focused.
   const effectiveFocusId = $derived(focusedId ?? visibleRows[0]?.obj.id ?? null);
@@ -318,6 +368,13 @@
   function focusRow(id: string | null) {
     focusedId = id;
     if (!id || !gridEl) return;
+    if (virtual) {
+      const idx = visibleRows.findIndex((r) => r.obj.id === id);
+      if (idx >= 0 && (idx < winStart || idx >= winEnd)) {
+        win = windowAround(idx, visibleRows.length);
+        flushSync();
+      }
+    }
     requestAnimationFrame(() => {
       const el = gridEl?.querySelector<HTMLElement>(`[data-tree-row="${CSS.escape(id)}"]`);
       el?.focus();
@@ -449,7 +506,7 @@
 
 </script>
 
-{#snippet objectRow(obj: ObjectData, depth: number)}
+{#snippet objectRow(obj: ObjectData, depth: number, nest = true)}
   {@const isTreeExpanded = treeExpandedRows.has(obj.id)}
   {@const isInfoExpanded = infoExpandedRows.has(obj.id)}
   {@const isLoading = loadingRows.has(obj.id)}
@@ -578,7 +635,7 @@
     </div>
   {/if}
 
-  {#if isTreeExpanded && children.length > 0}
+  {#if nest && isTreeExpanded && children.length > 0}
     {#each children as child (child.id)}
       {@render objectRow(child, depth + 1)}
     {/each}
@@ -629,10 +686,18 @@
         <div class="cell actions-cell"></div>
       </div>
 
-      <!-- Data rows -->
-      {#each objects as obj (obj.id)}
-        {@render objectRow(obj, 0)}
-      {/each}
+      <!-- Data rows: a big table renders the flattened rows near the viewport, a small one the tree. -->
+      {#if virtual}
+        <div class="grid-spacer" bind:this={topSpacer} style:height="{winStart * (rowH || 22)}px" aria-hidden="true"></div>
+        {#each windowRows as r (r.obj.id)}
+          {@render objectRow(r.obj, r.depth, false)}
+        {/each}
+        <div class="grid-spacer" style:height="{(visibleRows.length - winEnd) * (rowH || 22)}px" aria-hidden="true"></div>
+      {:else}
+        {#each objects as obj (obj.id)}
+          {@render objectRow(obj, 0)}
+        {/each}
+      {/if}
     </div>
   </div>
 {:else}
@@ -777,6 +842,12 @@
     margin: var(--spacing-xs) 0;
     font-size: var(--font-size);
     font-family: var(--font-mono);
+  }
+
+  /* A spacer is never a scroll anchor (see FileLongView). */
+  .grid-spacer {
+    grid-column: 1 / -1;
+    overflow-anchor: none;
   }
 
   .row {
