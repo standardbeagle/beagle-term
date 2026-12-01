@@ -62,6 +62,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // beside its terminal. Only a client that subscribed with surface.list hears these.
             ["surface.changed"] = "surface:changed",
             ["surface.removed"] = "surface:removed",
+            // Reviews: a review panel was archived (answered, dismissed, withdrawn), or old ones left the bounds.
+            ["surface.archived"] = "surface:archived",
+            ["surface.archiveRemoved"] = "surface:archiveRemoved",
             // The daemon announcing its own deliberate stop (`server.shutdown` → a
             // `server.shuttingDown` broadcast to every attached client, carrying
             // { reason, instanceId, pid }). Nothing consumed it before, so a `tman stop-daemon`,
@@ -83,7 +86,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // the daemon's, not one manager's: with two tabs on a host the bridge is ambiguous, nothing was
         // injected, and the page dropped every surface frame for naming no host — an interview asked
         // from a tile never drew. Each tab's copy is kept; the page shows one (surfaces.svelte.ts).
-        hostWideMethods: new HashSet<string> { "server.shuttingDown", "surface.changed", "surface.removed" },
+        hostWideMethods: new HashSet<string> { "server.shuttingDown", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved" },
         isLive: id => _registry.TryGet(id, out _),
         registry: _registry);
 

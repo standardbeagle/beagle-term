@@ -63,7 +63,8 @@
     if (answers && needsMedia(data.questions, session.drafts)) {
       uploading = true;
       const failed = await attachMedia(data.questions, session.drafts, answers, round,
-        (id, v) => surfaces.act(surface, id, v));
+        // A part of the answer: delivered, but it is not the answer (the daemon files nothing yet).
+        (id, v) => surfaces.act(surface, id, v, { partial: true }));
       uploading = false;
       if (failed) {
         if (!destroyed) {

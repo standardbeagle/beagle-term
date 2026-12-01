@@ -30,9 +30,29 @@ internal sealed record SurfaceRecord(
     string State,
     long Seq,
     DateTime UpdatedAt,
-    int Bytes)
+    int Bytes,
+    SurfaceReview? Review = null)
 {
     public string Key => SurfaceStore.KeyOf(OwnerProcessId, Id);
+}
+
+/// <summary>
+/// A surface the user is asked to answer: a review panel. The daemon decides it, from its own
+/// evidence — the emitter WAITED on this surface (<c>surface.waitEvent</c> with its id), the same act
+/// that already makes the terminal "needs input" — never from a flag a caller sets.
+/// <para>
+/// <c>pending</c>: waiting on the user, listed under To review. <c>submitted</c>: the user answered;
+/// the answer is archived (<see cref="ReviewArchive"/>) and the surface leaves the strip until its
+/// emitter publishes it again (an interview's next round), which clears the mark; its next wait makes
+/// it pending once more.
+/// </para>
+/// <para><see cref="Cwd"/> and <see cref="Repo"/> are where its terminal ran when it started asking:
+/// the project it is listed under, read once so it stays put when the terminal moves on.</para>
+/// </summary>
+internal sealed record SurfaceReview(string State, DateTime Since, string? Cwd, BeagleTerm.Capabilities.RepoIdentity? Repo)
+{
+    internal const string Pending = "pending";
+    internal const string Submitted = "submitted";
 }
 
 /// <summary>A user act on a surface, queued for its owner (<c>surface.waitEvent</c>).</summary>
@@ -113,19 +133,46 @@ internal sealed class SurfaceStore
     /// owner unless <paramref name="byUser"/> (a placement move or dismissal is the user's, not the
     /// emitter's, and must never be refused for the emitter's flood).
     /// </summary>
-    public PutResult Put(SurfaceRecord record, bool byUser = false)
+    public PutResult Put(SurfaceRecord record, bool byUser = false) => PutAndGet(record, byUser).Result;
+
+    /// <summary>
+    /// Stores <paramref name="record"/> as <see cref="Put"/> does and returns what was stored: a
+    /// replacement keeps the prior record's review state, which the emitter does not send.
+    /// </summary>
+    public (PutResult Result, SurfaceRecord Stored) PutAndGet(SurfaceRecord record, bool byUser = false)
     {
         var limit = record.Kind == "frame" ? MaxFrameBytes : MaxPayloadBytes;
-        if (record.Bytes > limit) return PutResult.TooLarge;
+        if (record.Bytes > limit) return (PutResult.TooLarge, record);
         List<SurfaceRecord> expired = [];
         PutResult result;
-        lock (_lock) result = PutLocked(record, byUser, expired);
+        lock (_lock) result = PutLocked(ref record, byUser, expired);
         Expired(expired, "store full or aged out");
         if (result == PutResult.Ok) Changed?.Invoke(record);
-        return result;
+        return (result, record);
     }
 
-    private PutResult PutLocked(SurfaceRecord record, bool byUser, List<SurfaceRecord> expired)
+    /// <summary>
+    /// Changes one surface's review state (<see cref="SurfaceReview"/>) and announces it. Returns the
+    /// record before and after, or null when there is no such surface or nothing changed.
+    /// </summary>
+    public (SurfaceRecord Before, SurfaceRecord After)? SetReview(string ownerProcessId, string id,
+        Func<SurfaceRecord, SurfaceReview?> change)
+    {
+        SurfaceRecord before, after;
+        lock (_lock)
+        {
+            if (!_owners.TryGetValue(ownerProcessId, out var owner) || !owner.Surfaces.TryGetValue(id, out before!))
+                return null;
+            var next = change(before);
+            if (Equals(next, before.Review)) return null;
+            after = before with { Review = next, Seq = NextSeq() };
+            owner.Surfaces[id] = after;
+        }
+        Changed?.Invoke(after);
+        return (before, after);
+    }
+
+    private PutResult PutLocked(ref SurfaceRecord record, bool byUser, List<SurfaceRecord> expired)
     {
         PruneEndedLocked(expired);
         if (!_owners.TryGetValue(record.OwnerProcessId, out var owner))
@@ -137,14 +184,21 @@ internal sealed class SurfaceStore
         owner.Surfaces.TryGetValue(record.Id, out var prior);
         if (prior is null && owner.Surfaces.Count >= MaxPerOwner) return PutResult.TooMany;
         // A live owner's surface outranks an ended one: make room from the ended records first.
-        if (_totalBytes - (prior?.Bytes ?? 0) + record.Bytes > MaxTotalBytes)
+        var bytes = record.Bytes;
+        if (_totalBytes - (prior?.Bytes ?? 0) + bytes > MaxTotalBytes)
         {
-            EvictEndedLocked(expired, () => _totalBytes - (prior?.Bytes ?? 0) + record.Bytes <= MaxTotalBytes);
+            EvictEndedLocked(expired, () => _totalBytes - (prior?.Bytes ?? 0) + bytes <= MaxTotalBytes);
             if (prior is not null && !owner.Surfaces.ContainsKey(record.Id)) prior = null; // evicted itself
             _owners.TryAdd(record.OwnerProcessId, owner);
         }
         if (_totalBytes - (prior?.Bytes ?? 0) + record.Bytes > MaxTotalBytes) return PutResult.StoreFull;
         if (!byUser && !TakeToken(owner)) return PutResult.RateLimited;
+        // A pending review survives the emitter redrawing it (a status line, a corrected question). An
+        // answered one does not: an emitter that publishes the surface again after the answer has
+        // something new to show (an interview's "thinking…", its next round), so it is back on the
+        // strip as an ordinary surface until it waits on the user again.
+        if (record.Review is null && prior?.Review is { State: SurfaceReview.Pending } review)
+            record = record with { Review = review };
         owner.Surfaces[record.Id] = record;
         _totalBytes += record.Bytes - (prior?.Bytes ?? 0);
         return PutResult.Ok;
@@ -258,7 +312,8 @@ internal sealed class SurfaceStore
             {
                 if (r.Placement == "pinned")
                 {
-                    var c = r with { State = "closed", Actions = [], Seq = NextSeq(), UpdatedAt = _now() };
+                    // Nothing is waiting on an ended record: the handler archived a pending review first.
+                    var c = r with { State = "closed", Actions = [], Seq = NextSeq(), UpdatedAt = _now(), Review = null };
                     owner.Surfaces[r.Id] = c;
                     closed.Add(c);
                 }

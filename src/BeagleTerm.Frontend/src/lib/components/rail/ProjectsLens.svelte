@@ -70,6 +70,7 @@
   import NodeRow from './NodeRow.svelte';
   import HostTag from './HostTag.svelte';
   import RailIcon from './rail-icons.svelte';
+  import ReviewsSection from './ReviewsSection.svelte';
 
   interface Props {
     onFocusWork?: () => void;
@@ -393,6 +394,9 @@
       </div>
     {/if}
   {/each}
+
+  <!-- Review panels waiting on the user, and each project's archive of the ones closed. -->
+  <ReviewsSection />
 </div>
 
 <style>

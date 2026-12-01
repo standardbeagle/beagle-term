@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildInbox, eligibleOf, isEligible, MIN_TURN_MS, nextEligible, type InboxSources } from './inbox-items';
+import { buildInbox, eligibleOf, isEligible, MIN_TURN_MS, nextEligible, type InboxReview, type InboxSources } from './inbox-items';
 import { LEAF_ORB, type LeafStatus, type RailNode } from './rail-nodes';
 import type { HostCell } from '$lib/stores/rail-cells';
 
@@ -276,6 +276,31 @@ describe('buildInbox', () => {
  * The state table: one meaning per leaf state, the same in the Inbox, on the rail row and on the
  * desktop tile. Orb and section per status; the words lead with the rail's state word.
  */
+describe('review panels in the Inbox', () => {
+  const ref = { to: 'process' as const, desktopId: 'd1', processId: 'p1' };
+  const review = (over: Partial<InboxReview> = {}): InboxReview => ({
+    ownerProcessId: 'dp-1', surfaceId: 'plan', title: 'Ship the migration?', asker: 'claude', project: 'app',
+    desktopName: 'api-server', ref, since: NOW - 60_000,
+    ...over
+  });
+
+  it('lists each one under To review: what asks, who, where, since when', () => {
+    const [row] = buildInbox(sources({ reviews: [review()] })).review;
+    expect(row).toMatchObject({
+      key: 'surface:dp-1:plan', section: 'review', title: 'Ship the migration?', orb: 'needs',
+      phrases: ['waiting for your answer', 'claude'], where: ['api-server', 'app'], since: NOW - 60_000
+    });
+    expect(row.act).toEqual({ act: 'open-review', ref, ownerProcessId: 'dp-1', surfaceId: 'plan' });
+  });
+
+  it('still lists one whose terminal is on no open desktop', () => {
+    const [row] = buildInbox(sources({ reviews: [review({ ref: null, desktopName: null, project: null, asker: null })] })).review;
+    expect(row.where).toEqual([]);
+    expect(row.phrases).toEqual(['waiting for your answer']);
+    expect(row.act).toMatchObject({ act: 'open-review', ref: null });
+  });
+});
+
 describe('the state table', () => {
   const row = (n: RailNode) => {
     const lists = buildInbox(sources({ nodes: { d1: [n] } }));

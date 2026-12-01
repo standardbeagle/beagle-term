@@ -421,6 +421,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 OnProcessExited, cancellationToken, usePty, cwd, extraEnv,
                 tmuxPane: usePty ? PaneRegistry.PaneId(pane) : null, jobControl: jobControl);
             if (usePty) _panes.Bind(managed.Id, pane, window: pane, cwd: cwd);
+            managed.LaunchCwd = cwd;
 
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);

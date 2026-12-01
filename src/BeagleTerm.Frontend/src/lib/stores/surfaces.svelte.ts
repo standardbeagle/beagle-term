@@ -12,6 +12,7 @@ import { flushSync } from 'svelte';
 import { on } from './messages';
 import { onSessionManagerGone } from './session-manager-gone';
 import { tryRequest } from './rpc';
+import type { RepoIdentity } from '$lib/types';
 
 export type SurfaceKind = 'markdown' | 'table' | 'chart' | 'form' | 'list' | 'progress' | 'frame';
 export type SurfacePlacement = 'inline' | 'pinned' | 'panel' | 'overlay';
@@ -44,8 +45,35 @@ export interface Surface {
   state: SurfaceState;
   seq: number;
   updatedAt?: string;
+  /**
+   * Set by the daemon when its emitter waits on the user's answer (a review panel): `pending` is
+   * listed under To review and its project; `submitted` has been answered and archived, and leaves
+   * the strip until the emitter publishes it again. Absent for anything nobody is waiting on.
+   */
+  review?: SurfaceReview;
   /** Which host's daemon holds it. Stamped here, never by the daemon. */
   sessionManagerId: string;
+}
+
+export interface SurfaceReview {
+  state: 'pending' | 'submitted';
+  /** When the emitter started waiting (ISO). */
+  since: string;
+  /** Where its terminal was then: the project it is listed under. */
+  cwd?: string | null;
+  repo?: RepoIdentity | null;
+}
+
+function parseReview(raw: unknown): SurfaceReview | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if ((r.state !== 'pending' && r.state !== 'submitted') || typeof r.since !== 'string') return undefined;
+  return {
+    state: r.state,
+    since: r.since,
+    cwd: typeof r.cwd === 'string' ? r.cwd : null,
+    repo: r.repo && typeof r.repo === 'object' ? (r.repo as RepoIdentity) : null
+  };
 }
 
 const KINDS = new Set<SurfaceKind>(['markdown', 'table', 'chart', 'form', 'list', 'progress', 'frame']);
@@ -100,6 +128,7 @@ export function parseSurface(raw: unknown, sessionManagerId: string): Surface | 
     state,
     seq: typeof r.seq === 'number' ? r.seq : 0,
     updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : undefined,
+    review: parseReview(r.review),
     sessionManagerId
   };
 }
@@ -135,6 +164,7 @@ function distinct(list: Surface[]): Surface[] {
 
 function createSurfacesStore() {
   let byKey = $state<Record<string, Surface>>({});
+  let focusRequest = $state<{ key: string; at: number } | null>(null);
   let unsubs: Array<() => void> = [];
 
   function put(s: Surface) {
@@ -206,9 +236,26 @@ function createSurfacesStore() {
       also?: string | null | readonly (string | null | undefined)[]): Surface[] {
       const owners = new Set([processId, ...(Array.isArray(also) ? also : [also])].filter((x): x is string => !!x));
       if (owners.size === 0) return [];
+      // An answered review has left the strip for its project's archive (the daemon decided it).
       return distinct(Object.values(byKey)
-        .filter((s) => owners.has(s.ownerProcessId) && (!placement || s.placement === placement)))
+        .filter((s) => owners.has(s.ownerProcessId) && (!placement || s.placement === placement)
+          && s.review?.state !== 'submitted'))
         .sort((a, b) => a.seq - b.seq);
+    },
+    /**
+     * A request to bring one surface into view (from the To review list): its card expands, scrolls
+     * into view and flashes. `at` makes a repeat click a new request. Held here, not in the DOM, so a
+     * card mounted AFTER the request (its desktop was not in front) still answers it.
+     */
+    get focusRequest(): { key: string; at: number } | null {
+      return focusRequest;
+    },
+    requestFocus(s: Pick<Surface, 'ownerProcessId' | 'id'>): void {
+      focusRequest = { key: `${s.ownerProcessId}\u001f${s.id}`, at: Date.now() };
+    },
+    /** The card answered the request: done, so a later remount does not scroll again. */
+    clearFocus(at: number): void {
+      if (focusRequest?.at === at) focusRequest = null;
     },
     get all(): Surface[] {
       return distinct(Object.values(byKey)).sort((a, b) => a.seq - b.seq);
@@ -218,10 +265,13 @@ function createSurfacesStore() {
     },
 
     /** The user pressed an event action or submitted a form. Resolves to the refusal text, or null. */
-    async act(s: Surface, actionId: string, values?: Record<string, unknown>): Promise<string | null> {
+    async act(s: Surface, actionId: string, values?: Record<string, unknown>,
+      opts?: { partial?: boolean }): Promise<string | null> {
       const outcome = await tryRequest('surface:action', {
         sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, actionId,
-        ...(values ? { values } : {})
+        ...(values ? { values } : {}),
+        // Part of an answer still being sent (an interview's upload): it does not complete the review.
+        ...(opts?.partial ? { partial: true } : {})
       });
       return outcome.ok ? null : outcome.error.message;
     },
@@ -271,6 +321,7 @@ function createSurfacesStore() {
     /** Test seam. */
     reset() {
       byKey = {};
+      focusRequest = null;
     }
   };
 }

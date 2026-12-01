@@ -17,6 +17,8 @@ import { serverReplacePromptStore } from './server-replace-prompt.svelte';
 import { railClock, railGraph } from './rail.svelte';
 import { turnOutcomes } from './turn-outcomes.svelte';
 import { processActivity } from './process-activity.svelte';
+import { reviews } from './reviews.svelte';
+import { reviewPlaceName } from '$lib/utils/review-list';
 import { titleWorthShowing } from '$lib/utils/terminal-context';
 import {
   buildInbox,
@@ -26,6 +28,7 @@ import {
   type InboxEntry,
   type InboxHost,
   type InboxLists,
+  type InboxReview,
   type InboxSources,
   type InboxUnowned
 } from '$lib/utils/inbox-items';
@@ -77,6 +80,20 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       if (!where) return [];
       const about = titleWorthShowing(processActivity.telemetryCell(o.daemonProcessId)?.title, where.label);
       return [{ daemonProcessId: o.daemonProcessId, desktopId: where.desktopId, kind: o.kind, about, said: o.said, at: o.at }];
+    }),
+    reviews: reviews.pending.map((r): InboxReview => {
+      const s = r.surface;
+      const pane = desktopStore.locateDaemonProcessPane(s.ownerProcessId);
+      return {
+        ownerProcessId: s.ownerProcessId,
+        surfaceId: s.id,
+        title: s.title ?? s.id,
+        asker: s.emitter?.name ?? null,
+        project: reviewPlaceName(r.repo, r.cwd),
+        desktopName: pane ? desktops.find((d) => d.id === pane.desktopId)?.name ?? null : null,
+        ref: pane ? { to: 'process', desktopId: pane.desktopId, processId: pane.processId } : null,
+        since: Date.parse(r.since) || railClock.now
+      };
     }),
     backgroundOf: (id) => processActivity.telemetryCell(id)?.background,
     returnedAt,

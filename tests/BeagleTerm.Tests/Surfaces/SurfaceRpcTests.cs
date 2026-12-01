@@ -15,7 +15,7 @@ namespace BeagleTerm.Tests.Surfaces;
 /// back. The rig is one terminal process (the emitter), a GUI connection (<c>Gui</c>) and a beaglectl
 /// connection (<c>Cli</c>) that posts on the emitter's behalf, the way <c>beaglectl mcp</c> does.
 /// </summary>
-public class SurfaceRpcTests
+public partial class SurfaceRpcTests
 {
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
@@ -71,7 +71,7 @@ public class SurfaceRpcTests
         return new Peer(client, sink);
     }
 
-    private static Rig NewRig(SurfaceStore? store = null)
+    private static Rig NewRig(SurfaceStore? store = null, ReviewArchive? archive = null)
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
         var processes = new ProcessRpcHandler(new(), clients);
@@ -83,7 +83,7 @@ public class SurfaceRpcTests
         agent.AttachAndStartReading(null);
         processes.SeedProcessForTest(agent);
         var messages = new MessageRpcHandler(processes);
-        var handler = new SurfaceRpcHandler(messages.Resolve, store);
+        var handler = new SurfaceRpcHandler(messages.Resolve, store, archive);
         processes.ProcessGone = handler.OnProcessGone;
         var gui = NewPeer(clients);
         Assert.True(gui.Client.TryDeclareWindow());

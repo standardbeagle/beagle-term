@@ -52,6 +52,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     public bool IsRunning => Model.State == ProcessModelState.Running;
 
     /// <summary>
+    /// The directory it was started in (<c>process.spawn</c>'s decided cwd), when known. What a
+    /// review panel it posts is filed under when its terminal has no pane to report a live cwd
+    /// (a pipes process: <c>/claude</c>).
+    /// </summary>
+    public string? LaunchCwd { get; set; }
+
+    /// <summary>
     /// The <c>process.*</c> spelling of a final exit: the model is <see cref="ProcessModelState.Exited"/>
     /// (whose transition stamps <c>ExitedAt</c>). Detached and Backgrounded are alive — not
     /// <see cref="IsRunning"/>, and never reaped. The same rule for a pipes process (<c>/claude</c>)
