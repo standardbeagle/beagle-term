@@ -265,8 +265,9 @@ func resolveStatechart(q, a, res map[string]any) string {
 
 // normalizeTree checks a decision tree the user walks: each node a question with 2-8 branches, a
 // branch either leading to the next node (`next`) or ending (`outcome`). At most 40 nodes, 6 deep. A
-// branch marked recommended is the recommendation at its node; the question's `recommended` becomes
-// the path that follows them from the root.
+// branch marked recommended (or a node's `recommended: "<branch id>"`) is the recommendation at its
+// node; the question's `recommended` becomes the path that follows them from the root. A node-level
+// value that names no branch is an error, never dropped: the agent meant something by it.
 func normalizeTree(q map[string]any) error {
 	root, ok := q["tree"].(map[string]any)
 	if !ok {
@@ -309,6 +310,10 @@ func normalizeTree(q map[string]any) error {
 		if len(rawB) < 2 || len(rawB) > maxTreeBranches {
 			return nil, nil, fmt.Errorf("tree node %q needs 2 to %d branches", id, maxTreeBranches)
 		}
+		nodeRec, _ := n["recommended"].(string)
+		if v, has := n["recommended"]; has && v != nil && nodeRec == "" {
+			return nil, nil, fmt.Errorf("tree node %q: recommended must be one of its branch ids", id)
+		}
 		delete(n, "recommended")
 		seen := map[string]bool{}
 		branches := make([]any, 0, len(rawB))
@@ -342,7 +347,7 @@ func normalizeTree(q map[string]any) error {
 			} else {
 				delete(b, "next")
 			}
-			if rec, _ := b["recommended"].(bool); rec {
+			if rec, _ := b["recommended"].(bool); rec || (nodeRec != "" && bid == nodeRec) {
 				if n["recommended"] != nil {
 					return nil, nil, fmt.Errorf("tree node %q recommends two branches", id)
 				}
@@ -351,6 +356,9 @@ func normalizeTree(q map[string]any) error {
 			}
 			delete(b, "recommended")
 			branches = append(branches, b)
+		}
+		if nodeRec != "" && !seen[nodeRec] {
+			return nil, nil, fmt.Errorf("tree node %q recommends %q, which is not one of its branches", id, nodeRec)
 		}
 		n["branches"] = branches
 		return n, recPath, nil

@@ -65,6 +65,8 @@ func TestInterviewQuestions_StructuredKinds_AreCheckedNow(t *testing.T) {
 		`[{"title":"x","kind":"tree","tree":{"title":"t","branches":["only"]}}]`:                                                            "2 to 8 branches",
 		`[{"title":"x","kind":"tree","tree":{"title":"t","branches":["a","b"]},"recommended":["b9"]}]`:                                      "path of branch ids",
 		`[{"title":"x","kind":"tree","tree":{"title":"t","branches":[{"label":"a","recommended":true},{"label":"b","recommended":true}]}}]`: "two branches",
+		`[{"title":"x","kind":"tree","tree":{"title":"t","recommended":"zz","branches":["a","b"]}}]`:                                        "not one of its branches",
+		`[{"title":"x","kind":"tree","tree":{"title":"t","recommended":true,"branches":["a","b"]}}]`:                                        "one of its branch ids",
 		`[{"title":"x","kind":"chart","chart":{"categories":["a"],"series":[{"label":"s","values":[1,2]}]}}]`:                               "one value per category",
 		`[{"title":"x","kind":"chart","chart":{"type":"pie","categories":["a"],"series":[{"label":"s","values":[1]}]}}]`:                    "bar or line",
 		`[{"title":"x","kind":"chart","chart":{"categories":["a"],"series":[{"label":"s","values":[null]}]}}]`:                              "at least one value",
@@ -389,5 +391,27 @@ func TestPruneMedia_KeepsTheNewest(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "___escape", "a.png")); err != nil {
 		t.Fatal("an id with .. is one directory inside the root")
+	}
+}
+
+func TestInterview_ATreeNodeMayNameItsRecommendedBranch(t *testing.T) {
+	qs, err := normalizeQuestions(mustJSON(t, `[{"id":"store","title":"Store","kind":"tree",
+	  "tree":{"title":"Query old events?","recommended":"yes","branches":[
+	    {"id":"yes","label":"Yes","next":{"title":"By what?","recommended":"text","branches":[{"id":"time","label":"Time","outcome":"SQLite"},{"id":"text","label":"Text","outcome":"FTS"}]}},
+	    {"id":"no","label":"No","outcome":"JSONL"}]}}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(qs[0]["recommended"]) != "[yes text]" {
+		t.Fatalf("a node's recommended branch is on the recommended path: %v", qs[0]["recommended"])
+	}
+	root := qs[0]["tree"].(map[string]any)
+	if root["recommended"] != "yes" {
+		t.Fatalf("root keeps its recommendation: %v", root)
+	}
+	for _, b := range root["branches"].([]any) {
+		if _, has := b.(map[string]any)["recommended"]; has {
+			t.Fatalf("branches carry no recommended flag once normalized: %v", b)
+		}
 	}
 }
