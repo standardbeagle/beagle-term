@@ -34,6 +34,7 @@ Producers emit where the fact is already known; none of them polls for it:
 | `operation.finished` | `OperationRpcHandler.PushFinished` | `operationId`, `state`, `exitCode` |
 | `desktop.changed` | `DesktopChangeFeed.Publish` | `op`, `rev` |
 | `pane.opened` / `pane.closed` | `PaneRegistry.Changed` | `window`, `title` |
+| `fleet.queued` / `fleet.leased` / `fleet.released` | `FleetRpcHandler.Announce`, on the daemon that owns the lease table ([fleet-leases.md](fleet-leases.md)) | `leaseId`, `resource`, `kind`, `target`, `state`, `holderHost`, `holderProcessId`, `holderName`, `reason` (bounded), `why` (`released`, `released-by-user`, `expired`, `holder-exited`) |
 | `custom` | `events.emit` | `name`, `payload` |
 
 **Events never carry terminal output, message text or command arguments.** They are written to a log,

@@ -53,11 +53,17 @@ internal static class EventTypes
     public const string PaneOpened = "pane.opened";
     public const string PaneClosed = "pane.closed";
     public const string Custom = "custom";
+    /// <summary>A fleet lease was granted (<c>Fleet/FleetRpcHandler</c>; only the lease-owning local daemon emits these).</summary>
+    public const string FleetLeased = "fleet.leased";
+    /// <summary>A fleet lease ended: released, its holder exited, it expired, or the user released it.</summary>
+    public const string FleetReleased = "fleet.released";
+    /// <summary>A fleet lease is waiting its turn.</summary>
+    public const string FleetQueued = "fleet.queued";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         ProcessStarted, ProcessState, ProcessExited, ProcessTurnEnded, ProcessNotify, MessageReceived,
-        OperationFinished, DesktopChanged, PaneOpened, PaneClosed, Custom,
+        OperationFinished, DesktopChanged, PaneOpened, PaneClosed, Custom, FleetLeased, FleetReleased, FleetQueued,
     };
 
     /// <summary>A text field bounded for the event stream and log: one line, at most <paramref name="max"/> chars.</summary>

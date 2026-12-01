@@ -1,0 +1,411 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using BeagleTerm.SessionServer.Events;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer.Fleet;
+
+/// <summary>
+/// <c>fleet.*</c> — agents take turns on shared machines (docs/features/fleet-leases.md).
+///
+/// <para>
+/// <b>One owner: the daemon of the computer running the BeagleTerm window</b> (the <c>--local</c>
+/// daemon). Leases must be one table that every host's agents see, and daemons never talk to each
+/// other (<see cref="DesktopForwarding"/>): the window is the only thing that reaches every host, and
+/// the daemon beside it is the only one every window-relayed request can reach. So this handler runs
+/// in one of two modes. With a table (the local daemon) it decides. Without one (a WSL/SSH daemon) it
+/// proves the caller from its token, hands the request to ONE window as <c>fleet.forwardRequested</c>
+/// (<see cref="WindowRequests"/>, the mechanism <c>desktop.forward</c> and <c>window.call</c> share),
+/// and the window performs it on the local daemon on that caller's behalf.
+/// </para>
+///
+/// <para>
+/// <b>A holder is a process its daemon proved, never a name.</b> Locally: the process the request's
+/// <c>callerToken</c> maps to (<see cref="CallerIdentity"/>). Relayed: <c>onBehalfOf {host, processId}</c>,
+/// believed only from a window — the host is the one whose bridge the window received the request on,
+/// so a remote daemon cannot even name its own host. A lease ends on its holder's release, when its
+/// holder's process goes (locally <see cref="OnProcessGone"/>; remotely the holder's daemon forwards a
+/// release-all when the process it forwarded for goes), when nobody renews it within its TTL, or when
+/// the user releases it from the window (<c>force: "user"</c>, after the window's confirm). Another
+/// agent cannot release it.
+/// </para>
+///
+/// <para>
+/// <b>Errors are fixed text</b> keyed by <c>data.reason</c> (<see cref="Reasons"/>); a relayed answer
+/// is reduced to a reason from this set, never the window's or the owner's own words.
+/// </para>
+/// </summary>
+internal sealed class FleetRpcHandler : RpcHandlerBase, IDisposable
+{
+    internal const int MaxPendingForwards = 64;
+    internal const int MaxIdChars = 128;
+    internal const int MaxHostChars = 256;
+    internal const int MaxResultBytes = 256 * 1024;
+    internal static readonly TimeSpan ForwardTimeout = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan MaxWait = TimeSpan.FromSeconds(25);
+    internal static readonly TimeSpan SweepEvery = TimeSpan.FromSeconds(15);
+
+    internal static readonly IReadOnlyDictionary<string, string> Reasons = new Dictionary<string, string>
+    {
+        ["bad-request"] = "That request is not well formed",
+        ["no-identity"] = "This client is not a BeagleTerm terminal: run it inside the terminal that will hold the lease",
+        ["unknown"] = "No fleet resource has that name or kind (beaglectl fleet resources list)",
+        ["busy"] = "Too many leases are held or waiting",
+        ["not-found"] = "No such lease: it was released, it expired, or the daemon that held the table restarted",
+        ["not-yours"] = "Refused: that lease belongs to another terminal; only its holder, or the user from the window, may release it",
+        ["in-use"] = "That resource is leased or waited for; release it first",
+        ["invalid"] = "That resource is not valid",
+        ["not-saved"] = "The resource list could not be saved",
+        ["no-window"] = "The fleet's leases live with the BeagleTerm window, and no window is attached to this host's daemon",
+        ["timeout"] = "The BeagleTerm window did not answer in time",
+        ["window-gone"] = "The BeagleTerm window closed before answering",
+        ["unreachable"] = "The computer running the BeagleTerm window could not be reached",
+        ["failed"] = "The fleet request failed",
+    };
+
+    /// <summary>The fields a forwarded request may carry; anything else (a token, an onBehalfOf, force) stays here.</summary>
+    private static readonly string[] ForwardFields = ["target", "reason", "ttlMs", "waitMs", "leaseId", "all", "name", "kind", "capacity"];
+
+    private readonly FleetLeaseTable? _table;
+    private readonly FleetResourceFile? _file;
+    private readonly WindowRequests _forwards;
+    private readonly DesktopChangeFeed _feed;
+    private readonly Func<string, bool> _isLive;
+    private readonly Func<string, string?> _nameOf;
+    private readonly TimeProvider _time;
+    private readonly ITimer? _sweep;
+    private readonly object _saveGate = new();
+    // Remote mode: the leases this daemon forwarded for each of its processes, so their exit releases them.
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _forwarded = new(StringComparer.Ordinal);
+
+    /// <summary>The event stream; set by the server.</summary>
+    internal EventBus? Bus { get; set; }
+
+    /// <summary>The window holding a process, preferred for its forwards. Set by the server.</summary>
+    internal Func<string, string?>? HolderOf { get; set; }
+
+    /// <summary>Whether this daemon owns the lease table.</summary>
+    internal bool IsOwner => _table is not null;
+
+    internal FleetLeaseTable? Table => _table;
+
+    /// <param name="table">The lease table on the owning (local) daemon; null on every other.</param>
+    /// <param name="file">Where the table's resources persist; null keeps them in memory (tests).</param>
+    public FleetRpcHandler(FleetLeaseTable? table, FleetResourceFile? file, DesktopChangeFeed feed,
+        Func<string, bool> isLive, Func<string, string?> nameOf, TimeProvider? time = null)
+    {
+        _table = table;
+        _file = file;
+        _feed = feed;
+        _isLive = isLive;
+        _nameOf = nameOf;
+        _time = time ?? TimeProvider.System;
+        _forwards = new WindowRequests(feed, MaxPendingForwards);
+        if (_table is not null)
+        {
+            _table.Changed = Announce;
+            _sweep = _time.CreateTimer(_ => _table.ExpireStale(), null, SweepEvery, SweepEvery);
+        }
+        Register("fleet.lease", (c, r, ct) => Route(c, r, "fleet.lease", needsHolder: true, ct));
+        Register("fleet.renew", (c, r, ct) => Route(c, r, "fleet.renew", needsHolder: true, ct));
+        Register("fleet.release", (c, r, ct) => Route(c, r, "fleet.release", needsHolder: false, ct));
+        Register("fleet.status", (c, r, ct) => Route(c, r, "fleet.status", needsHolder: false, ct));
+        Register("fleet.resources", (c, r, ct) => Route(c, r, "fleet.resources", needsHolder: false, ct));
+        Register("fleet.addResource", (c, r, ct) => Route(c, r, "fleet.addResource", needsHolder: false, ct));
+        Register("fleet.removeResource", (c, r, ct) => Route(c, r, "fleet.removeResource", needsHolder: false, ct));
+        Register("fleet.forwardResult", HandleForwardResult);
+    }
+
+    public void Dispose() => _sweep?.Dispose();
+
+    /// <summary>A window that disconnects fails the forwards it was handed.</summary>
+    public void CleanupClient(string clientId) => _forwards.ForgetWindow(clientId);
+
+    /// <summary>
+    /// A process of THIS daemon left its index. On the owner its leases end now; elsewhere the leases
+    /// this daemon forwarded for it are released through the window (and expire by TTL if no window
+    /// takes the release).
+    /// </summary>
+    internal void OnProcessGone(string processId)
+    {
+        if (_table is not null)
+        {
+            _table.ReleaseHolder(new FleetHolder(FleetHolder.LocalHost, processId, null), "holder-exited");
+            return;
+        }
+        if (!_forwarded.TryRemove(processId, out _)) return;
+        _ = Task.Run(async () =>
+        {
+            var answer = await ForwardAsync("fleet.release", new JsonObject { ["all"] = true }, processId, null,
+                ForwardTimeout, CancellationToken.None).ConfigureAwait(false);
+            if (answer is not { Ok: true })
+                ServerLog.Log($"fleet: release for exited {processId} not delivered ({answer?.Reason ?? "no-window"}); it expires by TTL");
+        });
+    }
+
+    private static Task FailAsync(ServerClient client, JsonRpcRequest request, string reason, CancellationToken ct) =>
+        client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, Reasons[reason], new { reason }, ct);
+
+    private static string ReasonOrFailed(string? reason) => reason is not null && Reasons.ContainsKey(reason) ? reason : "failed";
+
+    // ---- routing ----------------------------------------------------------------------------------
+
+    private async Task Route(ServerClient client, JsonRpcRequest request, string method, bool needsHolder, CancellationToken ct)
+    {
+        if (request.GetParam("window") is { ValueKind: JsonValueKind.True } && request.GetStringParam(ProcessTokens.Param) is null)
+            client.TryDeclareWindow();
+        if (_table is not null)
+        {
+            await OwnAsync(client, request, method, needsHolder, ct).ConfigureAwait(false);
+            return;
+        }
+
+        // Not the owner: prove the caller here, then hand it to a window.
+        var callerPid = CallerIdentity.Of(client, request).ProcessId;
+        if (callerPid is not null && !_isLive(callerPid)) callerPid = null;
+        if (needsHolder && callerPid is null) { await FailAsync(client, request, "no-identity", ct); return; }
+        if (method == "fleet.release" && callerPid is null) { await FailAsync(client, request, "no-identity", ct); return; }
+
+        var args = new JsonObject();
+        foreach (var f in ForwardFields)
+            if (request.GetParam(f) is { } v && v.ValueKind != JsonValueKind.Null) args[f] = JsonNode.Parse(v.GetRawText());
+        var timeout = ForwardTimeout + (WaitOf(request) ?? TimeSpan.Zero);
+        var answer = await ForwardAsync(method, args, callerPid, callerPid is null ? null : _nameOf(callerPid), timeout, ct).ConfigureAwait(false);
+        if (answer is null) { await FailAsync(client, request, "no-window", ct); return; }
+        if (!answer.Ok) { await FailAsync(client, request, ReasonOrFailed(answer.Reason), ct); return; }
+        if (callerPid is not null) Track(callerPid, method, args, answer.Result);
+        await client.ReplyAsync(request, answer.Result, ct).ConfigureAwait(false);
+    }
+
+    private Task<WindowRequests.Answer?> ForwardAsync(string method, JsonObject args, string? processId, string? processName,
+        TimeSpan timeout, CancellationToken ct)
+    {
+        if (!_feed.HasWindow) return Task.FromResult<WindowRequests.Answer?>(null);
+        var prefer = processId is not null ? HolderOf?.Invoke(processId) : null;
+        return _forwards.SendAsync("fleet.forwardRequested", id => new
+        {
+            forwardId = id,
+            method,
+            @params = args,
+            processId,
+            processName = EventTypes.Bound(processName, 128),
+            timeoutMs = (long)timeout.TotalMilliseconds,
+        }, timeout, prefer, ct);
+    }
+
+    /// <summary>Remembers (or forgets) what this daemon's process holds on the owner, for its exit.</summary>
+    private void Track(string processId, string method, JsonObject args, JsonElement? result)
+    {
+        if (method == "fleet.lease" && result is { ValueKind: JsonValueKind.Object } r
+            && r.TryGetProperty("lease", out var l) && l.TryGetProperty("id", out var id) && id.GetString() is { } leaseId)
+            _forwarded.GetOrAdd(processId, _ => new(StringComparer.Ordinal))[leaseId] = 0;
+        else if (method == "fleet.release" && _forwarded.TryGetValue(processId, out var set))
+        {
+            if (args["all"]?.GetValueKind() == JsonValueKind.True) set.Clear();
+            else if (args["leaseId"]?.GetValue<string>() is { } leaseId2) set.TryRemove(leaseId2, out _);
+            if (set.IsEmpty) _forwarded.TryRemove(processId, out _);
+        }
+    }
+
+    /// <summary><c>fleet.forwardResult {forwardId, ok, result?, reason?}</c> → <c>{settled}</c>. Only the window it was handed to settles it.</summary>
+    private async Task HandleForwardResult(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var forwardId = request.GetStringParam("forwardId");
+        if (string.IsNullOrEmpty(forwardId) || forwardId.Length > MaxIdChars)
+        {
+            await FailAsync(client, request, "bad-request", ct);
+            return;
+        }
+        var ok = request.GetParam("ok") is { ValueKind: JsonValueKind.True };
+        var result = request.GetParam("result");
+        WindowRequests.Answer answer = ok && result is { } re && re.GetRawText().Length <= MaxResultBytes
+            ? new(true, re.Clone(), null)
+            : new(false, null, ok ? "failed" : ReasonOrFailed(request.GetStringParam("reason")));
+        var settled = _forwards.Complete(client.Id, forwardId, answer);
+        if (!request.IsNotification) await client.WriteResponseAsync(request.Id, new { settled }, ct);
+    }
+
+    // ---- the owner --------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Who a request on the owner is for: a window's <c>onBehalfOf</c> (a remote host's process its
+    /// daemon proved), else the local process its token proves. Null, with a reason, otherwise.
+    /// </summary>
+    private (FleetHolder? Holder, string? Refusal) HolderFor(ServerClient client, JsonRpcRequest request)
+    {
+        if (request.GetParam("onBehalfOf") is { ValueKind: JsonValueKind.Object } behalf)
+        {
+            if (!client.IsWindow) return (null, "no-identity");
+            var host = Str(behalf, "host");
+            var pid = Str(behalf, "processId");
+            // A window speaks for remote hosts only: a local terminal proves itself with its own token.
+            if (string.IsNullOrWhiteSpace(host) || host.Length > MaxHostChars
+                || string.Equals(host, FleetHolder.LocalHost, StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrEmpty(pid) || pid.Length > MaxIdChars)
+                return (null, "bad-request");
+            return (new FleetHolder(host, pid, EventTypes.Bound(Str(behalf, "name"), 128)), null);
+        }
+        var caller = CallerIdentity.Of(client, request);
+        if (caller.ProcessId is { } own && _isLive(own))
+            return (new FleetHolder(FleetHolder.LocalHost, own, EventTypes.Bound(_nameOf(own), 128)), null);
+        return (null, "no-identity");
+    }
+
+    private async Task OwnAsync(ServerClient client, JsonRpcRequest request, string method, bool needsHolder, CancellationToken ct)
+    {
+        var table = _table!;
+        var (holder, refusal) = HolderFor(client, request);
+        if (needsHolder && holder is null) { await FailAsync(client, request, refusal ?? "no-identity", ct); return; }
+
+        switch (method)
+        {
+            case "fleet.lease":
+            {
+                var target = request.GetStringParam("target");
+                if (!FleetLeaseTable.IsName(target)) { await FailAsync(client, request, "bad-request", ct); return; }
+                var (lease, error) = table.Request(holder!, target!, request.GetStringParam("reason"), TtlOf(request));
+                if (error is not null) { await FailAsync(client, request, error, ct); return; }
+                await client.ReplyAsync(request, new { lease = Wire(lease!, holder) }, ct);
+                return;
+            }
+            case "fleet.renew":
+            {
+                var leaseId = request.GetStringParam("leaseId");
+                if (string.IsNullOrEmpty(leaseId) || leaseId.Length > MaxIdChars) { await FailAsync(client, request, "bad-request", ct); return; }
+                var (lease, error) = table.Renew(leaseId, holder!, TtlOf(request));
+                if (error is not null) { await FailAsync(client, request, error, ct); return; }
+                if (WaitOf(request) is { } wait && lease!.State == "queued")
+                {
+                    await table.WaitForGrantAsync(leaseId, wait, ct).ConfigureAwait(false);
+                    lease = table.Get(leaseId);
+                    if (lease is null) { await FailAsync(client, request, "not-found", ct); return; }
+                }
+                await client.ReplyAsync(request, new { lease = Wire(lease!, holder) }, ct);
+                return;
+            }
+            case "fleet.release":
+            {
+                var byUser = client.IsWindow && request.GetStringParam("force") == "user" && request.GetParam("onBehalfOf") is null;
+                if (holder is null && !byUser) { await FailAsync(client, request, refusal ?? "no-identity", ct); return; }
+                if (request.GetParam("all") is { ValueKind: JsonValueKind.True })
+                {
+                    if (holder is null) { await FailAsync(client, request, "bad-request", ct); return; }
+                    var all = table.ReleaseHolder(holder, "released");
+                    await client.ReplyAsync(request, new { released = all.Select(l => Wire(l, holder)).ToList() }, ct);
+                    return;
+                }
+                var leaseId = request.GetStringParam("leaseId");
+                if (string.IsNullOrEmpty(leaseId) || leaseId.Length > MaxIdChars) { await FailAsync(client, request, "bad-request", ct); return; }
+                var (lease, error) = table.Release(leaseId, holder, byUser);
+                if (error is not null) { await FailAsync(client, request, error, ct); return; }
+                await client.ReplyAsync(request, new { released = new[] { Wire(lease!, holder) } }, ct);
+                return;
+            }
+            case "fleet.status":
+            {
+                var leases = table.Leases();
+                await client.ReplyAsync(request, new
+                {
+                    owner = Environment.MachineName,
+                    resources = table.Resources.Select(r => new
+                    {
+                        name = r.Name, kind = r.Kind, capacity = r.Capacity,
+                        held = leases.Where(l => l.State == "held" && string.Equals(l.Resource, r.Name, StringComparison.OrdinalIgnoreCase))
+                            .Select(l => l.Id).ToList(),
+                    }).ToList(),
+                    leases = leases.Select(l => Wire(l, holder)).ToList(),
+                }, ct);
+                return;
+            }
+            case "fleet.resources":
+                await client.ReplyAsync(request, new { resources = ResourcesWire(table) }, ct);
+                return;
+            case "fleet.addResource":
+            {
+                var name = request.GetStringParam("name");
+                var kind = request.GetStringParam("kind");
+                var capacity = GetIntParam(request, "capacity") ?? 1;
+                if (name is null || kind is null) { await FailAsync(client, request, "bad-request", ct); return; }
+                var resource = new FleetResource(name, kind, capacity);
+                if (FleetLeaseTable.Validate(resource) is not null) { await FailAsync(client, request, "invalid", ct); return; }
+                string? problem;
+                lock (_saveGate)
+                {
+                    problem = table.AddResource(resource);
+                    if (problem is null && _file is not null && !_file.Save(table.Resources)) problem = "not-saved";
+                }
+                if (problem is not null) { await FailAsync(client, request, problem == "not-saved" ? "not-saved" : problem.StartsWith("At most", StringComparison.Ordinal) ? "busy" : "in-use", ct); return; }
+                await client.ReplyAsync(request, new { resources = ResourcesWire(table) }, ct);
+                return;
+            }
+            case "fleet.removeResource":
+            {
+                var name = request.GetStringParam("name");
+                if (!FleetLeaseTable.IsName(name)) { await FailAsync(client, request, "bad-request", ct); return; }
+                bool removed; string? problem; bool saved = true;
+                lock (_saveGate)
+                {
+                    (removed, problem) = table.RemoveResource(name!);
+                    if (removed && _file is not null) saved = _file.Save(table.Resources);
+                }
+                if (problem is not null) { await FailAsync(client, request, "in-use", ct); return; }
+                if (!saved) { await FailAsync(client, request, "not-saved", ct); return; }
+                await client.ReplyAsync(request, new { removed, resources = ResourcesWire(table) }, ct);
+                return;
+            }
+        }
+    }
+
+    private static List<object> ResourcesWire(FleetLeaseTable table) =>
+        table.Resources.Select(r => (object)new { name = r.Name, kind = r.Kind, capacity = r.Capacity }).ToList();
+
+    /// <summary>A lease as every reply and the window see it. <c>mine</c> is relative to the asking holder.</summary>
+    internal static object Wire(FleetLeaseView l, FleetHolder? asking) => new
+    {
+        id = l.Id,
+        target = l.Target,
+        resource = l.Resource,
+        kind = l.Kind,
+        state = l.State,
+        reason = l.Reason,
+        holder = new { host = l.Holder.Host, processId = l.Holder.ProcessId, name = l.Holder.Name },
+        requestedAt = l.RequestedAt.ToUnixTimeMilliseconds(),
+        grantedAt = l.GrantedAt?.ToUnixTimeMilliseconds(),
+        expiresAt = l.ExpiresAt.ToUnixTimeMilliseconds(),
+        position = l.Position,
+        mine = asking is not null && l.Holder.SameAs(asking),
+    };
+
+    private void Announce(FleetChange change)
+    {
+        var l = change.Lease;
+        var subject = l.Holder.Host == FleetHolder.LocalHost ? new EventSubject(l.Holder.ProcessId) : EventSubject.None;
+        Bus?.Emit(change.Type, subject, new
+        {
+            leaseId = l.Id,
+            resource = l.Resource,
+            kind = l.Kind,
+            target = l.Target,
+            state = change.Type == EventTypes.FleetReleased ? "ended" : l.State,
+            holderHost = l.Holder.Host,
+            holderProcessId = l.Holder.ProcessId,
+            holderName = l.Holder.Name,
+            reason = l.Reason,
+            why = change.Why,
+        });
+    }
+
+    private static TimeSpan? TtlOf(JsonRpcRequest request) =>
+        request.GetParam("ttlMs") is { ValueKind: JsonValueKind.Number } t && t.TryGetDouble(out var ms) && ms > 0 && !double.IsNaN(ms)
+            ? TimeSpan.FromMilliseconds(Math.Min(ms, FleetLeaseTable.MaxTtl.TotalMilliseconds))
+            : null;
+
+    private static TimeSpan? WaitOf(JsonRpcRequest request) =>
+        request.GetParam("waitMs") is { ValueKind: JsonValueKind.Number } t && t.TryGetDouble(out var ms) && ms > 0 && !double.IsNaN(ms)
+            ? TimeSpan.FromMilliseconds(Math.Min(ms, MaxWait.TotalMilliseconds))
+            : null;
+
+    private static string? Str(JsonElement o, string name) =>
+        o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+}

@@ -104,6 +104,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
             });
             ScheduleDirectory();
             await SubscribeUnplacedAsync(host, bridge).ConfigureAwait(false);
+            if (host is null || host == LocalKey) await SubscribeFleetAsync(bridge).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -173,6 +174,13 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                     break;
                 case "window.callRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformWindowCallAsync(host, bridge, p.Clone());
+                    break;
+                case "fleet.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
+                    _ = PerformFleetForwardAsync(host, bridge, p.Clone());
+                    break;
+                case "events.event" or "events.gap" when e.Params is { ValueKind: JsonValueKind.Object } p
+                        && p.TryGetProperty("subscriptionId", out var fsub) && fsub.GetString() == FleetSubscriptionId:
+                    OnFleetEvent();
                     break;
             }
         }

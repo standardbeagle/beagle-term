@@ -18,7 +18,8 @@
     },
     "type": {
       "enum": ["process.started", "process.state", "process.exited", "process.turnEnded", "process.notify",
-               "message.received", "operation.finished", "desktop.changed", "pane.opened", "pane.closed", "custom"]
+               "message.received", "operation.finished", "desktop.changed", "pane.opened", "pane.closed",
+               "fleet.queued", "fleet.leased", "fleet.released", "custom"]
     },
     "subject": {
       "type": "object",
@@ -64,6 +65,21 @@
       "window": { "type": ["string", "null"] }, "title": { "type": ["string", "null"] } } },
     "pane.closed": { "type": "object", "properties": {
       "window": { "type": ["string", "null"] }, "title": { "type": ["string", "null"] } } },
+    "fleet.queued": { "type": "object", "required": ["leaseId", "target", "state", "holderHost", "holderProcessId"], "properties": {
+      "leaseId": { "type": "string" }, "resource": { "type": ["string", "null"] }, "kind": { "type": ["string", "null"] },
+      "target": { "type": "string" }, "state": { "enum": ["queued", "held", "ended"] },
+      "holderHost": { "type": "string" }, "holderProcessId": { "type": "string" }, "holderName": { "type": ["string", "null"] },
+      "reason": { "type": ["string", "null"] }, "why": { "type": ["string", "null"] } } },
+    "fleet.leased": { "type": "object", "required": ["leaseId", "target", "state", "holderHost", "holderProcessId"], "properties": {
+      "leaseId": { "type": "string" }, "resource": { "type": ["string", "null"] }, "kind": { "type": ["string", "null"] },
+      "target": { "type": "string" }, "state": { "enum": ["queued", "held", "ended"] },
+      "holderHost": { "type": "string" }, "holderProcessId": { "type": "string" }, "holderName": { "type": ["string", "null"] },
+      "reason": { "type": ["string", "null"] }, "why": { "type": ["string", "null"] } } },
+    "fleet.released": { "type": "object", "required": ["leaseId", "target", "state", "holderHost", "holderProcessId"], "properties": {
+      "leaseId": { "type": "string" }, "resource": { "type": ["string", "null"] }, "kind": { "type": ["string", "null"] },
+      "target": { "type": "string" }, "state": { "enum": ["queued", "held", "ended"] },
+      "holderHost": { "type": "string" }, "holderProcessId": { "type": "string" }, "holderName": { "type": ["string", "null"] },
+      "reason": { "type": ["string", "null"] }, "why": { "type": ["string", "null"] } } },
     "custom": { "type": "object", "required": ["name", "payload"], "properties": {
       "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:\\-]{0,63}$" },
       "payload": { "type": "object" } } }

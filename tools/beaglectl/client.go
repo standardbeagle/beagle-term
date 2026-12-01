@@ -72,10 +72,11 @@ const ProcessTokenEnv = "BEAGLE_PROCESS_TOKEN"
 // callerTokenMethods are the method prefixes whose daemon handlers derive the caller from its token:
 // the mailbox and sender (msg.*), a surface's owner (surface.*), what a terminal may type into, end or
 // split (process.*, pane.*, operation.*), and which terminal a window command comes from (window.*:
-// the window opens what it asks for beside it), and whose terminal a custom event is about (events.emit).
+// the window opens what it asks for beside it), whose terminal a custom event is about (events.emit), and
+// which terminal holds a fleet lease (fleet.*).
 // The daemon ignores a claimed as/from/caller that the token
 // does not back, so an old beaglectl that sends none acts as no terminal.
-var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window.", "events."}
+var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window.", "events.", "fleet."}
 
 func wantsCallerToken(method string) bool {
 	for _, p := range callerTokenMethods {

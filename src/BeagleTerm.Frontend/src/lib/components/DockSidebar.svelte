@@ -41,6 +41,7 @@
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import StateRing from './StateRing.svelte';
   import { unplacedStore, unplacedLabel, type UnplacedHost, type UnplacedProcess } from '$lib/stores/unplaced.svelte';
+  import { fleetLeaseStore, fleetHolderLabel, fleetAge, type FleetLease } from '$lib/stores/fleet-leases.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { send } from '$lib/stores/messages';
   import { processActivityState } from '$lib/utils/process-activity-state';
@@ -96,6 +97,24 @@
   $effect(() => unplacedStore.start());
   const unplacedHosts = $derived(unplacedStore.hosts);
   const unplacedCount = $derived(unplacedStore.count);
+
+  // Leases on shared machines (fleet-leases.svelte.ts): who holds or waits for which, and the
+  // user's Release. The table is the local daemon's; this only draws it.
+  $effect(() => fleetLeaseStore.start());
+  const fleetLeases = $derived(fleetLeaseStore.leases);
+  let fleetNow = $state(Date.now());
+  $effect(() => {
+    if (fleetLeases.length === 0) return;
+    const t = setInterval(() => { fleetNow = Date.now(); }, 15_000);
+    return () => clearInterval(t);
+  });
+
+  async function releaseLease(l: FleetLease) {
+    const what = l.state === 'held' ? `${l.resource}` : `its place in line for ${l.target}`;
+    if (!confirm(`Release ${what} from ${fleetHolderLabel(l)}? Whatever it is running there keeps running, but it no longer holds the machine.`)) return;
+    const refused = await fleetLeaseStore.release(l.id);
+    if (refused) alert(refused);
+  }
 
   /** The window's session manager for a terminal, when it is connected to it. */
   function managerOf(p: UnplacedProcess) {
@@ -163,7 +182,7 @@
    *  docked process, so it is a card above, not a background item. */
   const backgroundCount = $derived(processTotal + jobTotal);
   /** Notifications are not counted: they have the bell, and they are not running work. */
-  const contentCount = $derived(dockedProcesses.length + taskCount + backgroundCount + unplacedCount);
+  const contentCount = $derived(dockedProcesses.length + taskCount + backgroundCount + unplacedCount + fleetLeases.length);
 
   // The store decides visibility from this, and the status bar reads it for its indicator.
   $effect(() => {
@@ -316,6 +335,25 @@
                   title={reachable ? 'End it' : 'Open a terminal on its host first'}>End</button>
               </div>
             {/each}
+          {/each}
+        </section>
+      {/if}
+
+      {#if fleetLeases.length > 0}
+        <section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Fleet leases"
+          data-testid="dock-fleet">
+          <div class="unplaced-title" title="Shared machines agents are holding or waiting for (beaglectl fleet)">Leases</div>
+          {#each fleetLeases as l (l.id)}
+            <div class="unplaced-row" data-testid="fleet-lease-row" data-lease-id={l.id}>
+              <div class="unplaced-text">
+                <span class="unplaced-name" title={l.reason ?? ''}>
+                  {l.state === 'held' ? l.resource : `waiting #${l.position}: ${l.target}`}{l.reason ? ` - ${l.reason}` : ''}
+                </span>
+                <span class="unplaced-host">{fleetHolderLabel(l)} · {fleetAge(l, fleetNow)}</span>
+              </div>
+              <button type="button" class="dock-action" onclick={() => releaseLease(l)}
+                title="Release it (asks first)">Release</button>
+            </div>
           {/each}
         </section>
       {/if}

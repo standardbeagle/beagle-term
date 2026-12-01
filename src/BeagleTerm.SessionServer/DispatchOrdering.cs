@@ -220,6 +220,10 @@ internal static class DispatchOrdering
         // these may sit on a manager or process chain: that would block sm.exec / process.input for as
         // long as a client chose to wait.
         Add(Unordered, "events.subscribe", "events.unsubscribe", "events.emit", "events.query");
+        // The fleet's leases: one table under its own lock, no stream to order; a renew long-polls,
+        // so it must never queue anything behind it.
+        Add(Unordered, "fleet.lease", "fleet.renew", "fleet.release", "fleet.status", "fleet.resources",
+            "fleet.addResource", "fleet.removeResource", "fleet.forwardResult");
         Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel", "operation.subscribe",
             // Stateless label on a process: must not queue behind that process's own input chain.
             "process.reportActivity", "process.listActivity", "process.preview", "process.settleOutcome",

@@ -100,6 +100,8 @@ func main() {
 		cmdTag(args)
 	case "secret":
 		cmdSecret(args)
+	case "fleet":
+		cmdFleet(args)
 	case "paths":
 		cmdPaths(args)
 	case "surface":
@@ -196,6 +198,8 @@ Usage:
   (term commands take --host like "op")
   beaglectl events watch|query|emit   What happens on this host's daemon as it happens: terminals starting, changing
                                 state, exiting; messages, operations, desktops, panes; custom events (beaglectl events --help)
+  beaglectl fleet lease|renew|release|status|resources   Take turns on shared machines (E2E boxes): wait for one,
+                                hold it while this terminal lives, release it (beaglectl fleet --help)
   beaglectl tag <proc> team:x role:y   Label a terminal for --select tag:… (beaglectl tag --help)
   beaglectl surface pin|post|ask|wait|close|list   Show notes, tables, charts, forms or HTML beside this terminal and
                                 collect the user's answer (beaglectl surface --help)
