@@ -24,14 +24,14 @@ import {
  *
  *   BEAGLE_E2E_PERF=1 tman e2e1 tests/perf-ls-listing.spec.ts
  *
- * Knobs: BEAGLE_PERF_LS_SIZES (2000,10000), BEAGLE_PERF_TRANSPORTS (local,wsl), BEAGLE_PERF_PROFILE=1 (a CPU profile
+ * Knobs: BEAGLE_E2E_PERF_SIZES (2000,10000), BEAGLE_E2E_PERF_TRANSPORTS (local,wsl), BEAGLE_E2E_PERF_PROFILE=1 (a CPU profile
  * of the page per measurement, its top functions by self time in the report — times then include the profiler).
  */
 
-const SIZES = (process.env.BEAGLE_PERF_LS_SIZES ?? "2000,10000").split(",").map((s) => Number(s.trim()));
-const TRANSPORTS = (process.env.BEAGLE_PERF_TRANSPORTS ?? "local,wsl").split(",").map((t) => t.trim());
+const SIZES = (process.env.BEAGLE_E2E_PERF_SIZES ?? "2000,10000").split(",").map((s) => Number(s.trim()));
+const TRANSPORTS = (process.env.BEAGLE_E2E_PERF_TRANSPORTS ?? "local,wsl").split(",").map((t) => t.trim());
 const active = ".desktop-content:not(.hidden) ";
-const PROFILE = process.env.BEAGLE_PERF_PROFILE === "1";
+const PROFILE = process.env.BEAGLE_E2E_PERF_PROFILE === "1";
 
 interface CpuNode { id: number; callFrame: { functionName: string; url: string; lineNumber: number }; }
 interface CpuProfile { nodes: CpuNode[]; samples?: number[]; timeDeltas?: number[]; }
@@ -206,12 +206,12 @@ test.describe("ls listing performance", () => {
   }
 
   test("local", async ({ page }) => {
-    test.skip(!TRANSPORTS.includes("local"), "not in BEAGLE_PERF_TRANSPORTS");
+    test.skip(!TRANSPORTS.includes("local"), "not in BEAGLE_E2E_PERF_TRANSPORTS");
     await run(page, "local", () => gotoApp(page));
   });
 
   test("wsl", async ({ page }) => {
-    test.skip(!TRANSPORTS.includes("wsl"), "not in BEAGLE_PERF_TRANSPORTS");
+    test.skip(!TRANSPORTS.includes("wsl"), "not in BEAGLE_E2E_PERF_TRANSPORTS");
     const distro = (await checkWslFixture()) ? await getDefaultWslDistro() : null;
     test.skip(!distro, "no WSL distro");
     await run(page, "wsl", () => gotoAppWithConnection(page, `wsl://${distro}`));
