@@ -376,6 +376,29 @@ public class ActivityPublisherTests
     }
 
     [Fact]
+    public async Task AWindowThatArrivesLater_IsToldAFinishedTurnNobodyRead()
+    {
+        // A redeploy restarts the window, and only terminals with a tile are attached again: a docked
+        // agent, or one on a desktop that is not open, has no owner. Its finished turn is still held
+        // here, and the new window must hear it, or its green To-review row is gone for good.
+        var (pub, pty, _, proc, _, clients) = Rig("claude");
+        pty.Feed("\x1b[2J\x1b[H● Reading files\r\n✻ Cooking… (4s)\r\n\r\n────────\r\n❯\r\n────────\r\n  esc to interrupt\r\n");
+        var at = await WaitForOutputAsync(proc);
+        pub.Poll(at + TimeSpan.FromSeconds(1));
+        pty.Feed("\x1b[2J\x1b[H● Done. All 14 tests pass.\r\n\r\n────────\r\n❯\r\n────────\r\n  ? for shortcuts\r\n");
+        var idleAt = await WaitForOutputAfterAsync(proc, at);
+        pub.Poll(idleAt + TimeSpan.FromSeconds(10));
+
+        var (_, windowSink) = Window(clients);
+        pub.Poll(idleAt + TimeSpan.FromSeconds(12));
+        var sent = await SentEventually(windowSink, 1);
+        var p = Assert.Single(sent).GetProperty("params");
+        Assert.Equal("idle", p.GetProperty("state").GetString());
+        Assert.Equal(JsonValueKind.Object, p.GetProperty("outcome").ValueKind);
+        Assert.Equal("Done. All 14 tests pass.", p.GetProperty("outcome").GetProperty("said").GetString());
+    }
+
+    [Fact]
     public async Task AWindowThatHeardAProcess_IsToldWhenItIsGone()
     {
         // process.exited reaches the owner alone; a window that is not the owner would otherwise keep
