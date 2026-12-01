@@ -56,10 +56,26 @@ export class FileListingState {
     return this.#getSessionManagerId();
   }
 
-  /** The listing's own rows, converted once. */
+  /**
+   * Each row's entry, by the row object: a listing that is still streaming gets a new objects array per flush
+   * (every 500 rows), and converting every row again each time made a 10,000-row `ls` 20 full passes — quadratic.
+   */
+  #converted = new WeakMap<ObjectData, FileEntry>();
+
+  /** The listing's own rows, each converted once. */
   readonly baseEntries = $derived.by(() => {
-    const out = this.#getObjects().map((o) => toFileEntry(o, this.now));
-    for (const e of out) this.#byId.set(e.id, e);
+    const objects = this.#getObjects();
+    const out = new Array<FileEntry>(objects.length);
+    for (let i = 0; i < objects.length; i++) {
+      const o = objects[i];
+      let e = this.#converted.get(o);
+      if (!e) {
+        e = toFileEntry(o, this.now);
+        this.#converted.set(o, e);
+        this.#byId.set(e.id, e);
+      }
+      out[i] = e;
+    }
     return out;
   });
 

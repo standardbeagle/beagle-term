@@ -63,6 +63,21 @@ public sealed class SmExecRoutingTests : IDisposable
         Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
     }
 
+    /// <summary>
+    /// The GUI asks for rows in batches (<c>sm.objects</c>, forwarded as <c>sm:objects</c>): without the flag the
+    /// daemon sends one <c>sm.object</c> frame per row, and a 10,000-entry <c>ls</c> is 10,000 frames on every hop.
+    /// </summary>
+    [Fact]
+    public async Task Exec_AsksTheDaemonForObjectBatches()
+    {
+        _bridge.Script["sm.exec"] = () => Result("""{ "sessionId": "sm-1", "executionId": "ex-1" }""");
+
+        await Exec("Write-Output 1", routePty: false);
+
+        var sent = Assert.IsType<Dictionary<string, object?>>(Assert.Single(_bridge.SentParams));
+        Assert.Equal(true, sent["objectBatches"]);
+    }
+
     [Fact]
     public async Task NeedsTheRunspace_PowerShellRoute_IsOneExecRouted()
     {
@@ -208,6 +223,7 @@ public sealed class SmExecRoutingTests : IDisposable
     {
         public Dictionary<string, Func<JsonRpcResponse>> Script { get; } = new(StringComparer.Ordinal);
         public List<string> Sent { get; } = [];
+        public List<object?> SentParams { get; } = [];
 
         public string Host => "stub";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
@@ -217,6 +233,7 @@ public sealed class SmExecRoutingTests : IDisposable
             CancellationToken ct = default)
         {
             Sent.Add(method);
+            SentParams.Add(@params);
             return Script.TryGetValue(method, out var answer)
                 ? Task.FromResult(answer())
                 : throw new InvalidOperationException($"unscripted bridge request: {method}");

@@ -572,6 +572,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         var cwd = request.GetStringParam("cwd");
         var bashModeParam = request.GetParam("bashMode");
         var bashMode = bashModeParam?.ValueKind != JsonValueKind.False;
+        // The client reads sm.objects (ObjectRowBatch); absent, every row is its own sm.object.
+        var objectBatches = request.GetParam("objectBatches")?.ValueKind == JsonValueKind.True;
 
         SessionManagerInstance? sm;
         if (!string.IsNullOrEmpty(namedSessionId))
@@ -644,6 +646,11 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // ends execution; losing this bridge must leave it available to the next bridge.
         var execCts = new CancellationTokenSource();
         var record = new SmExecutionRecord(sessionId, execCts);
+        if (objectBatches)
+        {
+            record.Rows = new ObjectRowBatch(record, rows => _ = sm.SendNotificationAsync(
+                JsonRpcProtocol.SerializeNotification("sm.objects", new { sessionId, executionId, data = rows })));
+        }
         _runningExecutions.TryAdd(executionId, record);
 
         // The queued work waits for the acknowledgement so its first sm.output can never reach the
@@ -905,6 +912,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             var completeSent = Task.CompletedTask;
             if (!record.TrySettle(() =>
                 {
+                    // Held rows go before the error and the completion (ObjectRowBatch).
+                    record.Rows?.FlushLocked();
                     var console = sm.Console;
                     error = Secrets.SecretText.RedactOrNull(error);
                     if (error is not null) console.AppendError(error, executionId);
@@ -999,6 +1008,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     {
         _runningExecutions.TryRemove(new KeyValuePair<string, SmExecutionRecord>(executionId, record));
         record.Cts.Dispose();
+        record.Rows?.Dispose();
     }
 
     /// <summary>
@@ -1056,6 +1066,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                         if (AdoptCommandTerminal?.Invoke(sm, terminal, command, screen => lastScreen?.Invoke(screen))
                             is not { } processId) return null;
                         lastScreen = RecordCommandTerminal(console, executionId, processId);
+                        record.TryReport(record, static r => r.Rows?.FlushLocked());
                         _ = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.terminal", new
                         {
                             sessionId,
@@ -1074,8 +1085,9 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     // delegate for every row of a listing.
                     await sm.ExecuteAsync(
                         effectiveCommand,
-                        output => record.TryReport((console, sm, sessionId, executionId, output: Secrets.SecretText.Redact(output)), static s =>
+                        output => record.TryReport((console, sm, sessionId, executionId, record, output: Secrets.SecretText.Redact(output)), static s =>
                         {
+                            s.record.Rows?.FlushLocked();
                             s.console.AppendOutput(s.output, s.executionId);
                             _ = s.sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.output", new
                             {
@@ -1084,9 +1096,14 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                                 s.output
                             }));
                         }),
-                        obj => record.TryReport((console, sm, sessionId, executionId, obj: Secrets.SecretText.Redact(obj)), static s =>
+                        obj => record.TryReport((console, sm, sessionId, executionId, record, obj: Secrets.SecretText.Redact(obj)), static s =>
                         {
                             s.console.AppendObject(s.obj, s.executionId);
+                            if (s.record.Rows is { } rows)
+                            {
+                                rows.AddLocked(s.obj);
+                                return;
+                            }
                             _ = s.sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.object", new
                             {
                                 s.sessionId,
@@ -1094,8 +1111,9 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                                 data = s.obj
                             }));
                         }),
-                        error => record.TryReport((console, sm, sessionId, executionId, error: Secrets.SecretText.Redact(error)), static s =>
+                        error => record.TryReport((console, sm, sessionId, executionId, record, error: Secrets.SecretText.Redact(error)), static s =>
                         {
+                            s.record.Rows?.FlushLocked();
                             s.console.AppendError(s.error, s.executionId);
                             _ = s.sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.error", new
                             {

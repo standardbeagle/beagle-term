@@ -217,6 +217,24 @@ describe('sm:* execution pipeline handlers', () => {
     }
   });
 
+  /** A batch of rows (the daemon's ObjectRowBatch) lands as its rows, in order, at its place among the text. */
+  it('sm:objects appends every row of the batch, in order, between the text around it', () => {
+    const executionId = 'exec-batch';
+    wireExecution(executionId);
+
+    emit('sm:objects', { sessionId: 'sm-1', executionId, data: [{ n: 1 }, { n: 2 }, { n: 3 }] });
+    emit('sm:output', {
+      sessionId: 'sm-1', executionId,
+      output: { content: 'between', stream: 'stdout', timestamp: new Date().toISOString() }
+    });
+    emit('sm:objects', { sessionId: 'sm-1', executionId, data: [{ n: 4 }] });
+    pumpAnimationFrame();
+
+    const exec = getExecution(executionId)!;
+    expect(exec.outputs.map((o) => (o.type === 'object' ? (o.data as unknown as { n: number }).n : o.type)))
+      .toEqual([1, 2, 3, 'text', 4]);
+  });
+
   it('sm:terminal shows the command\'s terminal inline, attached to the daemon process', () => {
     const executionId = 'exec-term';
     wireExecution(executionId);
@@ -834,6 +852,22 @@ describe('sm:exec:started handler', () => {
       perfReset();
       setPerfEnabled(false);
     }
+  });
+
+  /**
+   * A warm session answers before the frame that names the pane (AGENTS.md, early-execution-events): a batch of
+   * rows that arrives first is held whole and replayed in place when sm:exec:started maps the execution.
+   */
+  it('holds a batch of rows that arrives before sm:exec:started and replays it after the mapping', () => {
+    const { ctx, actions } = setup();
+    actions.execute('ls');
+
+    emit('sm:objects', { sessionId: 'sm-1', executionId: 'server-exec-early', data: [{ n: 1 }, { n: 2 }] });
+    emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'server-exec-early' });
+    pumpAnimationFrame();
+
+    const exec = ctx.processStates.get(processId)!.executions.find((e) => e.id === 'server-exec-early')!;
+    expect(exec.outputs.map((o) => o.type === 'object' && (o.data as unknown as { n: number }).n)).toEqual([1, 2]);
   });
 
   it('remaps pending execution to server executionId', () => {

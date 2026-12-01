@@ -48,6 +48,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         {
             ["sm.output"] = "sm:output",
             ["sm.object"] = "sm:object",
+            ["sm.objects"] = "sm:objects",
             ["sm.error"] = "sm:exec:error",
             ["sm.complete"] = "sm:complete",
             // A program of a running command needs a terminal: the daemon opened one as a process of this
@@ -221,6 +222,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (sessionManagerId is not null) rpcParams["sessionId"] = sessionManagerId;
         if (cwd is not null) rpcParams["cwd"] = cwd;
         rpcParams["bashMode"] = bashMode;
+        // This GUI reads rows in batches (sm.objects → sm:objects); a daemon that does not know the flag ignores it
+        // and sends sm.object per row, which is still forwarded.
+        rpcParams["objectBatches"] = true;
 
         // `routePty: true` — the caller has not decided whether this command needs a terminal and
         // wants it decided here, in the same request (see ExecRouteAsync). Without it the command

@@ -34,6 +34,12 @@ interface SmOutputPayload {
   output: OutputBlock;
 }
 
+interface SmObjectsPayload {
+  sessionId: string;
+  executionId: string;
+  data: ObjectData[];
+}
+
 interface SmObjectPayload {
   sessionId: string;
   executionId: string;
@@ -1188,6 +1194,21 @@ export function createExecutionActions(ctx: DesktopContext) {
           { type: 'object', data: payload.data }
         ]);
         spawnWidgetPanel(payload.sessionId, processId, payload.data);
+      })
+    );
+
+    // sm:objects — a batch of an execution's rows, in order (the daemon's ObjectRowBatch: a 10,000-entry `ls` used to
+    // be 10,000 sm:object frames on every hop). One frame is one place in the execution's order, so it is held or
+    // buffered whole, exactly as a single row is.
+    unsubs.push(
+      on<SmObjectsPayload>('sm:objects', function onSmObjects(payload) {
+        if (!payload.executionId || !Array.isArray(payload.data) || payload.data.length === 0) return;
+        if (stops.isDismissed(payload.executionId)) return;
+        perfCommandFirstOutput(payload.executionId);
+        const processId = ctx.getExecutionProcess(payload.executionId);
+        if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmObjects(payload));
+        bufferOutput(processId, payload.executionId, payload.data.map((data) => ({ type: 'object' as const, data })));
+        for (const data of payload.data) spawnWidgetPanel(payload.sessionId, processId, data);
       })
     );
 
