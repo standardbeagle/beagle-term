@@ -288,8 +288,10 @@ test('a big listing keeps only the rows near the screen; Home, End and scrolling
     let p = el.parentElement;
     while (p && !/(auto|scroll)/.test(getComputedStyle(p).overflowY)) p = p.parentElement;
     if (!p) return;
+    // The listing's midpoint to the MIDDLE of the scroller: at its top edge row n/2 (which ends exactly
+    // there) sits one pixel above what is visible.
     const top = el.getBoundingClientRect().top - p.getBoundingClientRect().top;
-    p.scrollTop += top + el.getBoundingClientRect().height * at;
+    p.scrollTop += top + el.getBoundingClientRect().height * at - p.clientHeight / 2;
   }, 0.5);
   await expect(listing.locator('[data-tree-row]', { hasText: mid })).toBeInViewport({ timeout: 5_000 });
 });
