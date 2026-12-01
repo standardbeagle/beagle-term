@@ -321,7 +321,7 @@
   function placeWindow() {
     if (!virtual || !topSpacer || !gridEl) return;
     if (!rowH) {
-      const r = gridEl.querySelector<HTMLElement>('.row[data-tree-row]');
+      const r = gridEl.querySelector<HTMLElement>('.row[data-tree-row], .fallback-row');
       const h = r?.getBoundingClientRect().height ?? 0;
       if (h > 0) rowH = h;
     }
@@ -642,6 +642,69 @@
   {/if}
 {/snippet}
 
+{#snippet fallbackRow(obj: ObjectData)}
+  {@const actions = rowActions.actionsFor(obj, isRemoteSession)}
+  {@const isInfoExpanded = infoExpandedRows.has(obj.id)}
+  {@const hasProperties = obj.properties && Object.keys(obj.properties).length > 0}
+  <div class="fallback-row">
+    <span class="kind-icon">{getKindIcon(obj.kind, obj)}</span>
+    {#if hasProperties}
+      <button
+        type="button"
+        class="icon-btn info-btn"
+        class:active={isInfoExpanded}
+        onclick={() => toggleInfoExpand(obj)}
+        title="Show properties"
+      >
+        ⓘ
+      </button>
+    {/if}
+    <span class="fallback-name">{obj.displayName}</span>
+    <span class="fallback-actions">
+      {#each actions as action}
+        <button
+          type="button"
+          class="action-btn"
+          onclick={() => rowActions.dispatch(action, obj)}
+          title={action.title}
+        >
+          {action.icon}
+        </button>
+      {/each}
+    </span>
+  </div>
+  {#if isInfoExpanded && hasProperties}
+    <div class="info-panel" style="margin-left: 32px">
+      <div class="info-header">
+        <span class="info-type">{obj.typeName}</span>
+      </div>
+      {#if actions.length > 0}
+        <div class="info-actions">
+          {#each actions as action}
+            <button
+              type="button"
+              class="info-action-btn"
+              onclick={() => rowActions.dispatch(action, obj)}
+              title={action.title}
+            >
+              <span class="info-action-icon">{action.icon}</span>
+              <span class="info-action-label">{action.label}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+      <div class="info-properties">
+        {#each Object.entries(obj.properties ?? {}) as [key, value]}
+          <div class="property-row">
+            <span class="property-key">{key}</span>
+            <span class="property-value">{formatValue(value)}</span>
+          </div>
+        {/each}
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
 {#if isFileListing}
   <FileListing {objects} {sessionManagerId} {viewKey} />
 {:else if hasColumns}
@@ -701,68 +764,20 @@
     </div>
   </div>
 {:else}
-  {#each objects as obj (obj.id)}
-    {@const actions = rowActions.actionsFor(obj, isRemoteSession)}
-    {@const isInfoExpanded = infoExpandedRows.has(obj.id)}
-    {@const hasProperties = obj.properties && Object.keys(obj.properties).length > 0}
-    <div class="fallback-row">
-      <span class="kind-icon">{getKindIcon(obj.kind, obj)}</span>
-      {#if hasProperties}
-        <button
-          type="button"
-          class="icon-btn info-btn"
-          class:active={isInfoExpanded}
-          onclick={() => toggleInfoExpand(obj)}
-          title="Show properties"
-        >
-          ⓘ
-        </button>
-      {/if}
-      <span class="fallback-name">{obj.displayName}</span>
-      <span class="fallback-actions">
-        {#each actions as action}
-          <button
-            type="button"
-            class="action-btn"
-            onclick={() => rowActions.dispatch(action, obj)}
-            title={action.title}
-          >
-            {action.icon}
-          </button>
-        {/each}
-      </span>
-    </div>
-    {#if isInfoExpanded && hasProperties}
-      <div class="info-panel" style="margin-left: 32px">
-        <div class="info-header">
-          <span class="info-type">{obj.typeName}</span>
-        </div>
-        {#if actions.length > 0}
-          <div class="info-actions">
-            {#each actions as action}
-              <button
-                type="button"
-                class="info-action-btn"
-                onclick={() => rowActions.dispatch(action, obj)}
-                title={action.title}
-              >
-                <span class="info-action-icon">{action.icon}</span>
-                <span class="info-action-label">{action.label}</span>
-              </button>
-            {/each}
-          </div>
-        {/if}
-        <div class="info-properties">
-          {#each Object.entries(obj.properties ?? {}) as [key, value]}
-            <div class="property-row">
-              <span class="property-key">{key}</span>
-              <span class="property-value">{formatValue(value)}</span>
-            </div>
-          {/each}
-        </div>
-      </div>
+  <!-- Rows with no columns: one line each. A big list renders the rows near the viewport, like the grid. -->
+  <div class="fallback-list" bind:this={gridEl}>
+    {#if virtual}
+      <div class="grid-spacer" bind:this={topSpacer} style:height="{winStart * (rowH || 22)}px" aria-hidden="true"></div>
+      {#each windowRows as r (r.obj.id)}
+        {@render fallbackRow(r.obj)}
+      {/each}
+      <div class="grid-spacer" style:height="{(visibleRows.length - winEnd) * (rowH || 22)}px" aria-hidden="true"></div>
+    {:else}
+      {#each objects as obj (obj.id)}
+        {@render fallbackRow(obj)}
+      {/each}
     {/if}
-  {/each}
+  </div>
 {/if}
 
 <style>

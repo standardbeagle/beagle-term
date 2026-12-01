@@ -1,8 +1,8 @@
 import type { TerminalOutput, ObjectData } from '$lib/types';
 
 /**
- * An execution's outputs as the groups its block renders: consecutive objects of one kind (with columns) as one
- * table, everything else one group per record.
+ * An execution's outputs as the groups its block renders: consecutive objects of one kind and shape (with columns or
+ * without) as one table, everything else one group per record.
  *
  * `key` is the group's identity for the keyed {#each}, and it must survive two things:
  *  - an append: an existing group keeps its key when a later one is added (without a key, Svelte retyped the item in
@@ -60,20 +60,12 @@ export function groupOutputs(outputs: readonly TerminalOutput[]): OutputGroup[] 
 
   for (const output of outputs) {
     if (output.type === 'object') {
-      const kind = output.data.kind;
-      const hasColumns = !!output.data.columns?.length;
-      if (hasColumns && (runKind === null || runKind === kind)) {
-        run.push(output);
-        runKind = kind;
-        continue;
-      }
-      flushObjects();
-      if (hasColumns) {
-        run.push(output);
-        runKind = kind;
-      } else {
-        groups.push({ key: keyOf(output, 'objects'), type: 'objects', objects: [output.data] });
-      }
+      // One table per run of one kind and one shape. Rows without columns (a PSCustomObject, a hashtable) used to be
+      // a group EACH, so 5,000 of them were 5,000 ObjectTables, each with its own subscriptions and row actions.
+      const shape = `${output.data.kind}|${output.data.columns?.length ? 'table' : 'list'}`;
+      if (runKind !== null && runKind !== shape) flushObjects();
+      run.push(output);
+      runKind = shape;
     } else if (output.type === 'pty') {
       flushObjects();
       groups.push({

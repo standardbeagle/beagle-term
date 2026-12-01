@@ -50,4 +50,11 @@ describe('groupOutputs keys', () => {
     expect(groups.map((g) => g.type)).toEqual(['objects', 'text', 'objects']);
     expect(groups[0].key).not.toBe(groups[2].key);
   });
+
+  it('objects without columns of one kind are ONE table, not one each', () => {
+    const plain = (n: number, kind = 'generic') =>
+      ({ type: 'object', data: { kind, displayName: `item${n}`, properties: { Id: n } } }) as unknown as TerminalOutput;
+    const groups = groupOutputs([plain(1), plain(2), plain(3), row(4), plain(5, 'hashtable'), plain(6)]);
+    expect(groups.map((g) => (g.type === 'objects' ? g.objects.length : 0))).toEqual([3, 1, 1, 1]);
+  });
 });

@@ -80,4 +80,17 @@ describe('a big generic table keeps only the rows near the viewport', () => {
     expect(el.querySelectorAll('.row[data-tree-row]')).toHaveLength(50);
     expect(el.querySelectorAll('.grid-spacer')).toHaveLength(0);
   });
+
+  it('a big list of objects without columns is windowed too', async () => {
+    const plain = Array.from({ length: 5000 }, (_, i) => ({
+      id: `p-${i}`, typeName: 'System.Management.Automation.PSCustomObject', displayName: `item${i}`, kind: 'generic',
+      properties: { Id: i }
+    }));
+    const el = await mountTable(plain);
+    const rows = el.querySelectorAll('.fallback-row');
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.length).toBeLessThan(400);
+    expect(el.querySelectorAll('.grid-spacer')).toHaveLength(2);
+  });
 });
+
