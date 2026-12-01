@@ -146,11 +146,24 @@ public sealed class EventSchemaTests
         panes.Bind("p3", 4, 2, "build");
         panes.Forget("p3");
 
+        // A lease granted, one queued behind it, and both released when the holder's terminal goes.
+        var table = new BeagleTerm.SessionServer.Fleet.FleetLeaseTable(null, [new("basebox-win", "e2e-windows")]);
+        using (var fleet = new BeagleTerm.SessionServer.Fleet.FleetRpcHandler(table, null, new DesktopChangeFeed(), _ => true, _ => "claude") { Bus = bus })
+        {
+            var holder = new BeagleTerm.SessionServer.Fleet.FleetHolder("local", "p4", "claude");
+            table.Request(holder, "basebox-win", "e2e run");
+            table.Request(holder, "e2e-windows", null);
+            fleet.OnProcessGone("p4");
+        }
+
         events.AddRange(bus.Recent(EventFilter.Everything));
         Assert.Contains(events, e => e.Type == EventTypes.Custom);
         Assert.Contains(events, e => e.Type == EventTypes.OperationFinished);
         Assert.Contains(events, e => e.Type == EventTypes.ProcessExited);
         Assert.Contains(events, e => e.Type == EventTypes.PaneClosed);
+        Assert.Contains(events, e => e.Type == EventTypes.FleetQueued);
+        Assert.Contains(events, e => e.Type == EventTypes.FleetLeased);
+        Assert.Contains(events, e => e.Type == EventTypes.FleetReleased);
         foreach (var e in events)
         {
             var errors = ErrorsOf(OnTheWire(e));
