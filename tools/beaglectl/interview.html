@@ -73,8 +73,21 @@
   .rank li .grip:hover { background: var(--line); color: inherit; }
   .rank li.dragging { opacity: .85; border-style: dashed; cursor: grabbing; }
   .rank li .added { color: var(--muted); font-size: .85em; }
+  .buckets { display: grid; gap: 6px; margin-top: 8px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+  .bcol { border: 1px solid var(--line); border-radius: 5px; padding: 4px; min-height: 60px; display: flex; flex-direction: column; gap: 4px; }
+  .bhead { font-weight: 600; padding: 2px 4px; border-bottom: 1px solid var(--line); }
+  .bitem { display: flex; gap: 4px; align-items: center; border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; background: var(--card); }
+  .bitem .grow { flex: 1; min-width: 0; }
+  .bitem select { max-width: 7em; font: inherit; font-size: 11px; }
   .rank-add { display: flex; gap: 6px; margin-top: 6px; }
   .rank-add input { flex: 1; min-width: 0; }
+  .kv { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+  .kv input[type=text] { flex: 1; min-width: 100px; }
+  .sc li { margin: 2px 0; }
+  .sc .brk { color: var(--bad); font-size: 12px; }
+  .vals { border-collapse: collapse; margin-top: 6px; font-size: 12px; }
+  .vals td, .vals th { border: 1px solid var(--line); padding: 2px 6px; text-align: right; }
+  .sketch { width: 100%; max-width: 400px; aspect-ratio: 8 / 5; border: 1px solid var(--line); border-radius: 4px; background: #fff; touch-action: none; display: block; margin-top: 6px; }
   .btn { font: inherit; border: 1px solid var(--line); background: var(--card); color: inherit; border-radius: 5px; padding: 5px 11px; cursor: pointer; }
   .btn:hover { border-color: var(--accent); }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -107,6 +120,17 @@
   const drafts = {};            // round -> { questionId -> answer draft }
   const summaryDrafts = {};     // round -> { itemId -> text }
   let copyText = null;
+  // Active time per question this round: each interaction is credited with the gap before it, capped
+  // at 45s idle (the window's renderer measures the same way; see interview-model.ts).
+  let timing = { round: -1, last: 0, ms: {} };
+  function activity(q) {
+    if (timing.round !== data.round) timing = { round: data.round, last: Date.now(), ms: {} };
+    const now = Date.now();
+    timing.ms[q.id] = (timing.ms[q.id] || 0) + Math.max(0, Math.min(now - timing.last, 45000));
+    timing.last = now;
+    draftFor(q).touched = true;
+    queueMicrotask(updateFooter); // after the control's own handler has changed the draft
+  }
 
   // ---- helpers ------------------------------------------------------------------------------
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -178,6 +202,12 @@
       if (q.kind === 'scale') d.value = q.value ?? q.recommended ?? q.min ?? 0;
       if (q.kind === 'rank') { d.order = Array.isArray(q.recommended) ? q.recommended.slice() : (q.options || []).map((o) => o.id); d.added = []; }
       if (q.kind === 'multi') d.choices = [];
+      if (q.kind === 'pickorder') d.order = [];
+      if (q.kind === 'buckets') { d.buckets = {}; for (const b of q.buckets || []) d.buckets[b.id] = []; d.added = []; }
+      if (q.kind === 'statechart') d.corrections = [];
+      if (q.kind === 'tree') d.path = [];
+      if (q.kind === 'chart') d.annotations = [];
+      if (q.kind === 'sketch') d.strokes = [];
       r[q.id] = d;
     }
     return r[q.id];
@@ -189,6 +219,12 @@
       case 'multi': return d.choices.length > 0 || !!(d.other || '').trim();
       case 'text': return !!(d.text || '').trim();
       case 'scale': case 'rank': return true;
+      case 'pickorder': return d.order.length >= (q.min ?? 1);
+      case 'buckets': return Object.values(d.buckets).some((l) => l.length > 0);
+      case 'statechart': return !!d.confirmed || d.corrections.length > 0;
+      case 'tree': return walkTree(q, d.path).complete;
+      case 'chart': return d.verdict === 'right' || d.verdict === 'off';
+      case 'sketch': return d.strokes.length > 0 || !!(d.text || '').trim();
     }
     return false;
   }
@@ -200,23 +236,180 @@
     else if (q.kind === 'text') { if (typeof r === 'string') d.text = r; }
     else if (q.kind === 'scale') { if (typeof r === 'number') d.value = r; }
     else if (q.kind === 'rank') { if (Array.isArray(r)) { d.order = r.slice(); d.added = []; } }
+    else if (q.kind === 'pickorder') { if (Array.isArray(r)) d.order = r.slice(); }
+    else if (q.kind === 'buckets') { if (r && typeof r === 'object') { for (const b of q.buckets || []) d.buckets[b.id] = Array.isArray(r[b.id]) ? r[b.id].slice() : []; d.added = []; } }
+    else if (q.kind === 'tree') { if (Array.isArray(r)) d.path = r.slice(); }
+    d.touched = true;
   }
-  function hasRecommendation(q) { return q.recommended !== undefined && q.recommended !== null && !(Array.isArray(q.recommended) && !q.recommended.length); }
+  function hasRecommendation(q) {
+    const r = q.recommended;
+    if (r === undefined || r === null) return false;
+    if (Array.isArray(r)) return r.length > 0;
+    if (typeof r === 'object') return Object.values(r).some((v) => Array.isArray(v) && v.length > 0);
+    return true;
+  }
 
-  function collect() {
+  // partial: "Send what I've answered" — what the user has not answered (or not touched: a slider
+  // or a ranking always holds a value) goes back as skipped, for a later round.
+  function collect(partial) {
     const out = {};
     for (const q of questions()) {
       const d = draftFor(q), a = {};
       if (d.delegated) a.delegated = true;
+      else if (partial && (!answered(q, d) || !d.touched)) a.skipped = true;
       else if (q.kind === 'choice' || q.kind === 'confirm') { a.choice = d.choice; if (d.choice === 'other') a.other = (d.other || '').trim(); }
       else if (q.kind === 'multi') { a.choices = d.choices.slice(); if ((d.other || '').trim()) a.other = d.other.trim(); }
       else if (q.kind === 'text') a.text = (d.text || '').trim();
       else if (q.kind === 'scale') a.value = Number(d.value);
       else if (q.kind === 'rank') { a.order = d.order.slice(); if (d.added.length) a.added = d.added.map((x) => ({ ...x })); }
+      else if (q.kind === 'pickorder') a.order = d.order.slice();
+      else if (q.kind === 'buckets') {
+        a.buckets = {}; for (const k of Object.keys(d.buckets)) a.buckets[k] = d.buckets[k].slice();
+        if (d.added.length) a.added = d.added.map((x) => ({ ...x }));
+      }
+      else if (q.kind === 'statechart') { a.confirmed = !!d.confirmed && !d.corrections.length; a.corrections = d.corrections.map((c) => ({ ...c })); }
+      else if (q.kind === 'tree') a.path = d.path.slice();
+      else if (q.kind === 'chart') { a.verdict = d.verdict; a.annotations = d.annotations.map((x) => ({ ...x })); }
+      else if (q.kind === 'sketch') {
+        if ((d.text || '').trim()) a.text = d.text.trim();
+        const png = d.strokes.length ? sketchPng(d.strokes) : null;
+        if (png) a.sketch = { png };
+      }
       if ((d.note || '').trim()) a.note = d.note.trim();
+      a.seconds = timing.round === data.round ? Math.round((timing.ms[q.id] || 0) / 1000) : 0;
       out[q.id] = a;
     }
     return out;
+  }
+
+  // ---- the structured kinds -----------------------------------------------------------------
+  function walkTree(q, path) {
+    const steps = [];
+    let node = q.tree;
+    for (let i = 0; node && i < 8; i++) {
+      const branch = i < path.length ? (node.branches || []).find((b) => b.id === path[i]) : undefined;
+      steps.push({ node, branch });
+      if (!branch) return { steps, complete: false };
+      if (!branch.next) return { steps, complete: true, outcome: branch.outcome };
+      node = branch.next;
+    }
+    return { steps, complete: false };
+  }
+  const SKETCH_W = 800, SKETCH_H = 500;
+  function paintSketch(ctx, strokes, scale) {
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, SKETCH_W, SKETCH_H);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (const s of strokes) {
+      ctx.strokeStyle = s.color; ctx.lineWidth = s.width; ctx.beginPath(); ctx.moveTo(s.pts[0], s.pts[1]);
+      if (s.pts.length === 2) ctx.lineTo(s.pts[0] + 0.1, s.pts[1] + 0.1);
+      for (let i = 2; i < s.pts.length; i += 2) ctx.lineTo(s.pts[i], s.pts[i + 1]);
+      ctx.stroke();
+    }
+  }
+  // One action carries at most 16 KB, so the page sends a small PNG inline, halving it until it fits.
+  // (The window sends a full-size one, and a recording, in parts.)
+  function sketchPng(strokes) {
+    for (const scale of [0.5, 0.25, 0.125]) {
+      const c = document.createElement('canvas');
+      c.width = SKETCH_W * scale; c.height = SKETCH_H * scale;
+      const ctx = c.getContext('2d'); if (!ctx) return null;
+      paintSketch(ctx, strokes, scale);
+      const b64 = c.toDataURL('image/png').split(',')[1] || '';
+      if (b64.length <= 12000) return b64;
+    }
+    return null;
+  }
+  function stateLabel(q, id) { return (q.states || []).find((s) => s.id === id)?.label ?? id; }
+  function arrowText(q, a) { return stateLabel(q, a.from) + ' → ' + stateLabel(q, a.to) + (a.label ? ' (' + a.label + ')' : ''); }
+  function correctionText(q, c) {
+    const what = c.target === 'state' ? 'state ' + stateLabel(q, c.id) : 'arrow ' + arrowText(q, (q.arrows || []).find((a) => a.id === c.id) || { from: '?', to: '?' });
+    if (c.op === 'rename') return 'rename ' + what + ' to “' + c.to + '”';
+    if (c.op === 'remove') return 'remove ' + what;
+    if (c.op === 'wrong') return what + ' is wrong' + (c.note ? ': ' + c.note : '');
+    return 'add arrow ' + stateLabel(q, c.from) + ' → ' + stateLabel(q, c.to) + (c.label ? ' (' + c.label + ')' : '');
+  }
+  function statechartControls(q, d, card, rerender) {
+    const correct = (c) => { d.corrections = d.corrections.filter((x) => c.op === 'add' || !(x.op === c.op && x.target === c.target && x.id === c.id)).concat(c).slice(0, 40); d.confirmed = false; delete d.delegated; rerender(); };
+    const row = (target, id, text, extra) => {
+      const box = el('input', { type: 'text', placeholder: 'new name, or what is wrong', maxlength: 1000, 'aria-label': 'Correction for ' + text });
+      return el('li', { ['data-' + target]: id }, el('span', {}, text), extra || null,
+        el('span', { class: 'kv' }, box,
+          el('button', { class: 'btn small', type: 'button', onclick: () => { const v = box.value.trim(); if (v) correct({ op: 'rename', target, id, to: v.slice(0, 200) }); } }, 'Rename'),
+          el('button', { class: 'btn small', type: 'button', onclick: () => correct({ op: 'remove', target, id }) }, 'Remove'),
+          el('button', { class: 'btn small', type: 'button', onclick: () => { const v = box.value.trim(); correct(v ? { op: 'wrong', target, id, note: v } : { op: 'wrong', target, id }); } }, 'Wrong')));
+    };
+    const brk = (a) => a.breaks !== undefined ? el('span', { class: 'brk' }, ' ⚠ breaks ' + (a.breaks === true ? 'something' : a.breaks))
+      : a.mayBreak !== undefined ? el('span', { class: 'brk' }, ' ⚠ may break ' + (a.mayBreak === true ? 'something' : a.mayBreak)) : null;
+    card.append(el('div', { class: 'sc' },
+      el('div', { class: 'hint' }, 'States'), el('ul', {}, (q.states || []).map((s) => row('state', s.id, s.label + (s.initial ? ' (start)' : '') + (s.final ? ' (end)' : '')))),
+      el('div', { class: 'hint' }, 'Arrows'), el('ul', {}, (q.arrows || []).map((a) => row('arrow', a.id, arrowText(q, a), brk(a))))));
+    const opts = () => (q.states || []).map((s) => el('option', { value: s.id }, s.label));
+    const from = el('select', { 'aria-label': 'Arrow from' }, opts()), to = el('select', { 'aria-label': 'Arrow to' }, opts());
+    const lab = el('input', { type: 'text', placeholder: 'on what? (optional)', maxlength: 200, 'aria-label': 'Arrow label' });
+    card.append(el('div', { class: 'kv' }, el('span', { class: 'hint' }, 'Missing an arrow?'), from, to, lab,
+      el('button', { class: 'btn small', type: 'button', onclick: () => correct(lab.value.trim() ? { op: 'add', from: from.value, to: to.value, label: lab.value.trim().slice(0, 200) } : { op: 'add', from: from.value, to: to.value }) }, 'Add arrow')));
+    if (d.corrections.length) card.append(el('ol', { class: 'rank' }, d.corrections.map((c, i) => el('li', {}, el('span', { class: 'grow' }, correctionText(q, c)),
+      el('button', { class: 'btn small', type: 'button', 'aria-label': 'Undo', onclick: () => { d.corrections.splice(i, 1); rerender(); } }, '×')))));
+    card.append(el('div', { class: 'opts' }, el('button', { class: 'opt', type: 'button', 'data-key': '1', 'aria-pressed': String(!!d.confirmed && !d.corrections.length),
+      onclick: () => { d.confirmed = true; d.corrections = []; delete d.delegated; rerender(); } }, el('span', { class: 'label' }, 'Looks right as drawn'))));
+  }
+  function treeControls(q, d, card, rerender) {
+    const w = walkTree(q, d.path);
+    const taken = w.steps.filter((s) => s.branch);
+    if (taken.length) card.append(el('ol', { class: 'rank' }, taken.map((s, i) => el('li', {}, el('span', { class: 'grow' }, s.node.title + ' → ', el('b', {}, s.branch.label)),
+      el('button', { class: 'link', type: 'button', onclick: () => { d.path = d.path.slice(0, i); rerender(); } }, 'change')))));
+    if (w.complete) { card.append(el('div', { class: 'hint' }, 'Where this leads: ', el('b', {}, w.outcome || taken[taken.length - 1].branch.label))); return; }
+    const cur = w.steps[w.steps.length - 1];
+    if (!cur) return;
+    const depth = w.steps.length - 1;
+    if (taken.length) card.append(el('div', { class: 'qtitle' }, cur.node.title));
+    card.append(el('div', { class: 'opts' }, (cur.node.branches || []).map((b, i) => el('button', { class: 'opt', type: 'button', 'data-key': i < 9 ? String(i + 1) : null,
+      onclick: () => { d.path = d.path.slice(0, depth).concat(b.id); delete d.delegated; rerender(); } },
+      el('span', { class: 'row' }, el('span', { class: 'key' }, String(i + 1)), el('span', { class: 'label' }, b.label),
+        cur.node.recommended === b.id ? el('span', { class: 'rec' }, 'recommended') : null),
+      b.detail ? el('span', { class: 'detail' }, b.detail) : null))));
+  }
+  function chartControls(q, d, card, rerender) {
+    const c = q.chart || { categories: [], series: [] };
+    card.append(el('table', { class: 'vals' }, el('tr', {}, el('th', {}, ''), c.categories.map((x) => el('th', {}, x))),
+      c.series.map((s) => el('tr', {}, el('th', {}, s.label), s.values.map((v) => el('td', {}, v === null ? '–' : String(v) + (c.unit ? ' ' + c.unit : '')))))));
+    const ser = el('select', { 'aria-label': 'Series' }, c.series.map((s) => el('option', { value: s.id }, s.label)));
+    const at = el('select', { 'aria-label': 'At' }, c.categories.map((x, i) => el('option', { value: String(i) }, x)));
+    const thru = el('select', { 'aria-label': 'Through' }, el('option', { value: '' }, 'through… (optional)'), c.categories.map((x, i) => el('option', { value: String(i) }, x)));
+    const tag = el('select', { 'aria-label': 'Tag' }, el('option', { value: 'wrong' }, 'This is wrong'), el('option', { value: 'why' }, 'Why?'), el('option', { value: 'note' }, 'Note'));
+    const note = el('input', { type: 'text', placeholder: 'What about it? (optional)', maxlength: 1000, 'aria-label': 'Annotation note' });
+    card.append(el('div', { class: 'kv' }, ser, at, thru, tag, note, el('button', { class: 'btn small', type: 'button', disabled: d.annotations.length >= 20, onclick: () => {
+      const a = { series: ser.value, from: Number(at.value), tag: tag.value };
+      if (thru.value !== '' && Number(thru.value) > a.from) a.to = Number(thru.value);
+      if (note.value.trim()) a.note = note.value.trim().slice(0, 1000);
+      d.annotations.push(a); delete d.delegated; rerender(); } }, 'Add')));
+    const label = (id) => c.series.find((s) => s.id === id)?.label ?? id;
+    if (d.annotations.length) card.append(el('ol', { class: 'rank' }, d.annotations.map((a, i) => el('li', {},
+      el('span', { class: 'grow' }, label(a.series) + ' at ' + c.categories[a.from] + (a.to !== undefined ? '–' + c.categories[a.to] : '') + ': ' + ({ wrong: 'this is wrong', why: 'why?', note: 'note' })[a.tag] + (a.note ? ' — ' + a.note : '')),
+      el('button', { class: 'btn small', type: 'button', 'aria-label': 'Remove', onclick: () => { d.annotations.splice(i, 1); rerender(); } }, '×')))));
+    card.append(el('div', { class: 'opts' }, [['right', 'Looks right'], ['off', "Something's off"]].map(([v, t], i) => el('button', { class: 'opt', type: 'button', 'data-key': String(i + 1),
+      'aria-pressed': String(d.verdict === v), onclick: () => { d.verdict = v; delete d.delegated; rerender(); } }, el('span', { class: 'label' }, t)))));
+  }
+  function sketchControls(q, d, card) {
+    const canvas = el('canvas', { class: 'sketch', width: SKETCH_W / 2, height: SKETCH_H / 2, 'aria-label': 'Sketch' });
+    const ctx = canvas.getContext('2d');
+    const repaint = () => { if (ctx) paintSketch(ctx, d.strokes, 0.5); };
+    let live = null;
+    const pt = (e) => { const r = canvas.getBoundingClientRect(); const sx = r.width ? SKETCH_W / r.width : 2, sy = r.height ? SKETCH_H / r.height : 2;
+      return [Math.round((e.clientX - r.left) * sx), Math.round((e.clientY - r.top) * sy)]; };
+    const total = () => d.strokes.reduce((n, s) => n + s.pts.length / 2, 0);
+    canvas.addEventListener('pointerdown', (e) => { if (total() >= 20000) return; e.preventDefault(); live = { color: '#1f2328', width: 3, pts: pt(e) }; d.strokes.push(live); try { canvas.setPointerCapture(e.pointerId); } catch {} repaint(); });
+    canvas.addEventListener('pointermove', (e) => { if (!live || total() >= 20000) return; live.pts.push(...pt(e)); repaint(); });
+    const end = () => { if (!live) return; live = null; delete d.delegated; card.classList.toggle('done', answered(q, d)); updateFooter(); };
+    for (const t of ['pointerup', 'pointercancel', 'pointerleave']) canvas.addEventListener(t, end);
+    card.append(canvas, el('div', { class: 'kv' },
+      el('button', { class: 'btn small', type: 'button', onclick: () => { d.strokes.pop(); repaint(); card.classList.toggle('done', answered(q, d)); updateFooter(); } }, 'Undo'),
+      el('button', { class: 'btn small', type: 'button', onclick: () => { d.strokes = []; repaint(); card.classList.toggle('done', answered(q, d)); updateFooter(); } }, 'Clear'),
+      el('span', { class: 'hint' }, 'Recording a voice note needs the BeagleTerm window; here, type it.')));
+    card.append(el('textarea', { rows: 3, class: 'note', placeholder: 'What should the agent know about this sketch?', 'aria-label': 'What you would say about the sketch',
+      oninput: (e) => { d.text = e.target.value; delete d.delegated; card.classList.toggle('done', answered(q, d)); updateFooter(); } }, d.text || ''));
+    repaint();
   }
 
   // ---- rendering ----------------------------------------------------------------------------
@@ -330,7 +523,61 @@
       card.append(el('div', { class: 'rank-add' }, box,
         el('button', { class: 'btn small', type: 'button', disabled: d.added.length >= 12, onclick: add }, 'Add')));
       if (d.refocusAdd) { delete d.refocusAdd; queueMicrotask(() => box.focus()); }
+    } else if (q.kind === 'pickorder') {
+      // Choose some, then order only the chosen ones (arrows here; the window's renderer drags).
+      const max = q.max ?? (q.options || []).length;
+      const label = (id) => (q.options || []).find((o) => o.id === id)?.label ?? id;
+      const changed = () => { delete d.delegated; rerender(); };
+      card.append(el('div', { class: 'opts' }, (q.options || []).map((o, i) => {
+        const on = d.order.includes(o.id);
+        const isRec = Array.isArray(q.recommended) && q.recommended.includes(o.id);
+        return el('button', { class: 'opt', type: 'button', 'aria-pressed': String(on), 'data-key': i < 9 ? String(i + 1) : null,
+          disabled: !on && d.order.length >= max,
+          onclick: () => { d.order = on ? d.order.filter((x) => x !== o.id) : d.order.concat(o.id); changed(); } },
+          el('span', { class: 'row' }, on ? el('span', { class: 'key' }, String(d.order.indexOf(o.id) + 1)) : null,
+            el('span', { class: 'label' }, o.label), isRec ? el('span', { class: 'rec' }, 'recommended') : null));
+      })));
+      const min = q.min ?? 1;
+      card.append(el('div', { class: 'hint' }, (min === max ? `Choose ${max}` : `Choose ${min} to ${max}`) + (d.order.length ? ', then put them in order' : '')));
+      const move = (i, dir) => { const j = i + dir; if (j < 0 || j >= d.order.length) return; [d.order[i], d.order[j]] = [d.order[j], d.order[i]]; changed(); };
+      if (d.order.length) card.append(el('ol', { class: 'rank' }, d.order.map((id, i) => el('li', { 'data-id': id },
+        el('span', { class: 'pos' }, String(i + 1)), el('span', { class: 'grow' }, label(id)),
+        el('button', { class: 'btn small', type: 'button', disabled: i === 0, onclick: () => move(i, -1), 'aria-label': 'Move up' }, '↑'),
+        el('button', { class: 'btn small', type: 'button', disabled: i === d.order.length - 1, onclick: () => move(i, 1), 'aria-label': 'Move down' }, '↓')))));
+    } else if (q.kind === 'buckets') {
+      // Each item gets a "which column" picker; the columns below show where everything is.
+      const buckets = q.buckets || [];
+      const label = (id) => (q.options || []).find((o) => o.id === id)?.label ?? d.added.find((x) => x.id === id)?.label ?? id;
+      const where = (id) => buckets.find((b) => d.buckets[b.id].includes(id))?.id ?? '';
+      const place = (id, bid) => { for (const b of buckets) d.buckets[b.id] = d.buckets[b.id].filter((x) => x !== id); if (bid) d.buckets[bid].push(id); delete d.delegated; rerender(); };
+      const all = (q.options || []).map((o) => o.id).concat(d.added.map((x) => x.id));
+      card.append(el('div', { class: 'buckets' }, el('div', { class: 'bcol' }, el('div', { class: 'bhead' }, 'To sort'),
+        all.filter((id) => !where(id)).map((id) => el('div', { class: 'bitem', 'data-item': id }, el('span', { class: 'grow' }, label(id)),
+          el('select', { 'aria-label': 'Column for ' + label(id), onchange: (e) => place(id, e.target.value) },
+            el('option', { value: '' }, 'Move to…'), buckets.map((b) => el('option', { value: b.id }, b.label)))))),
+        buckets.map((b) => el('div', { class: 'bcol', 'data-bucket': b.id }, el('div', { class: 'bhead' }, b.label),
+          d.buckets[b.id].map((id) => el('div', { class: 'bitem', 'data-item': id }, el('span', { class: 'grow' }, label(id)),
+            el('select', { 'aria-label': 'Column for ' + label(id), onchange: (e) => place(id, e.target.value) },
+              el('option', { value: '' }, 'To sort'), buckets.map((x) => { const opt = el('option', { value: x.id }, x.label); if (x.id === b.id) opt.selected = true; return opt; }))))))));
+      if (q.allowAdd !== false) {
+        const box = el('input', { type: 'text', placeholder: 'Add an item', maxlength: 200, 'aria-label': 'Add an item to sort' });
+        const add = () => {
+          const text = box.value.trim();
+          if (!text || d.added.length >= 12) return;
+          let n = d.added.length + 1;
+          while (d.added.some((x) => x.id === 'added-' + n)) n++;
+          d.added.push({ id: 'added-' + n, label: text });
+          delete d.delegated; rerender();
+        };
+        box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+        card.append(el('div', { class: 'rank-add' }, box, el('button', { class: 'btn small', type: 'button', disabled: d.added.length >= 12, onclick: add }, 'Add')));
+      }
     }
+
+    else if (q.kind === 'statechart') statechartControls(q, d, card, rerender);
+    else if (q.kind === 'tree') treeControls(q, d, card, rerender);
+    else if (q.kind === 'chart') chartControls(q, d, card, rerender);
+    else if (q.kind === 'sketch') sketchControls(q, d, card);
 
     if (q.kind !== 'text')
       card.append(el('textarea', { rows: 1, class: 'note', placeholder: 'Add a note or say it differently (optional)',
@@ -340,7 +587,8 @@
     links.append(el('button', { class: 'link', type: 'button', 'aria-pressed': String(!!d.delegated), title: 'Let the agent choose',
       onclick: () => { d.delegated = !d.delegated; rerender(); } }, 'You decide'));
     card.append(links);
-    if (locked) for (const c of card.querySelectorAll('button, input, textarea')) c.disabled = true;
+    if (locked) for (const c of card.querySelectorAll('button, input, textarea, select')) c.disabled = true;
+    else for (const t of ['pointerdown', 'input', 'keydown', 'change']) card.addEventListener(t, () => activity(q), true);
     card.addEventListener('keydown', (e) => {
       if (locked || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
       const b = card.querySelector(`.opt[data-key="${e.key}"]`);
@@ -390,6 +638,8 @@
     const done = qs.filter((q) => answered(q, draftFor(q))).length;
     footerState.count.textContent = `${done} of ${qs.length} answered`;
     footerState.send.disabled = done < qs.filter((q) => q.required !== false).length;
+    const mine = qs.filter((q) => { const d = draftFor(q); return answered(q, d) && (d.touched || d.delegated); }).length;
+    footerState.partial.hidden = !(mine > 0 && mine < qs.length);
   }
 
   function renderAsking(locked) {
@@ -398,13 +648,15 @@
     const log = decisionLog(); if (log) app.append(log);
     const send_ = el('button', { class: 'btn primary', type: 'button', disabled: locked, onclick: submit }, 'Send answers');
     const count = el('span', { class: 'hint' });
+    const partial = el('button', { class: 'btn', type: 'button', disabled: locked, hidden: true, title: 'The rest go back as skipped, to be asked later',
+      onclick: () => { if (sentRound !== data.round && send('answer', { answers: collect(true) })) { sentRound = data.round; render(); } } }, "Send what I've answered");
     const recs = qs.some(hasRecommendation)
       ? el('button', { class: 'btn', type: 'button', disabled: locked, onclick: () => { for (const q of qs) if (hasRecommendation(q)) useRecommendation(q, draftFor(q)); render(); } }, 'Accept all recommendations')
       : null;
-    app.append(el('footer', {}, send_, recs, count, el('span', { class: 'spacer' }), el('span', { class: 'hint', id: 'flash' }),
+    app.append(el('footer', {}, send_, partial, recs, count, el('span', { class: 'spacer' }), el('span', { class: 'hint', id: 'flash' }),
       el('span', { class: 'hint' }, 'Ctrl+Enter sends · 1–9 picks'),
       el('button', { class: 'btn', type: 'button', disabled: locked, onclick: () => endInterview() }, 'End interview')));
-    footerState = { send: send_, count };
+    footerState = { send: send_, count, partial };
     updateFooter();
     if (locked) footerState.send.disabled = true;
   }
@@ -472,6 +724,7 @@
     const roundChanged = !data || next.round !== data.round || next.status !== data.status;
     data = next || {};
     if (roundChanged && sentRound !== data.round) copyText = null;
+    if (timing.round !== data.round) timing = { round: data.round, last: Date.now(), ms: {} };
     // A new round or a status change redraws; the same round's data again keeps what is typed.
     if (roundChanged) { render(); const first = app.querySelector('.q'); if (first && data.status === 'asking') first.focus(); }
   });

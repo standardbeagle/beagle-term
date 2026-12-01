@@ -50,6 +50,16 @@ describe('layoutChart', () => {
     expect(l.series[0].area?.endsWith('Z')).toBe(true);
   });
 
+  it('says where each point is drawn: on the line, or at the top centre of its bar', () => {
+    const line = layoutChart(parseChart({ series: [{ name: 'a', points: [['x', 1], ['y', 3]] }] })!);
+    expect(line.series[0].points.map((p) => p.at)).toEqual([0, 1]);
+    expect(line.series[0].path).toContain(`M${line.series[0].points[0].x.toFixed(1)},${line.series[0].points[0].y.toFixed(1)}`);
+    const bar = layoutChart(parseChart({ type: 'bar', series: [{ name: 'a', points: [['x', 4]] }] })!);
+    const [b] = bar.series[0].bars;
+    expect(bar.series[0].points[0].x).toBeCloseTo(b.x + b.w / 2, 5);
+    expect(bar.series[0].points[0].y).toBeCloseTo(b.y, 5);
+  });
+
   it('copes with a single point', () => {
     const l = layoutChart(parseChart({ series: [{ name: 'a', points: [[5, 5]] }] })!);
     expect(l.series[0].path).toMatch(/^M\d/);

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"regexp"
 	"strconv"
@@ -35,9 +36,20 @@ const (
 	maxInterviewText      = 4000
 	maxInterviewLabel     = 200
 	maxAddedRankItems     = 12
+	maxBucketItems        = 24
+	maxBuckets            = 6
+	maxAnswerSeconds      = 3600.0
+	// nextRoundHint sizes a round to about this much of the user's active attention.
+	roundBudgetSeconds = 120.0
+	minRoundHint       = 2
+	maxRoundHint       = 8
 )
 
-var interviewKinds = map[string]bool{"choice": true, "multi": true, "text": true, "confirm": true, "scale": true, "rank": true}
+var interviewKinds = map[string]bool{"choice": true, "multi": true, "text": true, "confirm": true, "scale": true, "rank": true,
+	"buckets": true, "pickorder": true, "statechart": true, "tree": true, "chart": true, "sketch": true}
+
+const interviewKindList = "choice, multi, text, confirm, scale, rank, buckets, pickorder, statechart, tree, chart, sketch"
+
 var interviewIDRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 var interviewConfidence = map[string]bool{"high": true, "medium": true, "low": true}
 
@@ -111,7 +123,7 @@ func normalizeQuestions(raw []any) ([]map[string]any, error) {
 			}
 		}
 		if !interviewKinds[kind] {
-			return nil, fmt.Errorf("%s: kind %q is not one of choice, multi, text, confirm, scale, rank", where, kind)
+			return nil, fmt.Errorf("%s: kind %q is not one of %s", where, kind, interviewKindList)
 		}
 		q["kind"] = kind
 		if c, ok := q["confidence"].(string); ok && c != "" {
@@ -127,9 +139,38 @@ func normalizeQuestions(raw []any) ([]map[string]any, error) {
 			opts = []any{map[string]any{"id": "yes", "label": "Yes"}, map[string]any{"id": "no", "label": "No"}}
 		}
 		optIDs := map[string]bool{}
-		if kind == "choice" || kind == "multi" || kind == "confirm" || kind == "rank" {
-			if len(opts) < 2 || len(opts) > maxInterviewOptions {
-				return nil, fmt.Errorf("%s: a %s question needs 2 to %d options", where, kind, maxInterviewOptions)
+		var bucketIDs map[string]bool
+		if kind == "buckets" {
+			var err error
+			if bucketIDs, err = normalizeBuckets(q); err != nil {
+				return nil, fmt.Errorf("%s: %v", where, err)
+			}
+		} else {
+			delete(q, "buckets")
+		}
+		// The kinds that carry their own structure instead of options.
+		structured := map[string]func(map[string]any) error{"statechart": normalizeStatechart, "tree": normalizeTree,
+			"chart": normalizeChart, "sketch": normalizeSketch}
+		for k, field := range map[string]string{"statechart": "states", "tree": "tree", "chart": "chart", "sketch": "voice"} {
+			if k != kind {
+				delete(q, field)
+				if k == "statechart" {
+					delete(q, "arrows")
+				}
+			}
+		}
+		if norm := structured[kind]; norm != nil {
+			if err := norm(q); err != nil {
+				return nil, fmt.Errorf("%s: %v", where, err)
+			}
+		}
+		if kind == "choice" || kind == "multi" || kind == "confirm" || kind == "rank" || kind == "pickorder" || kind == "buckets" {
+			lo, hi, what := 2, maxInterviewOptions, "options"
+			if kind == "buckets" {
+				lo, hi, what = 1, maxBucketItems, "items (options)"
+			}
+			if len(opts) < lo || len(opts) > hi {
+				return nil, fmt.Errorf("%s: a %s question needs %d to %d %s", where, kind, lo, hi, what)
 			}
 			norm := make([]any, 0, len(opts))
 			for j, o := range opts {
@@ -154,10 +195,26 @@ func normalizeQuestions(raw []any) ([]map[string]any, error) {
 				if l, _ := om["label"].(string); strings.TrimSpace(l) == "" {
 					return nil, fmt.Errorf("%s: option %q needs a label", where, oid)
 				}
+				// A buckets item may name the bucket recommended for it: the recommendation, said per item.
+				if b, ok := om["bucket"].(string); ok {
+					delete(om, "bucket")
+					if kind == "buckets" {
+						if !bucketIDs[b] {
+							return nil, fmt.Errorf("%s: option %q names bucket %q, which is not one of the buckets", where, oid, b)
+						}
+						m, _ := q["recommended"].(map[string]any)
+						if m == nil {
+							m = map[string]any{}
+						}
+						l, _ := m[b].([]any)
+						m[b] = append(l, oid)
+						q["recommended"] = m
+					}
+				}
 				// An option marked recommended is the question's recommendation, said either way.
 				if rec, _ := om["recommended"].(bool); rec {
 					delete(om, "recommended")
-					if kind == "multi" || kind == "rank" {
+					if kind == "multi" || kind == "rank" || kind == "pickorder" {
 						l, _ := q["recommended"].([]any)
 						q["recommended"] = append(l, oid)
 					} else if q["recommended"] == nil {
@@ -170,7 +227,14 @@ func normalizeQuestions(raw []any) ([]map[string]any, error) {
 		} else {
 			delete(q, "options")
 		}
-		if err := checkRecommendation(q, kind, optIDs); err != nil {
+		if kind == "pickorder" {
+			lo, hi := int(numOr(q["min"], 1)), int(numOr(q["max"], float64(len(optIDs))))
+			if lo < 1 || hi > len(optIDs) || lo > hi {
+				return nil, fmt.Errorf("%s: pick between min and max options, 1 <= min <= max <= %d", where, len(optIDs))
+			}
+			q["min"], q["max"] = float64(lo), float64(hi)
+		}
+		if err := checkRecommendation(q, kind, optIDs, bucketIDs); err != nil {
 			return nil, fmt.Errorf("%s: %v", where, err)
 		}
 		if kind == "scale" {
@@ -185,7 +249,45 @@ func normalizeQuestions(raw []any) ([]map[string]any, error) {
 	return out, nil
 }
 
-func checkRecommendation(q map[string]any, kind string, optIDs map[string]bool) error {
+// normalizeBuckets checks a buckets question's columns: 2 to 6, each a label or {id, label}.
+func normalizeBuckets(q map[string]any) (map[string]bool, error) {
+	raw, _ := q["buckets"].([]any)
+	if len(raw) < 2 || len(raw) > maxBuckets {
+		return nil, fmt.Errorf("a buckets question needs 2 to %d buckets (e.g. Must, Should, Won't)", maxBuckets)
+	}
+	ids := map[string]bool{}
+	norm := make([]any, 0, len(raw))
+	for j, b := range raw {
+		var bm map[string]any
+		switch v := b.(type) {
+		case string:
+			bm = map[string]any{"id": fmt.Sprintf("b%d", j+1), "label": v}
+		case map[string]any:
+			bm = cloneMap(v)
+		default:
+			return nil, fmt.Errorf("bucket %d must be a label or {id, label}", j+1)
+		}
+		bid, _ := bm["id"].(string)
+		if bid == "" {
+			bid = fmt.Sprintf("b%d", j+1)
+			bm["id"] = bid
+		}
+		if !interviewIDRe.MatchString(bid) || ids[bid] {
+			return nil, fmt.Errorf("bucket id %q must be unique, letters, digits and - _ . :", bid)
+		}
+		l, _ := bm["label"].(string)
+		if strings.TrimSpace(l) == "" {
+			return nil, fmt.Errorf("bucket %q needs a label", bid)
+		}
+		bm["label"] = clip(l, maxInterviewLabel)
+		ids[bid] = true
+		norm = append(norm, bm)
+	}
+	q["buckets"] = norm
+	return ids, nil
+}
+
+func checkRecommendation(q map[string]any, kind string, optIDs, bucketIDs map[string]bool) error {
 	r, has := q["recommended"]
 	if !has || r == nil {
 		return nil
@@ -196,23 +298,58 @@ func checkRecommendation(q map[string]any, kind string, optIDs map[string]bool) 
 		if !ok || !optIDs[s] {
 			return fmt.Errorf("recommended must be one of the option ids")
 		}
-	case "multi", "rank":
+	case "multi", "rank", "pickorder":
 		l, ok := r.([]any)
 		if !ok {
 			return fmt.Errorf("recommended must be a list of option ids")
 		}
+		seen := map[string]bool{}
 		for _, x := range l {
-			if s, _ := x.(string); !optIDs[s] {
+			s, _ := x.(string)
+			if !optIDs[s] {
 				return fmt.Errorf("recommended names %v, which is not an option", x)
 			}
+			if seen[s] && kind == "pickorder" {
+				return fmt.Errorf("recommended names %q twice", s)
+			}
+			seen[s] = true
 		}
 		if kind == "rank" && len(l) != len(optIDs) {
 			return fmt.Errorf("a recommended ranking lists every option once")
+		}
+		if kind == "pickorder" && (len(l) < int(numOr(q["min"], 1)) || len(l) > int(numOr(q["max"], float64(len(optIDs))))) {
+			return fmt.Errorf("a recommended pick holds between min and max options, in order")
+		}
+	case "buckets":
+		m, ok := r.(map[string]any)
+		if !ok {
+			return fmt.Errorf("recommended must be {bucketId: [option ids]}")
+		}
+		placed := map[string]bool{}
+		for b, v := range m {
+			if !bucketIDs[b] {
+				return fmt.Errorf("recommended names bucket %q, which is not one of the buckets", b)
+			}
+			l, ok := v.([]any)
+			if !ok {
+				return fmt.Errorf("recommended[%q] must be a list of option ids", b)
+			}
+			for _, x := range l {
+				s, _ := x.(string)
+				if !optIDs[s] || placed[s] {
+					return fmt.Errorf("recommended places %v, which is not an option or is placed twice", x)
+				}
+				placed[s] = true
+			}
 		}
 	case "text":
 		if _, ok := r.(string); !ok {
 			return fmt.Errorf("recommended is the suggested text")
 		}
+	case "tree":
+		return checkTreeRecommendation(q)
+	case "statechart", "chart", "sketch":
+		return fmt.Errorf("a %s question has no recommendation (for a statechart, the chart itself is your claim)", kind)
 	case "scale":
 		if _, ok := r.(float64); !ok {
 			return fmt.Errorf("recommended is a number")
@@ -360,6 +497,7 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 			return nil, err
 		}
 		round++
+		forgetUploads(uploadKey(req))
 		data["round"], data["status"], data["questions"] = round, "asking", qs
 		delete(data, "summary")
 		if req.Intro == "" && round > 1 {
@@ -472,6 +610,12 @@ func waitForInterview(c caller, req interviewRequest, data map[string]any, round
 			if e.ActionID == nil || int(numOr(e.Values["round"], -1)) != round {
 				continue // a press from an earlier round
 			}
+			if *e.ActionID == "upload" {
+				// A part of a sketch or a recording, ahead of the answer that names it. A part that is
+				// out of bounds is dropped: the answer then reports the upload incomplete.
+				_ = takeUploadPart(uploadKey(req), round, e.Values)
+				continue
+			}
 			return interviewOutcome(c, req, data, round, *e.ActionID, e.Values)
 		}
 	}
@@ -487,13 +631,38 @@ func interviewOutcome(c caller, req interviewRequest, data map[string]any, round
 	history, _ := data["history"].([]any)
 	switch action {
 	case "answer", "end":
-		answers, lines, entries := resolveAnswers(data, values, round)
+		media := materializeMedia(req, data, values, round, func() {
+			data["status"], data["statusText"] = "thinking", "Saving your sketch and transcribing what you said"
+			_ = publish(c, req, data, true)
+		})
+		answers, lines, entries := resolveAnswers(data, values, round, media)
 		out["answers"], out["text"] = answers, strings.Join(lines, "\n")
 		history = append(history, entries...)
 		out["status"] = "answered"
+		var skipped []string
+		total, timed := 0.0, false
+		for _, x := range answers {
+			m, _ := x.(map[string]any)
+			if m["skipped"] == true {
+				skipped = append(skipped, fmt.Sprint(m["id"]))
+			}
+			if s, ok := m["seconds"].(float64); ok {
+				total, timed = total+s, true
+			}
+		}
+		if timed {
+			out["seconds"] = total
+		}
 		if action == "end" {
 			out["status"] = "ended"
 			out["hint"] = "The user has heard enough questions: decide the rest yourself, then call interview_done."
+		} else {
+			out["nextRoundHint"] = nextRoundHint(answers)
+			if len(skipped) > 0 {
+				out["skipped"] = skipped
+				out["hint"] = fmt.Sprintf("The user sent what they had answered. Ask the %d skipped question(s) in a later round, "+
+					"after what their answers unlock; keep the next round to about nextRoundHint questions.", len(skipped))
+			}
 		}
 	case "confirm", "revise":
 		out["status"] = map[string]string{"confirm": "confirmed", "revise": "revise"}[action]
@@ -529,16 +698,11 @@ func interviewOutcome(c caller, req interviewRequest, data map[string]any, round
 
 // resolveAnswers turns the page's answers into the agent's: option labels, whether the
 // recommendation was taken, and one decision-log line each.
-func resolveAnswers(data map[string]any, values map[string]any, round int) ([]any, []string, []any) {
+//
+// media holds what materializeMedia saved for each sketch question (nil when there are none).
+func resolveAnswers(data map[string]any, values map[string]any, round int, media map[string]map[string]any) ([]any, []string, []any) {
 	given, _ := values["answers"].(map[string]any)
-	qs, _ := data["questions"].([]any)
-	if qs == nil {
-		if typed, ok := data["questions"].([]map[string]any); ok {
-			for _, q := range typed {
-				qs = append(qs, q)
-			}
-		}
-	}
+	qs := questionList(data)
 	var answers, entries []any
 	var lines []string
 	for i, x := range qs {
@@ -611,29 +775,18 @@ func resolveAnswers(data map[string]any, values map[string]any, round int) ([]an
 				res["value"] = v
 				said, accepted = strconv.FormatFloat(v, 'f', -1, 64), rec == v
 			}
-		case kind == "rank":
+		case kind == "rank" || kind == "pickorder":
 			var ids, labels []string
-			// Items the user added to the list (the page's Add): only an "added-" id, labelled, bounded.
-			var added []string
-			if l, ok := a["added"].([]any); ok {
-				for _, x := range l {
-					m, _ := x.(map[string]any)
-					aid, _ := m["id"].(string)
-					al, _ := m["label"].(string)
-					al = strings.TrimSpace(clip(al, maxInterviewLabel))
-					if len(added) >= maxAddedRankItems || !strings.HasPrefix(aid, "added-") || len(aid) > 32 || al == "" || label[aid] != "" {
-						continue
-					}
-					label[aid] = al
-					added = append(added, al)
+			if kind == "rank" {
+				if added := readAddedItems(a, label); len(added) > 0 {
+					res["added"] = added
 				}
 			}
-			if len(added) > 0 {
-				res["added"] = added
-			}
+			seen := map[string]bool{}
 			if l, ok := a["order"].([]any); ok {
 				for _, c := range l {
-					if s, _ := c.(string); label[s] != "" {
+					if s, _ := c.(string); label[s] != "" && !seen[s] {
+						seen[s] = true
 						ids, labels = append(ids, s), append(labels, label[s])
 					}
 				}
@@ -646,6 +799,76 @@ func resolveAnswers(data map[string]any, values map[string]any, round int) ([]an
 					accepted = accepted && fmt.Sprint(r) == ids[k]
 				}
 			}
+		case kind == "buckets":
+			if added := readAddedItems(a, label); len(added) > 0 {
+				res["added"] = added
+			}
+			placed, labels := map[string]any{}, map[string]any{}
+			given, _ := a["buckets"].(map[string]any)
+			seen := map[string]bool{}
+			var parts []string
+			bl, _ := q["buckets"].([]any)
+			for _, b := range bl {
+				bm, _ := b.(map[string]any)
+				bid, _ := bm["id"].(string)
+				blabel, _ := bm["label"].(string)
+				ids, names := []string{}, []string{}
+				if l, ok := given[bid].([]any); ok {
+					for _, x := range l {
+						if s, _ := x.(string); label[s] != "" && !seen[s] {
+							seen[s] = true
+							ids, names = append(ids, s), append(names, label[s])
+						}
+					}
+				}
+				placed[bid], labels[bid] = ids, names
+				if len(names) > 0 {
+					parts = append(parts, blabel+": "+strings.Join(names, ", "))
+				}
+			}
+			var unplaced []string
+			opts, _ := q["options"].([]any)
+			for _, o := range opts {
+				om, _ := o.(map[string]any)
+				if oid, _ := om["id"].(string); !seen[oid] {
+					unplaced = append(unplaced, label[oid])
+				}
+			}
+			res["buckets"], res["labels"] = placed, labels
+			if len(parts) > 0 && len(unplaced) > 0 {
+				res["unplaced"] = unplaced
+			}
+			said = strings.Join(parts, "; ")
+			if rm, ok := rec.(map[string]any); ok && len(parts) > 0 {
+				accepted = len(unplaced) == 0
+				for bid, v := range rm {
+					rl, _ := v.([]any)
+					got, _ := placed[bid].([]string)
+					accepted = accepted && len(rl) == len(got)
+					for _, r := range rl {
+						accepted = accepted && contains(got, fmt.Sprint(r))
+					}
+				}
+			}
+		case kind == "statechart":
+			said = resolveStatechart(q, a, res)
+		case kind == "tree":
+			said, accepted = resolveTree(q, a, res)
+		case kind == "chart":
+			said = resolveChart(q, a, res)
+		case kind == "sketch":
+			said = resolveSketch(a, media[id], res)
+		}
+		if secs, ok := a["seconds"].(float64); ok && secs >= 0 {
+			res["seconds"] = math.Round(math.Min(secs, maxAnswerSeconds))
+		}
+		if a["skipped"] == true && res["delegated"] == nil {
+			// Sent with "Send what I've answered": not answered yet, to be asked in a later round.
+			res["skipped"] = true
+			delete(res, "unanswered")
+			answers = append(answers, res)
+			lines = append(lines, fmt.Sprintf("%d. %s: (skipped, ask again later)", i+1, title))
+			continue
 		}
 		if said == "" && res["delegated"] == nil {
 			res["unanswered"] = true
@@ -679,6 +902,62 @@ func resolveAnswers(data map[string]any, values map[string]any, round int) ([]an
 	return answers, lines, entries
 }
 
+// readAddedItems reads the items the user added to a rank or buckets question (the page's Add): only
+// an "added-" id, labelled, not an existing option, at most maxAddedRankItems. Each is labelled in
+// `label` so the order or placement that names it resolves.
+func readAddedItems(a map[string]any, label map[string]string) []string {
+	var added []string
+	l, _ := a["added"].([]any)
+	for _, x := range l {
+		m, _ := x.(map[string]any)
+		aid, _ := m["id"].(string)
+		al, _ := m["label"].(string)
+		al = strings.TrimSpace(clip(al, maxInterviewLabel))
+		if len(added) >= maxAddedRankItems || !strings.HasPrefix(aid, "added-") || len(aid) > 32 || al == "" || label[aid] != "" {
+			continue
+		}
+		label[aid] = al
+		added = append(added, al)
+	}
+	return added
+}
+
+// nextRoundHint suggests how many questions the next round should hold, from how this one went.
+//
+// A round is sized to about two minutes of the user's active attention (roundBudgetSeconds): the
+// page measures the active seconds spent on each question, so the hint is that budget over the mean
+// time an answered question took. A question the user skipped ("Send what I've answered") says the
+// round was more than they wanted, so the hint never exceeds what they did answer. Without timings
+// (a page that does not measure), a fully answered round earns one more question. Always 2 to 8.
+func nextRoundHint(answers []any) int {
+	asked, answered, skipped := 0, 0, 0
+	secs, timed := 0.0, 0
+	for _, x := range answers {
+		m, _ := x.(map[string]any)
+		if m == nil {
+			continue
+		}
+		asked++
+		if m["skipped"] == true {
+			skipped++
+			continue
+		}
+		answered++
+		if s, ok := m["seconds"].(float64); ok && s > 0 {
+			secs += s
+			timed++
+		}
+	}
+	hint := asked + 1
+	if timed > 0 {
+		hint = int(math.Round(roundBudgetSeconds / math.Max(secs/float64(timed), 1)))
+	}
+	if skipped > 0 && hint > answered {
+		hint = answered
+	}
+	return max(minRoundHint, min(maxRoundHint, hint))
+}
+
 func contains(l []string, s string) bool {
 	for _, x := range l {
 		if x == s {
@@ -703,8 +982,15 @@ const interviewUsage = `beaglectl interview — ask the user questions in a page
   beaglectl interview close [<id>]                  Remove the page
 
 Questions: [{id, title, kind?, body?, why?, options?, recommended?, confidence?, allowOther?, ...}].
-kind: choice (default with options) | multi | text (default without) | confirm | scale {min,max,step,labels} | rank.
-An option is a label or {id, label, detail?, recommended?, preview? (HTML), previewMarkdown?}.
+kind: choice (default with options) | multi | text (default without) | confirm | scale {min,max,step,labels} | rank
+      | buckets {buckets: [Must, Should, Won't]; options are the items} | pickorder {min?, max?}
+      | statechart {states: [label|{id,label,initial?,final?}], arrows: [{from,to,label?,breaks?,mayBreak?}] (<=20)}
+      | tree {tree: {title, branches: [{label, recommended?, next?: {node} | outcome?}]}}
+      | chart {chart: {type: bar|line, categories: [...], series: [{label, values: [...]}]}}
+      | sketch {voice?: true}: a canvas plus a recording, transcribed on this host (BEAGLE_TRANSCRIBE).
+An option is a label or {id, label, detail?, recommended?, bucket? (buckets), preview? (HTML), previewMarkdown?}.
+Start with 3-5 questions; each answer says the active "seconds" it took, and "nextRoundHint" sizes the
+next round. Questions the user did not get to come back "skipped": ask them in a later round.
 The id defaults to "interview" (or pass --id). Every command takes --host and --as.`
 
 func cmdInterview(args []string) {
@@ -853,12 +1139,20 @@ func interviewMCPTools() []mcpTool {
 		"properties": map[string]any{
 			"id":    str("Stable id for this question (letters, digits, - _ . :)."),
 			"title": str("The question, phrased so that accepting the recommendation answers it."),
-			"kind": map[string]any{"type": "string", "enum": []string{"choice", "multi", "text", "confirm", "scale", "rank"},
-				"description": "choice (one option; the default when options are given), multi (several), text (own words; the default without options), confirm (yes/no), scale (a slider: min, max, step, labels {min, max}), rank (order the options)."},
+			"kind": map[string]any{"type": "string", "enum": []string{"choice", "multi", "text", "confirm", "scale", "rank", "buckets", "pickorder", "statechart", "tree", "chart", "sketch"},
+				"description": "choice (one option; the default when options are given), multi (several), text (own words; the default without options), confirm (yes/no), scale (a slider: min, max, step, labels {min, max}), rank (order the options), buckets (sort the options into named columns given in buckets, e.g. Must/Should/Won't; the user may add items), pickorder (choose min..max options, then rank only the chosen), statechart (confirm or correct a lifecycle drawn from states and arrows), tree (the user walks a decision tree), chart (the user reacts to a small bar/line chart, annotating points), sketch (the user draws and talks; the recording is transcribed on your host)."},
 			"body":        str("Context in markdown: what you found, what each choice costs."),
 			"why":         str("One line: why this decision matters."),
-			"options":     map[string]any{"type": "array", "description": "Labels, or {id, label, detail?, recommended?, preview? (static HTML: a mockup, a diagram), previewMarkdown? (code, a sample)}. 2-12.", "items": map[string]any{}},
-			"recommended": map[string]any{"description": "Your recommendation: an option id (choice, confirm), a list of ids (multi, rank), text (text), a number (scale)."},
+			"options":     map[string]any{"type": "array", "description": "Labels, or {id, label, detail?, recommended?, bucket? (buckets: the bucket id you recommend), preview? (static HTML: a mockup, a diagram), previewMarkdown? (code, a sample)}. 2-12 (buckets: 1-24 items).", "items": map[string]any{}},
+			"buckets":     map[string]any{"type": "array", "description": "buckets only: 2-6 columns, labels or {id, label}.", "items": map[string]any{}},
+			"states":      map[string]any{"type": "array", "description": "statechart only: 2-16 states in the operator's words, labels or {id, label, detail?, initial?, final?}.", "items": map[string]any{}},
+			"arrows":      map[string]any{"type": "array", "description": "statechart only: 1-20 transitions {from, to (state id or label), label?, breaks? (what it breaks, or true), mayBreak?}.", "items": map[string]any{}},
+			"tree":        map[string]any{"type": "object", "description": "tree only: the root node {title, body?, branches: [{label, detail?, recommended?, next?: node, outcome?}]}; 2-8 branches a node, up to 40 nodes, 6 deep."},
+			"chart":       map[string]any{"type": "object", "description": "chart only: {type: bar|line, categories: [x labels, up to 40], series: [{id?, label, values: [number|null per category]}] (1-6), unit?, yLabel?}."},
+			"voice":       flag("sketch only: offer a recording beside the canvas (default true)."),
+			"min":         num("scale: the low end. pickorder: the fewest options to pick (default 1)."),
+			"max":         num("scale: the high end. pickorder: the most options to pick (default all)."),
+			"recommended": map[string]any{"description": "Your recommendation: an option id (choice, confirm), a list of ids (multi, rank; pickorder: the chosen ids in order), {bucketId: [ids]} (buckets), text (text), a number (scale). tree: mark branches recommended instead. statechart, chart and sketch take none."},
 			"confidence":  map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}, "description": "How sure you are of the recommendation."},
 			"allowOther":  flag("Offer a \"something else\" box (default true for choice and multi)."),
 			"required":    flag("False lets the user send the round without answering this one."),
@@ -869,13 +1163,16 @@ func interviewMCPTools() []mcpTool {
 		{
 			Name: "interview_ask",
 			Description: "Ask the user a round of questions in a page beside your terminal and wait for the answers, which " +
-				"come straight back to you, from any host. Ask every decision you can ask now in one round (up to 12), each " +
-				"with your recommendation, and keep facts for yourself to look up. The user can pick, rank, slide, write " +
-				"their own answer, add a note, say \"you decide\", or end the interview. Returns {status: answered | ended | " +
-				"revisit | dismissed | timeout, answers: [{id, title, choice|choices|text|value|order, label(s), other?, note?, " +
-				"delegated?, acceptedRecommendation?}], text: one decision line per question}. Call again with new questions for " +
-				"the next round: the decision log carries over. With no questions it keeps waiting for the round already up. " +
-				"Finish with interview_summary (confirm what you understood) and interview_done.",
+				"come straight back to you, from any host. Start with a small round (3-5 questions, the most important " +
+				"decisions first), each with your recommendation, and keep facts for yourself to look up; then size each " +
+				"next round by nextRoundHint (at most 12). The user can pick, rank, sort into buckets, slide, write their own " +
+				"answer, add a note, say \"you decide\", send only what they have answered, or end the interview. Returns " +
+				"{status: answered | ended | revisit | dismissed | timeout, answers: [{id, title, choice|choices|text|value|order|" +
+				"buckets|confirmed+corrections|path+steps+outcome|verdict+annotations|sketch+audio+transcript, label(s), other?, " +
+				"note?, delegated?, acceptedRecommendation?, skipped?, seconds?}], skipped: [ids to ask " +
+				"again later], nextRoundHint: how many questions to ask next, text: one decision line per question}. Call again " +
+				"with new questions for the next round: the decision log carries over. With no questions it keeps waiting for " +
+				"the round already up. Finish with interview_summary (confirm what you understood) and interview_done.",
 			InputSchema: schema(map[string]map[string]any{
 				"id":           idProp,
 				"title":        str("The interview's title (kept for later rounds)."),

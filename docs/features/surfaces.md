@@ -154,14 +154,67 @@ frontend treats that host as having no surfaces.
   at once), so the window lights the desktop's tab and notifies as it does for any prompt. The page
   draws above the asking terminal, above every live terminal inside a console tile, and above the
   transcript of a /claude chat (whose pipes process is the owner). A rank question drags by the drag handle on the left of each row
-  (pointer events, touch included) and takes the user's own items (`added`, ids `added-N`). The question formats are choice, multi, text, confirm, scale and
-  rank, with a recommendation and a confidence, a note box on every question, "something else" and
+  (pointer events, touch included) and takes the user's own items (`added`, ids `added-N`). The question formats are choice, multi, text, confirm, scale,
+  rank, pickorder, buckets, statechart, tree, chart and sketch, with a recommendation and a confidence, a note box on every question, "something else" and
   "you decide", and an option `preview` of static HTML put in a shadow root (a frame may not hold
   frames) for comparing mockups side by side. The method comes from Matt Pocock's grilling (ask the
   whole frontier of decisions, recommend each one, facts are the agent's) and mini-ide's summary-confirm.
   What it adds over Theo's and Thariq's HTML pages, which export to the clipboard, is the way back:
   the answers reach the waiting agent on whatever host it runs. The decision log has Copy as Markdown
   for pasting elsewhere.
+
+  **The window draws an interview natively; the page is the fallback.** The surface stays a frame
+  with its `html` (any non-window client, and an older window, still shows the page), and its data
+  names the app: `app: "beagle-interview/1"`. `SurfaceCard` asks `surface-apps.ts` — the one place
+  this is decided, from the data alone, never from the host or transport — whether a native renderer
+  takes it: the app must be registered and `accepts(data)` true, which for the interview means every
+  question's kind is one this build knows. Otherwise, or if its lazy chunk fails to load, the frame is
+  drawn as before. The native renderer (`surfaces/interview/InterviewSurface.svelte`) uses the app's
+  theme, touch-sized targets and the shared `SortableList` for every ranking, and answers through
+  `surfaces.act` with the same frame actions and the same values the page sends (`round`, `sid`,
+  `answers`), so beaglectl, the daemon and the needs-input attention path are unchanged. Drafts live
+  in `interview-state.svelte.ts`, keyed by surface, so a desktop switch keeps a half-answered round.
+  An option `preview` is the one piece of agent HTML it draws: in a frame sandboxed without
+  `allow-scripts` and a CSP allowing inline style and `data:` images only — never a shadow root in
+  the window's own document, where an `onerror` attribute would run in the app.
+  A new question kind plugs in as one component in `interview/kinds/index.ts` plus one `KindLogic`
+  entry in `interview-model.ts` (draft, answered, recommendation, wire shape); a test fails when the
+  two tables disagree, and beaglectl may ship a kind first, since an unknown kind falls back to the page.
+  Two more kinds: `buckets` (sort items into 2-6 named columns; the answer is `buckets: {id: [ids]}`
+  with `labels`, `unplaced` and the user's `added` items) and `pickorder` (choose `min`..`max` of the
+  options, then order only those; the answer is the chosen ids in order).
+
+  **Four kinds react to something the agent drew.** `statechart` (states and at most 20 arrows, laid
+  out in layers by `statechart-layout.ts` as plain SVG, no graph library; the user confirms it or
+  sends `corrections` — rename, remove, add an arrow, flag one wrong), `tree` (a decision tree walked
+  one node at a time; the answer is the `path`, and beaglectl adds `steps`, `complete` and the leaf's
+  `outcome`), `chart` (a bar or line chart drawn by `surface-chart.ts`; points or ranges are annotated
+  `wrong` / `why` / `note` and the chart gets a `verdict`) and `sketch` (a canvas and a voice
+  recording). All four are checked by beaglectl when the round is posted (`interview_kinds.go`), and
+  none takes a `recommended` except `tree`.
+
+  **A sketch's drawing and recording go to the asking host, and are transcribed there.** An action's
+  values are capped at 16 KB, so the window sends each file first as `upload` actions —
+  `{round, sid, upload, part, parts, kind: sketch|audio, mime, data}`, 12000 base64 characters a part,
+  retried while the daemon's per-owner queue is full — and the `answer` then names them
+  (`sketch: {upload, bytes, width, height}`, `audio: {upload, bytes, mime, seconds}`). beaglectl
+  assembles them per interview and round, checks every bound before it allocates (declared part
+  count against the kind's cap: sketch 1 MiB, audio 2 MiB, 8 MiB and 24 uploads a round; the mime
+  allowlist and the file's magic bytes), and writes them owner-only and atomically under
+  `interviews/<id>/` in its state directory, keeping the newest 200. The recording is transcribed by
+  a local program only — `BEAGLE_TRANSCRIBE`, whisper.cpp with `BEAGLE_WHISPER_MODEL` and ffmpeg,
+  `whisper-ctranslate2` or `whisper` — and with none the answer says "transcription unavailable" and
+  where the audio is. Nothing is sent to a third-party service. The fallback page has no microphone
+  (its frame is sandboxed with `connect-src 'none'`): it sends a downscaled PNG inline
+  (`sketch: {png}`) and a typed note. The window's microphone prompt is WebView2's own; a refusal
+  falls back to typing.
+
+  **Rounds are sized by the user's attention.** "Send what I've answered" sends a question the user
+  has not answered — or not touched: a slider or ranking always holds a value — as `{skipped: true}`;
+  beaglectl returns it in `skipped` for a later round and records no decision. Each answer carries
+  `seconds`, the active time on that question (each interaction is credited with the gap before it,
+  capped at 45s idle). The result carries `nextRoundHint`: about two minutes of attention at the
+  measured pace, capped at what was answered when anything was skipped, clamped to 2-8.
 
 Both `docs` and `top` were run against a local daemon with the GUI's `surface.action` / `surface.close {by:"user"}`
 simulated, not yet in the window.

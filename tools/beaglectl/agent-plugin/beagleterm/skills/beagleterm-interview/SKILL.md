@@ -14,8 +14,15 @@ from a WSL or SSH host as locally, because the page travels through BeagleTerm, 
 
 - **Facts are yours, decisions are theirs.** Read the code, the docs and `git log` first. Never ask
   what you can look up; ask what only the user can decide (intent, trade-offs, taste, priorities).
-- **Ask the whole frontier.** Put every decision you can ask *now* in one round, up to 12. A
-  question that depends on an earlier answer waits for a later round.
+- **Start small, then follow the hint.** Open with 3-5 questions, the ones that unblock the most.
+  Every result carries `nextRoundHint`, how many questions the user can take next at the pace they
+  just answered; ask about that many next (never more than 12). A question that depends on an
+  earlier answer waits for a later round. A `statechart`, `tree`, `chart` or `sketch` question is
+  worth three ordinary ones: put at most one or two in a round, and count each as three against the
+  hint.
+- **Skipped means later, not no.** The user can send what they have answered; the rest come back in
+  `skipped`. Ask them again in a later round (or decide them yourself if they stop mattering), and
+  do not read a skip as an answer.
 - **Recommend every time.** Give `recommended` and `confidence`, and phrase the title so accepting
   the recommendation answers it ("Keep the log in SQLite?"). The user can take all of them at once.
 - **Say what each choice costs** in `body` or an option's `detail`, and why the decision matters in
@@ -42,7 +49,9 @@ from a WSL or SSH host as locally, because the page travels through BeagleTerm, 
         {id: "never", title: "Anything it must never hold?", kind: "text"}]}
 
 It waits up to 600 seconds and returns `status` with `answers` (each with its `label`, `note`,
-`delegated` or `acceptedRecommendation`) and `text`, one decision line per question. Statuses:
+`delegated` or `acceptedRecommendation`, `skipped`, and `seconds` spent on it), `text`, one decision
+line per question, `skipped` (the ids sent back unanswered), `seconds` (the round's total) and
+`nextRoundHint`. Statuses:
 
 | status | what to do |
 |---|---|
@@ -54,8 +63,48 @@ It waits up to 600 seconds and returns `status` with `answers` (each with its `l
 
 Kinds: `choice` (one), `multi` (several), `text`, `confirm` (yes/no), `scale` (a slider: `min`,
 `max`, `step`, `labels`), `rank` (order the options; the user drags them by the handle on the left of each row, and may add items you
-did not list: they come back as `added` labels and in `order` as `added-N`). An option is a label or
-`{id, label, detail?, recommended?, preview?, previewMarkdown?}`.
+did not list: they come back as `added` labels and in `order` as `added-N`), `pickorder` (choose
+`min` to `max` of the options, then order only those: `order` is the chosen ids; `recommended` is a
+list), `buckets` (sort the options into 2-6 named columns, given as labels or `{id, label}` in
+`buckets`; the user may add items; the answer is `buckets: {columnId: [ids]}` with `labels` and any
+`unplaced`; recommend with each option's `bucket` or a `{columnId: [ids]}` map — good for
+must/should/won't, now/later/never). An option is a label or
+`{id, label, detail?, recommended?, bucket?, preview?, previewMarkdown?}`.
+
+Four kinds ask the user to react to something you drew rather than pick from a list:
+
+- `statechart` — **check a lifecycle or flow you inferred.** `states` (labels or
+  `{id, label, detail?, initial?, final?}`, at most 16) and `arrows` (`{from, to, label?, breaks?,
+  mayBreak?}`, at most 20; `breaks: "the lock"` marks a transition you think breaks something). The
+  user confirms it or corrects it: rename or remove a state or arrow, add a missing arrow, or flag one
+  as wrong with a note. Answer: `confirmed` and `corrections` (`{op: rename|remove|wrong|add, target,
+  id, to?, note?, from?, label?, what}` — `what` is the correction in words). No `recommended`.
+- `tree` — **a decision with follow-ups.** `tree: {title, body?, recommended?, branches: [{id, label,
+  detail?, outcome?, next?: <node>}]}`, at most 40 nodes and 6 deep; each answer reveals the next
+  node, and the branch you mark `recommended` is labelled at each one. `recommended` on the question
+  is the whole path (`["yes", "time"]`). Answer: `path` (branch ids), `steps` (each node's title and
+  the label taken), `complete`, and the leaf's `outcome`.
+- `chart` — **"does this data look right?"** `chart: {type: bar|line, categories, series: [{id?,
+  label, values}], unit?, xLabel?, yLabel?}` (6 series, 40 categories). The user clicks points or
+  shift-clicks a range and tags it `wrong`, `why` or `note`, and gives a verdict. Answer: `verdict`
+  (`right` / `off`) and `annotations` (`{series, seriesLabel, from, to?, at, tag, note?}`, `at` the
+  category names). No `recommended`.
+- `sketch` — **"show me".** A canvas (pen, three colours, eraser, clear) and, unless `voice: false`,
+  a voice recording; without a microphone the user types instead. The drawing and recording are
+  saved on the host running beaglectl (`interviews/<id>/` in its state directory — `beaglectl paths` — newest 200 kept) and the
+  recording is transcribed there — never by a third-party service. Answer: `sketch` (a PNG path),
+  `audio` (a path), `transcript` when one could be made, otherwise `transcription: "unavailable"` and
+  a `transcriptionNote` saying where the audio is, and `text` for anything typed. Read the PNG with
+  your image tool. Ask for a sketch when a layout or a picture in their head is the question.
+
+Transcription runs, in order: `BEAGLE_TRANSCRIBE` (a command line; `{audio}`, `{wav}`, `{outdir}` are
+filled in, else the audio path is appended; `off` disables it), whisper.cpp (`whisper-cli` or
+`whisper-cpp` with `BEAGLE_WHISPER_MODEL` naming a ggml model, and `ffmpeg`), then
+`whisper-ctranslate2` (faster-whisper) or `whisper` (openai-whisper) on the PATH.
+`BEAGLE_WHISPER_LANGUAGE` and `BEAGLE_TRANSCRIBE_TIMEOUT` (seconds, default 300) apply to all.
+
+In the BeagleTerm window the questions are drawn natively (its theme, touch, drag to rank); other
+clients show the same round as a page. Both answer identically, so write for neither.
 
 While a round waits, your terminal reads as needs-input ("Waiting for your answer: <title>"): the
 desktop's tab lights and the user gets a notification if they are looking elsewhere. The page shows
