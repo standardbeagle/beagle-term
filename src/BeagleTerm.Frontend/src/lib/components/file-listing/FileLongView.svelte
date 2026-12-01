@@ -364,7 +364,10 @@
   .fl-long :global(.col-perms) { grid-column: 7; padding-left: 2ch; }
   .fl-long :global(.col-owner) { grid-column: 8; padding-left: 2ch; }
   .tree-root { padding: 1px 6px 0 calc(2.6em + 2px); }
-  .fl-spacer { flex: none; }
+  /* A spacer is never a scroll anchor. Scrolled to where only the bottom spacer shows, Chrome anchored
+     on it; moving the window there grew the top spacer and shrank it, and anchoring "kept it in place"
+     by pushing scrollTop back to the end of the listing. */
+  .fl-spacer { flex: none; overflow-anchor: none; }
 
   /* Narrow panes drop the least important columns first: owner, then mode, then date. */
   @container file-listing (max-width: 640px) {
