@@ -290,7 +290,7 @@ for (const host of [localHost, wslHost, sshHost]) {
 
       await openViewer(page, json);
       await expect(treeContainer(page)).toContainText('{3 keys}', { timeout: 15_000 });
-      await treeContainer(page).locator('.tree-node .node-row .toggle').first().click();
+      // A tree opens fully expanded (6361febd): no click — a click on the root's toggle FOLDS it.
       await expect(treeContainer(page)).toContainText('héllo → 世界');
       await expect(treeContainer(page)).toContainText('fileops-view-marker');
       await closeViewer(page);
