@@ -163,6 +163,34 @@ frontend treats that host as having no surfaces.
   the answers reach the waiting agent on whatever host it runs. The decision log has Copy as Markdown
   for pasting elsewhere.
 
+  **The window draws an interview natively; the page is the fallback.** The surface stays a frame
+  with its `html` (any non-window client, and an older window, still shows the page), and its data
+  names the app: `app: "beagle-interview/1"`. `SurfaceCard` asks `surface-apps.ts` — the one place
+  this is decided, from the data alone, never from the host or transport — whether a native renderer
+  takes it: the app must be registered and `accepts(data)` true, which for the interview means every
+  question's kind is one this build knows. Otherwise, or if its lazy chunk fails to load, the frame is
+  drawn as before. The native renderer (`surfaces/interview/InterviewSurface.svelte`) uses the app's
+  theme, touch-sized targets and the shared `SortableList` for every ranking, and answers through
+  `surfaces.act` with the same frame actions and the same values the page sends (`round`, `sid`,
+  `answers`), so beaglectl, the daemon and the needs-input attention path are unchanged. Drafts live
+  in `interview-state.svelte.ts`, keyed by surface, so a desktop switch keeps a half-answered round.
+  An option `preview` is the one piece of agent HTML it draws: in a frame sandboxed without
+  `allow-scripts` and a CSP allowing inline style and `data:` images only — never a shadow root in
+  the window's own document, where an `onerror` attribute would run in the app.
+  A new question kind plugs in as one component in `interview/kinds/index.ts` plus one `KindLogic`
+  entry in `interview-model.ts` (draft, answered, recommendation, wire shape); a test fails when the
+  two tables disagree, and beaglectl may ship a kind first, since an unknown kind falls back to the page.
+  Two more kinds: `buckets` (sort items into 2-6 named columns; the answer is `buckets: {id: [ids]}`
+  with `labels`, `unplaced` and the user's `added` items) and `pickorder` (choose `min`..`max` of the
+  options, then order only those; the answer is the chosen ids in order).
+
+  **Rounds are sized by the user's attention.** "Send what I've answered" sends a question the user
+  has not answered — or not touched: a slider or ranking always holds a value — as `{skipped: true}`;
+  beaglectl returns it in `skipped` for a later round and records no decision. Each answer carries
+  `seconds`, the active time on that question (each interaction is credited with the gap before it,
+  capped at 45s idle). The result carries `nextRoundHint`: about two minutes of attention at the
+  measured pace, capped at what was answered when anything was skipped, clamped to 2-8.
+
 Both `docs` and `top` were run against a local daemon with the GUI's `surface.action` / `surface.close {by:"user"}`
 simulated, not yet in the window.
 

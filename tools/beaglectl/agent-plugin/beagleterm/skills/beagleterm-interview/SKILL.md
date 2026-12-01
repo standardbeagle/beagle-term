@@ -14,8 +14,13 @@ from a WSL or SSH host as locally, because the page travels through BeagleTerm, 
 
 - **Facts are yours, decisions are theirs.** Read the code, the docs and `git log` first. Never ask
   what you can look up; ask what only the user can decide (intent, trade-offs, taste, priorities).
-- **Ask the whole frontier.** Put every decision you can ask *now* in one round, up to 12. A
-  question that depends on an earlier answer waits for a later round.
+- **Start small, then follow the hint.** Open with 3-5 questions, the ones that unblock the most.
+  Every result carries `nextRoundHint`, how many questions the user can take next at the pace they
+  just answered; ask about that many next (never more than 12). A question that depends on an
+  earlier answer waits for a later round.
+- **Skipped means later, not no.** The user can send what they have answered; the rest come back in
+  `skipped`. Ask them again in a later round (or decide them yourself if they stop mattering), and
+  do not read a skip as an answer.
 - **Recommend every time.** Give `recommended` and `confidence`, and phrase the title so accepting
   the recommendation answers it ("Keep the log in SQLite?"). The user can take all of them at once.
 - **Say what each choice costs** in `body` or an option's `detail`, and why the decision matters in
@@ -42,7 +47,9 @@ from a WSL or SSH host as locally, because the page travels through BeagleTerm, 
         {id: "never", title: "Anything it must never hold?", kind: "text"}]}
 
 It waits up to 600 seconds and returns `status` with `answers` (each with its `label`, `note`,
-`delegated` or `acceptedRecommendation`) and `text`, one decision line per question. Statuses:
+`delegated` or `acceptedRecommendation`, `skipped`, and `seconds` spent on it), `text`, one decision
+line per question, `skipped` (the ids sent back unanswered), `seconds` (the round's total) and
+`nextRoundHint`. Statuses:
 
 | status | what to do |
 |---|---|
@@ -54,8 +61,16 @@ It waits up to 600 seconds and returns `status` with `answers` (each with its `l
 
 Kinds: `choice` (one), `multi` (several), `text`, `confirm` (yes/no), `scale` (a slider: `min`,
 `max`, `step`, `labels`), `rank` (order the options; the user drags them by the handle on the left of each row, and may add items you
-did not list: they come back as `added` labels and in `order` as `added-N`). An option is a label or
-`{id, label, detail?, recommended?, preview?, previewMarkdown?}`.
+did not list: they come back as `added` labels and in `order` as `added-N`), `pickorder` (choose
+`min` to `max` of the options, then order only those: `order` is the chosen ids; `recommended` is a
+list), `buckets` (sort the options into 2-6 named columns, given as labels or `{id, label}` in
+`buckets`; the user may add items; the answer is `buckets: {columnId: [ids]}` with `labels` and any
+`unplaced`; recommend with each option's `bucket` or a `{columnId: [ids]}` map — good for
+must/should/won't, now/later/never). An option is a label or
+`{id, label, detail?, recommended?, bucket?, preview?, previewMarkdown?}`.
+
+In the BeagleTerm window the questions are drawn natively (its theme, touch, drag to rank); other
+clients show the same round as a page. Both answer identically, so write for neither.
 
 While a round waits, your terminal reads as needs-input ("Waiting for your answer: <title>"): the
 desktop's tab lights and the user gets a notification if they are looking elsewhere. The page shows
