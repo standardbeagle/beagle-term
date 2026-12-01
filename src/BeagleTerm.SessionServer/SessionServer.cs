@@ -92,7 +92,7 @@ public sealed class SessionServer : IAsyncDisposable
         RpcHandlerBase[] handlers =
         [
             _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
-            _processHandler, _operationHandler, _eventHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
+            _processHandler, _operationHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
             _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
             _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel,
         ];
@@ -125,6 +125,8 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly Events.EventBus _events = new();
     private Events.EventLog? _eventLog;
     private Events.EventRpcHandler _eventHandler = null!;
+    /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
+    private Fleet.FleetRpcHandler _fleetHandler = null!;
     private readonly DesktopRpcHandler _desktopHandler;
     private readonly MessageRpcHandler _messageHandler;
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
@@ -231,7 +233,11 @@ public sealed class SessionServer : IAsyncDisposable
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
         _callers.NameOf = _processHandler.NameOf;
-        _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;
+        _processHandler.ProcessGone = pid =>
+        {
+            _surfaceHandler.OnProcessGone(pid);
+            _fleetHandler?.OnProcessGone(pid);
+        };
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
@@ -309,7 +315,11 @@ public sealed class SessionServer : IAsyncDisposable
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
         _callers.NameOf = _processHandler.NameOf;
-        _processHandler.ProcessGone = _surfaceHandler.OnProcessGone;
+        _processHandler.ProcessGone = pid =>
+        {
+            _surfaceHandler.OnProcessGone(pid);
+            _fleetHandler?.OnProcessGone(pid);
+        };
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
@@ -439,9 +449,35 @@ public sealed class SessionServer : IAsyncDisposable
         _operationHandler.Bus = _events;
         _messageHandler.Bus = _events;
         _desktopHandler.Feed.Bus = _events;
+        WireFleet();
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
         // onto the rows bound to the process, and a row bound to a new process gives its tags back.
         _processHandler.MirrorTagsOnto(_desktopHandler.Layout);
+    }
+
+    /// <summary>
+    /// The fleet's leases (docs/features/fleet-leases.md). The LOCAL daemon — the one beside the
+    /// window — owns the table, with its resources in <c>BeagleTermPaths.FleetResourcesPath</c> (an
+    /// isolated test daemon keeps them in its private root); every other daemon forwards through the
+    /// window. Called from <see cref="WireEvents"/>, so both constructors wire it.
+    /// </summary>
+    private void WireFleet()
+    {
+        Fleet.FleetLeaseTable? table = null;
+        Fleet.FleetResourceFile? file = null;
+        if (_localMode)
+        {
+            file = new Fleet.FleetResourceFile(_isolatedStateRoot is null
+                ? BeagleTermPaths.FleetResourcesPath
+                : Path.Combine(_isolatedStateRoot, "fleet-resources.json"));
+            table = new Fleet.FleetLeaseTable(resources: file.Load());
+        }
+        _fleetHandler = new Fleet.FleetRpcHandler(table, file, _desktopHandler.Feed,
+            pid => _processHandler.TryGetLiveProcess(pid, out _), _processHandler.NameOf)
+        {
+            Bus = _events,
+            HolderOf = _processHandler.HolderClientIdOf,
+        };
     }
 
     /// <summary>
@@ -1195,6 +1231,7 @@ public sealed class SessionServer : IAsyncDisposable
         RunCleanupStep("process", () => _processHandler.CleanupClient(client.Id));
         RunCleanupStep("operation", () => _operationHandler.CleanupClient(client.Id));
         RunCleanupStep("events", () => _eventHandler.CleanupClient(client.Id));
+        RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
         RunCleanupStep("secret", () => _secretHandler.CleanupClient(client.Id));
@@ -1408,6 +1445,9 @@ public sealed class SessionServer : IAsyncDisposable
                 case var m when m.StartsWith("events."):
                     await _eventHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
+                case var m when m.StartsWith("fleet."):
+                    await _fleetHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
                 case var m when m.StartsWith("ai."):
                     await _aiHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
@@ -1558,6 +1598,7 @@ public sealed class SessionServer : IAsyncDisposable
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
         _activityPublisher?.Dispose();
+        _fleetHandler?.Dispose();
         _idleTimer?.Dispose();
         _idleTrim?.Dispose();
 

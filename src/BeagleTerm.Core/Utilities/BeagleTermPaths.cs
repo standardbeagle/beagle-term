@@ -90,6 +90,13 @@ public static class BeagleTermPaths
     /// </summary>
     public static string SecretsDirectory => Path.Combine(DataDirectory, "secrets");
 
+    /// <summary>
+    /// The fleet's resources (<c>beaglectl fleet resources</c>): the machines agents take turns on. Read
+    /// and written only by the LOCAL daemon, which owns the lease table; per instance, like the vault,
+    /// so an E2E or dev instance never books the installed app's machines.
+    /// </summary>
+    public static string FleetResourcesPath => Path.Combine(DataDirectory, "fleet-resources.json");
+
     public static string DataDirectoryFor(string? instance, PathSettings settings)
         => InstanceDirectory(settings.Get(PathSetting.Data)?.Value ?? ConfigRoot, instance);
 
