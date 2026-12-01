@@ -1,0 +1,50 @@
+/**
+ * Frame surfaces the window can draw itself. A frame surface carries a whole HTML page (`data.html`)
+ * that any client can show in a sandbox; one that also names a known app (`data.app`) and whose data
+ * that app's native renderer accepts is drawn by the renderer instead — in the app's theme, with
+ * its touch handling and shared widgets — and answers through the same frame actions, so the
+ * emitter cannot tell which one the user used.
+ *
+ * This is the ONE place that decides. It looks at the surface's data only, never at the host or the
+ * transport: a WSL or SSH interview is drawn the same as a local one. Anything it does not accept
+ * (an unknown app, a question kind this build does not know, a renderer that fails to load) falls
+ * back to the page, which every build of beaglectl still sends.
+ */
+import type { Component } from 'svelte';
+import type { Surface } from '$lib/stores/surfaces.svelte';
+import { INTERVIEW_APP, renderableNatively } from './interview/interview-model';
+
+export type SurfaceAppComponent = Component<{ surface: Surface }>;
+
+export interface SurfaceApp {
+  /** True when the native renderer can draw this data in full. */
+  accepts(data: Record<string, unknown>): boolean;
+  load(): Promise<SurfaceAppComponent>;
+}
+
+function lazy(importer: () => Promise<{ default: SurfaceAppComponent }>): () => Promise<SurfaceAppComponent> {
+  let pending: Promise<SurfaceAppComponent> | null = null;
+  return () => {
+    pending ??= importer().then((m) => m.default, (cause: unknown) => {
+      pending = null; // A failed chunk load may succeed later (a rebuilt dev server, a flaky disk).
+      throw cause;
+    });
+    return pending;
+  };
+}
+
+export const SURFACE_APPS: Record<string, SurfaceApp> = {
+  [INTERVIEW_APP]: {
+    accepts: renderableNatively,
+    load: lazy(() => import('./interview/InterviewSurface.svelte'))
+  }
+};
+
+/** The native renderer for this surface, or null to draw it as its page. */
+export function nativeAppFor(surface: Pick<Surface, 'kind' | 'data'>): SurfaceApp | null {
+  if (surface.kind !== 'frame') return null;
+  const id = surface.data.app;
+  if (typeof id !== 'string' || !Object.prototype.hasOwnProperty.call(SURFACE_APPS, id)) return null;
+  const app = SURFACE_APPS[id];
+  return app.accepts(surface.data) ? app : null;
+}

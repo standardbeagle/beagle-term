@@ -1,0 +1,365 @@
+<script lang="ts">
+  /**
+   * beaglectl's interview (`app: "beagle-interview/1"`), drawn natively in the window: the app's
+   * theme, touch targets, and the shared SortableList for every ranking. It reads the same surface
+   * data `interview.html` reads and answers with the same frame actions (`answer`, `end`, `revisit`,
+   * `confirm`, `revise`, each with `round` and a fresh `sid`) through `surfaces.act`, so beaglectl,
+   * the daemon and the waiting agent cannot tell which one the user answered in. The page stays
+   * the renderer for everything that is not this window (`surface-apps.ts` decides).
+   *
+   * Drafts live in `interviewState`, not here: a desktop switch destroys this component.
+   */
+  import { onMount, untrack } from 'svelte';
+  import { surfaces, surfaceKey, type Surface } from '$lib/stores/surfaces.svelte';
+  import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
+  import {
+    collectAnswers, hasRecommendation, logMarkdown, pressId, progress, readInterview, summaryEdits, useRecommendation
+  } from './interview-model';
+  import { interviewState } from './interview-state.svelte';
+  import InterviewQuestion from './InterviewQuestion.svelte';
+  import InterviewMarkdown from './InterviewMarkdown.svelte';
+
+  interface Props {
+    surface: Surface;
+  }
+
+  let { surface }: Props = $props();
+
+  let busy = $state(false);
+
+  const data = $derived(readInterview(surface.data));
+  const key = $derived(surfaceKey(surface.sessionManagerId, surface.ownerProcessId, surface.id));
+
+  // A state write, so before the template reads the session, never inside it.
+  $effect.pre(() => {
+    const k = key;
+    const d = data;
+    untrack(() => interviewState.prepare(k, d));
+  });
+
+  const session = $derived(interviewState.get(key));
+  const closed = $derived(surface.state === 'closed');
+  const waiting = $derived(!!session && session.sentRound === data.round && (data.status === 'asking' || data.status === 'summary'));
+  const locked = $derived(closed || waiting || busy);
+  const counts = $derived(session ? progress(data.questions, session.drafts) : { answered: 0, touched: 0, total: 0, complete: false });
+  const canPartial = $derived(counts.touched > 0 && counts.touched < counts.total);
+  const anyRecommendation = $derived(data.questions.some(hasRecommendation));
+
+  let error = $state<string | null>(null);
+  let copied = $state<string | null>(null);
+  let copyBox = $state<string | null>(null);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+  let destroyed = false;
+
+  async function send(actionId: string, values: Record<string, unknown>): Promise<void> {
+    if (busy || !session) return;
+    const round = data.round;
+    busy = true;
+    error = null;
+    const refusal = await surfaces.act(surface, actionId, { round, sid: pressId(), ...values });
+    if (destroyed) {
+      // Still the user's answer: mark it sent so the remounted card shows it waiting.
+      if (!refusal) interviewState.get(key)!.sentRound = round;
+      return;
+    }
+    busy = false;
+    if (refusal) error = refusal;
+    else session.sentRound = round;
+  }
+
+  function submit(partial = false) {
+    if (!session || locked || data.status !== 'asking') return;
+    if (!partial && !counts.complete) return;
+    void send('answer', { answers: collectAnswers(data.questions, session.drafts, session.timing, partial) });
+  }
+
+  function end() {
+    // Whatever was typed so far goes too: ending is "enough questions", not "forget what I said".
+    if (!session || locked) return;
+    void send('end', { answers: collectAnswers(data.questions, session.drafts, session.timing) });
+  }
+
+  function acceptAll() {
+    if (!session || locked) return;
+    for (const q of data.questions) if (hasRecommendation(q)) useRecommendation(q, session.drafts[q.id]);
+  }
+
+  function summaryAct(kind: 'confirm' | 'revise') {
+    if (!session || locked) return;
+    const values: Record<string, unknown> = { edits: summaryEdits(data.summary?.items ?? [], session.summary) };
+    if (session.summaryNote.trim()) values.note = session.summaryNote.trim();
+    void send(kind, values);
+  }
+
+  async function copyLog() {
+    const text = logMarkdown(data.title, data.history);
+    try {
+      await navigator.clipboard.writeText(text);
+      copyBox = null;
+      copied = 'Copied';
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => { if (!destroyed) copied = null; }, 1500);
+    } catch {
+      copyBox = text; // No clipboard access: show it to copy by hand.
+    }
+  }
+
+  function keydown(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      if (data.status === 'asking') submit();
+    }
+  }
+
+  onMount(() => {
+    void markdownRenderer.ensure();
+    return () => {
+      destroyed = true;
+      if (copyTimer) clearTimeout(copyTimer);
+    };
+  });
+</script>
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="iv" data-testid="interview" data-status={data.status} data-round={data.round} onkeydown={keydown}>
+  <header>
+    <h3>{data.title || 'Questions'}</h3>
+    {#if data.round}
+      <span class="round">{data.status === 'summary' ? 'Summary' : data.status === 'done' ? 'Finished' : `Round ${data.round}`}</span>
+    {/if}
+  </header>
+  {#if data.intro && data.status !== 'done'}<InterviewMarkdown text={data.intro} class="intro" />{/if}
+
+  {#if data.status === 'thinking' || waiting}
+    <div class="banner" role="status"><span class="dots">{waiting ? 'Sent. Waiting for the agent' : data.statusText || 'The agent is working on your answers'}</span></div>
+  {/if}
+  {#if data.status === 'done'}
+    <div class="banner" role="status"><InterviewMarkdown text={data.doneText || 'Finished. Continuing in the terminal.'} /></div>
+  {/if}
+
+  {#if session && data.status === 'asking'}
+    <div class="questions">
+      {#each data.questions as q, i (q.id)}
+        {#if session.drafts[q.id]}
+          <InterviewQuestion question={q} bind:draft={session.drafts[q.id]} timing={session.timing} n={i + 1} {locked} />
+        {/if}
+      {/each}
+    </div>
+  {:else if session && data.status === 'summary' && data.summary}
+    {#if data.summary.markdown}<InterviewMarkdown text={data.summary.markdown} class="summary-md" />{/if}
+    {#each data.summary.items as it (it.id)}
+      {@const value = session.summary[it.id] ?? it.text}
+      <div class="item" class:changed={value.trim() !== it.text}>
+        <textarea rows="1" aria-label="Summary line" disabled={locked} {value}
+          oninput={(e) => (session.summary[it.id] = e.currentTarget.value)}></textarea>
+        {#if it.provenance}<span class="pill" title="Where this came from">{it.provenance}</span>{/if}
+      </div>
+    {/each}
+    <textarea rows="2" class="note" placeholder="Anything to add or change? (optional)" aria-label="Anything to add or change"
+      disabled={locked} value={session.summaryNote} oninput={(e) => (session.summaryNote = e.currentTarget.value)}></textarea>
+  {/if}
+
+  {#if data.history.length}
+    {@const canRevisit = data.status === 'asking' && !locked}
+    <details class="log" open={data.status === 'done' || data.status === 'summary'}>
+      <summary>Decisions so far ({data.history.length})</summary>
+      <ol>
+        {#each data.history as e, i (`${e.id}-${i}`)}
+          <li>
+            <span>{e.title} — </span><span class="a">{e.answer || '—'}</span>
+            {#if e.accepted}<span class="n"> (recommended)</span>{/if}
+            {#if canRevisit}<button type="button" class="link" onclick={() => void send('revisit', { question: e.id })}>revisit</button>{/if}
+            {#if e.note}<div class="n">{e.note}</div>{/if}
+          </li>
+        {/each}
+      </ol>
+      <button type="button" class="link" onclick={copyLog}>Copy as Markdown</button>
+      {#if copyBox !== null}<textarea class="copybox" readonly aria-label="Decision log" onfocus={(e) => e.currentTarget.select()}>{copyBox}</textarea>{/if}
+    </details>
+  {/if}
+
+  {#if data.status === 'asking'}
+    <footer>
+      <button type="button" class="btn primary" disabled={locked || !counts.complete} onclick={() => submit()}>Send answers</button>
+      {#if canPartial}
+        <button type="button" class="btn" disabled={locked} title="The rest go back as skipped, to be asked later"
+          onclick={() => submit(true)}>Send what I've answered</button>
+      {/if}
+      {#if anyRecommendation}
+        <button type="button" class="btn" disabled={locked} onclick={acceptAll}>Accept all recommendations</button>
+      {/if}
+      <span class="hint" data-testid="interview-count">{counts.answered} of {counts.total} answered</span>
+      <span class="spacer"></span>
+      {#if copied}<span class="hint">{copied}</span>{/if}
+      <span class="hint keys">Ctrl+Enter sends · 1–9 picks</span>
+      <button type="button" class="btn" disabled={locked} onclick={end}>End interview</button>
+    </footer>
+  {:else if data.status === 'summary'}
+    <footer>
+      <button type="button" class="btn primary" disabled={locked} onclick={() => summaryAct('confirm')}>Looks right</button>
+      <button type="button" class="btn" disabled={locked} onclick={() => summaryAct('revise')}>Needs changes</button>
+      <span class="spacer"></span>
+      {#if copied}<span class="hint">{copied}</span>{/if}
+      <span class="hint keys">Edit any line: Looks right confirms with your edits</span>
+    </footer>
+  {/if}
+  {#if error}<div class="error" role="alert">{error}</div>{/if}
+</div>
+
+<style>
+  .iv {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    color: var(--fg-primary);
+  }
+  header {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  h3 {
+    margin: 0;
+    font-size: 1.1em;
+    flex: 1;
+    min-width: 0;
+  }
+  .round {
+    color: var(--fg-muted);
+    font-size: 11px;
+  }
+  .iv :global(.intro) {
+    color: var(--fg-muted);
+  }
+  .questions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .banner {
+    border: 1px solid var(--border-color);
+    border-left: 3px solid var(--accent);
+    border-radius: 4px;
+    padding: 6px 10px;
+    background: var(--bg-secondary);
+  }
+  .dots::after {
+    content: '…';
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    50% {
+      opacity: 0.3;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dots::after {
+      animation: none;
+    }
+  }
+  .item {
+    display: flex;
+    gap: 6px;
+    align-items: flex-start;
+  }
+  .item.changed textarea {
+    border-color: var(--accent-yellow);
+  }
+  .pill {
+    font-size: 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 0 6px;
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+  textarea {
+    width: 100%;
+    box-sizing: border-box;
+    background: var(--bg-secondary);
+    color: var(--fg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    padding: 5px 7px;
+    font: inherit;
+    resize: vertical;
+  }
+  .log summary {
+    cursor: pointer;
+    color: var(--fg-muted);
+  }
+  .log ol {
+    margin: 4px 0;
+    padding-left: 20px;
+  }
+  .log .a {
+    font-weight: 600;
+  }
+  .log .n {
+    color: var(--fg-muted);
+  }
+  .copybox {
+    margin-top: 4px;
+    font-family: var(--font-mono);
+    min-height: 80px;
+  }
+  footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    position: sticky;
+    bottom: 0;
+    background: var(--bg-primary);
+    padding: 6px 0 2px;
+    border-top: 1px solid var(--border-color);
+  }
+  .spacer {
+    flex: 1;
+  }
+  .hint {
+    color: var(--fg-muted);
+    font-size: 11px;
+  }
+  @media (pointer: coarse) {
+    .keys {
+      display: none;
+    }
+  }
+  .btn {
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--fg-primary);
+    border-radius: 4px;
+    padding: 4px 12px;
+    min-height: 32px;
+    font: inherit;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+  .btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--bg-primary);
+    font-weight: 600;
+  }
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .link {
+    border: none;
+    background: none;
+    padding: 0 4px;
+    color: var(--accent);
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.95em;
+  }
+  .error {
+    color: var(--accent-red);
+  }
+</style>

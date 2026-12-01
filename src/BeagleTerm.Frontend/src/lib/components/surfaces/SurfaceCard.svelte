@@ -15,6 +15,7 @@
   import { processStore } from '$lib/stores/process.svelte';
   import SurfaceChart from './SurfaceChart.svelte';
   import SurfaceFrame from './SurfaceFrame.svelte';
+  import { nativeAppFor, type SurfaceAppComponent } from './surface-apps';
 
   interface Props {
     surface: Surface;
@@ -32,6 +33,24 @@
 
   $effect(() => {
     if (surface.kind === 'markdown' || surface.kind === 'form') void markdownRenderer.ensure();
+  });
+
+  // A frame surface the window draws itself (surface-apps.ts decides); its page is the fallback.
+  const nativeApp = $derived(nativeAppFor(surface));
+  let Native = $state.raw<SurfaceAppComponent | null>(null);
+  let nativeFailed = $state(false);
+  $effect(() => {
+    const app = nativeApp;
+    if (!app) return;
+    let live = true;
+    app.load().then(
+      (component) => { if (live) Native = component; },
+      (cause: unknown) => {
+        console.error('[surfaces] native renderer failed to load; showing the page', cause);
+        if (live) nativeFailed = true;
+      }
+    );
+    return () => { live = false; };
   });
 
   const closed = $derived(surface.state === 'closed');
@@ -121,7 +140,7 @@
   </header>
 
   {#if !compact || expanded}
-    <div class="body">
+    <div class="body" class:app={!!nativeApp && !nativeFailed}>
       {#if surface.kind === 'markdown' || (surface.kind === 'form' && md)}
         {#if html}
           <!-- Sanitized by renderSurfaceMarkdown: raw HTML escaped, forms, frames and images removed. -->
@@ -183,7 +202,15 @@
       {:else if surface.kind === 'chart'}
         <SurfaceChart data={surface.data} />
       {:else if surface.kind === 'frame'}
-        <SurfaceFrame {surface} />
+        {#if nativeApp && !nativeFailed}
+          {#if Native}
+            <Native {surface} />
+          {:else}
+            <div class="loading">Loading…</div>
+          {/if}
+        {:else}
+          <SurfaceFrame {surface} />
+        {/if}
       {/if}
     </div>
 
@@ -288,6 +315,15 @@
     padding: 4px 8px;
     max-height: 40vh;
     overflow: auto;
+  }
+  /* A native app is a whole page's worth (an interview round): it gets the room its frame would. */
+  .body.app {
+    max-height: 70vh;
+    padding: 6px 10px;
+  }
+  .loading {
+    color: var(--fg-muted);
+    padding: 6px 0;
   }
   .md :global(p) {
     margin: 0.3em 0;
