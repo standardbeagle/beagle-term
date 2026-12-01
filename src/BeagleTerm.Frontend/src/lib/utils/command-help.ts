@@ -143,6 +143,16 @@ export function helpShows(help: CommandHelpAtCursor | null, view: CompletionView
   return false;
 }
 
+/**
+ * What an Escape on the popup still hides after an edit. The dismissal is for the line being
+ * typed: an emptied line (submitted, cleared, Ctrl+C) ends it, so the next time the command is
+ * typed it is described again. Kept, it hid the popup for that command for the rest of the
+ * session, until a reply named a different one.
+ */
+export function dismissalAfterEdit(dismissedFor: string | null, line: string): string | null {
+  return line.trim() ? dismissedFor : null;
+}
+
 /** Same answer, same popup: lets a reply that changes nothing skip the repaint. */
 export function sameHelp(a: CommandHelpAtCursor | null, b: CommandHelpAtCursor | null): boolean {
   if (a === b) return true;

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
-  import { onMount, tick, flushSync, getContext } from 'svelte';
+  import { onMount, tick, flushSync, getContext, untrack } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
@@ -11,7 +11,7 @@
   import { getSlashCommandCompletions } from '$lib/utils/ai-commands';
   import { computePhantomSuffix } from '$lib/utils/phantom-text';
   import { fetchCommandHelp } from '$lib/stores/command-help';
-  import { helpMode, helpShows, sameHelp } from '$lib/utils/command-help';
+  import { dismissalAfterEdit, helpMode, helpShows, sameHelp } from '$lib/utils/command-help';
   import type { CommandHelpAtCursor } from '$lib/types/command-help';
   import CommandHelpPopup from './CommandHelpPopup.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
@@ -243,7 +243,9 @@
 
   // A submitted or cleared line has no command under the caret.
   $effect(() => {
-    if (!desktopStore.inputBuffer.trim() && commandHelp) clearCommandHelp();
+    const line = desktopStore.inputBuffer;
+    if (!line.trim() && commandHelp) clearCommandHelp();
+    helpDismissedFor = dismissalAfterEdit(untrack(() => helpDismissedFor), line);
   });
 
   // The popup measures for itself, like the list: the bar can sit at the top of the window

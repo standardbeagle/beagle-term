@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { CommandHelpAtCursor, CommandHelpInfo, ParameterHelp } from '$lib/types/command-help';
 import {
   currentParameter,
+  dismissalAfterEdit,
   helpMode,
   helpShows,
   orderedSets,
@@ -158,5 +159,14 @@ describe('helpMode / helpShows', () => {
 
   it('keeps the old popup for a daemon that does not say where the caret is', () => {
     expect(helpMode(at({ positionalIndex: 0 }))).toBe('command');
+  });
+});
+
+describe('dismissalAfterEdit', () => {
+  it('keeps an Escape for the line being typed, and ends it with the line', () => {
+    expect(dismissalAfterEdit('Get-ChildItem', 'Get-ChildItem -Pa')).toBe('Get-ChildItem');
+    expect(dismissalAfterEdit('Get-ChildItem', '')).toBeNull();
+    expect(dismissalAfterEdit('Get-ChildItem', '   ')).toBeNull();
+    expect(dismissalAfterEdit(null, 'Get-ChildItem')).toBeNull();
   });
 });
