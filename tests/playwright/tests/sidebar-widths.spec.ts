@@ -118,7 +118,8 @@ test.describe('rail widths', () => {
     await setRailWidth(page, RAIL_DEFAULT);
     await page.evaluate(() => document.documentElement.style.setProperty('--font-size', '16px'));
     try {
-      expect(await overflows(page, true)).toEqual([]);
+      // The lens header re-measures on a ResizeObserver and a frame: the font change lands first.
+      await expect.poll(() => overflows(page, true)).toEqual([]);
       expect(await metaLineFaults(page)).toEqual([]);
     } finally {
       await page.evaluate(() => document.documentElement.style.removeProperty('--font-size'));
