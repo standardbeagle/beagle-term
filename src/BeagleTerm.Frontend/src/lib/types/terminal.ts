@@ -145,6 +145,8 @@ export interface ObjectData {
   columns?: ColumnDef[];
   columnValues?: string[];
   actions?: ObjectActionDef[];
+  /** Set when the daemon sent the row reduced (it was over its per-row cap): the row's original JSON size. */
+  truncated?: number;
 }
 
 export interface HistoryEntry {

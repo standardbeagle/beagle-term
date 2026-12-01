@@ -235,6 +235,25 @@ describe('sm:* execution pipeline handlers', () => {
       .toEqual([1, 2, 3, 'text', 4]);
   });
 
+  /** The batch's shared lists (ObjectRowFrames) are back on every row before the block sees it. */
+  it("sm:objects puts each row's shared columns and actions back", () => {
+    const executionId = 'exec-shared';
+    wireExecution(executionId);
+    const cols = [{ name: 'Name', label: 'Name' }];
+    const file = [{ icon: 'v', label: 'View', title: 'View', actionType: 'view', value: '{FullPath}' }];
+    const dir = [{ icon: 'c', label: 'CD', title: 'CD', actionType: 'execute', value: 'Set-Location' }];
+    emit('sm:objects', {
+      sessionId: 'sm-1', executionId,
+      columnSets: [cols], actionSets: [file, dir], columnsRef: [0, 0, -1], actionsRef: [0, 1, -1],
+      data: [{ n: 1 }, { n: 2 }, { n: 3, columns: [{ name: 'Own', label: 'Own' }], actions: [] }]
+    });
+    pumpAnimationFrame();
+
+    const rows = getExecution(executionId)!.outputs.map((o) => (o.type === 'object' ? o.data : null));
+    expect(rows.map((r) => r?.columns)).toEqual([cols, cols, [{ name: 'Own', label: 'Own' }]]);
+    expect(rows.map((r) => r?.actions)).toEqual([file, dir, []]);
+  });
+
   it('sm:terminal shows the command\'s terminal inline, attached to the daemon process', () => {
     const executionId = 'exec-term';
     wireExecution(executionId);
@@ -862,12 +881,17 @@ describe('sm:exec:started handler', () => {
     const { ctx, actions } = setup();
     actions.execute('ls');
 
-    emit('sm:objects', { sessionId: 'sm-1', executionId: 'server-exec-early', data: [{ n: 1 }, { n: 2 }] });
+    const cols = [{ name: 'Name', label: 'Name' }];
+    emit('sm:objects', {
+      sessionId: 'sm-1', executionId: 'server-exec-early', data: [{ n: 1 }, { n: 2 }],
+      columnSets: [cols], actionSets: [[]], columnsRef: [0, 0], actionsRef: [0, 0]
+    });
     emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'server-exec-early' });
     pumpAnimationFrame();
 
     const exec = ctx.processStates.get(processId)!.executions.find((e) => e.id === 'server-exec-early')!;
     expect(exec.outputs.map((o) => o.type === 'object' && (o.data as unknown as { n: number }).n)).toEqual([1, 2]);
+    expect(exec.outputs.map((o) => o.type === 'object' && o.data.columns)).toEqual([cols, cols]);
   });
 
   it('remaps pending execution to server executionId', () => {

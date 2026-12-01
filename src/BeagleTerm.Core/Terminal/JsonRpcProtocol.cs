@@ -16,6 +16,9 @@ public static class JsonRpcProtocol
         WriteIndented = false
     };
 
+    /// <summary>The options every frame is written with, for a caller that writes a frame by hand (ObjectRowFrames).</summary>
+    internal static JsonSerializerOptions SerializerOptions => JsonOptions;
+
     // Standard JSON-RPC 2.0 error codes
     public const int ParseError = -32700;
     public const int InvalidRequest = -32600;

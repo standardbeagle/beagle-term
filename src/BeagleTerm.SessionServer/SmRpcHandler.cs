@@ -648,8 +648,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         var record = new SmExecutionRecord(sessionId, execCts);
         if (objectBatches)
         {
-            record.Rows = new ObjectRowBatch(record, rows => _ = sm.SendNotificationAsync(
-                JsonRpcProtocol.SerializeNotification("sm.objects", new { sessionId, executionId, data = rows })));
+            record.Rows = new ObjectRowBatch(record, sessionId, executionId, frame => _ = sm.SendNotificationAsync(frame));
         }
         _runningExecutions.TryAdd(executionId, record);
 
@@ -1104,12 +1103,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                                 rows.AddLocked(s.obj);
                                 return;
                             }
-                            _ = s.sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.object", new
-                            {
-                                s.sessionId,
-                                s.executionId,
-                                data = s.obj
-                            }));
+                            _ = s.sm.SendNotificationAsync(ObjectRowFrames.Single(s.sessionId, s.executionId, s.obj));
                         }),
                         error => record.TryReport((console, sm, sessionId, executionId, record, error: Secrets.SecretText.Redact(error)), static s =>
                         {

@@ -38,7 +38,20 @@ interface Measure {
   rowsMs: number;
   /** Enter → the prompt is idle again. */
   doneMs: number;
+  /** Enter → first / last row frame, and the completion frame, as the page's socket received them. Rows that land
+   * long before the summary says so are the page's cost; rows that trickle in are the daemon's (or the producer's). */
+  firstRowFrameMs: number;
+  lastRowFrameMs: number;
+  completeFrameMs: number;
+  /** Main-thread long tasks (>50ms) between Enter and the summary: what rendering the rows cost the page. */
+  longTasks: { n: number; totalMs: number; maxMs: number };
   frames: Record<string, { n: number; bytes: number }>;
+}
+
+/** Frame arrival times by type, relative to `t0` (set at Enter). */
+interface Wire {
+  frames: Record<string, { n: number; bytes: number; firstAt: number; lastAt: number }>;
+  t0: number;
 }
 
 const results: Measure[] = [];
@@ -52,35 +65,70 @@ async function makeDirectory(page: Page, n: number): Promise<void> {
     `Set-Location $d`);
 }
 
-async function measureLs(page: Page, transport: string, n: number, frames: Record<string, { n: number; bytes: number }>) {
+/** Collects the page's long tasks into `window.__lsLongTasks` (added before the app loads). */
+function instrument() {
+  const w = window as unknown as { __lsLongTasks: number[] };
+  w.__lsLongTasks = [];
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) w.__lsLongTasks.push(e.duration);
+    }).observe({ type: "longtask" });
+  } catch {
+    /* no longtask support: reported as zero */
+  }
+}
+
+async function measureLs(page: Page, transport: string, n: number, wire: Wire) {
   await makeDirectory(page, n);
+  const frames = wire.frames;
   for (const k of Object.keys(frames)) delete frames[k];
+  await page.evaluate(() => { (window as unknown as { __lsLongTasks: number[] }).__lsLongTasks.length = 0; });
 
   const summaries = page.locator(`${active}[data-testid="file-listing-summary"]`);
   const before = await summaries.count();
   const ta = textarea(page);
   await ta.fill("ls");
   const t0 = Date.now();
+  wire.t0 = t0;
   await ta.press("Enter");
   const summary = summaries.nth(before);
   // FileListing prints the bare count: `<b>10000</b> files`.
   await expect(summary).toContainText(`${n} files`, { timeout: 300_000 });
   const rowsMs = Date.now() - t0;
+  const tasks = await page.evaluate(() => (window as unknown as { __lsLongTasks: number[] }).__lsLongTasks.slice());
   await expect(ta).toHaveAttribute("placeholder", /Enter command/, { timeout: 300_000 });
   const doneMs = Date.now() - t0;
   await expect(page.locator(`${active}.error-message`)).toHaveCount(0);
-  results.push({ transport, entries: n, rowsMs, doneMs, frames: { ...frames } });
+  const rowFrames = frames["sm:objects"] ?? frames["sm:object"];
+  results.push({
+    transport, entries: n, rowsMs, doneMs,
+    firstRowFrameMs: rowFrames?.firstAt ?? -1,
+    lastRowFrameMs: rowFrames?.lastAt ?? -1,
+    completeFrameMs: frames["sm:complete"]?.lastAt ?? -1,
+    longTasks: {
+      n: tasks.length,
+      totalMs: Math.round(tasks.reduce((a, b) => a + b, 0)),
+      maxMs: Math.round(tasks.reduce((a, b) => Math.max(a, b), 0)),
+    },
+    frames: Object.fromEntries(Object.entries(frames).map(([k, v]) => [k, { n: v.n, bytes: v.bytes }])),
+  });
 }
 
 function report(): string {
-  const lines = ["ls of a large directory (Enter → every row listed / prompt idle)", ""];
+  const lines = [
+    "ls of a large directory, ms from Enter: first/last row frame and completion frame at the page's socket,",
+    "every row listed (summary), prompt idle; page long tasks while listing (n/total/max ms); wire frames by type",
+    "",
+  ];
   for (const r of results) {
     const wire = Object.entries(r.frames)
       .filter(([t]) => t.startsWith("sm:"))
       .map(([t, s]) => `${t}=${s.n}/${Math.round(s.bytes / 1024)}KB`)
       .join(" ");
-    lines.push(`${r.transport.padEnd(6)} ${String(r.entries).padStart(6)} entries  rows ${String(r.rowsMs).padStart(6)}ms` +
-      `  done ${String(r.doneMs).padStart(6)}ms  ${wire}`);
+    const ms = (v: number) => String(v).padStart(6);
+    lines.push(`${r.transport.padEnd(6)} ${String(r.entries).padStart(6)}  rowFrames ${ms(r.firstRowFrameMs)}..${ms(r.lastRowFrameMs)}` +
+      `  complete ${ms(r.completeFrameMs)}  listed ${ms(r.rowsMs)}  idle ${ms(r.doneMs)}` +
+      `  longtasks ${r.longTasks.n}/${r.longTasks.totalMs}/${r.longTasks.maxMs}  ${wire}`);
   }
   return lines.join("\n");
 }
@@ -98,18 +146,21 @@ test.describe("ls listing performance", () => {
   });
 
   async function run(page: Page, transport: string, open: () => Promise<void>) {
-    const frames: Record<string, { n: number; bytes: number }> = {};
+    await page.addInitScript(instrument);
+    const wire: Wire = { frames: {}, t0: Date.now() };
     page.on("websocket", (ws) => {
       ws.on("framereceived", ({ payload }) => {
+        const at = Date.now() - wire.t0;
         const text = typeof payload === "string" ? payload : payload.toString("utf8");
         const type = /"type"\s*:\s*"([^"]+)"/.exec(text.slice(0, 200))?.[1] ?? "?";
-        const slot = (frames[type] ??= { n: 0, bytes: 0 });
+        const slot = (wire.frames[type] ??= { n: 0, bytes: 0, firstAt: at, lastAt: at });
         slot.n++;
         slot.bytes += text.length;
+        slot.lastAt = at;
       });
     });
     await open();
-    for (const n of SIZES) await measureLs(page, transport, n, frames);
+    for (const n of SIZES) await measureLs(page, transport, n, wire);
   }
 
   test("local", async ({ page }) => {

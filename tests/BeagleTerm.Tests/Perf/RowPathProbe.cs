@@ -31,6 +31,7 @@ namespace BeagleTerm.Tests.Perf;
 public sealed class RowPathProbe : IAsyncLifetime
 {
     private static readonly TimeSpan Bound = TimeSpan.FromMinutes(5);
+    private static bool s_warmed;
 
     private readonly ITestOutputHelper _out;
     private readonly ConcurrentDictionary<string, SessionManagerInstance> _managers = new();
@@ -105,19 +106,45 @@ public sealed class RowPathProbe : IAsyncLifetime
             Console.WriteLine($"ROWBENCH workload=ls-only rows={rows} producerMs={only}");
         }
 
+        // Twice: the first pass of whichever case runs first pays the process's JIT and the converters' warm-up, which
+        // read as the cost of that case's mode. The modes alternate over four passes; compare passes 3 and 4.
+        for (var pass = 1; pass <= 4; pass++)
+        {
+        var mode = pass % 2 == 1 ? batches : !batches;
+        if (!s_warmed)
+        {
+            // Once per process, both modes, before anything is measured: tiered JIT otherwise favours whichever cases
+            // run late (the order is xUnit's), which read as a difference between the modes.
+            await RunToCompletion(client, wire, sessionId,
+                "$global:__warm = foreach ($i in 1..10000) { $o = [pscustomobject]@{ Name = \"w$i\"; FullPath = \"/w/$i\"; " +
+                "IsDirectory = $false; IsSymlink = $false; SizeBytes = [long]$i; Permissions = '-rw-r--r--'; LinkCount = 1; " +
+                "Owner = 'b'; Group = 'b'; LastModified = [datetime]'2026-11-30'; AccessTime = [datetime]'2026-11-30'; " +
+                "BirthTime = [datetime]'2026-11-30'; BashText = '' }; $o.PSObject.TypeNames.Insert(0, 'PsBash.LsEntry'); $o }; $null",
+                bashMode: false);
+            for (var w = 0; w < 3; w++)
+                foreach (var warmMode in new[] { false, true })
+                {
+                    wire.Reset();
+                    var warmId = await Exec(client, wire, sessionId, "$global:__warm", false, warmMode);
+                    await wire.Complete(warmId).WaitAsync(Bound);
+                }
+            s_warmed = true;
+        }
+
         wire.Reset();
         var start = Stopwatch.GetTimestamp();
-        var executionId = await Exec(client, wire, sessionId, command, bashMode, batches);
+        var executionId = await Exec(client, wire, sessionId, command, bashMode, mode);
         await wire.Complete(executionId).WaitAsync(Bound);
         var end = Stopwatch.GetTimestamp();
 
         Assert.Equal(rows, wire.Rows);
-        var line = $"ROWBENCH workload={workload} rows={rows} batches={batches} " +
+        var line = $"ROWBENCH workload={workload} rows={rows} batches={mode} pass={pass} " +
                    $"firstRowMs={Ms(start, wire.FirstRowAt):F0} lastRowMs={Ms(start, wire.LastRowAt):F0} " +
                    $"completeMs={Ms(start, end):F0} rowFrames={wire.RowFrames} wireKB={wire.Bytes / 1024} " +
                    $"perRowUs={Ms(start, wire.LastRowAt) * 1000 / rows:F1}";
         _out.WriteLine(line);
         Console.WriteLine(line);
+        }
     }
 
     private static double Ms(long from, long to) => to == 0 ? -1 : Stopwatch.GetElapsedTime(from, to).TotalMilliseconds;
@@ -228,6 +255,19 @@ public sealed class RowPathProbe : IAsyncLifetime
             }
         }
 
+        private static readonly byte[] ActionsRef = Encoding.UTF8.GetBytes("\"actionsRef\":[");
+
+        /// <summary>Rows in an sm.objects frame, from its <c>actionsRef</c> array (one number per row); -1 if absent.</summary>
+        private static int CountRefs(ReadOnlySpan<byte> frame)
+        {
+            var at = frame.IndexOf(ActionsRef);
+            if (at < 0) return -1;
+            var rest = frame[(at + ActionsRef.Length)..];
+            var end = rest.IndexOf((byte)']');
+            if (end <= 0) return 0;
+            return rest[..end].Count((byte)',') + 1;
+        }
+
         private void Frame(ReadOnlySpan<byte> frame)
         {
             if (frame.Length == 0) return;
@@ -235,6 +275,13 @@ public sealed class RowPathProbe : IAsyncLifetime
             if (head.IndexOf(RowMethod) >= 0)
             {
                 Row(1);
+                return;
+            }
+            if (head.IndexOf(BatchMethod) >= 0 && CountRefs(frame) is int n and >= 0)
+            {
+                // Counted from the row refs without parsing the frame: the probe reads on the daemon's write path,
+                // and a full parse there charged the batch for the reader's work (per-row frames are not parsed).
+                Row(n);
                 return;
             }
             using var doc = JsonDocument.Parse(frame.ToArray());
