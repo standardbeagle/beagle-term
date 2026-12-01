@@ -24,6 +24,7 @@ import {
   cmEditor,
   cmContent,
   isWindows,
+  activeTab,
 } from '../fixtures';
 
 /**
@@ -77,6 +78,14 @@ test.describe('slash commands from WSL session', () => {
       return;
     }
     await resetAppState(wslPage);
+    // resetAppState keeps the FIRST tab and closes the rest. Desktops belong to their hosts and
+    // every window lists them all, so when the worker's local page has a Desktop 1 on this
+    // computer, that is the first tab here too and the WSL desktop is the one closed — and the
+    // test then ran /claude on the local shell ("Closed \"Desktop 2\"", a local status bar).
+    // A tab with no connection badge is local: bring the WSL desktop back the way it came.
+    if ((await activeTab(wslPage).locator('.connection-badge').count()) === 0) {
+      await waitForSession(wslPage, `/?auto-session=${encodeURIComponent(`wsl://${distro}`)}`);
+    }
   });
 
   // The Claude mock cannot reach a WSL-hosted session server (see checkWslClaudeCli), so
