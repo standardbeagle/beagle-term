@@ -39,7 +39,9 @@ test('a split shows both terminals, and a click moves the input between them', a
   await expect(page.getByTestId('pane-main')).not.toContainText('RIGHT_MARK');
 
   // The foreground (where the second process was typed) is the right pane; click the left one.
-  await page.getByTestId('pane-main').click({ position: { x: 10, y: 10 } });
+  // An unfocused pane may be drawn as a glance (live panes, 4f9d61ef): its blocks stay mounted but
+  // hidden, so the click goes to the pane's column, which is what takes the pointer.
+  await page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-main') }).click({ position: { x: 10, y: 10 } });
   await expect(page.getByTestId('pane-main')).toHaveClass(/focused/);
   await runCommand(page, 'echo LEFT_AGAIN');
   await expect(page.getByTestId('pane-main')).toContainText('LEFT_AGAIN');

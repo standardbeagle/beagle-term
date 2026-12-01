@@ -122,6 +122,14 @@ test('a finished block keeps its exit-status bars when its process is switched a
   await expect(ok).toHaveCount(1);
 
   // A second process on this desktop becomes the foreground; the first one's blocks unmount.
+  // The rail unfolds a desktop by itself only on the crossing from one process to two, and
+  // starts folded after a reload; a desktop that already holds several shows no rows to count.
+  const folded = page.locator('[role="treeitem"][aria-selected="true"][aria-expanded="false"]');
+  if (await folded.count()) {
+    await folded.first().focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('[role="treeitem"][aria-selected="true"][aria-expanded="true"]')).toHaveCount(1, { timeout: 5_000 });
+  }
   const processTabs = page.locator('.children[data-active] [data-testid="process-row"]');
   const before = Math.max(1, await processTabs.count());
   await textarea(page).focus(); // the exited terminal would swallow the chord

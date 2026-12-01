@@ -95,6 +95,44 @@ public sealed class DaemonDesktopBackendTests
         Assert.Equal(hostHasATab, ids.Contains("far"));
     }
 
+    /// <summary>
+    /// The test reset (closeAllSessions) forgets the desktops on every host this backend listed, not
+    /// only this computer's: restore makes a tab only when no host has one, so a remote desktop left
+    /// by an earlier spec came back as the reset page's only tab and its "local" commands ran there.
+    /// A host that refuses is skipped, never a failed reset.
+    /// </summary>
+    [Fact]
+    public async Task Clear_ForgetsTheDesktopsOfEveryListedHost()
+    {
+        var (backend, local, remote) = Make();
+        local.DesktopsJson = $"[{Desktop("near")}]";
+        remote.DesktopsJson = $"[{Desktop("far")}]";
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@host:22");
+
+        await backend.ClearAsync();
+
+        var shutdown = remote.Calls.Single(c => c.Method == "desktop.shutdown").Args;
+        Assert.Equal("far", shutdown.GetProperty("id").GetString());
+        Assert.True(shutdown.GetProperty("force").GetBoolean());
+        Assert.Contains(local.Calls, c => c.Method == "desktop.shutdown" && c.Args.GetProperty("id").GetString() == "near");
+        Assert.Equal((0, 0, 0), backend.RoutingCounts);
+    }
+
+    [Fact]
+    public async Task Clear_SkipsAHostThatRefuses()
+    {
+        var (backend, local, remote) = Make();
+        remote.DesktopsJson = $"[{Desktop("far")}]";
+        await backend.GetLayoutAsync("workspace://me@host:22");
+        remote.Reply = m => m == "desktop.list" ? new JsonRpcResponse(1, null, new JsonRpcError(-32000, "no")) : null;
+
+        await backend.ClearAsync();
+
+        Assert.Contains(local.Calls, c => c.Method == "desktop.list");
+        Assert.Equal((0, 0, 0), backend.RoutingCounts);
+    }
+
     [Fact]
     public async Task AnotherHost_IsOnlyAsked_NeverGivenADesktop()
     {

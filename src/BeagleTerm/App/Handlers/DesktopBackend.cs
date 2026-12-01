@@ -510,12 +510,33 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
 
     public async Task ClearAsync()
     {
-        // Forget this computer's daemon's desktops one by one, through the same RPC a user's
+        // Forget each host's daemon's desktops one by one, through the same RPC a user's
         // shutdown ends in — there is deliberately no wholesale-wipe RPC on a daemon.
         // Rows only (force): a test reset has already ended the sessions its own way, and must not
         // be refused over a record on a host it cannot verify.
         foreach (var d in await ListAsync(null).ConfigureAwait(false))
             await CallAsync(null, "desktop.shutdown", new { id = d.Id, force = true }).ConfigureAwait(false);
+
+        // And every other host this backend has listed a desktop on. Restore makes a tab only when
+        // NO host has one (bd8edec2), so a remote desktop an earlier spec left — an SSH or WSL
+        // `?auto-session=` page that was closed, not shut down — came back as the reset page's
+        // ONLY tab, and the "local" page ran its next /acp on that host. A reset is "the next page
+        // starts from one local desktop"; a host that cannot be reached is logged and skipped
+        // (bounded by the listing budget), never a reason to fail the reset.
+        var hosts = _rows.Values.Select(r => r.Host).Concat(_desktopHost.Values)
+            .Where(h => h is not null).Distinct(StringComparer.Ordinal).ToList();
+        foreach (var host in hosts)
+        {
+            try
+            {
+                foreach (var d in await ListAsync(host).ConfigureAwait(false))
+                    await CallAsync(host, "desktop.shutdown", new { id = d.Id, force = true }, _listBudget).ConfigureAwait(false);
+            }
+            catch (DesktopHostException ex)
+            {
+                DiagnosticLog.Log($"[DaemonDesktopBackend] reset: could not forget the desktops on {host}: {ex.Message}");
+            }
+        }
         _desktopHost.Clear(); _processHost.Clear(); _attachmentHost.Clear();
         _processDesktop.Clear(); _attachmentDesktop.Clear(); _rows.Clear();
         _activeId = null;

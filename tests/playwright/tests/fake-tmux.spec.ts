@@ -116,7 +116,8 @@ test.describe('fake tmux: a terminal is a tmux pane', () => {
       await expect(processTabs(page), 'the new pane did not become a tile on the leader\'s desktop')
         .toHaveCount(withLeader + 1, { timeout: 30_000 });
       // The leader keeps the focus (the teammate opens beside it, not over it)...
-      await expect(processTabs(page).nth(leaderIndex)).toHaveClass(/foreground/, { timeout: 10_000 });
+      // (A rail row says it is in front with data-foreground; it has never carried an `active` class.)
+      await expect(processTabs(page).nth(leaderIndex)).toHaveAttribute('data-foreground', 'true', { timeout: 10_000 });
       // ...and the teammate is visible beside it, live: its own prompt.
       await expect(terminals(page)).toHaveCount(2, { timeout: 30_000 });
       await expect.poll(async () => (await readTerminals(page)).filter((t) => /PS [^\n]*>/.test(t)).length, {
@@ -199,10 +200,15 @@ test.describe('fake tmux: windows are desktops, and panes tile', () => {
       await typeIn(page, leader,
         `tmux new-window -n ${window} "pwsh -NoLogo -NoProfile -NoExit -Command Write-Output pane-lead-${token}"; ${splits}; `
         + `tmux select-layout -t ${window} tiled; "layout=$LASTEXITCODE"`);
-      await expect.poll(() => allText(page), { timeout: 60_000, message: 'the script did not finish' }).toMatch(/layout=0/);
-
       // A desktop appeared for the window (active if the window had focus, lit otherwise).
       await expect(tabs(page)).toHaveCount(desktopsBefore + 1, { timeout: 30_000 });
+
+      // tmux new-window without -d selects the new window, and a window is a desktop, so the
+      // window's desktop can come to the front while the script is still running in the leader:
+      // the script's last line is read on the leader's own desktop (the first, as at the end).
+      await tabs(page).first().click();
+      await expect(tabs(page).first()).toHaveClass(/active/, { timeout: 10_000 });
+      await expect.poll(() => allText(page), { timeout: 60_000, message: 'the script did not finish' }).toMatch(/layout=0/);
       const fleetTab = tabs(page).filter({ hasText: window });
       await expect(fleetTab).toHaveCount(1, { timeout: 15_000 });
       await fleetTab.click();

@@ -26,6 +26,39 @@ public class BashTranspileStaticTests
         Assert.Equal(expected, PowerShellHost.TranspileBashStatic(command));
     }
 
+    /// <summary>
+    /// PsBash 0.15 appends a signal poll (<c>Invoke-BashPendingSignals</c>) after every statement, and
+    /// counting it as a translation sent PowerShell lines through the transpiler: on every host
+    /// <c>$PSVersionTable.OS</c> failed with "The term '.OS' is not recognized", and a
+    /// <c>Start-Process … ; 'started'</c> line could not start its program.
+    /// </summary>
+    [Theory]
+    [InlineData("$PSVersionTable.OS")]
+    [InlineData("$x = 1; \"v=$x\"")]
+    [InlineData("Start-Process -FilePath python3 -ArgumentList '-m','http.server','18440'; Start-Sleep -Seconds 2; 'started'")]
+    public void APowerShellLine_IsNotTranspiled_BecauseOfTheSignalPoll(string command)
+    {
+        Assert.Null(PowerShellHost.TranspileBashStatic(command));
+    }
+
+    [Theory]
+    [InlineData("if ([PsBash.Cmdlets.ShellSignalPoll]::Pending) { Invoke-BashPendingSignals }", false)]
+    [InlineData("& 'started'; if ([PsBash.Cmdlets.ShellSignalPoll]::Pending) { Invoke-BashPendingSignals }", false)]
+    [InlineData("Invoke-BashLs /tmp; if ([PsBash.Cmdlets.ShellSignalPoll]::Pending) { Invoke-BashPendingSignals }", true)]
+    [InlineData("Invoke-BashEcho hi | Invoke-BashGrep h", true)]
+    public void TheSignalPoll_IsNotATranslation(string transpiled, bool genuine)
+    {
+        Assert.Equal(genuine, PowerShellHost.IsGenuineBashTranspilation(transpiled));
+    }
+
+    [Theory]
+    [InlineData("ls /tmp; echo hi")]
+    [InlineData("echo hi | grep h")]
+    public void ABashLine_IsStillTranspiled(string command)
+    {
+        Assert.Contains("Invoke-Bash", PowerShellHost.TranspileBashStatic(command));
+    }
+
     [Theory]
     [InlineData("ls | Select-String foo")]
     [InlineData("ls | Out-File listing.txt")]

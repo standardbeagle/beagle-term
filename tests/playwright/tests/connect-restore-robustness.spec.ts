@@ -208,7 +208,12 @@ test.describe('restore robustness', () => {
       await waitForLayoutSave(page, 'pty', 'claude');
 
       await page.goto('/');
-      await waitForRestoredSession(page);
+      // The chat was in front at the reload, and a chat is a desktop process (90a4a139): it comes
+      // back in front, so the hidden command input reads "A chat is in front", never "Enter
+      // command". Waiting for the latter waited for something restore must not do.
+      await expect(textarea(page)).toHaveAttribute('placeholder', /A chat is in front|Enter command/, {
+        timeout: 45_000,
+      });
 
       // Both surfaces, once each.
       await expect(claudeChat(page), 'the Claude panel did not reopen').toHaveCount(1, {
@@ -225,6 +230,9 @@ test.describe('restore robustness', () => {
         chatMessages(page),
         'the reattached chat is empty — the pipes transcript was not replayed'
       ).toContainText(`Echo: ${chatMarker}`, { timeout: 30_000 });
+      // The shell's tab brings the terminal back in front, still live under the chat.
+      await page.locator('.children[data-active] [data-testid="process-row"][data-process-type="powershell"]').click();
+      await waitForRestoredSession(page);
       await expect.poll(() => readXtermContent(page), { timeout: 30_000 }).toContain(ptyMarker);
     } finally {
       await context.close();
