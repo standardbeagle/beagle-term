@@ -102,8 +102,21 @@ test.describe("output path performance", () => {
     const { ctx, page, wire } = await fresh(browser);
     const n = Math.min(N, 5000);
     try {
+      // A big table is windowed (only the rows near the viewport are in the DOM), so "shown" is its first row and the
+      // last one is proven reachable afterwards by scrolling the output to the end.
       await measureCommand(page, wire, `objects-${n}`,
-        `1..${n} | ForEach-Object { [pscustomobject]@{ Id = $_; Name = "item$_"; Size = $_ * 3; Kind = 'perf' } }`, `item${n}`);
+        `1..${n} | ForEach-Object { [pscustomobject]@{ Id = $_; Name = "item$_"; Size = $_ * 3; Kind = 'perf' } }`, "item1",
+        "shown = first row; then scrolled to the end");
+      const t1 = Date.now();
+      await page.evaluate((sel) => {
+        const blocks = document.querySelectorAll(sel);
+        let p: HTMLElement | null = blocks[blocks.length - 1] as HTMLElement | null;
+        while (p && !/(auto|scroll|overlay)/.test(getComputedStyle(p).overflowY)) p = p.parentElement;
+        (p ?? document.scrollingElement as HTMLElement).scrollTop = 1e9;
+      }, lastBlock);
+      await waitForText(page, lastBlock, `item${n}`, "last", 15_000);
+      const row = rows[rows.length - 1];
+      row.note = `${row.note ?? ""}; last row ${Date.now() - t1}ms after scrolling to the end`;
     } finally { await ctx.close(); }
   });
 
