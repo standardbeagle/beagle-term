@@ -216,6 +216,10 @@ function Stop-LaneStacks {
     foreach ($l in @(1..3 | ForEach-Object { Get-E2eLane $_ })) {
         Stop-OwnTmanRun $l.BackendName
         Stop-OwnTmanRun $l.FrontendName
+        # As in Confirm-Frontend: killing the runner leaves vite's node holding the port (measured:
+        # every lane frontend outlived its run until this).
+        $left = Get-FrontendListener $l.FrontendPort
+        if ($left -and $left.CommandLine -like "*$frontendDir*") { Stop-Process -Id $left.Pid -Force -ErrorAction SilentlyContinue }
         if (Test-Path $dll) {
             $saved = $env:BEAGLETERM_INSTANCE, $env:UID
             try {
@@ -250,6 +254,9 @@ $serialSpecs = @{
     'tests/perf-pty-throughput.spec.ts'        = 'measures throughput'
     'tests/connection-timeout.spec.ts'         = 'waits out deadlines'
     'tests/stalled-requests.spec.ts'           = 'waits out deadlines'
+    # Measured, not inferred: both passed on one lane and failed at 2 and at 3 on basebox-win.
+    'tests/filetree.spec.ts'                   = 'waits on debounced file-watcher events (failed under lanes)'
+    'tests/pty-resize.spec.ts'                 = 'pwsh PTY prompt within 15s (failed under lanes)'
 }
 $serialPatterns = [ordered]@{
     'kills processes or resets a distro' = '@destructive|\bpkill\b|\btaskkill\b|Stop-Process|BEAGLE_E2E_DAEMON_RESTART|BEAGLE_E2E_FAIL_RESTORE'
