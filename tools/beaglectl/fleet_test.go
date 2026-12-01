@@ -1,0 +1,259 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeFleet answers fleet.* from a script: each method has a queue of replies (the last repeats),
+// and a reply starting with "!" is an RPC error whose data.reason is the rest.
+type fakeFleet struct {
+	mu      sync.Mutex
+	replies map[string][]string
+	calls   []string
+	params  []map[string]any
+}
+
+func (f *fakeFleet) Call(method string, params any) (json.RawMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, method)
+	raw, _ := json.Marshal(params)
+	var p map[string]any
+	_ = json.Unmarshal(raw, &p)
+	f.params = append(f.params, p)
+	q := f.replies[method]
+	if len(q) == 0 {
+		return json.RawMessage(`{}`), nil
+	}
+	r := q[0]
+	if len(q) > 1 {
+		f.replies[method] = q[1:]
+	}
+	if reason, ok := strings.CutPrefix(r, "!"); ok {
+		data, _ := json.Marshal(map[string]string{"reason": reason})
+		return nil, &RPCError{Code: -32602, Message: "refused: " + reason, Data: data}
+	}
+	return json.RawMessage(r), nil
+}
+
+func (f *fakeFleet) callsOf(method string) []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []map[string]any
+	for i, m := range f.calls {
+		if m == method {
+			out = append(out, f.params[i])
+		}
+	}
+	return out
+}
+
+func lease(id, state, resource string, pos int) string {
+	return `{"lease":{"id":"` + id + `","target":"e2e-windows","resource":"` + resource + `","state":"` + state +
+		`","position":` + itoa(pos) + `,"expiresAt":1764400000000,"holder":{"host":"local","processId":"p1"},"mine":true}}`
+}
+
+func newFleetCLI(f fleetConn) (*fleetCLI, *bytes.Buffer, *bytes.Buffer) {
+	var out, errOut bytes.Buffer
+	return &fleetCLI{c: f, out: &out, errOut: &errOut, now: time.Now, heartbeat: time.Hour,
+		runChild: func([]string, []string) int { return 0 }}, &out, &errOut
+}
+
+func TestFleetLease_Free_PrintsTheMachine_AndExtendsItToTheHold(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.lease": {lease("l1", "held", "basebox-win", 0)},
+		"fleet.renew": {lease("l1", "held", "basebox-win", 0)},
+	}}
+	cli, out, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"lease", "e2e-windows", "--reason", "e2e run", "--hold", "45m"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if strings.TrimSpace(out.String()) != "basebox-win" {
+		t.Fatalf("out %q", out)
+	}
+	req := f.callsOf("fleet.lease")[0]
+	if req["target"] != "e2e-windows" || req["reason"] != "e2e run" || req["ttlMs"] != float64(120000) {
+		t.Fatalf("lease params %v", req)
+	}
+	renew := f.callsOf("fleet.renew")[0]
+	if renew["leaseId"] != "l1" || renew["ttlMs"] != float64(45*60*1000) {
+		t.Fatalf("renew params %v", renew)
+	}
+	if !strings.Contains(errOut.String(), "beaglectl fleet renew l1") || !strings.Contains(errOut.String(), "beaglectl fleet release l1") {
+		t.Fatalf("no renew/release guidance: %s", errOut)
+	}
+}
+
+func TestFleetLease_Queued_WaitsByRenewing_ThenRunsTheCommand_AndReleases(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.lease": {lease("l2", "queued", "", 2)},
+		"fleet.renew": {lease("l2", "queued", "", 1), lease("l2", "held", "basebox2-win", 0)},
+	}}
+	cli, _, errOut := newFleetCLI(f)
+	var gotArgv, gotEnv []string
+	cli.runChild = func(argv, env []string) int { gotArgv, gotEnv = argv, env; return 3 }
+	if code := cli.run([]string{"lease", "e2e-windows", "--", "pwsh", "-File", "run-e2e.ps1"}); code != 3 {
+		t.Fatalf("exit %d (want the child's 3): %s", code, errOut)
+	}
+	renews := f.callsOf("fleet.renew")
+	if len(renews) != 2 || renews[0]["waitMs"] == nil || renews[0]["leaseId"] != "l2" {
+		t.Fatalf("renews %v", renews)
+	}
+	if strings.Join(gotArgv, " ") != "pwsh -File run-e2e.ps1" ||
+		strings.Join(gotEnv, " ") != "BEAGLE_FLEET_RESOURCE=basebox2-win BEAGLE_FLEET_LEASE=l2" {
+		t.Fatalf("child %v %v", gotArgv, gotEnv)
+	}
+	rel := f.callsOf("fleet.release")
+	if len(rel) != 1 || rel[0]["leaseId"] != "l2" {
+		t.Fatalf("release %v", rel)
+	}
+	if !strings.Contains(errOut.String(), "2nd in line") {
+		t.Fatalf("no queue position: %s", errOut)
+	}
+}
+
+func TestFleetLease_WaitRunsOut_GivesUpItsPlace_Exit124(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.lease": {lease("l3", "queued", "", 1)}}}
+	cli, _, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"lease", "basebox-win", "--wait", "0"}); code != 124 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if rel := f.callsOf("fleet.release"); len(rel) != 1 || rel[0]["leaseId"] != "l3" {
+		t.Fatalf("release %v", rel)
+	}
+	if len(f.callsOf("fleet.renew")) != 0 {
+		t.Fatal("--wait 0 waited")
+	}
+}
+
+func TestFleetLease_ARefusalIsTheDaemonsSentence(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.lease": {"!no-identity"}}}
+	cli, _, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"lease", "e2e-windows"}); code != 1 || !strings.Contains(errOut.String(), "refused: no-identity") {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+}
+
+func TestFleetKeepAlive_ALostLease_IsTakenAgainByTheMachinesName(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.renew": {"!not-found"},
+		"fleet.lease": {lease("l9", "held", "basebox-win", 0)},
+	}}
+	cli, _, errOut := newFleetCLI(f)
+	got := cli.keepAlive(fleetLease{ID: "l1", Resource: "basebox-win", State: "held"})
+	if got.ID != "l9" || f.callsOf("fleet.lease")[0]["target"] != "basebox-win" {
+		t.Fatalf("%+v %v", got, f.calls)
+	}
+	if !strings.Contains(errOut.String(), "held again as l9") {
+		t.Fatalf("not said: %s", errOut)
+	}
+}
+
+func TestFleetRelease_NoIdReleasesAllOfThisTerminals(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.release": {`{"released":[{"id":"l1","resource":"basebox-win"}]}`}}}
+	cli, out, _ := newFleetCLI(f)
+	if code := cli.run([]string{"release"}); code != 0 || f.params[0]["all"] != true {
+		t.Fatalf("exit %d params %v", code, f.params)
+	}
+	if !strings.Contains(out.String(), "released l1 (basebox-win)") {
+		t.Fatalf("out %q", out)
+	}
+	cli.run([]string{"release", "l7"})
+	if f.params[1]["leaseId"] != "l7" || f.params[1]["all"] != nil {
+		t.Fatalf("params %v", f.params[1])
+	}
+}
+
+func TestFleetStatus_ShowsHoldersAndTheQueue(t *testing.T) {
+	now := time.UnixMilli(1764400000000)
+	f := &fakeFleet{replies: map[string][]string{"fleet.status": {`{"owner":"desk","resources":[
+		{"name":"basebox-win","kind":"e2e-windows","capacity":1,"held":["l1"]},
+		{"name":"basebox2-win","kind":"e2e-windows","capacity":1,"held":[]}],
+		"leases":[{"id":"l1","state":"held","resource":"basebox-win","reason":"e2e","grantedAt":1764399940000,
+		  "holder":{"host":"beagle@buildhost3:22","processId":"p4","name":"claude"}},
+		 {"id":"l2","state":"queued","target":"basebox-win","position":1,"requestedAt":1764399990000,"mine":true,
+		  "holder":{"host":"local","processId":"p5","name":"codex"}}]}`}}}
+	cli, out, _ := newFleetCLI(f)
+	cli.now = func() time.Time { return now }
+	if code := cli.run([]string{"status"}); code != 0 {
+		t.Fatal(code)
+	}
+	s := out.String()
+	for _, want := range []string{"claude @beagle@buildhost3:22, 1m0s: e2e", "basebox2-win", "free", "waiting #1 for basebox-win: codex (you), 10s"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in:\n%s", want, s)
+		}
+	}
+}
+
+func TestFleetResources_AddRemove(t *testing.T) {
+	f := &fakeFleet{}
+	cli, _, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"resources", "add", "mac-mini", "--kind", "e2e-macos", "--capacity", "2"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if p := f.params[0]; f.calls[0] != "fleet.addResource" || p["name"] != "mac-mini" || p["kind"] != "e2e-macos" || p["capacity"] != float64(2) {
+		t.Fatalf("%v %v", f.calls, p)
+	}
+	if code := cli.run([]string{"resources", "add", "mac-mini"}); code != 1 {
+		t.Fatal("add without --kind was sent")
+	}
+	cli.run([]string{"resources", "remove", "mac-mini"})
+	if f.calls[len(f.calls)-1] != "fleet.removeResource" {
+		t.Fatal(f.calls)
+	}
+}
+
+func TestFleet_SendsTheCallerToken(t *testing.T) {
+	for _, m := range []string{"fleet.lease", "fleet.renew", "fleet.release", "fleet.status"} {
+		if !wantsCallerToken(m) {
+			t.Errorf("%s does not carry the terminal's token", m)
+		}
+	}
+}
+
+func TestFleetMCP_LeaseWaitsThenHolds_OrHandsBackTheQueuedLease(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.lease": {lease("l1", "queued", "", 1)},
+		"fleet.renew": {lease("l1", "held", "basebox-win", 0)},
+	}}
+	out, err := mcpFleetLease(f, map[string]any{"target": "e2e-windows", "wait_seconds": float64(30), "hold_minutes": float64(10)}, time.Now)
+	if err != nil || !strings.Contains(out, `"state":"held"`) || !strings.Contains(out, "is yours") {
+		t.Fatalf("%s %v", out, err)
+	}
+	renews := f.callsOf("fleet.renew")
+	if len(renews) != 2 || renews[1]["ttlMs"] != float64(10*60*1000) {
+		t.Fatalf("renews %v", renews)
+	}
+
+	f = &fakeFleet{replies: map[string][]string{"fleet.renew": {lease("l1", "queued", "", 2)}}}
+	out, err = mcpFleetLease(f, map[string]any{"lease_id": "l1", "wait_seconds": float64(0)}, time.Now)
+	if err != nil || !strings.Contains(out, "Still queued (2nd in line)") || len(f.callsOf("fleet.lease")) != 0 {
+		t.Fatalf("%s %v %v", out, err, f.calls)
+	}
+	if r := f.callsOf("fleet.renew"); len(r) != 1 || r[0]["waitMs"] != nil {
+		t.Fatalf("wait 0 waited: %v", r)
+	}
+}
+
+func TestFleetMCP_ToolsAreListed_AndNeverTakeAHost(t *testing.T) {
+	names := map[string]bool{}
+	for _, tool := range mcpTools() {
+		names[tool.Name] = true
+		if strings.HasPrefix(tool.Name, "fleet_") {
+			if _, ok := tool.InputSchema["properties"].(map[string]any)["host"]; ok {
+				t.Errorf("%s takes a host: a lease is held by this terminal, on its own daemon", tool.Name)
+			}
+		}
+	}
+	for _, n := range []string{"fleet_lease", "fleet_renew", "fleet_release", "fleet_status"} {
+		if !names[n] {
+			t.Errorf("%s not listed", n)
+		}
+	}
+}

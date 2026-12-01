@@ -274,7 +274,7 @@ var destructive = map[string]any{"destructiveHint": true}
 
 func mcpTools() []mcpTool {
 	return append(append(append(append(append(terminalMCPTools(), guiMCPTools()...), messagingMCPTools()...),
-		surfaceMCPTools()...), append(desktopMCPTools(), interviewMCPTools()...)...), append(eventsMCPTools(), uiMCPTool())...)
+		surfaceMCPTools()...), append(desktopMCPTools(), interviewMCPTools()...)...), append(append(eventsMCPTools(), fleetMCPTools()...), uiMCPTool())...)
 }
 
 func terminalMCPTools() []mcpTool {

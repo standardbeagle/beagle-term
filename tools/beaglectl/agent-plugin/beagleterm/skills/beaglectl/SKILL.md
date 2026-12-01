@@ -86,9 +86,11 @@ Inside BeagleTerm, also:
 - `beaglectl exec '<PowerShell>'` returns the window session's objects as JSON.
 - `beaglectl secret run OPENAI_API_KEY -- <cmd>` runs a command with a key the user stored in
   Settings > Secrets; `beaglectl secret list` says what this host holds. Never ask for a key.
+- `beaglectl fleet lease e2e-windows -- <cmd>` waits for a shared machine, holds it while the command runs
+  and releases it after; `beaglectl fleet status` shows who has which.
 - `beaglectl agents setup --agent claude|codex|opencode|gemini|copilot` registers all of this
   (skills and the MCP server) with an agent CLI; `beaglectl plugin install` does it for Claude Code.
 
 The beagleterm plugin splits this into focused skills: beagleterm-terminals,
-beagleterm-desktops, beagleterm-agent-teams, beagleterm-messaging, beagleterm-browser, beagleterm-operations, beagleterm-secrets,
+beagleterm-desktops, beagleterm-agent-teams, beagleterm-messaging, beagleterm-browser, beagleterm-operations, beagleterm-secrets, beagleterm-fleet,
 beagleterm-widgets and beagleterm-window.
