@@ -13,7 +13,8 @@
    *   nothing.
    * - Alt+Up / Alt+Down on a focused item moves it one place.
    *
-   * Placement maths is `utils/drag-sort.ts`. The order itself is the caller's: it passes `items`
+   * The press-to-drag gesture is `utils/pointer-drag.ts` (shared with the rail's desktop tree);
+   * placement maths is `utils/drag-sort.ts`. The order itself is the caller's: it passes `items`
    * in its order and stores what `onReorder` hands back.
    */
   import type { Snippet } from 'svelte';
@@ -21,6 +22,7 @@
   import { flip } from 'svelte/animate';
   import { cubicOut } from 'svelte/easing';
   import { dropIndex, moveBy, moveTo } from '$lib/utils/drag-sort';
+  import { SETTLE_MS, startPointerDrag } from '$lib/utils/pointer-drag';
 
   interface Props {
     items: readonly T[];
@@ -58,12 +60,6 @@
     label
   }: Props = $props();
 
-  const DRAG_SLOP_PX = 5;
-  const TOUCH_HOLD_MS = 280;
-  const TOUCH_CANCEL_PX = 10;
-  const SETTLE_MS = 220;
-  const INTERACTIVE = 'button, a, input, textarea, select, [contenteditable="true"], .xterm';
-
   let listEl = $state<HTMLElement | null>(null);
   let dragId = $state<string | null>(null);
   let dragOrder = $state<string[] | null>(null);
@@ -88,86 +84,47 @@
 
   function press(e: PointerEvent, id: string, fromHandle: boolean): void {
     if (!sortable || e.button > 0) return;
-    if (!fromHandle && (e.target as HTMLElement | null)?.closest(INTERACTIVE)) return;
     const slot = (e.currentTarget as HTMLElement).closest<HTMLElement>('.sortable-item');
     if (!slot) return;
-    endPending?.();
-    if (fromHandle) e.preventDefault();
-
-    const startX = e.clientX;
+    endPending?.(); // a press still in flight (a second pointer) is abandoned first
     const startY = e.clientY;
-    const pointerId = e.pointerId;
-    const touchHold = e.pointerType === 'touch' && !fromHandle;
-    let started = false;
     let startTop = 0;
-    let holdTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const begin = () => {
-      started = true;
-      startTop = slot.offsetTop;
-      dragId = id;
-      dragOrder = ids.slice();
-      dragDy = 0;
-      settlingId = null;
-      try { slot.setPointerCapture(pointerId); } catch { /* the pointer is already gone */ }
-      navigator.vibrate?.(8);
-    };
-
-    const onMove = (ev: PointerEvent) => {
-      if (ev.pointerId !== pointerId) return;
-      if (!started) {
-        const moved = Math.hypot(ev.clientX - startX, ev.clientY - startY);
-        if (touchHold) {
-          if (moved > TOUCH_CANCEL_PX) finish(false); // a swipe: let the list scroll
-          return;
+    const cancel = startPointerDrag(e, {
+      el: slot,
+      immediate: fromHandle,
+      onStart: () => {
+        startTop = slot.offsetTop;
+        dragId = id;
+        dragOrder = ids.slice();
+        dragDy = 0;
+        settlingId = null;
+      },
+      onMove: (ev) => {
+        if (!listEl || !dragOrder) return;
+        const mids = [...listEl.querySelectorAll<HTMLElement>(':scope > .sortable-item')]
+          .filter((el) => el !== slot)
+          .map((el) => el.offsetTop + el.offsetHeight / 2);
+        const top = startTop + (ev.clientY - startY);
+        const next = moveTo(dragOrder, id, dropIndex(mids, top + slot.offsetHeight / 2));
+        if (next.join('\u001f') !== dragOrder.join('\u001f')) {
+          dragOrder = next;
+          flushSync(); // lay the slot out in its new place before measuring the offset below
         }
-        if (moved < DRAG_SLOP_PX) return;
-        begin();
+        dragDy = top - slot.offsetTop;
+      },
+      onEnd: (commit) => {
+        endPending = null;
+        const order = dragOrder;
+        settlingId = id;
+        dragId = null;
+        dragOrder = null;
+        dragDy = 0;
+        if (commit && order && order.join('\u001f') !== ids.join('\u001f')) onReorder(order);
+        if (settleTimer) clearTimeout(settleTimer);
+        settleTimer = setTimeout(() => { settlingId = null; settleTimer = null; }, SETTLE_MS);
       }
-      ev.preventDefault();
-      if (!listEl || !dragOrder) return;
-      const mids = [...listEl.querySelectorAll<HTMLElement>(':scope > .sortable-item')]
-        .filter((el) => el !== slot)
-        .map((el) => el.offsetTop + el.offsetHeight / 2);
-      const top = startTop + (ev.clientY - startY);
-      const next = moveTo(dragOrder, id, dropIndex(mids, top + slot.offsetHeight / 2));
-      if (next.join('\u001f') !== dragOrder.join('\u001f')) {
-        dragOrder = next;
-        flushSync(); // lay the slot out in its new place before measuring the offset below
-      }
-      dragDy = top - slot.offsetTop;
-    };
-
-    const swallowClick = (ce: Event) => { ce.stopPropagation(); ce.preventDefault(); };
-
-    const finish = (commit: boolean) => {
-      if (holdTimer) clearTimeout(holdTimer);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onCancel);
-      endPending = null;
-      if (!started) return;
-      // The click that ends a drag is not a click on the item.
-      slot.addEventListener('click', swallowClick, { capture: true, once: true });
-      setTimeout(() => slot.removeEventListener('click', swallowClick, { capture: true }), 0);
-      const order = dragOrder;
-      settlingId = id;
-      dragId = null;
-      dragOrder = null;
-      dragDy = 0;
-      if (commit && order && order.join('\u001f') !== ids.join('\u001f')) onReorder(order);
-      if (settleTimer) clearTimeout(settleTimer);
-      settleTimer = setTimeout(() => { settlingId = null; settleTimer = null; }, SETTLE_MS);
-    };
-    const onUp = (ev: PointerEvent) => { if (ev.pointerId === pointerId) finish(true); };
-    const onCancel = (ev: PointerEvent) => { if (ev.pointerId === pointerId) finish(false); };
-
-    window.addEventListener('pointermove', onMove, { passive: false });
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onCancel);
-    endPending = () => finish(false);
-    if (fromHandle) begin();
-    else if (touchHold) holdTimer = setTimeout(() => { holdTimer = null; begin(); }, TOUCH_HOLD_MS);
+    });
+    if (cancel) endPending = cancel;
   }
 
   function keydown(e: KeyboardEvent, id: string): void {

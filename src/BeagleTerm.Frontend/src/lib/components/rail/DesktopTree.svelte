@@ -14,6 +14,10 @@
    * only desktop rows are `.tab` — `.tab-bar .tab` counts desktops.
    */
   import { flushSync, tick, untrack } from 'svelte';
+  import { flip } from 'svelte/animate';
+  import { cubicOut } from 'svelte/easing';
+  import { dropIndex, moveTo } from '$lib/utils/drag-sort';
+  import { DRAG_INTERACTIVE, SETTLE_MS, startPointerDrag } from '$lib/utils/pointer-drag';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -472,50 +476,157 @@
     return {};
   }
 
-  // --- Drag to reorder ---------------------------------------------------------------------------
+  // --- Dragging: desktops reorder, processes move to another desktop ---------------------------
+  //
+  // The press-to-drag gesture is the one SortableList uses (utils/pointer-drag.ts): a mouse or pen
+  // drags after a few pixels, a touch after a short hold, and a press on a row's own controls
+  // (chevron, more, close, the rename field) is never a drag. A tree is not a flat list — each
+  // desktop is a treeitem followed by its group of children, and both must stay in the tree's ARIA
+  // structure — so the tree lays its own rows out and shares the gesture and the placement maths
+  // (utils/drag-sort.ts) rather than the list component.
+  //
+  // - A desktop row drags its whole block (row + children); the others slide aside as it passes
+  //   their middles, and release sends ONE `desktop:reorder` (the daemon's LayoutService owns the
+  //   order). Ctrl+Up / Ctrl+Down on a focused desktop do the same from the keyboard.
+  // - A process row (a process, or a chat that is a desktop process) lifts and follows the pointer;
+  //   released over another desktop's block it moves there, still running
+  //   (desktopStore.moveProcess, the path tmux join-pane takes: `desktop:addProcess` onto the new
+  //   desktop, which the LayoutService treats as a move). Released anywhere else it settles back. Processes
+  //   are not reordered within a desktop: that order is the daemon's and it has no command for it.
 
-  let dragFromIndex = $state<number | null>(null);
-  let dropTargetIndex = $state<number | null>(null);
-  let dropPosition = $state<'above' | 'below' | null>(null);
+  type DragState =
+    | { kind: 'desktop'; id: string; order: string[]; dy: number }
+    | { kind: 'process'; key: string; desktopId: string; processId: string; dy: number; target: string | null };
 
-  function handleDragStart(e: DragEvent, index: number) {
-    dragFromIndex = index;
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', String(index));
+  /** A press on these is the control's own, never a drag (the row buttons are spans, §5.3). */
+  const ROW_DRAG_IGNORE = `${DRAG_INTERACTIVE}, .chev, .acts`;
+
+  let drag = $state<DragState | null>(null);
+  /** The row that was just dropped: it animates home instead of jumping. */
+  let settlingKey = $state<string | null>(null);
+  let settleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Ends whatever drag or pending press is in flight (also on destroy). */
+  let endDrag: (() => void) | null = null;
+
+  /** The desktops in the order they are drawn: the drag's order while a desktop is in hand. */
+  const shownDesktops = $derived.by(() => {
+    const all = desktopStore.desktops;
+    const d = drag;
+    if (d?.kind !== 'desktop') return all;
+    const byId = new Map(all.map((x) => [x.id, x] as const));
+    // A desktop that arrived mid-drag goes at the end; one that left is skipped.
+    const ordered = d.order.map((id) => byId.get(id)).filter((x): x is Desktop => x !== undefined);
+    return [...ordered, ...all.filter((x) => !d.order.includes(x.id))];
+  });
+
+  function blockEls(): HTMLElement[] {
+    return treeEl ? [...treeEl.querySelectorAll<HTMLElement>(':scope > [data-desktop-block]')] : [];
+  }
+
+  function settle(key: string) {
+    settlingKey = key;
+    if (settleTimer) clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => { settlingKey = null; settleTimer = null; }, SETTLE_MS);
+  }
+
+  function pressDesktop(e: PointerEvent, desktopId: string) {
+    if (e.button > 0 || desktopStore.desktops.length < 2) return;
+    const block = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-desktop-block]');
+    if (!block) return;
+    endDrag?.();
+    const startY = e.clientY;
+    let startTop = 0;
+    const cancel = startPointerDrag(e, {
+      el: block,
+      ignore: ROW_DRAG_IGNORE,
+      onStart: () => {
+        startTop = block.offsetTop;
+        settlingKey = null;
+        drag = { kind: 'desktop', id: desktopId, order: desktopStore.desktops.map((d) => d.id), dy: 0 };
+      },
+      onMove: (ev) => {
+        const d = drag;
+        if (d?.kind !== 'desktop') return;
+        const mids = blockEls()
+          .filter((el) => el !== block)
+          .map((el) => el.offsetTop + el.offsetHeight / 2);
+        const top = startTop + (ev.clientY - startY);
+        const next = moveTo(d.order, desktopId, dropIndex(mids, top + block.offsetHeight / 2));
+        let order = d.order;
+        if (next.join('\u001f') !== order.join('\u001f')) {
+          order = next;
+          drag = { ...d, order };
+          flushSync(); // lay the block out in its new slot before measuring the offset below
+        }
+        drag = { ...d, order, dy: top - block.offsetTop };
+      },
+      onEnd: (commit) => {
+        endDrag = null;
+        const final = shownDesktops.map((d) => d.id);
+        drag = null;
+        settle(desktopRowKey(desktopId));
+        if (!commit) return;
+        const from = desktopStore.desktops.findIndex((d) => d.id === desktopId);
+        const to = final.indexOf(desktopId);
+        if (from >= 0 && to >= 0 && from !== to) desktopStore.reorderDesktops(from, to);
+      }
+    });
+    if (cancel) endDrag = cancel;
+  }
+
+  /** The open desktop whose block is under the pointer, other than `except`. */
+  function desktopAt(x: number, y: number, except: string): string | null {
+    const tree = treeEl?.getBoundingClientRect();
+    if (tree && (x < tree.left || x > tree.right)) return null;
+    for (const el of blockEls()) {
+      const r = el.getBoundingClientRect();
+      if (y >= r.top && y < r.bottom) {
+        const id = el.dataset.desktopBlock ?? null;
+        return id && id !== except ? id : null;
+      }
     }
+    return null;
   }
 
-  function handleDragOver(e: DragEvent, index: number) {
-    if (dragFromIndex === null) return;
-    e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    dropTargetIndex = index;
-    dropPosition = e.clientY < rect.top + rect.height / 2 ? 'above' : 'below';
+  function pressProcess(e: PointerEvent, desktopId: string, node: RailNode, processId: string) {
+    if (e.button > 0 || desktopStore.desktops.length < 2) return;
+    const row = e.currentTarget as HTMLElement;
+    endDrag?.();
+    const startY = e.clientY;
+    const cancel = startPointerDrag(e, {
+      el: row,
+      ignore: ROW_DRAG_IGNORE,
+      onStart: () => {
+        settlingKey = null;
+        drag = { kind: 'process', key: node.key, desktopId, processId, dy: 0, target: null };
+      },
+      onMove: (ev) => {
+        const d = drag;
+        if (d?.kind !== 'process') return;
+        drag = { ...d, dy: ev.clientY - startY, target: desktopAt(ev.clientX, ev.clientY, desktopId) };
+      },
+      onEnd: (commit) => {
+        endDrag = null;
+        const d = drag;
+        drag = null;
+        const target = commit && d?.kind === 'process' ? d.target : null;
+        if (!target || !desktopStore.moveProcess(processId, target)) {
+          settle(node.key);
+          return;
+        }
+        // Show it where it landed: the target unfolds, and the move is said for a screen reader.
+        railStore.setExpanded(target, true);
+        const name = desktopStore.desktops.find((x) => x.id === target)?.name ?? 'the desktop';
+        railStore.say(`Moved ${node.title} to ${name}.`);
+      }
+    });
+    if (cancel) endDrag = cancel;
   }
 
-  function handleDragLeave() {
-    dropTargetIndex = null;
-    dropPosition = null;
-  }
-
-  function handleDrop(e: DragEvent, index: number) {
-    e.preventDefault();
-    if (dragFromIndex === null) return;
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    let toIndex = e.clientY < rect.top + rect.height / 2 ? index : index + 1;
-    if (dragFromIndex < toIndex) toIndex--;
-    toIndex = Math.max(0, Math.min(desktopStore.desktops.length - 1, toIndex));
-    desktopStore.reorderDesktops(dragFromIndex, toIndex);
-    handleDragEnd();
-  }
-
-  function handleDragEnd() {
-    dragFromIndex = null;
-    dropTargetIndex = null;
-    dropPosition = null;
-  }
+  $effect(() => () => {
+    endDrag?.();
+    if (settleTimer) clearTimeout(settleTimer);
+  });
 </script>
 
 <!--
@@ -535,7 +646,7 @@
   onfocusin={onFocusIn}
   onfocusout={onFocusOut}
 >
-  {#each desktopStore.desktops as desktop, idx (desktop.id)}
+  {#each shownDesktops as desktop, idx (desktop.id)}
     {@const worstState = sessionManagerStore.getWorstStateForProcesses(desktop.processes)}
     {@const hasRemote = sessionManagerStore.hasRemoteProcesses(desktop.processes)}
     {@const isActive = desktop.id === desktopStore.activeDesktopId}
@@ -547,6 +658,18 @@
     {@const fgEnv = fgProc?.sessionId ? environmentStore.getInfo(fgProc.sessionId) : null}
     {@const kids = children.get(desktop.id)}
     {@const groupId = `rail-children-${desktop.id}`}
+    {@const lifted = drag?.kind === 'desktop' && drag.id === desktop.id}
+    <!-- The block a desktop drag moves: its row and its children together. role="none" keeps the
+         tree's treeitems and groups its own children for assistive tech. -->
+    <div
+      class="desktop-block"
+      class:lifted
+      class:settling={settlingKey === desktopRowKey(desktop.id)}
+      role="none"
+      data-desktop-block={desktop.id}
+      style:transform={lifted && drag?.kind === 'desktop' ? `translateY(${drag.dy}px)` : null}
+      animate:flip={{ duration: lifted ? 0 : 200, easing: cubicOut }}
+    >
     <DesktopRow
       {desktop}
       {isActive}
@@ -581,13 +704,9 @@
       onRename={(newName) => desktopStore.renameDesktop(desktop.id, newName)}
       onRenameHandled={() => onRenameRequest(null)}
       onContextMenu={(e) => onDesktopMenu(e, desktop.id)}
-      dragging={dragFromIndex === idx}
-      dropPosition={dropTargetIndex === idx ? dropPosition : null}
-      onDragStart={(e) => handleDragStart(e, idx)}
-      onDragOver={(e) => handleDragOver(e, idx)}
-      onDragLeave={handleDragLeave}
-      onDrop={(e) => handleDrop(e, idx)}
-      onDragEnd={handleDragEnd}
+      dragging={lifted}
+      dropTarget={drag?.kind === 'process' && drag.target === desktop.id}
+      onPressDrag={(e) => pressDesktop(e, desktop.id)}
     />
     {#if kids}
       {@const setsize = kids.notes.length + kids.shown.length + (kids.hidden > 0 ? 1 : 0)}
@@ -621,6 +740,9 @@
             renaming={!!pid && renamingKey === node.key}
             onRename={pid ? (name) => renameProcess(desktop.id, pid, name) : undefined}
             onRenameDone={() => endRename(node.key)}
+            onPressDrag={pid ? (e) => pressProcess(e, desktop.id, node, pid) : undefined}
+            dragOffset={drag?.kind === 'process' && drag.key === node.key ? { x: 0, y: drag.dy } : null}
+            settling={settlingKey === node.key}
           />
         {/each}
         {#if kids.hidden > 0}
@@ -640,6 +762,7 @@
         {/if}
       </div>
     {/if}
+    </div>
   {/each}
 </div>
 
@@ -647,6 +770,26 @@
   .sidebar-cards {
     display: flex;
     flex-direction: column;
+  }
+
+  /* A flex column like the tree, so the rows' margins sit exactly as they did as its children. */
+  .desktop-block {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* In hand: above the blocks it passes; the row inside draws the shadow (DesktopRow). */
+  .desktop-block.lifted {
+    z-index: 10;
+  }
+
+  .desktop-block.settling {
+    transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .desktop-block.settling { transition: none; }
   }
 
   /* The child indent is 32px with a 1px guide under the desktop's chevron (§7.4). */
