@@ -606,6 +606,15 @@ async function establishSession(page: Page, url: string): Promise<void> {
  * run specs through tman (`tman e2e1 <spec>`) so a killed run's fixtures are reaped too.
  */
 export async function checkSshFixture(): Promise<boolean> {
+  // A fixture that answered stays up for the run (nothing stops the containers mid-run), so a
+  // worker asks once; a "no" is asked again, since setup may still be bringing it up.
+  if (sshFixtureUp) return true;
+  sshFixtureUp = await probeSshFixture();
+  return sshFixtureUp;
+}
+let sshFixtureUp = false;
+
+async function probeSshFixture(): Promise<boolean> {
   try {
     const { execSync } = await import("child_process");
 
@@ -732,6 +741,15 @@ export async function getDefaultWslDistro(): Promise<string | null> {
  * for UTF-8 explicitly makes the answer the same from every launcher.
  */
 export async function listWslDistros(): Promise<string[]> {
+  // Registration does not change during a run, and each `wsl -l` is a wsl.exe start: once per
+  // worker. A failure (WSL absent) is not cached, so the caller's throw is the same every time.
+  if (wslDistros) return [...wslDistros];
+  wslDistros = await readWslDistros();
+  return [...wslDistros];
+}
+let wslDistros: string[] | null = null;
+
+async function readWslDistros(): Promise<string[]> {
   const { execSync } = await import("child_process");
   const out = execSync("wsl -l -q", {
     encoding: "utf8",
@@ -1165,7 +1183,14 @@ export async function checkWslFixture(): Promise<boolean> {
   if (process.platform !== "win32") {
     return false;
   }
+  // pwsh in the distro does not come and go during a run: a yes is asked once per worker.
+  if (wslFixtureUp) return true;
+  wslFixtureUp = await probeWslFixture();
+  return wslFixtureUp;
+}
+let wslFixtureUp = false;
 
+async function probeWslFixture(): Promise<boolean> {
   try {
     const { execSync } = await import("child_process");
     // Check if WSL is installed and has at least one distro
