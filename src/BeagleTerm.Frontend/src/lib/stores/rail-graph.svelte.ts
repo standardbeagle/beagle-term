@@ -70,6 +70,8 @@ export interface ChatSlotLike {
   id: string;
   kind: AgentProvider;
   ownerProcessId: string | null;
+  /** The chat's own desktop process, when the chat is one. */
+  processId?: string | null;
   session: {
     sessionId: string | null;
     isConnected: boolean;
@@ -221,6 +223,7 @@ function chatFacts(slot: ChatSlotLike): ChatFacts {
     provider: slot.kind,
     title: chatTitle(slot),
     ownerProcessId: slot.ownerProcessId,
+    processId: slot.processId ?? null,
     sessionId: slot.session.sessionId,
     connected: slot.session.isConnected,
     processing: slot.session.isProcessing,

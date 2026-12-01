@@ -102,7 +102,11 @@ export type RailNode =
       activityId: string;
     })
   | (RailNodeBase & { kind: 'terminal'; executionId: string; ownerProcessId: string; pty: boolean; activityId: string | null })
-  | (RailNodeBase & { kind: 'agent'; threadKey: string; slotId: string; provider: AgentProvider; ownerProcessId: string | null })
+  | (RailNodeBase & {
+      kind: 'agent'; threadKey: string; slotId: string; provider: AgentProvider; ownerProcessId: string | null;
+      /** The desktop process that IS this chat (an agent process, 90a4a139), when it has one. */
+      processId?: string;
+    })
   | (RailNodeBase & { kind: 'task'; taskId: string; worker: 'none' | 'live' | 'ended' | 'unknown'; changed?: number })
   | (RailNodeBase & { kind: 'panel'; panelId: string; repoPath: string });
 
@@ -127,6 +131,8 @@ export interface ChatFacts {
   provider: AgentProvider;
   title: string;
   ownerProcessId: string | null;
+  /** The chat's own desktop process (`type: 'agent'`); null for a chat that is not one. */
+  processId?: string | null;
   sessionId: string | null;
   connected: boolean;
   processing: boolean;
@@ -290,7 +296,8 @@ export function buildDesktopNodes(
       threadKey: `${c.provider}:${c.sessionId ?? c.slotId}`,
       slotId: c.slotId,
       provider: c.provider,
-      ownerProcessId: c.ownerProcessId
+      ownerProcessId: c.ownerProcessId,
+      ...(c.processId ? { processId: c.processId } : {})
     };
   };
 
@@ -400,6 +407,18 @@ export function buildDesktopNodes(
 }
 
 const PROVIDER_NAME: Record<AgentProvider, string> = { claude: 'Claude', acp: 'ACP', copilot: 'Copilot' };
+
+/**
+ * The desktop process a row stands for: a process row's own, and for a chat the agent process
+ * that IS the chat. A chat's owner is the shell that opened it, which has its own row, so the
+ * owner is never the answer: reading it gave every chat row no process at all (no process-row,
+ * no foreground mark, no close or menu) once chats became desktop processes.
+ */
+export function nodeProcessId(node: RailNode): string | undefined {
+  if (node.kind === 'process') return node.processId;
+  if (node.kind === 'agent') return node.processId;
+  return undefined;
+}
 
 /** Field-by-field equality, one level into nested plain objects (`facts`, `activate`, ...). */
 export function sameNode(a: RailNode, b: RailNode): boolean {

@@ -31,7 +31,7 @@
   import { uriHost } from '$lib/utils/source';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { desktopConnectionIndicator } from '$lib/utils/desktop-aggregate';
-  import { visibleChildren, type RailNode } from '$lib/utils/rail-nodes';
+  import { nodeProcessId, visibleChildren, type RailNode } from '$lib/utils/rail-nodes';
   import { RAIL_KEYS_ATTR, isTextEntry, recoverFocus } from '$lib/utils/rail-keys';
   import type { Desktop } from '$lib/types/desktop';
   import DesktopRow, { type DesktopRowHost } from './DesktopRow.svelte';
@@ -298,9 +298,7 @@
    * block inside a shell present none, and get no process menu.
    */
   function processOf(desktopId: string, node: RailNode): string | undefined {
-    const id = node.kind === 'process' ? node.processId
-      : node.kind === 'agent' ? node.ownerProcessId ?? undefined
-      : undefined;
+    const id = nodeProcessId(node);
     if (!id) return undefined;
     const proc = desktopStore.desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === id);
     if (!proc) return undefined;

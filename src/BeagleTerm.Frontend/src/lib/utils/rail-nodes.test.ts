@@ -20,6 +20,7 @@ import {
   aggregatePhrases,
   nodeAccessibleName,
   nodeSince,
+  nodeProcessId,
   EMPTY_AGGREGATE,
   type ChatFacts,
   type DesktopNodeInput,
@@ -135,6 +136,20 @@ describe('buildDesktopNodes', () => {
       'agent:c2', 'agent:c3', 'task:t2'
     ]);
     expect(nodes.find((n) => n.key === 'terminal:cmd:sh:e1')!.status).toBe('working');
+  });
+
+  it("a chat's row stands for the agent process that IS the chat, never the shell that opened it", () => {
+    // 90a4a139: a chat is a desktop process. Its owner is the shell (which has its own row); the
+    // row read the owner and so presented no process at all: no process-row, close or menu.
+    const { nodes } = buildDesktopNodes(input({
+      structure: structure(proc('sh')),
+      chats: [chat('c1', { ownerProcessId: 'sh', processId: 'agent-1' }), chat('c2', { ownerProcessId: 'sh' })]
+    }));
+    const c1 = nodes.find((n) => n.key === 'agent:c1')!;
+    const c2 = nodes.find((n) => n.key === 'agent:c2')!;
+    expect(nodeProcessId(c1)).toBe('agent-1');
+    expect(nodeProcessId(c2), 'a chat that is no desktop process presents none').toBeUndefined();
+    expect(nodeProcessId(nodes.find((n) => n.key === 'process:sh')!)).toBe('sh');
   });
 
   it("folds a PTY tile's own turn into the tile's row", () => {

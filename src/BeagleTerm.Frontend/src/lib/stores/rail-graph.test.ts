@@ -163,6 +163,13 @@ describe('rail graph: the derivation budget (§2.5)', () => {
     expect(gone.derivations).toEqual({ d2: 1 });
   });
 
+  it("a chat slot's own process reaches its row, the shell that opened it stays its owner", () => {
+    const f = setup([desktop('d1')]);
+    delta(graph!, () => f.slots.set('d1', [{ ...slot('c1', {}, 'd1-sh'), processId: 'agent-1' }]));
+    const node = graph!.nodesOf('d1').find((n) => n.key === 'agent:c1');
+    expect(node).toMatchObject({ kind: 'agent', ownerProcessId: 'd1-sh', processId: 'agent-1' });
+  });
+
   it('a task write to one desktop is one tasks pass and that desktop’s derivation', () => {
     const f = setup([desktop('d1'), desktop('d2')]);
     const t: TaskLike = { id: 't', title: 't', branch: 'b', ownerProcessId: 'd1-sh', hostKey: 'local', workerId: null, workerKey: null, status: { dirty: 0, untracked: 0 } };
