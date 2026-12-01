@@ -5,6 +5,8 @@
 #   tman e2e resume                           # carry on the last unfinished full run
 #   tman e2e status                           # what the last full run did, batch by batch
 #   tman e2e detach [resume]                  # start the full run detached and return at once
+#   BEAGLE_E2E_SHARD=1/2 tman e2e             # this box's half of a split run (Select-Shard)
+#   pwsh scripts/run-e2e.ps1 shard-plan 2     # print the split, run nothing
 #   tman e2e1 tests/pty.spec.ts               # one spec
 #   tman e2e1 --grep "keeps its cwd"          # filtered
 #
@@ -22,7 +24,11 @@
 # argument lands in $args untouched.
 
 $env:BEAGLE_SKIP_SESSION_SERVER_BUILD = 'true'
-$env:BASE_URL = 'http://127.0.0.1:5273'
+# BEAGLE_FRONTEND_PORT moves this run's frontend off 5273 when another checkout's dev server holds
+# it on a shared box (that server is not ours to stop). The `frontend` alias reads the same
+# variable, and so does the backend started from here, which then accepts that port's origin.
+$frontendPort = if ($env:BEAGLE_FRONTEND_PORT) { [int]$env:BEAGLE_FRONTEND_PORT } else { 5273 }
+$env:BASE_URL = "http://127.0.0.1:$frontendPort"
 
 $repo = Split-Path $PSScriptRoot -Parent
 
@@ -97,7 +103,7 @@ if (-not $pnpm) { $pnpm = 'C:\Program Files\nodejs\pnpm.cmd' }
 
 $backendHealth  = 'http://127.0.0.1:5280/health'
 $capacityUrl    = 'http://127.0.0.1:5280/health/session-capacity'
-$frontendUrl    = 'http://127.0.0.1:5273/'
+$frontendUrl    = "http://127.0.0.1:$frontendPort/"
 $backendCommand = "Start-Process tman -ArgumentList 'run','--name','backend','--replace','--alias','backend-e2e' -WindowStyle Hidden"
 $frontendCommand = "Start-Process tman -ArgumentList 'run','--name','frontend','--replace','--alias','frontend' -WindowStyle Hidden"
 
@@ -251,8 +257,23 @@ function Test-RestartNeeded($Cap) {
 #     the run stops and says so rather than killing it.
 $frontendDir = Join-Path $repo 'src\BeagleTerm.Frontend'
 
+# `tman kill <name>` kills a run of that name WHEREVER it is, not just this checkout's — on a box
+# with another checkout's dev servers up, that is someone else's frontend. Kill by id, only the
+# runs whose project root is this tree.
+function Stop-OwnTmanRun([string]$Name) {
+    $root = [IO.Path]::GetFullPath($repo).TrimEnd('\', '/')
+    $ids = @()
+    try {
+        $ids = @((& tman ls --json 2>$null | Out-String | ConvertFrom-Json).runs |
+            Where-Object { $_.name -eq $Name -and $_.projectRoot -and
+                [IO.Path]::GetFullPath([string]$_.projectRoot).TrimEnd('\', '/') -eq $root } |
+            ForEach-Object { $_.id })
+    } catch { }
+    foreach ($id in $ids) { & tman kill $id --reason "run-e2e: restarting this checkout's $Name" 2>&1 | Out-Null }
+}
+
 function Get-FrontendListener {
-    $conn = Get-NetTCPConnection -LocalPort 5273 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    $conn = Get-NetTCPConnection -LocalPort $frontendPort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $conn) { return $null }
     $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($conn.OwningProcess)" -ErrorAction SilentlyContinue
     if (-not $proc) { return $null }
@@ -274,20 +295,19 @@ function Get-FrontendSourceTime {
 function Confirm-Frontend {
     $listener = Get-FrontendListener
     if ($listener -and $listener.CommandLine -notlike "*$frontendDir*") {
-        return "port 5273 is held by something other than this tree's dev server (pid $($listener.Pid): $($listener.CommandLine)). Stop it, then: $frontendCommand"
+        return "port $frontendPort is held by something other than this tree's dev server (pid $($listener.Pid): $($listener.CommandLine)). Stop it, or move this run with BEAGLE_FRONTEND_PORT, then: $frontendCommand"
     }
     $source = Get-FrontendSourceTime
     $stale = $listener -and $source -and $source -gt $listener.Started
     if ($listener -and -not $stale -and (Test-Url $frontendUrl)) { return $null }
 
     if ($stale) {
-        Write-Host "[e2e] frontend (:5273) started $($listener.Started.ToString('HH:mm:ss')), before the newest source change ($($source.ToString('HH:mm:ss'))); restarting it for a fresh module graph" -ForegroundColor Yellow
+        Write-Host "[e2e] frontend (:$frontendPort) started $($listener.Started.ToString('HH:mm:ss')), before the newest source change ($($source.ToString('HH:mm:ss'))); restarting it for a fresh module graph" -ForegroundColor Yellow
     } else {
-        Write-Host '[e2e] frontend (:5273) is not answering; starting it' -ForegroundColor Yellow
+        Write-Host "[e2e] frontend (:$frontendPort) is not answering; starting it" -ForegroundColor Yellow
     }
     if ($listener) {
-        Push-Location $repo
-        try { & tman kill frontend 2>&1 | Out-Null } finally { Pop-Location }
+        Stop-OwnTmanRun 'frontend'
         # Killing the runner does not always end vite: its node process can keep the port.
         $left = Get-FrontendListener
         if ($left -and $left.CommandLine -like "*$frontendDir*") { Stop-Process -Id $left.Pid -Force -ErrorAction SilentlyContinue }
@@ -299,7 +319,7 @@ function Confirm-Frontend {
         $ok = Test-Url $frontendUrl
     } while (-not $ok -and (Get-Date) -lt $deadline)
     if ($ok) { return $null }
-    return "frontend (:5273) could not be started (2 min). Log: .tman\frontend.log. By hand: $frontendCommand"
+    return "frontend (:$frontendPort) could not be started (2 min). Log: .tman\frontend.log. By hand: $frontendCommand"
 }
 
 # WSL shuts a distro down once no Windows process holds it open, and systemd stops Docker with it:
@@ -343,7 +363,7 @@ function Stop-DockerDistroKeepAlive {
 
 # ── Targeted run ─────────────────────────────────────────────────────────────────────────
 
-if ($forward.Count -gt 0) {
+if ($forward.Count -gt 0 -and $forward[0] -ne 'shard-plan') {
     # A targeted run is short and its results are read directly; batching would only obscure
     # them. What it does get is the one check that saves the most time: a dead server makes
     # every test fail in a way that reads as a product bug, so say so before running any.
@@ -429,6 +449,76 @@ function Read-Batches([string]$Dir) {
     @(Get-Content $file | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
 }
 
+# ── Sharding: one full run split across boxes ───────────────────────────────────────────
+#
+# BEAGLE_E2E_SHARD=i/n keeps shard i of an n-way split of the spec list, balanced by measured
+# duration: specs longest first (ties by name, ordinal), each to the shard with the least time so
+# far (ties to the lowest index) — greedy longest-processing-time.
+#
+# Every box must compute the SAME split, or the union of the shards is not the suite: some specs
+# run twice, others never. So the input is only (a) the spec list and (b) the duration table
+# checked in at tests/playwright/e2e-durations.json — never this box's own journal, whose history
+# differs from the other box's. Same commit, same env, same partition. A spec the table does not
+# know counts as its defaultMs (the median); regenerate the table with
+# scripts/update-e2e-durations.ps1 after a full run when specs are added or their times move.
+#
+# An opt-in spec that will skip (its env var unset) costs nothing in this run, so it is weighed as
+# a skip, not as its measured time: the throughput benchmark alone would otherwise count as 4.5
+# minutes of one shard's work. The guards that make a spec run alone or not at all (@destructive
+# WSL tests, the chaos scenarios) live in the specs and are unaffected: each box has its own
+# fixtures and its own dedicated distro.
+$optInSpecs = @{ 'tests/perf-pty-throughput.spec.ts' = 'BEAGLE_E2E_PERF' }
+$skippedSpecMs = 1000
+
+function Select-Shard([string[]]$Specs, [int]$Index, [int]$Count) {
+    $tablePath = Join-Path $playwrightDir 'e2e-durations.json'
+    $known = @{}; $defaultMs = 30000; $table = 'none: every spec weighed equally'
+    if (Test-Path $tablePath) {
+        $t = Get-Content $tablePath -Raw | ConvertFrom-Json
+        if ($t.defaultMs) { $defaultMs = [int]$t.defaultMs }
+        foreach ($p in $t.specs.PSObject.Properties) { $known[$p.Name] = [int]$p.Value }
+        $table = "e2e-durations.json of $($t.generatedAt)"
+    }
+    $weighed = foreach ($spec in $Specs) {
+        $ms = if ($known.ContainsKey($spec)) { $known[$spec] } else { $defaultMs }
+        $var = $optInSpecs[$spec]
+        if ($var -and [Environment]::GetEnvironmentVariable($var) -ne '1') { $ms = $skippedSpecMs }
+        [pscustomobject]@{ spec = $spec; ms = [long]$ms }
+    }
+    # Ordinal tie-break: culture-aware sorting may differ between machines; this cannot.
+    $ordered = [System.Collections.Generic.List[object]]::new()
+    foreach ($w in @($weighed)) { $ordered.Add($w) }
+    $ordered.Sort([Comparison[object]] { param($a, $b)
+        if ($a.ms -ne $b.ms) { return $b.ms.CompareTo($a.ms) }
+        return [string]::CompareOrdinal($a.spec, $b.spec) })
+    $loads = [long[]]::new($Count)
+    $keep = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($w in $ordered) {
+        $target = 0
+        for ($k = 1; $k -lt $Count; $k++) { if ($loads[$k] -lt $loads[$target]) { $target = $k } }
+        $loads[$target] += $w.ms
+        if ($target -eq $Index - 1) { [void]$keep.Add($w.spec) }
+    }
+    # Run in the usual (alphabetical) order, so batches look like the unsharded run's.
+    [pscustomobject]@{
+        index = $Index; count = $Count; of = $Specs.Count; table = $table
+        specs = @($Specs | Where-Object { $keep.Contains($_) })
+        estimateMs = $loads[$Index - 1]; estimatesMs = @($loads)
+    }
+}
+
+# `pwsh scripts/run-e2e.ps1 shard-plan 2` prints the split without running anything.
+if ($forward.Count -ge 1 -and $forward[0] -eq 'shard-plan') {
+    $n = if ($forward.Count -ge 2) { [int]$forward[1] } else { 2 }
+    $all = @(Get-ChildItem (Join-Path $playwrightDir 'tests') -Filter '*.spec.ts' | Sort-Object Name | ForEach-Object { "tests/$($_.Name)" })
+    for ($i = 1; $i -le $n; $i++) {
+        $s = Select-Shard -Specs $all -Index $i -Count $n
+        Write-Host ("shard {0}/{1}: {2} specs, ~{3:n1} min" -f $i, $n, $s.specs.Count, ($s.estimateMs / 60000))
+        $s.specs | ForEach-Object { "  $_" }
+    }
+    exit 0
+}
+
 function Show-Status {
     $last = Get-RunDirs | Select-Object -Last 1
     if (-not $last) { Write-Host '[e2e] no full run has been recorded yet'; return }
@@ -440,7 +530,8 @@ function Show-Status {
     if ($state -eq 'running' -and -not (Get-Process -Id $run.pid -ErrorAction SilentlyContinue)) {
         $state = 'killed (its process is gone and it never recorded an end)'
     }
-    Write-Host "[e2e] run $($run.runId)  state: $state  commit: $($run.commit)$(if ($run.dirty) { ' (dirty)' })  batches: $finished/$total"
+    $shardNote = if ($run.shard) { "  shard: $($run.shard.index)/$($run.shard.count) ($($run.specs.Count) of $($run.shard.of) specs)" } else { '' }
+    Write-Host "[e2e] run $($run.runId)  state: $state  commit: $($run.commit)$(if ($run.dirty) { ' (dirty)' })  batches: $finished/$total$shardNote"
     if ($run.reason) { Write-Host "[e2e] stopped: $($run.reason)" -ForegroundColor Yellow }
     foreach ($b in $batches) {
         if ($b.infrastructure) {
@@ -504,6 +595,21 @@ if ($modes.Contains('resume')) {
         $specs = @($specs | Where-Object { $name = Split-Path $_ -Leaf; @($patterns | Where-Object { $name -like $_ -or $name -like "$_.spec.ts" }).Count -gt 0 })
     }
     if ($specs.Count -eq 0) { Write-Host '[e2e] no spec files found'; exit 1 }
+    # BEAGLE_E2E_SHARD=i/n: this box runs shard i of n (see Select-Shard). After the subset filter,
+    # so every box applies the same filter to the same list before splitting it.
+    $shard = $null
+    if ($env:BEAGLE_E2E_SHARD) {
+        if ($env:BEAGLE_E2E_SHARD -notmatch '^\s*(\d+)\s*/\s*(\d+)\s*$' -or [int]$Matches[1] -lt 1 -or [int]$Matches[1] -gt [int]$Matches[2]) {
+            Write-Host "[e2e] BEAGLE_E2E_SHARD='$($env:BEAGLE_E2E_SHARD)' is not i/n with 1 <= i <= n" -ForegroundColor Red
+            exit 1
+        }
+        $shard = Select-Shard -Specs $specs -Index ([int]$Matches[1]) -Count ([int]$Matches[2])
+        $specs = @($shard.specs)
+        Write-Host ("[e2e] shard {0}/{1}: {2} of {3} specs, ~{4:n1} min of measured test time (shards: {5} min; table {6})" -f `
+            $shard.index, $shard.count, $specs.Count, $shard.of, ($shard.estimateMs / 60000),
+            (($shard.estimatesMs | ForEach-Object { '{0:n1}' -f ($_ / 60000) }) -join ' / '), $shard.table) -ForegroundColor Cyan
+        if ($specs.Count -eq 0) { Write-Host "[e2e] shard $($shard.index)/$($shard.count) has no specs; nothing to run" -ForegroundColor Yellow; exit 0 }
+    }
     $runId = Get-Date -Format 'yyyyMMdd-HHmmss'
     $runDir = Join-Path $e2eRoot $runId
     New-Item -ItemType Directory -Force -Path $runDir | Out-Null
@@ -518,6 +624,8 @@ if ($modes.Contains('resume')) {
         dirty     = [bool](& git -C $repo status --porcelain 2>$null)
         wslDistro = $env:BEAGLE_E2E_WSL_DISTRO
         batchSize = $batchSize
+        shard     = if ($shard) { [ordered]@{ index = $shard.index; count = $shard.count; of = $shard.of
+                                             estimateMs = $shard.estimateMs; estimatesMs = $shard.estimatesMs; table = $shard.table } } else { $null }
         specs     = $specs
     }
 }
@@ -656,7 +764,7 @@ function Get-TestTimings($Suite, [string]$File) {
 # ── Run ──────────────────────────────────────────────────────────────────────────────────
 
 Write-DistroNotice
-Write-Host "[e2e] run $($run.runId): $($specs.Count) spec files, $totalBatches batches of $batchSize, backend restarted $(if ($restartMode -eq 'auto') { 'when its session counts grow (BEAGLE_E2E_RESTART=auto)' } else { 'between each' }); journal in $runDir" -ForegroundColor Cyan
+Write-Host "[e2e] run $($run.runId)$(if ($run.shard) { " (shard $($run.shard.index)/$($run.shard.count))" }): $($specs.Count) spec files, $totalBatches batches of $batchSize, backend restarted $(if ($restartMode -eq 'auto') { 'when its session counts grow (BEAGLE_E2E_RESTART=auto)' } else { 'between each' }); journal in $runDir" -ForegroundColor Cyan
 
 # A batch voided by its infrastructure is in the journal as evidence, not as a result: it is
 # not "done", so this run (or a resume) runs it again.
@@ -731,7 +839,7 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     # point on the batch was measuring the outage. Its failures are not test results.
     if ($exit -ne 0) {
         $lost = @()
-        if (-not (Test-Url $frontendUrl))   { $lost += 'frontend (:5273)' }
+        if (-not (Test-Url $frontendUrl))   { $lost += "frontend (:$frontendPort)" }
         if (-not (Test-Url $backendHealth)) { $lost += 'backend (:5280)' }
         if ($lost) { $record.infrastructure = "$($lost -join ' and ') went down during the batch" }
     }
