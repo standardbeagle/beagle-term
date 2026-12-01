@@ -1,0 +1,181 @@
+/**
+ * Who a dock card is, at a glance: a mark and a colour for WHAT runs (which agent, or which program),
+ * and a lead label for what it is working ON (the project, else the task its title names, else the
+ * folder). Pure — the card passes facts and draws the answer.
+ *
+ * Which agent a terminal runs is the daemon's decision (`process.activity {agent}`, from
+ * AgentProcessDetector), and an agent chat says its own provider (`agentKind`). This module does
+ * not decide that anything is an agent: it only gives a word the daemon sent a face. A name it has
+ * no face for still gets one (its own monogram, a colour hashed from the name), so a new agent the
+ * daemon learns to see needs no change here.
+ *
+ * The lead is the project, not the agent, because the mark already says the agent: two Claude
+ * cards on different repositories must differ in the first word you read, and they would not if
+ * both led with "claude".
+ */
+import type { AgentProcessKind, ProcessType } from '$lib/types/desktop';
+import type { RepoIdentity } from '$lib/types/terminal';
+import { monogram } from './monogram';
+import { projectNameOf } from './rail-projects';
+
+/** How an agent looks: the name a person calls it, a short mark, and its colour. */
+export interface AgentFace {
+  label: string;
+  mark: string;
+  color: string;
+}
+
+/**
+ * Faces for the agent names the daemon reports. Colours are each vendor's own hue where it has
+ * one, chosen to stay distinct from each other and readable as a 22% wash and a 3px stripe in both
+ * themes; letters are drawn in the theme's text colour, never in the hue, so contrast never depends
+ * on it.
+ */
+const FACES: Record<string, AgentFace> = {
+  claude: { label: 'Claude Code', mark: 'Cl', color: '#d97757' },
+  codex: { label: 'Codex', mark: 'Cx', color: '#10a37f' },
+  copilot: { label: 'Copilot', mark: 'Co', color: '#8957e5' },
+  gemini: { label: 'Gemini CLI', mark: 'Ge', color: '#4285f4' },
+  opencode: { label: 'opencode', mark: 'Oc', color: '#e0a100' },
+  agy: { label: 'Antigravity', mark: 'Ag', color: '#00a3bf' },
+  aider: { label: 'Aider', mark: 'Ai', color: '#14b8a6' },
+  amp: { label: 'Amp', mark: 'Am', color: '#e5484d' },
+  goose: { label: 'Goose', mark: 'Go', color: '#7c8a9e' },
+  kimi: { label: 'Kimi', mark: 'Ki', color: '#6366f1' },
+  crush: { label: 'Crush', mark: 'Cr', color: '#e54d9a' },
+  'cursor-agent': { label: 'Cursor Agent', mark: 'Cu', color: '#8a8f98' },
+  qwen: { label: 'Qwen Code', mark: 'Qw', color: '#7c3aed' },
+  acp: { label: 'ACP agent', mark: 'Ac', color: '#0ea5e9' }
+};
+
+/** The chat providers an `agent` process presents, as the agent names the faces are keyed by. */
+const CHAT_AGENT: Record<AgentProcessKind, string> = { claude: 'claude', copilot: 'copilot', acp: 'acp' };
+
+function hashHue(name: string): number {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+  return h % 360;
+}
+
+/** The face for an agent name: a known one, else one made from the name itself. */
+export function agentFace(agent: string): AgentFace {
+  const key = agent.trim().toLowerCase();
+  const known = FACES[key];
+  if (known) return known;
+  const m = monogram(key);
+  return {
+    label: agent,
+    mark: m.length > 1 ? m[0] + m.slice(1).toLowerCase() : m,
+    color: `hsl(${hashHue(key)} 55% 50%)`
+  };
+}
+
+/** The program a command line runs, without directory or extension (`C:\x\Codex.exe -y` → `codex`). */
+export function programOf(command: string | undefined): string {
+  const trimmed = (command ?? '').trim();
+  if (!trimmed) return '';
+  let first: string;
+  if ((trimmed[0] === '"' || trimmed[0] === "'") && trimmed.indexOf(trimmed[0], 1) > 0) {
+    first = trimmed.slice(1, trimmed.indexOf(trimmed[0], 1));
+  } else {
+    const ext = /^.*?\.(?:exe|cmd|bat|com|ps1|sh)(?=\s|$)/i.exec(trimmed);
+    first = ext ? ext[0] : trimmed.split(/\s+/)[0];
+  }
+  const base = first.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() ?? '';
+  return base.replace(/\.(?:exe|cmd|bat|com|ps1|sh)$/i, '').toLowerCase();
+}
+
+function basename(path: string): string {
+  const parts = path.replace(/[\\/]+$/, '').split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+/**
+ * A window title worth showing: decoration a program spins in front of it (Claude Code's `✳`,
+ * braille spinners) removed, and none at all when it only repeats the program or is a path — a
+ * console's default title is the executable's path, which says nothing the mark does not.
+ */
+export function cleanTitle(title: string | undefined, program: string): string | null {
+  if (!title) return null;
+  const t = title.replace(/^[^\p{L}\p{N}]+/u, '').trim();
+  if (!t) return null;
+  if (/^[a-z]:[\\/]/i.test(t) || t.startsWith('/') || t.startsWith('~/')) return null;
+  const lower = t.toLowerCase();
+  if (program && (lower === program || programOf(lower) === program)) return null;
+  return t;
+}
+
+export interface DockIdentityInput {
+  type: ProcessType;
+  /** Agent process only: the chat provider it presents. */
+  agentKind?: AgentProcessKind;
+  /** The agent the daemon found running in this terminal (`process.activity {agent}`). */
+  daemonAgent?: string;
+  command: string;
+  /** The process's display name (`processTitle`), the last resort for the lead. */
+  displayName: string;
+  /** The repository it runs in, when known. */
+  repo?: RepoIdentity;
+  /** Where it runs. */
+  cwd?: string;
+  /** The window title the program set (OSC 0/2). */
+  title?: string;
+}
+
+export type DockLeadKind = 'project' | 'task' | 'folder' | 'name';
+
+export interface DockIdentity {
+  /** The agent's key (`claude`, `codex`, …) or null for a program that is not one. */
+  agent: string | null;
+  /** Who runs: the agent's name, else the program. */
+  who: string;
+  /** Two letters (or one) for the mark tile. */
+  mark: string;
+  /** The agent's colour, or null for a plain program (drawn neutral). */
+  color: string | null;
+  /** The first thing to read: what it is working on. */
+  lead: string;
+  leadKind: DockLeadKind;
+  /** The checked-out branch, when the lead is a project. */
+  branch: string | null;
+  /** The program's own title when it adds to the lead (a project's task). */
+  task: string | null;
+}
+
+export function dockIdentity(input: DockIdentityInput): DockIdentity {
+  const program = input.type === 'powershell' ? 'powershell' : programOf(input.command);
+  const agent = input.type === 'agent'
+    ? (input.agentKind ? CHAT_AGENT[input.agentKind] : 'acp')
+    : input.daemonAgent ? input.daemonAgent.trim().toLowerCase() : null;
+
+  let who: string;
+  let mark: string;
+  let color: string | null;
+  if (agent) {
+    const face = agentFace(agent);
+    who = face.label;
+    mark = face.mark;
+    color = face.color;
+  } else {
+    who = input.type === 'powershell' ? 'PowerShell' : program || input.displayName;
+    const m = monogram(program || input.displayName || '?');
+    mark = input.type === 'powershell' ? 'PS' : m.length > 1 ? m[0] + m.slice(1).toLowerCase() : m;
+    color = null;
+  }
+
+  const title = cleanTitle(input.title, program);
+  const repo = input.repo?.state === 'repo' ? input.repo : undefined;
+  const project = repo ? projectNameOf(repo) : '';
+  if (repo && project) {
+    return {
+      agent, who, mark, color,
+      lead: project,
+      leadKind: 'project',
+      branch: repo.branch ?? (repo.detached ? 'detached' : null),
+      task: title
+    };
+  }
+  if (title) return { agent, who, mark, color, lead: title, leadKind: 'task', branch: null, task: null };
+  if (input.cwd) return { agent, who, mark, color, lead: basename(input.cwd), leadKind: 'folder', branch: null, task: null };
+  return { agent, who, mark, color, lead: input.displayName || who, leadKind: 'name', branch: null, task: null };
+}

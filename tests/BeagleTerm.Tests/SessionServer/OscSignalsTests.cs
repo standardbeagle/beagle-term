@@ -286,7 +286,10 @@ public class OscSignalsTests
             Id = "p1", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = command, Name = command,
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
         };
-        var proc = new ManagedProcess(model, pty, onExited: null);
+        // The fake's pid is 1, under which the REAL process table holds every process on the
+        // machine — an agent the developer runs would be "found" under this shell and named on the
+        // wire. Nothing runs under a fake.
+        var proc = new ManagedProcess(model, pty, onExited: null) { ProcessTable = () => [] };
         proc.AttachAndStartReading(null);
         handler.SeedProcessForTest(proc);
         handler.SeedOwnerForTest("p1", client.Id);

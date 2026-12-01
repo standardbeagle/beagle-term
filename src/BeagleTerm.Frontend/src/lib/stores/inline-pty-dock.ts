@@ -83,6 +83,8 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
       // and what its header shows. Without it a docked terminal lost by a daemon restart could not
       // be restarted at all (planTileRestart refuses a tile with no recorded directory).
       ...(pty.cwd ? { startCwd: pty.cwd } : {}),
+      // The repository the daemon read at the spawn: what the dock card leads with.
+      ...(pty.cwd && pty.repo ? { startRepo: pty.repo } : {}),
       // On the host the prompt ran on: a WSL or SSH terminal stays a WSL or SSH tile.
       ...(owner.process.source ? { source: { ...owner.process.source } } : {})
     };

@@ -298,7 +298,9 @@ export type TerminalOutput =
   | { type: 'object'; data: ObjectData }
   | { type: 'error'; message: string }
   | { type: 'info'; message: string }
-  | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; cwd?: string; sessionManagerId?: string }
+  | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; cwd?: string; sessionManagerId?: string;
+      /** The repository `cwd` is in, as the daemon read it at the spawn (its reply's `repo`). In memory only. */
+      repo?: RepoIdentity }
   | { type: 'ai-response'; content: string; done: boolean };
 
 // Extended TerminalOutput with widget support (used by the dock's background lists)

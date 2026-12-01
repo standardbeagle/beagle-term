@@ -151,6 +151,23 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal Func<IReadOnlyList<AgentProcessDetector.ProcInfo>> ProcessTable { get; set; } = AgentProcessDetector.Snapshot;
 
     /// <summary>
+    /// The agent CLI this pane runs, by the same rule the classifier uses (<see cref="EffectiveProgram"/>):
+    /// its spawn command when that is an agent, else the agent last found under its shell; null for
+    /// anything else. Published with the activity (<c>process.activity {agent}</c>) so a window can say
+    /// WHICH agent a card is without keeping a list of agents of its own. Read after
+    /// <see cref="CurrentActivity"/>, which is what refreshes the lookup.
+    /// </summary>
+    internal string? DetectedAgent
+    {
+        get
+        {
+            var spawned = ActivityClassifier.ProgramName(Model.Command)?.ToLowerInvariant();
+            if (ActivityClassifier.IsAgentProgram(spawned)) return spawned;
+            lock (_activityLock) return _foundAgent;
+        }
+    }
+
+    /// <summary>
     /// The program the classifier should treat this pane as: what it was spawned as when that is an agent,
     /// else an agent found under it, else the spawn command (so a plain shell stays unknown).
     /// </summary>

@@ -26,6 +26,11 @@ export interface ProcessActivity {
   progressState?: string;
   /** The window title the program set (OSC 0/2) — for Claude Code, what the session is about. */
   title?: string;
+  /**
+   * The agent CLI the daemon found running in this terminal (`claude`, `codex`, `gemini`, …), by its
+   * own rule (AgentProcessDetector); absent for anything else. The dock card's mark names it.
+   */
+  agent?: string;
   /** What an agent CLI still has running behind its turn, as its footer counts it. */
   background?: BackgroundWork;
   /** Its last turn ended and nobody has read it yet — the daemon keeps it (`turn-outcomes.svelte.ts`). */
@@ -65,6 +70,7 @@ export interface Subagent {
 
 interface ActivityPayload {
   title?: string | null;
+  agent?: string | null;
   processId?: string;
   state?: string;
   evidence?: string | null;
@@ -133,6 +139,7 @@ export type TelemetryCell = Omit<ProcessActivity, 'state'>;
 function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
   return a.lastOutputAt === b.lastOutputAt && a.evidence === b.evidence && a.status === b.status
     && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title
+    && a.agent === b.agent
     && sameBackground(a.background, b.background) && a.outcome?.at === b.outcome?.at
     && sameUserVars(a.userVars, b.userVars);
 }
@@ -184,7 +191,8 @@ function createProcessActivityStore() {
     // plain shell, but what that shell SAID is still worth keeping, under an honest 'unknown'.
     const known = !!payload.state && KNOWN.has(payload.state);
     const userVars = readUserVars(payload.userVars);
-    const hasOwnWords = !!payload.status || typeof payload.progress === 'number' ||
+    const agent = typeof payload.agent === 'string' && payload.agent ? payload.agent : undefined;
+    const hasOwnWords = !!agent || !!payload.status || typeof payload.progress === 'number' ||
       (!!payload.progressState && payload.progressState !== 'clear') || !!userVars;
     if (!known && !hasOwnWords) {
       forget(id);
@@ -198,6 +206,7 @@ function createProcessActivityStore() {
       progress: typeof payload.progress === 'number' ? payload.progress : undefined,
       progressState: payload.progressState ?? undefined,
       title: payload.title ?? undefined,
+      agent,
       background: backgroundOf(payload.background),
       outcome: outcomeOf(payload),
       userVars

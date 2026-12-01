@@ -45,6 +45,15 @@ describe('processActivity', () => {
     expect(seen).toEqual(['working', 'needs-input', 'idle', 'needs-input', undefined]);
   });
 
+  it('keeps the agent the daemon named, even under an unknown state, and drops an empty one', () => {
+    processActivity.apply({ processId: 'p1', state: 'working', agent: 'claude' });
+    expect(processActivity.get('p1')?.agent).toBe('claude');
+    processActivity.apply({ processId: 'p2', state: 'unknown', agent: 'codex' });
+    expect(processActivity.get('p2')).toMatchObject({ state: 'unknown', agent: 'codex' });
+    processActivity.apply({ processId: 'p1', state: 'working', agent: '' });
+    expect(processActivity.get('p1')?.agent).toBeUndefined();
+  });
+
   it('forgets a process once the user has answered it', () => {
     processActivity.apply({ processId: 'p1', state: 'needs-input' });
     processActivity.answered('p1');

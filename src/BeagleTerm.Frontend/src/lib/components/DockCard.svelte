@@ -25,6 +25,16 @@
   import { chatActivityState, chatNeedsClock } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import AgentStatsStrip from './AgentStatsStrip.svelte';
+  import DockHoverCard from './DockHoverCard.svelte';
+  import { dockIdentity } from '$lib/utils/dock-identity';
+  import { dockHoverRows, lastNonBlank } from '$lib/utils/dock-hover';
+  import { createHoverIntent } from '$lib/utils/hover-intent';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { processConnectionKey } from '$lib/stores/connection.svelte';
+  import { hostLabelOf } from '$lib/utils/host-name';
+  import { projectsStore } from '$lib/stores/projects.svelte';
+  import { surfaces } from '$lib/stores/surfaces.svelte';
+  import { pendingOf } from '$lib/utils/review-list';
 
   interface Props {
     process: DesktopProcess;
@@ -59,6 +69,10 @@
      * and its glance is the agent's latest words rather than a screen: a chat has no terminal.
      */
     chat?: AgentChatSlot;
+    /** The desktop the card's process is on, for the hover card. */
+    desktopName?: string;
+    /** The card is being dragged to a new place: no hover card while it moves. */
+    dragging?: boolean;
   }
 
   let {
@@ -73,7 +87,9 @@
     onClear,
     clearLabel = 'Close',
     onShutdown,
-    chat
+    chat,
+    desktopName,
+    dragging = false
   }: Props = $props();
 
   /** The one process-name rule: a shell named only after its host shows the host's name now. */
@@ -84,8 +100,6 @@
     if (!chat || !chatNeedsClock(chat.session)) return;
     return activityClock.acquire();
   });
-
-  const AGENT_GLYPH: Record<string, string> = { claude: 'C', copilot: 'P', acp: 'A' };
 
   /** The agent's latest words, last lines first-to-last: the chat's equivalent of a screen tail. */
   const chatLines = $derived.by(() => {
@@ -169,7 +183,7 @@
   });
 
   // The one process-state rule, shared with the process's pane (process-activity-state.ts).
-  const state = $derived(
+  const ringState = $derived(
     processActivityState({
       isAgent: process.type === 'agent',
       chat: chat ? chatActivityState(chat.session, activityClock.now) : null,
@@ -189,27 +203,109 @@
 
   const sourceKind = $derived(process.source?.kind ?? 'local');
 
-  const SOURCE_GLYPH: Record<string, string> = {
-    local: '■',
-    wsl: 'W',
-    ssh: 'S',
-    workspace: 'S',
-    docker: 'D'
-  };
+  // ── Who it is and what it is on (dock-identity.ts) ─────────────────────────────────────────
+  // Facts only: the agent is the daemon's word (or the chat's provider), the repository is the one
+  // the daemon read where it runs. A PowerShell tab's shell moves, so its session's CURRENT identity;
+  // a terminal's is where it was started.
+  const sessionManager = $derived(process.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined);
+  const hostKey = $derived(processConnectionKey(process));
+  const where = $derived.by(() => {
+    if (process.type === 'powershell') return { cwd: sessionManager?.cwd || process.source?.cwd, repo: sessionManager?.repo };
+    if (process.type === 'agent') {
+      const cwd = chat?.session.agentCwd ?? undefined;
+      return { cwd, repo: cwd ? projectsStore().identityOf(hostKey, cwd) : undefined };
+    }
+    const cwd = process.startCwd ?? process.source?.cwd;
+    return { cwd, repo: process.startRepo ?? (cwd ? projectsStore().identityOf(hostKey, cwd) : undefined) };
+  });
 
-  const title = $derived(
-    `${displayName}${process.command && process.type !== 'agent' ? ` — ${process.command}` : ''}` +
-      `\n${ACTIVITY_STATE_LABEL[state]}` +
-      (interrupted ? ` — ${INTERRUPTION_LABEL[interrupted] ?? interrupted}` : '') +
-      (suspended ? ' — suspended (Ctrl+Z); restore to resume' : '') +
-      (waitingOnUser && daemonActivity?.evidence ? `\n${daemonActivity.evidence}` : '') +
-      (process.state === 'exited' && process.exitCode !== undefined
-        ? ` (exit ${process.exitCode})`
-        : '') +
-      // What the program's shell integration published (OSC 1337 SetUserVar, kept by the daemon):
-      // plain text in the tooltip, bounded, never a link or an action.
-      formatUserVars(daemonActivity?.userVars, 8).map((line) => `\n${line}`).join('')
+  const identity = $derived(
+    dockIdentity({
+      type: process.type,
+      agentKind: process.agentKind,
+      daemonAgent: daemonActivity?.agent,
+      command: process.command,
+      displayName,
+      repo: where.repo,
+      cwd: where.cwd,
+      title: daemonActivity?.title
+    })
   );
+
+  // ── The hover card ─────────────────────────────────────────────────────────────────────────
+  // Transient view state (not persisted, by design: a hover does not survive a desktop switch).
+  let cardEl = $state<HTMLElement | undefined>(undefined);
+  let hoverOpen = $state(false);
+  let anchor = $state({ top: 0, left: 0, right: 0, bottom: 0 });
+  const hoverId = `dock-hover-${Math.random().toString(36).slice(2, 10)}`;
+  const hover = createHoverIntent({
+    onChange: (open) => {
+      if (open && cardEl) {
+        const r = cardEl.getBoundingClientRect();
+        anchor = { top: r.top, left: r.left, right: r.right, bottom: r.bottom };
+      }
+      hoverOpen = open;
+    }
+  });
+  $effect(() => () => hover.dispose());
+  // A drag moves the card under the pointer: never show details over it.
+  $effect(() => {
+    if (dragging) hover.cancel();
+  });
+  // Durations in the card tick while it is open.
+  $effect(() => {
+    if (!hoverOpen) return;
+    return activityClock.acquire();
+  });
+
+  const reviewsWaiting = $derived(
+    process.daemonProcessId
+      ? pendingOf(surfaces.all).filter((r) => r.surface.ownerProcessId === process.daemonProcessId)
+      : []
+  );
+
+  const hoverRows = $derived.by(() => {
+    if (!hoverOpen) return [];
+    const statusCell = processActivity.statusCell?.(process.daemonProcessId ?? process.id);
+    const lastLine = chat
+      ? lastNonBlank(chatLines)
+      : lastNonBlank(preview?.screen?.lines ?? preview?.lines);
+    const label = hostLabelOf(hostKey, sessionManager?.hostLabel ?? process.source?.hostname ?? null);
+    const rows = dockHoverRows({
+      identity,
+      model: chat?.session.stats?.model,
+      commandLine: process.type === 'pty' ? [process.command, ...(process.args ?? [])].join(' ') : undefined,
+      repo: where.repo,
+      cwd: where.cwd,
+      host: { kind: sourceKind, label },
+      state: ringState,
+      stateSince: statusCell?.since,
+      now: activityClock.now,
+      waitingOn: waitingOnUser ? daemonActivity?.evidence : chat?.session.pendingInputRequest?.question,
+      status: status ?? (chat?.session.status || undefined),
+      lastLine,
+      interruption: interrupted ? INTERRUPTION_LABEL[interrupted] ?? interrupted : undefined,
+      suspended,
+      exited: process.state === 'exited',
+      exitCode: process.exitCode,
+      desktopName,
+      reviews: reviewsWaiting.map((r) => ({ title: r.surface.title ?? '', since: r.since }))
+    });
+    // What the program's shell integration published (OSC 1337 SetUserVar, kept by the daemon):
+    // plain text, bounded, never a link or an action.
+    const vars = formatUserVars(daemonActivity?.userVars, 8);
+    if (vars.length) rows.push({ key: 'vars', label: 'Set by it', value: vars[0], items: vars.slice(1) });
+    return rows;
+  });
+
+  const accessibleName = $derived(
+    `${identity.who}: ${identity.lead}${identity.branch ? `, ${identity.branch}` : ''} — ${ACTIVITY_STATE_LABEL[ringState]}`
+  );
+
+  function onFocusIn(e: FocusEvent) {
+    // Keyboard focus only: a click focuses the card too, and must not open details under the pointer.
+    if (e.target === cardEl && cardEl?.matches(':focus-visible')) hover.enter('focus');
+  }
 </script>
 
 <div
@@ -222,31 +318,66 @@
   class:has-error={hasError}
   class:exited={process.state === 'exited'}
   class:interrupted={!!interrupted}
+  class:agent={identity.color !== null}
   data-interrupted={interrupted ?? null}
+  data-agent={identity.agent}
+  data-lead-kind={identity.leadKind}
+  style:--agent-color={identity.color}
   role="button"
   tabindex="0"
-  {title}
+  aria-label={accessibleName}
+  aria-describedby={hoverOpen ? hoverId : undefined}
+  bind:this={cardEl}
   onclick={onActivate}
   ondblclick={onRestore}
   onkeydown={(e) => {
+    if (e.key === 'Escape' && hoverOpen) {
+      hover.cancel();
+      return;
+    }
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       onActivate();
     }
   }}
-  oncontextmenu={(e) => onContextMenu?.(e)}
+  oncontextmenu={(e) => {
+    hover.cancel();
+    onContextMenu?.(e);
+  }}
+  onpointerenter={(e) => {
+    if (e.pointerType !== 'touch') hover.enter('anchor');
+  }}
+  onpointerleave={() => hover.leave('anchor')}
+  onpointerdown={() => hover.cancel()}
+  onfocusin={onFocusIn}
+  onfocusout={() => hover.leave('focus')}
 >
-  <StateRing {state} announce={false} />
+  <StateRing state={ringState} announce={false} />
 
-  {#if process.type === 'agent'}
-    <span class="dock-source" data-kind="agent">{AGENT_GLYPH[process.agentKind ?? ''] ?? '◆'}</span>
-  {:else}
-    <span class="dock-source" data-kind={sourceKind}>{SOURCE_GLYPH[sourceKind] ?? '■'}</span>
-  {/if}
+  <!-- Who runs: the agent's mark in its colour, or a plain program's monogram (dock-identity.ts). -->
+  <span
+    class="dock-mark"
+    data-testid="dock-mark"
+    data-agent={identity.agent}
+    data-mark={identity.mark}
+    data-kind={process.type === 'agent' ? 'agent' : sourceKind}
+    aria-hidden="true"
+  ></span>
 
   {#if !collapsed}
     <span class="dock-body">
-      <span class="dock-name">{displayName}</span>
+      <span class="dock-head">
+        <span class="dock-name" data-testid="dock-lead">{identity.lead}</span>
+        {#if sourceKind !== 'local'}
+          <span class="dock-host" data-testid="dock-host" data-kind={sourceKind}>{sourceKind === 'workspace' ? 'ssh' : sourceKind}</span>
+        {/if}
+      </span>
+      {#if identity.branch || identity.task}
+        <span class="dock-sub" data-testid="dock-sub">
+          {#if identity.branch}<span class="dock-branch" data-testid="dock-branch">{identity.branch}</span>{/if}
+          {#if identity.task}<span class="dock-task">{identity.task}</span>{/if}
+        </span>
+      {/if}
       {#if process.type === 'agent'}
         {#if !chat}
           <span class="dock-detail interrupted">chat not attached</span>
@@ -266,7 +397,7 @@
         <span class="dock-detail">exited{process.exitCode !== undefined ? ` (${process.exitCode})` : ''}</span>
       {:else if status}
         <span class="dock-detail status" title={status}>{status}</span>
-      {:else if process.source?.cwd}
+      {:else if process.source?.cwd && identity.leadKind !== 'project'}
         <span class="dock-detail">{process.source.cwd}</span>
       {/if}
     </span>
@@ -358,8 +489,20 @@
     {/if}
   {/if}
 
-  <span class="sr-only" role="status">{displayName}: {ACTIVITY_STATE_LABEL[state]}</span>
+  <span class="sr-only" role="status">{identity.who}, {identity.lead}: {ACTIVITY_STATE_LABEL[ringState]}</span>
 </div>
+
+{#if hoverOpen}
+  <DockHoverCard
+    id={hoverId}
+    {identity}
+    activity={ringState}
+    rows={hoverRows}
+    {anchor}
+    onEnter={() => hover.enter('card')}
+    onLeave={() => hover.leave('card')}
+  />
+{/if}
 
 <style>
   .dock-card {
@@ -508,12 +651,53 @@
     padding: 6px 0;
   }
 
-  .dock-source {
+  .dock-card.agent:not(.collapsed) {
+    padding-left: 10px; /* room for the stripe */
+  }
+
+  /*
+   * The agent's colour as a stripe down the card's left edge: the one cue that reads from across the
+   * screen, so a column of cards sorts itself by agent before any letter is read. Drawn as a
+   * pseudo-element so it costs no layout and leaves the interrupted card's dashed border alone.
+   */
+  .dock-card.agent::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: var(--agent-color);
+    pointer-events: none;
+  }
+
+  /* The mark: a 22px tile like the rail's monogram, washed in the agent's colour. The letters are
+     CSS content (as Monogram does) — the accessible name carries the words. */
+  .dock-mark {
     flex-shrink: 0;
-    width: 16px;
-    text-align: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    border: 1px solid var(--border-strong, var(--border-color));
+    background: var(--surface-overlay, var(--bg-secondary));
+    color: var(--text-primary, inherit);
+    font-family: var(--font-ui, inherit);
     font-size: 10px;
-    opacity: 0.75;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    line-height: 1;
+  }
+
+  .dock-mark::before {
+    content: attr(data-mark);
+  }
+
+  .dock-card.agent .dock-mark {
+    border-color: color-mix(in srgb, var(--agent-color) 70%, transparent);
+    background: color-mix(in srgb, var(--agent-color) 24%, var(--bg-primary));
   }
 
   .dock-body {
@@ -523,11 +707,67 @@
     flex: 1;
   }
 
+  .dock-head {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+  }
+
   .dock-name {
     font-size: 12px;
+    font-weight: 600;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .dock-host {
+    flex: none;
+    font-size: 9px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 0 3px;
+    border-radius: 3px;
+    border: 1px solid var(--border-color);
+    opacity: 0.75;
+  }
+
+  .dock-sub {
+    display: flex;
+    gap: 5px;
+    min-width: 0;
+    font-size: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .dock-branch {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: var(--font-mono, monospace);
+    color: var(--text-muted, inherit);
+  }
+
+  .dock-branch::before {
+    content: '⎇ ';
+    opacity: 0.8;
+  }
+
+  .dock-task {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    opacity: 0.75;
+  }
+
+  .dock-branch + .dock-task::before {
+    content: '· ';
+    opacity: 0.6;
   }
 
   .dock-detail {

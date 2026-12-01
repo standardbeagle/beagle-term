@@ -1,0 +1,111 @@
+import { describe, it, expect } from 'vitest';
+import { agentFace, cleanTitle, dockIdentity, programOf, type DockIdentityInput } from './dock-identity';
+import type { RepoIdentity } from '$lib/types/terminal';
+
+const repo = (root: string, branch?: string, extra: Partial<RepoIdentity> = {}): RepoIdentity =>
+  ({ state: 'repo', root, mainRoot: root, ...(branch ? { branch } : {}), ...extra });
+
+const pty = (over: Partial<DockIdentityInput> = {}): DockIdentityInput => ({
+  type: 'pty', command: 'pwsh', displayName: 'pwsh', ...over
+});
+
+describe('the mark and colour say which agent runs', () => {
+  it('names a terminal by the agent the daemon found in it, not by its spawn command', () => {
+    const id = dockIdentity(pty({ command: 'pwsh -NoLogo', daemonAgent: 'claude' }));
+    expect(id.agent).toBe('claude');
+    expect(id.who).toBe('Claude Code');
+    expect(id.mark).toBe('Cl');
+    expect(id.color).toBe('#d97757');
+  });
+
+  it('gives every known agent its own mark and colour', () => {
+    const names = ['claude', 'codex', 'copilot', 'gemini', 'opencode', 'agy', 'aider', 'amp', 'goose', 'kimi', 'crush', 'cursor-agent', 'qwen'];
+    const faces = names.map(agentFace);
+    expect(new Set(faces.map((f) => f.mark)).size).toBe(names.length);
+    expect(new Set(faces.map((f) => f.color)).size).toBe(names.length);
+  });
+
+  it('makes a face for an agent it has never heard of, stable per name', () => {
+    const a = agentFace('frobnicator');
+    expect(a.mark).toBe('Fr');
+    expect(a.label).toBe('frobnicator');
+    expect(a.color).toMatch(/^hsl\(\d+ 55% 50%\)$/);
+    expect(agentFace('frobnicator').color).toBe(a.color);
+    expect(agentFace('zork').color).not.toBe(a.color);
+  });
+
+  it('is case-insensitive about the daemon\'s word', () => {
+    expect(dockIdentity(pty({ daemonAgent: 'Codex' })).agent).toBe('codex');
+  });
+
+  it('names an agent chat by its provider', () => {
+    expect(dockIdentity({ type: 'agent', agentKind: 'copilot', command: 'copilot', displayName: 'Copilot' }).mark).toBe('Co');
+    expect(dockIdentity({ type: 'agent', agentKind: 'claude', command: 'claude', displayName: 'Claude' }).agent).toBe('claude');
+    expect(dockIdentity({ type: 'agent', agentKind: 'acp', command: 'acp', displayName: 'ACP' }).who).toBe('ACP agent');
+  });
+
+  it('draws a plain program neutral, with its own monogram', () => {
+    const htop = dockIdentity(pty({ command: '/usr/bin/htop -d 5', displayName: 'htop' }));
+    expect(htop.agent).toBeNull();
+    expect(htop.color).toBeNull();
+    expect(htop.mark).toBe('Ht');
+    expect(htop.who).toBe('htop');
+    const ps = dockIdentity({ type: 'powershell', command: '', displayName: 'Local' });
+    expect(ps.mark).toBe('PS');
+    expect(ps.who).toBe('PowerShell');
+  });
+});
+
+describe('the lead says what it is working on', () => {
+  it('leads with the project and its branch, and keeps the title as the task', () => {
+    const id = dockIdentity(pty({
+      daemonAgent: 'claude',
+      repo: repo('/home/u/src/beagle-term', 'feat/dock'),
+      cwd: '/home/u/src/beagle-term/src',
+      title: '✳ Fix the dock hover'
+    }));
+    expect(id).toMatchObject({ lead: 'beagle-term', leadKind: 'project', branch: 'feat/dock', task: 'Fix the dock hover' });
+  });
+
+  it('names the project by its origin, so two worktrees of one repository read as one project', () => {
+    const id = dockIdentity(pty({ repo: repo('/w/tmp-wt-3', 'main', { originUrl: 'github.com/acme/widgets', mainRoot: '/w/widgets' }) }));
+    expect(id.lead).toBe('widgets');
+  });
+
+  it('tells two cards of the same agent apart by project', () => {
+    const a = dockIdentity(pty({ daemonAgent: 'claude', repo: repo('/src/alpha', 'main') }));
+    const b = dockIdentity(pty({ daemonAgent: 'claude', repo: repo('/src/beta', 'main') }));
+    expect(a.mark).toBe(b.mark);
+    expect(a.lead).not.toBe(b.lead);
+  });
+
+  it('says detached for a HEAD on no branch', () => {
+    expect(dockIdentity(pty({ repo: repo('/src/a', undefined, { detached: true }) })).branch).toBe('detached');
+  });
+
+  it('falls back to the program\'s title, then the folder, then the name', () => {
+    expect(dockIdentity(pty({ title: 'Refactor parser', cwd: '/tmp/x' }))).toMatchObject({ lead: 'Refactor parser', leadKind: 'task' });
+    expect(dockIdentity(pty({ cwd: 'C:\\Users\\me\\scratch\\' }))).toMatchObject({ lead: 'scratch', leadKind: 'folder' });
+    expect(dockIdentity(pty({ displayName: 'build box' }))).toMatchObject({ lead: 'build box', leadKind: 'name' });
+    // A repository that is not one is not a project.
+    expect(dockIdentity(pty({ repo: { state: 'none' }, cwd: '/tmp/y' })).leadKind).toBe('folder');
+  });
+});
+
+describe('title and program helpers', () => {
+  it('drops decoration and titles that only repeat the program or a path', () => {
+    expect(cleanTitle('⠋ Running tests', 'claude')).toBe('Running tests');
+    expect(cleanTitle('claude', 'claude')).toBeNull();
+    expect(cleanTitle('C:\\tools\\claude.exe', 'claude')).toBeNull();
+    expect(cleanTitle('/usr/bin/htop', 'htop')).toBeNull();
+    expect(cleanTitle('   ', 'x')).toBeNull();
+    expect(cleanTitle(undefined, 'x')).toBeNull();
+  });
+
+  it('reads the program a command line runs', () => {
+    expect(programOf('C:\\Program Files\\Tools\\Codex.exe --yolo')).toBe('codex');
+    expect(programOf('"C:\\a b\\claude.cmd" -p hi')).toBe('claude');
+    expect(programOf('/usr/local/bin/gemini')).toBe('gemini');
+    expect(programOf('')).toBe('');
+  });
+});

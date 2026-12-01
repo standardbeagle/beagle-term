@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -201,13 +201,15 @@ internal sealed class ActivityPublisher : IDisposable
                 if (process.CurrentActivity(now) is not { } verdict) continue;
 
                 var surface = process.CurrentSurface();
+                // Which agent CLI runs here (claude, codex, …), decided by the daemon's own rule.
+                var agent = process.DetectedAgent;
                 var outcome = TrackTurn(id, verdict, now);
                 EmitChanges(process, verdict, outcome);
                 var audience = Audience(owner);
                 var had = _sent.TryGetValue(id, out var previous);
                 var same = had && previous.State == verdict.State && previous.Surface == surface
-                    && previous.Background == verdict.Background && previous.Outcome == outcome;
-                if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface) continue;
+                    && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent;
+                if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface && agent is null) continue;
                 List<ServerClient> targets;
                 if (same)
                 {
@@ -219,7 +221,7 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, surface, verdict.Background, outcome, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, surface, verdict.Background, outcome, agent, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
                 var notification = JsonRpcProtocol.SerializeNotification("process.activity", new
@@ -233,6 +235,9 @@ internal sealed class ActivityPublisher : IDisposable
                     progress = surface.Progress,
                     progressState = surface.ProgressState,
                     title = surface.Title,
+                    // The agent CLI the pane runs (AgentProcessDetector), or null: what the dock card's
+                    // mark names. The window keeps no list of agents; it shows this word.
+                    agent,
                     // OSC 1337 SetUserVar, kept by the daemon (UserVarMap): display-only text.
                     userVars = surface.UserVars,
                     background = BackgroundPayload(verdict.Background),

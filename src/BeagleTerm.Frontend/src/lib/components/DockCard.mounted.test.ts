@@ -219,3 +219,73 @@ describe('DockCard docked-app surface', () => {
     expect(h.request).not.toHaveBeenCalled();
   });
 });
+
+describe('DockCard identity and details', () => {
+  const pty = {
+    id: 'p2', name: 'claude', type: 'pty', state: 'running', daemonProcessId: 'd2',
+    command: 'pwsh', startCwd: '/src/alpha/web',
+    startRepo: { state: 'repo', root: '/src/alpha', mainRoot: '/src/alpha', branch: 'feat/alpha' }
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+    document.querySelectorAll('[data-testid="dock-hover"]').forEach((n) => n.remove());
+  });
+
+  it('leads with the project, shows the branch, and marks the agent the daemon named', async () => {
+    h.activity.set('d2', { state: 'working', agent: 'claude', title: '✳ Fix the dock' });
+    render({ process: pty });
+    await settle();
+    const card = host!.querySelector('[data-testid="dock-card"]') as HTMLElement;
+    expect(card.dataset.agent).toBe('claude');
+    expect(card.dataset.leadKind).toBe('project');
+    expect(host!.querySelector('.dock-name')?.textContent).toBe('alpha');
+    expect(host!.querySelector('[data-testid="dock-branch"]')?.textContent).toBe('feat/alpha');
+    expect(host!.querySelector('[data-testid="dock-mark"]')?.getAttribute('data-mark')).toBe('Cl');
+    expect(card.getAttribute('aria-label')).toBe('Claude Code: alpha, feat/alpha — Working');
+    // The native tooltip is gone; the hover card replaces it.
+    expect(card.hasAttribute('title')).toBe(false);
+  });
+
+  it('opens the details after a short rest, keeps them while the pointer is on them, and never on a pass-over', async () => {
+    vi.useFakeTimers();
+    h.activity.set('d2', { state: 'needs-input', agent: 'claude', evidence: 'Allow edit?' });
+    render({ process: pty, desktopName: 'Work' });
+    await settle();
+    const card = host!.querySelector('[data-testid="dock-card"]') as HTMLElement;
+    const enter = (el: Element) => el.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }));
+    const leave = (el: Element) => el.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }));
+
+    enter(card);
+    vi.advanceTimersByTime(100);
+    leave(card);
+    vi.advanceTimersByTime(1000);
+    await settle();
+    expect(document.querySelector('[data-testid="dock-hover"]')).toBeNull();
+
+    enter(card);
+    vi.advanceTimersByTime(500);
+    await settle();
+    const tip = document.querySelector('[data-testid="dock-hover"]') as HTMLElement;
+    expect(tip).not.toBeNull();
+    expect(tip.getAttribute('role')).toBe('tooltip');
+    expect(card.getAttribute('aria-describedby')).toBe(tip.id);
+    expect(tip.querySelector('[data-row="waiting"] .value')?.textContent).toBe('Allow edit?');
+    expect(tip.querySelector('[data-row="desktop"] .value')?.textContent).toBe('Work');
+    expect(tip.querySelector('[data-row="project"] .value')?.textContent).toBe('alpha · feat/alpha');
+    // Nothing in it takes focus.
+    expect(tip.querySelector('button, a, input, [tabindex]')).toBeNull();
+
+    leave(card);
+    vi.advanceTimersByTime(50);
+    enter(tip);
+    vi.advanceTimersByTime(1000);
+    await settle();
+    expect(document.querySelector('[data-testid="dock-hover"]')).not.toBeNull();
+
+    // A press (the start of a drag) closes it at once.
+    card.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'mouse', bubbles: true }));
+    await settle();
+    expect(document.querySelector('[data-testid="dock-hover"]')).toBeNull();
+  });
+});

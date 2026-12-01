@@ -293,9 +293,11 @@
         handleTestId="dock-drag-handle"
         label="Docked processes"
       >
-        {#snippet item(proc)}
+        {#snippet item(proc, meta)}
           <DockCard
             process={proc}
+            desktopName={desktop.name}
+            dragging={meta.dragging}
             isForeground={desktop.foregroundProcessId === proc.id}
             executing={desktopStore.isProcessExecuting(proc.id)}
             hasError={desktopStore.hasProcessError(proc.id)}

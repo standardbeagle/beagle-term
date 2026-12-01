@@ -971,10 +971,13 @@ function createDesktopStore() {
 
     // The block's header says where the terminal runs (ExecutionBlock); the spawn request named no
     // directory for a typed line, so the answer is stamped on now.
-    if (cwd && ptyOut && ptyOut.type === 'pty' && !ptyOut.cwd) {
+    // With the repository the daemon read there, which a docked tile carries as its `startRepo`.
+    const repo = launch?.repo;
+    if (ptyOut && ptyOut.type === 'pty' && ((cwd && !ptyOut.cwd) || (repo && !ptyOut.repo))) {
       ctx.updateProcessState(processId, (s) => {
         const pty = s.executions.find((e) => e.id === executionId)?.outputs.find((o) => o.type === 'pty');
-        if (pty && pty.type === 'pty' && !pty.cwd) pty.cwd = cwd;
+        if (pty && pty.type === 'pty' && cwd && !pty.cwd) pty.cwd = cwd;
+        if (pty && pty.type === 'pty' && repo && !pty.repo) pty.repo = repo;
       });
     }
 

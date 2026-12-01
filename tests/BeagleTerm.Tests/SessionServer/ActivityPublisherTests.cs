@@ -502,6 +502,39 @@ public class ActivityPublisherTests
     }
 
     [Fact]
+    public async Task ThePublishedActivity_NamesTheAgent_SpawnedOrFoundUnderTheShell()
+    {
+        // Spawned as the agent: named from its own command, path and extension dropped.
+        var (pub, pty, sink, proc, _, _) = Rig(@"C:\tools\Codex.exe");
+        pty.Feed(ClaudePrompt);
+        var at = await WaitForOutputAsync(proc);
+        pub.Poll(at + TimeSpan.FromSeconds(3));
+        var sent = Assert.Single(await SentEventually(sink, 1));
+        Assert.Equal("codex", sent.GetProperty("params").GetProperty("agent").GetString());
+
+        // A shell with an agent typed at its prompt: the one found under it.
+        var (pub2, pty2, sink2, proc2, _, _) = Rig("pwsh");
+        proc2.ProcessTable = () => [new(1, 0, "pwsh.exe", []), new(2, 1, "gemini.exe", [])];
+        pty2.Feed("hello\r\n");
+        var at2 = await WaitForOutputAsync(proc2);
+        pub2.Poll(at2 + TimeSpan.FromSeconds(3));
+        var sent2 = Assert.Single(await SentEventually(sink2, 1));
+        Assert.Equal("gemini", sent2.GetProperty("params").GetProperty("agent").GetString());
+        Assert.Equal("gemini", proc2.DetectedAgent);
+    }
+
+    [Fact]
+    public async Task APlainProgram_NamesNoAgent()
+    {
+        var (_, pty, _, proc, _, _) = Rig("pwsh");
+        proc.ProcessTable = () => [new(1, 0, "pwsh.exe", []), new(2, 1, "vim.exe", [])];
+        pty.Feed("x\r\n");
+        var at = await WaitForOutputAsync(proc);
+        proc.CurrentActivity(at + TimeSpan.FromSeconds(2));
+        Assert.Null(proc.DetectedAgent);
+    }
+
+    [Fact]
     public async Task AShellPane_WithNoAgentBelowIt_StaysUnknown_EvenShowingAPromptLikeScreen()
     {
         var (_, pty, _, proc, _, _) = Rig("pwsh");
