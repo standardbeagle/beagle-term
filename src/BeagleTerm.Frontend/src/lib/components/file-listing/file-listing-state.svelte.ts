@@ -92,6 +92,21 @@ export class FileListingState {
     return kids ? sortEntries(kids, this.sort) : undefined;
   }
 
+  /**
+   * Each entry's last row object. A keyed `{#each}` compares items by identity, so a row rebuilt on
+   * every flush re-ran every rendered row's effects each time a streaming listing grew: a 10,000-row
+   * `ls` spent seconds re-rendering rows that had not changed. A row is reused while it says the same.
+   */
+  #rowOf = new WeakMap<FileEntry, VisibleRow>();
+
+  #row(entry: FileEntry, depth: number, parentId: string | null, guide: string): VisibleRow {
+    const prev = this.#rowOf.get(entry);
+    if (prev && prev.depth === depth && prev.parentId === parentId && prev.guide === guide) return prev;
+    const row = { entry, depth, parentId, guide };
+    this.#rowOf.set(entry, row);
+    return row;
+  }
+
   /** Depth-first flattening of the expanded tree, in display order, with tree guides. */
   readonly visibleRows = $derived.by<VisibleRow[]>(() => {
     const acc: VisibleRow[] = [];
@@ -99,7 +114,7 @@ export class FileListingState {
       for (let i = 0; i < list.length; i++) {
         const entry = list[i];
         const last = i === list.length - 1;
-        acc.push({ entry, depth, parentId, guide: prefix + (last ? '└── ' : '├── ') });
+        acc.push(this.#row(entry, depth, parentId, prefix + (last ? '└── ' : '├── ')));
         if (this.expanded.has(entry.id)) {
           const kids = this.childrenOf(entry);
           if (kids?.length) walk(kids, depth + 1, entry.id, prefix + (last ? '    ' : '│   '));

@@ -125,9 +125,14 @@ async function measureLs(page: Page, transport: string, n: number, wire: Wire) {
   const t0 = Date.now();
   wire.t0 = t0;
   await ta.press("Enter");
-  const summary = summaries.nth(before);
-  // FileListing prints the bare count: `<b>10000</b> files`.
-  await expect(summary).toContainText(`${n} files`, { timeout: 300_000 });
+  // FileListing prints the bare count: `<b>10000</b> files`. Polled with the page's own querySelectorAll: a
+  // locator's `:not(...)` runs Playwright's selector engine in JS over every element, on the main thread being
+  // measured (about 2 s of a 10,000-row profile).
+  await page.waitForFunction(
+    ({ sel, at, text }) => (document.querySelectorAll(sel)[at]?.textContent ?? "").includes(text),
+    { sel: `${active}[data-testid="file-listing-summary"]`, at: before, text: `${n} files` },
+    { timeout: 300_000, polling: 100 },
+  );
   const rowsMs = Date.now() - t0;
   const tasks = await page.evaluate(() => (window as unknown as { __lsLongTasks: number[] }).__lsLongTasks.slice());
   await expect(ta).toHaveAttribute("placeholder", /Enter command/, { timeout: 300_000 });
