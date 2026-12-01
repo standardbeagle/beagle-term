@@ -56,8 +56,17 @@ test('child rows: each desktop expands into what runs on it, and a child opens i
   await expect(tree(page)).toHaveAttribute('aria-label', 'Open desktops');
 
   // The chevron is the mouse path to children; the row itself only activates.
+  // A spec that ran earlier in this worker's page may have left a desktop unfolded (expansion
+  // survives on the page); fold it, so what follows proves the chevron unfolds it.
   for (const row of [first, second]) {
-    await expect(row).toHaveAttribute('aria-expanded', 'false', { timeout: 10_000 });
+    await expect(row).toHaveAttribute('aria-expanded', /^(true|false)$/, { timeout: 10_000 });
+    if ((await row.getAttribute('aria-expanded')) === 'true') {
+      await row.hover();
+      await row.locator('.chev').dispatchEvent('mousedown');
+    }
+    await expect(row).toHaveAttribute('aria-expanded', 'false');
+  }
+  for (const row of [first, second]) {
     await row.hover();
     await row.locator('.chev').dispatchEvent('mousedown');
     await expect(row).toHaveAttribute('aria-expanded', 'true');
