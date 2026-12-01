@@ -147,7 +147,13 @@ func relayCommand(h hostSpec, instance string) []string {
 		if h.distro != "" {
 			args = append(args, "-d", h.distro)
 		}
-		return append(args, "--", "sh", "-c", relayScript(instance))
+		// `-e` (--exec): run sh directly, never through the distro's default shell. That outer shell
+		// expanded $PATH inside the script before sh parsed it, and a distro that appends the Windows
+		// PATH (the dedicated E2E distro does) put `/mnt/c/Program Files (x86)/...` into it unquoted:
+		// "sh: 1: Syntax error: "(" unexpected (expecting "fi")", read by the caller as
+		// "read response: EOF". The script's no-double-quotes / no-own-variables rules below came from
+		// the same outer shell; they are kept, harmlessly, in case a wsl.exe without -e is ever used.
+		return append(args, "-e", "sh", "-c", relayScript(instance))
 	default:
 		args := []string{"ssh", "-o", "BatchMode=yes"}
 		if h.port != "" {

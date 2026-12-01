@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -310,6 +311,16 @@ func TestRelayCommandPinsTheInstanceAndQuotesTheScript(t *testing.T) {
 	w := relayCommand(hostSpec{kind: "wsl", distro: "beagle-e2e"}, "default")
 	if w[0] != "wsl.exe" || w[1] != "-d" || w[2] != "beagle-e2e" || !strings.Contains(w[len(w)-1], `$HOME/.beagle-term/workspace-server`) {
 		t.Fatalf("wsl argv: %v", w)
+	}
+}
+
+func TestWslRelayExecsShWithoutTheDistrosShell(t *testing.T) {
+	// Through the default shell, $PATH in the script was expanded before sh parsed it, and a
+	// Windows PATH appended by the distro carries "(x86)": a syntax error, and an EOF for the caller.
+	w := relayCommand(hostSpec{kind: "wsl", distro: "beagle-e2e"}, "e2e")
+	i := slices.Index(w, "-e")
+	if i < 0 || i+2 >= len(w) || w[i+1] != "sh" || w[i+2] != "-c" || slices.Contains(w, "--") {
+		t.Fatalf("wsl relay must be `wsl.exe [-d D] -e sh -c <script>`: %v", w)
 	}
 }
 
