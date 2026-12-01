@@ -28,6 +28,12 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
 
     public CancellationTokenSource Cts { get; } = cts;
 
+    /// <summary>
+    /// The execution's held rows when its client asked for <c>sm.objects</c> batches; null sends each row as its own
+    /// <c>sm.object</c>. Touched only under the report lock: every other report and the settlement flush it first.
+    /// </summary>
+    public ObjectRowBatch? Rows { get; set; }
+
     /// <summary>The drain loop is about to run it. False: it was cancelled first and must not run.</summary>
     public bool TryStart() => Interlocked.CompareExchange(ref _phase, Running, Queued) == Queued;
 

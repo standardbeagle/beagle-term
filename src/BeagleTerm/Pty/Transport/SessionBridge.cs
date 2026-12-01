@@ -542,7 +542,7 @@ internal sealed class SessionBridge : ISessionBridge
     private static readonly (string Name, byte[] Utf8)[] KnownMethods =
         new[]
         {
-            ProgressMethod, "output", "ps.output", "process.output", "sm.output", "sm.object", "sm.error",
+            ProgressMethod, "output", "ps.output", "process.output", "sm.output", "sm.object", "sm.objects", "sm.error",
             "sm.complete", "process.exited", "process.activity",
         }
         .Select(name => (name, Encoding.UTF8.GetBytes(name)))
@@ -565,7 +565,7 @@ internal sealed class SessionBridge : ISessionBridge
     /// </summary>
     private static readonly HashSet<string> StreamingMethods = new(StringComparer.Ordinal)
     {
-        "output", "ps.output", "process.output", "sm.output", "sm.object", "sm.error",
+        "output", "ps.output", "process.output", "sm.output", "sm.object", "sm.objects", "sm.error",
     };
 
     // Read-loop only (single thread): which streaming methods have had their first line logged.

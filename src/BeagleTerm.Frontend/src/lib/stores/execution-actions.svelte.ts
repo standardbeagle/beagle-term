@@ -24,6 +24,7 @@ import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/typ
 import type { Execution, ExecutionRenderState, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData, RepoIdentity } from '$lib/types';
 import type { DesktopContext } from './desktop-shared';
 import { createEarlyExecutionEvents } from './early-execution-events';
+import { expandObjectsBatch, type SmObjectsPayload } from './object-batch';
 import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, type EndReason } from './desktop-shared';
 import { turnIndex } from './turn-index.svelte';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
@@ -33,6 +34,7 @@ interface SmOutputPayload {
   executionId: string;
   output: OutputBlock;
 }
+
 
 interface SmObjectPayload {
   sessionId: string;
@@ -1188,6 +1190,23 @@ export function createExecutionActions(ctx: DesktopContext) {
           { type: 'object', data: payload.data }
         ]);
         spawnWidgetPanel(payload.sessionId, processId, payload.data);
+      })
+    );
+
+    // sm:objects — a batch of an execution's rows, in order (the daemon's ObjectRowBatch: a 10,000-entry `ls` used to
+    // be 10,000 sm:object frames on every hop). One frame is one place in the execution's order, so it is held or
+    // buffered whole, exactly as a single row is. Its shared column/action lists are put back on each row first
+    // (expandObjectsBatch), so nothing past this line sees the wire's shape.
+    unsubs.push(
+      on<SmObjectsPayload>('sm:objects', function onSmObjects(payload) {
+        if (!payload.executionId || !Array.isArray(payload.data) || payload.data.length === 0) return;
+        if (stops.isDismissed(payload.executionId)) return;
+        perfCommandFirstOutput(payload.executionId);
+        const processId = ctx.getExecutionProcess(payload.executionId);
+        if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmObjects(payload));
+        const rows = expandObjectsBatch(payload);
+        bufferOutput(processId, payload.executionId, rows.map((data) => ({ type: 'object' as const, data })));
+        for (const data of rows) spawnWidgetPanel(payload.sessionId, processId, data);
       })
     );
 
