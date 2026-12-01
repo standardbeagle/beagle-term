@@ -68,8 +68,8 @@ public class ConsoleProcessTests
         var console = new ConsoleProcess("test-sm-huge");
         var huge = new string('h', ConsoleHistoryBudget.MaxEntryChars * 3);
 
-        var kept = console.AppendOutput(huge, "x1");
-        var after = console.AppendOutput("small", "x1");
+        var kept = console.AppendOutput(huge, "x1")!;
+        var after = console.AppendOutput("small", "x1")!;
 
         var text = Assert.IsType<string>(console.GetHistory()[0].Data);
         Assert.Equal(text, kept.Data);
@@ -293,6 +293,67 @@ public class ConsoleProcessTests
         Assert.Equal(1, console.GetHistory()[0].Seq);
     }
 
+    // ── rows per execution ──────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Every row of a command is its own entry, so a 10,000-file listing filled the timeline by
+    /// itself: it evicted every earlier command and its own Command entry, and a reload, with no
+    /// command to hang the rows on, dropped them all. One execution now keeps its first rows, the
+    /// timeline says how many it refused, and what ran before it survives.
+    /// </summary>
+    [Fact]
+    public void Rows_PastThePerExecutionCap_AreCountedNotKept_AndEarlierCommandsSurvive()
+    {
+        var console = new ConsoleProcess("test-sm-rows", maxRowsPerExecution: 3);
+        console.AppendCommand("'before'", "x0");
+        console.AppendOutput("before", "x0");
+        console.AppendComplete(0, "x0");
+
+        console.AppendCommand("ls", "x1");
+        var kept = Enumerable.Range(0, 10).Select(i => console.AppendObject(new { i }, "x1")).ToList();
+        console.AppendComplete(0, "x1");
+
+        Assert.Equal(3, kept.Count(e => e is not null));
+        Assert.All(kept.Skip(3), e => Assert.Null(e));
+
+        var x1 = console.GetHistory().Where(e => e.ExecutionId == "x1").Select(e => e.Kind).ToList();
+        Assert.Equal(new[]
+        {
+            HistoryEntryKind.Command,
+            HistoryEntryKind.Object, HistoryEntryKind.Object, HistoryEntryKind.Object,
+            HistoryEntryKind.Truncated, // the first refusal: a reload mid-command already knows
+            HistoryEntryKind.Truncated, // the final count, just ahead of the Complete
+            HistoryEntryKind.Complete,
+        }, x1);
+        var final = console.GetHistory().Last(e => e.Kind == HistoryEntryKind.Truncated);
+        var data = Assert.IsType<Dictionary<string, object?>>(final.Data);
+        Assert.Equal(3, data["kept"]);
+        Assert.Equal(7L, data["dropped"]);
+
+        Assert.Equal(3, console.GetHistory().Count(e => e.ExecutionId == "x0"));
+        Assert.Equal(0, console.EvictedThroughSeq);
+    }
+
+    /// <summary>The allowance is per execution: the next command gets its own, and output outside one is not counted.</summary>
+    [Fact]
+    public void Rows_TheCapIsPerExecution()
+    {
+        var console = new ConsoleProcess("test-sm-rows-2", maxRowsPerExecution: 2);
+        for (var i = 0; i < 5; i++) console.AppendOutput($"job {i}");
+        console.AppendCommand("a", "x1");
+        for (var i = 0; i < 5; i++) console.AppendOutput($"a{i}", "x1");
+        console.AppendComplete(0, "x1");
+        console.AppendCommand("b", "x2");
+        for (var i = 0; i < 2; i++) console.AppendOutput($"b{i}", "x2");
+        console.AppendComplete(0, "x2");
+
+        var history = console.GetHistory();
+        Assert.Equal(5, history.Count(e => e.ExecutionId is null));
+        Assert.Equal(2, history.Count(e => e.ExecutionId == "x1" && e.Kind == HistoryEntryKind.Output));
+        Assert.Equal(2, history.Count(e => e.ExecutionId == "x2" && e.Kind == HistoryEntryKind.Output));
+        Assert.DoesNotContain(history, e => e.ExecutionId == "x2" && e.Kind == HistoryEntryKind.Truncated);
+    }
+
     // ── clear ────────────────────────────────────────────────────────────────────
 
     /// <summary>
@@ -316,7 +377,7 @@ public class ConsoleProcessTests
         Assert.Empty(console.GetHistory());
 
         // Seqs keep counting: a client that cut at throughSeq must not see a reused seq.
-        Assert.Equal(6, console.AppendOutput("after").Seq);
+        Assert.Equal(6, console.AppendOutput("after")!.Seq);
     }
 
     [Fact]

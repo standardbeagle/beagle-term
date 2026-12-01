@@ -1642,6 +1642,13 @@ internal sealed class ConsoleProcess
     private long _evictedThroughSeq;
     private long _nextSeq = 1;
 
+    /// <summary>
+    /// Per running execution: the output/object rows it has kept, and how many it was refused past
+    /// <see cref="_maxRowsPerExecution"/>. Dropped at its Complete. Guarded by <see cref="_lock"/>.
+    /// </summary>
+    private readonly Dictionary<string, (int Kept, long Dropped)> _rows = new(StringComparer.Ordinal);
+    private readonly int _maxRowsPerExecution;
+
     /// <summary>The store this timeline is mirrored into, once bound; null keeps it memory-only.</summary>
     private TranscriptStore? _store;
     private string? _storeKey;
@@ -1878,9 +1885,11 @@ internal sealed class ConsoleProcess
     }, PersistJson);
 
     /// <param name="maxHistoryBytes">The timeline's byte budget; null takes <see cref="ConsoleHistoryBudget.MaxBytes"/>.</param>
-    public ConsoleProcess(string sessionManagerId, long? maxHistoryBytes = null)
+    /// <param name="maxRowsPerExecution">Rows one execution keeps; null takes <see cref="ConsoleHistoryBudget.MaxRowsPerExecution"/>.</param>
+    public ConsoleProcess(string sessionManagerId, long? maxHistoryBytes = null, int? maxRowsPerExecution = null)
     {
         _maxBytes = maxHistoryBytes is > 0 ? maxHistoryBytes.Value : ConsoleHistoryBudget.MaxBytes;
+        _maxRowsPerExecution = maxRowsPerExecution is > 0 ? maxRowsPerExecution.Value : ConsoleHistoryBudget.MaxRowsPerExecution;
         Model = new ProcessModel
         {
             Id = $"console-{sessionManagerId}",
@@ -1892,14 +1901,50 @@ internal sealed class ConsoleProcess
         };
     }
 
-    public HistoryEntryModel AppendOutput(object? data, string? executionId = null)
+    /// <returns>The entry, or null when the execution has kept all the rows it may (see <see cref="AdmitRow"/>).</returns>
+    public HistoryEntryModel? AppendOutput(object? data, string? executionId = null)
     {
-        return Append(HistoryEntryKind.Output, data, executionId);
+        return AdmitRow(executionId) ? Append(HistoryEntryKind.Output, data, executionId) : null;
     }
 
-    public HistoryEntryModel AppendObject(object? data, string? executionId = null)
+    /// <returns>The entry, or null when the execution has kept all the rows it may (see <see cref="AdmitRow"/>).</returns>
+    public HistoryEntryModel? AppendObject(object? data, string? executionId = null)
     {
-        return Append(HistoryEntryKind.Object, data, executionId);
+        return AdmitRow(executionId) ? Append(HistoryEntryKind.Object, data, executionId) : null;
+    }
+
+    /// <summary>
+    /// Whether one more output/object row of <paramref name="executionId"/> is kept. The first
+    /// <see cref="_maxRowsPerExecution"/> are; the rest are counted, and the first refusal writes a
+    /// <see cref="HistoryEntryKind.Truncated"/> entry so a reload mid-command already says the block is
+    /// incomplete (<see cref="AppendComplete"/> writes the final count). Decided before the payload is
+    /// capped or serialized, so a refused row costs a dictionary lookup — a big listing's rows past the
+    /// cap are most of its rows. Output outside any execution (job output) is not a command's and is
+    /// not counted.
+    /// </summary>
+    private bool AdmitRow(string? executionId)
+    {
+        if (executionId is null) return true;
+        int kept;
+        lock (_lock)
+        {
+            if (!_rows.TryGetValue(executionId, out var r) && _rows.Count >= 256)
+            {
+                // Bounded: an execution that never completes here (a daemon shut down under it) leaves
+                // its counter. Forgetting them costs at most a second allowance for one still running.
+                _rows.Clear();
+            }
+            if (r.Kept < _maxRowsPerExecution)
+            {
+                _rows[executionId] = (r.Kept + 1, r.Dropped);
+                return true;
+            }
+            _rows[executionId] = (r.Kept, r.Dropped + 1);
+            if (r.Dropped > 0) return false;
+            kept = r.Kept;
+        }
+        Append(HistoryEntryKind.Truncated, new Dictionary<string, object?> { ["kept"] = kept }, executionId);
+        return false;
     }
 
     public HistoryEntryModel AppendError(object? data, string? executionId = null)
@@ -1921,6 +1966,14 @@ internal sealed class ConsoleProcess
     /// <summary>Marks the end of an execution with its exit code.</summary>
     public HistoryEntryModel AppendComplete(int exitCode, string executionId)
     {
+        (int Kept, long Dropped) rows;
+        lock (_lock)
+        {
+            _rows.Remove(executionId, out rows);
+        }
+        if (rows.Dropped > 0)
+            Append(HistoryEntryKind.Truncated,
+                new Dictionary<string, object?> { ["kept"] = rows.Kept, ["dropped"] = rows.Dropped }, executionId);
         return Append(HistoryEntryKind.Complete, exitCode, executionId);
     }
 

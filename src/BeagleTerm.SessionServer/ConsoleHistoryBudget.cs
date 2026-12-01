@@ -47,6 +47,18 @@ internal static class ConsoleHistoryBudget
     /// </summary>
     internal static readonly long MaxBytes = ParseEnvLong("BEAGLE_CONSOLE_HISTORY_BYTES", 8L * 1024 * 1024);
 
+    /// <summary>
+    /// How many output and object rows ONE execution keeps in the timeline
+    /// (<c>BEAGLE_CONSOLE_HISTORY_ROWS</c>); past it the rest are counted, not kept, and a
+    /// <see cref="BeagleTerm.Sessions.HistoryEntryKind.Truncated"/> entry says so. Every row is its own entry, so a
+    /// 10,000-file <c>ls</c> used to fill the entry cap by itself: it evicted every earlier command
+    /// AND its own Command entry, and a reload, having no command to hang the rows on, dropped
+    /// them all — 5.8 MB of reply that restored nothing. Capped, the listing restores its first rows
+    /// under a marker and the commands before it survive.
+    /// </summary>
+    internal static readonly int MaxRowsPerExecution =
+        (int)Math.Clamp(ParseEnvLong("BEAGLE_CONSOLE_HISTORY_ROWS", 2000), 1, int.MaxValue);
+
     /// <summary>The largest single payload kept whole, in characters.</summary>
     internal const int MaxEntryChars = 1024 * 1024;
 

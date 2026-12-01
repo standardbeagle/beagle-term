@@ -214,3 +214,32 @@ describe('rebuildExecutionsFromHistory — a command terminal', () => {
     expect(exec.outputs).toEqual([]);
   });
 });
+
+describe('a command the daemon kept only part of', () => {
+  it('restores its rows under one marker that carries the final count', () => {
+    const [exec] = rebuildExecutionsFromHistory([
+      entry('command', 'ls', 'x1'),
+      entry('object', { kind: 'file', columns: [{ name: 'Name' }] }, 'x1'),
+      entry('object', { kind: 'file', columns: [{ name: 'Name' }] }, 'x1'),
+      entry('truncated', { kept: 2 }, 'x1'),
+      entry('truncated', { kept: 2, dropped: 8000 }, 'x1'),
+      entry('complete', 0, 'x1'),
+    ], 'sm-1', 'sm-1');
+
+    expect(exec.outputs.map((o) => o.type)).toEqual(['object', 'object', 'info']);
+    const info = exec.outputs[2] as { type: 'info'; message: string };
+    expect(info.message).toContain('first 2 rows');
+    expect(info.message).toContain('8,000 more were not kept');
+  });
+
+  it('says the rest are not kept while the command is still running', () => {
+    const [exec] = rebuildExecutionsFromHistory([
+      entry('command', 'ls -R /', 'x1'),
+      entry('output', { content: 'a' }, 'x1'),
+      entry('truncated', { kept: 1 }, 'x1'),
+    ], 'sm-1', 'sm-1');
+
+    expect(isStillRunning(exec)).toBe(true);
+    expect((exec.outputs.at(-1) as { message: string }).message).toContain('The rest are not kept');
+  });
+});

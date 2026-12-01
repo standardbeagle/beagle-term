@@ -99,6 +99,20 @@ export function rebuildExecutionsFromHistory(
         } as TerminalOutput);
         break;
       }
+      case 'truncated': {
+        // The daemon keeps a bounded number of rows per command (ConsoleHistoryBudget.MaxRowsPerExecution):
+        // the block was shown whole live, and a reload brings back its first rows. Said once per block,
+        // updated by the final count the daemon writes ahead of the Complete.
+        const message = truncatedMessage(entry.data);
+        const marker = exec.outputs.find((o) => o.type === 'info' && truncatedMarkers.has(o));
+        if (marker && marker.type === 'info') marker.message = message;
+        else {
+          const info: TerminalOutput = { type: 'info', message };
+          truncatedMarkers.add(info);
+          exec.outputs.push(info);
+        }
+        break;
+      }
       case 'complete':
         // A replay, not a transition: the block takes its recorded end, the turn index is untouched.
         endExecution(exec, {
@@ -136,6 +150,17 @@ export function rebuildExecutionsFromHistory(
   }
 
   return executions;
+}
+
+const truncatedMarkers = new WeakSet<TerminalOutput>();
+
+/** The line a block restored without all of its rows shows, from a `truncated` entry's `{ kept, dropped? }`. */
+export function truncatedMessage(data: unknown): string {
+  const d = (data ?? {}) as { kept?: unknown; dropped?: unknown };
+  const kept = typeof d.kept === 'number' ? d.kept.toLocaleString('en-US') : 'some';
+  const dropped = typeof d.dropped === 'number' && d.dropped > 0 ? `${d.dropped.toLocaleString('en-US')} more` : 'The rest';
+  return `Restored from the session history, which keeps the first ${kept} rows of a command. ${dropped} ` +
+    `${typeof d.dropped === 'number' ? 'were' : 'are'} not kept — run it again to see them all.`;
 }
 
 /**

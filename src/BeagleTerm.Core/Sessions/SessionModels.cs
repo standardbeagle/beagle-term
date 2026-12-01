@@ -63,7 +63,13 @@ public enum HistoryEntryKind
     /// transcript show the terminal inside the command's block while it runs; its last screen is appended as an Output
     /// entry when the terminal's process exits.
     /// </summary>
-    Terminal
+    Terminal,
+    /// <summary>
+    /// An execution produced more output rows than the timeline keeps for one execution: <c>Data</c> is
+    /// <c>{ kept, dropped? }</c>. Written when the first row is refused (no <c>dropped</c> yet — the command is
+    /// still running) and again, with the count, just before its Complete.
+    /// </summary>
+    Truncated
 }
 
 /// <summary>
