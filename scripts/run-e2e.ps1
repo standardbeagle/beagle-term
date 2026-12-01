@@ -113,6 +113,17 @@ function Test-Url([string]$Url) {
     catch { return $false }
 }
 
+# The pid /health names (WebSocketTransport): 0 when nothing answers, -1 when a backend answers
+# without one (a build from before it said).
+function Get-BackendPid([string]$Url = $backendHealth) {
+    try {
+        $r = Invoke-WebRequest $Url -TimeoutSec 5 -UseBasicParsing -ErrorAction Stop
+        if ($r.StatusCode -ne 200) { return 0 }
+        $p = ($r.Content | ConvertFrom-Json -ErrorAction Stop).pid
+        if ($p) { return [int]$p } else { return -1 }
+    } catch { return 0 }
+}
+
 function Get-FreeGb {
     [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
 }
@@ -321,18 +332,38 @@ function Restart-Backend {
     # write (MSB3021). The lanes restart below, on what this one built.
     elseif ($script:lanes -gt 1) { foreach ($l in Get-ExtraLanes) { Stop-OwnTmanRun $l.BackendName } }
     Write-Host "[e2e] restarting backend$(if ($script:backendBuilt) { ' (no build)' }): $Why" -ForegroundColor Yellow
+    $oldPid = Get-BackendPid
     $started = Get-Date
     Start-Process tman -ArgumentList $runArgs -WindowStyle Hidden
-    # Down first, then up: polled every second, the OLD backend answers /health until --replace
-    # has killed it, and that answer must not be read as the new one's. (HttpListener's port is
-    # owned by System, so the listener's pid cannot tell them apart.)
-    $goneBy = $started.AddSeconds(60)
-    while ((Test-Url $backendHealth) -and (Get-Date) -lt $goneBy) { Start-Sleep -Seconds 1 }
     $deadline = $started.AddSeconds(300)
-    do {
-        Start-Sleep -Seconds 1
-        $ok = Test-Url $backendHealth
-    } while (-not $ok -and (Get-Date) -lt $deadline)
+    if ($oldPid -gt 0) {
+        # The old backend answers /health until --replace has ended it, and that answer must not
+        # be read as the new one's. /health names its pid, so wait for a different one. This
+        # replaced "wait for /health to go down (up to 60s), then for it to come up", which on
+        # basebox2-win never saw the down and paid the full 60s on every restart of every run
+        # (healthy after 61-62s x7, against 10-12s on basebox-win).
+        $ok = $false; $oldSeen = $started
+        do {
+            $answer = Get-BackendPid
+            if ($answer -eq $oldPid) { $oldSeen = Get-Date }
+            elseif ($answer -gt 0) { $ok = $true; break }
+            Start-Sleep -Milliseconds 500
+        } while ((Get-Date) -lt $deadline)
+        $lingered = ($oldSeen - $started).TotalSeconds
+        if ($lingered -ge 5) {
+            Write-Host ("[e2e] the old backend (pid {0}) still answered /health {1:n0}s after the replace" -f $oldPid, $lingered) -ForegroundColor DarkGray
+        }
+    } else {
+        # No backend up, or one from a build whose /health names no pid: down first, then up, as
+        # before (polled every second; HttpListener's port is owned by System, so the listener's
+        # pid cannot tell the two apart).
+        $goneBy = $started.AddSeconds(60)
+        while ((Test-Url $backendHealth) -and (Get-Date) -lt $goneBy) { Start-Sleep -Seconds 1 }
+        do {
+            Start-Sleep -Seconds 1
+            $ok = Test-Url $backendHealth
+        } while (-not $ok -and (Get-Date) -lt $deadline)
+    }
     if ($ok) {
         $script:backendBuilt = $true
         Write-Host ("[e2e] backend healthy after {0:n0}s" -f ((Get-Date) - $started).TotalSeconds) -ForegroundColor DarkGray
