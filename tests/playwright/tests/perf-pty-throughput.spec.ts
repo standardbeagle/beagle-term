@@ -27,7 +27,9 @@ import {
  * `perf-pty-report.{txt,json}` here. Compare runs by hand; thresholds belong elsewhere once the
  * numbers are agreed.
  *
- *   tman e2e1 tests/perf-pty-throughput.spec.ts --headed
+ *   BEAGLE_E2E_PERF=1 tman e2e1 tests/perf-pty-throughput.spec.ts --headed
+ *
+ * Skipped unless BEAGLE_E2E_PERF=1 (it would add ~4.5 min to every full run).
  *
  * `--headed`: a GPU-backed window, so the WebGL renderer measured is the one users get (headless
  * Chromium falls back to software GL) and requestAnimationFrame runs at display rate.
@@ -528,6 +530,12 @@ function formatReport(rows: Row[], fx: Fixture): string {
 // ── the run ───────────────────────────────────────────────────────────────────────────────
 
 test.describe("PTY throughput", () => {
+  // Opt-in: a measurement, not a gate, and the longest spec in the suite (~4.5 min, 191s for the
+  // local case alone). A full run would pay that every time for numbers nobody compares.
+  test.skip(
+    process.env.BEAGLE_E2E_PERF !== "1",
+    "throughput benchmark is opt-in: set BEAGLE_E2E_PERF=1 to run it",
+  );
   test.setTimeout(1_800_000);
   const rows: Row[] = [];
   let fx: Fixture;

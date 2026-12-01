@@ -34,6 +34,17 @@ tman e2e1 tests/pty.spec.ts                # one spec (args forwarded to playwri
 #   BEAGLE_E2E_DAEMON_RESTART=1 tman e2e1 tests/connect-restore-robustness.spec.ts -g "daemon restart"
 #   start the backend with BEAGLE_E2E_FAIL_RESTORE=3 (fails the first 3 desktop:restore
 #   requests, then recovers), then BEAGLE_E2E_FAIL_RESTORE=3 tman e2e1 ... -g "failed desktop:restore"
+# Opt-in benchmark (skipped otherwise; ~4.5 min, a measurement rather than a gate):
+#   BEAGLE_E2E_PERF=1 tman e2e1 tests/perf-pty-throughput.spec.ts --headed
+
+# A full run split across boxes: each box runs one shard of the spec list, partitioned by the
+# measured per-spec durations in tests/playwright/e2e-durations.json (greedy longest-first, so every
+# box computes the same split). `bt-e2e <commit> --shard 2` on the hub drives both win-e2e boxes.
+#   BEAGLE_E2E_SHARD=1/2 tman e2e        # this box's half
+#   pwsh scripts/update-e2e-durations.ps1 test-results/e2e   # refresh the table from journals
+#   pwsh scripts/run-e2e.ps1 shard-plan 2                    # print the split, run nothing
+# BEAGLE_FRONTEND_PORT=5274 moves a run's frontend off 5273 (alias, runner and backend origin check
+# all read it) when another checkout's dev server holds 5273 on a shared box.
 
 tman affected                                  # the edit-run loop: unit tests that mention what changed
                                                # (uncommitted, else last commit; -Since <ref>, -List, or files)

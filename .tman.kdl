@@ -302,9 +302,12 @@ alias "backend-e2e" {
     stall "24h"
 }
 
+// BEAGLE_FRONTEND_PORT moves it off 5273 (the backend allows that port's origin too,
+// WebSocketTransport.AllowedOriginPortEnvVar): how an E2E run shares a box whose 5273 is
+// another checkout's dev server (scripts/run-e2e.ps1).
 alias "frontend" {
     command "pwsh"
-    args "-NoProfile" "-Command" "pnpm --dir src/BeagleTerm.Frontend dev --host 127.0.0.1 --port 5273"
+    args "-NoProfile" "-Command" "pnpm --dir src/BeagleTerm.Frontend dev --host 127.0.0.1 --port $(if ($env:BEAGLE_FRONTEND_PORT) { $env:BEAGLE_FRONTEND_PORT } else { 5273 })"
     service true
     max-time "24h"
     stall "24h"
