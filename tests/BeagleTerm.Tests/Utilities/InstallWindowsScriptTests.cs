@@ -8,24 +8,41 @@ namespace BeagleTerm.Tests.InstallerScript;
 /// install before copying the replacement, so a copy that failed part-way left nothing to run.
 /// Runs the real script against a throwaway USERPROFILE with a stand-in package (-SkipVerify), in
 /// a child process, so no test-process environment is touched.
+///
+/// <para>
+/// The GUI cases use a stand-in GUI: a copy of cmd.exe named BeagleTerm.exe in the install directory,
+/// waiting on a stdin that never closes. It is a BeagleTerm.exe running from the install directory, as
+/// the real GUI is, but has no window and no exit event, so the close falls
+/// through to the kill — the polite routes are exercised against the real app on a Windows box.
+/// </para>
 /// </summary>
 public class InstallWindowsScriptTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("beagle-install-test-").FullName;
+    private readonly List<Process> _guis = [];
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, true); } catch (IOException) { }
+        KillRelaunched();
+        lock (_guis)
+        {
+            foreach (var p in _guis)
+            {
+                try { if (!p.HasExited) p.Kill(); p.WaitForExit(5000); } catch (InvalidOperationException) { }
+                p.Dispose();
+            }
+        }
+        try { Directory.Delete(_root, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
-    private static string FindInstaller()
+    private static string FindScript(string name)
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            var candidate = Path.Combine(dir.FullName, "scripts", "install-windows.ps1");
+            var candidate = Path.Combine(dir.FullName, "scripts", name);
             if (File.Exists(candidate)) return candidate;
         }
-        throw new FileNotFoundException("scripts/install-windows.ps1 not found above the test directory");
+        throw new FileNotFoundException($"scripts/{name} not found above the test directory");
     }
 
     private (string Home, string App, string Source) Lay()
@@ -43,24 +60,107 @@ public class InstallWindowsScriptTests : IDisposable
         return (home, app, source);
     }
 
-    private static int RunInstaller(string home, string source)
+    private static (int Code, string Output) Run(string shell, string script, string home, params string[] args)
     {
-        var psi = new ProcessStartInfo("pwsh")
+        var psi = new ProcessStartInfo(shell)
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
         };
-        foreach (var arg in new[] { "-NoProfile", "-File", FindInstaller(), "-Source", source, "-NoShortcut", "-SkipVerify" })
+        foreach (var arg in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script }.Concat(args))
             psi.ArgumentList.Add(arg);
         psi.Environment["USERPROFILE"] = home;
         psi.Environment["APPDATA"] = Path.Combine(home, "AppData");
 
         using var process = Process.Start(psi)!;
-        process.StandardOutput.ReadToEndAsync();
-        process.StandardError.ReadToEndAsync();
-        Assert.True(process.WaitForExit(120_000), "installer did not finish");
-        return process.ExitCode;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        Assert.True(process.WaitForExit(180_000), $"{Path.GetFileName(script)} did not finish");
+        return (process.ExitCode, stdout.Result + stderr.Result);
+    }
+
+    private static (int Code, string Output) RunInstaller(string home, string source, params string[] extra) =>
+        Run("pwsh", FindScript("install-windows.ps1"), home,
+            new[] { "-Source", source, "-NoShortcut", "-SkipVerify" }.Concat(extra).ToArray());
+
+    /// <summary>
+    /// Makes the install directory's BeagleTerm.exe a runnable stand-in and starts <paramref name="copies"/> of it.
+    /// </summary>
+    private void StartStandInGui(string app, int copies = 1)
+    {
+        var exe = Path.Combine(app, "BeagleTerm.exe");
+        if (!File.Exists(exe) || new FileInfo(exe).Length < 1024)
+            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), exe, overwrite: true);
+        for (var i = 0; i < copies; i++) LaunchGui(exe);
+    }
+
+    private void LaunchGui(string exe)
+    {
+        var psi = new ProcessStartInfo(exe, "/k")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true, // never written: cmd /k waits on it for as long as it lives
+            RedirectStandardOutput = true,
+            WorkingDirectory = Path.GetTempPath(),
+        };
+        var p = Process.Start(psi)!;
+        p.StandardOutput.ReadToEndAsync();
+        lock (_guis) _guis.Add(p);
+    }
+
+    /// <summary>
+    /// A -BeforeSwapHook that starts the stand-in GUI again right before the install's swap, the first
+    /// <paramref name="relaunches"/> times it runs: the shell relaunching the window after it vanished, as
+    /// on the tablet (4-17s after each close), placed exactly where it hurts. Started by the install
+    /// itself, so the swap always meets it: a relaunch the test timed raced the swap and lost.
+    /// </summary>
+    private string WriteRelaunchHook(string app, int relaunches)
+    {
+        var budget = Path.Combine(_root, "relaunch-budget.txt");
+        File.WriteAllText(budget, relaunches.ToString());
+        var hook = Path.Combine(_root, "relaunch-hook.ps1");
+        var exe = Path.Combine(app, "BeagleTerm.exe");
+        File.WriteAllLines(hook,
+        [
+            $"$budget = '{budget}'",
+            "$n = [int](Get-Content -LiteralPath $budget)",
+            "if ($n -le 0) { return }",
+            "Set-Content -LiteralPath $budget ($n - 1)",
+            // Started as LaunchGui starts one (Start-Process -WindowStyle Hidden gives cmd no console in a
+            // service/ssh session, and it dies at once); its stdin pipe lives as long as the install.
+            $"$psi = [Diagnostics.ProcessStartInfo]::new('{exe}', '/k')",
+            "$psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardInput = $true",
+            "$psi.WorkingDirectory = $env:TEMP",
+            "$p = [Diagnostics.Process]::Start($psi)",
+            "$global:relaunchedGuis = @($global:relaunchedGuis) + $p",
+            $"Add-Content -LiteralPath '{RelaunchedPids}' $p.Id",
+        ]);
+        return hook;
+    }
+
+    private string RelaunchedPids => Path.Combine(_root, "relaunched-pids.txt");
+
+    private void KillRelaunched()
+    {
+        if (!File.Exists(RelaunchedPids)) return;
+        foreach (var line in File.ReadAllLines(RelaunchedPids))
+        {
+            if (!int.TryParse(line.Trim(), out var pid)) continue;
+            try
+            {
+                using var p = Process.GetProcessById(pid);
+                if (p.ProcessName.Equals("BeagleTerm", StringComparison.OrdinalIgnoreCase)) { p.Kill(); p.WaitForExit(5000); }
+            }
+            catch (ArgumentException) { } // already gone
+            catch (InvalidOperationException) { }
+        }
+    }
+
+    private bool AnyGuiAlive()
+    {
+        lock (_guis) return _guis.Any(p => !p.HasExited);
     }
 
     [SkippableFact]
@@ -72,7 +172,7 @@ public class InstallWindowsScriptTests : IDisposable
         // An exclusively-open source file makes the copy fail part-way through.
         using (new FileStream(Path.Combine(source, "locked.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
         {
-            Assert.NotEqual(0, RunInstaller(home, source));
+            Assert.NotEqual(0, RunInstaller(home, source).Code);
         }
 
         Assert.Equal("old-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
@@ -87,12 +187,151 @@ public class InstallWindowsScriptTests : IDisposable
         Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
         var (home, app, source) = Lay();
 
-        Assert.Equal(0, RunInstaller(home, source));
+        Assert.Equal(0, RunInstaller(home, source).Code);
 
         Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
         Assert.False(File.Exists(Path.Combine(app, "old-sentinel.txt")));
         Assert.True(File.Exists(Path.Combine(app, "locked.dll")));
         Assert.False(Directory.Exists(app + ".new"));
         Assert.False(Directory.Exists(app + ".old"));
+    }
+
+    [SkippableFact]
+    public void ARunningGuiIsRefusedWithItsOwnExitCodeWhenTheCallerDidNotAskToCloseIt()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        StartStandInGui(app);
+
+        var (code, output) = RunInstaller(home, source);
+
+        Assert.True(code == 3, output);
+        Assert.True(AnyGuiAlive(), "the install closed a GUI it was not asked to close");
+        Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")));
+        Assert.False(Directory.Exists(app + ".new"));
+    }
+
+    [SkippableFact]
+    public void CloseGuiClosesTheRunningGuiRightBeforeTheSwapAndSaysHow()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        StartStandInGui(app);
+
+        var (code, output) = RunInstaller(home, source, "-CloseGui");
+
+        Assert.True(code == 0, output);
+        Assert.False(AnyGuiAlive());
+        // The stand-in has neither an exit event nor a window, so the log must say it was killed.
+        Assert.Contains("KILLED", output);
+        Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
+        Assert.False(Directory.Exists(app + ".new"));
+        Assert.False(Directory.Exists(app + ".old"));
+    }
+
+    [SkippableFact]
+    public void AGuiRelaunchedDuringTheInstallIsClosedAgainAndTheInstallLands()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        StartStandInGui(app);
+        var hook = WriteRelaunchHook(app, relaunches: 2);
+
+        var (code, output) = RunInstaller(home, source, "-CloseGui", "-BeforeSwapHook", hook);
+
+        Assert.True(code == 0, output);
+        Assert.Contains("started again during the install", output);
+        Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
+        Assert.False(Directory.Exists(app + ".new"));
+        Assert.False(Directory.Exists(app + ".old"));
+    }
+
+    [SkippableFact]
+    public void AGuiThatKeepsComingBackEndsTheInstallBoundedWithTheOldVersionIntact()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        StartStandInGui(app);
+        var hook = WriteRelaunchHook(app, relaunches: 1000);
+
+        var (code, output) = RunInstaller(home, source, "-CloseGui", "-GuiCloseAttempts", "2", "-BeforeSwapHook", hook);
+
+        Assert.True(code == 3, output);
+        Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")), output);
+        Assert.False(Directory.Exists(app + ".new"));
+        Assert.False(Directory.Exists(app + ".old"));
+    }
+
+    /// <summary>
+    /// push-windows-apply.ps1's own retry: an install refused because a GUI is running (exit 3) is
+    /// run again after another close, a bounded number of times. Runs under Windows PowerShell, as the
+    /// deploy does, with a stand-in install script that refuses the first two times.
+    /// </summary>
+    [SkippableFact]
+    public void TheDeployRetriesAnInstallRefusedForARunningGui()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the deploy script is Windows-only");
+        var (home, _, source) = Lay();
+        var (count, fake) = FakeInstall(refusals: 2);
+
+        var (code, output) = Run("powershell.exe", FindScript("push-windows-apply.ps1"), home,
+            "-Source", source, "-InstallScript", fake, "-NoRelaunch");
+
+        Assert.True(code == 0, output);
+        Assert.Equal(3, File.ReadAllLines(count).Length);
+        Assert.Contains("retrying (attempt 3 of 3)", output);
+        Assert.All(File.ReadAllLines(count), line => Assert.Contains("-CloseGui", line));
+    }
+
+    [SkippableFact]
+    public void TheDeployGivesUpAfterItsAttemptsAndFails()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the deploy script is Windows-only");
+        var (home, _, source) = Lay();
+        var (count, fake) = FakeInstall(refusals: 10);
+
+        var (code, output) = Run("powershell.exe", FindScript("push-windows-apply.ps1"), home,
+            "-Source", source, "-InstallScript", fake, "-NoRelaunch", "-InstallAttempts", "2");
+
+        Assert.True(code != 0, output);
+        Assert.Equal(2, File.ReadAllLines(count).Length);
+        Assert.Contains("exit 3", output);
+    }
+
+    /// <summary>
+    /// With no -InstallScript the deploy runs the install-windows.ps1 beside it. Windows PowerShell
+    /// leaves $PSScriptRoot empty in a param default, so a default computed there failed every real
+    /// deploy before it closed anything (found on the Windows box, not by the tests above, which all
+    /// name their install script).
+    /// </summary>
+    [SkippableFact]
+    public void TheDeployRunsTheInstallScriptBesideIt()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the deploy script is Windows-only");
+        var (home, _, source) = Lay();
+        var tools = Directory.CreateDirectory(Path.Combine(_root, "tools")).FullName;
+        File.Copy(FindScript("push-windows-apply.ps1"), Path.Combine(tools, "push-windows-apply.ps1"));
+        File.Copy(FindScript("windows-gui-close.ps1"), Path.Combine(tools, "windows-gui-close.ps1"));
+        var (count, _) = FakeInstall(refusals: 0, Path.Combine(tools, "install-windows.ps1"));
+
+        var (code, output) = Run("powershell.exe", Path.Combine(tools, "push-windows-apply.ps1"), home,
+            "-Source", source, "-NoRelaunch");
+
+        Assert.True(code == 0, output);
+        Assert.Single(File.ReadAllLines(count));
+    }
+
+    /// <summary>An install script that records each call and exits 3 the first <paramref name="refusals"/> times.</summary>
+    private (string Count, string Script) FakeInstall(int refusals, string? path = null)
+    {
+        var count = Path.Combine(_root, "install-calls.txt");
+        var script = path ?? Path.Combine(_root, "fake-install.ps1");
+        File.WriteAllText(script, $$"""
+            param([string]$Source, [switch]$CloseGui, [string]$Instance)
+            Add-Content -LiteralPath '{{count}}' -Value "call -Source $Source $(if ($CloseGui) { '-CloseGui' })"
+            if (@(Get-Content -LiteralPath '{{count}}').Count -le {{refusals}}) { [Console]::Error.WriteLine('ERROR: BeagleTerm is running'); exit 3 }
+            exit 0
+            """);
+        return (count, script);
     }
 }

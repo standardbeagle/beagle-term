@@ -64,7 +64,7 @@ rsync -rlc --delete --no-perms --no-owner --no-group --exclude '*.pdb' --info=st
     "$pkg/" "$host:$incoming/"
 rsync -rt --no-perms --no-owner --no-group \
     "$REPO_ROOT/scripts/install-windows.ps1" "$REPO_ROOT/scripts/verify-package.ps1" \
-    "$REPO_ROOT/scripts/push-windows-apply.ps1" "$host:$tools/"
+    "$REPO_ROOT/scripts/push-windows-apply.ps1" "$REPO_ROOT/scripts/windows-gui-close.ps1" "$host:$tools/"
 
 echo "==> Installing and restarting on $host"
 ssh -o BatchMode=yes "$host" "$interop; \$PS -NoProfile -ExecutionPolicy Bypass -File \"\$(wslpath -w '$tools/push-windows-apply.ps1')\" -Source \"\$(wslpath -w '$incoming')\" 2>&1 | tr -d '\r'; exit \${PIPESTATUS[0]}"

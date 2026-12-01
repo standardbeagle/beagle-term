@@ -237,6 +237,9 @@ public sealed class AppHost : IDisposable
     /// </summary>
     private bool OnWindowClosing(object sender, EventArgs e)
     {
+        // A clean exit leaves this line and Program's "Shutdown complete"; a killed GUI's log just
+        // stops. That difference is how a deploy's close is told apart from a kill after the fact.
+        DiagnosticLog.Log("[AppHost] window closing");
         _probe?.Dispose();
         _transport.Dispose();
         return false; // Allow close

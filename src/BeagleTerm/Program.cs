@@ -166,6 +166,7 @@ public static class Program
 
             // Best-effort cleanup with a hard timeout — don't let
             // hung runspaces / SSH connections keep the process alive.
+            var cleanupWatch = System.Diagnostics.Stopwatch.StartNew();
             var cleanupDone = new ManualResetEventSlim();
             var cleanupThread = new Thread(() =>
             {
@@ -177,6 +178,10 @@ public static class Program
             if (!cleanupDone.Wait(TimeSpan.FromSeconds(3)))
             {
                 DiagnosticLog.Log("Shutdown cleanup timed out after 3s — force exiting");
+            }
+            else
+            {
+                DiagnosticLog.Log($"Shutdown complete: cleanup finished in {cleanupWatch.ElapsedMilliseconds}ms");
             }
 
             // "Close all": only now, with the router gone, so nothing respawns the daemon.

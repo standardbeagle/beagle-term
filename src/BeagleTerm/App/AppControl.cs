@@ -17,14 +17,69 @@ public enum AppCommand { Exit, CloseAll }
 
 public static class AppControl
 {
-    private static string EventName(AppCommand command) =>
-        $"Local\\BeagleTerm.{BeagleTermPaths.InstanceName}.{command}";
+    private static string EventName(AppCommand command) => EventName(command, BeagleTermPaths.InstanceName);
 
-    /// <summary>Asks a running GUI of this instance to act. False when none is running.</summary>
+    /// <summary>The name the GUI listens on, in its own session. scripts/windows-gui-close.ps1 mirrors it.</summary>
+    internal static string EventName(AppCommand command, string instance) =>
+        $"Local\\BeagleTerm.{instance}.{command}";
+
+    /// <summary>
+    /// The same event as seen from ANOTHER of the user's sessions. <c>Local\</c> resolves to the caller's
+    /// session, so an ssh login (session 0 — and WSL interop under it, which is how a deploy reaches
+    /// Windows) never finds the desktop's GUI by that name; <c>Session\&lt;id&gt;\</c> names that session's
+    /// object directly. No window message can cross sessions at all, which is why
+    /// <c>Process.CloseMainWindow()</c> from there finds no window and closes nothing.
+    /// </summary>
+    internal static string SessionEventName(AppCommand command, string instance, int sessionId) =>
+        $"Session\\{sessionId}\\BeagleTerm.{instance}.{command}";
+
+    /// <summary>
+    /// Asks a running GUI of this instance to act: the one in this session, else one in another of
+    /// the user's sessions. False when none is running.
+    /// </summary>
     public static bool Signal(AppCommand command)
     {
-        if (!EventWaitHandle.TryOpenExisting(EventName(command), out var handle)) return false;
-        using (handle) return handle.Set();
+        if (TrySet(EventName(command))) return true;
+
+        var instance = BeagleTermPaths.InstanceName;
+        var any = false;
+        foreach (var session in OtherGuiSessions())
+            any |= TrySet(SessionEventName(command, instance, session));
+        return any;
+    }
+
+    private static bool TrySet(string name)
+    {
+        try
+        {
+            if (!EventWaitHandle.TryOpenExisting(name, out var handle)) return false;
+            using (handle) return handle.Set();
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The sessions, other than this one, that run a BeagleTerm GUI.</summary>
+    private static IEnumerable<int> OtherGuiSessions()
+    {
+        var self = Environment.ProcessId;
+        int mine;
+        using (var me = System.Diagnostics.Process.GetCurrentProcess()) mine = me.SessionId;
+        var sessions = new HashSet<int>();
+        foreach (var p in System.Diagnostics.Process.GetProcessesByName("BeagleTerm"))
+        {
+            using (p)
+            {
+                try
+                {
+                    if (p.Id != self && p.SessionId != mine) sessions.Add(p.SessionId);
+                }
+                catch (InvalidOperationException) { /* exited while listed */ }
+            }
+        }
+        return sessions;
     }
 
     /// <summary>

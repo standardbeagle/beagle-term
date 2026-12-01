@@ -17,10 +17,29 @@ param(
     [switch]$NoShortcut,
     # Skip scripts/verify-package.ps1 on the staged copy. For installer tests that use stand-in
     # packages; a real install should always verify.
-    [switch]$SkipVerify
+    [switch]$SkipVerify,
+    # Close a running GUI instead of refusing (push-windows-apply.ps1). It is closed AFTER staging,
+    # right before the swap, and again if one has been started by the time the swap runs: staging
+    # and verification take ~15s, and a GUI relaunched in that window (twice on the tablet, 4-17s
+    # after the close) used to make this script refuse and the deploy roll back.
+    [switch]$CloseGui,
+    # How many times a GUI that keeps reappearing is closed before giving up (exit 3).
+    [int]$GuiCloseAttempts = 5,
+    # The GUI's instance (BEAGLETERM_INSTANCE), which names the exit event a polite close sets.
+    [string]$Instance = 'default',
+    # Installer tests only: a script run immediately before each attempt to retire the current
+    # install, so a test can start a GUI exactly where a relaunch would land (a relaunch timed by the
+    # test itself raced the swap and lost on a fast box).
+    [string]$BeforeSwapHook
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Exit code for "refused because the GUI is running": the one failure a caller can fix by closing it
+# and running this again, so it is told apart from every other failure (exit 1).
+$ExitGuiRunning = 3
+
+. (Join-Path $PSScriptRoot 'windows-gui-close.ps1')
 
 $repo = Split-Path $PSScriptRoot -Parent
 if (-not $Source) { $Source = Join-Path $repo 'publish\win-x64' }
@@ -45,7 +64,8 @@ $binDir = Join-Path $env:USERPROFILE '.local\bin'
 #
 # Two different things can be holding it, and they need different treatment:
 #
-#   the GUI      — the user's call to close; refuse and say so.
+#   the GUI      — the user's call to close; refuse and say so (exit 3). A deploy that has
+#                  already closed it passes -CloseGui, and it is closed again before the swap.
 #   the daemon   — the local SessionServer deliberately outlives the GUI (tmux model), so
 #                  it is still holding the directory long after the window is gone. Reaping
 #                  it is the installer's job, not the user's. It also runs as `dotnet exec
@@ -57,12 +77,26 @@ $inAppDir = {
     ($p.ExecutablePath -and $p.ExecutablePath.StartsWith($appDir, [StringComparison]::OrdinalIgnoreCase))
 }
 
-$procs = Get-CimInstance Win32_Process -Filter "Name='BeagleTerm.exe' OR Name='BeagleTerm.SessionServer.exe' OR Name='dotnet.exe'" |
-    Where-Object { & $inAppDir $_ }
+function Get-AppDirProcesses {
+    @(Get-CimInstance Win32_Process -Filter "Name='BeagleTerm.exe' OR Name='BeagleTerm.SessionServer.exe' OR Name='dotnet.exe'" |
+        Where-Object { & $inAppDir $_ })
+}
 
-$gui = $procs | Where-Object { $_.Name -eq 'BeagleTerm.exe' }
-if ($gui) {
-    Write-Error "BeagleTerm is running from $appDir (PID $($gui.ProcessId -join ', ')). Close it and re-run."
+function Get-AppDirGui { @(Get-AppDirProcesses | Where-Object { $_.Name -eq 'BeagleTerm.exe' }) }
+
+function Exit-GuiRunning([string]$Why) {
+    Remove-Quietly $stageDir
+    [Console]::Error.WriteLine("ERROR: $Why")
+    exit $ExitGuiRunning
+}
+
+# Without -CloseGui a running GUI is the user's to close: refuse before doing any work.
+if (-not $CloseGui) {
+    $gui = Get-AppDirGui
+    if ($gui) {
+        [Console]::Error.WriteLine("ERROR: BeagleTerm is running from $appDir (PID $($gui.ProcessId -join ', ')). Close it and re-run.")
+        exit $ExitGuiRunning
+    }
 }
 
 # The install is TRANSACTIONAL: the new package is copied in full to a sibling staging
@@ -114,7 +148,22 @@ catch {
     Write-Error "Install aborted before touching the current version: $($_.Exception.Message)"
 }
 
-if ($procs) {
+# Ends everything running out of the install directory: the GUI (closed politely through
+# windows-gui-close.ps1 with -CloseGui; without it the install refuses), then the daemons. Called
+# right before the swap, and again whenever the swap is refused, because a GUI can be started at any
+# moment — and a GUI started now also starts a daemon of its own from this directory.
+function Stop-AppDirProcesses {
+    $gui = Get-AppDirGui
+    if ($gui) {
+        if (-not $CloseGui) {
+            Exit-GuiRunning "BeagleTerm was started from $appDir during the install (PID $($gui.ProcessId -join ', ')). Close it and re-run; the current version is untouched."
+        }
+        Write-Host "Closing BeagleTerm (pid $($gui.ProcessId -join ', '))" -ForegroundColor Yellow
+        [void](Close-BeagleTermGui -AppDir $appDir -Instance $Instance -Log { param($m) Write-Host "  $m" })
+    }
+
+    $procs = @(Get-AppDirProcesses | Where-Object { $_.Name -ne 'BeagleTerm.exe' })
+    if (-not $procs) { return }
     $pidList = @($procs | ForEach-Object { $_.ProcessId })
     Write-Host "Stopping $($pidList.Count) process(es) running from $appDir (pid $($pidList -join ', ')). Work running in their sessions ends; saved layouts and transcripts are kept." -ForegroundColor Yellow
     # Graceful first: --stop-local asks each daemon to shut itself down over its own socket
@@ -137,15 +186,38 @@ if ($procs) {
     Start-Sleep -Seconds 2
 }
 
+Stop-AppDirProcesses
+
 Write-Host "Installing to $appDir" -ForegroundColor Cyan
-# Activate by rename. The old directory can be refused while something still holds a handle
-# inside it (a just-stopped daemon lingers briefly): retry a few times, then give up with the
-# current version intact. Nothing has been deleted at this point, so failure here costs nothing.
+# Activate by rename. Immediately before each attempt, a GUI started from the directory since the
+# stop above (a relaunched window; twice on the tablet, 4-17s after the close) is closed again, up to
+# $GuiCloseAttempts times. That is checked, never inferred from the rename: a directory holding a
+# running exe can still be renamed when nothing has it as its working directory, and the swap would
+# then leave the old GUI running out of the retired copy.
+# The old directory can also be refused while something still holds a handle inside it (a
+# just-stopped daemon lingers briefly): retry a few times, then give up with the current version
+# intact. Nothing has been deleted at this point, so failure here costs nothing.
 Remove-Quietly $oldDir
 $retired = -not (Test-Path -LiteralPath $appDir)
-for ($attempt = 1; -not $retired -and $attempt -le 5; $attempt++) {
-    try { [System.IO.Directory]::Move($appDir, $oldDir); $retired = $true }
-    catch { Start-Sleep -Seconds 2 }
+$guiCloses = 0
+$plainRetries = 0
+while (-not $retired) {
+    if ($BeforeSwapHook) { & $BeforeSwapHook }
+    if (Get-AppDirGui) {
+        if (-not $CloseGui) { Stop-AppDirProcesses } # refuses with exit 3
+        if (++$guiCloses -gt $GuiCloseAttempts) {
+            Exit-GuiRunning "BeagleTerm kept being started from $appDir ($GuiCloseAttempts closes during this install). The current version is untouched and still works; re-run when it stays closed."
+        }
+        Write-Host "BeagleTerm was started again during the install; closing it (attempt $guiCloses of $GuiCloseAttempts)" -ForegroundColor Yellow
+        Stop-AppDirProcesses
+        continue # look again before swapping
+    }
+    try { [System.IO.Directory]::Move($appDir, $oldDir); $retired = $true; break }
+    catch { }
+    $running = Get-AppDirProcesses
+    if (++$plainRetries -ge 5) { break }
+    elseif ($running) { Stop-AppDirProcesses }
+    else { Start-Sleep -Seconds 2 }
 }
 if (-not $retired) {
     Remove-Quietly $stageDir

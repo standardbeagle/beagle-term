@@ -1,29 +1,38 @@
 # The Windows half of scripts/push-windows.sh: close the running GUI, install -Source with the repo's
 # install-windows.ps1, and start the new GUI on the user's desktop. Runs under Windows PowerShell
 # (what WSL interop reaches by absolute path); the install itself runs under pwsh, as it expects.
-param([Parameter(Mandatory)][string]$Source)
+param(
+    [Parameter(Mandatory)][string]$Source,
+    # For tests of the close/retry sequence: the install script to run (default: install-windows.ps1
+    # beside this one, resolved below: Windows PowerShell leaves $PSScriptRoot empty in a param
+    # default), and no relaunch at the end.
+    [string]$InstallScript,
+    [switch]$NoRelaunch,
+    # How many times an install is run in all when it refuses because a GUI is running (exit 3).
+    [int]$InstallAttempts = 3,
+    # The GUI's instance (BEAGLETERM_INSTANCE), which names the exit event a polite close sets.
+    [string]$Instance = 'default'
+)
 $ErrorActionPreference = 'Stop'
+if (-not $InstallScript) { $InstallScript = Join-Path $PSScriptRoot 'install-windows.ps1' }
 
 $appDir = Join-Path $env:USERPROFILE '.local\opt\beagle-term'
 $exe = Join-Path $appDir 'BeagleTerm.exe'
 
-# install-windows.ps1 refuses while the GUI runs from the install dir; closing it is this script's
-# job. Ask the window first (a clean exit flushes the layout), then insist.
-function Get-Gui {
-    @(Get-Process BeagleTerm -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and $_.Path.StartsWith($appDir, [StringComparison]::OrdinalIgnoreCase) })
-}
-# Checked again after each round: a copy started while the first was closing (the user relaunching a
-# window that just vanished) would otherwise make the install refuse, as it once did with pid 12928.
-foreach ($round in 1..3) {
-    $gui = Get-Gui
-    if (-not $gui) { break }
-    Write-Host "Closing BeagleTerm (pid $($gui.Id -join ', '))"
-    foreach ($p in $gui) { [void]$p.CloseMainWindow() }
-    foreach ($p in $gui) {
-        if (-not $p.WaitForExit(15000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-    }
-    Start-Sleep -Seconds 2
+# Close-BeagleTermGui: the GUI's own exit request first (a clean exit flushes the layout), WM_CLOSE
+# where a window is reachable, a kill last, and it says which one ended each process. This script runs
+# in session 0 (WSL interop from an ssh login) and the GUI in the user's session, which is why the
+# Process.CloseMainWindow() used here before never closed anything: see windows-gui-close.ps1.
+. (Join-Path $PSScriptRoot 'windows-gui-close.ps1')
+function Get-Gui { Get-BeagleTermGui $appDir }
+
+# Closed here, at the start, so the window goes when the deploy begins rather than part-way; the
+# install closes it AGAIN right before it swaps files (-CloseGui), because one can be relaunched while
+# the package stages — twice on the tablet, 4-17s after the close, by the shell (parent explorer.exe,
+# the shortcut's command line): someone reopening a window that had just vanished.
+if (Get-Gui) {
+    Write-Host "Closing BeagleTerm (pid $((Get-Gui).Id -join ', '))"
+    [void](Close-BeagleTermGui -AppDir $appDir -Instance $Instance)
 }
 
 # Runs install-windows.ps1 under pwsh and returns its exit code. The Microsoft Store PowerShell is
@@ -34,9 +43,9 @@ foreach ($round in 1..3) {
 function Invoke-Install {
     $pwsh = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
     if (-not $pwsh) { throw 'pwsh is not installed; install-windows.ps1 needs PowerShell 7.' }
-    $install = Join-Path $PSScriptRoot 'install-windows.ps1'
+    $install = $InstallScript
     try {
-        & $pwsh -NoProfile -ExecutionPolicy Bypass -File $install -Source $Source | Out-Host
+        & $pwsh -NoProfile -ExecutionPolicy Bypass -File $install -Source $Source -CloseGui -Instance $Instance | Out-Host
         return $LASTEXITCODE
     } catch [System.Management.Automation.ApplicationFailedException] {
         Write-Host "pwsh cannot start from this session ($(($_.Exception.Message -split "`n")[0].Trim())); installing from the desktop session"
@@ -46,7 +55,7 @@ function Invoke-Install {
     $done = "$log.exit"
     Remove-Item -LiteralPath $log, $done -ErrorAction SilentlyContinue
     $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
-    $body = "`$code = 1; try { & $(& $q $install) -Source $(& $q $Source) *> $(& $q $log); `$code = `$LASTEXITCODE } " +
+    $body = "`$code = 1; try { & $(& $q $install) -Source $(& $q $Source) -CloseGui -Instance $(& $q $Instance) *> $(& $q $log); `$code = `$LASTEXITCODE } " +
         "catch { `$_ | Out-File -Append -LiteralPath $(& $q $log) } finally { Set-Content -LiteralPath $(& $q $done) -Value `$code }"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($body))
     $task = 'BeagleTermInstall'
@@ -68,7 +77,18 @@ function Invoke-Install {
 }
 
 # Whatever happens to the install, the relaunch below must still run: the GUI is already closed.
-$installExit = try { Invoke-Install } catch { Write-Warning "Install failed: $($_.Exception.Message)"; 1 }
+# Exit 3 is install-windows.ps1's "a GUI is running" — the one refusal that closing it again fixes.
+# With -CloseGui the install already closes and re-closes it itself, so this is the outer bound for a
+# GUI that keeps coming back; it is also what makes an older install script (no -CloseGui) recover.
+$installExit = 1
+foreach ($attempt in 1..$InstallAttempts) {
+    $installExit = try { Invoke-Install } catch { Write-Warning "Install failed: $($_.Exception.Message)"; 1 }
+    if ($installExit -ne 3) { break }
+    if ($attempt -lt $InstallAttempts) {
+        Write-Host "The install was refused because BeagleTerm is running; closing it and retrying (attempt $($attempt + 1) of $InstallAttempts)"
+        [void](Close-BeagleTermGui -AppDir $appDir -Instance $Instance)
+    }
+}
 
 # Relaunch even when the install failed: it rolls back to the previous version, and the user is
 # better served by the old app than by no app. Through a one-shot interactive scheduled task: over
@@ -77,7 +97,8 @@ $installExit = try { Invoke-Install } catch { Write-Warning "Install failed: $($
 # the logged-on user's own desktop session (measured: task -> session 1, WMI -> session 0, explorer
 # -> no process), parented to the task scheduler rather than this interop session.
 $running = Get-Gui
-if ($running) { Write-Host "BeagleTerm is already running (pid $($running.Id -join ', ')); not starting another" }
+if ($NoRelaunch) { }
+elseif ($running) { Write-Host "BeagleTerm is already running (pid $($running.Id -join ', ')); not starting another" }
 elseif (Test-Path $exe) {
     $task = 'BeagleTermRelaunch'
     $before = @(Get-Process BeagleTerm -ErrorAction SilentlyContinue | ForEach-Object Id)
