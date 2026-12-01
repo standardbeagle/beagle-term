@@ -161,4 +161,44 @@ test('two agents on different projects read differently in the dock, and hoverin
   // And leaving both closes them.
   await page.mouse.move(5, 5);
   await expect(tip).toHaveCount(0, { timeout: 2_000 });
+
+  // ── The Sessions rail: the same two processes, the same identity (process-identity.ts) ──────
+  // `rail-before-*` when the rows predate it (the build under test has no rail mark), else `rail-after-*`.
+  const sidebar = page.locator('nav.sidebar');
+  const rows = sidebar.locator('.children[data-active] [data-testid="process-row"]');
+  const railHasIdentity = (await sidebar.locator('[data-testid="rail-mark"]').count()) > 0;
+  if (!railHasIdentity) {
+    await page.waitForTimeout(1_000);
+    await sidebar.screenshot({ path: join(SHOTS, 'rail-before-sidebar.png') });
+    await rows.filter({ hasText: 'claude' }).first().hover();
+    await page.waitForTimeout(1_500);
+    await page.screenshot({ path: join(SHOTS, 'rail-before-hover.png') });
+    expect(railHasIdentity, 'this build predates the rail identity (screenshots taken)').toBe(true);
+    return;
+  }
+  const claudeRow = rows.and(sidebar.locator('[data-agent="claude"]'));
+  const codexRow = rows.and(sidebar.locator('[data-agent="codex"]'));
+  await expect(claudeRow).toHaveCount(1, { timeout: 15_000 });
+  await expect(codexRow).toHaveCount(1, { timeout: 15_000 });
+  await expect(claudeRow.locator('[data-testid="rail-mark"]')).toHaveAttribute('data-mark', 'Cl');
+  await expect(codexRow.locator('[data-testid="rail-mark"]')).toHaveAttribute('data-mark', 'Cx');
+  await expect(claudeRow.locator('[data-testid="rail-lead"]')).toHaveText('alpha-proj');
+  await expect(codexRow.locator('[data-testid="rail-lead"]')).toHaveText('beta-proj');
+  await expect(claudeRow).toContainText('feat/alpha · claude-task');
+  await expect(codexRow).toContainText('fix/beta · codex-task');
+  // The raw path the row used to lead with is gone from it (kept only as the tooltip).
+  await expect(claudeRow.locator('[data-testid="rail-lead"]')).not.toContainText('/');
+  expect(await stripe(claudeRow)).not.toBe(await stripe(codexRow));
+  await sidebar.screenshot({ path: join(SHOTS, 'rail-after-sidebar.png') });
+
+  // Hovering a row shows the dock's details card for it.
+  await claudeRow.hover();
+  const rowTip = page.locator('[data-testid="dock-hover"]');
+  await expect(rowTip).toBeVisible({ timeout: 3_000 });
+  await expect(rowTip.locator('[data-testid="dock-hover-lead"]')).toHaveText('alpha-proj');
+  await expect(rowTip.locator('[data-row="project"] .value')).toHaveText('alpha-proj · feat/alpha');
+  expect(await claudeRow.getAttribute('aria-describedby')).toBe(await rowTip.getAttribute('id'));
+  await page.screenshot({ path: join(SHOTS, 'rail-after-hover.png') });
+  await page.mouse.move(5, 5);
+  await expect(rowTip).toHaveCount(0, { timeout: 2_000 });
 });
