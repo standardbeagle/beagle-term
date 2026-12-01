@@ -36,6 +36,11 @@
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import HostTag from './HostTag.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
+  import type { DesktopProcess } from '$lib/types/desktop';
+  import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
+  import { processHoverRows, processIdentity, processRingState } from '$lib/stores/process-identity';
+  import { createHoverCard } from '$lib/utils/hover-card.svelte';
+  import DockHoverCard from '../DockHoverCard.svelte';
 
   interface Props {
     node: RailNode;
@@ -75,13 +80,49 @@
     dragOffset?: { x: number; y: number } | null;
     /** Just dropped somewhere it could not go: it animates back instead of jumping. */
     settling?: boolean;
+    /**
+     * The presented process itself, for its identity (process-identity.ts — the dock card's): an
+     * agent in it — the daemon's word, or the chat it presents — leads the row with the agent's
+     * mark, the project and `branch · task`, and hovering the row shows the dock's details card.
+     */
+    process?: DesktopProcess;
+    /** The chat an `agent` process presents. */
+    chat?: AgentChatSlot;
+    /** A command is in flight on the presented process (for the details card's state). */
+    executing?: boolean;
+    /** The desktop the row is under, for the details card. */
+    desktopName?: string;
   }
 
   let {
     node, now, tabStop, posinset, setsize, onActivate, level = 2, crumb,
     processId, processType, foreground = false, onContextMenu, onClose, renaming = false, onRename, onRenameDone,
-    onPressDrag, dragOffset = null, settling = false
+    onPressDrag, dragOffset = null, settling = false, process, chat, executing = false, desktopName
   }: Props = $props();
+
+  // ── Who it is (the dock card's derivation, process-identity.ts) ────────────────────────────
+  // Only an agent changes the row: telling agents apart is what the identity is for, while a
+  // shell or a program keeps the name it has always shown (and that Rename edits).
+  const identity = $derived(process ? processIdentity(process, chat) : null);
+  const who = $derived(identity?.agent ? identity : null);
+  const title = $derived(who ? who.lead : node.title);
+  const whoLine = $derived(who ? [who.branch, who.task].filter(Boolean).join(' · ') : '');
+
+  // ── The details card (the dock's, hover-card.svelte.ts) ────────────────────────────────────
+  let rowEl = $state<HTMLElement | undefined>(undefined);
+  const hover = createHoverCard(() => rowEl, 'rail-hover');
+  // A press may become a drag, a rename puts a field in the row: no card over either.
+  $effect(() => {
+    if (dragOffset || renaming) hover.cancel();
+  });
+  const ringState = $derived(who && process ? processRingState(process, { chat, executing }) : 'ready');
+  const hoverRows = $derived(
+    hover.open && who && process ? processHoverRows(process, { identity: who, state: ringState, chat, desktopName }) : []
+  );
+  function onFocusIn(e: FocusEvent) {
+    // Keyboard focus only (the tree's arrows): a click focuses the row too.
+    if (who && e.target === rowEl && rowEl?.matches(':focus-visible')) hover.enter('focus');
+  }
 
   let renameValue = $state('');
   let renameInput = $state<HTMLInputElement | undefined>();
@@ -122,12 +163,14 @@
     const why = lostReason(node);
     if (why) out.push({ key: 'why', text: why });
     failure.forEach((text, i) => out.push({ key: `fail${i}`, text, tone: i === 0 ? 'err' : undefined }));
-    if (node.detail) out.push({ key: 'detail', text: node.detail, title: node.detail, elide: true });
+    if (who) {
+      if (whoLine) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
+    } else if (node.detail) out.push({ key: 'detail', text: node.detail, title: node.detail, elide: true });
     if (crumb) out.push({ key: 'crumb', text: crumb, title: crumb });
     return out;
   });
   // A quiet row with nothing to add is one line; a host tag or a failure earns the second.
-  const twoLines = $derived(orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb);
+  const twoLines = $derived(orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb || !!whoLine);
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events (the tree owns the keys) -->
@@ -139,7 +182,14 @@
   aria-selected={false}
   aria-posinset={posinset}
   aria-setsize={setsize}
-  aria-label={nodeAccessibleName(node, age)}
+  aria-label={who
+    ? `${who.who}: ${who.lead}${whoLine ? `, ${whoLine}` : ''} — ${nodeAccessibleName(node, age)}`
+    : nodeAccessibleName(node, age)}
+  aria-describedby={hover.open ? hover.id : undefined}
+  bind:this={rowEl}
+  data-agent={who?.agent}
+  class:agent={!!who}
+  style:--agent-color={who?.color}
   tabindex={tabStop ? 0 : -1}
   data-row-key={node.key}
   data-kind={node.kind}
@@ -153,14 +203,22 @@
   class:dragging={!!dragOffset}
   class:settling
   style:transform={dragOffset ? `translate(${dragOffset.x}px, ${dragOffset.y}px) scale(1.02)` : null}
-  onpointerdown={onPressDrag ? (e) => { if (!renaming) onPressDrag(e); } : undefined}
+  onpointerdown={(e) => { hover.cancel(); if (onPressDrag && !renaming) onPressDrag(e); }}
+  onpointerenter={who ? (e) => { if (e.pointerType !== 'touch' && !renaming) hover.enter('anchor'); } : undefined}
+  onpointerleave={who ? () => hover.leave('anchor') : undefined}
+  onfocusin={who ? onFocusIn : undefined}
+  onfocusout={who ? () => hover.leave('focus') : undefined}
   aria-current={foreground ? 'true' : undefined}
   onclick={() => { if (!renaming) onActivate(node); }}
-  oncontextmenu={onContextMenu ? (e) => { e.preventDefault(); onContextMenu(e); } : undefined}
+  oncontextmenu={onContextMenu ? (e) => { e.preventDefault(); hover.cancel(); onContextMenu(e); } : undefined}
   onauxclick={onClose ? (e) => { if (e.button === 1) { e.preventDefault(); onClose(); } } : undefined}
 >
-  <span class="lead">
-    {#if orb}
+  <span class="lead" class:marked={!!who}>
+    {#if who}
+      <!-- Who runs: the agent's mark in its colour (the dock card's), its state a badge on it. -->
+      <span class="mark" data-testid="rail-mark" data-mark={who.mark} aria-hidden="true"></span>
+      {#if orb}<span class="badge"><StateOrb state={orb} halo={orb === 'needs'} size={9} /></span>{/if}
+    {:else if orb}
       <StateOrb state={orb} halo={orb === 'needs'} />
     {:else}
       <span class="glyph"><RailIcon name={glyph} /></span>
@@ -186,7 +244,7 @@
           onblur={() => endRename(true)}
         />
       {:else}
-        <span class="t" title={node.title}>{node.title}</span>
+        <span class="t" data-testid={who ? 'rail-lead' : undefined} title={node.title}>{title}</span>
       {/if}
       {#if age}<span class="age">{age}</span>{/if}
     </span>
@@ -195,6 +253,18 @@
     {/if}
   </span>
 </div>
+
+{#if hover.open && who}
+  <DockHoverCard
+    id={hover.id}
+    identity={who}
+    activity={ringState}
+    rows={hoverRows}
+    anchor={hover.anchor}
+    onEnter={() => hover.enter('card')}
+    onLeave={() => hover.leave('card')}
+  />
+{/if}
 
 {#snippet hostLead()}
   {#if node.hostLabel}
@@ -276,6 +346,43 @@
     height: 18px;
     display: grid;
     place-items: center;
+  }
+
+  /* An agent's row: the dock card's mark tile, a touch larger than a glyph, its state a corner badge. */
+  .lead.marked {
+    position: relative;
+    width: 16px;
+    height: 16px;
+    margin-top: 1px;
+  }
+
+  .mark {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    display: grid;
+    place-items: center;
+    color: var(--agent-color, var(--text-muted));
+    background: color-mix(in srgb, var(--agent-color, var(--text-muted)) 18%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agent-color, var(--text-muted)) 45%, transparent);
+  }
+
+  .mark::before {
+    content: attr(data-mark);
+    font-size: 8.5px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1;
+  }
+
+  .badge {
+    position: absolute;
+    right: -4px;
+    bottom: -4px;
+    display: grid;
+    border-radius: 50%;
+    background: var(--rail-bg, var(--bg-secondary));
+    padding: 1px;
   }
 
   .glyph {

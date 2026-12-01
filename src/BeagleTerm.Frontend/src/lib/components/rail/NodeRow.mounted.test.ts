@@ -1,0 +1,143 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+
+// Mounts the REAL row; force Svelte's client build (see file-editor.test.ts).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+const h = vi.hoisted(() => ({ activity: new Map<string, Record<string, unknown>>() }));
+
+vi.mock('$lib/stores/process-activity.svelte', () => ({
+  processActivity: { get: (id: string) => h.activity.get(id), notification: () => undefined, telemetryCell: () => undefined }
+}));
+vi.mock('$lib/stores/interruptions.svelte', () => ({ interruptions: { forOwner: () => undefined, setLostSessionSettler: () => {} } }));
+
+import { mount, unmount, tick } from 'svelte';
+import NodeRow from './NodeRow.svelte';
+import type { RailNode } from '$lib/utils/rail-nodes';
+
+let host: HTMLElement | null = null;
+let mounted: Record<string, unknown> | null = null;
+
+const node = {
+  kind: 'process', key: 'process:p2', desktopId: 'd1', hostKey: 'local', hostLabel: null,
+  title: 'C:/Users/me/AppData/Local/Temp/fakes/claude.cmd', detail: 'C:/Users/me/AppData/Local/Temp/fakes/claude.cmd',
+  status: 'quiet', facts: {}, project: { repoPath: null },
+  activate: { to: 'process', desktopId: 'd1', processId: 'p2' },
+  processId: 'p2', tile: true, activityId: 'd2'
+} as unknown as RailNode;
+
+const claude = {
+  id: 'p2', name: node.title, type: 'pty', state: 'running', daemonProcessId: 'd2',
+  command: 'C:/Users/me/AppData/Local/Temp/fakes/claude.cmd', startCwd: '/src/alpha-proj',
+  startRepo: { state: 'repo', root: '/src/alpha-proj', mainRoot: '/src/alpha-proj', branch: 'feat/alpha' },
+  startedAt: new Date(0).toISOString()
+};
+
+function render(over: Record<string, unknown> = {}) {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  mounted = mount(NodeRow, {
+    target: host,
+    props: {
+      node, now: Date.now(), tabStop: true, posinset: 1, setsize: 1, onActivate: () => {},
+      processId: 'p2', processType: 'pty', process: claude, desktopName: 'Desktop 1',
+      onPressDrag: () => {}, onContextMenu: () => {},
+      ...over
+    }
+  } as never) as Record<string, unknown>;
+}
+
+async function settle() {
+  for (let i = 0; i < 4; i++) {
+    await tick();
+    await Promise.resolve();
+  }
+}
+
+const row = () => host!.querySelector('[data-testid="process-row"]') as HTMLElement;
+const tip = () => document.querySelector('[data-testid="dock-hover"]') as HTMLElement | null;
+const enter = (el: Element) => el.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }));
+const leave = (el: Element) => el.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }));
+
+beforeEach(() => h.activity.clear());
+
+afterEach(() => {
+  vi.useRealTimers();
+  if (mounted) unmount(mounted);
+  mounted = null;
+  host?.remove();
+  host = null;
+  document.querySelectorAll('[data-testid="dock-hover"]').forEach((n) => n.remove());
+});
+
+describe('NodeRow identity', () => {
+  it('leads an agent row with its mark, the project and branch · task, instead of the path', async () => {
+    h.activity.set('d2', { state: 'idle', agent: 'claude', title: 'claude-task' });
+    render();
+    await settle();
+    expect(row().dataset.agent).toBe('claude');
+    expect(row().querySelector('[data-testid="rail-mark"]')?.getAttribute('data-mark')).toBe('Cl');
+    expect(row().querySelector('[data-testid="rail-lead"]')?.textContent).toBe('alpha-proj');
+    expect(row().textContent).toContain('feat/alpha · claude-task');
+    expect(row().textContent).not.toContain('AppData');
+    // The agent's colour drives the mark.
+    expect(row().style.getPropertyValue('--agent-color')).toBe('#d97757');
+    expect(row().getAttribute('aria-label')).toMatch(/^Claude Code: alpha-proj, feat\/alpha · claude-task — /);
+    // The name stays reachable: it is the title tooltip.
+    expect(row().querySelector('[data-testid="rail-lead"]')?.getAttribute('title')).toBe(node.title);
+  });
+
+  it('leaves a row with no agent as it was: its glyph, its name and its command', async () => {
+    const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
+    render({ process: shell, node: { ...node, title: 'build-watch', detail: 'npm' } });
+    await settle();
+    expect(row().dataset.agent).toBeUndefined();
+    expect(row().querySelector('[data-testid="rail-mark"]')).toBeNull();
+    expect(row().querySelector('.t')?.textContent).toBe('build-watch');
+    enter(row());
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    expect(tip()).toBeNull();
+  });
+
+  it('shows the dock details card on a rest, and closes it for a press or a menu', async () => {
+    vi.useFakeTimers();
+    h.activity.set('d2', { state: 'needs-input', agent: 'claude', evidence: 'Allow edit?' });
+    render();
+    await settle();
+
+    enter(row());
+    vi.advanceTimersByTime(100);
+    leave(row());
+    vi.advanceTimersByTime(1000);
+    await settle();
+    expect(tip()).toBeNull();
+
+    enter(row());
+    vi.advanceTimersByTime(500);
+    await settle();
+    expect(tip()).not.toBeNull();
+    expect(row().getAttribute('aria-describedby')).toBe(tip()!.id);
+    expect(tip()!.querySelector('[data-row="waiting"] .value')?.textContent).toBe('Allow edit?');
+    expect(tip()!.querySelector('[data-row="project"] .value')?.textContent).toBe('alpha-proj · feat/alpha');
+    expect(tip()!.querySelector('[data-row="desktop"] .value')?.textContent).toBe('Desktop 1');
+
+    row().dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'mouse', bubbles: true }));
+    await settle();
+    expect(tip()).toBeNull();
+
+    enter(row());
+    vi.advanceTimersByTime(500);
+    await settle();
+    expect(tip()).not.toBeNull();
+    row().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(tip()).toBeNull();
+  });
+});

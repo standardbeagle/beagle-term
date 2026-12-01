@@ -73,12 +73,13 @@
 
   const graph = railGraph();
   // Absent only where the tree is mounted without the app (component tests): chats then cannot be opened.
-  let overlayManager: ReturnType<typeof getOverlayManager> | undefined;
-  try {
-    overlayManager = getOverlayManager();
-  } catch {
-    overlayManager = undefined;
-  }
+  const overlayManager: ReturnType<typeof getOverlayManager> | undefined = (() => {
+    try {
+      return getOverlayManager();
+    } catch {
+      return undefined;
+    }
+  })();
 
   let treeEl: HTMLDivElement | undefined = $state();
 
@@ -723,6 +724,7 @@
         {/each}
         {#each kids.shown as node, i (node.key)}
           {@const pid = processOf(desktop.id, node)}
+          {@const proc = pid ? desktop.processes.find((p) => p.id === pid) : undefined}
           <NodeRow
             {node}
             now={railClock.now}
@@ -731,7 +733,11 @@
             {setsize}
             onActivate={(n) => activateNode(n, true)}
             processId={pid}
-            processType={pid ? desktop.processes.find((p) => p.id === pid)?.type : undefined}
+            processType={proc?.type}
+            process={proc}
+            chat={proc?.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(proc.id) : undefined}
+            executing={!!proc && desktopStore.isProcessExecuting(proc.id)}
+            desktopName={desktop.name}
             foreground={!!pid && desktop.foregroundProcessId === pid}
             onContextMenu={pid ? (e) => openProcessMenu(desktop.id, node, { x: e.clientX, y: e.clientY }) : undefined}
             onClose={pid ? () => closeProcess(desktop.id, pid) : undefined}

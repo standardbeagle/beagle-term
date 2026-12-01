@@ -1,0 +1,150 @@
+/**
+ * Who a process is, what it is on, and what its details card says — gathered from the stores, once,
+ * for every surface that names a process that way: the dock card and the Sessions rail row. The
+ * rules themselves are pure (`dock-identity.ts`, `dock-hover.ts`); this file only collects their
+ * facts, so the two surfaces cannot disagree about which agent or which project a process is.
+ *
+ * Facts only: the agent is the daemon's word (`process.activity {agent}`) or the chat's provider,
+ * the repository is the one the daemon read where the process runs. A PowerShell tab's shell moves,
+ * so its session's CURRENT identity; a terminal's is where it was started.
+ *
+ * Call these inside a `$derived`: every read below is a rune-backed store, so the caller re-derives
+ * when any of them changes.
+ */
+import type { DesktopProcess } from '$lib/types/desktop';
+import type { RepoIdentity } from '$lib/types/terminal';
+import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
+import type { ActivityState } from '$lib/utils/activity-state';
+import { processTitle } from '$lib/stores/process-title';
+import { processActivity } from '$lib/stores/process-activity.svelte';
+import { processSuspension } from '$lib/stores/process-suspension.svelte';
+import { processPreview } from '$lib/stores/process-preview.svelte';
+import { interruptions } from '$lib/stores/interruptions.svelte';
+import { chatActivityState } from '$lib/stores/ai-chat.svelte';
+import { activityClock } from '$lib/stores/activity-clock.svelte';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import { processConnectionKey } from '$lib/stores/connection.svelte';
+import { projectsStore } from '$lib/stores/projects.svelte';
+import { surfaces } from '$lib/stores/surfaces.svelte';
+import { pendingOf } from '$lib/utils/review-list';
+import { hostLabelOf } from '$lib/utils/host-name';
+import { formatUserVars } from '$lib/terminal/user-vars';
+import { processActivityState } from '$lib/utils/process-activity-state';
+import { dockIdentity, type DockIdentity } from '$lib/utils/dock-identity';
+import { dockHoverRows, lastNonBlank, type HoverRow } from '$lib/utils/dock-hover';
+
+/** The id the daemon reports this process's activity and screen under. */
+function activityIdOf(process: DesktopProcess): string {
+  return process.daemonProcessId ?? process.id;
+}
+
+export interface ProcessWhere {
+  cwd?: string;
+  repo?: RepoIdentity;
+}
+
+/** Where the process runs, and the repository there when it is in one. */
+export function processWhere(process: DesktopProcess, chat?: AgentChatSlot): ProcessWhere {
+  const hostKey = processConnectionKey(process);
+  if (process.type === 'powershell') {
+    const sm = process.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined;
+    return { cwd: sm?.cwd || process.source?.cwd, repo: sm?.repo };
+  }
+  if (process.type === 'agent') {
+    const cwd = chat?.session.agentCwd ?? undefined;
+    return { cwd, repo: cwd ? projectsStore().identityOf(hostKey, cwd) : undefined };
+  }
+  const cwd = process.startCwd ?? process.source?.cwd;
+  return { cwd, repo: process.startRepo ?? (cwd ? projectsStore().identityOf(hostKey, cwd) : undefined) };
+}
+
+/** Who runs in the process and what it is working on (`dockIdentity`, over the stores' facts). */
+export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot): DockIdentity {
+  const where = processWhere(process, chat);
+  const daemon = processActivity.get(activityIdOf(process));
+  return dockIdentity({
+    type: process.type,
+    agentKind: process.agentKind,
+    daemonAgent: daemon?.agent,
+    command: process.command,
+    displayName: processTitle(process),
+    repo: where.repo,
+    cwd: where.cwd,
+    title: daemon?.title
+  });
+}
+
+/**
+ * The process's activity state: the one process-state rule (`processActivityState`, shared with its
+ * pane) fed from the stores. `executing` is the caller's: whether a command is in flight on it.
+ */
+export function processRingState(process: DesktopProcess, f: { chat?: AgentChatSlot; executing: boolean }): ActivityState {
+  return processActivityState({
+    isAgent: process.type === 'agent',
+    chat: f.chat ? chatActivityState(f.chat.session, activityClock.now) : null,
+    exited: process.state === 'exited',
+    interruption: interruptions.forOwner(process.id),
+    daemon: processActivity.get(activityIdOf(process))?.state,
+    suspended: process.state !== 'exited' && processSuspension.isSuspended(process.daemonProcessId),
+    executing: f.executing
+  });
+}
+
+/** An interruption, in the words a card shows for it. */
+export const INTERRUPTION_LABEL: Record<string, string> = {
+  'daemon-restarted': 'session lost',
+  'held-elsewhere': 'held elsewhere',
+  unverified: "can't verify — may still be running"
+};
+
+/** The agent's latest words, or the screen's last line the daemon last described. */
+function lastLineOf(process: DesktopProcess, chat?: AgentChatSlot): string | undefined {
+  if (chat) return lastNonBlank((chat.session.lastResponse || '').split('\n'));
+  const preview = processPreview.get(activityIdOf(process));
+  return lastNonBlank(preview?.screen?.lines ?? preview?.lines);
+}
+
+/**
+ * The details card's rows for a process (`dockHoverRows`, over the stores' facts). Only the caller
+ * knows the state it shows (so the card and its ring agree) and the desktop the process is on.
+ */
+export function processHoverRows(
+  process: DesktopProcess,
+  f: { identity: DockIdentity; state: ActivityState; chat?: AgentChatSlot; desktopName?: string }
+): HoverRow[] {
+  const chat = f.chat;
+  const id = activityIdOf(process);
+  const daemon = processActivity.get(id);
+  const where = processWhere(process, chat);
+  const hostKey = processConnectionKey(process);
+  const sm = process.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined;
+  const interrupted = interruptions.forOwner(process.id);
+  const reviews = process.daemonProcessId
+    ? pendingOf(surfaces.all).filter((r) => r.surface.ownerProcessId === process.daemonProcessId)
+    : [];
+  const rows = dockHoverRows({
+    identity: f.identity,
+    model: chat?.session.stats?.model,
+    commandLine: process.type === 'pty' ? [process.command, ...(process.args ?? [])].join(' ') : undefined,
+    repo: where.repo,
+    cwd: where.cwd,
+    host: { kind: process.source?.kind ?? 'local', label: hostLabelOf(hostKey, sm?.hostLabel ?? process.source?.hostname ?? null) },
+    state: f.state,
+    stateSince: processActivity.statusCell?.(id)?.since,
+    now: activityClock.now,
+    waitingOn: daemon?.state === 'needs-input' ? daemon.evidence : chat?.session.pendingInputRequest?.question,
+    status: daemon?.status ?? (chat?.session.status || undefined),
+    lastLine: lastLineOf(process, chat),
+    interruption: interrupted ? INTERRUPTION_LABEL[interrupted] ?? interrupted : undefined,
+    suspended: process.state !== 'exited' && processSuspension.isSuspended(process.daemonProcessId),
+    exited: process.state === 'exited',
+    exitCode: process.exitCode,
+    desktopName: f.desktopName,
+    reviews: reviews.map((r) => ({ title: r.surface.title ?? '', since: r.since }))
+  });
+  // What the program's shell integration published (OSC 1337 SetUserVar, kept by the daemon):
+  // plain text, bounded, never a link or an action.
+  const vars = formatUserVars(daemon?.userVars, 8);
+  if (vars.length) rows.push({ key: 'vars', label: 'Set by it', value: vars[0], items: vars.slice(1) });
+  return rows;
+}

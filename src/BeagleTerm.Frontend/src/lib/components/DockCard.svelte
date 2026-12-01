@@ -13,28 +13,19 @@
   import { processTitle } from '$lib/stores/process-title';
   import type { DesktopProcess } from '$lib/types/desktop';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
-  import { processActivityState } from '$lib/utils/process-activity-state';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
-  import { formatUserVars } from '$lib/terminal/user-vars';
   import { processSuspension } from '$lib/stores/process-suspension.svelte';
   import { processPreview } from '$lib/stores/process-preview.svelte';
   import { previewColor, runStyle, usableRuns } from '$lib/utils/preview-style';
   import StateRing from './StateRing.svelte';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
-  import { chatActivityState, chatNeedsClock } from '$lib/stores/ai-chat.svelte';
+  import { chatNeedsClock } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import AgentStatsStrip from './AgentStatsStrip.svelte';
   import DockHoverCard from './DockHoverCard.svelte';
-  import { dockIdentity } from '$lib/utils/dock-identity';
-  import { dockHoverRows, lastNonBlank } from '$lib/utils/dock-hover';
-  import { createHoverIntent } from '$lib/utils/hover-intent';
-  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
-  import { processConnectionKey } from '$lib/stores/connection.svelte';
-  import { hostLabelOf } from '$lib/utils/host-name';
-  import { projectsStore } from '$lib/stores/projects.svelte';
-  import { surfaces } from '$lib/stores/surfaces.svelte';
-  import { pendingOf } from '$lib/utils/review-list';
+  import { createHoverCard } from '$lib/utils/hover-card.svelte';
+  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processRingState } from '$lib/stores/process-identity';
 
   interface Props {
     process: DesktopProcess;
@@ -182,121 +173,25 @@
     return processPreview.watch(previewId, process.sessionManagerId);
   });
 
-  // The one process-state rule, shared with the process's pane (process-activity-state.ts).
-  const ringState = $derived(
-    processActivityState({
-      isAgent: process.type === 'agent',
-      chat: chat ? chatActivityState(chat.session, activityClock.now) : null,
-      exited: process.state === 'exited',
-      interruption: interrupted,
-      daemon: daemonActivity?.state,
-      suspended,
-      executing
-    })
-  );
-
-  const INTERRUPTION_LABEL: Record<string, string> = {
-    'daemon-restarted': 'session lost',
-    'held-elsewhere': 'held elsewhere',
-    unverified: "can't verify — may still be running"
-  };
+  // The one process-state rule, shared with the process's pane and its rail row (process-identity.ts).
+  const ringState = $derived(processRingState(process, { chat, executing }));
 
   const sourceKind = $derived(process.source?.kind ?? 'local');
 
-  // ── Who it is and what it is on (dock-identity.ts) ─────────────────────────────────────────
-  // Facts only: the agent is the daemon's word (or the chat's provider), the repository is the one
-  // the daemon read where it runs. A PowerShell tab's shell moves, so its session's CURRENT identity;
-  // a terminal's is where it was started.
-  const sessionManager = $derived(process.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined);
-  const hostKey = $derived(processConnectionKey(process));
-  const where = $derived.by(() => {
-    if (process.type === 'powershell') return { cwd: sessionManager?.cwd || process.source?.cwd, repo: sessionManager?.repo };
-    if (process.type === 'agent') {
-      const cwd = chat?.session.agentCwd ?? undefined;
-      return { cwd, repo: cwd ? projectsStore().identityOf(hostKey, cwd) : undefined };
-    }
-    const cwd = process.startCwd ?? process.source?.cwd;
-    return { cwd, repo: process.startRepo ?? (cwd ? projectsStore().identityOf(hostKey, cwd) : undefined) };
-  });
+  // ── Who it is and what it is on: the one derivation the rail row also reads (process-identity.ts).
+  const identity = $derived(processIdentity(process, chat));
 
-  const identity = $derived(
-    dockIdentity({
-      type: process.type,
-      agentKind: process.agentKind,
-      daemonAgent: daemonActivity?.agent,
-      command: process.command,
-      displayName,
-      repo: where.repo,
-      cwd: where.cwd,
-      title: daemonActivity?.title
-    })
-  );
-
-  // ── The hover card ─────────────────────────────────────────────────────────────────────────
-  // Transient view state (not persisted, by design: a hover does not survive a desktop switch).
+  // ── The hover card (hover-card.svelte.ts, shared with the rail row) ──────────────────────────
   let cardEl = $state<HTMLElement | undefined>(undefined);
-  let hoverOpen = $state(false);
-  let anchor = $state({ top: 0, left: 0, right: 0, bottom: 0 });
-  const hoverId = `dock-hover-${Math.random().toString(36).slice(2, 10)}`;
-  const hover = createHoverIntent({
-    onChange: (open) => {
-      if (open && cardEl) {
-        const r = cardEl.getBoundingClientRect();
-        anchor = { top: r.top, left: r.left, right: r.right, bottom: r.bottom };
-      }
-      hoverOpen = open;
-    }
-  });
-  $effect(() => () => hover.dispose());
+  const hover = createHoverCard(() => cardEl);
   // A drag moves the card under the pointer: never show details over it.
   $effect(() => {
     if (dragging) hover.cancel();
   });
-  // Durations in the card tick while it is open.
-  $effect(() => {
-    if (!hoverOpen) return;
-    return activityClock.acquire();
-  });
 
-  const reviewsWaiting = $derived(
-    process.daemonProcessId
-      ? pendingOf(surfaces.all).filter((r) => r.surface.ownerProcessId === process.daemonProcessId)
-      : []
+  const hoverRows = $derived(
+    hover.open ? processHoverRows(process, { identity, state: ringState, chat, desktopName }) : []
   );
-
-  const hoverRows = $derived.by(() => {
-    if (!hoverOpen) return [];
-    const statusCell = processActivity.statusCell?.(process.daemonProcessId ?? process.id);
-    const lastLine = chat
-      ? lastNonBlank(chatLines)
-      : lastNonBlank(preview?.screen?.lines ?? preview?.lines);
-    const label = hostLabelOf(hostKey, sessionManager?.hostLabel ?? process.source?.hostname ?? null);
-    const rows = dockHoverRows({
-      identity,
-      model: chat?.session.stats?.model,
-      commandLine: process.type === 'pty' ? [process.command, ...(process.args ?? [])].join(' ') : undefined,
-      repo: where.repo,
-      cwd: where.cwd,
-      host: { kind: sourceKind, label },
-      state: ringState,
-      stateSince: statusCell?.since,
-      now: activityClock.now,
-      waitingOn: waitingOnUser ? daemonActivity?.evidence : chat?.session.pendingInputRequest?.question,
-      status: status ?? (chat?.session.status || undefined),
-      lastLine,
-      interruption: interrupted ? INTERRUPTION_LABEL[interrupted] ?? interrupted : undefined,
-      suspended,
-      exited: process.state === 'exited',
-      exitCode: process.exitCode,
-      desktopName,
-      reviews: reviewsWaiting.map((r) => ({ title: r.surface.title ?? '', since: r.since }))
-    });
-    // What the program's shell integration published (OSC 1337 SetUserVar, kept by the daemon):
-    // plain text, bounded, never a link or an action.
-    const vars = formatUserVars(daemonActivity?.userVars, 8);
-    if (vars.length) rows.push({ key: 'vars', label: 'Set by it', value: vars[0], items: vars.slice(1) });
-    return rows;
-  });
 
   const accessibleName = $derived(
     `${identity.who}: ${identity.lead}${identity.branch ? `, ${identity.branch}` : ''} — ${ACTIVITY_STATE_LABEL[ringState]}`
@@ -326,12 +221,12 @@
   role="button"
   tabindex="0"
   aria-label={accessibleName}
-  aria-describedby={hoverOpen ? hoverId : undefined}
+  aria-describedby={hover.open ? hover.id : undefined}
   bind:this={cardEl}
   onclick={onActivate}
   ondblclick={onRestore}
   onkeydown={(e) => {
-    if (e.key === 'Escape' && hoverOpen) {
+    if (e.key === 'Escape' && hover.open) {
       hover.cancel();
       return;
     }
@@ -492,13 +387,13 @@
   <span class="sr-only" role="status">{identity.who}, {identity.lead}: {ACTIVITY_STATE_LABEL[ringState]}</span>
 </div>
 
-{#if hoverOpen}
+{#if hover.open}
   <DockHoverCard
-    id={hoverId}
+    id={hover.id}
     {identity}
     activity={ringState}
     rows={hoverRows}
-    {anchor}
+    anchor={hover.anchor}
     onEnter={() => hover.enter('card')}
     onLeave={() => hover.leave('card')}
   />
