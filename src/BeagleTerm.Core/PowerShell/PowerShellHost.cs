@@ -556,7 +556,7 @@ public sealed class PowerShellHost : IDisposable
         {
             var result = BashTranspiler.Transpile(command);
 
-            if (result != null && result.Contains("Invoke-Bash", StringComparison.Ordinal))
+            if (result != null && IsGenuineTranspilation(result))
                 return KeepObjectsForObjectCmdlets(result);
 
             return null;
@@ -566,6 +566,26 @@ public sealed class PowerShellHost : IDisposable
             return null;
         }
     }
+
+    /// <summary>
+    /// Whether the transpiler TRANSLATED something — called a bash builtin it implements
+    /// (<c>Invoke-Bash*</c>) — rather than passing a PowerShell line through in its own clothes.
+    /// <para>
+    /// PsBash 0.15 appends a signal poll after every statement
+    /// (<c>if ([PsBash.Cmdlets.ShellSignalPoll]::Pending) { Invoke-BashPendingSignals }</c>), and its
+    /// <c>Invoke-Bash</c> made every multi-statement or variable-bearing PowerShell line read as bash:
+    /// <c>$PSVersionTable.OS</c> became a command named <c>.OS</c>, and
+    /// <c>Start-Process -FilePath python3 -ArgumentList '-m','http.server'; 'started'</c> ran with one
+    /// joined argument and a program named <c>started</c>. The poll is boilerplate, not a translation,
+    /// so it is not counted.
+    /// </para>
+    /// </summary>
+    internal static bool IsGenuineTranspilation(string transpiled) =>
+        SignalPoll.Replace(transpiled, "").Contains("Invoke-Bash", StringComparison.Ordinal);
+
+    private static readonly System.Text.RegularExpressions.Regex SignalPoll = new(
+        @"if\s*\(\s*\[PsBash\.Cmdlets\.ShellSignalPoll\]::Pending\s*\)\s*\{\s*Invoke-BashPendingSignals\s*\}",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>
     /// Removes the text flattening the transpiler puts in front of a PowerShell cmdlet that
