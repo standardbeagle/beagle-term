@@ -94,12 +94,27 @@ alias "gate" {
 }
 
 // Broader tier: everything that does not need live SSH/WSL/Copilot infrastructure.
+// Category!=Perf as in the gate: the probes report numbers and prove nothing a test here does not,
+// and they were most of this tier's wall time — RowPathProbe alone ran ~150s (8 cases x 4 timed
+// passes, two of them 10000-row `ls` at ~60s each), with PtyScreenThroughputProbe (~60s) beside it,
+// in a 260s run (buildhost3). Run them deliberately: `tman perf`.
 alias "test" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "test" "test" "tests/BeagleTerm.Tests/" "--filter" "Category!=Live&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
+    args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "test" "test" "tests/BeagleTerm.Tests/" "--filter" "Category!=Live&Category!=Perf&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
     max-time "20m"  // above the run-tests watchdog; see "gate"
     cores 3.4       // floor: gate's measured total, which this broader tier contains; see "build"
     mem "4940m"
+}
+
+// The measurement probes (tests/BeagleTerm.Tests/Perf, Category=Perf): each prints a breakdown and
+// asserts no budget. A green run's trx is deleted, so to read the numbers print them:
+//   tman testf "Category=Perf" -l "console;verbosity=detailed"
+alias "perf" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "perf" "test" "tests/BeagleTerm.Tests/" "--filter" "Category=Perf"
+    max-time "20m"  // above the run-tests watchdog; see "gate"
+    cores 4
+    mem "2530m"
 }
 
 // Focused run — append the filter expression after `--`:

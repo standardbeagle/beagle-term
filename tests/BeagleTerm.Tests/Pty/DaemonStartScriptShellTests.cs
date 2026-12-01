@@ -16,269 +16,293 @@ namespace BeagleTerm.Tests.Pty;
 /// reported FAILED and exited, the pid file is written only after the bind, and over SSH nothing
 /// else stopped it — each retry added one more. The start now stops exactly what IT launched.
 /// </para>
+/// <para>
+/// One class per slow case: each waits out the script's bind budget and the stop's grace, and a
+/// class's tests run one after another. Together they were ~12s, the longest chain in the gate's
+/// parallel phase (the serial collections cannot start until it ends). Every case has its own temp
+/// HOME, instance and install path, so nothing is shared between them.
+/// </para>
 /// </summary>
-public sealed class DaemonStartScriptShellTests : IDisposable
+public static class DaemonStartScriptShellTests
 {
-    private readonly string _root;
-    private readonly string _home;
-    private readonly string _runtime;
-    private readonly string _instance;
-    private readonly string _installDir;
-    private readonly string _socketDir;
-    private readonly string _socketPath;
-    private readonly string _startLog;
-    private readonly List<Socket> _sockets = [];
-
-    public DaemonStartScriptShellTests()
+    public abstract class Shell : IDisposable
     {
-        _root = Directory.CreateTempSubdirectory("bt-start-").FullName;
-        _home = Path.Combine(_root, "home");
-        _runtime = Path.Combine(_root, "run");
-        Directory.CreateDirectory(_home);
-        Directory.CreateDirectory(_runtime);
-        _instance = "st" + Guid.NewGuid().ToString("N")[..8];
-        var layout = RemoteHostLayout.For(_instance);
-        _installDir = Path.Combine(_home, layout.ServerDirName);
-        Directory.CreateDirectory(_installDir);
-        _socketDir = Path.Combine(_runtime, "beagle-term-" + _instance);
-        Directory.CreateDirectory(_socketDir);
-        _socketPath = Path.Combine(_socketDir, RemoteHostLayout.SocketName + ".sock");
-        _startLog = $"/tmp/beagle-term-daemon-{Uid()}-{_instance}.log";
-    }
+        protected readonly string _root;
+        protected readonly string _home;
+        protected readonly string _runtime;
+        protected readonly string _instance;
+        protected readonly string _installDir;
+        protected readonly string _socketDir;
+        protected readonly string _socketPath;
+        protected readonly string _startLog;
+        protected readonly List<Socket> _sockets = [];
 
-    private static bool CanRun => OperatingSystem.IsLinux() && File.Exists("/bin/sh") && Directory.Exists("/proc/self");
-
-    [SkippableFact]
-    public void ADaemonThatNeverBinds_IsStopped_AndThePreviousLogIsKeptAsLog1()
-    {
-        Skip.IfNot(CanRun, "needs Linux /bin/sh and /proc");
-        WriteStub("while :; do sleep 0.2; done");
-        File.WriteAllText(_startLog, "previous start's output\n");
-
-        var output = RunStart(waitSeconds: 2);
-
-        Assert.Contains(RemoteConnectionBase.DaemonStartFailedMarker, output);
-        Assert.True(RemoteConnectionBase.DaemonStartStoppedUnbound(output), output);
-        Assert.Empty(StubPids());
-        Assert.False(File.Exists(_socketPath));
-        // Rotated, not deleted.
-        Assert.Equal("previous start's output\n", File.ReadAllText(_startLog + ".1"));
-    }
-
-    [SkippableFact]
-    public void ADaemonThatIgnoresTerm_IsKilled()
-    {
-        Skip.IfNot(CanRun, "needs Linux /bin/sh and /proc");
-        WriteStub("trap '' TERM; while :; do sleep 0.2; done");
-
-        var output = RunStart(waitSeconds: 2);
-
-        Assert.True(RemoteConnectionBase.DaemonStartStoppedUnbound(output), output);
-        Assert.Empty(StubPids());
-    }
-
-    [SkippableFact]
-    public void ADaemonOfThisInstanceAlreadyRunning_IsNotTheOneStopped()
-    {
-        Skip.IfNot(CanRun, "needs Linux /bin/sh and /proc");
-        WriteStub("while :; do sleep 0.2; done");
-        // Launched before the start: not this start's to stop.
-        using var earlier = StartStub();
-        Assert.True(WaitFor(() => StubPids().Contains(earlier.Id)), "the earlier stub never appeared");
-
-        var output = RunStart(waitSeconds: 2);
-
-        Assert.True(RemoteConnectionBase.DaemonStartStoppedUnbound(output), output);
-        Assert.Equal([earlier.Id], StubPids());
-        Assert.False(earlier.HasExited);
-    }
-
-    [SkippableFact]
-    public void AHealthyDaemon_IsLeftRunning_WithItsSocket()
-    {
-        Skip.IfNot(CanRun, "needs Linux /bin/sh and /proc");
-        var ready = Path.Combine(_root, "ready");
-        // The stub says it is up; the test binds the socket for it (a shell cannot).
-        WriteStub($"touch '{ready}'; while :; do sleep 0.2; done");
-
-        var binder = Task.Run(() =>
+        protected Shell()
         {
-            if (!WaitFor(() => File.Exists(ready))) return;
-            var s = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-            s.Bind(new UnixDomainSocketEndPoint(_socketPath));
-            s.Listen();
-            lock (_sockets) _sockets.Add(s);
-        });
+            _root = Directory.CreateTempSubdirectory("bt-start-").FullName;
+            _home = Path.Combine(_root, "home");
+            _runtime = Path.Combine(_root, "run");
+            Directory.CreateDirectory(_home);
+            Directory.CreateDirectory(_runtime);
+            _instance = "st" + Guid.NewGuid().ToString("N")[..8];
+            var layout = RemoteHostLayout.For(_instance);
+            _installDir = Path.Combine(_home, layout.ServerDirName);
+            Directory.CreateDirectory(_installDir);
+            _socketDir = Path.Combine(_runtime, "beagle-term-" + _instance);
+            Directory.CreateDirectory(_socketDir);
+            _socketPath = Path.Combine(_socketDir, RemoteHostLayout.SocketName + ".sock");
+            _startLog = $"/tmp/beagle-term-daemon-{Uid()}-{_instance}.log";
+        }
 
-        var output = RunStart(waitSeconds: 10);
-        binder.Wait(TimeSpan.FromSeconds(10));
+        protected static bool CanRun => OperatingSystem.IsLinux() && File.Exists("/bin/sh") && Directory.Exists("/proc/self");
 
-        Assert.Contains(RemoteConnectionBase.DaemonStartedMarker, output);
-        Assert.False(RemoteConnectionBase.DaemonStartStoppedUnbound(output), output);
-        Assert.Single(StubPids());
-        Assert.True(File.Exists(_socketPath));
-    }
+        // ---- helpers ---------------------------------------------------------------------------
 
-    /// <summary>
-    /// The orphan stop SSH now runs before a start (and WSL before a deploy) names what it
-    /// stopped, stops this instance's pid-less daemon, and cannot reach another instance's or
-    /// its own shell.
-    /// </summary>
-    [SkippableFact]
-    public void OrphanStop_ReportsAndStopsThisInstancesDaemon_Only()
-    {
-        Skip.IfNot(CanRun && (File.Exists("/usr/bin/pgrep") || File.Exists("/bin/pgrep")), "needs Linux /bin/sh, /proc and pgrep");
-        WriteStub("while :; do sleep 0.2; done");
-        using var orphan = StartStub();
-
-        var otherDir = Path.Combine(_home, RemoteHostLayout.For(_instance + "x").ServerDirName);
-        Directory.CreateDirectory(otherDir);
-        var otherStub = Path.Combine(otherDir, "workspace-server");
-        File.Copy(Path.Combine(_installDir, "workspace-server"), otherStub);
-        File.SetUnixFileMode(otherStub, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var otherPsi = new ProcessStartInfo(otherStub) { UseShellExecute = false, RedirectStandardInput = true };
-        otherPsi.ArgumentList.Add("--daemon");
-        using var other = Process.Start(otherPsi)!;
-        try
+        protected void WriteStub(string body)
         {
-            Assert.True(WaitFor(() => StubPids().Contains(orphan.Id)), "the orphan stub never appeared");
+            var path = Path.Combine(_installDir, "workspace-server");
+            File.WriteAllText(path, "#!/bin/sh\n" + body + "\n");
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
 
-            var psi = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, UseShellExecute = false };
+        protected Process StartStub()
+        {
+            var psi = new ProcessStartInfo(Path.Combine(_installDir, "workspace-server"))
+            {
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+            };
+            psi.ArgumentList.Add("--daemon");
+            return Process.Start(psi)!;
+        }
+
+        protected string RunStart(int waitSeconds)
+        {
+            string script;
+            using (RemoteHostLayout.UseForTest(_instance))
+            {
+                var layout = RemoteHostLayout.Current;
+                script = layout.SocketPathPrologue + "; " +
+                    RemoteConnectionBase.DaemonStartScript($"~/{layout.ServerDirName}/workspace-server", "workspace-server", waitSeconds);
+            }
+
+            var psi = new ProcessStartInfo("/bin/sh")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
             psi.ArgumentList.Add("-c");
-            psi.ArgumentList.Add(RemoteHostLayout.For(_instance).ReportAndKillOrphanDaemonsScript);
+            psi.ArgumentList.Add(script);
+            // The child's own environment, never this process's (.claude/rules/test-hygiene R1).
             psi.Environment["HOME"] = _home;
+            psi.Environment["XDG_RUNTIME_DIR"] = _runtime;
             using var p = Process.Start(psi)!;
-            var output = p.StandardOutput.ReadToEndAsync();
-            Assert.True(p.WaitForExit(30_000), "the orphan stop did not finish");
-
-            Assert.Equal(orphan.Id.ToString(), RemoteHostLayout.ReportedOrphans(output.GetAwaiter().GetResult()));
-            Assert.True(orphan.WaitForExit(5_000));
-            Assert.Equal(0, p.ExitCode);
-            Assert.False(other.HasExited);
-        }
-        finally
-        {
-            try { other.Kill(); other.WaitForExit(5_000); } catch { /* gone */ }
-        }
-    }
-
-    [Theory]
-    [InlineData("ORPHANS=", "")]
-    [InlineData("ORPHANS=123 456\n", "123 456")]
-    [InlineData("noise\nORPHANS= 7 \n", "7")]
-    [InlineData("", "")]
-    public void OrphanStop_ReportIsRead(string output, string expected)
-        => Assert.Equal(expected, RemoteHostLayout.ReportedOrphans(output));
-
-    // ---- helpers ---------------------------------------------------------------------------
-
-    private void WriteStub(string body)
-    {
-        var path = Path.Combine(_installDir, "workspace-server");
-        File.WriteAllText(path, "#!/bin/sh\n" + body + "\n");
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-    }
-
-    private Process StartStub()
-    {
-        var psi = new ProcessStartInfo(Path.Combine(_installDir, "workspace-server"))
-        {
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-        };
-        psi.ArgumentList.Add("--daemon");
-        return Process.Start(psi)!;
-    }
-
-    private string RunStart(int waitSeconds)
-    {
-        string script;
-        using (RemoteHostLayout.UseForTest(_instance))
-        {
-            var layout = RemoteHostLayout.Current;
-            script = layout.SocketPathPrologue + "; " +
-                RemoteConnectionBase.DaemonStartScript($"~/{layout.ServerDirName}/workspace-server", "workspace-server", waitSeconds);
+            var stdout = p.StandardOutput.ReadToEndAsync();
+            var stderr = p.StandardError.ReadToEndAsync();
+            Assert.True(p.WaitForExit(60_000), "the start script did not finish");
+            return stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult();
         }
 
-        var psi = new ProcessStartInfo("/bin/sh")
+        /// <summary>Live (non-zombie) processes whose cmdline names this test's stub.</summary>
+        protected List<int> StubPids()
         {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        psi.ArgumentList.Add("-c");
-        psi.ArgumentList.Add(script);
-        // The child's own environment, never this process's (.claude/rules/test-hygiene R1).
-        psi.Environment["HOME"] = _home;
-        psi.Environment["XDG_RUNTIME_DIR"] = _runtime;
-        using var p = Process.Start(psi)!;
-        var stdout = p.StandardOutput.ReadToEndAsync();
-        var stderr = p.StandardError.ReadToEndAsync();
-        Assert.True(p.WaitForExit(60_000), "the start script did not finish");
-        return stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult();
-    }
+            var needle = Encoding.UTF8.GetBytes(Path.Combine(_installDir, "workspace-server"));
+            var pids = new List<int>();
+            foreach (var dir in Directory.EnumerateDirectories("/proc"))
+            {
+                if (!int.TryParse(Path.GetFileName(dir), out var pid)) continue;
+                try
+                {
+                    if (File.ReadAllBytes(Path.Combine(dir, "cmdline")).AsSpan().IndexOf(needle) < 0) continue;
+                    if (File.ReadAllText(Path.Combine(dir, "status")).Contains("State:\tZ", StringComparison.Ordinal)) continue;
+                    pids.Add(pid);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            return pids;
+        }
 
-    /// <summary>Live (non-zombie) processes whose cmdline names this test's stub.</summary>
-    private List<int> StubPids()
-    {
-        var needle = Encoding.UTF8.GetBytes(Path.Combine(_installDir, "workspace-server"));
-        var pids = new List<int>();
-        foreach (var dir in Directory.EnumerateDirectories("/proc"))
+        protected static bool WaitFor(Func<bool> condition)
         {
-            if (!int.TryParse(Path.GetFileName(dir), out var pid)) continue;
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (condition()) return true;
+                Thread.Sleep(25);
+            }
+            return condition();
+        }
+
+        private static string Uid()
+        {
+            var psi = new ProcessStartInfo("id", "-u") { RedirectStandardOutput = true, UseShellExecute = false };
             try
             {
-                if (File.ReadAllBytes(Path.Combine(dir, "cmdline")).AsSpan().IndexOf(needle) < 0) continue;
-                if (File.ReadAllText(Path.Combine(dir, "status")).Contains("State:\tZ", StringComparison.Ordinal)) continue;
-                pids.Add(pid);
+                using var p = Process.Start(psi)!;
+                var uid = p.StandardOutput.ReadToEnd().Trim();
+                p.WaitForExit(5_000);
+                return uid;
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-        }
-        return pids;
-    }
-
-    private static bool WaitFor(Func<bool> condition)
-    {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-        while (DateTime.UtcNow < deadline)
-        {
-            if (condition()) return true;
-            Thread.Sleep(25);
-        }
-        return condition();
-    }
-
-    private static string Uid()
-    {
-        var psi = new ProcessStartInfo("id", "-u") { RedirectStandardOutput = true, UseShellExecute = false };
-        try
-        {
-            using var p = Process.Start(psi)!;
-            var uid = p.StandardOutput.ReadToEnd().Trim();
-            p.WaitForExit(5_000);
-            return uid;
-        }
-        catch
-        {
-            return "0";
-        }
-    }
-
-    public void Dispose()
-    {
-        lock (_sockets)
-            foreach (var s in _sockets) s.Dispose();
-        if (CanRun)
-        {
-            foreach (var pid in StubPids())
+            catch
             {
-                try { Process.GetProcessById(pid).Kill(); } catch { /* gone */ }
+                return "0";
             }
         }
-        foreach (var f in new[] { _startLog, _startLog + ".1" })
-            try { File.Delete(f); } catch { /* best effort */ }
-        try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
+
+        public void Dispose()
+        {
+            lock (_sockets)
+                foreach (var s in _sockets) s.Dispose();
+            if (CanRun)
+            {
+                foreach (var pid in StubPids())
+                {
+                    try { Process.GetProcessById(pid).Kill(); } catch { /* gone */ }
+                }
+            }
+            foreach (var f in new[] { _startLog, _startLog + ".1" })
+                try { File.Delete(f); } catch { /* best effort */ }
+            try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    public sealed class NeverBinds : Shell
+    {
+        [SkippableFact]
+        public void ADaemonThatNeverBinds_IsStopped_AndThePreviousLogIsKeptAsLog1()
+        {
+            Skip.IfNot(CanRun, "needs Linux /bin/sh and /proc");
+            WriteStub("while :; do sleep 0.2; done");
+            File.WriteAllText(_startLog, "previous start's output\n");
+
+            var output = RunStart(waitSeconds: 2);
+
+            Assert.Contains(RemoteConnectionBase.DaemonStartFailedMarker, output);
+            Assert.True(RemoteConnectionBase.DaemonStartStoppedUnbound(output), output);
+            Assert.Empty(StubPids());
+            Assert.False(File.Exists(_socketPath));
+            // Rotated, not deleted.
+            Assert.Equal("previous start's output\n", File.ReadAllText(_startLog + ".1"));
+        }
+    }
+
+    public sealed class IgnoresTerm : Shell
+    {
+        [SkippableFact]
+        public void ADaemonThatIgnoresTerm_IsKilled()
+        {
+            Skip.IfNot(CanRun, "needs Linux /bin/sh and /proc");
+            WriteStub("trap '' TERM; while :; do sleep 0.2; done");
+
+            var output = RunStart(waitSeconds: 2);
+
+            Assert.True(RemoteConnectionBase.DaemonStartStoppedUnbound(output), output);
+            Assert.Empty(StubPids());
+        }
+    }
+
+    public sealed class AlreadyRunning : Shell
+    {
+        [SkippableFact]
+        public void ADaemonOfThisInstanceAlreadyRunning_IsNotTheOneStopped()
+        {
+            Skip.IfNot(CanRun, "needs Linux /bin/sh and /proc");
+            WriteStub("while :; do sleep 0.2; done");
+            // Launched before the start: not this start's to stop.
+            using var earlier = StartStub();
+            Assert.True(WaitFor(() => StubPids().Contains(earlier.Id)), "the earlier stub never appeared");
+
+            var output = RunStart(waitSeconds: 2);
+
+            Assert.True(RemoteConnectionBase.DaemonStartStoppedUnbound(output), output);
+            Assert.Equal([earlier.Id], StubPids());
+            Assert.False(earlier.HasExited);
+        }
+    }
+
+    public sealed class Healthy : Shell
+    {
+        [SkippableFact]
+        public void AHealthyDaemon_IsLeftRunning_WithItsSocket()
+        {
+            Skip.IfNot(CanRun, "needs Linux /bin/sh and /proc");
+            var ready = Path.Combine(_root, "ready");
+            // The stub says it is up; the test binds the socket for it (a shell cannot).
+            WriteStub($"touch '{ready}'; while :; do sleep 0.2; done");
+
+            var binder = Task.Run(() =>
+            {
+                if (!WaitFor(() => File.Exists(ready))) return;
+                var s = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                s.Bind(new UnixDomainSocketEndPoint(_socketPath));
+                s.Listen();
+                lock (_sockets) _sockets.Add(s);
+            });
+
+            var output = RunStart(waitSeconds: 10);
+            binder.Wait(TimeSpan.FromSeconds(10));
+
+            Assert.Contains(RemoteConnectionBase.DaemonStartedMarker, output);
+            Assert.False(RemoteConnectionBase.DaemonStartStoppedUnbound(output), output);
+            Assert.Single(StubPids());
+            Assert.True(File.Exists(_socketPath));
+        }
+    }
+
+    public sealed class OrphanStop : Shell
+    {
+        /// <summary>
+        /// The orphan stop SSH now runs before a start (and WSL before a deploy) names what it
+        /// stopped, stops this instance's pid-less daemon, and cannot reach another instance's or
+        /// its own shell.
+        /// </summary>
+        [SkippableFact]
+        public void OrphanStop_ReportsAndStopsThisInstancesDaemon_Only()
+        {
+            Skip.IfNot(CanRun && (File.Exists("/usr/bin/pgrep") || File.Exists("/bin/pgrep")), "needs Linux /bin/sh, /proc and pgrep");
+            WriteStub("while :; do sleep 0.2; done");
+            using var orphan = StartStub();
+
+            var otherDir = Path.Combine(_home, RemoteHostLayout.For(_instance + "x").ServerDirName);
+            Directory.CreateDirectory(otherDir);
+            var otherStub = Path.Combine(otherDir, "workspace-server");
+            File.Copy(Path.Combine(_installDir, "workspace-server"), otherStub);
+            File.SetUnixFileMode(otherStub, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var otherPsi = new ProcessStartInfo(otherStub) { UseShellExecute = false, RedirectStandardInput = true };
+            otherPsi.ArgumentList.Add("--daemon");
+            using var other = Process.Start(otherPsi)!;
+            try
+            {
+                Assert.True(WaitFor(() => StubPids().Contains(orphan.Id)), "the orphan stub never appeared");
+
+                var psi = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, UseShellExecute = false };
+                psi.ArgumentList.Add("-c");
+                psi.ArgumentList.Add(RemoteHostLayout.For(_instance).ReportAndKillOrphanDaemonsScript);
+                psi.Environment["HOME"] = _home;
+                using var p = Process.Start(psi)!;
+                var output = p.StandardOutput.ReadToEndAsync();
+                Assert.True(p.WaitForExit(30_000), "the orphan stop did not finish");
+
+                Assert.Equal(orphan.Id.ToString(), RemoteHostLayout.ReportedOrphans(output.GetAwaiter().GetResult()));
+                Assert.True(orphan.WaitForExit(5_000));
+                Assert.Equal(0, p.ExitCode);
+                Assert.False(other.HasExited);
+            }
+            finally
+            {
+                try { other.Kill(); other.WaitForExit(5_000); } catch { /* gone */ }
+            }
+        }
+
+        [Theory]
+        [InlineData("ORPHANS=", "")]
+        [InlineData("ORPHANS=123 456\n", "123 456")]
+        [InlineData("noise\nORPHANS= 7 \n", "7")]
+        [InlineData("", "")]
+        public void OrphanStop_ReportIsRead(string output, string expected)
+            => Assert.Equal(expected, RemoteHostLayout.ReportedOrphans(output));
     }
 }

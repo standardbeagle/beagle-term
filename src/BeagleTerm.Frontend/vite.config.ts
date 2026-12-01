@@ -73,6 +73,8 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts'],
+    // Each file waits for the lazy imports it started (lazyModule): see the file for the ~55s it took off every run.
+    setupFiles: ['src/test-setup/settle-lazy-loads.ts'],
     // vmThreads, not threads: each file still gets its own module graph and globals (a VM
     // context per file — no shared store singletons, which is why `isolate: false` is not an
     // option here), but the worker and its environment are reused instead of rebuilt per file.

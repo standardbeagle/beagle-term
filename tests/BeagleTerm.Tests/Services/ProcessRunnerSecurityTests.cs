@@ -4,15 +4,24 @@ using Xunit;
 
 namespace BeagleTerm.Tests.Services;
 
+// TimingSensitive (serial, after everything else): the deadline tests bound a whole run at 10s,
+// which a starved thread pool could overrun, and the patch-stdin test points PATH at a fake git.
+// What needs neither is in the nested Parallel class, which runs in parallel: the serial tail
+// is the part of the gate no core count shortens.
 [Collection("TimingSensitive")]
 public sealed class ProcessRunnerSecurityTests
 {
+    // The deadline under test, not a production budget: what is proven is that the readers end AT
+    // the deadline although an orphan still holds the pipe, so its length is immaterial. It was 2s,
+    // paid twice in the serial tail.
+    private static readonly TimeSpan Deadline = TimeSpan.FromMilliseconds(500);
+
     [Fact]
     public async Task RunCappedAsync_DeadlineBoundsReaderWhenOrphanHoldsStdout()
     {
         var (command, arguments) = OrphanHoldingStdout();
         var run = ProcessRunner.RunCappedAsync(command, arguments, CancellationToken.None,
-            new ProcessRunner.Options { Timeout = TimeSpan.FromSeconds(2) });
+            new ProcessRunner.Options { Timeout = Deadline });
 
         var completed = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10)));
 
@@ -27,7 +36,7 @@ public sealed class ProcessRunnerSecurityTests
     {
         var (command, arguments) = OrphanHoldingStdout();
         var run = ProcessRunner.RunAsync(command, arguments, CancellationToken.None,
-            timeout: TimeSpan.FromSeconds(2));
+            timeout: Deadline);
 
         var completed = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10)));
 
@@ -41,30 +50,6 @@ public sealed class ProcessRunnerSecurityTests
         => OperatingSystem.IsWindows()
             ? ("cmd.exe", new[] { "/c", "start", "/b", "pwsh", "-NoProfile", "-Command", "Start-Sleep -Seconds 30" })
             : ("sh", new[] { "-c", "sleep 30 &" });
-
-    [Fact]
-    public async Task TokenizedRunner_CallerCancellationKillsProcessTreeBeforeDelayedSideEffect()
-    {
-        var root = Directory.CreateTempSubdirectory("process-runner-cancel-").FullName;
-        var marker = Path.Combine(root, "escaped.txt");
-        var shell = OperatingSystem.IsWindows() ? "powershell.exe" : "pwsh";
-        var script = "Start-Sleep -Milliseconds 1500; [IO.File]::WriteAllText($args[0], 'escaped')";
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
-
-        try
-        {
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                ProcessRunner.RunAsync(shell, ["-NoProfile", "-NonInteractive", "-Command", script, marker],
-                    cts.Token));
-
-            await Task.Delay(TimeSpan.FromSeconds(2));
-            Assert.False(File.Exists(marker), "The cancelled process survived and performed a delayed write");
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
-    }
 
     [SkippableFact]
     public async Task PatchStdinRunner_CancellationKillsConsumerTreeBeforeDelayedSideEffect()
@@ -131,5 +116,39 @@ public sealed class ProcessRunnerSecurityTests
         using var cts = new CancellationTokenSource(timeout);
         while (!File.Exists(path))
             await Task.Delay(20, cts.Token);
+    }
+
+    /// <summary>
+    /// Process-tree cancellation that needs no serial run: it changes nothing process-wide, and
+    /// load can only make its delayed write later, never earlier. Nested so the security filter
+    /// (<c>FullyQualifiedName~ProcessRunnerSecurityTests</c>, scripts/verify-current-source-security.ps1)
+    /// still selects it; a nested class is its own xUnit collection and does not inherit the
+    /// TimingSensitive one.
+    /// </summary>
+    public sealed class Parallel
+    {
+        [Fact]
+        public async Task TokenizedRunner_CallerCancellationKillsProcessTreeBeforeDelayedSideEffect()
+        {
+            var root = Directory.CreateTempSubdirectory("process-runner-cancel-").FullName;
+            var marker = Path.Combine(root, "escaped.txt");
+            var shell = OperatingSystem.IsWindows() ? "powershell.exe" : "pwsh";
+            var script = "Start-Sleep -Milliseconds 1500; [IO.File]::WriteAllText($args[0], 'escaped')";
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+
+            try
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    ProcessRunner.RunAsync(shell, ["-NoProfile", "-NonInteractive", "-Command", script, marker],
+                        cts.Token));
+
+                await Task.Delay(TimeSpan.FromSeconds(2));
+                Assert.False(File.Exists(marker), "The cancelled process survived and performed a delayed write");
+            }
+            finally
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
     }
 }

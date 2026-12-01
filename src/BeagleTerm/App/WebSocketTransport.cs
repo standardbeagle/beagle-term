@@ -170,7 +170,10 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
             context.Response.Headers.Add("Access-Control-Allow-Methods", "GET, OPTIONS");
             context.Response.Headers.Add("Access-Control-Allow-Headers", "*");
 
-            var body = Encoding.UTF8.GetBytes("{\"status\":\"ok\",\"ws\":\"ws://localhost:" + _port + "\"}");
+            // pid: which backend answered. A restart (scripts/run-e2e.ps1 Restart-Backend) waits for
+            // a DIFFERENT pid, because "/health went down, then came up" cannot tell the replacement
+            // from the old process still answering, and the old one is what a 200 alone proves.
+            var body = Encoding.UTF8.GetBytes("{\"status\":\"ok\",\"ws\":\"ws://localhost:" + _port + "\",\"pid\":" + Environment.ProcessId + "}");
             context.Response.ContentType = "application/json";
             context.Response.ContentLength64 = body.Length;
             await context.Response.OutputStream.WriteAsync(body, cancellationToken);
