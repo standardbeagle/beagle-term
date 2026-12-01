@@ -6,8 +6,9 @@
  * The Go tests pin the protocol against a fake daemon (tools/beaglectl/interview_test.go), and a
  * headless harness drove the page alone. Only this proves the parts in between: that a surface owned
  * by a tile's DAEMON process id is drawn on that tile (its layout id differs — the strip looked up
- * the wrong one and drew nothing, c41d88db), that the frame's bridge delivers a press to the daemon,
- * that a later round re-renders the same page in place, and that a waiting round lights the asking
+ * the wrong one and drew nothing, c41d88db), that the window draws it natively (surface-apps.ts; the
+ * embedded page is what other clients get) and its press reaches the daemon as the page's frame action,
+ * that a later round re-renders in place, and that a waiting round lights the asking
  * desktop's tab (the daemon reads a program waiting on its own surface as needs-input).
  *
  * beaglectl is built from source (as in events.spec.ts) and run INSIDE a `/tile pwsh`, so it has the
@@ -128,8 +129,10 @@ test.describe('interview', () => {
       // ---- the page, above THIS tile's output, and only on this desktop -----------------------
       const card = page.locator(`${active} [data-testid="surface-iv-${token}"]`);
       await expect(card, 'the interview page was not drawn on the tile that asked').toBeVisible({ timeout: 45_000 });
-      const frame = card.frameLocator('iframe');
+      // The window draws it natively (surface-apps.ts): no page frame, the app's own controls.
+      const frame = card.getByTestId('interview');
       await expect(frame.getByText(`Keep the log in SQLite ${token}?`)).toBeVisible({ timeout: 15_000 });
+      await expect(card.locator('iframe')).toHaveCount(0);
       await expect(frame.getByText('recommended').first()).toBeVisible();
 
       // ---- answer: take the recommendation, write the text, send -----------------------------
@@ -225,24 +228,25 @@ test.describe('interview', () => {
 
       const card = chat.locator(`[data-testid="surface-iv-${token}"]`);
       await expect(card, 'the interview was not drawn in the chat that asked').toBeVisible({ timeout: 45_000 });
-      const frame = card.frameLocator('iframe');
+      const frame = card.getByTestId('interview');
       await expect(frame.getByText(`Pick one ${token}`)).toBeVisible({ timeout: 15_000 });
       await frame.getByRole('button', { name: 'Accept all recommendations' }).click();
 
-      // A rank is reordered by its drag handle on the left (pointer events: a finger works too), and takes an
-      // item the agent did not list.
-      const rank = frame.locator('ol.rank');
-      const grip = async (n: number) => (await rank.locator('li').nth(n).getByTestId('drag-handle').boundingBox())!;
+      // A rank is the shared SortableList: dragged by its handle (pointer events: a finger works too), and it
+      // takes an item the agent did not list.
+      const rank = frame.locator('section[data-kind="rank"]');
+      const rows = rank.locator('[data-rank-id] .grow');
+      const grip = async (n: number) => (await rank.getByTestId('drag-handle').nth(n).boundingBox())!;
       const from = await grip(1);
       const to = await grip(0);
       await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
       await page.mouse.down();
       await page.mouse.move(to.x + to.width / 2, to.y + 2, { steps: 8 });
       await page.mouse.up();
-      await expect(rank.locator('li .grow')).toHaveText(['Safety', 'Speed']);
+      await expect(rows).toHaveText(['Safety', 'Speed']);
       await frame.getByRole('textbox', { name: 'Add an item to rank' }).fill('Cost');
       await frame.getByRole('textbox', { name: 'Add an item to rank' }).press('Enter');
-      await expect(rank.locator('li .grow')).toHaveText(['Safety', 'Speed', 'Cost (added)']);
+      await expect(rows).toHaveText(['Safety', 'Speed', 'Cost (added)']);
       await frame.getByRole('button', { name: 'Send answers' }).click();
 
       // The answer reaches the agent: the program it ran printed it, and the chat shows that.
@@ -253,6 +257,76 @@ test.describe('interview', () => {
       const msgs = await chat.locator('.messages').innerText().catch(() => '');
       console.log(`[interview chat] messages:\n${msgs.slice(-2000)}`);
       throw error;
+    } finally {
+      await closeAllSessions().catch(() => {});
+    }
+  });
+
+  test('buckets and pickorder are sorted by hand, and "Send what I\'ve answered" skips the rest', async ({ page }) => {
+    const token = randomUUID().slice(0, 8);
+    const { dir, bc } = buildCli(token);
+    const questions = join(dir, 'round.json');
+    writeFileSync(questions, JSON.stringify([
+      { id: 'scope', title: `Scope ${token}`, kind: 'buckets', buckets: ['Must', "Won't"],
+        options: [{ id: 'auth', label: 'Login' }, { id: 'export', label: 'Export' }] },
+      { id: 'top', title: 'Top two', kind: 'pickorder', min: 2, max: 2,
+        options: [{ id: 'fast', label: 'Fast' }, { id: 'safe', label: 'Safe' }, { id: 'cheap', label: 'Cheap' }] },
+      { id: 'later', title: 'Anything else?', kind: 'text' },
+    ]));
+    const out = join(dir, 'answers.json');
+
+    try {
+      await closeAllSessions();
+      await page.goto('/?auto-session');
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      const initial = await processTabs(page).count();
+      const script = Buffer.from(`$bc = ${psQuote(bc)}; Write-Output 'asker-${token}'`, 'utf16le').toString('base64');
+      await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
+      await textarea(page).press('Enter');
+      await expect.poll(() => processTabs(page).count(), { timeout: 30_000 }).toBeGreaterThan(Math.max(initial, 1));
+      const asker = terminals(page).last();
+      await expect.poll(() => screens(page), { timeout: 30_000 }).toContain(`asker-${token}`);
+      await typeIn(page, asker, `Get-Content ${psQuote(questions)} -Raw | & $bc interview ask iv-${token} `
+        + `--title 'Sizing ${token}' --questions - --wait 120 | Set-Content ${psQuote(out)}`);
+
+      const card = page.locator(`${active} [data-testid="surface-iv-${token}"]`);
+      const iv = card.getByTestId('interview');
+      await expect(iv.getByText(`Scope ${token}`)).toBeVisible({ timeout: 45_000 });
+      await expect(card.locator('iframe')).toHaveCount(0);
+
+      // ---- buckets: drag Login into Must; tap Export, then "Move here" on Won't ---------------
+      const scope = iv.locator('section[data-question="scope"]');
+      const column = (label: string) => scope.getByRole('group', { name: label });
+      const item = (await scope.locator('[data-item="auth"]').boundingBox())!;
+      const must = (await column('Must').boundingBox())!;
+      await page.mouse.move(item.x + item.width / 2, item.y + item.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(must.x + must.width / 2, must.y + must.height - 10, { steps: 10 });
+      await page.mouse.up();
+      await expect(column('Must').locator('[data-item="auth"]')).toBeVisible();
+      await scope.locator('[data-item="export"]').click();
+      await column("Won't").getByRole('button', { name: 'Move here' }).click();
+      await expect(column("Won't").locator('[data-item="export"]')).toBeVisible();
+
+      // ---- pickorder: choose two, then only those two are ordered ------------------------------
+      const top = iv.locator('section[data-question="top"]');
+      await top.locator('button[data-option="safe"]').click();
+      await top.locator('button[data-option="fast"]').click();
+      await expect(top.locator('[data-rank-id] .grow')).toHaveText(['Safe', 'Fast']);
+      await expect(top.locator('button[data-option="cheap"]')).toBeDisabled();
+
+      // ---- the text question is left: send what is answered ------------------------------------
+      await expect(iv.getByRole('button', { name: 'Send answers' })).toBeDisabled();
+      await iv.getByRole('button', { name: "Send what I've answered" }).click();
+      await expect.poll(() => readJson(out)?.status, { timeout: 60_000, message: 'the answers never reached beaglectl' })
+        .toBe('answered');
+      const result = readJson(out)! as { answers: Record<string, unknown>[]; skipped?: string[]; nextRoundHint?: number };
+      expect(result.answers[0]).toMatchObject({ id: 'scope', buckets: { b1: ['auth'], b2: ['export'] } });
+      expect(result.answers[1]).toMatchObject({ id: 'top', order: ['safe', 'fast'] });
+      expect(result.answers[2]).toMatchObject({ id: 'later', skipped: true });
+      expect(result.skipped).toEqual(['later']);
+      expect(result.nextRoundHint).toBeGreaterThanOrEqual(2);
+      expect(typeof result.answers[0].seconds).toBe('number');
     } finally {
       await closeAllSessions().catch(() => {});
     }
