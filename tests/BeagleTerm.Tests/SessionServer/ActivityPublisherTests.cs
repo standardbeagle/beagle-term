@@ -326,6 +326,73 @@ public class ActivityPublisherTests
         Assert.Equal("needs-input", told.GetProperty("params").GetProperty("state").GetString());
     }
 
+    private static (ServerClient Client, MemoryStream Sink) Window(ConcurrentDictionary<string, ServerClient> clients)
+    {
+        var sink = new MemoryStream();
+        var client = new ServerClient(new StreamReader(Stream.Null),
+            new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+        Assert.True(client.TryDeclareWindow());
+        clients[client.Id] = client;
+        return (client, sink);
+    }
+
+    [Fact]
+    public async Task AWindow_HearsATerminalItDoesNotHold_AndOneNobodyHolds()
+    {
+        // A disconnect detaches every process from its client, and a terminal on a desktop nobody looks
+        // at is never attached again: an owner-only push left the window's Working row saying "running"
+        // for hours after the agent went idle.
+        var (pub, pty, sink, proc, handler, clients) = Rig("claude");
+        var (_, windowSink) = Window(clients);
+        pty.Feed(ClaudePrompt);
+        var at = await WaitForOutputAsync(proc);
+        pub.Poll(at + TimeSpan.FromSeconds(3));
+        await SentEventually(sink, 1);
+        Assert.Equal(["needs-input"], States(sink));
+        Assert.Equal("needs-input", Assert.Single(await SentEventually(windowSink, 1)).GetProperty("params").GetProperty("state").GetString());
+
+        // The owner goes; the window still hears the next change.
+        handler.SeedOwnerForTest("p1", "gone-client");
+        proc.ReportActivity("working", null, at + TimeSpan.FromSeconds(4));
+        pub.Poll(at + TimeSpan.FromSeconds(5));
+        await SentEventually(windowSink, 2);
+        Assert.Equal(["needs-input", "working"], States(windowSink));
+    }
+
+    [Fact]
+    public async Task AWindowThatArrivesLater_IsToldTheCurrentState_Once()
+    {
+        var (pub, pty, _, proc, _, clients) = Rig("claude");
+        pty.Feed(ClaudePrompt);
+        var at = await WaitForOutputAsync(proc);
+        pub.Poll(at + TimeSpan.FromSeconds(3));
+
+        var (_, windowSink) = Window(clients);
+        pub.Poll(at + TimeSpan.FromSeconds(5));
+        pub.Poll(at + TimeSpan.FromSeconds(7));
+        await SentEventually(windowSink, 1);
+        await Task.Delay(50);
+        Assert.Equal(["needs-input"], States(windowSink));
+    }
+
+    [Fact]
+    public async Task AWindowThatHeardAProcess_IsToldWhenItIsGone()
+    {
+        // process.exited reaches the owner alone; a window that is not the owner would otherwise keep
+        // the last state it heard for the life of the page.
+        var (pub, pty, _, proc, _, clients) = Rig("claude");
+        var (_, windowSink) = Window(clients);
+        pty.Feed(ClaudePrompt);
+        var at = await WaitForOutputAsync(proc);
+        pub.Poll(at + TimeSpan.FromSeconds(3));
+        await SentEventually(windowSink, 1);
+
+        proc.Model.State = ProcessModelState.Exited;
+        pub.Poll(at + TimeSpan.FromSeconds(5));
+        await SentEventually(windowSink, 2);
+        Assert.Equal(["needs-input", "unknown"], States(windowSink));
+    }
+
     [Fact]
     public async Task OutputStillArriving_IsNotYetAPrompt_AndAPlainShellSaysNothing()
     {

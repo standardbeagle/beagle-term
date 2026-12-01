@@ -48,6 +48,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal IEnumerable<ManagedProcess> LiveProcesses() =>
         _processIndex.Values.Where(p => p.Model.State != ProcessModelState.Exited);
 
+    /// <summary>The connected clients that declared themselves the user's window.</summary>
+    internal IEnumerable<ServerClient> WindowClients() => _clients.Values.Where(c => c.IsWindow);
+
     /// <summary>The connected client currently holding a process's exit notifications, if any.</summary>
     internal bool TryGetOwnerClient(string processId, out ServerClient client)
     {

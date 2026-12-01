@@ -3,8 +3,18 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// Tells a process's owner when its activity (see <see cref="ActivityClassifier"/>) changes, as a
-/// <c>process.activity</c> notification — the push half of what <c>process.list</c> reports on pull.
+/// Tells a process's owner AND every window when its activity (see <see cref="ActivityClassifier"/>)
+/// changes, as a <c>process.activity</c> notification — the push half of what <c>process.list</c>
+/// reports on pull.
+///
+/// <para>
+/// Windows, not only the owner, because ownership is a tile's attach and the rail shows every
+/// terminal: a disconnect detaches every process from the client that held it, and a terminal on
+/// a desktop nobody is looking at is never attached again, so an owner-only push left the window
+/// with no word on it for good — its Working row said "running" hours after it went idle. A window
+/// that heard a process is told it is gone (state <c>unknown</c>, which the window reads as
+/// "forget"), since <c>process.exited</c> goes to the owner alone.
+/// </para>
 ///
 /// <para>
 /// The classifier is clock-dependent (a prompt only counts after the output has been quiet), so
@@ -44,7 +54,9 @@ internal sealed class ActivityPublisher : IDisposable
     // a GUI that reconnects is a new owner and has heard nothing, so it is told the current state
     // again — a prompt that went unanswered while the GUI was closed must still be there on reopen.
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
-    private readonly Dictionary<string, (string State, string? Owner, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome)> _sent = new();
+    // Heard: the clients that have been told this state; a client in the audience that is not in it (a
+    // new window, a new owner) is told on the next tick, and a change resets it to the audience.
+    private readonly Dictionary<string, (string State, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -175,7 +187,6 @@ internal sealed class ActivityPublisher : IDisposable
                 // here; a change publishes from RefreshSuspended, an unchanged one re-checks the owner.
                 if (process.UnderJobParent && !process.RefreshSuspended()) _processes.PublishSuspension(process);
                 _processes.TryGetOwnerClient(id, out var owner);
-                var ownerId = owner?.Id;
 
                 // A notification is news once: taken (and so forgotten) even when nobody is attached,
                 // because replaying a stale "build finished" to a GUI that reconnects an hour later is noise.
@@ -192,12 +203,25 @@ internal sealed class ActivityPublisher : IDisposable
                 var surface = process.CurrentSurface();
                 var outcome = TrackTurn(id, verdict, now);
                 EmitChanges(process, verdict, outcome);
+                var audience = Audience(owner);
                 var had = _sent.TryGetValue(id, out var previous);
-                if (had ? previous.State == verdict.State && previous.Owner == ownerId && previous.Surface == surface
-                          && previous.Background == verdict.Background && previous.Outcome == outcome
-                        : verdict.State == ActivityClassifier.Unknown && surface == EmptySurface) continue;
-                _sent[id] = (verdict.State, ownerId, surface, verdict.Background, outcome);
-                if (owner is null) continue;
+                var same = had && previous.State == verdict.State && previous.Surface == surface
+                    && previous.Background == verdict.Background && previous.Outcome == outcome;
+                if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface) continue;
+                List<ServerClient> targets;
+                if (same)
+                {
+                    previous.Heard.IntersectWith(audience.Select(c => c.Id));
+                    targets = audience.Where(c => !previous.Heard.Contains(c.Id)).ToList();
+                    if (targets.Count == 0) continue;
+                    foreach (var c in targets) previous.Heard.Add(c.Id);
+                }
+                else
+                {
+                    targets = audience;
+                    _sent[id] = (verdict.State, surface, verdict.Background, outcome, audience.Select(c => c.Id).ToHashSet());
+                }
+                if (targets.Count == 0) continue;
                 var notification = JsonRpcProtocol.SerializeNotification("process.activity", new
                 {
                     processId = id,
@@ -218,11 +242,18 @@ internal sealed class ActivityPublisher : IDisposable
                         said = outcome.Said,
                     },
                 });
-                _ = owner.WriteLineAsync(notification, CancellationToken.None);
+                foreach (var c in targets) _ = c.WriteLineAsync(notification, CancellationToken.None);
             }
 
-            // A process that is gone must not keep an entry for the daemon's lifetime.
-            foreach (var id in _sent.Keys.Where(k => !seen.Contains(k)).ToList()) _sent.Remove(id);
+            // A process that is gone must not keep an entry for the daemon's lifetime, and a window that
+            // heard it is told so (the owner hears process.exited; this covers everyone else).
+            foreach (var id in _sent.Keys.Where(k => !seen.Contains(k)).ToList())
+            {
+                var gone = JsonRpcProtocol.SerializeNotification("process.activity", new { processId = id, state = ActivityClassifier.Unknown });
+                foreach (var c in _processes.WindowClients())
+                    if (_sent[id].Heard.Contains(c.Id)) _ = c.WriteLineAsync(gone, CancellationToken.None);
+                _sent.Remove(id);
+            }
             foreach (var id in _emitted.Keys.Where(k => !seen.Contains(k)).ToList()) _emitted.Remove(id);
             lock (_turnsLock)
             {
@@ -237,6 +268,14 @@ internal sealed class ActivityPublisher : IDisposable
         {
             Volatile.Write(ref _polling, 0);
         }
+    }
+
+    /// <summary>Who hears a process's activity: its owner, if any, and every window.</summary>
+    private List<ServerClient> Audience(ServerClient? owner)
+    {
+        var list = _processes.WindowClients().ToList();
+        if (owner is not null && !list.Any(c => c.Id == owner.Id)) list.Add(owner);
+        return list;
     }
 
     /// <summary>
