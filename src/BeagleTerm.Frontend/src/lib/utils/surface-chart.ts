@@ -35,7 +35,11 @@ export interface ChartLayout {
   plot: { left: number; top: number; right: number; bottom: number };
   xTicks: ChartTick[];
   yTicks: ChartTick[];
-  series: Array<{ name: string; index: number; path: string; area: string | null; bars: Array<{ x: number; y: number; w: number; h: number; value: number }> }>;
+  series: Array<{
+    name: string; index: number; path: string; area: string | null; bars: Array<{ x: number; y: number; w: number; h: number; value: number }>;
+    /** Where each point is drawn (a bar's top centre): what a click on the chart is matched against. */
+    points: Array<{ x: number; y: number; at: number; value: number }>;
+  }>;
 }
 
 export const MAX_SERIES = 12;
@@ -166,7 +170,8 @@ export function layoutChart(input: ChartInput, width = 480, height = 200): Chart
           return { x: sx(x) - (slot * 0.8) / 2 + index * barW, y: top, w: barW, h: Math.abs(sy(y) - zero), value: y };
         })
       : [];
-    return { name: s.name, index, path, area, bars };
+    const points = pts.map(([x, y]) => ({ x: isBar ? sx(x) - (slot * 0.8) / 2 + index * barW + barW / 2 : sx(x), y: sy(y), at: x, value: y }));
+    return { name: s.name, index, path, area, bars, points };
   });
 
   return { width, height, plot, xTicks, yTicks, series };

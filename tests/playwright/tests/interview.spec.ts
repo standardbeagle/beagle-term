@@ -60,6 +60,39 @@ function buildCli(token: string): { dir: string; bc: string } {
   return { dir, bc };
 }
 
+/**
+ * Starts beaglectl in a fresh `/tile pwsh`, asking one round from `questions`, and returns the
+ * native interview it draws and the file the waiting command writes its result to.
+ */
+async function askInTile(page: Page, token: string, questions: unknown[]): Promise<{ iv: Locator; out: string; card: Locator }> {
+  const { dir, bc } = buildCli(token);
+  const file = join(dir, 'round.json');
+  writeFileSync(file, JSON.stringify(questions));
+  const out = join(dir, 'answers.json');
+  await closeAllSessions();
+  await page.goto('/?auto-session');
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+  const initial = await processTabs(page).count();
+  const script = Buffer.from(`$bc = ${psQuote(bc)}; Write-Output 'asker-${token}'`, 'utf16le').toString('base64');
+  await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
+  await textarea(page).press('Enter');
+  await expect.poll(() => processTabs(page).count(), { timeout: 30_000 }).toBeGreaterThan(Math.max(initial, 1));
+  const asker = terminals(page).last();
+  await expect.poll(() => screens(page), { timeout: 30_000 }).toContain(`asker-${token}`);
+  await typeIn(page, asker, `Get-Content ${psQuote(file)} -Raw | & $bc interview ask iv-${token} `
+    + `--title 'Kinds ${token}' --questions - --wait 180 | Set-Content ${psQuote(out)}`);
+  const card = page.locator(`${active} [data-testid="surface-iv-${token}"]`);
+  const iv = card.getByTestId('interview');
+  await expect(iv.locator('section[data-question]').first()).toBeVisible({ timeout: 45_000 });
+  await expect(card.locator('iframe')).toHaveCount(0);
+  return { iv, out, card };
+}
+
+async function answered(out: string): Promise<{ answers: Record<string, unknown>[] }> {
+  await expect.poll(() => readJson(out)?.status, { timeout: 60_000, message: 'the answers never reached beaglectl' }).toBe('answered');
+  return readJson(out)! as { answers: Record<string, unknown>[] };
+}
+
 test.describe('interview', () => {
   test.setTimeout(300_000);
 
@@ -327,6 +360,95 @@ test.describe('interview', () => {
       expect(result.skipped).toEqual(['later']);
       expect(result.nextRoundHint).toBeGreaterThanOrEqual(2);
       expect(typeof result.answers[0].seconds).toBe('number');
+    } finally {
+      await closeAllSessions().catch(() => {});
+    }
+  });
+
+  test('statechart: a state is renamed in the drawing and the correction comes back', async ({ page }) => {
+    const token = randomUUID().slice(0, 8);
+    try {
+      const { iv, out } = await askInTile(page, token, [{ id: 'life', title: `Lifecycle ${token}`, kind: 'statechart',
+        states: [{ id: 'q', label: 'Queued', initial: true }, { id: 'r', label: 'Running' }, { id: 'd', label: 'Done', final: true }],
+        arrows: [{ from: 'q', to: 'r', label: 'picked' }, { from: 'r', to: 'd', breaks: 'the lock' }] }]);
+      const q = iv.locator('section[data-question="life"]');
+      await q.locator('g[data-state="r"]').click();
+      await q.getByLabel('New name').fill('Working');
+      await q.getByRole('button', { name: 'Rename' }).click();
+      await expect(q.locator('g[data-state="r"] text')).toHaveText('Working');
+      await q.getByLabel('Arrow from').selectOption('d');
+      await q.getByLabel('Arrow to').selectOption('q');
+      await q.getByRole('button', { name: 'Add arrow' }).click();
+      await iv.getByRole('button', { name: 'Send answers' }).click();
+      const result = await answered(out);
+      expect(result.answers[0]).toMatchObject({ id: 'life', confirmed: false,
+        corrections: [{ op: 'rename', target: 'state', id: 'r', to: 'Working' }, { op: 'add', from: 'd', to: 'q' }] });
+    } finally {
+      await closeAllSessions().catch(() => {});
+    }
+  });
+
+  test('tree: each answer reveals the next node, and the path comes back with its outcome', async ({ page }) => {
+    const token = randomUUID().slice(0, 8);
+    try {
+      const { iv, out } = await askInTile(page, token, [{ id: 'store', title: `Store ${token}`, kind: 'tree',
+        tree: { title: 'Query old events?', recommended: 'yes', branches: [
+          { id: 'yes', label: 'Yes', next: { title: 'By what?', branches: [{ id: 'time', label: 'Time', outcome: 'SQLite' }, { id: 'text', label: 'Text', outcome: 'FTS' }] } },
+          { id: 'no', label: 'No', outcome: 'JSONL' }] } }]);
+      const q = iv.locator('section[data-question="store"]');
+      await expect(q.locator('button[data-option="time"]')).toHaveCount(0);
+      await expect(q.locator('button[data-option="yes"]')).toContainText('recommended');
+      await q.locator('button[data-option="yes"]').click();
+      await q.locator('button[data-option="text"]').click();
+      await expect(q.getByTestId('tree-outcome')).toContainText('FTS');
+      await iv.getByRole('button', { name: 'Send answers' }).click();
+      const result = await answered(out);
+      expect(result.answers[0]).toMatchObject({ id: 'store', path: ['yes', 'text'], complete: true, outcome: 'FTS' });
+    } finally {
+      await closeAllSessions().catch(() => {});
+    }
+  });
+
+  test('chart: a point is annotated and the verdict comes back naming its series', async ({ page }) => {
+    const token = randomUUID().slice(0, 8);
+    try {
+      const { iv, out } = await askInTile(page, token, [{ id: 'load', title: `Load ${token}`, kind: 'chart',
+        chart: { type: 'bar', categories: ['Mon', 'Tue', 'Wed'], series: [{ id: 'cpu', label: 'CPU', values: [10, 90, 20] }] } }]);
+      const q = iv.locator('section[data-question="load"]');
+      await q.locator('[data-point="cpu:1"]').click();
+      await q.getByRole('button', { name: 'This is wrong' }).click();
+      await q.getByLabel('Annotation note').fill('the backup ran');
+      await q.getByRole('button', { name: 'Add', exact: true }).click();
+      await q.locator('button[data-option="off"]').click();
+      await iv.getByRole('button', { name: 'Send answers' }).click();
+      const result = await answered(out);
+      expect(result.answers[0]).toMatchObject({ id: 'load', verdict: 'off',
+        annotations: [{ series: 'cpu', seriesLabel: 'CPU', from: 1, at: 'Tue', tag: 'wrong', note: 'the backup ran' }] });
+    } finally {
+      await closeAllSessions().catch(() => {});
+    }
+  });
+
+  test('sketch: the drawing is uploaded in parts and saved as a PNG on the asking host', async ({ page }) => {
+    const token = randomUUID().slice(0, 8);
+    try {
+      // voice: false — a headless browser has no microphone; the recording path is pinned by the
+      // Go test (a fake transcriber) and the mounted test (the upload order).
+      const { iv, out } = await askInTile(page, token, [{ id: 'draw', title: `Sketch ${token}`, kind: 'sketch', voice: false }]);
+      const q = iv.locator('section[data-question="draw"]');
+      const box = (await q.getByTestId('sketch-canvas').boundingBox())!;
+      await page.mouse.move(box.x + 20, box.y + 20);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 12 });
+      await page.mouse.up();
+      await q.getByLabel('What you would say about the sketch').fill('the header should stick');
+      await iv.getByRole('button', { name: 'Send answers' }).click();
+      const result = await answered(out);
+      const a = result.answers[0] as { sketch?: string; sketchBytes?: number; text?: string };
+      expect(a).toMatchObject({ id: 'draw', text: 'the header should stick' });
+      expect(a.sketch).toMatch(/r\d+-draw-sketch\.png$/);
+      expect(existsSync(a.sketch!)).toBe(true);
+      expect(readFileSync(a.sketch!).subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     } finally {
       await closeAllSessions().catch(() => {});
     }

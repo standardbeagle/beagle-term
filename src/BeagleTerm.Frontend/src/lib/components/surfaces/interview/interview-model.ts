@@ -26,6 +26,53 @@ export interface InterviewBucket {
   label: string;
 }
 
+/** statechart: a state, and an arrow between two (from/to are state ids; beaglectl resolved labels). */
+export interface ChartState {
+  id: string;
+  label: string;
+  detail?: string;
+  initial?: boolean;
+  final?: boolean;
+}
+
+export interface ChartArrow {
+  id: string;
+  from: string;
+  to: string;
+  label?: string;
+  /** What taking this arrow breaks (true: it breaks something, unsaid). */
+  breaks?: string | true;
+  mayBreak?: string | true;
+}
+
+/** tree: a question with 2-8 branches; a branch leads to another node, or ends in an outcome. */
+export interface TreeNode {
+  id: string;
+  title: string;
+  body?: string;
+  /** The branch id the agent recommends here. */
+  recommended?: string;
+  branches: TreeBranch[];
+}
+
+export interface TreeBranch {
+  id: string;
+  label: string;
+  detail?: string;
+  outcome?: string;
+  next?: TreeNode;
+}
+
+/** chart: a small bar or line chart the user reacts to; values line up with categories. */
+export interface ReactChart {
+  type: 'bar' | 'line';
+  categories: string[];
+  series: Array<{ id: string; label: string; values: Array<number | null> }>;
+  unit?: string;
+  xLabel?: string;
+  yLabel?: string;
+}
+
 export interface InterviewQuestion {
   id: string;
   title: string;
@@ -46,6 +93,12 @@ export interface InterviewQuestion {
   step?: number;
   value?: number;
   labels?: { min?: string; max?: string };
+  states: ChartState[];
+  arrows: ChartArrow[];
+  tree?: TreeNode;
+  chart?: ReactChart;
+  /** sketch: offer a recording beside the canvas (default true). */
+  voice?: boolean;
 }
 
 export interface HistoryEntry {
@@ -96,6 +149,48 @@ export interface Draft {
   order?: string[];
   added?: AddedItem[];
   buckets?: Record<string, string[]>;
+  /** statechart: the user said the chart is right as drawn. */
+  confirmed?: boolean;
+  corrections?: Correction[];
+  /** tree: the branch ids taken, root first. */
+  path?: string[];
+  /** chart */
+  verdict?: 'right' | 'off';
+  annotations?: Annotation[];
+  /** sketch: the drawing, in the canvas's logical coordinates (SKETCH_W x SKETCH_H). */
+  strokes?: Stroke[];
+  /** sketch: the recording. A Blob is not proxied by Svelte, so it rides in the draft as is. */
+  audio?: Recording;
+}
+
+export type Correction =
+  | { op: 'rename'; target: 'state' | 'arrow'; id: string; to: string }
+  | { op: 'remove'; target: 'state' | 'arrow'; id: string }
+  | { op: 'wrong'; target: 'state' | 'arrow'; id: string; note?: string }
+  | { op: 'add'; from: string; to: string; label?: string };
+
+export type AnnotationTag = 'wrong' | 'why' | 'note';
+
+export interface Annotation {
+  series: string;
+  from: number;
+  to?: number;
+  tag: AnnotationTag;
+  note?: string;
+}
+
+export interface Stroke {
+  color: string;
+  width: number;
+  erase?: boolean;
+  /** x0, y0, x1, y1, ... */
+  pts: number[];
+}
+
+export interface Recording {
+  blob: Blob;
+  mime: string;
+  seconds: number;
 }
 
 export interface KindLogic {
@@ -134,12 +229,64 @@ function readBuckets(v: unknown): InterviewBucket[] {
   });
 }
 
+const breakFlag = (v: unknown): string | true | undefined => (v === true ? true : typeof v === 'string' && v ? v : undefined);
+
+function readStates(v: unknown): ChartState[] {
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((s): ChartState[] => {
+    if (!s || typeof s !== 'object') return [];
+    const r = s as Record<string, unknown>;
+    if (typeof r.id !== 'string' || typeof r.label !== 'string') return [];
+    return [{ id: r.id, label: r.label, detail: str(r.detail), initial: r.initial === true || undefined, final: r.final === true || undefined }];
+  });
+}
+
+function readArrows(v: unknown, states: ChartState[]): ChartArrow[] {
+  if (!Array.isArray(v)) return [];
+  const known = new Set(states.map((s) => s.id));
+  return v.flatMap((a): ChartArrow[] => {
+    if (!a || typeof a !== 'object') return [];
+    const r = a as Record<string, unknown>;
+    if (typeof r.id !== 'string' || typeof r.from !== 'string' || typeof r.to !== 'string' || !known.has(r.from) || !known.has(r.to)) return [];
+    return [{ id: r.id, from: r.from, to: r.to, label: str(r.label), breaks: breakFlag(r.breaks), mayBreak: breakFlag(r.mayBreak) }];
+  });
+}
+
+/** A tree node, bounded the way beaglectl bounds it (depth 6, 8 branches); a malformed node is none. */
+function readTree(v: unknown, depth = 0): TreeNode | undefined {
+  if (!v || typeof v !== 'object' || depth > 6) return undefined;
+  const r = v as Record<string, unknown>;
+  if (typeof r.id !== 'string' || typeof r.title !== 'string' || !Array.isArray(r.branches)) return undefined;
+  const branches = (r.branches as unknown[]).slice(0, 8).flatMap((b): TreeBranch[] => {
+    if (!b || typeof b !== 'object') return [];
+    const x = b as Record<string, unknown>;
+    if (typeof x.id !== 'string' || typeof x.label !== 'string') return [];
+    return [{ id: x.id, label: x.label, detail: str(x.detail), outcome: str(x.outcome), next: readTree(x.next, depth + 1) }];
+  });
+  return branches.length ? { id: r.id, title: r.title, body: str(r.body), recommended: str(r.recommended), branches } : undefined;
+}
+
+function readChart(v: unknown): ReactChart | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  const r = v as Record<string, unknown>;
+  const categories = Array.isArray(r.categories) ? (r.categories as unknown[]).slice(0, 40).map((c) => String(c)) : [];
+  const series = (Array.isArray(r.series) ? (r.series as unknown[]) : []).slice(0, 6).flatMap((s): ReactChart['series'] => {
+    if (!s || typeof s !== 'object') return [];
+    const x = s as Record<string, unknown>;
+    if (typeof x.id !== 'string' || typeof x.label !== 'string' || !Array.isArray(x.values)) return [];
+    return [{ id: x.id, label: x.label, values: categories.map((_, i) => num((x.values as unknown[])[i]) ?? null) }];
+  });
+  if (!categories.length || !series.length) return undefined;
+  return { type: r.type === 'line' ? 'line' : 'bar', categories, series, unit: str(r.unit), xLabel: str(r.xLabel), yLabel: str(r.yLabel) };
+}
+
 function readQuestion(raw: unknown): InterviewQuestion | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   if (typeof r.id !== 'string' || typeof r.title !== 'string') return null;
   const labels = r.labels && typeof r.labels === 'object' ? (r.labels as Record<string, unknown>) : null;
   const confidence = r.confidence === 'high' || r.confidence === 'medium' || r.confidence === 'low' ? r.confidence : undefined;
+  const states = readStates(r.states);
   return {
     id: r.id,
     title: r.title,
@@ -159,7 +306,12 @@ function readQuestion(raw: unknown): InterviewQuestion | null {
     max: num(r.max),
     step: num(r.step),
     value: num(r.value),
-    labels: labels ? { min: str(labels.min), max: str(labels.max) } : undefined
+    labels: labels ? { min: str(labels.min), max: str(labels.max) } : undefined,
+    states,
+    arrows: readArrows(r.arrows, states),
+    tree: readTree(r.tree),
+    chart: readChart(r.chart),
+    voice: typeof r.voice === 'boolean' ? r.voice : undefined
   };
 }
 
@@ -271,6 +423,52 @@ const bucketsLogic: KindLogic = {
   }
 };
 
+/**
+ * statechart: confirm the chart as drawn, or correct it. Corrections outrank a confirmation: a chart
+ * the user corrected is not confirmed, whatever was pressed first.
+ */
+const statechartLogic: KindLogic = {
+  init: () => ({ corrections: [] }),
+  answered: (_q, d) => !!d.confirmed || (d.corrections?.length ?? 0) > 0,
+  recommend() {},
+  collect(_q, d) {
+    const corrections = (d.corrections ?? []).map((c) => ({ ...c }));
+    return { confirmed: !!d.confirmed && corrections.length === 0, corrections };
+  }
+};
+
+/** tree: the branches taken; answered once the walk reaches an outcome. */
+const treeLogic: KindLogic = {
+  init: () => ({ path: [] }),
+  answered: (q, d) => walkTree(q, d.path ?? []).complete,
+  recommend(q, d) { d.path = ids(q.recommended); },
+  collect: (_q, d) => ({ path: [...(d.path ?? [])] })
+};
+
+/** chart: a verdict, and any annotations on points or ranges of a series. */
+const chartLogic: KindLogic = {
+  init: () => ({ annotations: [] }),
+  answered: (_q, d) => d.verdict === 'right' || d.verdict === 'off',
+  recommend() {},
+  collect: (_q, d) => ({ verdict: d.verdict, annotations: (d.annotations ?? []).map((x) => ({ ...x })) })
+};
+
+/**
+ * sketch: a drawing, a recording, or typed words. Only the words are collected here; the drawing and
+ * the recording go up as `upload` actions before the answer (`interview-media.ts` adds their
+ * references), because neither fits in one surface action.
+ */
+const sketchLogic: KindLogic = {
+  init: () => ({ strokes: [] }),
+  answered: (_q, d) => (d.strokes?.length ?? 0) > 0 || !!d.audio || !!trimmed(d.text),
+  recommend() {},
+  collect(_q, d) {
+    const a: Record<string, unknown> = {};
+    if (trimmed(d.text)) a.text = trimmed(d.text);
+    return a;
+  }
+};
+
 export const KIND_LOGIC: Record<string, KindLogic> = {
   choice: choiceLogic,
   multi: choiceLogic,
@@ -279,7 +477,11 @@ export const KIND_LOGIC: Record<string, KindLogic> = {
   scale: scaleLogic,
   rank: rankLogic,
   pickorder: pickOrderLogic,
-  buckets: bucketsLogic
+  buckets: bucketsLogic,
+  statechart: statechartLogic,
+  tree: treeLogic,
+  chart: chartLogic,
+  sketch: sketchLogic
 };
 
 /** True when every question is a kind the window draws, so the native surface can stand in for the page. */
@@ -378,6 +580,113 @@ export function togglePick(q: InterviewQuestion, d: Draft, id: string): void {
   const order = d.order ?? [];
   if (order.includes(id)) d.order = order.filter((x) => x !== id);
   else if (order.length < (q.max ?? q.options.length)) d.order = [...order, id];
+}
+
+// ---- statechart -------------------------------------------------------------------------------
+
+/** Records a correction; a second one of the same op on the same thing replaces the first. */
+export function correct(d: Draft, c: Correction): void {
+  const same = (x: Correction) => c.op !== 'add' && x.op === c.op && 'id' in x && x.id === c.id && x.target === c.target;
+  d.corrections = [...(d.corrections ?? []).filter((x) => !same(x)), c].slice(0, 40);
+  d.confirmed = false;
+  delete d.delegated;
+}
+
+export function uncorrect(d: Draft, index: number): void {
+  d.corrections = (d.corrections ?? []).filter((_, i) => i !== index);
+}
+
+/** Says the chart is right as drawn: the corrections go. */
+export function confirmChart(d: Draft): void {
+  d.confirmed = true;
+  d.corrections = [];
+  delete d.delegated;
+}
+
+export function correctionText(q: InterviewQuestion, c: Correction): string {
+  const state = (id: string) => q.states.find((s) => s.id === id)?.label ?? id;
+  const arrow = (id: string) => {
+    const a = q.arrows.find((x) => x.id === id);
+    return a ? `${state(a.from)} → ${state(a.to)}${a.label ? ` (${a.label})` : ''}` : id;
+  };
+  const what = (t: 'state' | 'arrow', id: string) => (t === 'state' ? `state ${state(id)}` : `arrow ${arrow(id)}`);
+  switch (c.op) {
+    case 'rename': return `rename ${what(c.target, c.id)} to “${c.to}”`;
+    case 'remove': return `remove ${what(c.target, c.id)}`;
+    case 'wrong': return `${what(c.target, c.id)} is wrong${c.note ? `: ${c.note}` : ''}`;
+    case 'add': return `add arrow ${state(c.from)} → ${state(c.to)}${c.label ? ` (${c.label})` : ''}`;
+  }
+}
+
+// ---- tree -------------------------------------------------------------------------------------
+
+export interface TreeStep {
+  node: TreeNode;
+  branch?: TreeBranch;
+}
+
+/**
+ * Follows `path` from the root. `steps` are the nodes asked (each with the branch taken, if any);
+ * the walk stops at the first id that is not a branch of its node. `complete` once a branch with no
+ * `next` was taken; `outcome` is that branch's.
+ */
+export function walkTree(q: InterviewQuestion, path: readonly string[]): { steps: TreeStep[]; complete: boolean; outcome?: string } {
+  const steps: TreeStep[] = [];
+  let node = q.tree;
+  for (let i = 0; node; i++) {
+    const branch = i < path.length ? node.branches.find((b) => b.id === path[i]) : undefined;
+    steps.push({ node, branch });
+    if (!branch) return { steps, complete: false };
+    if (!branch.next) return { steps, complete: true, outcome: branch.outcome };
+    node = branch.next;
+  }
+  return { steps, complete: false };
+}
+
+/** Takes `branch` at step `depth`, dropping whatever was chosen after it. */
+export function takeBranch(d: Draft, depth: number, branch: string): void {
+  d.path = [...(d.path ?? []).slice(0, depth), branch];
+  delete d.delegated;
+}
+
+// ---- chart ------------------------------------------------------------------------------------
+
+export const MAX_ANNOTATIONS = 20;
+export const ANNOTATION_TAGS: Array<{ tag: AnnotationTag; label: string }> = [
+  { tag: 'wrong', label: 'This is wrong' },
+  { tag: 'why', label: 'Why?' },
+  { tag: 'note', label: 'Note' }
+];
+
+/** Adds an annotation on series `series` at category `from` (through `to`). False when it names nothing. */
+export function annotate(q: InterviewQuestion, d: Draft, a: Annotation): boolean {
+  const c = q.chart;
+  const n = c?.categories.length ?? 0;
+  if (!c || !c.series.some((s) => s.id === a.series) || !(a.from >= 0 && a.from < n)) return false;
+  if ((d.annotations ?? []).length >= MAX_ANNOTATIONS) return false;
+  const x: Annotation = { series: a.series, from: a.from, tag: a.tag };
+  if (a.to !== undefined && a.to > a.from && a.to < n) x.to = a.to;
+  const note = (a.note ?? '').trim().slice(0, 1000);
+  if (note) x.note = note;
+  d.annotations = [...(d.annotations ?? []), x];
+  delete d.delegated;
+  return true;
+}
+
+export function annotationAt(q: InterviewQuestion, a: Annotation): string {
+  const cats = q.chart?.categories ?? [];
+  return a.to !== undefined ? `${cats[a.from]}–${cats[a.to]}` : (cats[a.from] ?? '');
+}
+
+// ---- sketch -----------------------------------------------------------------------------------
+
+export const SKETCH_W = 800;
+export const SKETCH_H = 500;
+/** Points kept across all strokes; past it a stroke stops growing. */
+export const MAX_SKETCH_POINTS = 20_000;
+
+export function sketchPoints(d: Draft): number {
+  return (d.strokes ?? []).reduce((n, s) => n + s.pts.length / 2, 0);
 }
 
 // ---- time spent -------------------------------------------------------------------------------

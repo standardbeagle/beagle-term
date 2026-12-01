@@ -154,8 +154,8 @@ frontend treats that host as having no surfaces.
   at once), so the window lights the desktop's tab and notifies as it does for any prompt. The page
   draws above the asking terminal, above every live terminal inside a console tile, and above the
   transcript of a /claude chat (whose pipes process is the owner). A rank question drags by the drag handle on the left of each row
-  (pointer events, touch included) and takes the user's own items (`added`, ids `added-N`). The question formats are choice, multi, text, confirm, scale and
-  rank, with a recommendation and a confidence, a note box on every question, "something else" and
+  (pointer events, touch included) and takes the user's own items (`added`, ids `added-N`). The question formats are choice, multi, text, confirm, scale,
+  rank, pickorder, buckets, statechart, tree, chart and sketch, with a recommendation and a confidence, a note box on every question, "something else" and
   "you decide", and an option `preview` of static HTML put in a shadow root (a frame may not hold
   frames) for comparing mockups side by side. The method comes from Matt Pocock's grilling (ask the
   whole frontier of decisions, recommend each one, facts are the agent's) and mini-ide's summary-confirm.
@@ -183,6 +183,31 @@ frontend treats that host as having no surfaces.
   Two more kinds: `buckets` (sort items into 2-6 named columns; the answer is `buckets: {id: [ids]}`
   with `labels`, `unplaced` and the user's `added` items) and `pickorder` (choose `min`..`max` of the
   options, then order only those; the answer is the chosen ids in order).
+
+  **Four kinds react to something the agent drew.** `statechart` (states and at most 20 arrows, laid
+  out in layers by `statechart-layout.ts` as plain SVG, no graph library; the user confirms it or
+  sends `corrections` — rename, remove, add an arrow, flag one wrong), `tree` (a decision tree walked
+  one node at a time; the answer is the `path`, and beaglectl adds `steps`, `complete` and the leaf's
+  `outcome`), `chart` (a bar or line chart drawn by `surface-chart.ts`; points or ranges are annotated
+  `wrong` / `why` / `note` and the chart gets a `verdict`) and `sketch` (a canvas and a voice
+  recording). All four are checked by beaglectl when the round is posted (`interview_kinds.go`), and
+  none takes a `recommended` except `tree`.
+
+  **A sketch's drawing and recording go to the asking host, and are transcribed there.** An action's
+  values are capped at 16 KB, so the window sends each file first as `upload` actions —
+  `{round, sid, upload, part, parts, kind: sketch|audio, mime, data}`, 12000 base64 characters a part,
+  retried while the daemon's per-owner queue is full — and the `answer` then names them
+  (`sketch: {upload, bytes, width, height}`, `audio: {upload, bytes, mime, seconds}`). beaglectl
+  assembles them per interview and round, checks every bound before it allocates (declared part
+  count against the kind's cap: sketch 1 MiB, audio 2 MiB, 8 MiB and 24 uploads a round; the mime
+  allowlist and the file's magic bytes), and writes them owner-only and atomically under
+  `interviews/<id>/` in its state directory, keeping the newest 200. The recording is transcribed by
+  a local program only — `BEAGLE_TRANSCRIBE`, whisper.cpp with `BEAGLE_WHISPER_MODEL` and ffmpeg,
+  `whisper-ctranslate2` or `whisper` — and with none the answer says "transcription unavailable" and
+  where the audio is. Nothing is sent to a third-party service. The fallback page has no microphone
+  (its frame is sandboxed with `connect-src 'none'`): it sends a downscaled PNG inline
+  (`sketch: {png}`) and a typed note. The window's microphone prompt is WebView2's own; a refusal
+  falls back to typing.
 
   **Rounds are sized by the user's attention.** "Send what I've answered" sends a question the user
   has not answered — or not touched: a slider or ranking always holds a value — as `{skipped: true}`;

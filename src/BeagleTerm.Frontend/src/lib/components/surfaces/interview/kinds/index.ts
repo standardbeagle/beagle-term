@@ -16,6 +16,10 @@ import ScaleKind from './ScaleKind.svelte';
 import RankKind from './RankKind.svelte';
 import PickOrderKind from './PickOrderKind.svelte';
 import BucketsKind from './BucketsKind.svelte';
+import StatechartKind from './StatechartKind.svelte';
+import TreeKind from './TreeKind.svelte';
+import ChartKind from './ChartKind.svelte';
+import SketchKind from './SketchKind.svelte';
 
 export interface KindProps {
   question: InterviewQuestion;
@@ -31,5 +35,9 @@ export const KIND_COMPONENTS: Record<string, Component<KindProps>> = {
   scale: ScaleKind,
   rank: RankKind,
   pickorder: PickOrderKind,
-  buckets: BucketsKind
+  buckets: BucketsKind,
+  statechart: StatechartKind,
+  tree: TreeKind,
+  chart: ChartKind,
+  sketch: SketchKind
 };

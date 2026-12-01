@@ -46,9 +46,9 @@ const (
 )
 
 var interviewKinds = map[string]bool{"choice": true, "multi": true, "text": true, "confirm": true, "scale": true, "rank": true,
-	"buckets": true, "pickorder": true}
+	"buckets": true, "pickorder": true, "statechart": true, "tree": true, "chart": true, "sketch": true}
 
-const interviewKindList = "choice, multi, text, confirm, scale, rank, buckets, pickorder"
+const interviewKindList = "choice, multi, text, confirm, scale, rank, buckets, pickorder, statechart, tree, chart, sketch"
 
 var interviewIDRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 var interviewConfidence = map[string]bool{"high": true, "medium": true, "low": true}
@@ -147,6 +147,22 @@ func normalizeQuestions(raw []any) ([]map[string]any, error) {
 			}
 		} else {
 			delete(q, "buckets")
+		}
+		// The kinds that carry their own structure instead of options.
+		structured := map[string]func(map[string]any) error{"statechart": normalizeStatechart, "tree": normalizeTree,
+			"chart": normalizeChart, "sketch": normalizeSketch}
+		for k, field := range map[string]string{"statechart": "states", "tree": "tree", "chart": "chart", "sketch": "voice"} {
+			if k != kind {
+				delete(q, field)
+				if k == "statechart" {
+					delete(q, "arrows")
+				}
+			}
+		}
+		if norm := structured[kind]; norm != nil {
+			if err := norm(q); err != nil {
+				return nil, fmt.Errorf("%s: %v", where, err)
+			}
 		}
 		if kind == "choice" || kind == "multi" || kind == "confirm" || kind == "rank" || kind == "pickorder" || kind == "buckets" {
 			lo, hi, what := 2, maxInterviewOptions, "options"
@@ -330,6 +346,10 @@ func checkRecommendation(q map[string]any, kind string, optIDs, bucketIDs map[st
 		if _, ok := r.(string); !ok {
 			return fmt.Errorf("recommended is the suggested text")
 		}
+	case "tree":
+		return checkTreeRecommendation(q)
+	case "statechart", "chart", "sketch":
+		return fmt.Errorf("a %s question has no recommendation (for a statechart, the chart itself is your claim)", kind)
 	case "scale":
 		if _, ok := r.(float64); !ok {
 			return fmt.Errorf("recommended is a number")
@@ -477,6 +497,7 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 			return nil, err
 		}
 		round++
+		forgetUploads(uploadKey(req))
 		data["round"], data["status"], data["questions"] = round, "asking", qs
 		delete(data, "summary")
 		if req.Intro == "" && round > 1 {
@@ -589,6 +610,12 @@ func waitForInterview(c caller, req interviewRequest, data map[string]any, round
 			if e.ActionID == nil || int(numOr(e.Values["round"], -1)) != round {
 				continue // a press from an earlier round
 			}
+			if *e.ActionID == "upload" {
+				// A part of a sketch or a recording, ahead of the answer that names it. A part that is
+				// out of bounds is dropped: the answer then reports the upload incomplete.
+				_ = takeUploadPart(uploadKey(req), round, e.Values)
+				continue
+			}
 			return interviewOutcome(c, req, data, round, *e.ActionID, e.Values)
 		}
 	}
@@ -604,7 +631,11 @@ func interviewOutcome(c caller, req interviewRequest, data map[string]any, round
 	history, _ := data["history"].([]any)
 	switch action {
 	case "answer", "end":
-		answers, lines, entries := resolveAnswers(data, values, round)
+		media := materializeMedia(req, data, values, round, func() {
+			data["status"], data["statusText"] = "thinking", "Saving your sketch and transcribing what you said"
+			_ = publish(c, req, data, true)
+		})
+		answers, lines, entries := resolveAnswers(data, values, round, media)
 		out["answers"], out["text"] = answers, strings.Join(lines, "\n")
 		history = append(history, entries...)
 		out["status"] = "answered"
@@ -667,16 +698,11 @@ func interviewOutcome(c caller, req interviewRequest, data map[string]any, round
 
 // resolveAnswers turns the page's answers into the agent's: option labels, whether the
 // recommendation was taken, and one decision-log line each.
-func resolveAnswers(data map[string]any, values map[string]any, round int) ([]any, []string, []any) {
+//
+// media holds what materializeMedia saved for each sketch question (nil when there are none).
+func resolveAnswers(data map[string]any, values map[string]any, round int, media map[string]map[string]any) ([]any, []string, []any) {
 	given, _ := values["answers"].(map[string]any)
-	qs, _ := data["questions"].([]any)
-	if qs == nil {
-		if typed, ok := data["questions"].([]map[string]any); ok {
-			for _, q := range typed {
-				qs = append(qs, q)
-			}
-		}
-	}
+	qs := questionList(data)
 	var answers, entries []any
 	var lines []string
 	for i, x := range qs {
@@ -824,6 +850,14 @@ func resolveAnswers(data map[string]any, values map[string]any, round int) ([]an
 					}
 				}
 			}
+		case kind == "statechart":
+			said = resolveStatechart(q, a, res)
+		case kind == "tree":
+			said, accepted = resolveTree(q, a, res)
+		case kind == "chart":
+			said = resolveChart(q, a, res)
+		case kind == "sketch":
+			said = resolveSketch(a, media[id], res)
 		}
 		if secs, ok := a["seconds"].(float64); ok && secs >= 0 {
 			res["seconds"] = math.Round(math.Min(secs, maxAnswerSeconds))
@@ -949,7 +983,11 @@ const interviewUsage = `beaglectl interview — ask the user questions in a page
 
 Questions: [{id, title, kind?, body?, why?, options?, recommended?, confidence?, allowOther?, ...}].
 kind: choice (default with options) | multi | text (default without) | confirm | scale {min,max,step,labels} | rank
-      | buckets {buckets: [Must, Should, Won't]; options are the items} | pickorder {min?, max?}.
+      | buckets {buckets: [Must, Should, Won't]; options are the items} | pickorder {min?, max?}
+      | statechart {states: [label|{id,label,initial?,final?}], arrows: [{from,to,label?,breaks?,mayBreak?}] (<=20)}
+      | tree {tree: {title, branches: [{label, recommended?, next?: {node} | outcome?}]}}
+      | chart {chart: {type: bar|line, categories: [...], series: [{label, values: [...]}]}}
+      | sketch {voice?: true}: a canvas plus a recording, transcribed on this host (BEAGLE_TRANSCRIBE).
 An option is a label or {id, label, detail?, recommended?, bucket? (buckets), preview? (HTML), previewMarkdown?}.
 Start with 3-5 questions; each answer says the active "seconds" it took, and "nextRoundHint" sizes the
 next round. Questions the user did not get to come back "skipped": ask them in a later round.
@@ -1101,15 +1139,20 @@ func interviewMCPTools() []mcpTool {
 		"properties": map[string]any{
 			"id":    str("Stable id for this question (letters, digits, - _ . :)."),
 			"title": str("The question, phrased so that accepting the recommendation answers it."),
-			"kind": map[string]any{"type": "string", "enum": []string{"choice", "multi", "text", "confirm", "scale", "rank", "buckets", "pickorder"},
-				"description": "choice (one option; the default when options are given), multi (several), text (own words; the default without options), confirm (yes/no), scale (a slider: min, max, step, labels {min, max}), rank (order the options), buckets (sort the options into named columns given in buckets, e.g. Must/Should/Won't; the user may add items), pickorder (choose min..max options, then rank only the chosen)."},
+			"kind": map[string]any{"type": "string", "enum": []string{"choice", "multi", "text", "confirm", "scale", "rank", "buckets", "pickorder", "statechart", "tree", "chart", "sketch"},
+				"description": "choice (one option; the default when options are given), multi (several), text (own words; the default without options), confirm (yes/no), scale (a slider: min, max, step, labels {min, max}), rank (order the options), buckets (sort the options into named columns given in buckets, e.g. Must/Should/Won't; the user may add items), pickorder (choose min..max options, then rank only the chosen), statechart (confirm or correct a lifecycle drawn from states and arrows), tree (the user walks a decision tree), chart (the user reacts to a small bar/line chart, annotating points), sketch (the user draws and talks; the recording is transcribed on your host)."},
 			"body":        str("Context in markdown: what you found, what each choice costs."),
 			"why":         str("One line: why this decision matters."),
 			"options":     map[string]any{"type": "array", "description": "Labels, or {id, label, detail?, recommended?, bucket? (buckets: the bucket id you recommend), preview? (static HTML: a mockup, a diagram), previewMarkdown? (code, a sample)}. 2-12 (buckets: 1-24 items).", "items": map[string]any{}},
 			"buckets":     map[string]any{"type": "array", "description": "buckets only: 2-6 columns, labels or {id, label}.", "items": map[string]any{}},
+			"states":      map[string]any{"type": "array", "description": "statechart only: 2-16 states in the operator's words, labels or {id, label, detail?, initial?, final?}.", "items": map[string]any{}},
+			"arrows":      map[string]any{"type": "array", "description": "statechart only: 1-20 transitions {from, to (state id or label), label?, breaks? (what it breaks, or true), mayBreak?}.", "items": map[string]any{}},
+			"tree":        map[string]any{"type": "object", "description": "tree only: the root node {title, body?, branches: [{label, detail?, recommended?, next?: node, outcome?}]}; 2-8 branches a node, up to 40 nodes, 6 deep."},
+			"chart":       map[string]any{"type": "object", "description": "chart only: {type: bar|line, categories: [x labels, up to 40], series: [{id?, label, values: [number|null per category]}] (1-6), unit?, yLabel?}."},
+			"voice":       flag("sketch only: offer a recording beside the canvas (default true)."),
 			"min":         num("scale: the low end. pickorder: the fewest options to pick (default 1)."),
 			"max":         num("scale: the high end. pickorder: the most options to pick (default all)."),
-			"recommended": map[string]any{"description": "Your recommendation: an option id (choice, confirm), a list of ids (multi, rank; pickorder: the chosen ids in order), {bucketId: [ids]} (buckets), text (text), a number (scale)."},
+			"recommended": map[string]any{"description": "Your recommendation: an option id (choice, confirm), a list of ids (multi, rank; pickorder: the chosen ids in order), {bucketId: [ids]} (buckets), text (text), a number (scale). tree: mark branches recommended instead. statechart, chart and sketch take none."},
 			"confidence":  map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}, "description": "How sure you are of the recommendation."},
 			"allowOther":  flag("Offer a \"something else\" box (default true for choice and multi)."),
 			"required":    flag("False lets the user send the round without answering this one."),
@@ -1125,7 +1168,8 @@ func interviewMCPTools() []mcpTool {
 				"next round by nextRoundHint (at most 12). The user can pick, rank, sort into buckets, slide, write their own " +
 				"answer, add a note, say \"you decide\", send only what they have answered, or end the interview. Returns " +
 				"{status: answered | ended | revisit | dismissed | timeout, answers: [{id, title, choice|choices|text|value|order|" +
-				"buckets, label(s), other?, note?, delegated?, acceptedRecommendation?, skipped?, seconds?}], skipped: [ids to ask " +
+				"buckets|confirmed+corrections|path+steps+outcome|verdict+annotations|sketch+audio+transcript, label(s), other?, " +
+				"note?, delegated?, acceptedRecommendation?, skipped?, seconds?}], skipped: [ids to ask " +
 				"again later], nextRoundHint: how many questions to ask next, text: one decision line per question}. Call again " +
 				"with new questions for the next round: the decision log carries over. With no questions it keeps waiting for " +
 				"the round already up. Finish with interview_summary (confirm what you understood) and interview_done.",

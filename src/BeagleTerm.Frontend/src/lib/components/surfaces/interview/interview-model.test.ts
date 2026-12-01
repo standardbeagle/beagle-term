@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  addItem, collectAnswers, IDLE_CAP_MS, isAnswered, KIND_LOGIC, logMarkdown, newTiming, placeItem, progress,
+  addItem, annotate, annotationAt, collectAnswers, confirmChart, correct, correctionText, takeBranch, walkTree, IDLE_CAP_MS, isAnswered, KIND_LOGIC, logMarkdown, newTiming, placeItem, progress,
   readInterview, recordActivity, removeAdded, renderableNatively, summaryEdits, togglePick, unplaced, useRecommendation,
   type Draft, type InterviewQuestion
 } from './interview-model';
@@ -18,7 +18,7 @@ describe('the kind tables', () => {
   });
 
   it('the kinds are the ones beaglectl validates', () => {
-    expect(Object.keys(KIND_LOGIC).sort()).toEqual(['buckets', 'choice', 'confirm', 'multi', 'pickorder', 'rank', 'scale', 'text']);
+    expect(Object.keys(KIND_LOGIC).sort()).toEqual(['buckets', 'chart', 'choice', 'confirm', 'multi', 'pickorder', 'rank', 'scale', 'sketch', 'statechart', 'text', 'tree']);
   });
 });
 
@@ -31,7 +31,7 @@ describe('native or page', () => {
   });
 
   it('falls back to the page for a kind this build does not know, another app, or no app', () => {
-    expect(nativeAppFor(frame({ app: 'beagle-interview/1', questions: [{ id: 'a', title: 'A', kind: 'statechart' }] }))).toBeNull();
+    expect(nativeAppFor(frame({ app: 'beagle-interview/1', questions: [{ id: 'a', title: 'A', kind: 'hologram' }] }))).toBeNull();
     expect(nativeAppFor(frame({ app: 'beagle-docs/1' }))).toBeNull();
     expect(nativeAppFor(frame({ html: '<p>hi</p>' }))).toBeNull();
     expect(nativeAppFor(frame({ app: 'toString' }))).toBeNull();
@@ -181,5 +181,102 @@ describe('summary and log', () => {
   it('copies the decisions as markdown', () => {
     expect(logMarkdown('Plan', [{ id: 'a', title: 'DB', answer: 'Postgres', accepted: true, note: 'fine' }]))
       .toBe('# Plan\n\n1. **DB**: Postgres (recommended)\n   fine\n');
+  });
+});
+
+describe('statechart', () => {
+  const question = q({
+    kind: 'statechart',
+    states: [{ id: 'q', label: 'Queued', initial: true }, { id: 'r', label: 'Running' }, { id: 'd', label: 'Done', final: true }],
+    arrows: [{ id: 'a1', from: 'q', to: 'r', label: 'picked' }, { id: 'a2', from: 'r', to: 'd', breaks: 'locks' }, { id: 'bad', from: 'q', to: 'nowhere' }]
+  });
+
+  it('reads states and arrows, dropping an arrow to a state that is not there', () => {
+    expect(question.states.map((s) => s.id)).toEqual(['q', 'r', 'd']);
+    expect(question.arrows.map((a) => a.id)).toEqual(['a1', 'a2']);
+    expect(question.arrows[1].breaks).toBe('locks');
+  });
+
+  it('confirmed as drawn, or corrected; a correction undoes a confirmation', () => {
+    const d = init(question);
+    expect(isAnswered(question, d)).toBe(false);
+    confirmChart(d);
+    expect(collectAnswers([question], { q1: d }, undefined).q1).toEqual({ confirmed: true, corrections: [], seconds: 0 });
+    correct(d, { op: 'rename', target: 'state', id: 'r', to: 'Working' });
+    correct(d, { op: 'rename', target: 'state', id: 'r', to: 'Busy' }); // replaces the first rename
+    correct(d, { op: 'add', from: 'r', to: 'q', label: 'lost' });
+    const a = collectAnswers([question], { q1: d }, undefined).q1;
+    expect(a).toEqual({ confirmed: false, corrections: [
+      { op: 'rename', target: 'state', id: 'r', to: 'Busy' }, { op: 'add', from: 'r', to: 'q', label: 'lost' }
+    ], seconds: 0 });
+    expect(correctionText(question, d.corrections![1])).toBe('add arrow Running → Queued (lost)');
+    expect(correctionText(question, { op: 'wrong', target: 'arrow', id: 'a1', note: 'no' })).toBe('arrow Queued → Running (picked) is wrong: no');
+  });
+});
+
+describe('tree', () => {
+  const question = q({
+    kind: 'tree',
+    tree: { id: 'n1', title: 'Old events?', recommended: 'yes', branches: [
+      { id: 'yes', label: 'Yes', next: { id: 'n2', title: 'By what?', recommended: 'time', branches: [
+        { id: 'time', label: 'Time', outcome: 'SQLite' }, { id: 'text', label: 'Text', outcome: 'FTS' }] } },
+      { id: 'no', label: 'No', outcome: 'JSONL' }] },
+    recommended: ['yes', 'time']
+  });
+
+  it('walks to an outcome; changing an early step drops the later ones', () => {
+    const d = init(question);
+    takeBranch(d, 0, 'yes');
+    expect(isAnswered(question, d)).toBe(false);
+    expect(walkTree(question, d.path!).steps.map((s) => s.node.id)).toEqual(['n1', 'n2']);
+    takeBranch(d, 1, 'text');
+    expect(walkTree(question, d.path!)).toMatchObject({ complete: true, outcome: 'FTS' });
+    takeBranch(d, 0, 'no');
+    expect(d.path).toEqual(['no']);
+    expect(collectAnswers([question], { q1: d }, undefined).q1).toEqual({ path: ['no'], seconds: 0 });
+  });
+
+  it('the recommendation is the recommended path', () => {
+    const d = init(question);
+    useRecommendation(question, d);
+    expect(walkTree(question, d.path!)).toMatchObject({ complete: true, outcome: 'SQLite' });
+  });
+});
+
+describe('chart', () => {
+  const question = q({
+    kind: 'chart',
+    chart: { type: 'line', categories: ['Mon', 'Tue', 'Wed'], series: [{ id: 'cpu', label: 'CPU', values: [1, null, 'x'] }] }
+  });
+
+  it('reads the chart, a value that is no number as a gap', () => {
+    expect(question.chart).toMatchObject({ type: 'line', series: [{ id: 'cpu', values: [1, null, null] }] });
+  });
+
+  it('a verdict answers it; annotations name a series and a point or a range', () => {
+    const d = init(question);
+    expect(isAnswered(question, d)).toBe(false);
+    expect(annotate(question, d, { series: 'cpu', from: 0, to: 2, tag: 'why', note: '  odd ' })).toBe(true);
+    expect(annotate(question, d, { series: 'mem', from: 0, tag: 'why' })).toBe(false);
+    expect(annotate(question, d, { series: 'cpu', from: 9, tag: 'why' })).toBe(false);
+    expect(annotate(question, d, { series: 'cpu', from: 1, to: 0, tag: 'wrong' })).toBe(true); // a backwards range is a point
+    expect(annotationAt(question, d.annotations![0])).toBe('Mon–Wed');
+    d.verdict = 'off';
+    expect(collectAnswers([question], { q1: d }, undefined).q1).toEqual({
+      verdict: 'off', annotations: [{ series: 'cpu', from: 0, to: 2, tag: 'why', note: 'odd' }, { series: 'cpu', from: 1, tag: 'wrong' }], seconds: 0
+    });
+  });
+});
+
+describe('sketch', () => {
+  it('a drawing, a recording or typed words answer it; only the words are collected here', () => {
+    const question = q({ kind: 'sketch', voice: false });
+    expect(question.voice).toBe(false);
+    const d = init(question);
+    expect(isAnswered(question, d)).toBe(false);
+    d.strokes = [{ color: '#000', width: 3, pts: [1, 2, 3, 4] }];
+    expect(isAnswered(question, d)).toBe(true);
+    d.text = ' a header ';
+    expect(collectAnswers([question], { q1: d }, undefined).q1).toEqual({ text: 'a header', seconds: 0 });
   });
 });

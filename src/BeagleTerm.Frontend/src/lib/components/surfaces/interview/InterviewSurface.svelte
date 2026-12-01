@@ -16,6 +16,7 @@
     collectAnswers, hasRecommendation, logMarkdown, pressId, progress, readInterview, summaryEdits, useRecommendation
   } from './interview-model';
   import { interviewState } from './interview-state.svelte';
+  import { attachMedia, needsMedia } from './interview-media';
   import InterviewQuestion from './InterviewQuestion.svelte';
   import InterviewMarkdown from './InterviewMarkdown.svelte';
 
@@ -26,6 +27,7 @@
   let { surface }: Props = $props();
 
   let busy = $state(false);
+  let uploading = $state(false);
 
   const data = $derived(readInterview(surface.data));
   const key = $derived(surfaceKey(surface.sessionManagerId, surface.ownerProcessId, surface.id));
@@ -56,6 +58,21 @@
     const round = data.round;
     busy = true;
     error = null;
+    // A sketch's drawing and recording go up first, as `upload` actions; the answer then names them.
+    const answers = values.answers as Record<string, Record<string, unknown>> | undefined;
+    if (answers && needsMedia(data.questions, session.drafts)) {
+      uploading = true;
+      const failed = await attachMedia(data.questions, session.drafts, answers, round,
+        (id, v) => surfaces.act(surface, id, v));
+      uploading = false;
+      if (failed) {
+        if (!destroyed) {
+          busy = false;
+          error = failed;
+        }
+        return;
+      }
+    }
     const refusal = await surfaces.act(surface, actionId, { round, sid: pressId(), ...values });
     if (destroyed) {
       // Still the user's answer: mark it sent so the remounted card shows it waiting.
@@ -132,6 +149,8 @@
 
   {#if data.status === 'thinking' || waiting}
     <div class="banner" role="status"><span class="dots">{waiting ? 'Sent. Waiting for the agent' : data.statusText || 'The agent is working on your answers'}</span></div>
+  {:else if uploading}
+    <div class="banner" role="status"><span class="dots">Sending your sketch and recording</span></div>
   {/if}
   {#if data.status === 'done'}
     <div class="banner" role="status"><InterviewMarkdown text={data.doneText || 'Finished. Continuing in the terminal.'} /></div>

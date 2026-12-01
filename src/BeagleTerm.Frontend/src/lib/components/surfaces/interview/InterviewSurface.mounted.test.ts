@@ -19,6 +19,12 @@ vi.mock('$lib/utils/markdown-renderer.svelte', () => ({
   markdownRenderer: { renderSurface: null, render: null, error: null, ensure: () => Promise.resolve() }
 }));
 
+// happy-dom has no canvas: the PNG is a stand-in, and painting does nothing.
+vi.mock('./sketch-render', () => ({
+  renderSketchPng: async () => ({ blob: new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }), width: 800, height: 500 }),
+  paint: () => {}
+}));
+
 import { flushSync, mount, unmount, tick } from 'svelte';
 import InterviewSurface from './InterviewSurface.svelte';
 import { interviewState } from './interview-state.svelte';
@@ -49,6 +55,21 @@ async function click(el: Element | null | undefined) {
   if (!el) throw new Error('nothing to click');
   el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
   (el as HTMLElement).click();
+  await tick();
+  flushSync();
+}
+/** A click on anything, SVG included (an SVG element has no .click()). */
+async function press(el: Element | null | undefined, init: MouseEventInit = {}) {
+  if (!el) throw new Error('nothing to press');
+  el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  el.dispatchEvent(new MouseEvent('click', { bubbles: true, ...init }));
+  await tick();
+  flushSync();
+}
+async function type(el: Element | null, value: string) {
+  if (!el) throw new Error('nothing to type in');
+  (el as HTMLInputElement).value = value;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
   await tick();
   flushSync();
 }
@@ -229,5 +250,105 @@ describe('InterviewSurface', () => {
     expect($('.banner')!.textContent).toContain('All set');
     expect($('details.log')!.textContent).toContain('Language');
     expect(button('Send answers')).toBeUndefined();
+  });
+
+  it('statechart: click a state, rename it; the answer is the corrections', async () => {
+    await render({ round: 1, status: 'asking', questions: [{
+      id: 'life', title: 'Lifecycle', kind: 'statechart',
+      states: [{ id: 'q', label: 'Queued', initial: true }, { id: 'r', label: 'Running' }],
+      arrows: [{ id: 'a1', from: 'q', to: 'r', label: 'picked', breaks: 'locks' }]
+    }] });
+    expect($$('[data-state]').map((e) => e.dataset.state)).toEqual(['q', 'r']);
+    expect($('[data-arrow="a1"]')!.getAttribute('aria-label')).toContain('breaks locks');
+    await press($('[data-state="r"]'));
+    await type($('input[aria-label="New name"]'), 'Working');
+    await click(button('Rename'));
+    expect($('[data-state="r"] text')!.textContent).toBe('Working');
+    expect($('ol[aria-label="Your corrections"]')!.textContent).toContain('rename state Running to “Working”');
+    await click(button('Send answers'));
+    expect(lastValues().answers.life).toEqual({
+      confirmed: false, corrections: [{ op: 'rename', target: 'state', id: 'r', to: 'Working' }], seconds: expect.any(Number)
+    });
+  });
+
+  it('statechart: "Looks right as drawn" confirms it', async () => {
+    await render({ round: 1, status: 'asking', questions: [{
+      id: 'life', title: 'Lifecycle', kind: 'statechart', states: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], arrows: [{ id: 'x', from: 'a', to: 'b' }]
+    }] });
+    await click(button('Looks right as drawn'));
+    await click(button('Send answers'));
+    expect(lastValues().answers.life).toMatchObject({ confirmed: true, corrections: [] });
+  });
+
+  it('tree: each answer reveals the next question, and the path goes back', async () => {
+    await render({ round: 1, status: 'asking', questions: [{
+      id: 'walk', title: 'Which store?', kind: 'tree', recommended: ['yes', 'time'],
+      tree: { id: 'n1', title: 'Old events?', recommended: 'yes', branches: [
+        { id: 'yes', label: 'Yes', next: { id: 'n2', title: 'By what?', branches: [{ id: 'time', label: 'Time', outcome: 'SQLite' }, { id: 'text', label: 'Text', outcome: 'FTS' }] } },
+        { id: 'no', label: 'No', outcome: 'JSONL' }] }
+    }] });
+    expect($('button[data-option="time"]')).toBeNull(); // not yet asked
+    expect($('button[data-option="yes"]')!.textContent).toContain('recommended');
+    await click($('button[data-option="yes"]'));
+    expect($('[data-node="n2"]')).not.toBeNull();
+    await click($('button[data-option="text"]'));
+    expect($('[data-testid="tree-outcome"]')!.textContent).toContain('FTS');
+    await click(button('Send answers'));
+    expect(lastValues().answers.walk).toEqual({ path: ['yes', 'text'], seconds: expect.any(Number) });
+  });
+
+  it('chart: click a point, tag it, give a verdict', async () => {
+    await render({ round: 1, status: 'asking', questions: [{
+      id: 'load', title: 'Load right?', kind: 'chart',
+      chart: { type: 'bar', categories: ['Mon', 'Tue', 'Wed'], series: [{ id: 'cpu', label: 'CPU', values: [10, 90, 20] }] }
+    }] });
+    expect($$('[data-point]').map((e) => e.dataset.point)).toEqual(['cpu:0', 'cpu:1', 'cpu:2']);
+    await press($('[data-point="cpu:1"]'));
+    await press($('[data-point="cpu:2"]'), { shiftKey: true });
+    await click(button('Why?'));
+    await type($('input[aria-label="Annotation note"]'), 'that was the backup');
+    await click(button('Add'));
+    expect($('ol[aria-label="Your annotations"]')!.textContent).toContain('Tue–Wed');
+    expect(button('Send answers')!.disabled).toBe(true); // no verdict yet
+    await click($('button[data-option="off"]'));
+    await click(button('Send answers'));
+    expect(lastValues().answers.load).toEqual({
+      verdict: 'off', annotations: [{ series: 'cpu', from: 1, to: 2, tag: 'why', note: 'that was the backup' }], seconds: expect.any(Number)
+    });
+  });
+
+  it('sketch: the drawing goes up as upload parts before the answer names it', async () => {
+    await render({ round: 2, status: 'asking', questions: [{ id: 'draw', title: 'Sketch it', kind: 'sketch' }] });
+    const canvas = $('[data-testid="sketch-canvas"]')!;
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10, pointerId: 1 }));
+    canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 40, clientY: 30, pointerId: 1 }));
+    canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }));
+    await tick();
+    flushSync();
+    expect(button('Send answers')!.disabled).toBe(false);
+    await click(button('Send answers'));
+    await vi.waitFor(() => expect(lastAction()).toBe('answer'));
+    const upload = act.mock.calls.find((c) => c[1] === 'upload')![2] as Record<string, unknown>;
+    expect(upload).toMatchObject({ round: 2, kind: 'sketch', mime: 'image/png', part: 0, parts: 1, data: 'iVBORw==' });
+    expect(lastValues().answers.draw).toEqual({ sketch: { upload: upload.upload, bytes: 4, width: 800, height: 500 }, seconds: expect.any(Number) });
+  });
+
+  it('sketch: no microphone, so the user types instead', async () => {
+    const md = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+    Object.defineProperty(navigator, 'mediaDevices', { value: undefined, configurable: true });
+    try {
+      await render({ round: 1, status: 'asking', questions: [{ id: 'draw', title: 'Sketch it', kind: 'sketch' }] });
+      expect($('textarea[aria-label="What you would say about the sketch"]')).toBeNull();
+      await click($$('button').find((b) => b.textContent?.includes('Record what you want to say')));
+      expect($('[role="alert"]')!.textContent).toContain('cannot record');
+      await type($('textarea[aria-label="What you would say about the sketch"]'), 'a sticky header');
+      await click(button('Send answers'));
+      await vi.waitFor(() => expect(lastAction()).toBe('answer'));
+      expect(act.mock.calls.some((c) => c[1] === 'upload')).toBe(false);
+      expect(lastValues().answers.draw).toEqual({ text: 'a sticky header', seconds: expect.any(Number) });
+    } finally {
+      if (md) Object.defineProperty(navigator, 'mediaDevices', md);
+      else delete (navigator as { mediaDevices?: unknown }).mediaDevices;
+    }
   });
 });
