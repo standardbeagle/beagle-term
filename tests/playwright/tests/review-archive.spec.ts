@@ -100,12 +100,17 @@ test.describe('review panels', () => {
     await expect(pending, 'the waiting panel never reached the Projects list').toBeVisible({ timeout: 15_000 });
 
     // ---- opened from the list, from another desktop: it brings the asking desktop forward --------
+    // (The desktop tabs are the Sessions lens's panel, so each switch goes through it.)
+    await lens(page, 'sessions');
     await tabs(page).nth(otherTab).click();
     await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });
     await expect(page.locator(`${active} [data-testid="surface-${id}"]`)).toHaveCount(0);
+    await lens(page, 'projects');
     await pending.click();
-    await expect(tabs(page).nth(askTab)).toHaveClass(/active/, { timeout: 15_000 });
     await expect(card).toBeVisible({ timeout: 15_000 });
+    await lens(page, 'sessions');
+    await expect(tabs(page).nth(askTab)).toHaveClass(/active/, { timeout: 15_000 });
+    await lens(page, 'projects');
 
     // ---- answered: the command gets exactly what it always got ---------------------------------
     await card.getByRole('button', { name: 'Approve' }).click();
