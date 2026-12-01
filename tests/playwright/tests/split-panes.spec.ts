@@ -6,6 +6,19 @@
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, runCommand } from '../fixtures';
 
+/** The rail starts folded after a reload; unfold the active desktop so its process rows exist. */
+async function unfoldActiveDesktop(page: import('@playwright/test').Page) {
+  const selected = '[role="treeitem"][aria-selected="true"]';
+  await expect(async () => {
+    const folded = page.locator(`${selected}[aria-expanded="false"]`);
+    if (await folded.count()) {
+      await folded.first().focus();
+      await page.keyboard.press('ArrowRight');
+    }
+    await expect(page.locator(`${selected}[aria-expanded="true"]`)).toHaveCount(1, { timeout: 1_000 });
+  }).toPass({ timeout: 30_000 });
+}
+
 test.describe.configure({ mode: 'serial' });
 
 test.beforeEach(async ({ localPage }) => {
@@ -69,7 +82,17 @@ test('the divider resizes the panes, and the split and its width survive a reloa
   await page.keyboard.press('ArrowRight');
   await expect.poll(() => widthOf('pane-main')).toBeGreaterThan(before + 20);
 
+  // The process in front (the right pane): a split is drawn only while its foreground is one of
+  // its panes, and the reload's own fresh terminal may come up in front instead.
+  const front = await page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-split') })
+    .getAttribute('data-process-id');
   await page.reload();
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+  const shown = await page.getByTestId('split-panes').waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false);
+  if (!shown) {
+    await unfoldActiveDesktop(page);
+    await page.locator(`.children[data-active] [data-testid="process-row"][data-process-id="${front}"]`).click();
+  }
   await expect(page.getByTestId('split-panes')).toBeVisible({ timeout: 30_000 });
   // The reload opens a fresh terminal beside the restored one; the first stays in its pane.
   await expect(page.getByTestId('pane-main')).toContainText('LEFT_MARK');
