@@ -263,7 +263,7 @@ internal static class DispatchOrdering
         // An emitter's posts apply in order; a wait never holds anything up.
         Add((r, _) => Scoped("surface-owner", r.GetStringParam("as") ?? r.GetStringParam("ownerProcessId")),
             "surface.post", "surface.update", "surface.close");
-        Add(Unordered, "surface.list", "surface.action", "surface.waitEvent");
+        Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.archiveList", "surface.archiveGet");
         Add(Unordered, "msg.directory", "msg.recv", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
         // A one-shot command owns no stream: it runs a child to completion and returns its output.
         Add(Unordered, "process.run");
@@ -330,7 +330,8 @@ internal static class DispatchOrdering
         // Stateless capability reads.
         Add(Unordered,
             BeagleTerm.Capabilities.CapabilityMethods.List,
-            BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Sample);
+            BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Sample,
+            BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.ClaudeSessionCwd);
 
         // Code intelligence: reads of a provider's index. Which index server serves a root is the
         // provider's state, shared by every client and safe for concurrent use, so none of these

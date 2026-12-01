@@ -43,6 +43,41 @@ internal sealed class SurfaceMessageHandler : IMessageHandler
         register("surface:list", HandleListAsync);
         register("surface:action", HandleActionAsync);
         register("surface:dismiss", HandleDismissAsync);
+        register("surface:listArchive", HandleListArchiveAsync);
+        register("surface:getArchived", HandleGetArchivedAsync);
+    }
+
+    /// <summary><c>surface:listArchive</c> → <c>surface.archiveList</c>: the host's closed reviews, newest first.</summary>
+    private async Task HandleListArchiveAsync(JsonElement payload)
+    {
+        var (_, sessionManagerId, scope) = Begin("surface:listArchive", payload);
+        var reply = await _pipeline.SendAsync(sessionManagerId, "surface.archiveList", new Dictionary<string, object?>(), scope);
+        if (Finish(reply, scope, "surface.archiveList") is not { } result) return;
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["entries"] = result.TryGetProperty("entries", out var e) ? e.Clone() : null,
+            ["persistent"] = result.TryGetProperty("persistent", out var p) ? p.Clone() : null,
+        });
+    }
+
+    /// <summary><c>surface:getArchived</c> → <c>surface.archiveGet</c>: one closed review with what it asked.</summary>
+    private async Task HandleGetArchivedAsync(JsonElement payload)
+    {
+        var (_, sessionManagerId, scope) = Begin("surface:getArchived", payload);
+        if (IdOf(payload, "archiveId") is not { } archiveId)
+        {
+            scope.Error("Missing 'archiveId'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "surface.archiveGet",
+            new Dictionary<string, object?> { ["archiveId"] = archiveId }, scope);
+        if (Finish(reply, scope, "surface.archiveGet") is not { } result) return;
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["entry"] = result.TryGetProperty("entry", out var e) ? e.Clone() : null,
+        });
     }
 
     private (RequestIds Ids, string? SessionManagerId, ReplyScope Scope) Begin(string method, JsonElement payload)
@@ -96,6 +131,9 @@ internal sealed class SurfaceMessageHandler : IMessageHandler
             }
             rpcParams["values"] = values.Clone();
         }
+        // A part of an answer still coming (an interview sketch's upload): delivered, completes nothing.
+        if (payload.TryGetProperty("partial", out var partial) && partial.ValueKind == JsonValueKind.True)
+            rpcParams["partial"] = true;
         var reply = await _pipeline.SendAsync(sessionManagerId, "surface.action", rpcParams, scope);
         if (Finish(reply, scope, "surface.action") is null) return;
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)

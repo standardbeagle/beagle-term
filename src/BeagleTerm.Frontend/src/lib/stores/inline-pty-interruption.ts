@@ -16,7 +16,7 @@
 
 import type { Execution } from '$lib/types';
 import { interruptions } from './interruptions.svelte';
-import type { RestartResult } from '$lib/utils/process-resume';
+import type { RestartChoice, RestartResult } from '$lib/utils/process-resume';
 
 export interface ProcessInterruptedPayload {
   sessionManagerId?: string;
@@ -37,8 +37,10 @@ export interface InlinePtyInterruptionDeps {
   /** Retires the session's layout record — the user's Dismiss. */
   forgetRecord(sessionId: string): void;
   /** Starts a fresh inline terminal under `ownerProcessId`, saying whether it did. */
-  spawnInline(ownerProcessId: string, commandLine: string, sessionManagerId?: string, sessionId?: string):
-    RestartResult | Promise<RestartResult>;
+  spawnInline(ownerProcessId: string, commandLine: string, sessionManagerId?: string, sessionId?: string,
+    choice?: RestartChoice): RestartResult | Promise<RestartResult>;
+  /** Whether restarting this session will have to ask where (see `Interruption.restartNeedsCwd`). */
+  restartNeedsCwd?(sessionId: string, commandLine: string): boolean;
   /**
    * Takes a lost block off its owner once a restart has started its replacement. The restart's
    * block is the terminal now; the dead one above it, still showing its last screen, read as a
@@ -84,7 +86,10 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
         what: 'terminal',
         ownerProcessId,
         retire: (sessionId) => deps.forgetRecord(sessionId),
-        restart: (sessionId) => {
+        restartNeedsCwd: deps.restartNeedsCwd
+          ? (sessionId) => deps.restartNeedsCwd!(sessionId, lost.find((l) => l.sessionId === sessionId)?.command ?? '')
+          : undefined,
+        restart: (sessionId, choice) => {
           const entry = lost.find((l) => l.sessionId === sessionId);
           // Replaced only once the new one started: a refused restart leaves the lost block, and
           // its marker says why.
@@ -94,7 +99,9 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
             }
             return result;
           };
-          const result = deps.spawnInline(ownerProcessId, entry?.command ?? '', payload.sessionManagerId, sessionId);
+          const result = choice
+            ? deps.spawnInline(ownerProcessId, entry?.command ?? '', payload.sessionManagerId, sessionId, choice)
+            : deps.spawnInline(ownerProcessId, entry?.command ?? '', payload.sessionManagerId, sessionId);
           return result instanceof Promise ? result.then(replaced) : replaced(result);
         }
       });

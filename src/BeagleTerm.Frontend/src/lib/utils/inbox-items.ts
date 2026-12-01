@@ -31,7 +31,8 @@ export type InboxItem =
   | { kind: 'host'; key: string; hostKey: string }
   | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere' }
   | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null; hostKeys?: string[]; interruptionIds?: string[] }
-  | { kind: 'outcome'; key: string; daemonProcessId: string; outcome: 'finished' | 'asked'; node: RailNode };
+  | { kind: 'outcome'; key: string; daemonProcessId: string; outcome: 'finished' | 'asked'; node: RailNode }
+  | { kind: 'surface'; key: string; ownerProcessId: string; surfaceId: string };
 
 export type InboxSection = 'needs' | 'review' | 'working';
 
@@ -39,6 +40,8 @@ export type InboxSection = 'needs' | 'review' | 'working';
 export type InboxAct =
   | { act: 'open'; ref: ActivateRef; /** An ended turn's row, which opening it reads (`turn-outcomes`). */ settles?: string }
   | { act: 'go-terminal'; ref: ActivateRef }
+  /** A review panel: bring its terminal forward (when it is on a desktop) and its card into view. */
+  | { act: 'open-review'; ref: ActivateRef | null; ownerProcessId: string; surfaceId: string }
   | { act: 'answer-in-chat'; ref: ActivateRef }
   | { act: 'show-dialog'; requestId: string }
   | { act: 'reconnect'; hostKey: string }
@@ -140,6 +143,22 @@ export interface InboxOutcome {
   at: number;
 }
 
+/** A review panel, as the Inbox lists it: what asks, who asks, since when, and where it is. */
+export interface InboxReview {
+  ownerProcessId: string;
+  surfaceId: string;
+  title: string;
+  /** The terminal or agent that asked ("claude", "pwsh"). */
+  asker: string | null;
+  /** The project it is filed under, by name. */
+  project: string | null;
+  /** The desktop its terminal is on, when one is open here. */
+  desktopName: string | null;
+  /** Its terminal, to bring forward; null when no open desktop shows it. */
+  ref: ActivateRef | null;
+  since: number;
+}
+
 /** The longest reply line a review row carries; the rest is in the terminal. */
 const OUTCOME_SAID_MAX = 140;
 
@@ -158,6 +177,8 @@ export interface InboxSources {
   daemonStops: readonly InboxDaemonStop[];
   /** Ended agent turns nobody has opened yet (`turn-outcomes.svelte.ts`). */
   outcomes?: readonly InboxOutcome[];
+  /** Review panels waiting on the user (`reviews.svelte.ts`), with where each one's terminal is. */
+  reviews?: readonly InboxReview[];
   /** What an agent terminal still has running behind its turn (its footer's counts), by daemon id. */
   backgroundOf?(activityId: string): BackgroundWork | undefined;
   /** When a review row first appeared: its order key, set once (§3.2). */
@@ -370,6 +391,26 @@ export function buildInbox(src: InboxSources): InboxLists {
       act: open,
       open,
       ...subagentsOf(o.daemonProcessId)
+    });
+  }
+
+  // --- Review panels: a surface its program is waiting on the user to answer --------------------
+
+  for (const r of src.reviews ?? []) {
+    const key = `surface:${r.ownerProcessId}:${r.surfaceId}`;
+    const open: InboxAct = { act: 'open-review', ref: r.ref, ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId };
+    review.push({
+      key,
+      item: { kind: 'surface', key, ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId },
+      section: 'review',
+      title: r.title,
+      // Something asks the user and nothing else moves until they answer: the needs orb.
+      orb: 'needs',
+      phrases: ['waiting for your answer', ...(r.asker ? [r.asker] : [])],
+      where: [...(r.desktopName ? [r.desktopName] : []), ...(r.project ? [r.project] : [])],
+      since: r.since,
+      act: open,
+      open
     });
   }
 

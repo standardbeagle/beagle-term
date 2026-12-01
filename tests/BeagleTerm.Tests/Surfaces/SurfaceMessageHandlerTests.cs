@@ -67,6 +67,34 @@ public sealed class SurfaceMessageHandlerTests
     }
 
     [Fact]
+    public async Task Action_PassesOnThatItIsAPartOfTheAnswer()
+    {
+        var rig = new Rig();
+        rig.Bridge.On("surface.action", """{"delivered":true}""");
+        await rig.SendAsync("surface:action",
+            """{"correlationId":"c2","ownerProcessId":"p1","id":"plan","actionId":"upload","partial":true}""");
+        Assert.Contains("\"partial\":true", Assert.Single(rig.Bridge.Requests).Item2);
+    }
+
+    [Fact]
+    public async Task ListArchive_And_GetArchived_RelayTheDaemonsArchive()
+    {
+        var rig = new Rig();
+        rig.Bridge.On("surface.archiveList", """{"entries":[{"archiveId":"rv-1","outcome":"submitted"}],"persistent":true}""");
+        var (type, payload) = await rig.SendAsync("surface:listArchive", """{"correlationId":"c3"}""");
+        Assert.Equal("surface:listArchive:result", type);
+        Assert.Equal("c3", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("rv-1", payload.GetProperty("entries")[0].GetProperty("archiveId").GetString());
+
+        var get = new Rig();
+        get.Bridge.On("surface.archiveGet", """{"entry":{"archiveId":"rv-1","data":{"markdown":"q"}}}""");
+        var (getType, got) = await get.SendAsync("surface:getArchived", """{"correlationId":"c4","archiveId":"rv-1"}""");
+        Assert.Equal("surface:getArchived:result", getType);
+        Assert.Equal("q", got.GetProperty("entry").GetProperty("data").GetProperty("markdown").GetString());
+        Assert.Contains("\"archiveId\":\"rv-1\"", Assert.Single(get.Bridge.Requests).Item2);
+    }
+
+    [Fact]
     public async Task Action_WithoutAnActionId_IsRefusedWithoutAskingTheDaemon()
     {
         var rig = new Rig();

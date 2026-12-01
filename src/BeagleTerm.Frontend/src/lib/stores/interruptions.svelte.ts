@@ -13,7 +13,7 @@
  */
 
 import { hostLabelOf } from '$lib/utils/host-name';
-import type { RestartResult } from '$lib/utils/process-resume';
+import type { RestartChoice, RestartResult } from '$lib/utils/process-resume';
 import { flushSync } from 'svelte';
 import { on } from '$lib/stores/messages';
 import { notificationStore } from '$lib/stores/notifications.svelte';
@@ -118,7 +118,12 @@ export interface Interruption {
    * the marker just offers it. Restarting also retires the record, as a dismiss would — but only
    * once it says it started: a refused or failed restart leaves the tombstone up with its reason.
    */
-  restart?: (sessionId: string) => RestartResult | Promise<RestartResult>;
+  restart?: (sessionId: string, choice?: RestartChoice) => RestartResult | Promise<RestartResult>;
+  /**
+   * True when this session's restart will have to ask where to run it (no directory recorded and
+   * none provable): the marker then says "Restart in…" rather than promising a plain Restart.
+   */
+  restartNeedsCwd?: (sessionId: string) => boolean;
   at: Date;
 }
 
@@ -208,7 +213,12 @@ export interface ReportInput {
   retry?: () => void | Promise<unknown>;
   retire?: (sessionId: string) => void;
   ownerProcessId?: string;
-  restart?: (sessionId: string) => RestartResult | Promise<RestartResult>;
+  restart?: (sessionId: string, choice?: RestartChoice) => RestartResult | Promise<RestartResult>;
+  /**
+   * True when this session's restart will have to ask where to run it (no directory recorded and
+   * none provable): the marker then says "Restart in…" rather than promising a plain Restart.
+   */
+  restartNeedsCwd?: (sessionId: string) => boolean;
   /**
    * Try `retry` quietly before showing anything ({@link QUIET_RETRY_DELAYS_MS}). Honoured only
    * for `unverified` with a retry: every other reason is a verdict, not a blip.
@@ -327,6 +337,9 @@ function createInterruptionStore() {
         for (const sessionId of [...entry.sessionIds]) {
           if (lostSessions.get(sessionId) !== 'daemon-restarted') continue;
           try {
+            // Never with a choice of directory: nothing unattended picks one. A record whose
+            // directory is neither recorded nor provable is refused here and stays for the user's
+            // own "Restart in…" on its marker.
             const result = await run(sessionId);
             if (result.ok) settleLost(sessionId);
             else refused.push(result.message);
@@ -432,6 +445,7 @@ function createInterruptionStore() {
         retire: input.retire,
         ownerProcessId: input.ownerProcessId,
         restart: input.restart,
+        restartNeedsCwd: input.restartNeedsCwd,
         at: new Date()
       };
 

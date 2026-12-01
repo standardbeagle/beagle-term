@@ -21,9 +21,28 @@
     surface: Surface;
     /** Pinned surfaces start collapsed to their first line. */
     compact?: boolean;
+    /** An archived review: shown as it was asked, answering nothing (no close, no actions, no app). */
+    readOnly?: boolean;
   }
 
-  let { surface, compact = false }: Props = $props();
+  let { surface, compact = false, readOnly = false }: Props = $props();
+  let root = $state<HTMLElement | null>(null);
+  let flash = $state(false);
+
+  // "Review" in the To review list: open this card, bring it into view and mark it for a moment.
+  // The request lives in the store, so a card mounted after it (its desktop was behind) answers it.
+  $effect(() => {
+    const request = surfaces.focusRequest;
+    if (readOnly || !request || !root || request.key !== `${surface.ownerProcessId}\u001f${surface.id}`) return;
+    untrack(() => {
+      expanded = true;
+      surfaces.clearFocus(request.at);
+      root?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      flash = true;
+    });
+    const timer = setTimeout(() => (flash = false), 1600);
+    return () => clearTimeout(timer);
+  });
 
   let expanded = $state(false);
   let busy = $state(false);
@@ -36,7 +55,11 @@
   });
 
   // A frame surface the window draws itself (surface-apps.ts decides); its page is the fallback.
-  const nativeApp = $derived(nativeAppFor(surface));
+  const nativeApp = $derived(readOnly ? null : nativeAppFor(surface));
+  /** An archived app round (an interview) is listed by its questions, not run again. */
+  const askedQuestions = $derived(readOnly && surface.kind === 'frame' && Array.isArray(surface.data.questions)
+    ? (surface.data.questions as Array<{ id?: string; title?: string; body?: string }>).filter((q) => typeof q?.title === 'string')
+    : []);
   let Native = $state.raw<SurfaceAppComponent | null>(null);
   let nativeFailed = $state(false);
   $effect(() => {
@@ -125,8 +148,9 @@
   }
 </script>
 
-<section class="surface" data-kind={surface.kind} data-state={surface.state} data-testid="surface-{surface.id}"
-  aria-label={surface.title ?? surface.id}>
+<section class="surface" class:flash data-kind={surface.kind} data-state={surface.state}
+  data-testid={readOnly ? `archived-surface-${surface.id}` : `surface-${surface.id}`}
+  aria-label={surface.title ?? surface.id} bind:this={root}>
   <header>
     {#if compact}
       <button class="toggle" aria-expanded={expanded} onclick={() => (expanded = !expanded)}
@@ -135,8 +159,10 @@
     <span class="title">{surface.title || (compact && !expanded ? firstLine : '') || surface.id}</span>
     {#if surface.emitter?.name}<span class="emitter">{surface.emitter.name}</span>{/if}
     {#if surface.state === 'stale'}<span class="badge">stale</span>{/if}
-    {#if closed}<span class="badge">ended</span>{/if}
-    <button class="close" onclick={dismiss} title="Dismiss" aria-label="Dismiss">{'×'}</button>
+    {#if closed && !readOnly}<span class="badge">ended</span>{/if}
+    {#if !readOnly}
+      <button class="close" onclick={dismiss} title="Dismiss" aria-label="Dismiss">{'×'}</button>
+    {/if}
   </header>
 
   {#if !compact || expanded}
@@ -178,7 +204,7 @@
           <div class="fill" style:width="{progress * 100}%"></div>
         </div>
         {#if typeof surface.data.label === 'string'}<div class="detail">{surface.data.label}</div>{/if}
-      {:else if surface.kind === 'form'}
+      {:else if surface.kind === 'form' && !readOnly}
         <form class="fields" onsubmit={(e) => e.preventDefault()}>
           {#each fields as f (f.name)}
             <label>
@@ -202,7 +228,16 @@
       {:else if surface.kind === 'chart'}
         <SurfaceChart data={surface.data} />
       {:else if surface.kind === 'frame'}
-        {#if nativeApp && !nativeFailed}
+        {#if askedQuestions.length}
+          <ol class="asked">
+            {#each askedQuestions as q, i (q.id ?? i)}
+              <li><span class="label">{q.title}</span>{#if q.body}<span class="detail">{q.body}</span>{/if}</li>
+            {/each}
+          </ol>
+        {:else if readOnly}
+          <!-- A page is a program: an archived one is not run again, where it could still press actions. -->
+          <div class="detail">A page (not shown again here).</div>
+        {:else if nativeApp && !nativeFailed}
           {#if Native}
             <Native {surface} />
           {:else}
@@ -223,7 +258,7 @@
       </div>
     {/if}
 
-    {#if surface.actions.length && !closed}
+    {#if surface.actions.length && !closed && !readOnly}
       <div class="actions">
         {#each surface.actions as a (a.id)}
           <button class:primary={a.style === 'primary'} class:danger={a.style === 'danger'} disabled={busy}
@@ -247,6 +282,22 @@
     border-radius: 4px;
     font-size: 12px;
     color: var(--fg-primary);
+  }
+  .surface.flash {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 1px;
+    transition: outline-color 0.4s;
+  }
+  .asked {
+    margin: 0;
+    padding: 4px 8px 4px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .asked li {
+    display: flex;
+    flex-direction: column;
   }
   .surface[data-state='stale'],
   .surface[data-state='closed'] {

@@ -51,12 +51,69 @@ describe('restartInlinePty', () => {
     }
   });
 
-  it('refuses without a directory, before asking anything', () => {
+  it('refuses without a directory, before asking anything, and offers the choice', () => {
     const resolve = vi.fn();
-    const { spawn, d } = deps({ resolve });
-    expect(restartInlinePty(d, 'owner', { command: 'cdsp' })).toEqual({ ok: false, message: RESTART_NEEDS_CWD });
+    const locate = vi.fn();
+    const { spawn, d } = deps({ resolve, cwd: { locate, suggest: () => '/home/u/proj' } });
+    expect(restartInlinePty(d, 'owner', { command: 'cdsp' }, 'sm-1')).toEqual({
+      ok: false, message: RESTART_NEEDS_CWD, chooseCwd: { suggested: '/home/u/proj' }
+    });
     expect(resolve).not.toHaveBeenCalled();
+    // `cdsp` names no claude conversation: nothing for the host to prove.
+    expect(locate).not.toHaveBeenCalled();
     expect(spawn).not.toHaveBeenCalled();
+  });
+
+  // The user's report: `claude --continue` recorded before rows carried cwd. --continue is "the
+  // newest conversation of THE directory", so it cannot be mapped back to one; never guessed.
+  it('never guesses a directory for --continue or a bare claude', async () => {
+    for (const command of ['claude --continue --dangerously-skip-permissions', 'claude']) {
+      const locate = vi.fn(async () => '/somewhere');
+      const { spawn, d } = deps({ cwd: { locate } });
+      const result = await restartInlinePty(d, 'owner', { command }, 'sm-1');
+      expect(result).toMatchObject({ ok: false, message: RESTART_NEEDS_CWD, chooseCwd: {} });
+      expect(locate).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+    }
+  });
+
+  it('runs in the directory the user chose, resumed as recorded', async () => {
+    const resolve = vi.fn(async () => ['claude', '--continue', '--dangerously-skip-permissions']);
+    const { spawn, d } = deps({ resolve });
+    const result = await restartInlinePty(d, 'owner',
+      { command: 'claude --continue --dangerously-skip-permissions' }, 'sm-1', { cwd: '  /home/u/proj ' });
+    expect(result).toEqual({ ok: true });
+    expect(resolve).toHaveBeenCalledWith('claude --continue --dangerously-skip-permissions', { sessionManagerId: 'sm-1', cwd: '/home/u/proj' });
+    expect(spawn.mock.calls[0][2]).toMatchObject({
+      command: 'claude', args: ['--continue', '--dangerously-skip-permissions'], cwd: '/home/u/proj'
+    });
+  });
+
+  it('a recorded directory wins over any choice', () => {
+    const { spawn, d } = deps();
+    restartInlinePty(d, 'owner', { command: 'htop', argv: ['htop'], cwd: '/w' }, 'sm-1', { cwd: '/elsewhere' });
+    expect(spawn.mock.calls[0][2]).toMatchObject({ cwd: '/w' });
+  });
+
+  it('proves the directory from the claude conversation the argv names', async () => {
+    const id = '3de68b43-0f5c-4a3e-9d2b-0123456789ab';
+    const locate = vi.fn(async () => '/home/u/proj');
+    const { spawn, d } = deps({ cwd: { locate } });
+    const result = await restartInlinePty(d, 'owner',
+      { command: `claude --resume ${id}`, argv: ['claude', '--resume', id] }, 'sm-1');
+    expect(locate).toHaveBeenCalledWith(id, 'sm-1');
+    expect(result).toEqual({ ok: true });
+    expect(spawn.mock.calls[0][2]).toMatchObject({ command: 'claude', args: ['--resume', id], cwd: '/home/u/proj' });
+  });
+
+  it('asks the user when the host cannot prove the conversation\'s directory', async () => {
+    const id = '3de68b43-0f5c-4a3e-9d2b-0123456789ab';
+    for (const locate of [vi.fn(async () => null), vi.fn(async () => { throw new Error('gone'); })]) {
+      const { spawn, d } = deps({ cwd: { locate, suggest: () => '/home/u' } });
+      const result = await restartInlinePty(d, 'owner', { command: `claude -r ${id}` }, 'sm-1');
+      expect(result).toEqual({ ok: false, message: RESTART_NEEDS_CWD, chooseCwd: { suggested: '/home/u' } });
+      expect(spawn).not.toHaveBeenCalled();
+    }
   });
 
   it('says so when the pane it belonged to is gone', () => {
