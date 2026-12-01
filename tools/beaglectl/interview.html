@@ -73,6 +73,12 @@
   .rank li .grip:hover { background: var(--line); color: inherit; }
   .rank li.dragging { opacity: .85; border-style: dashed; cursor: grabbing; }
   .rank li .added { color: var(--muted); font-size: .85em; }
+  .buckets { display: grid; gap: 6px; margin-top: 8px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+  .bcol { border: 1px solid var(--line); border-radius: 5px; padding: 4px; min-height: 60px; display: flex; flex-direction: column; gap: 4px; }
+  .bhead { font-weight: 600; padding: 2px 4px; border-bottom: 1px solid var(--line); }
+  .bitem { display: flex; gap: 4px; align-items: center; border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; background: var(--card); }
+  .bitem .grow { flex: 1; min-width: 0; }
+  .bitem select { max-width: 7em; font: inherit; font-size: 11px; }
   .rank-add { display: flex; gap: 6px; margin-top: 6px; }
   .rank-add input { flex: 1; min-width: 0; }
   .btn { font: inherit; border: 1px solid var(--line); background: var(--card); color: inherit; border-radius: 5px; padding: 5px 11px; cursor: pointer; }
@@ -107,6 +113,17 @@
   const drafts = {};            // round -> { questionId -> answer draft }
   const summaryDrafts = {};     // round -> { itemId -> text }
   let copyText = null;
+  // Active time per question this round: each interaction is credited with the gap before it, capped
+  // at 45s idle (the window's renderer measures the same way; see interview-model.ts).
+  let timing = { round: -1, last: 0, ms: {} };
+  function activity(q) {
+    if (timing.round !== data.round) timing = { round: data.round, last: Date.now(), ms: {} };
+    const now = Date.now();
+    timing.ms[q.id] = (timing.ms[q.id] || 0) + Math.max(0, Math.min(now - timing.last, 45000));
+    timing.last = now;
+    draftFor(q).touched = true;
+    queueMicrotask(updateFooter); // after the control's own handler has changed the draft
+  }
 
   // ---- helpers ------------------------------------------------------------------------------
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -178,6 +195,8 @@
       if (q.kind === 'scale') d.value = q.value ?? q.recommended ?? q.min ?? 0;
       if (q.kind === 'rank') { d.order = Array.isArray(q.recommended) ? q.recommended.slice() : (q.options || []).map((o) => o.id); d.added = []; }
       if (q.kind === 'multi') d.choices = [];
+      if (q.kind === 'pickorder') d.order = [];
+      if (q.kind === 'buckets') { d.buckets = {}; for (const b of q.buckets || []) d.buckets[b.id] = []; d.added = []; }
       r[q.id] = d;
     }
     return r[q.id];
@@ -189,6 +208,8 @@
       case 'multi': return d.choices.length > 0 || !!(d.other || '').trim();
       case 'text': return !!(d.text || '').trim();
       case 'scale': case 'rank': return true;
+      case 'pickorder': return d.order.length >= (q.min ?? 1);
+      case 'buckets': return Object.values(d.buckets).some((l) => l.length > 0);
     }
     return false;
   }
@@ -200,20 +221,38 @@
     else if (q.kind === 'text') { if (typeof r === 'string') d.text = r; }
     else if (q.kind === 'scale') { if (typeof r === 'number') d.value = r; }
     else if (q.kind === 'rank') { if (Array.isArray(r)) { d.order = r.slice(); d.added = []; } }
+    else if (q.kind === 'pickorder') { if (Array.isArray(r)) d.order = r.slice(); }
+    else if (q.kind === 'buckets') { if (r && typeof r === 'object') { for (const b of q.buckets || []) d.buckets[b.id] = Array.isArray(r[b.id]) ? r[b.id].slice() : []; d.added = []; } }
+    d.touched = true;
   }
-  function hasRecommendation(q) { return q.recommended !== undefined && q.recommended !== null && !(Array.isArray(q.recommended) && !q.recommended.length); }
+  function hasRecommendation(q) {
+    const r = q.recommended;
+    if (r === undefined || r === null) return false;
+    if (Array.isArray(r)) return r.length > 0;
+    if (typeof r === 'object') return Object.values(r).some((v) => Array.isArray(v) && v.length > 0);
+    return true;
+  }
 
-  function collect() {
+  // partial: "Send what I've answered" — what the user has not answered (or not touched: a slider
+  // or a ranking always holds a value) goes back as skipped, for a later round.
+  function collect(partial) {
     const out = {};
     for (const q of questions()) {
       const d = draftFor(q), a = {};
       if (d.delegated) a.delegated = true;
+      else if (partial && (!answered(q, d) || !d.touched)) a.skipped = true;
       else if (q.kind === 'choice' || q.kind === 'confirm') { a.choice = d.choice; if (d.choice === 'other') a.other = (d.other || '').trim(); }
       else if (q.kind === 'multi') { a.choices = d.choices.slice(); if ((d.other || '').trim()) a.other = d.other.trim(); }
       else if (q.kind === 'text') a.text = (d.text || '').trim();
       else if (q.kind === 'scale') a.value = Number(d.value);
       else if (q.kind === 'rank') { a.order = d.order.slice(); if (d.added.length) a.added = d.added.map((x) => ({ ...x })); }
+      else if (q.kind === 'pickorder') a.order = d.order.slice();
+      else if (q.kind === 'buckets') {
+        a.buckets = {}; for (const k of Object.keys(d.buckets)) a.buckets[k] = d.buckets[k].slice();
+        if (d.added.length) a.added = d.added.map((x) => ({ ...x }));
+      }
       if ((d.note || '').trim()) a.note = d.note.trim();
+      a.seconds = timing.round === data.round ? Math.round((timing.ms[q.id] || 0) / 1000) : 0;
       out[q.id] = a;
     }
     return out;
@@ -330,6 +369,55 @@
       card.append(el('div', { class: 'rank-add' }, box,
         el('button', { class: 'btn small', type: 'button', disabled: d.added.length >= 12, onclick: add }, 'Add')));
       if (d.refocusAdd) { delete d.refocusAdd; queueMicrotask(() => box.focus()); }
+    } else if (q.kind === 'pickorder') {
+      // Choose some, then order only the chosen ones (arrows here; the window's renderer drags).
+      const max = q.max ?? (q.options || []).length;
+      const label = (id) => (q.options || []).find((o) => o.id === id)?.label ?? id;
+      const changed = () => { delete d.delegated; rerender(); };
+      card.append(el('div', { class: 'opts' }, (q.options || []).map((o, i) => {
+        const on = d.order.includes(o.id);
+        const isRec = Array.isArray(q.recommended) && q.recommended.includes(o.id);
+        return el('button', { class: 'opt', type: 'button', 'aria-pressed': String(on), 'data-key': i < 9 ? String(i + 1) : null,
+          disabled: !on && d.order.length >= max,
+          onclick: () => { d.order = on ? d.order.filter((x) => x !== o.id) : d.order.concat(o.id); changed(); } },
+          el('span', { class: 'row' }, on ? el('span', { class: 'key' }, String(d.order.indexOf(o.id) + 1)) : null,
+            el('span', { class: 'label' }, o.label), isRec ? el('span', { class: 'rec' }, 'recommended') : null));
+      })));
+      const min = q.min ?? 1;
+      card.append(el('div', { class: 'hint' }, (min === max ? `Choose ${max}` : `Choose ${min} to ${max}`) + (d.order.length ? ', then put them in order' : '')));
+      const move = (i, dir) => { const j = i + dir; if (j < 0 || j >= d.order.length) return; [d.order[i], d.order[j]] = [d.order[j], d.order[i]]; changed(); };
+      if (d.order.length) card.append(el('ol', { class: 'rank' }, d.order.map((id, i) => el('li', { 'data-id': id },
+        el('span', { class: 'pos' }, String(i + 1)), el('span', { class: 'grow' }, label(id)),
+        el('button', { class: 'btn small', type: 'button', disabled: i === 0, onclick: () => move(i, -1), 'aria-label': 'Move up' }, '↑'),
+        el('button', { class: 'btn small', type: 'button', disabled: i === d.order.length - 1, onclick: () => move(i, 1), 'aria-label': 'Move down' }, '↓')))));
+    } else if (q.kind === 'buckets') {
+      // Each item gets a "which column" picker; the columns below show where everything is.
+      const buckets = q.buckets || [];
+      const label = (id) => (q.options || []).find((o) => o.id === id)?.label ?? d.added.find((x) => x.id === id)?.label ?? id;
+      const where = (id) => buckets.find((b) => d.buckets[b.id].includes(id))?.id ?? '';
+      const place = (id, bid) => { for (const b of buckets) d.buckets[b.id] = d.buckets[b.id].filter((x) => x !== id); if (bid) d.buckets[bid].push(id); delete d.delegated; rerender(); };
+      const all = (q.options || []).map((o) => o.id).concat(d.added.map((x) => x.id));
+      card.append(el('div', { class: 'buckets' }, el('div', { class: 'bcol' }, el('div', { class: 'bhead' }, 'To sort'),
+        all.filter((id) => !where(id)).map((id) => el('div', { class: 'bitem', 'data-item': id }, el('span', { class: 'grow' }, label(id)),
+          el('select', { 'aria-label': 'Column for ' + label(id), onchange: (e) => place(id, e.target.value) },
+            el('option', { value: '' }, 'Move to…'), buckets.map((b) => el('option', { value: b.id }, b.label)))))),
+        buckets.map((b) => el('div', { class: 'bcol', 'data-bucket': b.id }, el('div', { class: 'bhead' }, b.label),
+          d.buckets[b.id].map((id) => el('div', { class: 'bitem', 'data-item': id }, el('span', { class: 'grow' }, label(id)),
+            el('select', { 'aria-label': 'Column for ' + label(id), onchange: (e) => place(id, e.target.value) },
+              el('option', { value: '' }, 'To sort'), buckets.map((x) => { const opt = el('option', { value: x.id }, x.label); if (x.id === b.id) opt.selected = true; return opt; }))))))));
+      if (q.allowAdd !== false) {
+        const box = el('input', { type: 'text', placeholder: 'Add an item', maxlength: 200, 'aria-label': 'Add an item to sort' });
+        const add = () => {
+          const text = box.value.trim();
+          if (!text || d.added.length >= 12) return;
+          let n = d.added.length + 1;
+          while (d.added.some((x) => x.id === 'added-' + n)) n++;
+          d.added.push({ id: 'added-' + n, label: text });
+          delete d.delegated; rerender();
+        };
+        box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+        card.append(el('div', { class: 'rank-add' }, box, el('button', { class: 'btn small', type: 'button', disabled: d.added.length >= 12, onclick: add }, 'Add')));
+      }
     }
 
     if (q.kind !== 'text')
@@ -340,7 +428,8 @@
     links.append(el('button', { class: 'link', type: 'button', 'aria-pressed': String(!!d.delegated), title: 'Let the agent choose',
       onclick: () => { d.delegated = !d.delegated; rerender(); } }, 'You decide'));
     card.append(links);
-    if (locked) for (const c of card.querySelectorAll('button, input, textarea')) c.disabled = true;
+    if (locked) for (const c of card.querySelectorAll('button, input, textarea, select')) c.disabled = true;
+    else for (const t of ['pointerdown', 'input', 'keydown', 'change']) card.addEventListener(t, () => activity(q), true);
     card.addEventListener('keydown', (e) => {
       if (locked || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
       const b = card.querySelector(`.opt[data-key="${e.key}"]`);
@@ -390,6 +479,8 @@
     const done = qs.filter((q) => answered(q, draftFor(q))).length;
     footerState.count.textContent = `${done} of ${qs.length} answered`;
     footerState.send.disabled = done < qs.filter((q) => q.required !== false).length;
+    const mine = qs.filter((q) => { const d = draftFor(q); return answered(q, d) && (d.touched || d.delegated); }).length;
+    footerState.partial.hidden = !(mine > 0 && mine < qs.length);
   }
 
   function renderAsking(locked) {
@@ -398,13 +489,15 @@
     const log = decisionLog(); if (log) app.append(log);
     const send_ = el('button', { class: 'btn primary', type: 'button', disabled: locked, onclick: submit }, 'Send answers');
     const count = el('span', { class: 'hint' });
+    const partial = el('button', { class: 'btn', type: 'button', disabled: locked, hidden: true, title: 'The rest go back as skipped, to be asked later',
+      onclick: () => { if (sentRound !== data.round && send('answer', { answers: collect(true) })) { sentRound = data.round; render(); } } }, "Send what I've answered");
     const recs = qs.some(hasRecommendation)
       ? el('button', { class: 'btn', type: 'button', disabled: locked, onclick: () => { for (const q of qs) if (hasRecommendation(q)) useRecommendation(q, draftFor(q)); render(); } }, 'Accept all recommendations')
       : null;
-    app.append(el('footer', {}, send_, recs, count, el('span', { class: 'spacer' }), el('span', { class: 'hint', id: 'flash' }),
+    app.append(el('footer', {}, send_, partial, recs, count, el('span', { class: 'spacer' }), el('span', { class: 'hint', id: 'flash' }),
       el('span', { class: 'hint' }, 'Ctrl+Enter sends · 1–9 picks'),
       el('button', { class: 'btn', type: 'button', disabled: locked, onclick: () => endInterview() }, 'End interview')));
-    footerState = { send: send_, count };
+    footerState = { send: send_, count, partial };
     updateFooter();
     if (locked) footerState.send.disabled = true;
   }
@@ -472,6 +565,7 @@
     const roundChanged = !data || next.round !== data.round || next.status !== data.status;
     data = next || {};
     if (roundChanged && sentRound !== data.round) copyText = null;
+    if (timing.round !== data.round) timing = { round: data.round, last: Date.now(), ms: {} };
     // A new round or a status change redraws; the same round's data again keeps what is typed.
     if (roundChanged) { render(); const first = app.querySelector('.q'); if (first && data.status === 'asking') first.focus(); }
   });
