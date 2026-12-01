@@ -113,7 +113,8 @@
       chats: overlayManager,
       focusWork: onFocusWork,
       stay: stay || !actGoes(act),
-      say: (t) => railStore.say(t)
+      say: (t) => railStore.say(t),
+      notice: (t) => railStore.notice(t)
     });
   }
 

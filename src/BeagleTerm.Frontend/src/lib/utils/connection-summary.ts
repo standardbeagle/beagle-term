@@ -14,6 +14,7 @@ import { request, tryRequest } from '$lib/stores/rpc';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { hostDesktopsStore } from '$lib/stores/host-desktops.svelte';
+import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import {
   connectionStore,
   formatFailureReason,
@@ -247,6 +248,12 @@ export interface HostReconnectDeps {
   smReconnect(id: string): Promise<{ ok: true } | { ok: false; message: string }>;
   /** `connection:reconnect`: whether the backend had anything to retry. */
   connectionReconnect(key: string): Promise<boolean>;
+  /**
+   * Re-runs the connect of every pane on the key whose connect failed (restore's retries): the
+   * panes of a host that was down at startup hold no session, so there is no manager to reconnect
+   * and the backend has no loop to restart. Answers how many were retried.
+   */
+  retryFailedConnectsOn?(key: string): number;
   /** The backend half of Cancel. */
   cancelBackend(key: string, managerId: string | undefined, state: ConnectionStateName | undefined): void;
   /** `connection:detach`: whether the backend accepted it. */
@@ -305,7 +312,10 @@ export function createHostReconnect(deps: HostReconnectDeps) {
     const cs = deps.connectionState(key);
     if (cs !== undefined) return cs === 'connected';
     // Nothing has reported on the key (a host only the page's own manager knows): its manager says.
-    return !!first && deps.managerState(first) === 'connected';
+    if (first) return deps.managerState(first) === 'connected';
+    // Retried pane connects: up once the sessions they made are.
+    const held = deps.heldManagersOn(key);
+    return held.length > 0 && held.every((id) => deps.managerState(id) === 'connected');
   }
 
   function stragglersOn(key: string): string[] {
@@ -330,7 +340,9 @@ export function createHostReconnect(deps: HostReconnectDeps) {
       const ms = first ? deps.managerState(first) : undefined;
       const cs = deps.connectionState(key);
       if (ms === 'reconnecting' || cs === 'reconnecting' || cs === 'connecting') sawAttempt = true;
-      if (sawAttempt && (ms === 'failed' || ms === 'disconnected') && cs !== 'reconnecting' && cs !== 'connecting') {
+      // With no manager (retried pane connects) the connection's own state is the verdict.
+      const down = first ? ms === 'failed' || ms === 'disconnected' : cs === 'failed' || cs === 'disconnected';
+      if (sawAttempt && down && cs !== 'reconnecting' && cs !== 'connecting') {
         failed = true;
         return true;
       }
@@ -393,7 +405,8 @@ export function createHostReconnect(deps: HostReconnectDeps) {
           return outcome;
         }
       } else {
-        const triggered = await deps.connectionReconnect(key).catch(() => false);
+        const retried = deps.retryFailedConnectsOn?.(key) ?? 0;
+        const triggered = retried > 0 || await deps.connectionReconnect(key).catch(() => false);
         if (!triggered) {
           outcome = 'nothing-to-reconnect';
           views.set(key, { phase: 'nothing-to-reconnect' });
@@ -566,6 +579,18 @@ export function hostReconnect(): HostReconnect {
     async smReconnect(id) {
       const r = await tryRequest('sm:reconnect', { sessionManagerId: id });
       return r.ok ? { ok: true } : { ok: false, message: r.error.message };
+    },
+    retryFailedConnectsOn(key) {
+      let n = 0;
+      for (const d of desktopStore.desktops) {
+        for (const p of d.processes) {
+          if (p.sessionManagerId || processConnectionKey(p) !== key) continue;
+          if (!restoreStatus.connectFailure(p.id)) continue;
+          restoreStatus.retryConnect(p.id);
+          n++;
+        }
+      }
+      return n;
     },
     async connectionReconnect(key) {
       const r = await request<{ triggered?: boolean }>('connection:reconnect', { connectionKey: key });

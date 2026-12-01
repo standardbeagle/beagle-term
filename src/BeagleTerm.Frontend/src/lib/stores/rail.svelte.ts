@@ -207,6 +207,10 @@ function createRailStore() {
      * Say something in the rail's live region. A `topic` replaces a still-queued message of the
      * same topic (the filter's count); everything else waits its turn and is merged, never lost.
      */
+    /** A visible notice (and spoken): for an act whose outcome the row itself does not show. */
+    notice(text: string) {
+      showToast({ kind: 'notice', text });
+    },
     say(text: string, topic?: string) {
       announcer.say(text, topic);
     },

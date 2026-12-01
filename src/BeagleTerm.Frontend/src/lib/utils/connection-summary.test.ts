@@ -340,6 +340,46 @@ describe('createHostReconnect', () => {
     expect(acts.view('staging')).toBeUndefined();
   });
 
+  it('retries the failed pane connects of a host that was down at startup, and settles on their sessions', async () => {
+    // A host unreachable at restore: its panes never got a session, so there is no manager to
+    // reconnect and the backend has no loop to restart. Reconnect re-runs the panes' connects.
+    const w = world();
+    w.connection.set('u@h:22', 'failed');
+    const retried: string[] = [];
+    const d = deps(w);
+    d.retryFailedConnectsOn = (key) => {
+      retried.push(key);
+      return 2;
+    };
+    const acts = createHostReconnect(d);
+    const done = acts.reconnectHost('u@h:22');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(retried).toEqual(['u@h:22']);
+    expect(w.byKey).toEqual([]);
+    w.connection.set('u@h:22', 'connecting');
+    await vi.advanceTimersByTimeAsync(100);
+    w.managers.set('smA', { key: 'u@h:22', state: 'connected' });
+    w.held.push('smA');
+    w.connection.set('u@h:22', 'connected');
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(done).resolves.toBe('connected');
+  });
+
+  it('a retried pane connect that fails again settles failed', async () => {
+    const w = world();
+    w.connection.set('u@h:22', 'failed');
+    const d = deps(w);
+    d.retryFailedConnectsOn = () => 1;
+    const acts = createHostReconnect(d);
+    const done = acts.reconnectHost('u@h:22');
+    await vi.advanceTimersByTimeAsync(100);
+    w.connection.set('u@h:22', 'connecting');
+    await vi.advanceTimersByTimeAsync(100);
+    w.connection.set('u@h:22', 'failed');
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(done).resolves.toBe('failed');
+  });
+
   it('cancel ends the act and asks the backend to stop, for the preferred manager', async () => {
     const w = twoDesktopsOneHost();
     const acts = createHostReconnect(deps(w));

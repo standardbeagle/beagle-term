@@ -13,7 +13,8 @@ import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svel
 import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
 import type { InboxAct } from './inbox-items';
 import { openNode, type ChatSelector } from './rail-open';
-import { performHostAct } from './connection-summary';
+import { hostReconnect } from './connection-summary';
+import { hostLabelOf } from './host-name';
 
 export interface InboxActContext {
   chats?: ChatSelector;
@@ -23,6 +24,8 @@ export interface InboxActContext {
   stay?: boolean;
   /** Announced through the rail's live region when an act cannot be done here. */
   say?: (text: string) => void;
+  /** Visible as well as spoken; falls back to `say`. */
+  notice?: (text: string) => void;
 }
 
 /** Whether the act moves the user to the work (and so should move focus there). */
@@ -43,9 +46,21 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
     case 'show-dialog':
       serverReplacePromptStore.showDialog();
       return;
-    case 'reconnect':
-      performHostAct('reconnect', act.hostKey);
+    case 'reconnect': {
+      // The row only shows the host's state, not this act's outcome, so an outcome that changes
+      // nothing must be said: a silent click reads as a dead button.
+      const label = hostLabelOf(act.hostKey);
+      const tell = ctx.notice ?? ctx.say;
+      void hostReconnect().reconnectHost(act.hostKey).then((outcome) => {
+        const view = hostReconnect().view(act.hostKey);
+        if (outcome === 'nothing-to-reconnect') tell?.(`Nothing to reconnect: no session is open on ${label}.`);
+        else if (outcome === 'refused') tell?.(view?.phase === 'refused' ? view.message : `${label} refused the reconnect.`);
+        else if (outcome === 'failed') tell?.(`Could not reach ${label}.`);
+        else if (outcome === 'timed-out') tell?.(`${label} did not answer in time.`);
+        else if (outcome === 'already-reconnecting') tell?.(`Already reconnecting to ${label}.`);
+      });
       return;
+    }
     case 'replace-now':
       connectionStore.replaceOlderServer(act.hostKey);
       return;
