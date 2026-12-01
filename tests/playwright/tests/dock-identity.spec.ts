@@ -123,6 +123,9 @@ test('two agents on different projects read differently in the dock, and hoverin
   await expect(codex.locator('[data-testid="dock-lead"]')).toHaveText('beta-proj', { timeout: 15_000 });
   await expect(claude.locator('[data-testid="dock-branch"]')).toHaveText('feat/alpha');
   await expect(codex.locator('[data-testid="dock-branch"]')).toHaveText('fix/beta');
+  // The title each fake set is its task, beside the branch.
+  await expect(claude.locator('[data-testid="dock-sub"]')).toContainText('claude-task', { timeout: 15_000 });
+  await expect(codex.locator('[data-testid="dock-sub"]')).toContainText('codex-task', { timeout: 15_000 });
   await expect(claude).toHaveAttribute('aria-label', /^Claude Code: alpha-proj, feat\/alpha — /);
 
   // A pass-over shows nothing.

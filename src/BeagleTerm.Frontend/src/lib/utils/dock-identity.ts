@@ -97,7 +97,8 @@ function basename(path: string): string {
  */
 export function cleanTitle(title: string | undefined, program: string): string | null {
   if (!title) return null;
-  const t = title.replace(/^[^\p{L}\p{N}]+/u, '').trim();
+  // Windows prefixes an elevated console's title with "Administrator: " — the host's word, not the program's.
+  const t = title.replace(/^[^\p{L}\p{N}]+/u, '').replace(/^Administrator:\s*/i, '').trim();
   if (!t) return null;
   if (/^[a-z]:[\\/]/i.test(t) || t.startsWith('/') || t.startsWith('~/')) return null;
   const lower = t.toLowerCase();

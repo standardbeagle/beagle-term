@@ -96,6 +96,8 @@ describe('title and program helpers', () => {
   it('drops decoration and titles that only repeat the program or a path', () => {
     expect(cleanTitle('⠋ Running tests', 'claude')).toBe('Running tests');
     expect(cleanTitle('claude', 'claude')).toBeNull();
+    expect(cleanTitle('Administrator: claude-task', 'claude')).toBe('claude-task');
+    expect(cleanTitle('Administrator:  C:\\WINDOWS\\system32\\cmd.exe', 'claude')).toBeNull();
     expect(cleanTitle('C:\\tools\\claude.exe', 'claude')).toBeNull();
     expect(cleanTitle('/usr/bin/htop', 'htop')).toBeNull();
     expect(cleanTitle('   ', 'x')).toBeNull();
