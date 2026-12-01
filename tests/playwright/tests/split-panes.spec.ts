@@ -114,8 +114,10 @@ test('the window never scrolls sideways: splits, several terminals and a narrowe
   await page.setViewportSize({ width: narrow, height: original?.height ?? 800 });
   try {
     // Programmatic focus moves were what panned an overflowing shell; drive a few.
-    await page.getByTestId('pane-main').click({ position: { x: 10, y: 10 } });
-    await page.getByTestId('pane-split').click({ position: { x: 10, y: 10 } });
+    // Through the panes' columns: an unfocused pane may be a glance, its blocks hidden (no box).
+    const column = (id: string) => page.getByTestId('layout-pane').filter({ has: page.getByTestId(id) });
+    await column('pane-main').click({ position: { x: 10, y: 10 } });
+    await column('pane-split').click({ position: { x: 10, y: 10 } });
     await textarea(page).focus();
 
     const probe = () => page.evaluate(() => {
