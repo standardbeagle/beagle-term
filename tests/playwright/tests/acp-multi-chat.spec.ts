@@ -7,6 +7,7 @@ import {
   tabs,
   addDesktop,
   sidebar,
+  unfoldActiveDesktop,
 } from '../fixtures';
 import { installBackendSocketSeam, countAttachments, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
@@ -45,6 +46,7 @@ const shownMessages = (p: Page) => shown(p).locator('.messages');
 const shownInput = (p: Page) => shown(p).locator('.input-area textarea');
 
 async function openAcp(p: Page): Promise<void> {
+  await unfoldActiveDesktop(p);
   const before = await agentTabs(p).count();
   await textarea(p).fill('/acp');
   await textarea(p).press('Enter');
@@ -186,6 +188,7 @@ test.describe('two /acp chats on one desktop', () => {
       // ── Reload: BOTH chats come back as the same processes, each with its own transcript
       await page.goto('/');
       await expect(tabs(page)).toHaveCount(2, { timeout: 30_000 });
+      await unfoldActiveDesktop(page);
       await expect(
         agentTabs(page),
         'restore brought back fewer than two chats — only the first survivor of a kind was reopened'
@@ -229,6 +232,8 @@ test.describe('two /acp chats on one desktop', () => {
 
       // ...and the closed one stays closed across another reload, while A comes back.
       await page.goto('/');
+      await tabs(page).nth(0).waitFor({ timeout: 30_000 });
+      await unfoldActiveDesktop(page);
       await expect(agentTabs(page), 'the surviving chat did not come back').toHaveCount(1, { timeout: 30_000 });
       await waitForRestoreSettled(page);
       await agentTabs(page).click();

@@ -9,6 +9,7 @@ import {
   runCommand,
   tabs,
   textarea,
+  unfoldActiveDesktop,
 } from '../fixtures';
 import { seedGitRepository } from '../fixtures/git-capability';
 import { installBackendSocketSeam, persistedLayout, waitForLayoutPersisted, type PersistedDesktop } from '../fixtures/layout-signals';
@@ -319,14 +320,7 @@ test.describe('task binding across hosts', () => {
 
     // Close the WSL owner, open another WSL process on the same desktop.
     // The desktop's processes are [local, WSL], in the order they were opened.
-    // The rail unfolds a desktop by itself only on the crossing from one process to two, and
-    // starts folded after a reload; a desktop that already holds several shows no rows to count.
-    const folded = page.locator('[role="treeitem"][aria-selected="true"][aria-expanded="false"]');
-    if (await folded.count()) {
-      await folded.first().focus();
-      await page.keyboard.press('ArrowRight');
-      await expect(page.locator('[role="treeitem"][aria-selected="true"][aria-expanded="true"]')).toHaveCount(1, { timeout: 5_000 });
-    }
+    await unfoldActiveDesktop(page); // the rail starts folded after a reload
     await expect(processTabs(page)).toHaveCount(2);
     const wslTab = processTabs(page).nth(1);
     await wslTab.click({ button: 'right' });

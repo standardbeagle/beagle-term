@@ -103,6 +103,26 @@ export const tabs = (page: Page): Locator => sessionsList(page).locator(".tab");
 export const activeTab = (page: Page): Locator =>
   sessionsList(page).locator(".tab.active");
 
+/**
+ * Unfolds the active desktop in the rail, so its process rows
+ * (`.children[data-active] [data-testid="process-row"]`) exist to count and click. The rail starts
+ * folded after a reload (rail spec §5.3) and unfolds by itself only on the crossing from one
+ * process to two, so a desktop that already holds several shows no rows. Retried: right after a
+ * reload the desktop may not have its processes yet, and a desktop with no children ignores
+ * ArrowRight.
+ */
+export async function unfoldActiveDesktop(page: Page): Promise<void> {
+  const selected = '[role="treeitem"][aria-selected="true"]';
+  await expect(async () => {
+    const folded = page.locator(`${selected}[aria-expanded="false"]`);
+    if (await folded.count()) {
+      await folded.first().focus();
+      await page.keyboard.press("ArrowRight");
+    }
+    await expect(page.locator(`${selected}[aria-expanded="true"]`)).toHaveCount(1, { timeout: 1_000 });
+  }).toPass({ timeout: 30_000 });
+}
+
 export const newTabButton = (page: Page): Locator =>
   page.locator(".tab-new");
 

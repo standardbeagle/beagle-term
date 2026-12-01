@@ -99,10 +99,15 @@ test.describe('port detected on a remote session', () => {
 
     // The remote session is PowerShell, not bash — `cmd &` there is the call operator, not
     // backgrounding, so a `nohup ... &` line starts nothing and the test reads as a detection
-    // failure. Start-Process is the portable form.
+    // failure. Start the program from PowerShell instead — with
+    // [Diagnostics.Process]::Start, not Start-Process: under a host terminal ps-bash's lookup hook
+    // (HostTerminalLookup) swaps every program for an Invoke-BashNative stand-in, and Start-Process
+    // resolves its -FilePath through that same lookup and tries to exec the stand-in's script text
+    // ("An error occurred trying to start process 'begin { $__psbash_argv = ..."). That is a ps-bash
+    // bug of its own; this spec is about the drawer.
     await runCommand(
       page,
-      `Start-Process -FilePath python3 -ArgumentList '-m','http.server','${port}'; Start-Sleep -Seconds 2; 'started'`
+      `$null = [System.Diagnostics.Process]::Start('python3', '-m http.server ${port}'); Start-Sleep -Seconds 2; 'started'`
     );
 
     await openDrawer(page);

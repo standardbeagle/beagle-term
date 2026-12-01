@@ -15,7 +15,15 @@ test.describe.configure({ mode: 'serial' });
 
 const CLI_DIR = path.resolve(__dirname, '../../../tools/beaglectl');
 const CLI = path.join(CLI_DIR, 'beaglectl' + (process.platform === 'win32' ? '.exe' : ''));
-const ctl = (...args: string[]) => execFileSync(CLI, args, { encoding: 'utf8', timeout: 20_000 }).trim();
+// The CLI finds the window through the INSTANCE's control.json (state/instances/<name>/), and the
+// E2E backend runs as `e2e`; without the variable it looked in the default instance's state
+// directory and answered "no running BeagleTerm found". Same env as beaglectl-operations.spec.
+const ctlEnv = {
+  ...process.env,
+  BEAGLETERM_INSTANCE: process.env.BEAGLETERM_INSTANCE ?? 'e2e',
+  UID: process.env.BEAGLE_E2E_UID ?? 'beagle-e2e',
+};
+const ctl = (...args: string[]) => execFileSync(CLI, args, { encoding: 'utf8', timeout: 20_000, env: ctlEnv }).trim();
 
 /** Builds the CLI when it is missing or older than its newest source; returns why it could not. */
 function ensureCli(): string | undefined {

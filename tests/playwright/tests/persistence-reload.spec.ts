@@ -678,9 +678,14 @@ test.describe('user-started port forward survives a reload', () => {
       }
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
 
+      // [Diagnostics.Process]::Start, not Start-Process: under a host terminal ps-bash's lookup hook
+      // (HostTerminalLookup) swaps every program for an Invoke-BashNative stand-in, and Start-Process
+      // resolves its -FilePath through that same lookup and tries to exec the stand-in's script text
+      // ("An error occurred trying to start process 'begin { $__psbash_argv = ..."). That is a ps-bash
+      // bug of its own; this spec is about the drawer.
       await runCommand(
         page,
-        `Start-Process -FilePath python3 -ArgumentList '-m','http.server','${port}'; Start-Sleep -Seconds 2; 'started'`
+        `$null = [System.Diagnostics.Process]::Start('python3', '-m http.server ${port}'); Start-Sleep -Seconds 2; 'started'`
       );
 
       // Forward it by hand — an Ask-policy one-off, the case that used to die with the GUI.

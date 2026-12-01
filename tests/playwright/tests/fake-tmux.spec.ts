@@ -24,16 +24,24 @@ const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 const terminals = (page: Page) => page.locator(`${active} .inline-pty .xterm`);
 
-/** Every terminal on the active desktop, as text (the leader and its teammate are side by side). */
+/**
+ * Every terminal on the active desktop, as text (the leader and its teammate are side by side).
+ * A small or unfocused pane is drawn as a glance (live panes, 4f9d61ef): the daemon's screen as
+ * text, with the pane's real terminal mounted but hidden and not necessarily drawn. So each entry
+ * is the terminal's buffer plus its pane's glance text, if the pane shows one.
+ */
 async function readTerminals(page: Page): Promise<string[]> {
   return page.evaluate((selector) => [...document.querySelectorAll(selector)].map((el) => {
     const term = (el as HTMLElement & {
       __beagleXterm?: { buffer: { active: { length: number; getLine(i: number): { translateToString(trim?: boolean): string } | undefined } } };
     }).__beagleXterm;
-    if (!term) return '';
-    const buffer = term.buffer.active;
     const rows: string[] = [];
-    for (let i = 0; i < buffer.length; i++) rows.push(buffer.getLine(i)?.translateToString(true) ?? '');
+    if (term) {
+      const buffer = term.buffer.active;
+      for (let i = 0; i < buffer.length; i++) rows.push(buffer.getLine(i)?.translateToString(true) ?? '');
+    }
+    const glance = el.closest('[data-testid="layout-pane"]')?.querySelector('[data-testid="pane-glance"]');
+    if (glance?.textContent) rows.push(glance.textContent);
     return rows.join('\n');
   }), `${active} .inline-pty .xterm`);
 }

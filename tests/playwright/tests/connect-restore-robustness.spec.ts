@@ -42,6 +42,7 @@ import {
   focusXterm,
   readXtermContent,
   clickNewDesktop,
+  unfoldActiveDesktop,
 } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
@@ -230,7 +231,9 @@ test.describe('restore robustness', () => {
         chatMessages(page),
         'the reattached chat is empty — the pipes transcript was not replayed'
       ).toContainText(`Echo: ${chatMarker}`, { timeout: 30_000 });
-      // The shell's tab brings the terminal back in front, still live under the chat.
+      // The shell's tab brings the terminal back in front, still live under the chat. Its row is
+      // under the desktop in the rail, which starts folded after the reload.
+      await unfoldActiveDesktop(page);
       await page.locator('.children[data-active] [data-testid="process-row"][data-process-type="powershell"]').click();
       await waitForRestoredSession(page);
       await expect.poll(() => readXtermContent(page), { timeout: 30_000 }).toContain(ptyMarker);
