@@ -13,6 +13,7 @@
  */
 import type { Execution, TerminalOutput } from '$lib/types';
 import { appendCappedOutputs } from '$lib/stores/execution-output-cap';
+import { coalesceText } from '$lib/stores/text-coalesce';
 import { endExecution } from '$lib/stores/desktop-shared';
 
 /** One entry of the daemon's `sm:history` reply. */
@@ -142,7 +143,7 @@ export function rebuildExecutionsFromHistory(
   for (const exec of executions) {
     // The same bound live output is held to (execution-output-cap.ts): the daemon's timeline is
     // capped by entries, not by what one entry holds.
-    exec.outputs = appendCappedOutputs([], exec.outputs);
+    exec.outputs = appendCappedOutputs([], coalesceText(exec.outputs));
     if (exec.endTime === undefined && !(exec === newest && !exec.recovered)) exec.cancelled = true;
     // A command's terminal closes with the command: an ended one has no terminal to attach to, and
     // its last screen (when the daemon kept one) is already among the outputs as text.

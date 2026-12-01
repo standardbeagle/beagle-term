@@ -28,6 +28,7 @@ import { expandObjectsBatch, type SmObjectsPayload } from './object-batch';
 import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, type EndReason } from './desktop-shared';
 import { turnIndex } from './turn-index.svelte';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
+import { coalesceText } from './text-coalesce';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -942,7 +943,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       const buffers = [...outputBuffers.entries()];
       outputBuffers.clear();
       for (const [executionId, buf] of buffers) {
-        if (buf.items.length) ctx.appendOutputToExecution(buf.processId, executionId, buf.items);
+        if (buf.items.length) ctx.appendOutputToExecution(buf.processId, executionId, coalesceText(buf.items));
       }
     }
 
@@ -975,7 +976,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       const buf = outputBuffers.get(executionId);
       if (!buf) return;
       outputBuffers.delete(executionId);
-      if (buf.items.length) ctx.appendOutputToExecution(buf.processId, executionId, buf.items);
+      if (buf.items.length) ctx.appendOutputToExecution(buf.processId, executionId, coalesceText(buf.items));
     }
 
     unsubs.push(() => {
