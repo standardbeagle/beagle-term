@@ -181,6 +181,56 @@ public sealed class DaemonDesktopLiveTests
     }
 
     [Fact]
+    public async Task AForwardedFleetRequest_IsPerformedOnTheLocalDaemon_AsTheProcessItsHostProved()
+    {
+        var (backend, local, remote, _) = Make();
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+
+        // A remote daemon cannot name the host, slip in a token, or force a release as the user.
+        remote.Raise("fleet.forwardRequested", """{"forwardId":"f1","method":"fleet.lease","processId":"proc-7","processName":"claude","timeoutMs":30000,"params":{"target":"e2e-windows","reason":"e2e","onBehalfOf":{"host":"local","processId":"proc-1"},"callerToken":"t","force":"user"}}""");
+        remote.Raise("fleet.forwardRequested", """{"forwardId":"f2","method":"desktop.shutdown","processId":"proc-7","params":{}}""");
+
+        await Until(() => remote.Calls.Count(c => c.Method == "fleet.forwardResult") == 2);
+        var lease = Assert.Single(local.Calls, c => c.Method == "fleet.lease").Args;
+        Assert.Equal("e2e-windows", lease.GetProperty("target").GetString());
+        Assert.True(lease.GetProperty("window").GetBoolean());
+        var behalf = lease.GetProperty("onBehalfOf");
+        Assert.Equal("proc-7", behalf.GetProperty("processId").GetString());
+        Assert.Equal("claude", behalf.GetProperty("name").GetString());
+        Assert.Equal(DaemonDesktopBackend.WindowHostKey("workspace://me@buildhost2:22"), behalf.GetProperty("host").GetString());
+        Assert.NotEqual("local", behalf.GetProperty("host").GetString());
+        Assert.False(lease.TryGetProperty("callerToken", out _));
+        Assert.False(lease.TryGetProperty("force", out _));
+
+        var answers = remote.Calls.Where(c => c.Method == "fleet.forwardResult").Select(c => c.Args).ToList();
+        Assert.True(answers.Single(a => a.GetProperty("forwardId").GetString() == "f1").GetProperty("ok").GetBoolean());
+        var refused = answers.Single(a => a.GetProperty("forwardId").GetString() == "f2");
+        Assert.False(refused.GetProperty("ok").GetBoolean());
+        Assert.Equal("bad-request", refused.GetProperty("reason").GetString());
+        Assert.DoesNotContain(local.Calls, c => c.Method == "desktop.shutdown");
+    }
+
+    [Fact]
+    public async Task TheLocalDaemonsFleetEvents_TellThePageToAskAgain()
+    {
+        var (backend, local, remote, sent) = Make();
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+        await Until(() => local.Calls.Any(c => c.Method == "events.subscribe"
+            && c.Args.GetProperty("subscriptionId").GetString() == DaemonDesktopBackend.FleetSubscriptionId));
+        await Until(() => remote.Calls.Any(c => c.Method == "events.subscribe"));
+        Assert.DoesNotContain(remote.Calls, c => c.Method == "events.subscribe"
+            && c.Args.GetProperty("subscriptionId").GetString() == DaemonDesktopBackend.FleetSubscriptionId);
+
+        await Until(() => sent.Items.Any(i => i.Type == "fleet:changed")); // the catch-up after subscribing
+        var before = sent.Items.Count(i => i.Type == "fleet:changed");
+        await Task.Delay(300);
+        local.Raise("events.event", "{\"subscriptionId\":\"" + DaemonDesktopBackend.FleetSubscriptionId + "\",\"event\":{\"type\":\"fleet.leased\"}}");
+        await Until(() => sent.Items.Count(i => i.Type == "fleet:changed") > before);
+    }
+
+    [Fact]
     public async Task AForwardedDock_IsPerformedOnTheHostThatOwnsTheDesktop()
     {
         var (backend, local, remote, _) = Make();
