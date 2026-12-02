@@ -1,0 +1,263 @@
+namespace BeagleTerm.SessionServer.Fleet;
+
+// ---- the snapshot's wire shape (docs/features/fleet-allocation.md; camelCase, nulls omitted) ------
+
+internal sealed record FleetCostWire(double Cores, long MemMb, int? Slots = null);
+
+internal sealed record FleetQueueWire(
+    string Name, FleetCostWire Budget, FleetCostWire Booked, FleetCostWire Free, FleetCostWire? Unattributed,
+    FleetCostWire? Effective, bool ExclusiveHeld, int AdmittedCount, int WaitingCount);
+
+internal sealed record FleetLeaseResourceWire(string Resource, string Kind, int Capacity, List<string> Held, List<string> Queued);
+
+internal sealed record FleetMachineWire(
+    string Name, string Role, string Reach, string State, string? Error, long? PolledAt,
+    string Host, string Os, string Surface, string? Kind, string? Fit,
+    FleetCostWire? Capacity, FleetCostWire? UserReserve,
+    List<FleetQueueWire> Queues, List<FleetLeaseResourceWire>? Leases, int? AgentSlots = null);
+
+internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces);
+
+internal sealed record FleetOwnerWire(string Host, string? ProcessId, string? Name);
+
+internal sealed record FleetAllocationWire(
+    string Id, string Machine, string? Queue, string Kind, string State,
+    string? Name, string? Program, Dictionary<string, string> Labels,
+    string? AgentSession, string? AgentLabel, string? Parent, FleetOwnerWire? Owner,
+    double? Cores, long? MemMb, int? Slots, double? PeakCores, long? PeakMemMb,
+    long? QueuedAt, long? AdmittedAt, int? Position, bool Hold, bool Service, bool Exclusive,
+    string Source, string? TmanId = null, string? Reason = null, List<string>? Actions = null);
+
+internal sealed record FleetAgentWire(
+    string Id, string Host, string? ProcessId, string Name, string? Tool, string? Activity,
+    string? AgentSession, string? ParentId, List<string> ChildIds, List<string> AllocationIds);
+
+internal sealed record FleetSnapshotWire(
+    long Rev, long At, string InstanceId,
+    List<FleetHostWire> Hosts, List<FleetMachineWire> Machines,
+    List<FleetAllocationWire> Allocations, List<FleetAgentWire> Agents,
+    string? InventoryProblem = null);
+
+/// <summary>A terminal of this daemon running an agent, as the process index knows it.</summary>
+internal sealed record FleetAgentFact(
+    string ProcessId, string Name, string? Tool, string? Activity, string? ParentProcessId, string? SessionLeader, string? AgentSession);
+
+/// <summary>Everything the snapshot is made of, gathered under no lock of the aggregator's own.</summary>
+internal sealed record FleetFacts(
+    string InstanceId,
+    DateTimeOffset At,
+    string LocalMachine,
+    IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> Machines,
+    IReadOnlyList<FleetLeaseView> Leases,
+    IReadOnlyList<FleetResource> Resources,
+    IReadOnlyList<FleetHold> Holds,
+    IReadOnlyList<FleetAgentFact> Agents,
+    IReadOnlyDictionary<string, string> WrappedRuns,  // btop label → this daemon's process id
+    string? InventoryProblem = null);
+
+/// <summary>
+/// Builds the <c>FleetSnapshot</c> from facts — a pure function, so the merge rules are tested
+/// without a tman: tman runs and holds per machine, this daemon's own holds (one allocation each,
+/// the tman entry carrying its <c>bthold</c> label folded in), leases, the agent terminals, and the
+/// tree that joins them (report-to links and pane sessions for terminals; a subagent hold's holder
+/// for subagents; a tman run's <c>agentSession</c> for the agent with that Claude session id).
+/// </summary>
+internal static class FleetAggregator
+{
+    internal const int MaxAllocations = 2000;
+
+    public static FleetSnapshotWire Build(FleetFacts f, long rev)
+    {
+        var machines = new List<FleetMachineWire>();
+        var allocations = new List<FleetAllocationWire>();
+        var holdsById = f.Holds.ToDictionary(h => h.Id, StringComparer.Ordinal);
+
+        foreach (var (spec, poll) in f.Machines)
+        {
+            var q = poll.Queue;
+            FleetCostWire? capacity = q?.HostCores is { } c ? new FleetCostWire(c, q.HostMemMb ?? 0) : null;
+            var reserve = q?.UserReserve is { } r ? new FleetCostWire(r.Cores, r.MemMb) : ResolveReserve(spec.UserReserve, capacity);
+            var queues = q?.Queues.Select(x => new FleetQueueWire(x.Name, Cost(x.Budget), Cost(x.Booked), Cost(x.Free),
+                x.Unattributed is { } u ? new FleetCostWire(u.Cores, u.MemMb) : null, x.Effective is { } e ? Cost(e) : null,
+                x.ExclusiveHeld, x.AdmittedCount, x.WaitingCount)).ToList() ?? [];
+            var leases = f.Resources.Where(res => string.Equals(res.Name, spec.Name, StringComparison.OrdinalIgnoreCase))
+                .Select(res => new FleetLeaseResourceWire(res.Name, res.Kind, res.Capacity,
+                    f.Leases.Where(l => Same(l.Resource, res.Name) && l.State == "held").Select(l => l.Id).ToList(),
+                    f.Leases.Where(l => l.State == "queued" && (Same(l.Resource, res.Name) || Same(l.Target, res.Name) || Same(l.Target, res.Kind)))
+                        .Select(l => l.Id).ToList()))
+                .ToList();
+            machines.Add(new FleetMachineWire(spec.Name, spec.Role, spec.Reach == "wsl" ? "local" : spec.Reach, poll.State, poll.Error,
+                poll.PolledAt?.ToUnixTimeMilliseconds(), spec.Host, spec.Os, spec.Surface, spec.Kind, spec.Fit,
+                capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots));
+
+            // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
+            var byId = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);
+            foreach (var e in q?.Queues.SelectMany(x => x.Entries) ?? []) byId[e.Id] = e;
+            foreach (var run in poll.Runs ?? [])
+                byId[run.Id] = byId.TryGetValue(run.Id, out var fromQueue) ? Merge(fromQueue, run) : run;
+            foreach (var e in byId.Values)
+            {
+                if (e.Labels.TryGetValue("bthold", out var mine) && holdsById.ContainsKey(mine)) continue; // ours, below
+                FleetOwnerWire? owner = e.Labels.TryGetValue("btop", out var op) && f.WrappedRuns.TryGetValue(op, out var pid)
+                    ? new FleetOwnerWire(f.LocalMachine, pid, null) : null;
+                allocations.Add(new FleetAllocationWire(
+                    e.Id, spec.Name, e.Queue, KindOf(e), e.State, e.Name, e.Program, new Dictionary<string, string>(e.Labels),
+                    e.AgentSession, e.Labels.GetValueOrDefault("agent"), e.Labels.GetValueOrDefault("parent"), owner,
+                    e.Cores, e.MemMb, e.Slots, e.PeakCores, e.PeakMemMb,
+                    e.QueuedAt?.ToUnixTimeMilliseconds(), e.AdmittedAt?.ToUnixTimeMilliseconds(), e.Position,
+                    e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: e.State == "exited" ? null : ["cancel"]));
+            }
+        }
+
+        foreach (var h in f.Holds) allocations.Add(HoldWire(h, f.LocalMachine));
+
+        foreach (var l in f.Leases)
+        {
+            allocations.Add(new FleetAllocationWire(
+                l.Id, l.Resource ?? l.Target, null, l.Kind?.Contains("e2e", StringComparison.OrdinalIgnoreCase) == true ? "e2e" : "other",
+                l.State == "held" ? "held" : "queued", null, null,
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["target"] = l.Target, ["resourceKind"] = l.Kind ?? "" },
+                null, l.Holder.Name, null,
+                new FleetOwnerWire(l.Holder.Host == FleetHolder.LocalHost ? f.LocalMachine : l.Holder.Host, l.Holder.ProcessId, l.Holder.Name),
+                null, null, null, null, null,
+                l.RequestedAt.ToUnixTimeMilliseconds(), l.GrantedAt?.ToUnixTimeMilliseconds(), l.Position,
+                Hold: false, Service: false, Exclusive: true, "lease", Reason: l.Reason, Actions: ["cancel"]));
+        }
+        if (allocations.Count > MaxAllocations) allocations = allocations.Take(MaxAllocations).ToList();
+
+        var agents = BuildAgents(f, allocations);
+        var hosts = machines.GroupBy(m => m.Host, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new FleetHostWire(g.Key,
+                g.Max(m => m.Capacity?.Cores),
+                g.Max(m => m.Capacity?.MemMb),
+                g.OrderBy(m => m.Surface == "native" ? 0 : 1).Select(m => m.UserReserve).FirstOrDefault(x => x is not null),
+                g.Select(m => m.Name).ToList()))
+            .ToList();
+
+        return new FleetSnapshotWire(rev, f.At.ToUnixTimeMilliseconds(), f.InstanceId, hosts, machines, allocations, agents, f.InventoryProblem);
+    }
+
+    private static List<FleetAgentWire> BuildAgents(FleetFacts f, List<FleetAllocationWire> allocations)
+    {
+        var host = f.LocalMachine;
+        var nodes = new Dictionary<string, (FleetAgentFact? Fact, FleetAgentWire Wire)>(StringComparer.Ordinal);
+        string IdOf(string processId) => host + "/" + processId;
+
+        foreach (var a in f.Agents)
+            nodes[IdOf(a.ProcessId)] = (a, new FleetAgentWire(IdOf(a.ProcessId), host, a.ProcessId, a.Name, a.Tool, a.Activity,
+                a.AgentSession, null, [], []));
+
+        // Parents: a proven report-to link, else the pane session's leader — when that is an agent too.
+        foreach (var (id, (fact, wire)) in nodes.ToList())
+        {
+            string? parent = null;
+            if (fact!.ParentProcessId is { } pp && nodes.ContainsKey(IdOf(pp))) parent = IdOf(pp);
+            else if (fact.SessionLeader is { } sl && sl != fact.ProcessId && nodes.ContainsKey(IdOf(sl))) parent = IdOf(sl);
+            if (parent is not null) nodes[id] = (fact, wire with { ParentId = parent });
+        }
+
+        // Subagents: each subagent hold under the agent whose terminal holds it.
+        foreach (var h in f.Holds.Where(h => h.Spec.Kind == "subagent" && h.State != "ended"))
+        {
+            var holderPid = h.Spec.Holder is { Host: FleetHolder.LocalHost } x ? x.ProcessId : null;
+            var parent = holderPid is not null && nodes.ContainsKey(IdOf(holderPid)) ? IdOf(holderPid) : null;
+            var id = "sub/" + h.Id;
+            nodes[id] = (null, new FleetAgentWire(id, host, null, h.Spec.AgentLabel ?? "subagent", "claude",
+                h.State == "held" ? "working" : "stalled", h.Spec.AgentSession, parent, [], [h.Id]));
+        }
+
+        // Allocations: owned by the terminal, held by it, or filed under its Claude session.
+        var bySession = nodes.Values.Where(n => n.Fact?.AgentSession is not null)
+            .GroupBy(n => n.Fact!.AgentSession!, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Wire.Id, StringComparer.Ordinal);
+        foreach (var al in allocations)
+        {
+            string? agentId = null;
+            if (al.Owner?.ProcessId is { } op && al.Owner.Host == host && nodes.ContainsKey(IdOf(op))) agentId = IdOf(op);
+            else if (al.AgentSession is { } s && bySession.TryGetValue(s, out var bySess)) agentId = bySess;
+            if (agentId is null) continue;
+            if (al.Source == "beagleterm" && al.Kind == "subagent" && nodes.ContainsKey("sub/" + al.Id)) continue;
+            nodes[agentId].Wire.AllocationIds.Add(al.Id);
+        }
+        foreach (var n in nodes.Values)
+            if (n.Wire.ParentId is { } p && nodes.TryGetValue(p, out var parentNode)) parentNode.Wire.ChildIds.Add(n.Wire.Id);
+        return nodes.Values.Select(n => n.Wire).OrderBy(w => w.ParentId is null ? 0 : 1).ThenBy(w => w.Id, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>One of this daemon's holds as an allocation; <paramref name="localMachine"/> names this host.</summary>
+    internal static FleetAllocationWire HoldWire(FleetHold h, string localMachine)
+    {
+        var s = h.Spec;
+        var labels = new Dictionary<string, string>(StringComparer.Ordinal) { ["kind"] = s.Kind, ["owner"] = "beagleterm" };
+        if (s.AgentLabel is { } al) labels["agent"] = al;
+        if (s.Parent is { } pa) labels["parent"] = pa;
+        var owner = s.Holder is { } holder
+            ? new FleetOwnerWire(holder.Host == FleetHolder.LocalHost ? localMachine : holder.Host,
+                holder.Host == FleetRpcHandler.WindowHost ? null : holder.ProcessId, holder.Name)
+            : h.BoundProcessId is { } bound ? new FleetOwnerWire(localMachine, bound, null)
+            : new FleetOwnerWire(FleetRpcHandler.WindowHost, null, "user");
+        var state = h.State == "held" ? "held" : h.State == "ended" ? "exited" : "waiting";
+        return new FleetAllocationWire(
+            h.Id, s.Machine, h.BookedQueue, s.Kind, state,
+            s.AgentLabel, s.Program, labels, s.AgentSession, s.AgentLabel, s.Parent, owner,
+            h.BookedCores, h.BookedMemMb, h.BookedSlots, null, null,
+            h.QueuedAt.ToUnixTimeMilliseconds(), h.AdmittedAt?.ToUnixTimeMilliseconds(), h.Position,
+            Hold: true, Service: false, Exclusive: false, "beagleterm", TmanId: h.TmanId, Reason: s.Reason,
+            Actions: state == "exited" ? null : ["unreserve", "cancel"]);
+    }
+
+    /// <summary>A booking's kind: its <c>kind</c> label when it is one of the vocabulary, else <c>other</c>.</summary>
+    internal static string KindOf(TmanEntry e) =>
+        e.Labels.TryGetValue("kind", out var k) && FleetKinds.All.Contains(k) ? k : "other";
+
+    private static TmanEntry Merge(TmanEntry fromQueue, TmanEntry fromLs) => fromQueue with
+    {
+        AgentSession = fromQueue.AgentSession ?? fromLs.AgentSession,
+        Pid = fromQueue.Pid ?? fromLs.Pid,
+        Program = fromQueue.Program ?? fromLs.Program,
+        Name = fromQueue.Name ?? fromLs.Name,
+        PeakCores = fromQueue.PeakCores ?? fromLs.PeakCores,
+        PeakMemMb = fromQueue.PeakMemMb ?? fromLs.PeakMemMb,
+        QueuedAt = fromQueue.QueuedAt ?? fromLs.QueuedAt,
+        AdmittedAt = fromQueue.AdmittedAt ?? fromLs.AdmittedAt,
+        Labels = fromQueue.Labels.Count > 0 ? fromQueue.Labels : fromLs.Labels,
+    };
+
+    private static FleetCostWire Cost(TmanCost c) => new(c.Cores, c.MemMb, c.Slots);
+
+    private static FleetCostWire? ResolveReserve(FleetReserve? r, FleetCostWire? capacity)
+    {
+        if (r is null) return null;
+        var cores = r.Cores ?? (r.CoresPercent is { } cp && capacity is not null ? capacity.Cores * cp / 100 : 0);
+        var mem = r.MemMb ?? (r.MemPercent is { } mp && capacity is not null ? (long)(capacity.MemMb * mp / 100) : 0);
+        return new FleetCostWire(cores, mem);
+    }
+
+    private static bool Same(string? a, string? b) => a is not null && b is not null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>The booking kinds (label <c>kind=</c>).</summary>
+internal static class FleetKinds
+{
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
+        { "agent", "subagent", "build", "test", "review", "lint", "e2e", "other" };
+
+    /// <summary>
+    /// The kind of a command started by a launcher (op start, a template, a Checks rerun), inferred
+    /// from its program and arguments as fleet-run infers <c>--fit</c>. The daemon decides; a caller
+    /// may state a kind, which wins when it is one of the vocabulary.
+    /// </summary>
+    public static string Infer(string? program, IReadOnlyList<string>? args)
+    {
+        var words = new List<string>();
+        if (program is not null) words.Add(program.ToLowerInvariant());
+        foreach (var a in (args ?? []).Take(8)) words.Add(a.ToLowerInvariant());
+        bool Has(params string[] any) => words.Any(w => any.Any(x => w == x || w.StartsWith(x + ":", StringComparison.Ordinal)));
+        bool Contains(params string[] any) => words.Any(w => any.Any(x => w.Contains(x, StringComparison.Ordinal)));
+        if (Has("e2e", "e2e1", "playwright") || Contains("e2e")) return "e2e";
+        if (Has("eslint", "lint", "clippy", "svelte-check", "check", "ruff", "golangci-lint", "vet", "format", "fmt")) return "lint";
+        if (Has("test", "tests", "vitest", "jest", "pytest", "gate", "testf", "affected") || Contains("test")) return "test";
+        if (Has("review", "code-review")) return "review";
+        if (Has("build", "make", "msbuild", "publish", "compile", "tsc", "cmake", "ninja")) return "build";
+        return "other";
+    }
+}

@@ -1,0 +1,243 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text;
+
+namespace BeagleTerm.SessionServer.Fleet;
+
+/// <summary>How a tman command ended. <see cref="Verdict"/> is the one word the machine state is made of.</summary>
+internal sealed record TmanResult(int ExitCode, string Stdout, string Stderr, bool TimedOut, bool StartFailed)
+{
+    /// <summary><c>ok</c>, <c>no-tman</c> (no tman on that machine) or <c>unreachable</c> (the machine did not answer).</summary>
+    public string Verdict(bool viaSsh)
+    {
+        if (TimedOut) return "unreachable";
+        if (StartFailed) return viaSsh ? "unreachable" : "no-tman";
+        if (viaSsh && ExitCode == 255) return "unreachable";
+        if (TmanExec.SaysNoTman(ExitCode, Stderr)) return "no-tman";
+        return "ok";
+    }
+}
+
+/// <summary>A way to start a program on a machine: locally, over ssh, or in a WSL distro of this host.</summary>
+internal interface ITmanTransport
+{
+    string Machine { get; }
+    bool ViaSsh { get; }
+
+    /// <summary>The program and argument list that runs <c>tman &lt;args&gt;</c> on the machine.</summary>
+    (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs);
+}
+
+/// <summary>
+/// Runs tman on a machine with a hard deadline, and builds the command lines that do it.
+/// <para>
+/// <b>SSH:</b> the OpenSSH client (<c>ssh</c>, on Linux, macOS and Windows 10+), so the user's own
+/// <c>~/.ssh/config</c> aliases and agent work as they do in a terminal. <c>BatchMode</c> (never a
+/// prompt), a connect timeout, and host keys checked against what the user already trusts and NEVER
+/// written: <c>StrictHostKeyChecking=yes</c> + <c>UpdateHostKeys=no</c> (an unknown host is
+/// <c>unreachable</c>, not learned). <c>BEAGLETERM_SSH_KNOWN_HOSTS</c> points it at another file, the
+/// same switch the app's own SSH honours (AGENTS.md security rule 4).
+/// </para>
+/// <para>
+/// <b>The remote command is one bare line valid in sh, cmd and PowerShell</b> — a Windows OpenSSH
+/// server's default shell may be either of the last two. So: no <c>&amp;&amp;</c>, no redirection,
+/// no variables, and every argument either a plain word or double-quoted text free of anything a
+/// shell expands (<see cref="RemoteCommandLine"/> refuses the rest rather than escaping it).
+/// </para>
+/// </summary>
+internal static class TmanExec
+{
+    internal const int ConnectTimeoutSeconds = 5;
+    internal const int MaxOutputChars = 4 * 1024 * 1024;
+
+    /// <summary>The executable name of tman on this host.</summary>
+    internal static string LocalTman => Environment.GetEnvironmentVariable("BEAGLE_TMAN") is { Length: > 0 } t ? t : "tman";
+
+    /// <summary>The OpenSSH client.</summary>
+    internal static string SshClient => Environment.GetEnvironmentVariable("BEAGLE_FLEET_SSH") is { Length: > 0 } s ? s : "ssh";
+
+    /// <summary>Whether a plain argument passes to every shell unchanged.</summary>
+    internal static bool IsPlainWord(string arg) =>
+        arg.Length is > 0 and <= 256 && arg.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '=' or ':' or '/' or '@' or '+' or ',');
+
+    /// <summary>
+    /// Text that may be double-quoted for sh, cmd and PowerShell alike: nothing any of them expands
+    /// or ends a quote on (<c>" $ ` % ! ^ \</c>, newlines) and nothing cmd treats specially even
+    /// inside quotes.
+    /// </summary>
+    internal static bool IsQuotableText(string arg) =>
+        arg.Length is > 0 and <= 256 && arg.All(c => c >= ' ' && c < 127 && c is not ('"' or '$' or '`' or '%' or '!' or '^' or '\\'));
+
+    /// <summary>
+    /// <c>tman &lt;args&gt;</c> as one line every remote shell runs the same way, or null when an
+    /// argument cannot be written so (the caller refuses the action rather than risk an injection).
+    /// </summary>
+    internal static string? RemoteCommandLine(IReadOnlyList<string> tmanArgs)
+    {
+        var sb = new StringBuilder("tman");
+        foreach (var a in tmanArgs)
+        {
+            sb.Append(' ');
+            if (IsPlainWord(a)) sb.Append(a);
+            else if (IsQuotableText(a)) sb.Append('"').Append(a).Append('"');
+            else return null;
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>The ssh options every fleet call uses; the destination and command follow.</summary>
+    internal static List<string> SshOptions(string? knownHostsOverride = null)
+    {
+        var opts = new List<string>
+        {
+            "-o", "BatchMode=yes",
+            "-o", $"ConnectTimeout={ConnectTimeoutSeconds}",
+            "-o", "StrictHostKeyChecking=yes",
+            "-o", "UpdateHostKeys=no",
+            "-o", "LogLevel=ERROR",
+            "-T",
+        };
+        var known = knownHostsOverride ?? Environment.GetEnvironmentVariable("BEAGLETERM_SSH_KNOWN_HOSTS");
+        if (!string.IsNullOrEmpty(known)) { opts.Add("-o"); opts.Add("UserKnownHostsFile=" + known); }
+        return opts;
+    }
+
+    /// <summary>
+    /// Whether a failed command means "there is no tman here": sh (127, "not found"), cmd (9009, "is
+    /// not recognized as an internal or external command") and PowerShell ("is not recognized as … the
+    /// name of a cmdlet", <c>CommandNotFoundException</c>).
+    /// </summary>
+    internal static bool SaysNoTman(int exitCode, string stderr)
+    {
+        if (exitCode == 0) return false;
+        if (exitCode is 127 or 9009) return true;
+        return stderr.Contains("is not recognized", StringComparison.OrdinalIgnoreCase)
+            || stderr.Contains("CommandNotFoundException", StringComparison.Ordinal)
+            || stderr.Contains("tman: not found", StringComparison.Ordinal)
+            || stderr.Contains("tman: command not found", StringComparison.Ordinal)
+            || stderr.Contains("No such file or directory", StringComparison.Ordinal) && stderr.Contains("tman", StringComparison.Ordinal);
+    }
+
+    /// <summary>Runs <c>tman &lt;args&gt;</c> through <paramref name="transport"/>; never throws for the program's own failure.</summary>
+    public static async Task<TmanResult> RunAsync(ITmanTransport transport, IReadOnlyList<string> tmanArgs, TimeSpan timeout, CancellationToken ct)
+    {
+        (string File, IReadOnlyList<string> Args) cmd;
+        try { cmd = transport.CommandFor(tmanArgs); }
+        catch (ArgumentException) { return new TmanResult(-1, "", "argument refused", false, true); }
+        return await RunProcessAsync(cmd.File, cmd.Args, timeout, ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<TmanResult> RunProcessAsync(string file, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct)
+    {
+        var psi = new ProcessStartInfo(file)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        Process process;
+        try
+        {
+            process = Process.Start(psi) ?? throw new Win32Exception();
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or FileNotFoundException)
+        {
+            return new TmanResult(-1, "", "", false, true);
+        }
+        using (process)
+        {
+            try { process.StandardInput.Close(); } catch (IOException) { }
+            var stdout = ReadBoundedAsync(process.StandardOutput);
+            var stderr = ReadBoundedAsync(process.StandardError);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(timeout);
+            var timedOut = false;
+            try { await process.WaitForExitAsync(cts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException)
+            {
+                timedOut = true;
+                try { process.Kill(entireProcessTree: true); } catch (Exception kx) when (kx is InvalidOperationException or Win32Exception) { }
+            }
+            string o = "", e = "";
+            try
+            {
+                var both = Task.WhenAll(stdout, stderr);
+                if (await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(2), CancellationToken.None)).ConfigureAwait(false) == both)
+                {
+                    o = await stdout.ConfigureAwait(false);
+                    e = await stderr.ConfigureAwait(false);
+                }
+            }
+            catch (IOException) { }
+            ct.ThrowIfCancellationRequested();
+            return new TmanResult(timedOut ? -1 : process.ExitCode, o, e, timedOut, false);
+        }
+    }
+
+    private static async Task<string> ReadBoundedAsync(StreamReader reader)
+    {
+        var sb = new StringBuilder();
+        var buf = new char[8192];
+        int n;
+        while ((n = await reader.ReadAsync(buf.AsMemory()).ConfigureAwait(false)) > 0)
+            if (sb.Length < MaxOutputChars) sb.Append(buf, 0, Math.Min(n, MaxOutputChars - sb.Length));
+        return sb.ToString();
+    }
+}
+
+/// <summary>tman on this daemon's own host.</summary>
+internal sealed class LocalTmanTransport(string machine) : ITmanTransport
+{
+    public string Machine { get; } = machine;
+    public bool ViaSsh => false;
+    public (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs) => (TmanExec.LocalTman, tmanArgs);
+}
+
+/// <summary>tman on a machine reached with the OpenSSH client.</summary>
+internal sealed class SshTmanTransport : ITmanTransport
+{
+    private readonly string _target;
+
+    public SshTmanTransport(string machine, string target)
+    {
+        if (!FleetInventory.IsSshTarget(target)) throw new ArgumentException("not an ssh destination", nameof(target));
+        Machine = machine;
+        _target = target;
+    }
+
+    public string Machine { get; }
+    public bool ViaSsh => true;
+
+    public (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs)
+    {
+        var line = TmanExec.RemoteCommandLine(tmanArgs) ?? throw new ArgumentException("an argument cannot be sent to a remote shell safely");
+        var args = TmanExec.SshOptions();
+        args.Add("--");
+        args.Add(_target);
+        args.Add(line);
+        return (TmanExec.SshClient, args);
+    }
+}
+
+/// <summary>tman in a WSL distro of this Windows host (<c>wsl.exe -d &lt;distro&gt; -- tman …</c>; no shell in between).</summary>
+internal sealed class WslTmanTransport : ITmanTransport
+{
+    private readonly string _distro;
+
+    public WslTmanTransport(string machine, string distro)
+    {
+        if (!FleetInventory.IsName(distro)) throw new ArgumentException("not a distro name", nameof(distro));
+        Machine = machine;
+        _distro = distro;
+    }
+
+    public string Machine { get; }
+    public bool ViaSsh => true; // a wsl.exe failure is the distro not answering, like ssh's 255
+    public (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs) =>
+        ("wsl.exe", ["-d", _distro, "--", "tman", .. tmanArgs]);
+}

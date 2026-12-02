@@ -1,0 +1,58 @@
+// machines.kdl — the fleet ALLOCATION inventory: what each tman surface is FOR.
+//
+// Deployed to ~/.config/fleet/machines.kdl by deploy-fleet-machines.sh. FLEET_MACHINES_FILE overrides
+// the path (tests). Read by fleet-run (bash, runner order), fleetlib.read_inventory (Python tools:
+// fleet-inventory.py, agents-dashboard.py, fleet-agents.py, deploy-tman-config.sh's tman block) and
+// the BeagleTerm daemon (Fleet panel, lease seeding from role "e2e").
+//
+// NOT machines.txt. machines.txt is the ROLLOUT list: the boxes tooling deploys to, one row per
+// physical machine, its kind deciding whether a `<label>-win` surface rides beside it. It has no
+// roles. This file has one entry per tman SURFACE (a WSL distro and the Windows install beside it are
+// two entries naming one `host`), and only it says which surface is the hub, a build runner or an E2E
+// box. Every machines.txt surface appears here (test_fleet_inventory.py checks it); this file may
+// also name surfaces machines.txt does not deploy to.
+//
+// Format (a KDL subset both readers share — keep to it):
+//   machine "<name>" { <key> <value>; ... }     one per surface; <name> is the surface label
+//                                                (`<label>` / `<label>-win`, as in machines.txt)
+//   values are "strings", integers or #true/#false; `//` comments; one nested block only:
+//   user-reserve { cores N; mem "6g" }          (cores may be "25%"; mem "6g" / "512m" / "10%")
+//
+// Keys:
+//   ssh "<alias>"     the ssh target. Every surface carries one, the hub too, so a tool run on any box
+//                     can reach it; a reader decides "this is me" BY ADDRESS (`ssh -G <alias>`'s hostname is
+//                     one of this box's addresses: fleetlib/lib.sh resolve_target), never by hostname alone
+//                     (the hub's hostname is basehub).
+//   local #true       force "this surface is here" (no ssh); for a file written for one box.
+//   role "<r>"        hub | runner | e2e | dev
+//                       hub     the agent hub: agents run here, builds and tests go elsewhere
+//                       runner  a fleet-run build/test runner (needs `fit`)
+//                       e2e     a turn-taking E2E box; BeagleTerm seeds a lease resource from it (`kind`)
+//                       dev     a working machine: agents and tooling, not a runner or an E2E box
+//   fit "cpu"|"mem"   runners: fleet-run sends compiles to fit cpu first, memory-heavy runs to fit mem
+//   kind "<k>"        e2e: the lease kind (bt-e2e --host win-e2e)
+//   host "<h>"        the PHYSICAL machine. Surfaces naming one host share its cores and memory: count
+//                     the hardware once (tman coordinates their admission; dashboards group by it).
+//   os "linux"|"windows"|"macos"
+//   surface "native"|"wsl"
+//   agent-slots N     the `agents` tman queue's slot budget on this surface (concurrent agents).
+//                     Absent: the role default in config/tman/roles.kdl.
+//   user-reserve {…}  cores/memory no queue may book (the user's own use). Absent: the role default.
+//
+// A Windows surface's ssh lands in OpenSSH's default shell (cmd or PowerShell), never bash: a probe
+// sends a bare command line there (fleetlib.run_bare), never a bash script.
+
+machine "basehub" { ssh "basehub"; role "hub";    host "basehub"; os "linux"; surface "native"; agent-slots 4 }
+
+machine "buildhost3"          { ssh "buildhost3";          role "runner"; fit "cpu"; host "buildhost3";    os "linux"; surface "native" }
+machine "basebox"       { ssh "basebox";       role "runner"; fit "mem"; host "basebox"; os "linux"; surface "wsl" }
+
+machine "basebox-win"   { ssh "basebox-win";   role "e2e"; kind "win-e2e"; host "basebox";  os "windows"; surface "native" }
+machine "basebox2-win"  { ssh "basebox2-win";  role "e2e"; kind "win-e2e"; host "basebox2"; os "windows"; surface "native" }
+machine "basebox2"      { ssh "basebox2";      role "dev"; host "basebox2"; os "linux"; surface "wsl" }
+
+machine "buildhost1"          { ssh "buildhost1";          role "dev"; host "buildhost1"; os "linux";   surface "wsl" }
+machine "buildhost1-win"      { ssh "buildhost1-win";      role "dev"; host "buildhost1"; os "windows"; surface "native" }
+
+machine "tablet"     { ssh "tablet";     role "dev"; host "tablet"; os "linux";   surface "wsl" }
+machine "tablet-win" { ssh "tablet-win"; role "dev"; host "tablet"; os "windows"; surface "native" }

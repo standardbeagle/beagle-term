@@ -156,6 +156,26 @@ public sealed class EventSchemaTests
             fleet.OnProcessGone("p4");
         }
 
+        // A reservation in a (fake) tman: waiting, admitted, then cancelled by the user and ended.
+        var launcher = new BeagleTerm.Tests.Fleet.FleetAllocationRpcTests.FakeLauncher();
+        using var alloc = await BeagleTerm.Tests.Fleet.FleetAllocationRpcTests.NewAllocations(launcher);
+        using (var allocating = new BeagleTerm.SessionServer.Fleet.FleetRpcHandler(null, null, new DesktopChangeFeed(), _ => true, _ => "claude",
+            allocations: alloc) { Bus = bus })
+        {
+            var window = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(new MemoryStream()) { AutoFlush = true });
+            Assert.True(window.TryDeclareWindow());
+            using (var doc = JsonDocument.Parse("""{"kind":"build"}"""))
+                await allocating.HandleAsync("fleet.reserve", window, new JsonRpcRequest(2, "fleet.reserve", doc.RootElement.Clone()), CancellationToken.None);
+            var hold = Assert.Single(alloc.Holds.List());
+            launcher.Last().Say("tman: holding 2 cores in default");
+            using (var doc = JsonDocument.Parse($$"""{"allocationId":"{{hold.Id}}","force":"user"}"""))
+                await allocating.HandleAsync("fleet.cancel", window, new JsonRpcRequest(3, "fleet.cancel", doc.RootElement.Clone()), CancellationToken.None);
+        }
+        Assert.Contains(bus.Recent(EventFilter.Everything), e => e.Type == EventTypes.FleetWaiting);
+        Assert.Contains(bus.Recent(EventFilter.Everything), e => e.Type == EventTypes.FleetAdmitted);
+        Assert.Contains(bus.Recent(EventFilter.Everything), e => e.Type == EventTypes.FleetEnded);
+        Assert.Contains(bus.Recent(EventFilter.Everything), e => e.Type == EventTypes.FleetCancelled);
+
         events.AddRange(bus.Recent(EventFilter.Everything));
         Assert.Contains(events, e => e.Type == EventTypes.Custom);
         Assert.Contains(events, e => e.Type == EventTypes.OperationFinished);

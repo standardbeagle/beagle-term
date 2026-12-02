@@ -19,7 +19,8 @@
     "type": {
       "enum": ["process.started", "process.state", "process.exited", "process.turnEnded", "process.notify",
                "message.received", "operation.finished", "desktop.changed", "pane.opened", "pane.closed",
-               "fleet.queued", "fleet.leased", "fleet.released", "custom"]
+               "fleet.queued", "fleet.leased", "fleet.released",
+               "fleet.waiting", "fleet.admitted", "fleet.ended", "fleet.cancelled", "custom"]
     },
     "subject": {
       "type": "object",
@@ -80,6 +81,27 @@
       "target": { "type": "string" }, "state": { "enum": ["queued", "held", "ended"] },
       "holderHost": { "type": "string" }, "holderProcessId": { "type": "string" }, "holderName": { "type": ["string", "null"] },
       "reason": { "type": ["string", "null"] }, "why": { "type": ["string", "null"] } } },
+    "fleet.waiting": { "type": "object", "required": ["allocationId", "machine", "kind", "state"], "properties": {
+      "allocationId": { "type": "string" }, "machine": { "type": "string" }, "kind": { "type": "string" },
+      "state": { "enum": ["waiting", "held", "ended"] }, "queue": { "type": ["string", "null"] },
+      "program": { "type": ["string", "null"] }, "holderHost": { "type": ["string", "null"] },
+      "holderProcessId": { "type": ["string", "null"] }, "position": { "type": ["integer", "null"] },
+      "why": { "type": ["string", "null"] } } },
+    "fleet.admitted": { "type": "object", "required": ["allocationId", "machine", "kind", "state"], "properties": {
+      "allocationId": { "type": "string" }, "machine": { "type": "string" }, "kind": { "type": "string" },
+      "state": { "enum": ["waiting", "held", "ended"] }, "queue": { "type": ["string", "null"] },
+      "program": { "type": ["string", "null"] }, "holderHost": { "type": ["string", "null"] },
+      "holderProcessId": { "type": ["string", "null"] }, "position": { "type": ["integer", "null"] },
+      "why": { "type": ["string", "null"] } } },
+    "fleet.ended": { "type": "object", "required": ["allocationId", "machine", "kind", "state"], "properties": {
+      "allocationId": { "type": "string" }, "machine": { "type": "string" }, "kind": { "type": "string" },
+      "state": { "enum": ["waiting", "held", "ended"] }, "queue": { "type": ["string", "null"] },
+      "program": { "type": ["string", "null"] }, "holderHost": { "type": ["string", "null"] },
+      "holderProcessId": { "type": ["string", "null"] }, "position": { "type": ["integer", "null"] },
+      "why": { "type": ["string", "null"] } } },
+    "fleet.cancelled": { "type": "object", "required": ["allocationId", "machine", "source", "by"], "properties": {
+      "allocationId": { "type": "string" }, "machine": { "type": "string" }, "kind": { "type": ["string", "null"] },
+      "source": { "enum": ["tman", "lease", "beagleterm"] }, "by": { "enum": ["user", "agent"] } } },
     "custom": { "type": "object", "required": ["name", "payload"], "properties": {
       "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:\\-]{0,63}$" },
       "payload": { "type": "object" } } }

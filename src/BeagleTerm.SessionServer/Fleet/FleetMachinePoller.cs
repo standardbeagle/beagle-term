@@ -1,0 +1,198 @@
+using System.Diagnostics;
+using System.ComponentModel;
+
+namespace BeagleTerm.SessionServer.Fleet;
+
+/// <summary>What one machine looked like at its last poll.</summary>
+internal sealed record MachinePoll(
+    string State,                          // ok | stale | unreachable | no-tman | unknown
+    string? Error,
+    DateTimeOffset? PolledAt,
+    TmanQueueReport? Queue,
+    IReadOnlyList<TmanEntry>? Runs,
+    TmanCaps Caps)
+{
+    public static readonly MachinePoll Never = new("unknown", null, null, null, null, TmanCaps.Unknown);
+}
+
+/// <summary>
+/// Polls one machine's tman: <c>tman queue --json</c> and <c>tman ls --json</c>, each a bounded call.
+/// Locally it prefers <c>tman watch --json</c> (a change stream) as its wake-up, and polls on a slow
+/// timer as the safety net; remotely it polls (an SSH-carried watch is optional in the contract and
+/// not done here). A machine that stops answering keeps its last report marked <c>stale</c> for two
+/// intervals, then reads <c>unreachable</c>; one whose shell has no tman reads <c>no-tman</c>.
+/// </summary>
+internal sealed class FleetMachinePoller : IDisposable
+{
+    internal static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(TmanExec.ConnectTimeoutSeconds + 10);
+    internal static readonly TimeSpan CapsEvery = TimeSpan.FromMinutes(5);
+
+    private readonly ITmanTransport _transport;
+    private readonly TimeProvider _time;
+    private readonly TimeSpan _interval;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly SemaphoreSlim _wake = new(0, 1);
+    private readonly object _gate = new();
+    private MachinePoll _last = MachinePoll.Never;
+    private DateTimeOffset _capsAt = DateTimeOffset.MinValue;
+    private bool _holdJson, _holdWait, _watch;
+    private Process? _watcher;
+    private Task? _loop;
+
+    internal static readonly TimeSpan IdleInterval = TimeSpan.FromMinutes(5);
+
+    /// <summary>Whether anyone wants this machine's state now; polled at <see cref="IdleInterval"/> otherwise.</summary>
+    public Func<bool>? Active { get; set; }
+
+    /// <summary>Raised after every poll that changed what this machine reports.</summary>
+    public Action? Changed { get; set; }
+
+    /// <summary>Test seam: how a tman command runs.</summary>
+    internal Func<ITmanTransport, IReadOnlyList<string>, TimeSpan, CancellationToken, Task<TmanResult>> Run { get; set; } = TmanExec.RunAsync;
+
+    public string Machine => _transport.Machine;
+    public ITmanTransport Transport => _transport;
+
+    public FleetMachinePoller(ITmanTransport transport, TimeSpan interval, TimeProvider? time = null)
+    {
+        _transport = transport;
+        _interval = interval;
+        _time = time ?? TimeProvider.System;
+    }
+
+    public MachinePoll Last
+    {
+        get { lock (_gate) return _last; }
+    }
+
+    public void Start() => _loop ??= Task.Run(LoopAsync);
+
+    /// <summary>Asks for a poll now (an admission, a cancel, a watch line).</summary>
+    public void Wake()
+    {
+        try { _wake.Release(); } catch (SemaphoreFullException) { }
+    }
+
+    private async Task LoopAsync()
+    {
+        var ct = _cts.Token;
+        while (!ct.IsCancellationRequested)
+        {
+            try { await PollOnceAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception ex) { ServerLog.Log($"fleet: poll of {Machine} failed: {ex.GetType().Name}"); }
+            if (!_transport.ViaSsh && _watch) EnsureWatcher();
+            var wait = !_transport.ViaSsh && _watcher is not null ? _interval * 6 : _interval;
+            // Nobody looking: a remote machine is asked rarely (a Wake still asks at once).
+            if (Active is { } active && !active()) wait = IdleInterval;
+            try { await _wake.WaitAsync(wait, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+        }
+    }
+
+    /// <summary>One poll: the capability probe when due, then the queue and the runs.</summary>
+    internal async Task<MachinePoll> PollOnceAsync(CancellationToken ct)
+    {
+        var now = _time.GetUtcNow();
+        var queue = await Run(_transport, ["queue", "--json"], CallTimeout, ct).ConfigureAwait(false);
+        var verdict = queue.Verdict(_transport.ViaSsh);
+        MachinePoll next;
+        if (verdict != "ok" || queue.ExitCode != 0)
+        {
+            var prev = Last;
+            var state = verdict == "ok" ? "unreachable" : verdict;
+            var error = verdict switch
+            {
+                "no-tman" => "tman is not installed there",
+                _ when queue.TimedOut => "did not answer in time",
+                _ when queue.StartFailed => "could not be reached",
+                _ => FirstLine(queue.Stderr) ?? $"exit {queue.ExitCode}",
+            };
+            // A machine that answered recently keeps its last report, marked stale, for a while.
+            if (state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < _interval * 3)
+                next = prev with { State = "stale", Error = error };
+            else
+                next = new MachinePoll(state, error, now, null, null, state == "no-tman" ? TmanCaps.NoTman : prev.Caps with { State = state });
+        }
+        else
+        {
+            var report = TmanJson.ParseQueue(queue.Stdout);
+            if (report is null)
+            {
+                next = new MachinePoll("unreachable", "tman answered something that is not its queue report", now, null, null, Last.Caps);
+            }
+            else
+            {
+                if (now - _capsAt > CapsEvery)
+                {
+                    _capsAt = now;
+                    _holdJson = await HelpMentionsAsync(["help", "hold"], "--json", ct).ConfigureAwait(false);
+                    _holdWait = _holdJson && await HelpMentionsAsync(["help", "hold"], "--wait", ct).ConfigureAwait(false);
+                    _watch = !_transport.ViaSsh && await HelpMentionsAsync(["help", "watch"], "watch", ct).ConfigureAwait(false);
+                }
+                var ls = await Run(_transport, ["ls", "--json"], CallTimeout, ct).ConfigureAwait(false);
+                var runs = ls.ExitCode == 0 ? TmanJson.ParseLs(ls.Stdout) : null;
+                next = new MachinePoll("ok", null, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait));
+            }
+        }
+        bool changed;
+        lock (_gate)
+        {
+            changed = !SameContent(_last, next);
+            _last = next;
+        }
+        if (changed) Changed?.Invoke();
+        return next;
+    }
+
+    private async Task<bool> HelpMentionsAsync(IReadOnlyList<string> args, string needle, CancellationToken ct)
+    {
+        var r = await Run(_transport, args, CallTimeout, ct).ConfigureAwait(false);
+        return r.ExitCode == 0 && (r.Stdout + r.Stderr).Contains(needle, StringComparison.Ordinal)
+            && !(r.Stdout + r.Stderr).Contains("unknown command", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Starts <c>tman watch --json</c> once; every line it prints wakes a poll.</summary>
+    private void EnsureWatcher()
+    {
+        if (_watcher is { HasExited: false }) return;
+        _watcher?.Dispose();
+        _watcher = null;
+        var (file, args) = _transport.CommandFor(["watch", "--json"]);
+        var psi = new ProcessStartInfo(file) { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, CreateNoWindow = true };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        try
+        {
+            var p = Process.Start(psi);
+            if (p is null) return;
+            p.OutputDataReceived += (_, e) => { if (e.Data is { } d && TmanJson.WatchRev(d) is not null) Wake(); };
+            p.ErrorDataReceived += (_, _) => { };
+            p.BeginOutputReadLine();
+            p.BeginErrorReadLine();
+            _watcher = p;
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        {
+            _watch = false;
+        }
+    }
+
+    private static string? FirstLine(string s)
+    {
+        var line = s.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
+        return line is null ? null : line.Length > 200 ? line[..200] : line;
+    }
+
+    /// <summary>Whether two polls report the same thing (the time of the poll aside).</summary>
+    private static bool SameContent(MachinePoll a, MachinePoll b) =>
+        a.State == b.State && a.Error == b.Error
+        && System.Text.Json.JsonSerializer.Serialize(new { a.Queue, a.Runs }) == System.Text.Json.JsonSerializer.Serialize(new { b.Queue, b.Runs });
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        try { if (_watcher is { HasExited: false }) _watcher.Kill(entireProcessTree: true); }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
+        _watcher?.Dispose();
+    }
+}

@@ -481,12 +481,38 @@ public sealed class SessionServer : IAsyncDisposable
                 : Path.Combine(_isolatedStateRoot, "fleet-resources.json"));
             table = new Fleet.FleetLeaseTable(resources: file.Load());
         }
+        // Fleet allocation (docs/features/fleet-allocation.md): every production daemon gates agent
+        // terminals on its host's tman; the table's owner also aggregates the fleet. A test daemon
+        // runs none of it — it would spawn tman — and BEAGLE_FLEET=off switches it off.
+        Fleet.FleetAllocations? allocations = null;
+        if (_isolatedStateRoot is null && !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_FLEET"), "off", StringComparison.OrdinalIgnoreCase))
+        {
+            allocations = new Fleet.FleetAllocations(aggregates: table is not null, BeagleTermPaths.FleetMachinesPath)
+            {
+                Leases = () => table?.Leases() ?? [],
+                Resources = () => table?.Resources ?? [],
+                Agents = _processHandler.FleetAgentFacts,
+            };
+            if (table is not null)
+            {
+                // An inventory machine with role "e2e" is a turn-taking box: seed a lease resource of its
+                // kind, keeping every resource the user added by hand (and not saving the seeded ones).
+                var seedFrom = allocations;
+                _ = seedFrom.InventoryLoaded.ContinueWith(_ =>
+                {
+                    foreach (var m in seedFrom.Machines.Where(m => m.Role == "e2e" && m.Kind is not null))
+                        if (!table.Resources.Any(r => string.Equals(r.Name, m.Name, StringComparison.OrdinalIgnoreCase)))
+                            table.AddResource(new Fleet.FleetResource(m.Name, m.Kind!));
+                }, TaskScheduler.Default);
+            }
+        }
         _fleetHandler = new Fleet.FleetRpcHandler(table, file, _desktopHandler.Feed,
-            pid => _processHandler.TryGetLiveProcess(pid, out _), _processHandler.NameOf)
+            pid => _processHandler.TryGetLiveProcess(pid, out _), _processHandler.NameOf, allocations: allocations)
         {
             Bus = _events,
             HolderOf = _processHandler.HolderClientIdOf,
         };
+        _processHandler.Allocations = allocations;
     }
 
     /// <summary>
