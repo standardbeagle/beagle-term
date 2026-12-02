@@ -647,7 +647,27 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _readCts.CancelAfter(TimeSpan.FromSeconds(2));
     }
 
-    public void WriteInput(string base64Data) => WriteBytes(DecodeInput(base64Data));
+    /// <summary>
+    /// Writes input. <paramref name="fromUser"/>: it came from the user's window, so it feeds the
+    /// user's <see cref="Draft"/>; anything else (an agent, a typed message) can only end one.
+    /// </summary>
+    public void WriteInput(string base64Data, bool fromUser = false)
+    {
+        var bytes = DecodeInput(base64Data);
+        WriteBytes(bytes);
+        if (!_pump.HasScreen) return;
+        if (fromUser) Draft.ObserveUser(bytes);
+        else Draft.ObserveOther(bytes);
+    }
+
+    /// <summary>
+    /// The user's unfinished line in this terminal, which a typed send waits for
+    /// (<see cref="UserDraft"/>). Meaningful only for a process with a screen.
+    /// </summary>
+    internal UserDraft Draft { get; private set; } = new();
+
+    /// <summary>Test seam: a draft tracker on a fake clock.</summary>
+    internal void UseDraftForTest(UserDraft draft) => Draft = draft;
 
     /// <summary>The checks that refuse an input before any byte reaches the program.</summary>
     private byte[] DecodeInput(string base64Data)

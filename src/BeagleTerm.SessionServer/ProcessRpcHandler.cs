@@ -1099,6 +1099,29 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         return _provenParent.TryGetValue(targetPid, out var down) && down == callerPid;
     }
 
+    /// <summary>
+    /// How long input that would press Enter waits for the user's unfinished line in that terminal,
+    /// since their last key (<see cref="UserDraft"/>; <c>BEAGLE_DRAFT_WAIT_SECONDS</c>, default 60,
+    /// 0 off). The one setting for every agent path that types into a terminal: <c>process.input</c>
+    /// from a non-window caller and <c>msg.send</c> typed.
+    /// </summary>
+    internal TimeSpan DraftWait { get; set; } =
+        UserDraft.WaitFromSetting(Environment.GetEnvironmentVariable(UserDraft.EnvVar));
+
+    /// <summary>
+    /// Holds input from anyone but the user's window that would submit a line while the user has
+    /// one unfinished in <paramref name="managed"/>. The user's own input is never held.
+    /// </summary>
+    internal Task<DraftWaitResult> WaitForUserDraftAsync(ManagedProcess managed, CancellationToken ct) =>
+        managed.HasScreen ? managed.Draft.WaitAsync(DraftWait, ct) : Task.FromResult(default(DraftWaitResult));
+
+    /// <summary>Whether base64 input presses Enter. Undecodable input is left for WriteInput to refuse.</summary>
+    private static bool SubmitsLine(string base64Data)
+    {
+        try { return UserDraft.Submits(Convert.FromBase64String(base64Data)); }
+        catch (FormatException) { return false; }
+    }
+
     private async Task HandleProcessInput(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -1135,10 +1158,20 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // exactly as any other input — and on a PTY the flag means nothing.
         var turnStart = request.GetParam("turnStart") is { ValueKind: JsonValueKind.True };
 
+        // The user's window types freely, and what it types is their draft. Anyone else's Enter
+        // waits while the user has an unfinished line here, so it does not submit theirs half-typed.
+        var fromUser = client.IsWindow;
+        var draft = default(DraftWaitResult);
+        if (!fromUser && !turnStart && SubmitsLine(data))
+        {
+            try { draft = await WaitForUserDraftAsync(managed, cancellationToken); }
+            catch (OperationCanceledException) { return; }
+        }
+
         try
         {
             if (turnStart) managed.WriteTurnStart(data);
-            else managed.WriteInput(data);
+            else managed.WriteInput(data, fromUser);
         }
         catch (ArgumentException ex)
         {
@@ -1178,7 +1211,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         if (!request.IsNotification)
         {
-            await client.WriteResponseAsync(request.Id, new { processId, written = true },
+            await client.WriteResponseAsync(request.Id, new
+                {
+                    processId,
+                    written = true,
+                    waitedForDraftMs = draft.Held ? (long?)draft.Waited.TotalMilliseconds : null,
+                    draftExpired = draft.Expired ? true : (bool?)null,
+                },
                 cancellationToken);
         }
     }

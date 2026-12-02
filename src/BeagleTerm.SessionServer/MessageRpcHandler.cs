@@ -13,7 +13,8 @@ namespace BeagleTerm.SessionServer;
 /// difference is the point: <b>mailbox</b> queues it in the daemon (<see cref="ProcessMailboxes"/>)
 /// for a reader that asks (<c>msg.recv</c>), and <b>typed</b> writes one sanitised line into the
 /// target's terminal for an agent that only reads its own screen — refused unless that terminal is
-/// idle or waiting on input, so a message never lands in the middle of a running command.
+/// idle or waiting on input, so a message never lands in the middle of a running command, and held
+/// while the user has an unfinished line there (<see cref="UserDraft"/>), so it never lands in theirs.
 /// <c>msg.signal</c>/<c>msg.waitFor</c>/<c>msg.lock</c>/<c>msg.unlock</c> are tmux's <c>wait-for</c>
 /// (<see cref="WaitChannels"/>).
 /// </para>
@@ -189,7 +190,8 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
     };
 
     internal sealed record Delivery(string Address, string ProcessId, bool Delivered, string Mode,
-        string? Reason = null, string? State = null, string? HolderClientId = null);
+        string? Reason = null, string? State = null, string? HolderClientId = null,
+        long? WaitedForDraftMs = null, bool? DraftExpired = null);
 
     // ---- msg.directory ------------------------------------------------------------------------
 
@@ -404,6 +406,24 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
                 return new(peer.Address, peer.Id, false, "typed", "held", state, holder);
         }
 
+        // The user's unfinished line comes first: wait until they submit or clear it, or until the draft
+        // window has passed since their last key (then it goes in anyway, as herdr does: a draft walked
+        // away from must not hold messages forever). Interrupting does not skip this: interrupt is about
+        // a busy program, and the line typed would still land in the middle of the user's. The RPC
+        // heartbeat keeps the sender's silence deadline alive meanwhile (RequestProgress).
+        var draft = await _processes.WaitForUserDraftAsync(peer.Process, ct);
+        long? waitedMs = draft.Held ? (long)draft.Waited.TotalMilliseconds : null;
+        bool? expired = draft.Expired ? true : null;
+        if (draft.Held)
+        {
+            // What the user did meanwhile may have changed the terminal: their Enter started a command.
+            if (peer.Process.CurrentActivity(DateTime.UtcNow)?.State is not { } now)
+                return new(peer.Address, peer.Id, false, "typed", "exited", WaitedForDraftMs: waitedMs);
+            state = now;
+            if (!interrupt && state is not (ActivityClassifier.Idle or ActivityClassifier.NeedsInput))
+                return new(peer.Address, peer.Id, false, "typed", "busy", state, WaitedForDraftMs: waitedMs);
+        }
+
         var line = TypedLine(message, sanitized) + (submit ? "\r" : "");
         try
         {
@@ -412,9 +432,9 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or ObjectDisposedException)
         {
-            return new(peer.Address, peer.Id, false, "typed", "exited");
+            return new(peer.Address, peer.Id, false, "typed", "exited", WaitedForDraftMs: waitedMs);
         }
-        return new(peer.Address, peer.Id, true, "typed", State: state);
+        return new(peer.Address, peer.Id, true, "typed", State: state, WaitedForDraftMs: waitedMs, DraftExpired: expired);
     }
 
     /// <summary>The line typed into a terminal: <c>[from %3 lead | m12 re m9] text</c>.</summary>
