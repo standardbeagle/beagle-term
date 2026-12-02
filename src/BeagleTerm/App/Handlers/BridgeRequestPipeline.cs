@@ -195,6 +195,21 @@ internal static class BridgeRefusals
             && code.GetString() is DeliveryUncertainCode or ProcessExitedCode
                 ? code.GetString() : null;
 
+    /// <summary>
+    /// The <c>code</c> of a spawn the user cancelled while it waited for an agent slot: the daemon
+    /// answers <c>process.spawn</c> with reason <c>slot-cancelled</c> and nothing started
+    /// (docs/features/fleet-allocation.md). The block says so instead of reading it as a failure.
+    /// </summary>
+    public const string SlotCancelledCode = "slot-cancelled";
+
+    /// <summary><see cref="SlotCancelledCode"/> when the daemon's refusal is that one, else null.</summary>
+    public static string? SpawnRefusalCode(JsonRpcError? error)
+        => DataOf(error) is { } data
+            && data.TryGetProperty("reason", out var reason)
+            && reason.ValueKind == JsonValueKind.String
+            && reason.GetString() == SlotCancelledCode
+                ? SlotCancelledCode : null;
+
     /// <summary>The client a refused attach names as the process's live holder, if any.</summary>
     public static string? HolderClientId(JsonRpcError? error)
         => DataOf(error) is { } data

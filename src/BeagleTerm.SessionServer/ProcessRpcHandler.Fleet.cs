@@ -1,0 +1,143 @@
+using System.Text.Json;
+using BeagleTerm.SessionServer.Events;
+using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// The spawn's side of fleet allocation (docs/features/fleet-allocation.md, contract "Enforcement
+/// inside BeagleTerm"). The daemon decides from facts: what program is being started (an agent CLI
+/// it recognises, <see cref="ActivityClassifier.IsAgentProgram"/>) and who is starting it
+/// (<c>launch</c>: <c>operation</c> for <c>beaglectl op start</c>, <c>template</c>, <c>rerun</c> for a
+/// Checks rerun). A command the user types gets no <c>launch</c> and is never wrapped.
+/// </summary>
+internal sealed partial class ProcessRpcHandler
+{
+    /// <summary>Fleet allocation on this daemon; null when off (test daemons, <c>BEAGLE_FLEET=off</c>).</summary>
+    internal FleetAllocations? Allocations { get; set; }
+
+    internal static readonly IReadOnlySet<string> Launchers = new HashSet<string>(StringComparer.Ordinal) { "operation", "template", "rerun" };
+
+    /// <summary>What the fleet decided for one spawn.</summary>
+    internal sealed class FleetAdmission
+    {
+        public static FleetAdmission Plain(string command, string[]? args) => new() { Command = command, Args = args };
+
+        public required string Command { get; init; }
+        public string[]? Args { get; init; }
+        public bool Refused { get; init; }
+        public bool Wrapped { get; init; }
+        public object? Wire { get; init; }
+        internal FleetHold? Slot { get; init; }
+        internal string? WrapToken { get; init; }
+        internal FleetAllocations? Fleet { get; init; }
+
+        public void Bind(string processId)
+        {
+            if (Slot is not null) Fleet?.Holds.Bind(Slot, processId);
+            if (WrapToken is not null) Fleet?.BindWrapped(WrapToken, processId);
+        }
+
+        public void Abandon()
+        {
+            if (Slot is not null) Fleet?.Holds.Release(Slot.Id, "spawn-failed");
+        }
+    }
+
+    /// <summary>
+    /// Takes an agent slot for an agent program (waiting for tman's admission, telling the requesting
+    /// client <c>process.slotWaiting</c> while it waits), or wraps a launcher-started command in
+    /// <c>tman run</c>. Replies with the refusal itself when the wait was cancelled. <c>fleet: false</c>
+    /// on the request opts a spawn out (a restart of something that already holds its slot).
+    /// </summary>
+    private async Task<FleetAdmission> AdmitThroughFleetAsync(ServerClient client, JsonRpcRequest request, string sessionManagerId,
+        string command, string[]? args, IReadOnlyDictionary<string, string>? extraEnv, CancellationToken ct)
+    {
+        var fleet = Allocations;
+        if (fleet is null || request.GetParam("fleet") is { ValueKind: JsonValueKind.False }) return FleetAdmission.Plain(command, args);
+        var program = ActivityClassifier.ProgramName(command)?.ToLowerInvariant();
+        var launch = request.GetStringParam("launch");
+
+        if (ActivityClassifier.IsAgentProgram(program))
+        {
+            var spawner = CallerIdentity.Of(client, request).ProcessId;
+            var parent = extraEnv?.GetValueOrDefault(ReportToEnvVar) is { Length: > 0 } reportTo ? reportTo : spawner;
+            var correlationId = request.GetStringParam("correlationId");
+            var outcome = await fleet.AdmitAgentAsync(program!, EventTypes.Bound(request.GetStringParam("name"), 64) ?? program, parent,
+                holder: null,
+                onWaiting: hold => client.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.slotWaiting", new
+                {
+                    sessionManagerId,
+                    correlationId,
+                    allocationId = hold.Id,
+                    host = fleet.LocalMachine,
+                    queue = hold.BookedQueue,
+                    position = hold.Position,
+                    program, // the program name only, never its arguments
+                }), CancellationToken.None), ct).ConfigureAwait(false);
+            if (!outcome.Start)
+            {
+                // The requesting client may be the one that went: the reply is best effort, never a throw.
+                if (!ct.IsCancellationRequested)
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                        "Cancelled while waiting for an agent slot", new { reason = "slot-cancelled" }, CancellationToken.None);
+                return new FleetAdmission { Command = command, Args = args, Refused = true };
+            }
+            return new FleetAdmission
+            {
+                Command = command,
+                Args = args,
+                Slot = outcome.Hold,
+                Fleet = fleet,
+                Wire = outcome.Hold is { } h
+                    ? new { kind = "agent", allocationId = h.Id, queue = h.BookedQueue, host = fleet.LocalMachine }
+                    : outcome.Note is { } note ? new { kind = "agent", note, host = fleet.LocalMachine } : null,
+            };
+        }
+
+        if (launch is not null && Launchers.Contains(launch))
+        {
+            var token = Guid.NewGuid().ToString("N")[..12];
+            if (fleet.WrapForQueue(command, args, request.GetStringParam("kind"), request.GetStringParam("name"), token) is { } w)
+                return new FleetAdmission
+                {
+                    Command = w.Command,
+                    Args = w.Args,
+                    Wrapped = true,
+                    WrapToken = token,
+                    Fleet = fleet,
+                    Wire = new { kind = w.Kind, queue = w.Queue, host = fleet.LocalMachine, wrapped = true },
+                };
+        }
+        return FleetAdmission.Plain(command, args);
+    }
+
+    /// <summary>The terminals of this daemon running an agent CLI, for the fleet's agents tree.</summary>
+    internal IReadOnlyList<FleetAgentFact> FleetAgentFacts()
+    {
+        var now = DateTime.UtcNow;
+        var list = new List<FleetAgentFact>();
+        foreach (var p in LiveProcesses())
+        {
+            string? activity;
+            try
+            {
+                activity = p.CurrentActivity(now)?.State switch
+                {
+                    ActivityClassifier.NeedsInput => "needs-input",
+                    ActivityClassifier.Working => "working",
+                    ActivityClassifier.Idle => "ready",
+                    _ => null,
+                };
+            }
+            catch (Exception) { activity = null; }
+            var tool = p.DetectedAgent;
+            if (tool is null) continue;
+            list.Add(new FleetAgentFact(p.Id, NameOf(p.Id) ?? tool, tool, activity,
+                _provenParent.GetValueOrDefault(p.Id), _panes.SessionLeaderOf(p.Id), null));
+            if (list.Count >= 512) break;
+        }
+        return list;
+    }
+}

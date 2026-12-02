@@ -46,7 +46,15 @@ param(
     # Point BEAGLE_COPILOT_PATH at the mock Copilot CLI server so the /pilot E2E tests are
     # deterministic and need neither GitHub auth nor network. The Copilot SDK spawns whatever
     # that path names with --headless and connects to it over TCP (mock-copilot.js).
-    [switch]$CopilotMock
+    [switch]$CopilotMock,
+
+    # Point the daemon's fleet allocation at the fake tman (tests/playwright/fixtures/fake-tman) and
+    # the one-machine inventory beside it, so tests/fleet-allocation.spec.ts runs on any box whatever
+    # tman it has. BEAGLE_TMAN names the tman the daemon runs (TmanExec.LocalTman); the fake keeps
+    # its state in BEAGLE_FAKE_TMAN_DIR, per instance, and answers "no tman" (the agent gate then
+    # fails open) until a spec writes its scenario.json. The state is cleared here, so a killed run
+    # cannot leave a full agents queue in front of every later claude spec. Test-only.
+    [switch]$FakeTman
 )
 
 # PSHOME is deliberately NOT set here. The GUI sets it to its own AppContext.BaseDirectory
@@ -118,6 +126,19 @@ if ($env:BEAGLETERM_INSTANCE -eq 'dev') {
         Write-Host "  to   $targetDb" -ForegroundColor Yellow
         Write-Host "  (the original is untouched; delete the copy to take a fresh one next start)" -ForegroundColor Yellow
     }
+}
+
+if ($FakeTman) {
+    $fakeTmanDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../tests/playwright/fixtures/fake-tman'))
+    $env:BEAGLE_TMAN = Join-Path $fakeTmanDir $(if ($IsWindows) { 'tman.cmd' } else { 'tman' })
+    $env:FLEET_MACHINES_FILE = Join-Path $fakeTmanDir 'fleet-machines.e2e.kdl'
+    $fakeTmanState = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../tests/playwright/.fake-tman/$($env:BEAGLETERM_INSTANCE)"))
+    New-Item -ItemType Directory -Force -Path $fakeTmanState | Out-Null
+    foreach ($leftover in 'scenario.json', 'holds', 'ended.json') {
+        Remove-Item -LiteralPath (Join-Path $fakeTmanState $leftover) -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $env:BEAGLE_FAKE_TMAN_DIR = $fakeTmanState
+    Write-Host "Fake tman: $env:BEAGLE_TMAN (state $fakeTmanState), inventory $env:FLEET_MACHINES_FILE" -ForegroundColor Gray
 }
 
 if ($ClaudeMock) {

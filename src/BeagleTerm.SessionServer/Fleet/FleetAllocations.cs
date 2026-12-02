@@ -1,0 +1,421 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer.Fleet;
+
+/// <summary>
+/// Fleet allocation on one daemon (docs/features/fleet-allocation.md). On EVERY daemon: its own
+/// host's tman (a poller), the holds it supervises (<see cref="FleetHolds"/>), the agent-slot gate
+/// in front of agent terminals, and the queue wrap for launcher-started commands. On the daemon that
+/// owns the lease table (the local daemon beside the window) also the aggregator: the inventory's
+/// machines polled, merged into one <c>FleetSnapshot</c> with leases, holds and agent terminals, and
+/// pushed to subscribers as <c>fleet.allocationChanged</c> at most once a second.
+/// </summary>
+internal sealed class FleetAllocations : IDisposable
+{
+    internal static readonly TimeSpan LocalInterval = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan RemoteInterval = TimeSpan.FromSeconds(15);
+    internal static readonly TimeSpan PushEvery = TimeSpan.FromSeconds(1);
+    /// <summary>A daemon that does not aggregate only needs its tman's capabilities for the gate.</summary>
+    internal static readonly TimeSpan IdleLocalInterval = TimeSpan.FromSeconds(60);
+    /// <summary>How long a snapshot read keeps the remote machines polled at full rate.</summary>
+    internal static readonly TimeSpan InterestWindow = TimeSpan.FromMinutes(2);
+    private long _interestTicks;
+
+    /// <summary>Whether a subscriber or a recent read wants the remote machines' state.</summary>
+    private bool Interested => !_subscribers.IsEmpty
+        || _time.GetUtcNow().UtcTicks - Interlocked.Read(ref _interestTicks) < InterestWindow.Ticks;
+
+    private void NoteInterest()
+    {
+        var wasIdle = !Interested;
+        Interlocked.Exchange(ref _interestTicks, _time.GetUtcNow().UtcTicks);
+        if (wasIdle) foreach (var p in _pollers.Values.Distinct()) p.Wake();
+    }
+    internal const string AgentsQueue = "agents";
+
+    private readonly TimeProvider _time;
+    private readonly object _gate = new();
+    // Machine name → its poller. Concurrent: the inventory is read in the background while the gate reads it.
+    private readonly ConcurrentDictionary<string, FleetMachinePoller> _pollers = new(StringComparer.OrdinalIgnoreCase);
+    // The machines the snapshot shows, in inventory order (a renamed local poller keeps its old name above as an alias).
+    private volatile IReadOnlyList<FleetMachineSpec> _specs = [];
+    private readonly ConcurrentDictionary<string, Func<string, Task>> _subscribers = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> _sessions = new(StringComparer.Ordinal); // process id → Claude session id
+    private readonly ConcurrentDictionary<string, string> _wrapped = new(StringComparer.Ordinal);  // btop label → process id
+    private readonly ITimer? _push;
+    private long _rev;
+    private string? _lastContent;
+    private int _dirty;
+    private string? _inventoryProblem;
+    private int _noTmanSaid;
+
+    public FleetHolds Holds { get; }
+
+    /// <summary>The name of this daemon's own machine in the snapshot (its inventory name once the inventory is read).</summary>
+    public string LocalMachine => _localMachine;
+    private volatile string _localMachine;
+
+    /// <summary>Whether this daemon aggregates the fleet (the lease-table owner).</summary>
+    public bool Aggregates { get; }
+
+    /// <summary>Done once the inventory has been read and its machines' pollers made.</summary>
+    internal Task InventoryLoaded { get; }
+
+    /// <summary>Sources of the facts only the server can give; set by it.</summary>
+    internal Func<IReadOnlyList<FleetLeaseView>> Leases { get; set; } = () => [];
+    internal Func<IReadOnlyList<FleetResource>> Resources { get; set; } = () => [];
+    internal Func<IReadOnlyList<FleetAgentFact>> Agents { get; set; } = () => [];
+
+    /// <summary>A hold changed (queued/admitted/position/ended): the bus event; set by the handler.</summary>
+    internal Action<FleetHold, string>? HoldChanged { get; set; }
+
+    /// <summary>Whether the agent gate is on (<c>BEAGLE_FLEET_GATE=off</c> turns it off).</summary>
+    internal bool GateEnabled { get; set; } =
+        !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_FLEET_GATE"), "off", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether launcher-started commands run under <c>tman run</c> (<c>BEAGLE_FLEET_WRAP=off</c> turns it off).</summary>
+    internal bool WrapEnabled { get; set; } =
+        !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_FLEET_WRAP"), "off", StringComparison.OrdinalIgnoreCase);
+
+    private readonly Func<FleetMachineSpec, ITmanTransport?> _transportOf;
+    private readonly bool _startPolling;
+
+    /// <param name="aggregates">True on the lease-table owner.</param>
+    /// <param name="inventoryPath">The machine inventory; null reads none (only this host).</param>
+    /// <param name="startPolling">False for tests that drive polls themselves; the inventory is then read at once.</param>
+    /// <param name="isMe">Whether an ssh destination is this machine; by address when null (<see cref="FleetLocality"/>).</param>
+    public FleetAllocations(bool aggregates, string? inventoryPath, IHoldLauncher? launcher = null,
+        Func<FleetMachineSpec, ITmanTransport?>? transportOf = null, TimeProvider? time = null, bool startPolling = true,
+        string? localName = null, Func<string, bool>? isMe = null)
+    {
+        _time = time ?? TimeProvider.System;
+        Aggregates = aggregates;
+        _startPolling = startPolling;
+        _transportOf = transportOf ?? DefaultTransport;
+        var name = localName ?? FleetInventory.HostOfName(Environment.MachineName);
+        var os = OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux";
+
+        // This host first, at once: the gate needs it before any inventory is read.
+        var self = FleetInventory.Load("", name, os).Machines[0];
+        _localMachine = self.Name;
+        AddPoller(self);
+        _specs = [self];
+
+        Holds = new FleetHolds(launcher ?? new ProcessHoldLauncher(),
+            m => _pollers.TryGetValue(m, out var p) ? p.Transport : null,
+            m => _pollers.TryGetValue(m, out var p) ? p.Last.Caps : TmanCaps.Unknown, _time)
+        {
+            Changed = (h, what) =>
+            {
+                if (what is "admitted" or "ended" && _pollers.TryGetValue(h.Spec.Machine, out var p)) p.Wake();
+                HoldChanged?.Invoke(h, what);
+                MarkDirty();
+            },
+        };
+        if (startPolling) _pollers[self.Name].Start();
+
+        if (aggregates && inventoryPath is not null)
+        {
+            // Off the daemon's start: deciding which entry is this machine runs `ssh -G` and name lookups.
+            void Load() => LoadInventory(inventoryPath, name, os, isMe ?? FleetLocality.ForThisMachine(name));
+            InventoryLoaded = startPolling ? Task.Run(Load) : Task.CompletedTask;
+            if (!startPolling) Load();
+        }
+        else InventoryLoaded = Task.CompletedTask;
+        if (aggregates) _push = _time.CreateTimer(_ => PushIfChanged(), null, PushEvery, PushEvery);
+    }
+
+    private void LoadInventory(string path, string localName, string os, Func<string, bool> isMe)
+    {
+        try
+        {
+            var (machines, problem) = FleetInventory.Load(path, localName, os, isMe);
+            _inventoryProblem = problem;
+            if (problem is not null) ServerLog.Log($"fleet: {problem}");
+            var self = machines.First(m => m.Reach == "local");
+            if (!string.Equals(self.Name, _localMachine, StringComparison.OrdinalIgnoreCase))
+            {
+                // The inventory names this host: its poller answers to that name too, and the old one stays an alias.
+                var existing = _pollers[_localMachine];
+                if (_transportOf(self) is { } transport)
+                {
+                    var renamed = NewPoller(transport, self);
+                    _pollers[self.Name] = renamed;
+                    _pollers[_localMachine] = renamed;
+                    existing.Dispose();
+                    if (_startPolling) renamed.Start();
+                }
+                _localMachine = self.Name;
+            }
+            foreach (var spec in machines)
+            {
+                if (_pollers.ContainsKey(spec.Name)) continue;
+                if (AddPoller(spec) is { } poller && _startPolling) poller.Start();
+            }
+            _specs = machines.Where(m => _pollers.ContainsKey(m.Name)).ToList();
+            MarkDirty();
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"fleet: reading the machine inventory failed: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>The machines the snapshot shows (this host alone until the inventory is read).</summary>
+    internal IReadOnlyList<FleetMachineSpec> Machines => _specs;
+
+    private FleetMachinePoller? AddPoller(FleetMachineSpec spec)
+    {
+        ITmanTransport? transport;
+        try { transport = _transportOf(spec); }
+        catch (ArgumentException) { transport = null; }
+        if (transport is null) return null;
+        var poller = NewPoller(transport, spec);
+        return _pollers.TryAdd(spec.Name, poller) ? poller : null;
+    }
+
+    private FleetMachinePoller NewPoller(ITmanTransport transport, FleetMachineSpec spec)
+    {
+        FleetMachinePoller? poller = null;
+        var interval = spec.Reach != "local" ? RemoteInterval : Aggregates ? LocalInterval : IdleLocalInterval;
+        poller = new FleetMachinePoller(transport, interval, _time)
+        {
+            Active = () => spec.Reach == "local" || Interested,
+            Changed = () =>
+            {
+                if (poller!.Last.Queue is { } report) Holds?.ApplyReport(spec.Name, report);
+                MarkDirty();
+            },
+        };
+        return poller;
+    }
+
+    private static ITmanTransport? DefaultTransport(FleetMachineSpec spec) => spec.Reach switch
+    {
+        "local" => new LocalTmanTransport(spec.Name),
+        "ssh" when spec.Ssh is { } target => new SshTmanTransport(spec.Name, target),
+        "wsl" when spec.Wsl is { } distro && OperatingSystem.IsWindows() => new WslTmanTransport(spec.Name, distro),
+        _ => null,
+    };
+
+    internal FleetMachinePoller? Poller(string machine) => _pollers.GetValueOrDefault(machine);
+    internal IReadOnlyCollection<FleetMachinePoller> Pollers => _pollers.Values.Distinct().ToList();
+
+    /// <summary>Whether a machine is one this daemon can reach.</summary>
+    public bool Knows(string machine) => _pollers.ContainsKey(machine);
+
+    /// <summary>The Claude session a terminal of this daemon reported (via a reservation it made).</summary>
+    public void LearnSession(string processId, string? agentSession)
+    {
+        if (string.IsNullOrEmpty(agentSession) || agentSession.Length > 128 || !TmanExec.IsPlainWord(agentSession)) return;
+        if (_sessions.Count > 4096 && !_sessions.ContainsKey(processId)) return;
+        _sessions[processId] = agentSession;
+        MarkDirty();
+    }
+
+    public string? SessionOf(string processId) => _sessions.GetValueOrDefault(processId);
+
+    public void OnProcessGone(string processId)
+    {
+        _sessions.TryRemove(processId, out _);
+        foreach (var (k, v) in _wrapped) if (v == processId) _wrapped.TryRemove(k, out _);
+        Holds.OnProcessGone(processId);
+        MarkDirty();
+    }
+
+    public void MarkDirty() => Interlocked.Exchange(ref _dirty, 1);
+
+    // ---- the snapshot -----------------------------------------------------------------------------
+
+    /// <summary>The current snapshot; <c>rev</c> moves whenever its content (the clock aside) does.</summary>
+    public FleetSnapshotWire Snapshot()
+    {
+        NoteInterest();
+        lock (_gate) return Current();
+    }
+
+    // Under _gate.
+    private FleetSnapshotWire Current()
+    {
+        var (snap, content) = Build(_rev);
+        if (content != _lastContent)
+        {
+            _rev++;
+            _lastContent = content;
+            Interlocked.Exchange(ref _dirty, 1);
+        }
+        return snap with { Rev = _rev };
+    }
+
+    internal (FleetSnapshotWire Snapshot, string Content) Build(long rev)
+    {
+        var machines = _specs.Where(s => _pollers.ContainsKey(s.Name)).Select(s => (s, _pollers[s.Name].Last)).ToList();
+        var agents = Agents().Select(a => a.AgentSession is null && _sessions.TryGetValue(a.ProcessId, out var s) ? a with { AgentSession = s } : a).ToList();
+        var facts = new FleetFacts(SessionServer.InstanceId, _time.GetUtcNow(), LocalMachine, machines,
+            Aggregates ? Leases() : [], Aggregates ? Resources() : [], Holds.List(), agents,
+            new Dictionary<string, string>(_wrapped), _inventoryProblem);
+        var snap = FleetAggregator.Build(facts, rev);
+        // What changed, without the clock: the poll times and the snapshot's own time move every poll.
+        var content = JsonSerializer.Serialize(snap with
+        {
+            At = 0,
+            Machines = snap.Machines.Select(m => m with { PolledAt = null }).ToList(),
+        }, JsonRpcProtocol.SerializerOptions);
+        return (snap, content);
+    }
+
+    public bool Subscribe(string clientId, Func<string, Task> send)
+    {
+        if (_subscribers.Count >= 64 && !_subscribers.ContainsKey(clientId)) return false;
+        NoteInterest();
+        _subscribers[clientId] = send;
+        return true;
+    }
+
+    public void Unsubscribe(string clientId) => _subscribers.TryRemove(clientId, out _);
+
+    /// <summary>Once a second at most: a new snapshot, when anything in it changed, to every subscriber.</summary>
+    internal void PushIfChanged()
+    {
+        if (Interlocked.Exchange(ref _dirty, 0) == 0 || _subscribers.IsEmpty) return;
+        FleetSnapshotWire snap;
+        lock (_gate)
+        {
+            snap = Current();
+            if (snap.Rev == _pushedRev) return;
+            _pushedRev = snap.Rev;
+        }
+        var line = JsonRpcProtocol.SerializeNotification("fleet.allocationChanged", new { rev = snap.Rev, snapshot = snap });
+        foreach (var (id, send) in _subscribers)
+        {
+            Task sent;
+            try { sent = send(line); }
+            catch (Exception) { _subscribers.TryRemove(id, out _); continue; }
+            _ = sent.ContinueWith(t => { if (t.IsFaulted) _subscribers.TryRemove(id, out _); }, TaskScheduler.Default);
+        }
+    }
+
+    private long _pushedRev;
+
+    // ---- enforcement ------------------------------------------------------------------------------
+
+    /// <summary>What the gate decided for an agent terminal.</summary>
+    internal sealed record GateOutcome(bool Start, FleetHold? Hold, string? Note, string? Refusal);
+
+    /// <summary>
+    /// The agent-slot gate (contract: Enforcement inside BeagleTerm). Takes a hold in this host's
+    /// <c>agents</c> queue BEFORE the agent program starts and waits for tman's admission, telling
+    /// <paramref name="onWaiting"/> its place while it waits. No tman on this host → starts at once
+    /// and says so once (the machine reads <c>no-tman</c>). A hold tman refused (no such queue on an
+    /// older tman, a bad label) also starts at once: the gate must never be what stops the user's
+    /// work. Cancelled — the requesting client went, or the user cancelled the waiting allocation —
+    /// → does not start.
+    /// </summary>
+    public async Task<GateOutcome> AdmitAgentAsync(string program, string? agentLabel, string? parent, FleetHolder? holder,
+        Func<FleetHold, Task>? onWaiting, CancellationToken ct)
+    {
+        if (!GateEnabled) return new GateOutcome(true, null, null, null);
+        var poller = Poller(LocalMachine);
+        if (poller is null) return new GateOutcome(true, null, null, null);
+        var caps = poller.Last.Caps;
+        if (caps.State == "unknown") caps = (await poller.PollOnceAsync(ct).ConfigureAwait(false)).Caps;
+        if (!caps.HasTman)
+        {
+            if (Interlocked.Exchange(ref _noTmanSaid, 1) == 0)
+                ServerLog.Log($"fleet: no tman on {LocalMachine}; agent terminals start without an agent slot");
+            return new GateOutcome(true, null, "no-tman", null);
+        }
+        var spec = new ReserveSpec(LocalMachine, AgentsQueue, "agent", Slots: 1, Holder: holder, Program: program,
+            AgentLabel: agentLabel ?? program, Parent: parent, Reason: "agent terminal");
+        var (hold, error) = Holds.Start(spec);
+        if (hold is null)
+        {
+            ServerLog.Log($"fleet: agent slot for {program} not taken ({error}); starting without one");
+            return new GateOutcome(true, null, error, null);
+        }
+        // Wait for admission, reporting the place in line as it moves (from tman's JSON, else its queue report).
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var reporter = Task.Run(async () =>
+        {
+            int? said = -1;
+            var first = true;
+            // A moment for tman to admit at once: a free slot shows no "waiting" at all.
+            try { await Task.Delay(TimeSpan.FromMilliseconds(750), _time, cts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+            while (!cts.IsCancellationRequested && hold.State == "waiting")
+            {
+                if (!first && poller.Last.Queue is { } report) Holds.ApplyReport(LocalMachine, report);
+                if (onWaiting is not null && (first || hold.Position != said))
+                {
+                    said = hold.Position;
+                    try { await onWaiting(hold).ConfigureAwait(false); } catch (Exception) { /* the client went */ }
+                }
+                first = false;
+                poller.Wake();
+                try { await Task.Delay(TimeSpan.FromSeconds(2), _time, cts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+            }
+        }, CancellationToken.None);
+        bool admitted;
+        try
+        {
+            admitted = await Holds.WaitAdmittedAsync(hold, null, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            Holds.Release(hold.Id, "cancelled");
+            cts.Cancel();
+            return new GateOutcome(false, null, null, "cancelled");
+        }
+        finally { cts.Cancel(); }
+        if (admitted) return new GateOutcome(true, hold, null, null);
+        // Ended before admission: by the user's cancel (fleet.cancel), or refused by tman.
+        if (hold.EndedWhy is "cancelled" or "cancelled-by-user" or "released-by-user" or "released" or "expired" or "holder-exited")
+            return new GateOutcome(false, null, null, "cancelled");
+        ServerLog.Log($"fleet: tman did not admit the agent slot for {program} ({hold.EndedWhy}); starting without one");
+        return new GateOutcome(true, null, hold.EndedWhy, null);
+    }
+
+    /// <summary>
+    /// A launcher-started command (op start, a template run, a Checks rerun) as it runs under tman:
+    /// <c>tman run --label kind=… --label owner=beagleterm --label btop=… -- cmd args</c>, or null to
+    /// run it as given (no tman here, the wrap is off, or the command is already a tman / fleet-run
+    /// booking). The caller binds <paramref name="token"/> to the process after the spawn.
+    /// </summary>
+    public (string Command, string[] Args, string Kind, string? Queue)? WrapForQueue(string command, string[]? args, string? statedKind,
+        string? agentLabel, string? token)
+    {
+        if (!WrapEnabled) return null;
+        var program = ActivityClassifier.ProgramName(command)?.ToLowerInvariant();
+        if (program is null or "tman" or "fleet-run" or "bt-e2e") return null;
+        var caps = Poller(LocalMachine)?.Last.Caps;
+        if (caps is not { HasTman: true }) return null;
+        var kind = statedKind is not null && FleetKinds.All.Contains(statedKind) ? statedKind : FleetKinds.Infer(program, args);
+        var queue = kind is "agent" or "subagent" && caps.Queues.Contains(AgentsQueue) ? AgentsQueue : null;
+        var wrapped = new List<string> { "run" };
+        if (queue is not null) { wrapped.Add("--queue"); wrapped.Add(queue); }
+        wrapped.Add("--label"); wrapped.Add("kind=" + kind);
+        wrapped.Add("--label"); wrapped.Add("owner=beagleterm");
+        if (FleetHolds.Word(agentLabel) is { } a) { wrapped.Add("--label"); wrapped.Add("agent=" + a); }
+        if (FleetHolds.Word(token) is { } t) { wrapped.Add("--label"); wrapped.Add("btop=" + t); }
+        wrapped.Add("--");
+        wrapped.Add(command);
+        if (args is not null) wrapped.AddRange(args);
+        return (TmanExec.LocalTman, wrapped.ToArray(), kind, queue);
+    }
+
+    public void BindWrapped(string token, string processId)
+    {
+        if (_wrapped.Count < 4096) _wrapped[token] = processId;
+        MarkDirty();
+    }
+
+    public void Dispose()
+    {
+        _push?.Dispose();
+        Holds.Dispose();
+        foreach (var p in _pollers.Values.Distinct()) p.Dispose();
+    }
+}

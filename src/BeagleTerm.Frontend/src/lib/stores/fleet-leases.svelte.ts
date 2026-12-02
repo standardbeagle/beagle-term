@@ -48,6 +48,12 @@ export function fleetAge(l: FleetLease, now: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
+/** What the page asks before the user releases a lease: the dock and the Fleet panel say the same. */
+export function leaseReleaseQuestion(l: FleetLease): string {
+  const what = l.state === 'held' ? `${l.resource}` : `its place in line for ${l.target}`;
+  return `Release ${what} from ${fleetHolderLabel(l)}? Whatever it is running there keeps running, but it no longer holds the machine.`;
+}
+
 function createFleetLeaseStore() {
   let leases = $state<FleetLease[]>([]);
   let polling = 0;

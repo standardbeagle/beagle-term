@@ -110,6 +110,16 @@ public static class BeagleTermPaths
     /// </summary>
     public static string ChecksPath => Path.Combine(DataDirectory, "checks.json");
 
+    /// <summary>
+    /// The fleet's machine inventory (docs/features/fleet-allocation.md): <c>~/.config/fleet/machines.kdl</c>,
+    /// owned and deployed by dev-setup and shared with fleet-run, so it is NOT per instance and NOT under
+    /// BeagleTerm's own config root. <c>FLEET_MACHINES_FILE</c> overrides it (tests), as it does for fleet-run.
+    /// </summary>
+    public static string FleetMachinesPath =>
+        Environment.GetEnvironmentVariable("FLEET_MACHINES_FILE") is { Length: > 0 } file
+            ? file
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "fleet", "machines.kdl");
+
     public static string DataDirectoryFor(string? instance, PathSettings settings)
         => InstanceDirectory(settings.Get(PathSetting.Data)?.Value ?? ConfigRoot, instance);
 

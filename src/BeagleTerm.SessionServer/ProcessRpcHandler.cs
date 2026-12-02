@@ -446,14 +446,25 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // restart has to start it in the same place, and the session's cwd may have moved by then.
         cwd ??= templated?.Expanded.Cwd ?? sm.Cwd;
 
+        // Fleet allocation (docs/features/fleet-allocation.md): an agent program waits for an agent slot
+        // in this host's tman BEFORE it starts; a launcher-started command runs under `tman run`.
+        var admission = await AdmitThroughFleetAsync(client, request, sessionManagerId, command, args, extraEnv, cancellationToken);
+        if (admission.Refused) return;
+        var bound = false;
+
         try
         {
             // Every terminal is a tmux pane of its own window (PaneRegistry, FakeTmuxEnvironment).
             var pane = _panes.Allocate();
-            var managed = await sm.SpawnProcessAsync(command, args, cols, rows,
+            var managed = await sm.SpawnProcessAsync(admission.Command, admission.Args, cols, rows,
                 OnProcessExited, cancellationToken, usePty, cwd, extraEnv,
                 tmuxPane: usePty ? PaneRegistry.PaneId(pane) : null, jobControl: jobControl);
-            if (usePty) _panes.Bind(managed.Id, pane, window: pane, title: Title(request) ?? templated?.TitleFor(pane), cwd: cwd);
+            bound = true;
+            admission.Bind(managed.Id);
+            // A title the caller or its template gave wins; a command wrapped in tman is otherwise named
+            // for what it runs, not for the tman in front of it.
+            if (usePty) _panes.Bind(managed.Id, pane, window: pane,
+                title: Title(request) ?? templated?.TitleFor(pane) ?? (admission.Wrapped ? ActivityClassifier.ProgramName(command) : null), cwd: cwd);
             managed.LaunchCwd = cwd;
 
             // Add to global process index for fast lookup
@@ -498,6 +509,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
                         // The agent template it was started from, when it was.
                         template = templated?.Name,
+                        // The agent slot it took or the tman queue it runs in; absent when neither.
+                        fleet = admission.Wire,
                     }, cancellationToken);
                     // WriteLineAsync swallows transport errors and marks the client faulted
                     // instead of throwing, so a "successful" write can still have gone nowhere.
@@ -568,6 +581,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     cancellationToken);
             else
                 RpcErrorScrub.LogFault("process.spawn", ex);
+        }
+        finally
+        {
+            // A slot taken for a program that never started is given back.
+            if (!bound) admission.Abandon();
         }
     }
 

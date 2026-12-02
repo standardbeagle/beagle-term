@@ -65,12 +65,21 @@ internal static class EventTypes
     public const string FleetReleased = "fleet.released";
     /// <summary>A fleet lease is waiting its turn.</summary>
     public const string FleetQueued = "fleet.queued";
+    /// <summary>A tman hold this daemon started (a reservation or an agent slot) is waiting in its queue (<c>Fleet/FleetAllocations</c>).</summary>
+    public const string FleetWaiting = "fleet.waiting";
+    /// <summary>tman admitted such a hold.</summary>
+    public const string FleetAdmitted = "fleet.admitted";
+    /// <summary>Such a hold ended: released, cancelled, its holder exited, it expired, or tman ended it.</summary>
+    public const string FleetEnded = "fleet.ended";
+    /// <summary>A tman run or hold on some machine was cancelled through <c>fleet.cancel</c>.</summary>
+    public const string FleetCancelled = "fleet.cancelled";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         ProcessStarted, ProcessState, ProcessExited, ProcessTurnEnded, ProcessNotify, MessageReceived,
         OperationFinished, DesktopChanged, PaneOpened, PaneClosed, Custom, FleetLeased, FleetReleased, FleetQueued,
         CheckStarted, CheckUpdated, CheckFinished,
+        FleetWaiting, FleetAdmitted, FleetEnded, FleetCancelled,
     };
 
     /// <summary>A text field bounded for the event stream and log: one line, at most <paramref name="max"/> chars.</summary>

@@ -121,9 +121,17 @@ internal static class DispatchOrdering
     /// slow work stalled every new tile in every desktop. Spawns into one manager stay ordered
     /// against each other and against that manager's process list; spawns into different managers
     /// do not wait on each other.
+    /// <para>
+    /// An agent program's spawn is the exception: it may wait in tman's queue for an agent slot for
+    /// as long as the fleet is full (ProcessRpcHandler.Fleet), and on the manager's chain that wait
+    /// would hold every other spawn and list into the same manager. It runs on no chain; the program
+    /// does not exist until it is admitted, so nothing it could be ordered against can see it.
+    /// </para>
     /// </summary>
     private static readonly Policy SpawnInto = (r, _) =>
-        "process-sm:" + (r.GetStringParam("sessionManagerId") ?? "<default>");
+        r.Method == "process.spawn" && ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(r.GetStringParam("command"))?.ToLowerInvariant())
+            ? null
+            : "process-sm:" + (r.GetStringParam("sessionManagerId") ?? "<default>");
 
     /// <summary>
     /// A database connection. DbRpcHandler keeps one SqliteConnection per connectionId and it is
@@ -225,7 +233,10 @@ internal static class DispatchOrdering
         // The fleet's leases: one table under its own lock, no stream to order; a renew long-polls,
         // so it must never queue anything behind it.
         Add(Unordered, "fleet.lease", "fleet.renew", "fleet.release", "fleet.status", "fleet.resources",
-            "fleet.addResource", "fleet.removeResource", "fleet.forwardResult");
+            "fleet.addResource", "fleet.removeResource", "fleet.forwardResult",
+            // Fleet allocation: a snapshot read, a subscription, and holds under FleetHolds' own lock;
+            // a reserve may wait for tman's admission, so it must queue nothing behind it.
+            "fleet.allocation", "fleet.subscribe", "fleet.unsubscribe", "fleet.reserve", "fleet.unreserve", "fleet.cancel");
         Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel", "operation.subscribe",
             // Stateless label on a process: must not queue behind that process's own input chain.
             "process.reportActivity", "process.listActivity", "process.preview", "process.settleOutcome",

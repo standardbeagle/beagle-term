@@ -182,6 +182,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                         && p.TryGetProperty("subscriptionId", out var fsub) && fsub.GetString() == FleetSubscriptionId:
                     OnFleetEvent();
                     break;
+                case "fleet.allocationChanged" when (host is null || host == LocalKey) && e.Params is { ValueKind: JsonValueKind.Object } p:
+                    OnFleetAllocationChanged(p.Clone());
+                    break;
             }
         }
         catch (Exception ex)

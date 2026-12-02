@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"time"
 )
 
@@ -99,6 +100,101 @@ func fleetMCPTools() []mcpTool {
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				return own(s, func(c *Client) (string, error) {
 					r, err := c.Call("fleet.status", map[string]any{})
+					return string(r), err
+				})
+			},
+		},
+		{
+			Name: "fleet_allocation",
+			Description: "What every machine in the fleet is running: each machine's tman queues (budget, booked, free, waiting), " +
+				"every allocation (tman runs, holds BeagleTerm took for agent terminals and subagents, reservations, leases) with its " +
+				"owner and the actions you may take on it, the agents tree, and physical hosts. Check it before starting heavy work.",
+			InputSchema: noHost(map[string]map[string]any{}),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return own(s, func(c *Client) (string, error) {
+					r, err := c.Call("fleet.allocation", map[string]any{})
+					return string(r), err
+				})
+			},
+		},
+		{
+			Name: "fleet_reserve",
+			Description: "Book capacity in a machine's tman for this terminal (default: this host) before heavy work - a kind " +
+				"(agent, subagent, build, test, e2e, review, lint, other) and optionally cores / mem_mb / slots. Waits up to " +
+				"wait_seconds for tman to admit it; the reply's allocation.state says held or waiting. It ends on fleet_unreserve, " +
+				"when this terminal exits, or when the user cancels it.",
+			InputSchema: noHost(map[string]map[string]any{
+				"kind":         str("What the capacity is for: agent, subagent, build, test, e2e, review, lint or other."),
+				"machine":      str("The machine (see fleet_allocation); omit for this host."),
+				"queue":        str("A tman queue on that machine; omit for the kind's default."),
+				"cores":        num("Cores to book."),
+				"mem_mb":       num("Memory to book, in MB."),
+				"slots":        num("Slots to book in a queue that budgets slots."),
+				"reason":       str("What you need it for, shown to the user."),
+				"wait_seconds": num("How long to wait for admission (0-600, default 0 = do not wait)."),
+			}, "kind"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return own(s, func(c *Client) (string, error) {
+					p := map[string]any{"kind": strArg(a, "kind")}
+					for _, k := range []string{"machine", "queue", "reason"} {
+						if v := strArg(a, k); v != "" {
+							p[k] = v
+						}
+					}
+					if v := numArg(a, "cores", 0); v > 0 {
+						p["cores"] = v
+					}
+					if v := numArg(a, "mem_mb", 0); v > 0 {
+						p["memMb"] = int64(v)
+					}
+					if v := numArg(a, "slots", 0); v > 0 {
+						p["slots"] = int(v)
+					}
+					if session := os.Getenv("CLAUDE_CODE_SESSION_ID"); session != "" {
+						p["agentSession"] = session
+					}
+					if wait := min(max(numArg(a, "wait_seconds", 0), 0), 600); wait > 0 {
+						p["wait"] = true
+						p["waitMs"] = int64(wait * 1000)
+					}
+					r, err := c.Call("fleet.reserve", p)
+					return string(r), err
+				})
+			},
+		},
+		{
+			Name:        "fleet_unreserve",
+			Description: "End a reservation this terminal made (omit allocation_id for all of them). Release as soon as the work is done.",
+			InputSchema: noHost(map[string]map[string]any{"allocation_id": str("The reservation; omit for all of this terminal's.")}),
+			Annotations: destructive,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return own(s, func(c *Client) (string, error) {
+					p := map[string]any{"all": true}
+					if id := strArg(a, "allocation_id"); id != "" {
+						p = map[string]any{"allocationId": id}
+					}
+					r, err := c.Call("fleet.unreserve", p)
+					return string(r), err
+				})
+			},
+		},
+		{
+			Name: "fleet_cancel",
+			Description: "End an allocation this terminal or its agent session owns - a hold, a tman run, a lease (ids from fleet_allocation). " +
+				"Another agent's allocation is refused; only the user, from the window, may cancel anyone's.",
+			InputSchema: noHost(map[string]map[string]any{
+				"allocation_id": str("The allocation's id."),
+				"machine":       str("Its machine, when the id came from a tman run."),
+			}, "allocation_id"),
+			Annotations: destructive,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return own(s, func(c *Client) (string, error) {
+					p := map[string]any{"allocationId": strArg(a, "allocation_id")}
+					if m := strArg(a, "machine"); m != "" {
+						p["machine"] = m
+					}
+					r, err := c.Call("fleet.cancel", p)
 					return string(r), err
 				})
 			},

@@ -36,7 +36,7 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// is reduced to a reason from this set, never the window's or the owner's own words.
 /// </para>
 /// </summary>
-internal sealed class FleetRpcHandler : RpcHandlerBase, IDisposable
+internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
 {
     internal const int MaxPendingForwards = 64;
     internal const int MaxIdChars = 128;
@@ -62,10 +62,22 @@ internal sealed class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["window-gone"] = "The BeagleTerm window closed before answering",
         ["unreachable"] = "The computer running the BeagleTerm window could not be reached",
         ["failed"] = "The fleet request failed",
+        ["force-required"] = "That is not yours: cancelling it from the window needs the user's confirmation (force: \"user\")",
+        ["no-tman"] = "tman is not installed on that machine, so nothing can be booked there",
+        ["not-here"] = "This daemon does not aggregate the fleet; the daemon beside the BeagleTerm window does",
+        ["refused"] = "tman refused the reservation",
+        ["cancelled"] = "The reservation was cancelled before its turn came",
     };
 
     /// <summary>The fields a forwarded request may carry; anything else (a token, an onBehalfOf, force) stays here.</summary>
-    private static readonly string[] ForwardFields = ["target", "reason", "ttlMs", "waitMs", "leaseId", "all", "name", "kind", "capacity"];
+    private static readonly string[] ForwardFields = ["target", "reason", "ttlMs", "waitMs", "leaseId", "all", "name", "kind", "capacity",
+        "machine", "allocationId", "queue", "cores", "memMb", "slots", "wait", "agentSession", "agentLabel", "parent"];
+
+    /// <summary>The longest a reservation waits inside one request (heartbeats keep the request alive meanwhile).</summary>
+    internal static readonly TimeSpan MaxReserveWait = TimeSpan.FromHours(1);
+
+    /// <summary>The longest a reservation forwarded through the window waits in one request: inside the window's relay budget.</summary>
+    internal static readonly TimeSpan MaxForwardedReserveWait = TimeSpan.FromSeconds(80);
 
     private readonly FleetLeaseTable? _table;
     private readonly FleetResourceFile? _file;
@@ -78,6 +90,8 @@ internal sealed class FleetRpcHandler : RpcHandlerBase, IDisposable
     private readonly object _saveGate = new();
     // Remote mode: the leases this daemon forwarded for each of its processes, so their exit releases them.
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _forwarded = new(StringComparer.Ordinal);
+    // Remote mode: the processes holding a reservation made through the window, so their exit ends it.
+    private readonly ConcurrentDictionary<string, byte> _forwardedReserves = new(StringComparer.Ordinal);
 
     /// <summary>The event stream; set by the server.</summary>
     internal EventBus? Bus { get; set; }
@@ -90,12 +104,17 @@ internal sealed class FleetRpcHandler : RpcHandlerBase, IDisposable
 
     internal FleetLeaseTable? Table => _table;
 
+    /// <summary>Fleet allocation on this daemon (holds, the agent gate; the aggregator on the owner). Null when not wired.</summary>
+    internal FleetAllocations? Allocations { get; }
+
     /// <param name="table">The lease table on the owning (local) daemon; null on every other.</param>
     /// <param name="file">Where the table's resources persist; null keeps them in memory (tests).</param>
     public FleetRpcHandler(FleetLeaseTable? table, FleetResourceFile? file, DesktopChangeFeed feed,
-        Func<string, bool> isLive, Func<string, string?> nameOf, TimeProvider? time = null)
+        Func<string, bool> isLive, Func<string, string?> nameOf, TimeProvider? time = null, FleetAllocations? allocations = null)
     {
         _table = table;
+        Allocations = allocations;
+        if (allocations is not null) allocations.HoldChanged = AnnounceHold;
         _file = file;
         _feed = feed;
         _isLive = isLive;
@@ -115,12 +134,35 @@ internal sealed class FleetRpcHandler : RpcHandlerBase, IDisposable
         Register("fleet.addResource", (c, r, ct) => Route(c, r, "fleet.addResource", needsHolder: false, ct));
         Register("fleet.removeResource", (c, r, ct) => Route(c, r, "fleet.removeResource", needsHolder: false, ct));
         Register("fleet.forwardResult", HandleForwardResult);
+        Register("fleet.allocation", (c, r, ct) => RouteAllocation(c, r, "fleet.allocation", ct));
+        Register("fleet.subscribe", (c, r, ct) => RouteAllocation(c, r, "fleet.subscribe", ct));
+        Register("fleet.unsubscribe", (c, r, ct) => RouteAllocation(c, r, "fleet.unsubscribe", ct));
+        Register("fleet.reserve", (c, r, ct) => RouteAllocation(c, r, "fleet.reserve", ct));
+        Register("fleet.unreserve", (c, r, ct) => RouteAllocation(c, r, "fleet.unreserve", ct));
+        Register("fleet.cancel", (c, r, ct) => RouteAllocation(c, r, "fleet.cancel", ct));
     }
 
-    public void Dispose() => _sweep?.Dispose();
+    public void Dispose()
+    {
+        _sweep?.Dispose();
+        Allocations?.Dispose();
+    }
 
-    /// <summary>A window that disconnects fails the forwards it was handed.</summary>
-    public void CleanupClient(string clientId) => _forwards.ForgetWindow(clientId);
+    /// <summary>
+    /// A client that disconnects: a window fails the forwards it was handed and ends the
+    /// reservations it made as the user; a subscriber stops getting snapshots.
+    /// </summary>
+    public void CleanupClient(string clientId)
+    {
+        _forwards.ForgetWindow(clientId);
+        Allocations?.Unsubscribe(clientId);
+        Allocations?.Holds.ReleaseHolder(WindowHolder(clientId), "window-closed");
+    }
+
+    /// <summary>The holder of a reservation the user made from a window: that window's connection.</summary>
+    internal static FleetHolder WindowHolder(string clientId) => new(WindowHost, clientId, "user");
+
+    internal const string WindowHost = "window";
 
     /// <summary>
     /// A process of THIS daemon left its index. On the owner its leases end now; elsewhere the leases
@@ -129,10 +171,21 @@ internal sealed class FleetRpcHandler : RpcHandlerBase, IDisposable
     /// </summary>
     internal void OnProcessGone(string processId)
     {
+        Allocations?.OnProcessGone(processId);
         if (_table is not null)
         {
             _table.ReleaseHolder(new FleetHolder(FleetHolder.LocalHost, processId, null), "holder-exited");
             return;
+        }
+        if (_forwardedReserves.TryRemove(processId, out _))
+        {
+            _ = Task.Run(async () =>
+            {
+                var answer = await ForwardAsync("fleet.unreserve", new JsonObject { ["all"] = true }, processId, null,
+                    ForwardTimeout, CancellationToken.None).ConfigureAwait(false);
+                if (answer is not { Ok: true })
+                    ServerLog.Log($"fleet: unreserve for exited {processId} not delivered ({answer?.Reason ?? "no-window"}); it ends by its TTL");
+            });
         }
         if (!_forwarded.TryRemove(processId, out _)) return;
         _ = Task.Run(async () =>
@@ -161,20 +214,28 @@ internal sealed class FleetRpcHandler : RpcHandlerBase, IDisposable
             return;
         }
 
-        // Not the owner: prove the caller here, then hand it to a window.
+        await ForwardFromHereAsync(client, request, method, needsHolder, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Not the owner: prove the caller here, then hand the request to a window to perform on the owner.</summary>
+    private async Task ForwardFromHereAsync(ServerClient client, JsonRpcRequest request, string method, bool needsHolder, CancellationToken ct)
+    {
         var callerPid = CallerIdentity.Of(client, request).ProcessId;
         if (callerPid is not null && !_isLive(callerPid)) callerPid = null;
         if (needsHolder && callerPid is null) { await FailAsync(client, request, "no-identity", ct); return; }
-        if (method == "fleet.release" && callerPid is null) { await FailAsync(client, request, "no-identity", ct); return; }
+        if (method is "fleet.release" or "fleet.unreserve" or "fleet.cancel" && callerPid is null) { await FailAsync(client, request, "no-identity", ct); return; }
 
         var args = new JsonObject();
         foreach (var f in ForwardFields)
             if (request.GetParam(f) is { } v && v.ValueKind != JsonValueKind.Null) args[f] = JsonNode.Parse(v.GetRawText());
-        var timeout = ForwardTimeout + (WaitOf(request) ?? TimeSpan.Zero);
+        var wait = method == "fleet.reserve" ? ReserveWaitOf(request, MaxForwardedReserveWait) : WaitOf(request);
+        if (method == "fleet.reserve" && wait is { } w) args["waitMs"] = (long)w.TotalMilliseconds;
+        var timeout = ForwardTimeout + (wait ?? TimeSpan.Zero);
         var answer = await ForwardAsync(method, args, callerPid, callerPid is null ? null : _nameOf(callerPid), timeout, ct).ConfigureAwait(false);
         if (answer is null) { await FailAsync(client, request, "no-window", ct); return; }
         if (!answer.Ok) { await FailAsync(client, request, ReasonOrFailed(answer.Reason), ct); return; }
         if (callerPid is not null) Track(callerPid, method, args, answer.Result);
+        if (callerPid is not null && method == "fleet.reserve") _forwardedReserves[callerPid] = 0;
         await client.ReplyAsync(request, answer.Result, ct).ConfigureAwait(false);
     }
 

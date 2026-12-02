@@ -36,6 +36,8 @@ Producers emit where the fact is already known; none of them polls for it:
 | `pane.opened` / `pane.closed` | `PaneRegistry.Changed` | `window`, `title` |
 | `fleet.queued` / `fleet.leased` / `fleet.released` | `FleetRpcHandler.Announce`, on the daemon that owns the lease table ([fleet-leases.md](fleet-leases.md)) | `leaseId`, `resource`, `kind`, `target`, `state`, `holderHost`, `holderProcessId`, `holderName`, `reason` (bounded), `why` (`released`, `released-by-user`, `expired`, `holder-exited`) |
 | `check.started` / `check.updated` / `check.finished` | `CheckRpcHandler.OnChanged`, for every change the check store makes ([checks.md](checks.md)); `updated` is throttled | `checkId`, `kind` (`build`/`test`/`lint`), `tool`, `state`, `repoRoot`, `errors`, `warnings`, `passed`, `failed`, `skipped`, `durationMs` — never the command line |
+| `fleet.waiting` / `fleet.admitted` / `fleet.ended` | `FleetRpcHandler.AnnounceHold`, on the daemon that supervises the hold — an agent slot, a subagent or a reservation in a host's tman ([fleet-allocation.md](fleet-allocation.md)) | `allocationId`, `machine`, `kind`, `state` (`waiting`, `held`, `ended`), `queue`, `program` (the name only, never its arguments), `holderHost`, `holderProcessId`, `position`, `why` |
+| `fleet.cancelled` | `FleetRpcHandler.AnnounceCancel`, when `fleet.cancel` ends an allocation | `allocationId`, `machine`, `source` (`tman`, `lease`, `beagleterm`), `by` (`user`, `agent`), `kind` |
 | `custom` | `events.emit` | `name`, `payload` |
 
 **Events never carry terminal output, message text or command arguments.** They are written to a log,

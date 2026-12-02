@@ -360,6 +360,24 @@ describe('an inline PTY spawn in flight', () => {
     expect(block.outputs).toContainEqual({ type: 'error', message: 'no such command' });
   });
 
+  it('a spawn whose agent-slot wait the user cancelled ends with a note, not an error, and files nothing to come back to', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('claude', { args: [] })!;
+    const failed = vi.fn();
+    const unsubscribe = desktopStore.onInlineSpawnFailed(executionId, failed);
+    desktopStore.registerInlineSpawn(executionId, 'corr-1', { command: 'C:\\tools\\claude.exe', cols: 80, rows: 24 });
+
+    emit('process:error', { correlationId: 'corr-1', code: 'slot-cancelled', error: 'Cancelled while waiting for an agent slot' });
+
+    expect(desktopStore.getPendingInlineSpawn(executionId)).toBeUndefined();
+    const block = desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
+    expect(block.endTime).toBeDefined();
+    expect(block.outputs).toContainEqual({ type: 'info', message: 'Cancelled while waiting for an agent slot; claude did not start' });
+    expect(block.outputs.some((o) => o.type === 'error')).toBe(false);
+    expect(failed).toHaveBeenCalledOnce();
+    unsubscribe();
+  });
+
   it('a Stop pressed while the spawn is out waits for it, and kills the process the moment it is bound', () => {
     // It used to call the block unreachable and offer Dismiss at once; the terminal then came up
     // and ran on, still bound to a block the user had asked to stop.

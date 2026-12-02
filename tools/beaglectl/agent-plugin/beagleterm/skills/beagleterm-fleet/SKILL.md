@@ -1,6 +1,6 @@
 ---
 name: beagleterm-fleet
-description: Take turns on shared machines with other agents - beaglectl fleet lease waits for a named machine or the first free one of a kind (the Windows E2E boxes, a mac), holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what and who is waiting; also the fleet_lease, fleet_renew, fleet_release and fleet_status MCP tools. Use when you are about to run E2E or anything else on a machine other agents also use, before touching basebox-win or basebox2-win, or when a shared box seems busy or broken by someone else's run.
+description: Take turns on shared machines with other agents - beaglectl fleet lease waits for a named machine or the first free one of a kind (the Windows E2E boxes, a mac), holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what and who is waiting; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_reserve, fleet_unreserve and fleet_cancel MCP tools. Use when you are about to run E2E, a build or anything heavy on a machine other agents also use, before touching basebox-win or basebox2-win, or when a shared box seems busy or broken by someone else's run.
 ---
 
 # Fleet leases
@@ -57,7 +57,37 @@ queued one with its `lease_id` - call `fleet_lease` again with it within 2 minut
 place), `fleet_renew`, `fleet_release` and `fleet_status`. An MCP lease is held for hold_minutes;
 renew it or release it.
 
+## What every machine is running: allocation
+
+Each machine's `tman` books its cores, memory and slots. BeagleTerm reads every machine in the
+fleet inventory and shows one picture: the machines and their queues, every run and hold, who owns
+it, and the agents tree. Look before starting heavy work:
+
+    beaglectl fleet top             # table; --watch to follow it, --json for the snapshot
+
+An agent terminal (claude, codex, ...) started in BeagleTerm waits for a slot in its host's
+`agents` queue before the program starts; the tile says it is waiting and the user can cancel it.
+Commands started with `beaglectl op start` run under `tman run` where the host has tman.
+
+Book capacity for this terminal before something heavy that tman does not run for you:
+
+    beaglectl fleet reserve --kind build --cores 4 --mem 4G --wait --timeout 10m
+    beaglectl fleet unreserve        # all of this terminal's reservations, or one by id
+
+A reservation ends on `beaglectl fleet unreserve`, when this terminal exits, or when the user
+cancels it from the window. `beaglectl fleet cancel <id>` ends an allocation this terminal (or its
+agent session) owns; another agent's is refused - only the user may cancel anyone's.
+
+MCP tools: `fleet_allocation` (the snapshot), `fleet_reserve` (kind, machine, cores, mem_mb, slots,
+wait_seconds), `fleet_unreserve` and `fleet_cancel`.
+
+Subagents: with `BEAGLE_FLEET_SUBAGENTS=1` set, the beagleterm plugin's hooks take a subagent slot
+before each Agent/Task call and give it back when the subagent stops. Off by default.
+
 ## When it refuses
+
+- *force-required* / *not yours*: the allocation belongs to another terminal or agent; leave it.
+- *no-tman*: that machine has no tman, so there is nothing to reserve there.
 
 - *not a BeagleTerm terminal*: run it inside the terminal that will hold the lease.
 - *no window is attached*: a WSL/SSH lease needs the BeagleTerm window open; there is no table

@@ -1,0 +1,136 @@
+# Fleet allocation
+
+Every machine of the fleet runs `tman`, which books cores, memory and slots per queue. BeagleTerm
+shows one picture of all of them — machines, queues, every run and hold with its owner, the agents
+tree, physical hosts — and enforces the one booking only it can: an **agent slot** in front of every
+agent terminal. It extends [fleet-leases.md](fleet-leases.md) (turns on whole machines); a lease is
+one kind of allocation in the snapshot, not a parallel system.
+
+| Piece | Where |
+|---|---|
+| Inventory (`machines.kdl`, dev-setup's) | `Fleet/FleetInventory.cs`, path `BeagleTermPaths.FleetMachinesPath` (`FLEET_MACHINES_FILE`, else `~/.config/fleet/machines.kdl`) |
+| "Is this entry me?" (by address) | `FleetLocality` in `FleetInventory.cs` |
+| Running tman (local, ssh, wsl.exe) | `Fleet/TmanExec.cs` |
+| tman JSON (queue, ls, hold lines, watch) | `Fleet/TmanJson.cs` |
+| Polling one machine | `Fleet/FleetMachinePoller.cs` |
+| Holds BeagleTerm supervises | `Fleet/FleetHolds.cs` |
+| Snapshot (pure) | `Fleet/FleetAggregator.cs` |
+| Per-daemon owner, gate, wrap, push | `Fleet/FleetAllocations.cs` |
+| RPCs | `Fleet/FleetRpcHandler.Allocation.cs` |
+| Spawn gate and queue wrap | `ProcessRpcHandler.Fleet.cs` |
+| Window relay | `FleetMessageHandler` (`fleet:allocation`, `fleet:cancel`, `fleet:reserve`, `fleet:unreserve`), `DaemonDesktopBackend.Fleet.cs` (`fleet:allocationChanged`) |
+| CLI, MCP, hooks | `tools/beaglectl/fleet_alloc.go`, `fleet_mcp.go`, `agent-plugin/beagleterm/hooks/hooks.json` |
+
+## Who does what
+
+- **Every daemon** polls its own host's tman, supervises the holds it took, gates its agent
+  terminals and wraps launcher-started commands.
+- **The local daemon** (the lease-table owner) also reads the inventory, polls every machine in it,
+  and builds the snapshot. A WSL/SSH daemon forwards `fleet.allocation`, `fleet.cancel` and a reserve
+  on another machine through the window, exactly as it forwards a lease.
+- The GUI and beaglectl pass facts; the daemon decides (who may cancel, when force is needed, whether
+  a spawn is gated or wrapped).
+
+## Reaching a machine
+
+| Inventory entry | How | Notes |
+|---|---|---|
+| this machine | `tman …` | `BEAGLE_TMAN` overrides the binary |
+| `ssh "<target>"` | `ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o LogLevel=ERROR -- <target> "tman …"` | never writes known_hosts; `BEAGLETERM_SSH_KNOWN_HOSTS` points it at another file; the remote line is plain words or double-quoted text, so cmd, PowerShell and sh read it alike |
+| `wsl "<distro>"` (BeagleTerm extension) | `wsl.exe -d <distro> -- tman …` | Windows only |
+
+Each call is bounded (connect 5s + 10s) and its output capped at 4 MB. Exit 255 or a timeout reads
+**unreachable** (stale for three intervals first, keeping the last report); exit 127/9009 or a shell
+saying the command is not found reads **no-tman**.
+
+**"Is this entry me" is decided by address**, as dev-setup's `resolve_target`: the entry is local
+when `local #true`, when its name is this machine's, or when the hostname `ssh -G <alias>` resolves
+to is this machine's name or one of its interface (or loopback) addresses. A hostname alone never
+decides — the hub's hostname is not its label. `FLEET_LOCAL_MACHINE=<name>` forces it. This runs in
+the background after start-up; until it lands, the daemon polls itself under its machine name.
+
+Polling: the local machine every 5s (60s on a daemon that does not aggregate), with `tman watch
+--json` as the wake-up where tman has it; remote machines every 15s while someone is looking (a
+subscriber, or a snapshot read in the last two minutes) and every 5 minutes otherwise. Capabilities
+(`hold --json`, `hold --wait`, `watch`, slot budgets) are re-probed every 5 minutes.
+
+## The snapshot
+
+`fleet.allocation` answers the snapshot itself; `fleet.subscribe` answers `{rev, snapshot}` and then
+pushes `fleet.allocationChanged {rev, snapshot}` at most once a second when the content (clock aside)
+changed. `rev` is monotonic per daemon process; `instanceId` says which process. Timestamps are epoch
+ms. Fields: `hosts [{name, cores, memMb, userReserve, surfaces}]`; `machines [{name, role, reach,
+state, error, polledAt, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
+leases}]`; `allocations [{id, machine, queue, kind, state, name, program, labels, agentSession,
+agentLabel, parent, owner, cores, memMb, slots, queuedAt, admittedAt, position, source, tmanId,
+reason, actions}]`; `agents`. `host` is the physical host's name: a Windows box and its WSL distro
+are one host with two surfaces. `userReserve` is absolute (a percentage in the inventory is resolved
+against capacity). `program` is a program NAME, never its arguments (they can carry tokens).
+
+`actions` (`cancel`, `unreserve`) is what the asker may do, from the daemon's rules: the window may
+cancel anything; a terminal may act on what it owns (owner process, or its Claude session). A lease's
+id is its lease id and it is cancelled with `fleet:release`.
+
+## Enforcement
+
+- **Agent slot.** A `process.spawn` whose program is an agent CLI (`ActivityClassifier.IsAgentProgram`)
+  takes a hold in this host's `agents` queue (`--slots 1` where the queue budgets slots, else a
+  cores/mem default) BEFORE the program starts. While it waits the requesting client gets
+  `process.slotWaiting {sessionManagerId, correlationId, allocationId, host, queue, position, program}`
+  (GUI: `process:slotWaiting`). Cancelling it (`fleet.cancel`, or the client going) answers the spawn
+  with reason `slot-cancelled` and nothing starts. The spawn runs on no dispatch chain, so a wait
+  holds nothing else. The hold is bound to the process and released when it exits.
+  The window shows the wait on the terminal's block in place of its "Waiting for … to draw" strip:
+  "Waiting for an agent slot · 2nd in line on <host>", a StateRing (`working` while its place
+  moves, `stalled` once it has sat still past the usual quiet limit) and Cancel (`SlotWaitStrip`,
+  kept by spawn correlation id in `slot-waits.svelte.ts` so a desktop switch keeps it). Cancel
+  sends `fleet:cancel {allocationId, machine, sessionManagerId, force: "user"}`; the GUI relays it
+  to the daemon that owns that session manager (that daemon holds the hold, a WSL or SSH one
+  included), and relays the spawn's refusal as `process:error {code: "slot-cancelled"}`, on which
+  the desktop store ends the block with a note ("… claude did not start", an info output and an
+  end the user caused, not a failed start). In the snapshot that wait
+  is an allocation owned by `{host: <this machine>, name: <program>}` until the terminal starts.
+- **Fail open.** No tman → starts at once (`no-tman`, said once in the log). tman refuses the hold
+  (an older tman with no `agents` queue, a bad label) → starts at once. The gate never stops work.
+- **Queue wrap.** A spawn whose caller says `launch: operation|template|rerun` (beaglectl `op start`
+  sends `operation`) runs as `tman run [--queue q] --label kind=<kind> --label owner=beagleterm
+  --label btop=<token> -- cmd args` where the host has tman. The kind is the caller's, else inferred
+  (`FleetKinds.Infer`). tman, fleet-run and bt-e2e are never wrapped; a command the user types never
+  has `launch`.
+- `BEAGLE_FLEET_GATE=off`, `BEAGLE_FLEET_WRAP=off`, `BEAGLE_FLEET=off` switch these off.
+- **E2E.** `start-backend.ps1 -FakeTman` (passed by `start-backend-e2e.ps1`) sets `BEAGLE_TMAN` to
+  `tests/playwright/fixtures/fake-tman/tman(.cmd)` and `FLEET_MACHINES_FILE` to the one-machine
+  inventory beside it. The fake answers "no tman" until `tests/fleet-allocation.spec.ts` writes its
+  `scenario.json` (a full `agents` queue), so no other spec is gated. The wire contract is pinned by
+  `tests/fixtures/fleet-snapshot.v1.json`: `FleetSnapshotContractTests` (what the daemon writes) and
+  `fleet-contract.mounted.test.ts` (what the panel draws from it).
+
+## Holds
+
+A hold is a tman booking BeagleTerm supervises, labelled `kind`, `agent`, `parent`, `owner=beagleterm`,
+`bthold=<id>`. Locally it is `tman hold … --pid <daemon pid>` — with `--wait --json` where tman has
+them, so tman owns it and `tman release <id>` (else `tman kill`) ends it; on an older tman it is a
+long-running `tman hold` child that the daemon kills. Remotely it is a long-running ssh process plus
+`tman kill <id>` on release. A hold ends when its owner terminal exits, on unreserve/cancel, or when
+tman stops listing it.
+
+**A reservation made from the window** (`fleet:reserve`, no process) is owned by the window's
+connection to the daemon and ends when that connection does.
+
+## RPCs and reasons
+
+`fleet.allocation`, `fleet.subscribe`, `fleet.unsubscribe`, `fleet.reserve {machine?, kind, queue?,
+cores?, memMb?, slots?, reason?, wait?, waitMs?}` → `{allocation}`, `fleet.unreserve {allocationId |
+all}` → `{released}`, `fleet.cancel {allocationId, machine?, force?}` → `{cancelled}`. Identity is the
+token, as for leases; `force: "user"` counts only from the window. New reasons: `force-required`,
+`no-tman`, `not-here`, `refused`, `cancelled`. Bus events: `fleet.waiting`, `fleet.admitted`,
+`fleet.ended`, `fleet.cancelled` ([events.md](events.md)).
+
+## Subagents (opt-in)
+
+The beagleterm plugin's `hooks/hooks.json` runs `beaglectl fleet hook pre-agent` before every
+Agent/Task tool call and `beaglectl fleet hook subagent-stop` on SubagentStop. They do nothing unless
+`BEAGLE_FLEET_SUBAGENTS=1` and the agent runs in a BeagleTerm terminal. Pre-agent reserves a
+`subagent` slot for the terminal and waits (`BEAGLE_FLEET_SUBAGENT_WAIT`, default 10m); stop releases
+the oldest of that session's (the two events share no id). Every failure exits 0: a hook never blocks
+the agent.

@@ -1,0 +1,136 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+// The fleet allocation mirror: asked on start, pushed by fleet:allocationChanged, newer rev wins,
+// a new daemon instance starts over; the user's acts send what the contract says.
+const handlers = new Map<string, (p: unknown) => void>();
+const asked: Array<{ type: string; payload: Record<string, unknown> }> = [];
+let answers: Record<string, () => Promise<unknown>> = {};
+
+vi.mock('./messages', () => ({
+  on: (type: string, h: (p: unknown) => void) => {
+    handlers.set(type, h);
+    return () => handlers.delete(type);
+  },
+  send: vi.fn(),
+  onConnectionChange: () => () => {},
+  discardQueued: vi.fn()
+}));
+vi.mock('./rpc', () => ({
+  tryRequest: (type: string, payload: Record<string, unknown>) => {
+    asked.push({ type, payload });
+    return (answers[type] ?? (async () => ({ ok: true, value: {} })))();
+  }
+}));
+
+const { fleetAllocationStore, fleetPanel } = await import('./fleet-allocation.svelte');
+const { fixtureSnapshot } = await import('$lib/components/fleet/fleet-fixtures');
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const push = (rev: number, instanceId = 'inst-a') =>
+  handlers.get('fleet:allocationChanged')!({ rev, snapshot: fixtureSnapshot({ rev, instanceId }) });
+
+describe('fleetAllocationStore', () => {
+  beforeEach(() => {
+    asked.length = 0;
+    answers = {};
+    fleetAllocationStore.reset();
+  });
+
+  it('asks fleet:allocation once for any number of viewers, follows pushes, and stops listening with the last', async () => {
+    answers['fleet:allocation'] = async () => ({ ok: true, value: fixtureSnapshot({ rev: 3 }) });
+    const stopA = fleetAllocationStore.start();
+    const stopB = fleetAllocationStore.start();
+    await tick();
+    expect(asked.filter((a) => a.type === 'fleet:allocation')).toHaveLength(1);
+    expect(fleetAllocationStore.snapshot?.rev).toBe(3);
+    expect(fleetAllocationStore.available).toBe(true);
+
+    push(4);
+    expect(fleetAllocationStore.snapshot?.rev).toBe(4);
+    stopA();
+    expect(handlers.has('fleet:allocationChanged')).toBe(true);
+    stopB();
+    expect(handlers.has('fleet:allocationChanged')).toBe(false);
+  });
+
+  it('drops a push or reply that is not newer than what it holds', async () => {
+    fleetAllocationStore.apply(fixtureSnapshot({ rev: 10 }));
+    expect(fleetAllocationStore.apply(fixtureSnapshot({ rev: 9 }))).toBe(false);
+    expect(fleetAllocationStore.apply(fixtureSnapshot({ rev: 10 }))).toBe(false);
+    expect(fleetAllocationStore.snapshot?.rev).toBe(10);
+
+    // A reply that was in flight while a newer push landed must not roll the view back.
+    answers['fleet:allocation'] = async () => ({ ok: true, value: fixtureSnapshot({ rev: 8 }) });
+    await fleetAllocationStore.refresh();
+    expect(fleetAllocationStore.snapshot?.rev).toBe(10);
+    expect(fleetAllocationStore.apply(fixtureSnapshot({ rev: 11 }))).toBe(true);
+  });
+
+  it('starts over for a new daemon instance, whose revisions count from the beginning', () => {
+    fleetAllocationStore.apply(fixtureSnapshot({ rev: 50 }));
+    expect(fleetAllocationStore.apply(fixtureSnapshot({ rev: 1, instanceId: 'inst-b' }))).toBe(true);
+    expect(fleetAllocationStore.snapshot?.instanceId).toBe('inst-b');
+    expect(fleetAllocationStore.apply(fixtureSnapshot({ rev: 1, instanceId: 'inst-b' }))).toBe(false);
+  });
+
+  it('accepts the reply wrapped as {snapshot}, fills missing arrays, and refuses a malformed one', async () => {
+    const bare = { rev: 1, instanceId: 'i', machines: [] } as never;
+    answers['fleet:allocation'] = async () => ({ ok: true, value: { snapshot: bare } });
+    await fleetAllocationStore.refresh();
+    expect(fleetAllocationStore.snapshot).toMatchObject({ allocations: [], agents: [], hosts: [] });
+    expect(fleetAllocationStore.apply({ rev: 'x' } as never)).toBe(false);
+  });
+
+  it('keeps the last snapshot when the daemon cannot be asked, and says why only without one', async () => {
+    answers['fleet:allocation'] = async () => ({ ok: false, error: { message: 'Unknown method' } });
+    await fleetAllocationStore.refresh();
+    expect(fleetAllocationStore.error).toBe('Unknown method');
+    expect(fleetAllocationStore.available).toBe(false);
+
+    fleetAllocationStore.apply(fixtureSnapshot());
+    await fleetAllocationStore.refresh();
+    expect(fleetAllocationStore.snapshot?.rev).toBe(7);
+    expect(fleetAllocationStore.error).toBeNull();
+  });
+
+  it('cancels as the user on the run’s machine, and hands back the refusal', async () => {
+    const run = fixtureSnapshot().allocations[0];
+    answers['fleet:cancel'] = async () => ({ ok: false, error: { message: 'not-found' } });
+    expect(await fleetAllocationStore.cancel(run)).toBe('not-found');
+    expect(asked.find((a) => a.type === 'fleet:cancel')!.payload).toEqual({ machine: 'hub', allocationId: 'r1', force: 'user' });
+
+    answers['fleet:cancel'] = async () => ({ ok: true, value: {} });
+    expect(await fleetAllocationStore.cancel(run)).toBeNull();
+    expect(asked.at(-1)!.type).toBe('fleet:allocation'); // asks again after an act
+  });
+
+  it('ends a lease through the lease table’s release, never fleet:cancel', async () => {
+    const lease = fixtureSnapshot().allocations.find((a) => a.source === 'lease')!;
+    answers['fleet:release'] = async () => ({ ok: true, value: { released: [] } });
+    expect(await fleetAllocationStore.cancel(lease)).toBeNull();
+    expect(asked.find((a) => a.type === 'fleet:release')!.payload).toEqual({ leaseId: 'l1' });
+    expect(asked.some((a) => a.type === 'fleet:cancel')).toBe(false);
+  });
+
+  it('reserves with only the fields given, and unreserves by id', async () => {
+    answers['fleet:reserve'] = async () => ({ ok: true, value: { allocation: { id: 'h1' } } });
+    const out = await fleetAllocationStore.reserve({ machine: 'hub', queue: 'agents', kind: 'subagent', slots: 1, reason: 'review' });
+    expect(out).toEqual({ allocation: { id: 'h1' }, error: null });
+    expect(asked.find((a) => a.type === 'fleet:reserve')!.payload).toEqual({ machine: 'hub', queue: 'agents', kind: 'subagent', slots: 1, reason: 'review' });
+
+    answers['fleet:reserve'] = async () => ({ ok: false, error: { message: 'over budget' } });
+    expect((await fleetAllocationStore.reserve({ machine: 'hub', queue: 'agents', kind: 'other', reason: 'x' })).error).toBe('over budget');
+
+    answers['fleet:unreserve'] = async () => ({ ok: true, value: {} });
+    expect(await fleetAllocationStore.unreserve('h1')).toBeNull();
+    expect(asked.find((a) => a.type === 'fleet:unreserve')!.payload).toEqual({ allocationId: 'h1' });
+  });
+
+  it('opens and closes the panel from one flag', () => {
+    expect(fleetPanel.isOpen).toBe(false);
+    fleetPanel.open();
+    expect(fleetPanel.isOpen).toBe(true);
+    fleetPanel.toggle();
+    expect(fleetPanel.isOpen).toBe(false);
+  });
+});

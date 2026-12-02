@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const fleetUsage = `Usage: beaglectl fleet <lease|renew|release|status|resources> ...
+const fleetUsage = `Usage: beaglectl fleet <lease|renew|release|status|resources|top|reserve|unreserve|cancel> ...
 
 Take turns on shared machines (the Windows E2E boxes, a mac, ...). The lease table lives in the
 session server beside the BeagleTerm window; from a WSL/SSH terminal the request goes through the
@@ -34,7 +34,20 @@ when nobody renews it within its TTL. Nobody else can release it except the user
   beaglectl fleet status [--json]                 Machines, who holds them, who is waiting
   beaglectl fleet resources [list] [--json]
   beaglectl fleet resources add <name> --kind <kind> [--capacity N]
-  beaglectl fleet resources remove <name>`
+  beaglectl fleet resources remove <name>
+
+Allocation - what every machine's tman runs, and the holds BeagleTerm takes for agents:
+  beaglectl fleet top [--json] [--watch]          Machines, their queues, and every allocation
+  beaglectl fleet reserve --kind <kind> [--machine m] [--queue q] [--cores N] [--mem 2G] [--slots N]
+                          [--reason r] [--wait [--timeout 10m]] [--json]
+      Book capacity in a machine's tman for THIS terminal (default: this host). It ends on
+      "beaglectl fleet unreserve", when this terminal exits, or when the user cancels it.
+      --wait blocks until tman admits it; exit 124 when the timeout ran out first.
+  beaglectl fleet unreserve [allocation-id]       End this terminal's reservations (or one)
+  beaglectl fleet cancel <allocation-id> [--machine m]
+      End an allocation this terminal (or its agent session) owns: a hold, a tman run, a lease.
+  beaglectl fleet hook pre-agent|subagent-stop    Claude Code hooks (the beagleterm plugin's); they act
+      only when BEAGLE_FLEET_SUBAGENTS=1 and never block the agent`
 
 const (
 	fleetHeartbeatTTL = 2 * time.Minute
@@ -101,6 +114,9 @@ func cmdFleet(args []string) {
 		}
 		return
 	}
+	if args[0] == "hook" {
+		os.Exit(fleetHook(args[1:]))
+	}
 	// Always this terminal's own daemon: it is the one its token proves anything to.
 	c, err := ConnectDaemon()
 	if err != nil {
@@ -157,6 +173,14 @@ func (f *fleetCLI) run(args []string) int {
 		return f.status(rest)
 	case "resources":
 		return f.resources(rest)
+	case "top":
+		return f.top(rest)
+	case "reserve":
+		return f.reserve(rest)
+	case "unreserve":
+		return f.unreserve(rest)
+	case "cancel":
+		return f.cancel(rest)
 	default:
 		fmt.Fprintf(f.errOut, "beaglectl: fleet: unknown command %q\n%s\n", sub, fleetUsage)
 		return 1
@@ -559,4 +583,18 @@ func (f *fleetCLI) resources(args []string) int {
 		fmt.Fprintf(f.out, "%-24s %-16s capacity %d\n", res.Name, res.Kind, res.Capacity)
 	}
 	return 0
+}
+
+// fleetHook is `fleet hook <event>`: silent and connection-free unless opted in and inside a terminal.
+func fleetHook(args []string) int {
+	if len(args) != 1 || !fleetHooksEnabled() || os.Getenv("BEAGLE_PROCESS_TOKEN") == "" {
+		return 0
+	}
+	c, err := ConnectDaemon()
+	if err != nil {
+		return 0
+	}
+	defer c.Close()
+	f := &fleetCLI{c: c, out: os.Stdout, errOut: os.Stderr, now: time.Now, runChild: runFleetChild, heartbeat: fleetHeartbeat}
+	return f.hook(args[0], os.Stdin)
 }

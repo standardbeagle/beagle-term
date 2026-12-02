@@ -25,6 +25,7 @@
   import { installLinkHandling } from '$lib/stores/link-open.svelte';
   import DockSidebar from '$lib/components/DockSidebar.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
+  import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
   import { taskOrderStore } from '$lib/stores/task-order.svelte';
   import ProcessPicker from '$lib/components/ProcessPicker.svelte';
   import GotoOverlay from '$lib/components/GotoOverlay.svelte';
@@ -55,6 +56,9 @@
   import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
   import SettingsOverlay from '$lib/components/SettingsOverlay.svelte';
   import InterviewPopup from '$lib/components/surfaces/interview/InterviewPopup.svelte';
+  import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
+  import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
+  import type { FleetAgent } from '$lib/types/fleet';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
   import ClipboardPrompt from '$lib/components/ClipboardPrompt.svelte';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
@@ -177,6 +181,18 @@
   let showGoto = $state(false);
   let gotoStates = $state<GotoState[]>([]);
   let gotoQuery = $state('');
+  /** The Fleet panel's agent row: its terminal, wherever this window shows it. */
+  function focusFleetAgent(agent: FleetAgent): boolean {
+    if (!agent.processId) return false;
+    const pane = desktopStore.locateDaemonProcessPane(agent.processId);
+    if (!pane) return false;
+    desktopStore.setActiveDesktop(pane.desktopId);
+    desktopStore.foregroundProcess(pane.desktopId, pane.processId);
+    centerFocus.request(pane.desktopId);
+    fleetPanel.close();
+    return true;
+  }
+
   function openGoto(states: GotoState[], query = '') { gotoStates = states; gotoQuery = query; showGoto = true; }
   /**
    * Ctrl+Alt+J: the next item that needs you, in Inbox order (spec v11 §3.8) — the same walk the
@@ -545,6 +561,8 @@
     // here. Nothing initialized it, so a download showed nothing while it ran and `run()` reported
     // a finished one as untracked.
     transferStore.initialize();
+    // A terminal waiting for an agent slot (fleet allocation) shows the wait and a Cancel on its block.
+    const stopSlotWaits = slotWaitStore.initialize();
     // Terminals raise attention like the agent chats do: `claude` typed at the command bar asks
     // and finishes on its tab too, whether it is a tile, a docked card or a block's terminal.
     const terminalAttention = createProcessAttention({
@@ -716,6 +734,7 @@
       stopHostRecovery();
       hostNamesLoad.abort();
       stopHostNames();
+      stopSlotWaits();
       sessionStore.cleanup();
       sessionManagerStore.cleanup();
       smProcessStore.cleanup();
@@ -1064,6 +1083,9 @@
   <InterviewPopup />
   {#if settingsDialog.isOpen}
     <SettingsOverlay onClose={() => settingsDialog.close()} />
+  {/if}
+  {#if fleetPanel.isOpen}
+    <FleetPanel onClose={() => fleetPanel.close()} onFocusAgent={focusFleetAgent} />
   {/if}
   {#if reportDialog.open}
     <ReportProblem onClose={() => reportDialog.hide()} />

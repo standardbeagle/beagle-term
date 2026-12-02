@@ -11,6 +11,7 @@ import { unavailableMessage } from '$lib/components/widgets/code-panels';
 import {
   matchesWords, registerSearchSource, type SearchContext, type SearchHit, type SearchSource
 } from './search-sources';
+import { createFleetCommandSource } from './fleet-search-source';
 
 const SYMBOL_MAX = 8;
 const CONTENT_MAX = 8;
@@ -181,4 +182,6 @@ export function ensureBuiltinSearchSources(): void {
   registered = true;
   registerSearchSource(createCodeCommandSource());
   registerSearchSource(createCodeSearchSource());
+  // Window commands ride the same registration: one place the overlay's built-ins come from.
+  registerSearchSource(createFleetCommandSource());
 }

@@ -1,0 +1,312 @@
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.Fleet;
+
+/// <summary>
+/// Fleet allocation with a fake tman: the agent-slot gate waits, admits and cancels; and the
+/// <c>fleet.reserve</c> / <c>unreserve</c> / <c>cancel</c> identity and force rules.
+/// </summary>
+public sealed class FleetAllocationRpcTests : IDisposable
+{
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private readonly HashSet<string> _live = [];
+    private readonly List<string> _issued = [];
+
+    public void Dispose()
+    {
+        foreach (var pid in _issued) ProcessTokens.Revoke(pid);
+    }
+
+    private const string Queue = """
+        {"schema":2,"host":{"cores":8,"memMb":16384},
+         "queues":[{"name":"agents","budget":{"cores":4,"memMb":4096,"slots":2},"booked":{"cores":0,"memMb":0,"slots":0},"free":{"cores":4,"memMb":4096,"slots":2}},
+                   {"name":"default","budget":{"cores":8,"memMb":16384},"booked":{"cores":0,"memMb":0},"free":{"cores":8,"memMb":16384}}]}
+        """;
+
+    internal sealed class FakeTransport(string machine) : ITmanTransport
+    {
+        public string Machine { get; } = machine;
+        public bool ViaSsh => false;
+        public (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs) => ("tman", tmanArgs);
+    }
+
+    internal sealed class FakeHold : IHoldProcess
+    {
+        public required Action<string> Say { get; init; }
+        public required IReadOnlyList<string> Args { get; init; }
+        public TaskCompletionSource<int> Exit { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Stopped { get; private set; }
+        public Task<int> Exited => Exit.Task;
+        public void Stop() { Stopped = true; Exit.TrySetResult(143); }
+        public void Dispose() { }
+    }
+
+    internal sealed class FakeLauncher : IHoldLauncher
+    {
+        public List<FakeHold> Started { get; } = [];
+        public IHoldProcess? Start(string file, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env, Action<string> onLine)
+        {
+            var h = new FakeHold { Say = onLine, Args = args };
+            lock (Started) Started.Add(h);
+            return h;
+        }
+        public FakeHold Last() { lock (Started) return Started[^1]; }
+    }
+
+    internal static async Task<FleetAllocations> NewAllocations(FakeLauncher launcher, string queueJson = Queue, int queueExit = 0)
+    {
+        var alloc = new FleetAllocations(aggregates: true, inventoryPath: null, launcher,
+            transportOf: s => new FakeTransport(s.Name), startPolling: false, localName: "testbox");
+        var poller = alloc.Poller(alloc.LocalMachine)!;
+        poller.Run = (_, args, _, _) => Task.FromResult(args[0] switch
+        {
+            "queue" => new TmanResult(queueExit, queueJson, queueExit == 127 ? "sh: tman: not found" : "", false, false),
+            "ls" => new TmanResult(0, "{\"runs\":[],\"holds\":[]}", "", false, false),
+            _ => new TmanResult(0, "", "", false, false),
+        });
+        await poller.PollOnceAsync(CancellationToken.None);
+        return alloc;
+    }
+
+    private static async Task<FleetHold> Until(Func<FleetHold?> find)
+    {
+        var deadline = DateTime.UtcNow + Bound;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (find() is { } h) return h;
+            await Task.Delay(10);
+        }
+        throw new Xunit.Sdk.XunitException("no hold appeared");
+    }
+
+    // ---- the gate -----------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task AnAgentTerminal_WaitsForItsSlot_AndStartsWhenTmanAdmitsIt()
+    {
+        var launcher = new FakeLauncher();
+        using var alloc = await NewAllocations(launcher);
+        var gate = alloc.AdmitAgentAsync("claude", "lead", "p-parent", null, null, CancellationToken.None);
+        await Until(() => alloc.Holds.List().FirstOrDefault());
+        Assert.False(gate.IsCompleted);
+        var args = launcher.Last().Args;
+        Assert.Equal(new[] { "hold", "--queue", "agents", "--slots", "1" }, args.Take(5));
+        Assert.Contains("kind=agent", args);
+        Assert.Contains("parent=p-parent", args);
+
+        launcher.Last().Say("tman: holding 1 slot in agents");
+        var outcome = await gate.WaitAsync(Bound);
+        Assert.True(outcome.Start);
+        Assert.Equal("held", outcome.Hold!.State);
+
+        alloc.Holds.Bind(outcome.Hold, "p-agent");
+        alloc.OnProcessGone("p-agent");
+        Assert.True(launcher.Last().Stopped);
+        Assert.Empty(alloc.Holds.List());
+    }
+
+    [Fact]
+    public async Task CancellingAWaitingSlot_StartsNothing()
+    {
+        var launcher = new FakeLauncher();
+        using var alloc = await NewAllocations(launcher);
+        var gate = alloc.AdmitAgentAsync("codex", null, null, null, null, CancellationToken.None);
+        var hold = await Until(() => alloc.Holds.List().FirstOrDefault());
+        alloc.Holds.Release(hold.Id, "cancelled-by-user");
+        var outcome = await gate.WaitAsync(Bound);
+        Assert.False(outcome.Start);
+        Assert.Equal("cancelled", outcome.Refusal);
+    }
+
+    [Fact]
+    public async Task TheRequesterGoing_GivesThePlaceBack()
+    {
+        var launcher = new FakeLauncher();
+        using var alloc = await NewAllocations(launcher);
+        using var cts = new CancellationTokenSource();
+        var gate = alloc.AdmitAgentAsync("claude", null, null, null, null, cts.Token);
+        await Until(() => alloc.Holds.List().FirstOrDefault());
+        cts.Cancel();
+        var outcome = await gate.WaitAsync(Bound);
+        Assert.False(outcome.Start);
+        Assert.Empty(alloc.Holds.List());
+    }
+
+    [Fact]
+    public async Task NoTman_TheAgentStartsAtOnce_AndSaysSo()
+    {
+        var launcher = new FakeLauncher();
+        using var alloc = await NewAllocations(launcher, queueExit: 127);
+        var outcome = await alloc.AdmitAgentAsync("claude", null, null, null, null, CancellationToken.None).WaitAsync(Bound);
+        Assert.True(outcome.Start);
+        Assert.Equal("no-tman", outcome.Note);
+        Assert.Empty(launcher.Started);
+    }
+
+    [Fact]
+    public async Task TmanRefusingTheHold_DoesNotStopTheAgent()
+    {
+        var launcher = new FakeLauncher();
+        using var alloc = await NewAllocations(launcher);
+        var gate = alloc.AdmitAgentAsync("claude", null, null, null, null, CancellationToken.None);
+        await Until(() => alloc.Holds.List().FirstOrDefault());
+        launcher.Last().Exit.TrySetResult(2); // tman: no such queue
+        var outcome = await gate.WaitAsync(Bound);
+        Assert.True(outcome.Start);
+        Assert.Null(outcome.Hold);
+    }
+
+    [Fact]
+    public async Task ALauncherStartedCommand_RunsUnderTmanRun_TmanItselfNever()
+    {
+        using var alloc = await NewAllocations(new FakeLauncher());
+        var w = alloc.WrapForQueue("dotnet", ["test", "--filter", "X"], null, "ci", "tok1")!.Value;
+        Assert.Equal("test", w.Kind);
+        Assert.Equal(new[] { "run", "--label", "kind=test", "--label", "owner=beagleterm" }, w.Args.Take(5));
+        Assert.Contains("btop=tok1", w.Args);
+        Assert.Equal(new[] { "--", "dotnet", "test", "--filter", "X" }, w.Args.SkipWhile(a => a != "--"));
+        Assert.Null(alloc.WrapForQueue("tman", ["gate"], null, null, null));
+        Assert.Null(alloc.WrapForQueue("fleet-run", ["--", "tman gate"], null, null, null));
+    }
+
+    // ---- RPC identity and force ---------------------------------------------------------------------
+
+    private sealed class LockedStream(MemoryStream inner) : Stream
+    {
+        public override void Write(byte[] buffer, int offset, int count) { lock (inner) inner.Write(buffer, offset, count); }
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) { Write(buffer, offset, count); return Task.CompletedTask; }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) { lock (inner) inner.Write(buffer.Span); return ValueTask.CompletedTask; }
+        public override void Flush() { }
+        public override Task FlushAsync(CancellationToken ct) => Task.CompletedTask;
+        public override bool CanRead => false; public override bool CanSeek => false; public override bool CanWrite => true;
+        public override long Length => 0; public override long Position { get => 0; set { } }
+        public override int Read(byte[] b, int o, int c) => 0;
+        public override long Seek(long o, SeekOrigin w) => 0;
+        public override void SetLength(long v) { }
+    }
+
+    private sealed record Peer(ServerClient Client, MemoryStream Sink)
+    {
+        public JsonElement[] Frames()
+        {
+            byte[] bytes;
+            lock (Sink) bytes = Sink.ToArray();
+            return Encoding.UTF8.GetString(bytes).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(l => JsonDocument.Parse(l).RootElement.Clone()).ToArray();
+        }
+    }
+
+    private static Peer NewPeer()
+    {
+        var sink = new MemoryStream();
+        return new Peer(new ServerClient(new StreamReader(Stream.Null),
+            new StreamWriter(new LockedStream(sink), new UTF8Encoding(false)) { AutoFlush = true }), sink);
+    }
+
+    private static Peer NewWindow()
+    {
+        var w = NewPeer();
+        Assert.True(w.Client.TryDeclareWindow());
+        return w;
+    }
+
+    private string Terminal()
+    {
+        var pid = "p-" + Guid.NewGuid().ToString("N")[..10];
+        _live.Add(pid);
+        _issued.Add(pid);
+        return ProcessTokens.Issue(pid);
+    }
+
+    private static int s_id;
+
+    private static async Task<JsonElement> Call(FleetRpcHandler h, Peer peer, string method, object args)
+    {
+        var id = Interlocked.Increment(ref s_id) + 100_000;
+        var node = JsonSerializer.SerializeToNode(args)!.AsObject();
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(id, method, node))!;
+        var handled = h.HandleAsync(method, peer.Client, request, CancellationToken.None);
+        var deadline = DateTime.UtcNow + Bound;
+        while (true)
+        {
+            var hit = peer.Frames().FirstOrDefault(f => f.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.Number && i.GetInt32() == id);
+            if (hit.ValueKind != JsonValueKind.Undefined) { await handled.WaitAsync(Bound); return hit; }
+            if (handled.IsFaulted) await handled;
+            if (DateTime.UtcNow > deadline) throw new Xunit.Sdk.XunitException($"no reply to {method}");
+            await Task.Delay(10);
+        }
+    }
+
+    private static string Reason(JsonElement reply) =>
+        reply.TryGetProperty("error", out var e) ? e.GetProperty("data").GetProperty("reason").GetString()! : throw new Xunit.Sdk.XunitException("not an error: " + reply);
+
+    private async Task<(FleetRpcHandler Handler, FleetAllocations Alloc)> NewHandler(FakeLauncher launcher)
+    {
+        var alloc = await NewAllocations(launcher);
+        var handler = new FleetRpcHandler(new FleetLeaseTable(), null, new DesktopChangeFeed(), _live.Contains, pid => "name of " + pid, allocations: alloc);
+        return (handler, alloc);
+    }
+
+    [Fact]
+    public async Task AReservation_IsItsTerminals_AnotherCannotEndIt_TheUserCanWithForce()
+    {
+        var launcher = new FakeLauncher();
+        var (h, _) = await NewHandler(launcher);
+        using var _h = h;
+        var mine = Terminal();
+        var theirs = Terminal();
+        var reply = await Call(h, NewPeer(), "fleet.reserve", new { kind = "build", cores = 2, memMb = 2048, callerToken = mine });
+        var allocation = reply.GetProperty("result").GetProperty("allocation");
+        var id = allocation.GetProperty("id").GetString()!;
+        Assert.Equal("beagleterm", allocation.GetProperty("source").GetString());
+        Assert.Contains("--cores", launcher.Last().Args);
+
+        Assert.Equal("no-identity", Reason(await Call(h, NewPeer(), "fleet.reserve", new { kind = "build" })));
+        Assert.Equal("bad-request", Reason(await Call(h, NewPeer(), "fleet.reserve", new { kind = "rocket", callerToken = mine })));
+        Assert.Equal("not-yours", Reason(await Call(h, NewPeer(), "fleet.unreserve", new { allocationId = id, callerToken = theirs })));
+        Assert.Equal("not-yours", Reason(await Call(h, NewPeer(), "fleet.cancel", new { allocationId = id, callerToken = theirs, force = "user" })));
+        var window = NewWindow();
+        Assert.Equal("force-required", Reason(await Call(h, window, "fleet.cancel", new { allocationId = id })));
+        var cancelled = await Call(h, window, "fleet.cancel", new { allocationId = id, force = "user" });
+        Assert.Equal(id, cancelled.GetProperty("result").GetProperty("cancelled").GetProperty("id").GetString());
+        Assert.True(launcher.Last().Stopped);
+    }
+
+    [Fact]
+    public async Task ATerminal_EndsItsOwnReservation_AndAWindowsReservationEndsWithItsConnection()
+    {
+        var launcher = new FakeLauncher();
+        var (h, alloc) = await NewHandler(launcher);
+        using var _h = h;
+        var mine = Terminal();
+        var id = (await Call(h, NewPeer(), "fleet.reserve", new { kind = "test", callerToken = mine }))
+            .GetProperty("result").GetProperty("allocation").GetProperty("id").GetString()!;
+        var released = await Call(h, NewPeer(), "fleet.unreserve", new { allocationId = id, callerToken = mine });
+        Assert.Equal(id, released.GetProperty("result").GetProperty("released")[0].GetProperty("id").GetString());
+
+        var window = NewWindow();
+        var wid = (await Call(h, window, "fleet.reserve", new { kind = "build" }))
+            .GetProperty("result").GetProperty("allocation").GetProperty("id").GetString()!;
+        Assert.NotNull(alloc.Holds.Get(wid));
+        h.CleanupClient(window.Client.Id);
+        Assert.Null(alloc.Holds.Get(wid));
+    }
+
+    [Fact]
+    public async Task TheSnapshot_IsTheReply_AndASubscriberGetsItsRev()
+    {
+        var (h, _) = await NewHandler(new FakeLauncher());
+        using var _h = h;
+        var window = NewWindow();
+        var snap = (await Call(h, window, "fleet.allocation", new { window = true })).GetProperty("result");
+        Assert.Equal("testbox", snap.GetProperty("machines")[0].GetProperty("name").GetString());
+        Assert.True(snap.GetProperty("rev").GetInt64() >= 1);
+        var sub = (await Call(h, window, "fleet.subscribe", new { window = true })).GetProperty("result");
+        Assert.Equal(sub.GetProperty("rev").GetInt64(), sub.GetProperty("snapshot").GetProperty("rev").GetInt64());
+    }
+}
