@@ -50,6 +50,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         _processes = processes;
         _desktops = desktops;
         _processes.ExitReported = DeliverExitReport;
+        _processes.AttentionNoted = DeliverAttentionNote;
         Register("msg.directory", HandleDirectory);
         Register("msg.send", HandleSend);
         Register("msg.recv", HandleRecv);
@@ -451,22 +452,34 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
     /// the end of its screen. From the process itself, so a reply names it. A parent that has gone is
     /// logged and dropped: there is nobody left to tell.
     /// </summary>
-    internal void DeliverExitReport(ProcessRpcHandler.ExitReport report)
+    internal void DeliverExitReport(ProcessRpcHandler.ExitReport report) =>
+        MailParentFromChild("exitReport", report.ProcessId, report.PaneId, report.Name, report.ReportTo, ExitReportText(report));
+
+    /// <summary>A linked child entered needs-input: its parent hears it in its mailbox, from the child.</summary>
+    internal void DeliverAttentionNote(ProcessRpcHandler.AttentionNote note)
     {
-        if (Resolve(report.ReportTo) is not { } parent || parent.Id == report.ProcessId)
+        var text = note.Text.Length > ProcessMailboxes.MaxTextChars ? note.Text[..ProcessMailboxes.MaxTextChars] : note.Text;
+        MailParentFromChild("attention", note.ProcessId, note.PaneId, note.Name, note.ParentId, text);
+    }
+
+    /// <summary>
+    /// The daemon's mail on a child's behalf (exit report, attention note): from the child's address,
+    /// to the parent's mailbox. A parent that is gone gets nothing; the child's own exit is unaffected.
+    /// </summary>
+    private void MailParentFromChild(string what, string childId, string? childPane, string childName, string parentRef, string text)
+    {
+        if (Resolve(parentRef) is not { } parent || parent.Id == childId)
         {
-            ServerLog.Log($"msg.exitReport: {report.ProcessId} -> {report.ReportTo}: no such live parent");
+            ServerLog.Log($"msg.{what}: {childId} -> {parentRef}: no such live parent");
             return;
         }
-        var sender = new ProcessMailboxes.Sender(report.PaneId ?? report.ProcessId, report.ProcessId, report.PaneId,
-            report.Name, DaemonClientId);
-        var text = ExitReportText(report);
+        var sender = new ProcessMailboxes.Sender(childPane ?? childId, childId, childPane, childName, DaemonClientId);
         var id = Mailboxes.NextId();
         Mailboxes.Remember(id, id, sender);
         var message = new ProcessMailboxes.Message(id, id, null, sender, parent.Address, parent.Id, text, "mailbox", DateTime.UtcNow);
         var delivery = DeliverMailbox(parent, message);
         if (delivery.Delivered) Notify(parent, message, sender: null);
-        ServerLog.Log($"msg.exitReport: {id} {report.ProcessId} -> {parent.Address} delivered={delivery.Delivered}");
+        ServerLog.Log($"msg.{what}: {id} {childId} -> {parent.Address} delivered={delivery.Delivered}");
     }
 
     /// <summary>The headline, then as much of the screen's END as fits: the last lines are the verdict.</summary>

@@ -59,6 +59,8 @@ internal sealed class OperationStore
         public int? ExitCode { get; internal set; }
         public DateTime? FinishedAt { get; internal set; }
         public string? Tail { get; internal set; }
+        /// <summary>The parent (<c>%3</c>, else its process id) this process was ended with (<c>endWithParent</c>); null otherwise.</summary>
+        public string? EndedWithParent { get; internal set; }
 
         public bool IsDone => State != States.Running;
     }
@@ -110,7 +112,7 @@ internal sealed class OperationStore
     }
 
     /// <summary>Records that the operation ended. A second call for the same id changes nothing.</summary>
-    public void Complete(string resourceId, int exitCode, string? tail)
+    public void Complete(string resourceId, int exitCode, string? tail, string? endedWithParent = null)
     {
         if (!_operations.TryGetValue(IdForProcess(resourceId), out var op)) return;
 
@@ -119,6 +121,7 @@ internal sealed class OperationStore
             if (op.IsDone) return;
             op.ExitCode = exitCode;
             op.Tail = tail;
+            op.EndedWithParent = endedWithParent;
             op.FinishedAt = _time.GetUtcNow().UtcDateTime;
             op.State = op.CancelRequested ? States.Cancelled : States.Exited;
         }

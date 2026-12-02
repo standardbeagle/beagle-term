@@ -124,7 +124,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // Its token goes with it: a leftover tool still holding it acts as nobody.
         ProcessTokens.Revoke(processId);
         _lastScreenSinks.TryRemove(processId, out _);
+        // Its end-with-parent children go with it — every way out of the index passes here.
+        EndChildrenOf(processId);
         _provenParent.TryRemove(processId, out _);
+        ForgetLineage(processId);
         try { ProcessGone?.Invoke(processId); }
         catch (Exception ex) { ServerLog.Log($"process.gone: {processId} subscriber failed: {ex.GetType().Name}"); }
     }
@@ -409,6 +412,23 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        // The parent link, decided BEFORE anything runs: an `endWithParent` the daemon could not honour
+        // (no parent, an unproven one, one already gone) is refused, never started and left to outlive it.
+        var endWithParent = request.GetParam("endWithParent") is { ValueKind: JsonValueKind.True };
+        var link = DecideLink(
+            extraEnv is not null && extraEnv.TryGetValue(ReportToEnvVar, out var namedParent) ? namedParent : null,
+            CallerIdentity.Of(client, request), endWithParent);
+        if (link.Refusal is not null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, link.RefusalMessage!,
+                new { reason = link.Refusal }, cancellationToken);
+            return;
+        }
+        // A parent the daemon chose (the spawner itself) is named in the child's environment too, so its
+        // own `beaglectl activity report` hook tells the same parent.
+        if (link.ReportTo is { } parentRef && (extraEnv is null || !extraEnv.ContainsKey(ReportToEnvVar)))
+            (extraEnv ??= new Dictionary<string, string>())[ReportToEnvVar] = parentRef;
+
         // Where it starts, decided here rather than inside the spawn, so the reply can say: a
         // restart has to start it in the same place, and the session's cwd may have moved by then.
         cwd ??= sm.Cwd;
@@ -428,15 +448,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             _processOwners[managed.Id] = client.Id;
             // The window's cell size: the PTY's pixel size and the screen's image measure.
             if (usePty && CellPixelSize.FromRequest(request) is { } cell) managed.ApplyCellSize(cell);
-            if (extraEnv is not null && extraEnv.TryGetValue(ReportToEnvVar, out var reportTo) && reportTo.Length > 0)
-            {
-                var line = args is { Length: > 0 } ? command + " " + string.Join(' ', args) : command;
-                _reportTo[managed.Id] = (reportTo, line.Length > 300 ? line[..300] + "…" : line);
-                var parentPid = reportTo[0] == '%' ? _panes.ResolveProcess(reportTo) : reportTo;
-                var spawner = CallerIdentity.Of(client, request);
-                if (parentPid is not null && (spawner.ProcessId == parentPid || spawner.IsWindow))
-                    _provenParent[managed.Id] = parentPid;
-            }
+            RecordLink(managed.Id, args is { Length: > 0 } ? command + " " + string.Join(' ', args) : command, link);
             SetInitialTags(managed.Id, tags);
             WireIndexed(managed);
             _operations?.Begin("process", managed.Id, sessionManagerId, command);
@@ -1539,7 +1551,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// terminal stayed in <c>list-panes</c> / <c>list-windows</c> and <c>%N</c> / <c>@N</c> kept
     /// resolving to it — and the report-to link, so the parent that asked to be told never was.
     /// </summary>
-    private void RetireExited(string processId, ManagedProcess? exiting, int exitCode, bool readTail)
+    private string? RetireExited(string processId, ManagedProcess? exiting, int exitCode, bool readTail)
     {
         // A program's last words: an OSC 9/777 "build finished" written just before it exits is
         // queued for the activity tick, which only visits live processes — after this it is never
@@ -1553,13 +1565,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         new { title = Events.EventTypes.Bound(title, 256), body = Events.EventTypes.Bound(body) });
         }
 
+        var endedWithParent = TakeEndedWithParent(processId);
         var linked = _reportTo.TryRemove(processId, out var link);
         if (_operations is not null || linked)
         {
             var tail = readTail && exiting is not null
                 ? exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars)
                 : null;
-            _operations?.Complete(processId, exitCode, tail);
+            _operations?.Complete(processId, exitCode, tail, endedWithParent);
 
             if (linked)
             {
@@ -1580,6 +1593,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         _panes.Forget(processId);
         ForgetTags(processId);
         lock (_suspensionSent) _suspensionSent.Remove(processId);
+        return endedWithParent;
     }
 
     internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)
@@ -1592,8 +1606,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         _processIndex.TryGetValue(processId, out var exiting);
         // Named before RetireExited forgets its pane.
         var subject = exiting is not null ? EventSubjectOf(exiting) : new Events.EventSubject(processId, null, sessionManagerId);
-        RetireExited(processId, exiting, exitCode, readTail: true);
-        Bus?.Emit(Events.EventTypes.ProcessExited, subject, new { exitCode });
+        var endedWithParent = RetireExited(processId, exiting, exitCode, readTail: true);
+        Bus?.Emit(Events.EventTypes.ProcessExited, subject,
+            endedWithParent is null ? (object)new { exitCode } : new { exitCode, endedWithParent });
         DeliverLastScreen(processId, exiting);
 
         // Prune the index so the exited (soon-disposed) process is no longer resolvable.
