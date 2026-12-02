@@ -352,3 +352,39 @@ describe('InterviewSurface', () => {
     }
   });
 });
+
+describe('InterviewSurface: a new interview under the same surface id', () => {
+  async function sendRound1() {
+    await render(round1);
+    await click(button('Accept all recommendations'));
+    await type($('section[data-question="name"] textarea'), 'Beagle');
+    await click(button('Send answers'));
+    expect($('.banner')!.textContent).toContain('Waiting for the agent');
+  }
+
+  function remount(data: Record<string, unknown>) {
+    if (mounted) unmount(mounted);
+    mounted = null;
+    host?.remove();
+    return render(data);
+  }
+
+  it('is not locked as "sent" when the agent starts again at round 1 with other questions', async () => {
+    await sendRound1();
+    // The user closed the old page; the agent asks again under the same id, numbering from 1.
+    await remount({
+      round: 1, status: 'asking',
+      questions: [{ id: 'look', title: 'Which look?', kind: 'choice', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }]
+    });
+    expect($('.banner')?.textContent ?? '').not.toContain('Waiting for the agent');
+    await click($('button[data-option="b"]'));
+    expect(button('Send answers')!.disabled).toBe(false);
+  });
+
+  it('stays waiting when the same round is painted again (the agent is still thinking)', async () => {
+    await sendRound1();
+    await remount(round1);
+    expect($('.banner')!.textContent).toContain('Waiting for the agent');
+    expect(button('Send answers')!.disabled).toBe(true);
+  });
+});
