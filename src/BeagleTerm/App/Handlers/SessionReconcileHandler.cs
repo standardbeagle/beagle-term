@@ -75,7 +75,7 @@ internal sealed class SessionReconcileHandler : IMessageHandler
             {
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                 response = await bridge.SendRequestAsync("sm.reconcile",
-                    new { sessionManagerId }, cts.Token);
+                    new { sessionManagerId, resumeFor = processIds.Take(256).ToList() }, cts.Token);
             }
             catch (Exception ex)
             {
@@ -120,6 +120,10 @@ internal sealed class SessionReconcileHandler : IMessageHandler
                     ["reason"] = "daemon-restarted",
                 };
                 if (restartedDaemon is not null) fields["daemonInstanceId"] = restartedDaemon;
+                // OSC 7577: what the daemon recorded as each casualty's resume command, verbatim.
+                if (response?.Result is { ValueKind: JsonValueKind.Object } reconcileResult
+                    && reconcileResult.TryGetProperty("resumable", out var resumable) && resumable.ValueKind == JsonValueKind.Object)
+                    fields["resumable"] = resumable.Clone();
                 _sender.Send("process:interrupted", fields);
                 interrupted += restarted.Count;
             }

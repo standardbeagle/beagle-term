@@ -24,6 +24,11 @@ internal sealed record TranscriptHeader
     /// — an ACP agent's <c>session/new</c> id. Null for surfaces whose id is already the key.
     /// </summary>
     public string? AgentSessionId { get; init; }
+    /// <summary>
+    /// The argv a resume record (kind <c>resume</c>, OSC 7577) starts again, element by element —
+    /// never re-split from <see cref="Command"/>. Null for every other kind.
+    /// </summary>
+    public IReadOnlyList<string>? Argv { get; init; }
     public DateTime Created { get; init; } = DateTime.UtcNow;
 }
 

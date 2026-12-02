@@ -154,6 +154,9 @@ internal sealed class SessionManagerInstance : IDisposable
     /// store. Set by <c>sm.connect</c> alongside <see cref="IndexKey"/>; null keeps them memory-only.
     /// </summary>
     public TranscriptStore? Transcripts { get; set; }
+
+    /// <summary>How OSC 7577 owners are verified (<see cref="ProgramResumeTracker"/>). A test seam.</summary>
+    internal IResumeProcessInspector ResumeInspector { get; set; } = ProcResumeInspector.Instance;
     public SessionManagerState State { get; private set; } = SessionManagerState.Connected;
     public DateTime Created { get; }
     public PowerShellHost Host => _host;
@@ -1041,6 +1044,16 @@ internal sealed class SessionManagerInstance : IDisposable
             env[ProcessIdEnvVar] = processId;
             // The secret that proves it (CallerIdentity): the id alone is public.
             env[ProcessTokens.EnvVar] = ProcessTokens.Issue(processId);
+            // OSC 7577 (program resume): a fresh per-terminal token, only where owners can be verified
+            // and the record can be kept. Never one inherited or named by anyone else.
+            env.Remove(Osc7577.TokenEnvVar);
+            ProgramResumeTracker? resume = null;
+            if (usePty && Transcripts is { } resumeStore && ResumeInspector.Supported)
+            {
+                resume = new ProgramResumeTracker(Osc7577.NewToken(), ResumeInspector,
+                    command => ProgramResumeStore.Save(resumeStore, processId, command));
+                env[Osc7577.TokenEnvVar] = resume.Token;
+            }
             (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(program, programArgs);
             // A bare name is found the way the user's shell would find it (~/.bashrc PATH
             // entries the non-interactive daemon never inherited) — see SpawnCommandResolver.
@@ -1108,6 +1121,7 @@ internal sealed class SessionManagerInstance : IDisposable
             {
                 UnderJobParent = jobParent is not null
             };
+            if (resume is not null) managed.BindResume(resume);
             _unpublishedProcesses.Add(managed);
             _unpublishedConnections.Remove(ptyConnection);
 
