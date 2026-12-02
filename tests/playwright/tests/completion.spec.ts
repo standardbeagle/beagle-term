@@ -1,4 +1,5 @@
 import { test, expect } from '../fixtures/shared';
+import type { Page } from '@playwright/test';
 import { resetAppState, textarea, phantomText, completionDropdown } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
@@ -8,6 +9,23 @@ test.beforeEach(async ({ localPage }) => {
   // on purpose, and the tests that TYPE (pressSequentially) would otherwise append to it.
   await resetAppState(localPage);
 });
+
+/**
+ * Puts `text` in the input with nothing pending, so the next Tab has exactly one meaning.
+ *
+ * Filling the input starts the as-you-type completion (a 150ms debounce, then a round trip), and
+ * its reply opens the list. A Tab that lands BEFORE that reply asks for completions and opens the
+ * list; a Tab that lands AFTER it accepts the first item ('Get-ChildItem -Path') and closes the
+ * list, which is what Tab is for. The tests below meant the first and raced into the second about
+ * one run in ten on a loaded box (the blur test's extra round trip widens the gap). So: let the
+ * typed reply answer, dismiss it (Escape clears the completions), and only then press Tab.
+ */
+async function fillSettled(page: Page, text: string): Promise<void> {
+  await textarea(page).fill(text);
+  await expect(completionDropdown(page)).toBeVisible({ timeout: 10_000 });
+  await textarea(page).press('Escape');
+  await expect(completionDropdown(page)).toHaveCount(0);
+}
 
 test('phantom text or dropdown appears after Tab on partial command', async ({ localPage: page }) => {
   // Write-Output is commonly unambiguous but we accept either outcome
@@ -19,7 +37,7 @@ test('phantom text or dropdown appears after Tab on partial command', async ({ l
 });
 
 test('dropdown appears for Get-ChildItem - with multiple parameter completions', async ({ localPage: page }) => {
-  await textarea(page).fill('Get-ChildItem -');
+  await fillSettled(page, 'Get-ChildItem -');
   await textarea(page).press('Tab');
 
   // Parameter completions are cached metadata — dropdown must appear quickly
@@ -32,7 +50,7 @@ test('a blur just before Tab does not close the dropdown Tab opened', async ({ l
   // with no list. resetAppState blurs the input on its way out, which made the test above fail
   // about one run in six.
   const ta = textarea(page);
-  await ta.fill('Get-ChildItem -');
+  await fillSettled(page, 'Get-ChildItem -');
   await ta.evaluate((el: HTMLTextAreaElement) => { el.blur(); el.focus(); });
   await ta.press('Tab');
 
@@ -43,7 +61,7 @@ test('a blur just before Tab does not close the dropdown Tab opened', async ({ l
 });
 
 test('Escape dismisses dropdown and preserves textarea content', async ({ localPage: page }) => {
-  await textarea(page).fill('Get-ChildItem -');
+  await fillSettled(page, 'Get-ChildItem -');
   await textarea(page).press('Tab');
 
   // Wait for dropdown to appear before pressing Escape
