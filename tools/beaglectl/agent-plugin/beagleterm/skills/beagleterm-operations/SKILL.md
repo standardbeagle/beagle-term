@@ -9,7 +9,8 @@ description: Run commands in the BeagleTerm session server that outlive your pro
 
     beaglectl op start --cwd <dir> -- <cmd> [args]           # returns at once with an operation id
     beaglectl op start --cwd <dir> --wait -- <cmd> [args]    # waits and mirrors the command's exit code
-    beaglectl op start --report-to self -- <cmd> [args]      # tell THIS terminal when it needs input or ends
+    beaglectl op start --report-to self -- <cmd> [args]      # mail THIS terminal when it needs input or ends
+    beaglectl op start --end-with-parent -- <cmd> [args]     # ended when this terminal exits, is killed or swept
     beaglectl op list [--running]
     beaglectl op get <id>                                    # state, exit code, output tail
     beaglectl op wait <id> --timeout 300
@@ -21,6 +22,17 @@ command's exit code; 124 means still running, 125 unknown id, 130 cancelled. Eve
 `--host wsl://… | ssh://…` like `term`.
 
 MCP: `run_command` starts one, then `operation_wait`, `operation_get`, `operation_cancel`.
+
+With `--report-to`, the parent gets mail from the child: `[op <id> exited <code>] <command>` with the last
+lines of its screen, and, when the parent is you (or the window started it),
+`[op <id> needs input] <name>: <what it asks>` once each time it starts waiting (15s apart at most).
+Read it with `beaglectl msg recv`.
+
+By default a command outlives you. `--end-with-parent` (MCP `end_with_parent: true`) is the opt-in:
+the daemon ends the command when its parent ends, and that parent's own end-with-parent children
+end too. The parent is `--report-to` when you give one, else your terminal. The spawn is refused
+(`no-parent`, `unproven-parent`, `parent-gone`) when the daemon cannot prove the parent or the
+parent is already gone. `op get` then shows `endedWithParent: "%3"`.
 
 `op cancel` refuses an operation whose terminal another client holds. When that is the user's
 window, only the user can allow it: ask them, and if they agree repeat it with `--force user`, which

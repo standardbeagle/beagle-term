@@ -154,6 +154,55 @@ Mailbox delivery reaches anything that runs `beaglectl`. Typed delivery reaches 
 own terminal. If you cannot tell which kind of reader the target is, use mailbox delivery and tell it to
 look (one typed line: "check your BeagleTerm mailbox").
 
+## Mail from linked children (`op start --report-to`)
+
+A process spawned with `BEAGLE_REPORT_TO` in its environment (`beaglectl op start --report-to
+<id|%N|self>`, MCP `run_command {report_to}`) is linked to that parent. The daemon mails the parent
+on the child's behalf: the message comes from the child's address, in mailbox mode.
+
+| When | Text | Link needed |
+|------|------|-------------|
+| the child exits | `[op <id> exited <code>] <command>` + the screen's last lines | any (`ExitReport`) |
+| the child enters needs-input | `[op <id> needs input] <name>: <evidence, else its status text, else the screen's last line>` | proven |
+
+A link is **proven** when the spawner's token is the parent's, or the window spawned it
+(`ProcessRpcHandler.DecideLink`). The needs-input note requires a proven link. An exit is reported
+once, but a wait can recur for as long as the child runs. With an unproven `reportTo` (text any
+client can write), one client could point a stream of daemon-signed notes at a mailbox whose owner
+never asked for them.
+
+A note is sent once per wait: on the transition into `needs-input` as the activity tick computes it
+(`ActivityPublisher` → `ProcessRpcHandler.ObserveLinkedActivity`, covering OSC 7501 `state=blocked`,
+`activity report` and the screen classifier). Notes from one child are at least
+`MinAttentionNoteSpacing` (15s) apart. A wait that starts inside that window is held, not dropped:
+it is noted once the spacing has passed, if the child is still waiting.
+
+### End with parent (`process.spawn {endWithParent: true}`)
+
+By default a child outlives its parent: `op start` exists to run work that outlives you. When it
+should not, opt in with `beaglectl op start --end-with-parent` (MCP `run_command {end_with_parent}`).
+The daemon then ends the child when its parent leaves the process index, whether it exited, was
+killed or was swept (`RaiseProcessGone` is the one place every way out passes). It uses the
+termination `process.kill` uses. A chain ends link by link: each ended child leaves the index the
+same way and ends its own end-with-parent children.
+
+- The parent is `BEAGLE_REPORT_TO` when named, else the spawner's own terminal (its token).
+- Only a proven link counts. An unproven `reportTo` never causes a kill: that would let one client
+  end another's work by naming a parent that then dies.
+- The spawn is **refused**, and nothing runs, when the option cannot be honoured: `no-parent` (no
+  report-to and no token), `unproven-parent`, or `parent-gone` (the parent already left the index).
+  It is refused rather than started and then ended, because the parent's departure has already
+  happened, and a command that runs for a moment before it is killed can already have done half its
+  work. If the parent leaves between the check and the child's registration, the child is ended at
+  once.
+- Why it ended is recorded in three places: the daemon log (`process.endWithParent`), the operation
+  record (`op get` → `endedWithParent: "%3"`), and the `process.exited` event (`endedWithParent`).
+- The child's persisted transcript is kept. Deleting it is the user's act (`process.kill`). Nothing
+  here touches layout rows. A daemon restart already ends every process, so nothing is persisted.
+
+`term split` / `terminal_split` show an existing terminal; they spawn nothing and take no flag. tmux
+`split-window` panes are related to their leader by session, not by a report-to link.
+
 ## Bounds (checked before anything is stored)
 
 | Bound | Value |

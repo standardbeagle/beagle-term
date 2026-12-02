@@ -66,6 +66,10 @@ happens next:
 You never need `--force` to type into a pane of your own tmux session or into the terminal you
 report to (`op start --report-to`): the daemon knows those are yours.
 
+A command you start with `op start --report-to self` mails you when it needs input or exits. Start
+it with `--end-with-parent` and it ends when your terminal does. `term split` spawns nothing; it
+only shows an existing terminal beside yours.
+
 BeagleTerm knows which terminal you are from a secret in your environment (`BEAGLE_PROCESS_TOKEN`),
 not from any id you name. Never print, log or pass it on.
 
