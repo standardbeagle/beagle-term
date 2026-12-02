@@ -25,6 +25,7 @@
   import { installLinkHandling } from '$lib/stores/link-open.svelte';
   import DockSidebar from '$lib/components/DockSidebar.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
+  import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
   import { taskOrderStore } from '$lib/stores/task-order.svelte';
   import ProcessPicker from '$lib/components/ProcessPicker.svelte';
   import GotoOverlay from '$lib/components/GotoOverlay.svelte';
@@ -559,6 +560,8 @@
     // here. Nothing initialized it, so a download showed nothing while it ran and `run()` reported
     // a finished one as untracked.
     transferStore.initialize();
+    // A terminal waiting for an agent slot (fleet allocation) shows the wait and a Cancel on its block.
+    const stopSlotWaits = slotWaitStore.initialize();
     // Terminals raise attention like the agent chats do: `claude` typed at the command bar asks
     // and finishes on its tab too, whether it is a tile, a docked card or a block's terminal.
     const terminalAttention = createProcessAttention({
@@ -730,6 +733,7 @@
       stopHostRecovery();
       hostNamesLoad.abort();
       stopHostNames();
+      stopSlotWaits();
       sessionStore.cleanup();
       sessionManagerStore.cleanup();
       smProcessStore.cleanup();

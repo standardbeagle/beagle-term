@@ -1,0 +1,5 @@
+// The machine inventory the E2E backend reads (FLEET_MACHINES_FILE, scripts/start-backend.ps1 -FakeTman).
+// One machine, this one: nothing is polled over ssh, no lease resources are seeded (no role "e2e"), so no
+// spec depends on what the box's own ~/.config/fleet/machines.kdl says. Its tman is the fake beside
+// this file (BEAGLE_TMAN), which answers "no tman" until a spec writes its scenario.
+machine "e2e-box" { local #true; role "hub"; host "e2e-box"; agent-slots 1 }

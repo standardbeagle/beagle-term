@@ -268,7 +268,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // refusal the spawner recovers from by itself, exactly as sm:exec's: rebind the owning
             // process and resend — nothing was started.
             scope.Error(reply.Refusal!.Message ?? "process.spawn failed",
-                BridgeRefusals.IsSessionManagerGone(reply.Refusal) ? BridgeRefusals.SessionManagerGoneCode : null);
+                BridgeRefusals.IsSessionManagerGone(reply.Refusal) ? BridgeRefusals.SessionManagerGoneCode
+                    // The user cancelled its wait for an agent slot: nothing started, and the block says so.
+                    : BridgeRefusals.SpawnRefusalCode(reply.Refusal));
             return;
         }
 

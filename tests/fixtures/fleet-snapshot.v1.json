@@ -1,0 +1,371 @@
+{
+  "$comment": "The FleetSnapshot the daemon writes for FleetSnapshotContractTests' facts: the wire shape (camelCase, nulls omitted). The C# test fails when FleetAggregator drifts from it; the frontend's fleet-contract.test.ts renders this file through the store and the Fleet panel, so a field one side renames or reshapes fails a test on the other. When the C# test fails it prints the JSON it produced: decide which side is wrong, fix it, and only then update this file.",
+  "rev": 12,
+  "at": 1796119200000,
+  "instanceId": "inst-contract",
+  "hosts": [
+    {
+      "name": "desk",
+      "cores": 16,
+      "memMb": 32768,
+      "userReserve": {
+        "cores": 2,
+        "memMb": 4096
+      },
+      "surfaces": [
+        "e2e-hub",
+        "desk-wsl"
+      ]
+    },
+    {
+      "name": "buildhost3",
+      "surfaces": [
+        "buildhost3"
+      ]
+    },
+    {
+      "name": "basebox",
+      "cores": 8,
+      "memMb": 16384,
+      "userReserve": {
+        "cores": 2,
+        "memMb": 4096
+      },
+      "surfaces": [
+        "basebox-win"
+      ]
+    }
+  ],
+  "machines": [
+    {
+      "name": "e2e-hub",
+      "role": "hub",
+      "reach": "local",
+      "state": "ok",
+      "polledAt": 1796119198000,
+      "host": "desk",
+      "os": "windows",
+      "surface": "native",
+      "capacity": {
+        "cores": 16,
+        "memMb": 32768
+      },
+      "userReserve": {
+        "cores": 2,
+        "memMb": 4096
+      },
+      "queues": [
+        {
+          "name": "agents",
+          "budget": {
+            "cores": 16,
+            "memMb": 32768,
+            "slots": 1
+          },
+          "booked": {
+            "cores": 0,
+            "memMb": 0,
+            "slots": 1
+          },
+          "free": {
+            "cores": 14,
+            "memMb": 28672,
+            "slots": 0
+          },
+          "unattributed": {
+            "cores": 1,
+            "memMb": 2048
+          },
+          "exclusiveHeld": false,
+          "admittedCount": 1,
+          "waitingCount": 2
+        },
+        {
+          "name": "default",
+          "budget": {
+            "cores": 13,
+            "memMb": 26624
+          },
+          "booked": {
+            "cores": 4,
+            "memMb": 4096,
+            "slots": 0
+          },
+          "free": {
+            "cores": 9,
+            "memMb": 22528
+          },
+          "unattributed": {
+            "cores": 1,
+            "memMb": 2048
+          },
+          "exclusiveHeld": false,
+          "admittedCount": 2,
+          "waitingCount": 0
+        }
+      ],
+      "agentSlots": 1
+    },
+    {
+      "name": "desk-wsl",
+      "role": "dev",
+      "reach": "ssh",
+      "state": "no-tman",
+      "error": "tman is not installed there",
+      "polledAt": 1796119198000,
+      "host": "desk",
+      "os": "linux",
+      "surface": "wsl",
+      "queues": []
+    },
+    {
+      "name": "buildhost3",
+      "role": "runner",
+      "reach": "ssh",
+      "state": "unreachable",
+      "error": "did not answer in time",
+      "polledAt": 1796119140000,
+      "host": "buildhost3",
+      "os": "linux",
+      "surface": "native",
+      "fit": "cpu",
+      "queues": []
+    },
+    {
+      "name": "basebox-win",
+      "role": "e2e",
+      "reach": "ssh",
+      "state": "ok",
+      "polledAt": 1796119195000,
+      "host": "basebox",
+      "os": "windows",
+      "surface": "native",
+      "kind": "win-e2e",
+      "capacity": {
+        "cores": 8,
+        "memMb": 16384
+      },
+      "userReserve": {
+        "cores": 2,
+        "memMb": 4096
+      },
+      "queues": [
+        {
+          "name": "default",
+          "budget": {
+            "cores": 8,
+            "memMb": 16384
+          },
+          "booked": {
+            "cores": 0,
+            "memMb": 0
+          },
+          "free": {
+            "cores": 8,
+            "memMb": 16384
+          },
+          "exclusiveHeld": false,
+          "admittedCount": 0,
+          "waitingCount": 0
+        }
+      ],
+      "leases": [
+        {
+          "resource": "basebox-win",
+          "kind": "win-e2e",
+          "capacity": 1,
+          "held": [
+            "lease-1"
+          ],
+          "queued": []
+        }
+      ]
+    }
+  ],
+  "allocations": [
+    {
+      "id": "h-lead",
+      "machine": "e2e-hub",
+      "queue": "agents",
+      "kind": "agent",
+      "state": "held",
+      "labels": {
+        "kind": "agent",
+        "agent": "lead"
+      },
+      "agentSession": "s-lead",
+      "agentLabel": "lead",
+      "slots": 1,
+      "queuedAt": 1796115600000,
+      "admittedAt": 1796115601000,
+      "hold": true,
+      "service": false,
+      "exclusive": false,
+      "source": "tman",
+      "tmanId": "h-lead",
+      "actions": [
+        "cancel"
+      ]
+    },
+    {
+      "id": "h-other",
+      "machine": "e2e-hub",
+      "queue": "agents",
+      "kind": "agent",
+      "state": "waiting",
+      "labels": {
+        "kind": "agent",
+        "agent": "other"
+      },
+      "agentLabel": "other",
+      "slots": 1,
+      "queuedAt": 1796119080000,
+      "position": 1,
+      "hold": true,
+      "service": false,
+      "exclusive": false,
+      "source": "tman",
+      "tmanId": "h-other",
+      "actions": [
+        "cancel"
+      ]
+    },
+    {
+      "id": "r-test",
+      "machine": "e2e-hub",
+      "queue": "default",
+      "kind": "test",
+      "state": "running",
+      "program": "dotnet",
+      "labels": {
+        "kind": "test",
+        "agent": "fleet-int"
+      },
+      "agentSession": "s-lead",
+      "agentLabel": "fleet-int",
+      "cores": 2,
+      "memMb": 2048,
+      "peakCores": 1.5,
+      "peakMemMb": 1800,
+      "queuedAt": 1796118900000,
+      "admittedAt": 1796118900000,
+      "hold": false,
+      "service": false,
+      "exclusive": false,
+      "source": "tman",
+      "tmanId": "r-test",
+      "actions": [
+        "cancel"
+      ]
+    },
+    {
+      "id": "fa-gate000001",
+      "machine": "e2e-hub",
+      "queue": "agents",
+      "kind": "agent",
+      "state": "waiting",
+      "name": "claude",
+      "program": "claude",
+      "labels": {
+        "kind": "agent",
+        "owner": "beagleterm",
+        "agent": "claude",
+        "parent": "p-lead"
+      },
+      "agentLabel": "claude",
+      "parent": "p-lead",
+      "owner": {
+        "host": "e2e-hub",
+        "name": "claude"
+      },
+      "slots": 1,
+      "queuedAt": 1796119170000,
+      "position": 2,
+      "hold": true,
+      "service": false,
+      "exclusive": false,
+      "source": "beagleterm",
+      "tmanId": "h-gate",
+      "reason": "agent terminal",
+      "actions": [
+        "unreserve",
+        "cancel"
+      ]
+    },
+    {
+      "id": "fa-win000001",
+      "machine": "e2e-hub",
+      "queue": "default",
+      "kind": "build",
+      "state": "held",
+      "name": "user",
+      "labels": {
+        "kind": "build",
+        "owner": "beagleterm",
+        "agent": "user"
+      },
+      "agentLabel": "user",
+      "owner": {
+        "host": "window",
+        "name": "user"
+      },
+      "cores": 2,
+      "memMb": 2048,
+      "queuedAt": 1796118600000,
+      "admittedAt": 1796118601000,
+      "hold": true,
+      "service": false,
+      "exclusive": false,
+      "source": "beagleterm",
+      "tmanId": "h-win",
+      "reason": "keep for my build",
+      "actions": [
+        "unreserve",
+        "cancel"
+      ]
+    },
+    {
+      "id": "lease-1",
+      "machine": "basebox-win",
+      "kind": "e2e",
+      "state": "held",
+      "labels": {
+        "target": "basebox-win",
+        "resourceKind": "win-e2e"
+      },
+      "agentLabel": "lead",
+      "owner": {
+        "host": "e2e-hub",
+        "processId": "p-lead",
+        "name": "lead"
+      },
+      "queuedAt": 1796118600000,
+      "admittedAt": 1796118601000,
+      "hold": false,
+      "service": false,
+      "exclusive": true,
+      "source": "lease",
+      "reason": "e2e abc12345",
+      "actions": [
+        "cancel"
+      ]
+    }
+  ],
+  "agents": [
+    {
+      "id": "e2e-hub/p-lead",
+      "host": "e2e-hub",
+      "processId": "p-lead",
+      "name": "lead",
+      "tool": "claude",
+      "activity": "working",
+      "agentSession": "s-lead",
+      "childIds": [],
+      "allocationIds": [
+        "h-lead",
+        "r-test",
+        "lease-1"
+      ]
+    }
+  ]
+}

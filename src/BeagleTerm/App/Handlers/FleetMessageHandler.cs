@@ -21,11 +21,20 @@ internal sealed class FleetMessageHandler : IMessageHandler
 
     private readonly MessageSender _sender;
     private readonly Func<CancellationToken, Task<ISessionBridge>> _local;
+    private readonly SessionManagerBridgeResolver? _routes;
 
-    public FleetMessageHandler(MessageSender sender, Func<CancellationToken, Task<ISessionBridge>> localBridge)
+    /// <param name="routes">
+    /// Where a <c>fleet:cancel</c> naming a <c>sessionManagerId</c> goes: the daemon that owns that
+    /// session manager. A terminal waiting for an agent slot holds its hold on ITS host's daemon (a WSL
+    /// tab's on the WSL daemon), and only that daemon can end the wait; everything else is the local
+    /// daemon's.
+    /// </param>
+    public FleetMessageHandler(MessageSender sender, Func<CancellationToken, Task<ISessionBridge>> localBridge,
+        SessionManagerBridgeResolver? routes = null)
     {
         _sender = sender;
         _local = localBridge;
+        _routes = routes;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -43,7 +52,7 @@ internal sealed class FleetMessageHandler : IMessageHandler
             ["allocationId"] = JsonPayload.String(payload, "allocationId") ?? JsonPayload.String(payload, "id"),
             ["machine"] = JsonPayload.String(payload, "machine"),
             ["force"] = "user",
-        }, payload));
+        }, payload, JsonPayload.String(payload, "sessionManagerId")));
         register("fleet:reserve", payload => RelayAsync("fleet:reserve", "fleet.reserve", Pick(payload,
             "machine", "kind", "queue", "cores", "memMb", "slots", "reason", "ttlMs"), payload));
         register("fleet:unreserve", payload => RelayAsync("fleet:unreserve", "fleet.unreserve", new Dictionary<string, object?>
@@ -64,14 +73,30 @@ internal sealed class FleetMessageHandler : IMessageHandler
         return args;
     }
 
-    private async Task RelayAsync(string type, string method, Dictionary<string, object?> args, JsonElement payload)
+    /// <summary>
+    /// The named session manager's daemon when this backend knows it and it has one; the local daemon
+    /// otherwise (the only one that holds the snapshot, the lease table and window reservations).
+    /// </summary>
+    private async Task<ISessionBridge> BridgeForAsync(string? sessionManagerId)
+    {
+        if (_routes is not null && !string.IsNullOrEmpty(sessionManagerId))
+        {
+            var route = _routes.RouteFor(sessionManagerId);
+            if (route.IsKnown && route.HasBridgeManager)
+                return await route.Manager.GetOrCreateBridgeAsync(route.Config, CancellationToken.None);
+        }
+        return await _local(CancellationToken.None);
+    }
+
+    private async Task RelayAsync(string type, string method, Dictionary<string, object?> args, JsonElement payload,
+        string? sessionManagerId = null)
     {
         await HandlerYield.OffReadThread();
         var ids = RequestIds.From(payload);
         try
         {
             args["window"] = true;
-            var bridge = await _local(CancellationToken.None);
+            var bridge = await BridgeForAsync(sessionManagerId);
             var response = await bridge.SendRequestAsync(method, args);
             if (response.Error is { } error)
             {

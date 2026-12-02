@@ -144,6 +144,11 @@
             : 'Asking the daemon…'}
         </p>
       {:else}
+        {#if snapshot.inventoryProblem}
+          <p class="inventory-problem" role="status" data-testid="fleet-inventory-problem">
+            The machine inventory could not be read ({snapshot.inventoryProblem}), so only this machine is shown.
+          </p>
+        {/if}
         <section aria-labelledby="fleet-machines">
           <h3 id="fleet-machines" class="section-label">Machines</h3>
           {#if groups.length === 0}
@@ -454,5 +459,13 @@
     .fleet-panel {
       border-radius: 0;
     }
+  }
+  .inventory-problem {
+    margin: 0;
+    padding: 6px 8px;
+    font-size: 12px;
+    color: var(--tx-error);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
   }
 </style>

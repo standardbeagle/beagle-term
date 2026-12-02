@@ -51,6 +51,8 @@
   import { computeLiveFitHeight, nextMaxCursorY, hasDrawn } from '$lib/utils/pty-shrink';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { processStore } from '$lib/stores/process.svelte';
+  import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
+  import SlotWaitStrip from './SlotWaitStrip.svelte';
   import { spawnedLaunch, type SpawnedLaunch } from '$lib/stores/launch';
   import { on } from '$lib/stores/messages';
   import { perfEnabled, perfInputSent, perfOutputReceived, perfEchoPainted } from '$lib/perf/perf';
@@ -183,6 +185,16 @@
   let spawnFailure = $state<string | null>(null);
   /** The waiting strip is up (see WAIT_SHOW_MS). */
   const waiting = $derived(waitShown && !painted && !exited && !completed && !spawnFailure);
+
+  /*
+   * An agent program waits for an agent slot in its host's tman queue before the daemon starts it
+   * (docs/features/fleet-allocation.md). The wait is the spawn's, kept by its correlation id in
+   * slotWaitStore (a remounted block adopts the same id), and ends with the spawn's answer: the
+   * program starting, or the user's Cancel answered `slot-cancelled`. Shown in place of the
+   * "Starting…" strip, in the shared activity vocabulary, with the one thing the user can do.
+   */
+  let slotCorrelationId = $state<string | null>(null);
+  const slotWaiting = $derived(!exited && !completed && !spawnFailure && !!slotWaitStore.get(slotCorrelationId));
   let focused = $state(false);
   let cellWidth = 0;
   let cellHeight = 0;
@@ -1135,8 +1147,10 @@
           const adopted = desktopStore.getPendingInlineSpawn(_executionId);
           if (adopted) {
             spawnCorrelationId = adopted;
+            slotCorrelationId = adopted;
           } else {
             spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd);
+            slotCorrelationId = spawnCorrelationId;
             // With what was asked for, so the store can send it again if the daemon answers that it
             // no longer knows the session manager (see desktopStore.respawnAfterSessionManagerGone).
             desktopStore.registerInlineSpawn(_executionId, spawnCorrelationId,
@@ -1230,7 +1244,9 @@
         // error (onInlineSpawnFailed). Acting here too would race it.
         if (payload.code === 'session-manager-gone') return;
         spawnFailure = payload.error;
-        pty?.terminal.writeln(`\x1b[31m${payload.error}\x1b[0m`);
+        // The user cancelled its wait for an agent slot: nothing started. Said plainly, not as a fault.
+        if (payload.code === 'slot-cancelled') pty?.terminal.writeln(`\x1b[90m[cancelled while waiting for an agent slot; ${programName} did not start]\x1b[0m`);
+        else pty?.terminal.writeln(`\x1b[31m${payload.error}\x1b[0m`);
         handleExit(-1);
       });
 
@@ -1239,6 +1255,7 @@
       unsubSpawnFailed = desktopStore.onInlineSpawnFailed(_executionId, () => {
         if (ourSessionCreated || !spawnCorrelationId || exited) return;
         spawnCorrelationId = null;
+        slotCorrelationId = null;
         handleExit(-1);
       });
 
@@ -1247,6 +1264,7 @@
       unsubSpawnResent = desktopStore.onInlineSpawnResent(_executionId, (correlationId) => {
         if (ourSessionCreated || exited) return;
         spawnCorrelationId = correlationId;
+        slotCorrelationId = correlationId;
       });
 
       pty.terminal.onData((data: string) => {
@@ -1385,7 +1403,9 @@
   {/if}
   <!-- In the flow, above the terminal: the live fit counts what sits above the terminal, so the
        block grows to show it, and it is gone the moment the program draws. -->
-  {#if waiting}
+  {#if slotWaiting && slotCorrelationId}
+    <SlotWaitStrip correlationId={slotCorrelationId} program={programName} />
+  {:else if waiting}
     <div class="pty-waiting" role="status" aria-live="polite" data-testid="pty-waiting">
       <span class="pty-waiting-dots" aria-hidden="true"><i></i><i></i><i></i></span>
       <span class="pty-waiting-label">{waitLabel}</span>

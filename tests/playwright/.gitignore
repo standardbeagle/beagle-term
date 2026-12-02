@@ -9,3 +9,4 @@ perf-report.json
 perf-pty-report.txt
 perf-pty-report.json
 perf-pty-*.cpuprofile
+.fake-tman/

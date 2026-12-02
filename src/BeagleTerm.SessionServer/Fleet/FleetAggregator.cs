@@ -4,9 +4,14 @@ namespace BeagleTerm.SessionServer.Fleet;
 
 internal sealed record FleetCostWire(double Cores, long MemMb, int? Slots = null);
 
+/// <summary>
+/// One tman queue. <see cref="Budget"/> is tman's EFFECTIVE budget (declared ∩ capacity − user reserve −
+/// the peer surface's share; tman reports that as <c>budget</c> and the config's as <c>declaredBudget</c>),
+/// which is what the panel draws. <see cref="Unattributed"/> is machine-wide, repeated on every queue.
+/// </summary>
 internal sealed record FleetQueueWire(
     string Name, FleetCostWire Budget, FleetCostWire Booked, FleetCostWire Free, FleetCostWire? Unattributed,
-    FleetCostWire? Effective, bool ExclusiveHeld, int AdmittedCount, int WaitingCount);
+    bool ExclusiveHeld, int AdmittedCount, int WaitingCount);
 
 internal sealed record FleetLeaseResourceWire(string Resource, string Kind, int Capacity, List<string> Held, List<string> Queued);
 
@@ -78,7 +83,7 @@ internal static class FleetAggregator
             FleetCostWire? capacity = q?.HostCores is { } c ? new FleetCostWire(c, q.HostMemMb ?? 0) : null;
             var reserve = q?.UserReserve is { } r ? new FleetCostWire(r.Cores, r.MemMb) : ResolveReserve(spec.UserReserve, capacity);
             var queues = q?.Queues.Select(x => new FleetQueueWire(x.Name, Cost(x.Budget), Cost(x.Booked), Cost(x.Free),
-                x.Unattributed is { } u ? new FleetCostWire(u.Cores, u.MemMb) : null, x.Effective is { } e ? Cost(e) : null,
+                x.Unattributed is { } u ? new FleetCostWire(u.Cores, u.MemMb) : null,
                 x.ExclusiveHeld, x.AdmittedCount, x.WaitingCount)).ToList() ?? [];
             var leases = f.Resources.Where(res => string.Equals(res.Name, spec.Name, StringComparison.OrdinalIgnoreCase))
                 .Select(res => new FleetLeaseResourceWire(res.Name, res.Kind, res.Capacity,
@@ -194,7 +199,10 @@ internal static class FleetAggregator
             ? new FleetOwnerWire(holder.Host == FleetHolder.LocalHost ? localMachine : holder.Host,
                 holder.Host == FleetRpcHandler.WindowHost ? null : holder.ProcessId, holder.Name)
             : h.BoundProcessId is { } bound ? new FleetOwnerWire(localMachine, bound, null)
-            : new FleetOwnerWire(FleetRpcHandler.WindowHost, null, "user");
+            // No holder and not bound yet: the spawn gate's slot for a terminal that has not started.
+            // It is this host's, named for the program waiting — never the window's (a window
+            // reservation always has the window as its holder, above).
+            : new FleetOwnerWire(localMachine, null, s.Program);
         var state = h.State == "held" ? "held" : h.State == "ended" ? "exited" : "waiting";
         return new FleetAllocationWire(
             h.Id, s.Machine, h.BookedQueue, s.Kind, state,

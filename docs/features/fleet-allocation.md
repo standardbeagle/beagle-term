@@ -80,6 +80,15 @@ id is its lease id and it is cancelled with `fleet:release`.
   (GUI: `process:slotWaiting`). Cancelling it (`fleet.cancel`, or the client going) answers the spawn
   with reason `slot-cancelled` and nothing starts. The spawn runs on no dispatch chain, so a wait
   holds nothing else. The hold is bound to the process and released when it exits.
+  The window shows the wait on the terminal's block in place of its "Waiting for … to draw" strip:
+  "Waiting for an agent slot · 2nd in line on <host>", a StateRing (`working` while its place
+  moves, `stalled` once it has sat still past the usual quiet limit) and Cancel (`SlotWaitStrip`,
+  kept by spawn correlation id in `slot-waits.svelte.ts` so a desktop switch keeps it). Cancel
+  sends `fleet:cancel {allocationId, machine, sessionManagerId, force: "user"}`; the GUI relays it
+  to the daemon that owns that session manager (that daemon holds the hold, a WSL or SSH one
+  included), and relays the spawn's refusal as `process:error {code: "slot-cancelled"}`, which
+  the block prints as a grey "did not start" line rather than a fault. In the snapshot that wait
+  is an allocation owned by `{host: <this machine>, name: <program>}` until the terminal starts.
 - **Fail open.** No tman → starts at once (`no-tman`, said once in the log). tman refuses the hold
   (an older tman with no `agents` queue, a bad label) → starts at once. The gate never stops work.
 - **Queue wrap.** A spawn whose caller says `launch: operation|template|rerun` (beaglectl `op start`
@@ -88,6 +97,12 @@ id is its lease id and it is cancelled with `fleet:release`.
   (`FleetKinds.Infer`). tman, fleet-run and bt-e2e are never wrapped; a command the user types never
   has `launch`.
 - `BEAGLE_FLEET_GATE=off`, `BEAGLE_FLEET_WRAP=off`, `BEAGLE_FLEET=off` switch these off.
+- **E2E.** `start-backend.ps1 -FakeTman` (passed by `start-backend-e2e.ps1`) sets `BEAGLE_TMAN` to
+  `tests/playwright/fixtures/fake-tman/tman(.cmd)` and `FLEET_MACHINES_FILE` to the one-machine
+  inventory beside it. The fake answers "no tman" until `tests/fleet-allocation.spec.ts` writes its
+  `scenario.json` (a full `agents` queue), so no other spec is gated. The wire contract is pinned by
+  `tests/fixtures/fleet-snapshot.v1.json`: `FleetSnapshotContractTests` (what the daemon writes) and
+  `fleet-contract.mounted.test.ts` (what the panel draws from it).
 
 ## Holds
 

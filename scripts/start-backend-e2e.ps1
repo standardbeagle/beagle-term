@@ -26,5 +26,5 @@ if ($FrontendPort -gt 0) {
 }
 
 & (Join-Path $PSScriptRoot 'start-backend.ps1') -Port $Port -NoWatch:$NoWatch -NoBuild:$NoBuild `
-    -SshTestState -IsolatedRuntime -Instance $Instance -ClaudeMock -AcpMock -CopilotMock
+    -SshTestState -IsolatedRuntime -Instance $Instance -ClaudeMock -AcpMock -CopilotMock -FakeTman
 exit $LASTEXITCODE

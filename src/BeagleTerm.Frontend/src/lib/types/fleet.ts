@@ -12,7 +12,8 @@ import type { ActivityState } from '$lib/utils/activity-state';
 export type FleetKind = 'agent' | 'subagent' | 'build' | 'test' | 'review' | 'lint' | 'e2e' | 'other';
 export const FLEET_KINDS: readonly FleetKind[] = ['agent', 'subagent', 'build', 'test', 'review', 'lint', 'e2e', 'other'];
 
-export type FleetMachineRole = 'hub' | 'runner' | 'e2e' | 'wsl' | 'ssh' | 'local';
+/** `dev`: a working machine of the inventory that is neither hub, runner nor E2E box. */
+export type FleetMachineRole = 'hub' | 'runner' | 'e2e' | 'dev' | 'wsl' | 'ssh' | 'local';
 export type FleetMachineState = 'ok' | 'stale' | 'unreachable' | 'no-tman';
 export type FleetAllocationState = 'waiting' | 'admitted' | 'running' | 'exited' | 'held' | 'queued';
 
@@ -75,6 +76,14 @@ export interface FleetMachine {
   capacity?: FleetCapacity | null;
   os?: 'linux' | 'windows' | 'macos' | string;
   surface?: 'native' | 'wsl' | string;
+  /** E2E boxes: the lease kind (`win-e2e`). */
+  kind?: string;
+  /** Runners: what fleet-run sends there first (`cpu` / `mem`). */
+  fit?: string;
+  /** This surface's share of its host's user reserve, absolute. The host card draws `hosts[].userReserve`. */
+  userReserve?: FleetCapacity | null;
+  /** The inventory's `agent-slots`: the `agents` queue's slot budget it asks tman for. */
+  agentSlots?: number;
   queues?: FleetQueue[];
   leases?: FleetMachineLease[];
   worktrees?: FleetWorktree[];
@@ -125,6 +134,10 @@ export interface FleetAllocation {
   service?: boolean;
   exclusive?: boolean;
   source?: 'tman' | 'lease' | 'beagleterm' | string;
+  /** The booking's id in tman, when it differs from `id` (a hold BeagleTerm supervises). */
+  tmanId?: string;
+  /** Why it was booked, as its booker said (a reservation's reason, a lease's). */
+  reason?: string;
   /** What the window may do to it, when the daemon says. See `allocationActions`. */
   actions?: FleetAction[];
 }
@@ -150,6 +163,8 @@ export interface FleetSnapshot {
   machines: FleetMachine[];
   allocations: FleetAllocation[];
   agents: FleetAgent[];
+  /** Why the daemon could not read the machine inventory (it then shows only itself). */
+  inventoryProblem?: string;
 }
 
 export interface FleetAllocationChanged {
