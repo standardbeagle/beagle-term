@@ -58,8 +58,9 @@ internal static class FleetInventory
         string? problem = null;
         try
         {
-            var info = new FileInfo(path);
-            if (info.Exists)
+            // An empty path is "no inventory": this host alone.
+            var info = string.IsNullOrEmpty(path) ? null : new FileInfo(path);
+            if (info is { Exists: true })
             {
                 if (info.Length > MaxFileBytes) problem = "the machine inventory is too large";
                 else text = File.ReadAllText(path);
