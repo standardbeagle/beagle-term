@@ -102,6 +102,12 @@ export default defineConfig({
           ...isolatedSshEnvironment,
           ...isolatedRuntimeEnvironment,
           ...claudeMockEnvironment,
+          // The backend accepts a WebSocket Origin only from the frontend's port
+          // (WebSocketTransport.IsAllowedOrigin: 5273 plus BEAGLE_FRONTEND_PORT), so a run whose
+          // frontend is not on 5273 must name it, or every session is refused at the upgrade.
+          BEAGLE_FRONTEND_PORT: [String(frontendPort), process.env.BEAGLE_FRONTEND_PORT]
+            .filter((p) => p && p.trim())
+            .join(','),
           NUGET_PACKAGES: buildLayout.packages,
           DOTNET_CLI_USE_MSBUILD_SERVER: '0',
         },
