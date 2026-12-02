@@ -463,25 +463,33 @@ public class ActivityPublisherTests
         proc.ProcessTable = () =>
         {
             entered.Set();
-            release.Wait(TimeSpan.FromSeconds(30));
+            // Held until the test lets go (the 2 min is only a hang guard): while it is held, a
+            // report can finish only if the scan does not hold the activity lock.
+            release.Wait(TimeSpan.FromMinutes(2));
             return [];
         };
         pty.Feed("PS> ");
         var at = await WaitForOutputAsync(proc);
 
-        var poll = Task.Run(() => proc.CurrentActivity(at + TimeSpan.FromSeconds(1)));
+        // Both on threads of their own. The report used to be a pool task raced against a 5s
+        // Task.Delay, and under a loaded full suite the pool did not START it within 5s
+        // ("Expected: Task { Status = WaitingToRun }") — a scheduling delay read as lock contention.
+        var poll = Task.Factory.StartNew(() => proc.CurrentActivity(at + TimeSpan.FromSeconds(1)),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "the scan never started");
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(60)), "the scan never started");
             // Anything else that takes the activity lock — here a hook's report — must not wait on it.
-            var report = Task.Run(() => proc.ReportActivity("working", null, at));
-            var finished = await Task.WhenAny(report, Task.Delay(TimeSpan.FromSeconds(5)));
-            Assert.Same(report, finished);
+            // The scan is still held, so the report finishing at all is the proof; the bound only stops
+            // a regression from hanging the run, and is shorter than the scan's own guard.
+            var report = Task.Factory.StartNew(() => proc.ReportActivity("working", null, at),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            await report.WaitAsync(TimeSpan.FromSeconds(60));
         }
         finally
         {
             release.Set();
-            await poll.WaitAsync(TimeSpan.FromSeconds(10));
+            await poll.WaitAsync(TimeSpan.FromSeconds(60));
         }
     }
 

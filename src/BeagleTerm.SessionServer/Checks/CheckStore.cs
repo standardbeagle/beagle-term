@@ -194,30 +194,48 @@ internal sealed class CheckStore
     }
 
     /// <summary>Writes the record off the caller's thread; a burst of finishes is one write.</summary>
+    /// <remarks>
+    /// Snapshot and write happen together under <see cref="_saveGate"/>, and the queued flag is cleared
+    /// inside it. Two saves used to overlap: the first cleared the flag and took its snapshot, a finish
+    /// queued a second, and the second could reach the file first — the older snapshot then landed last
+    /// and the record on disk lost the newer run until some later save. Clearing the flag under the gate
+    /// also means a save is only queued once every earlier one holds or has released the gate, so the
+    /// last queued task finishing implies all of them have (<see cref="QueuedSaveForTest"/>).
+    /// </remarks>
     private void QueueSave()
     {
         if (_file is null || Interlocked.Exchange(ref _saveQueued, 1) == 1) return;
         _queuedSave = Task.Run(() =>
         {
-            Interlocked.Exchange(ref _saveQueued, 0);
-            List<CheckRun> snapshot;
-            lock (_gate) snapshot = _finished.Select(r => r.Copy()).ToList();
-            _file.Save(snapshot);
+            lock (_saveGate)
+            {
+                Interlocked.Exchange(ref _saveQueued, 0);
+                SaveLocked();
+            }
         });
     }
 
+    private readonly Lock _saveGate = new();
     private volatile Task? _queuedSave;
 
-    /// <summary>Test seam: the last queued background write, so a test can let it land before reading the directory.</summary>
+    private bool SaveLocked()
+    {
+        List<CheckRun> snapshot;
+        lock (_gate) snapshot = _finished.Select(r => r.Copy()).ToList();
+        return _file!.Save(snapshot);
+    }
+
+    /// <summary>
+    /// Test seam: the last queued background write. Awaiting it means every write queued so far has
+    /// landed (see <see cref="QueueSave"/>), so a test can let them finish before it reads or deletes the directory.
+    /// </summary>
     internal Task QueuedSaveForTest => _queuedSave ?? Task.CompletedTask;
 
     /// <summary>Test seam: writes the record now, on this thread.</summary>
     internal bool SaveNowForTest()
     {
         if (_file is null) return false;
-        List<CheckRun> snapshot;
-        lock (_gate) snapshot = _finished.Select(r => r.Copy()).ToList();
-        return _file.Save(snapshot);
+        lock (_saveGate) return SaveLocked();
     }
 }
 

@@ -91,11 +91,27 @@ public class CommandHistoryPersistenceTests : IAsyncLifetime
 
     // ---- helpers -----------------------------------------------------------
 
-    private string ReadHistory() =>
-        File.Exists(_historyFile) ? File.ReadAllText(_historyFile) : "";
+    // Read as the app's own reader does (HistoryFileReader): sharing write and delete. The daemon
+    // appends with File.AppendAllText while the test polls, and on Windows File.ReadAllText (FileShare.Read)
+    // cannot open a file another handle holds for writing — the poll threw a sharing violation the moment
+    // it landed on the append, and an append that landed on the poll's handle was lost instead.
+    private string ReadHistory()
+    {
+        if (!File.Exists(_historyFile)) return "";
+        using var fs = new FileStream(_historyFile, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(fs);
+        return reader.ReadToEnd();
+    }
 
-    private string[] ReadHistoryLines() =>
-        File.Exists(_historyFile) ? File.ReadAllLines(_historyFile) : Array.Empty<string>();
+    // Line by line as File.ReadAllLines splits: a final newline does not make a trailing empty line.
+    private List<string> ReadHistoryLines()
+    {
+        var lines = new List<string>();
+        using var reader = new StringReader(ReadHistory());
+        while (reader.ReadLine() is { } line) lines.Add(line);
+        return lines;
+    }
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
@@ -105,5 +121,6 @@ public class CommandHistoryPersistenceTests : IAsyncLifetime
             if (condition()) return;
             await Task.Delay(100);
         }
+        Assert.Fail($"condition not met within {timeout}");
     }
 }

@@ -223,7 +223,7 @@ public sealed class CheckStoreTests : IDisposable
     }
 
     [Fact]
-    public void TheRecord_IsBoundedInSize()
+    public async Task TheRecord_IsBoundedInSize()
     {
         var path = Path.Combine(_dir.FullName, "checks.json");
         var store = new CheckStore(new CheckRecordFile(path));
@@ -235,6 +235,9 @@ public sealed class CheckStoreTests : IDisposable
             store.Update(r.Id, new CheckCounts(diags.Count, 0, 0, 0, 0), diags, [], false);
             store.Finish(r.Id, CheckStates.Failed, 1);
         }
+        // Each Finish queued a background write. Let them land: one still writing checks.json.tmp when
+        // Dispose deletes the directory fails the test with a sharing violation on Windows.
+        await store.QueuedSaveForTest.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(store.SaveNowForTest());
         Assert.True(new FileInfo(path).Length <= CheckRecordFile.MaxBytes);
         Assert.NotEmpty(new CheckRecordFile(path).Load());
