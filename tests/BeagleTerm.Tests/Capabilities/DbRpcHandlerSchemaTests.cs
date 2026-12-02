@@ -63,11 +63,14 @@ public sealed class DbRpcHandlerSchemaTests : IDisposable
     {
         var statements = string.Join(';', Enumerable.Range(0, DbContractLimits.MaxSchemaObjects + 1).Select(i => $"CREATE TABLE t{i:D4}(id)"));
         var path = CreateDatabase(statements);
-        using var handler = new DbRpcHandler();
+        // 1001 tables, each described by its own PRAGMA: a full parallel run on the Windows runner
+        // took that past the production 2s deadline, and the timeout's error replaced the bounded
+        // result this test asserts. The deadline is not its subject (it has its own tests).
+        using var handler = new DbRpcHandler(queryTimeout: DbRpcHandlerReviewTests.SizeBudgetDeadline);
         await using var client = CreateClient(out var output);
         var id = await Connect(handler, client, output, path);
 
-        var result = (await Schema(handler, client, output, id)).GetProperty("result");
+        var result = Result(await Schema(handler, client, output, id));
         Assert.Equal(DbContractLimits.MaxSchemaObjects, result.GetProperty("tables").GetArrayLength());
         Assert.True(result.GetProperty("truncated").GetBoolean());
         Assert.DoesNotContain(result.GetProperty("tables").EnumerateArray(), t => t.GetProperty("name").GetString()!.StartsWith("sqlite_", StringComparison.Ordinal));
@@ -115,13 +118,15 @@ public sealed class DbRpcHandlerSchemaTests : IDisposable
         var columns = string.Join(',', Enumerable.Range(0, DbContractLimits.MaxColumns).Select(i => $"c{i} {type}"));
         var sql = string.Join(';', Enumerable.Range(0, 200).Select(i => $"CREATE TABLE t{i:D4}({columns})"));
         var path = CreateDatabase(sql);
-        using var handler = new DbRpcHandler();
+        // A size-budget test: the deadline is not its subject, so a loaded run must not turn the
+        // truncation it asserts into a timeout (DbRpcHandlerReviewTests.SizeBudgetDeadline).
+        using var handler = new DbRpcHandler(queryTimeout: DbRpcHandlerReviewTests.SizeBudgetDeadline);
         await using var client = CreateClient(out var output);
         var id = await Connect(handler, client, output, path);
 
         var response = await Schema(handler, client, output, id);
 
-        Assert.True(response.GetProperty("result").GetProperty("truncated").GetBoolean());
+        Assert.True(Result(response).GetProperty("truncated").GetBoolean());
         Assert.InRange(response.GetProperty("result").GetProperty("tables").GetArrayLength(), 1, 199);
         Assert.True(output.Length <= DbContractLimits.MaxResultBytes,
             $"schema reply was {output.Length} bytes against a {DbContractLimits.MaxResultBytes} budget");
@@ -144,6 +149,13 @@ public sealed class DbRpcHandlerSchemaTests : IDisposable
     }
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    /// <summary>The reply's result, or a failure that names the error the handler sent instead.</summary>
+    private static JsonElement Result(JsonElement response)
+    {
+        Assert.False(response.TryGetProperty("error", out var error), $"schema failed: {error}");
+        return response.GetProperty("result");
+    }
 
     private string CreateDatabase(string sql)
     {
