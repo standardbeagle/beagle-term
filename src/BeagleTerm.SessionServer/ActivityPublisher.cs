@@ -205,6 +205,8 @@ internal sealed class ActivityPublisher : IDisposable
                 var agent = process.DetectedAgent;
                 var outcome = TrackTurn(id, verdict, now);
                 EmitChanges(process, verdict, outcome);
+                // A linked child that started waiting on someone tells its parent (once per wait).
+                _processes.ObserveLinkedActivity(process, verdict, surface, now);
                 var audience = Audience(owner);
                 var had = _sent.TryGetValue(id, out var previous);
                 var same = had && previous.State == verdict.State && previous.Surface == surface

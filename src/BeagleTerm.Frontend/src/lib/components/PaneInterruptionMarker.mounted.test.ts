@@ -12,6 +12,8 @@ vi.mock('svelte', async () => {
 
 const h = vi.hoisted(() => ({
   restart: vi.fn(),
+  resume: vi.fn(),
+  resumeCommand: undefined as { argv: string[]; cwd?: string } | undefined,
   dismissLostSession: vi.fn(),
   dismissSession: vi.fn(),
   takeOverProcess: vi.fn(),
@@ -22,7 +24,7 @@ const h = vi.hoisted(() => ({
 vi.mock('$lib/stores/interruptions.svelte', () => ({
   interruptions: {
     reasonFor: () => h.reason,
-    entryFor: () => ({ sessionManagerId: 'sm-1', restart: h.restart, restartNeedsCwd: () => h.needsCwd, holderClientId: 'client-other' }),
+    entryFor: () => ({ sessionManagerId: 'sm-1', restart: h.restart, resume: h.resume, resumeCommand: () => h.resumeCommand, restartNeedsCwd: () => h.needsCwd, holderClientId: 'client-other' }),
     dismissSession: (...a: unknown[]) => h.dismissSession(...a)
   },
   describeLostSession: () => 'The session server restarted; this terminal ended.'
@@ -50,6 +52,8 @@ async function mountMarker(reason: string) {
 
 beforeEach(() => {
   h.restart.mockReset();
+  h.resume.mockReset();
+  h.resumeCommand = undefined;
   h.dismissLostSession.mockReset();
   h.dismissSession.mockReset();
   h.takeOverProcess.mockReset();
@@ -177,5 +181,41 @@ describe('PaneInterruptionMarker Take over', () => {
     expect(h.dismissSession).not.toHaveBeenCalled();
     expect(host!.querySelector('[data-testid="restart-failure"]')?.textContent).toBe('Not taken over: the host did not answer.');
     expect(host!.querySelector('[data-testid="takeover-interruption"]')).not.toBeNull();
+  });
+});
+
+describe('PaneInterruptionMarker Resume (OSC 7577)', () => {
+  it('offers Resume in place of Restart when the program recorded a resume command', async () => {
+    h.resumeCommand = { argv: ['nvim', '-S', '/tmp/s.vim'], cwd: '/src' };
+    await mountMarker('daemon-restarted');
+    const button = host!.querySelector('[data-testid="resume-interruption"]') as HTMLButtonElement;
+    expect(button?.textContent?.trim()).toBe('Resume');
+    expect(button.title).toBe('Run nvim -S /tmp/s.vim in /src');
+    expect(host!.querySelector('[data-testid="restart-interruption"]')).toBeNull();
+  });
+
+  it('runs the resume and dismisses the tombstone once it started', async () => {
+    h.resumeCommand = { argv: ['htop'] };
+    h.resume.mockResolvedValue({ ok: true });
+    await mountMarker('daemon-restarted');
+    await click('resume-interruption');
+    expect(h.resume).toHaveBeenCalledWith('p-1');
+    expect(h.restart).not.toHaveBeenCalled();
+    expect(h.dismissLostSession).toHaveBeenCalledWith('p-1');
+  });
+
+  it('keeps the tombstone and says why when the resume did not start', async () => {
+    h.resumeCommand = { argv: ['htop'] };
+    h.resume.mockResolvedValue({ ok: false, message: 'Not restarted: the tab this terminal belonged to is no longer open.' });
+    await mountMarker('daemon-restarted');
+    await click('resume-interruption');
+    expect(h.dismissLostSession).not.toHaveBeenCalled();
+    expect(host!.querySelector('[data-testid="restart-failure"]')?.textContent).toContain('no longer open');
+  });
+
+  it('without a recorded command it is Restart, exactly as before', async () => {
+    await mountMarker('daemon-restarted');
+    expect(host!.querySelector('[data-testid="resume-interruption"]')).toBeNull();
+    expect(host!.querySelector('[data-testid="restart-interruption"]')?.textContent?.trim()).toBe('Restart');
   });
 });

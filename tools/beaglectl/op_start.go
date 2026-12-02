@@ -16,28 +16,59 @@ const cliSessionKey = "beaglectl-cli"
 
 // startOptions is what precedes the `--` in `beaglectl op start`.
 type startOptions struct {
-	cwd        string
-	wait       bool
-	timeoutSec float64  // -1 when not given
-	reportTo   string   // parent terminal to tell when this one needs input or finishes; "self" = $BEAGLE_PROCESS_ID
-	secrets    []string // names the daemon resolves from this host's leases into the command's environment
-	tags       []string // labels for the tag: event selector
-	command    []string
+	cwd           string
+	wait          bool
+	timeoutSec    float64  // -1 when not given
+	reportTo      string   // parent terminal to tell when this one needs input or finishes; "self" = $BEAGLE_PROCESS_ID
+	endWithParent bool     // the daemon ends this one when its (proven) parent goes; parent = reportTo, else this terminal
+	secrets       []string // names the daemon resolves from this host's leases into the command's environment
+	tags          []string // labels for the tag: event selector
+	command       []string
+	template      string // an agent template on the daemon's host; the trailing words are then its task
+	task          string
+	title         string // --name: the terminal's name (a template names it <prefix>-<n> otherwise)
 }
 
 // parseStartArgs splits `[--cwd D] [--wait] [--timeout S] -- cmd args...`. Everything after the first
-// `--` belongs to the command, so its own flags are never read as ours.
+// `--` belongs to the command, so its own flags are never read as ours. With `--template <name>` there
+// is no command: the remaining words (all of them after a `--`) are the task, joined by spaces, and the
+// daemon decides what that starts.
 func parseStartArgs(args []string) (startOptions, error) {
 	opts := startOptions{timeoutSec: -1}
+	var words []string
+	finish := func() (startOptions, error) {
+		if opts.template == "" {
+			if len(words) > 0 {
+				return opts, fmt.Errorf("op start: unexpected %q (put the command after --)", words[0])
+			}
+			return opts, fmt.Errorf("op start: put the command after --, e.g. beaglectl op start -- make test")
+		}
+		opts.task = strings.Join(words, " ")
+		return opts, nil
+	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "--":
+			if opts.template != "" {
+				words = append(words, args[i+1:]...)
+				return finish()
+			}
 			opts.command = args[i+1:]
 			if len(opts.command) == 0 {
 				return opts, fmt.Errorf("op start: nothing to run after --")
 			}
 			return opts, nil
+		case a == "--template" && i+1 < len(args):
+			i++
+			opts.template = args[i]
+		case strings.HasPrefix(a, "--template="):
+			opts.template = strings.TrimPrefix(a, "--template=")
+		case a == "--name" && i+1 < len(args):
+			i++
+			opts.title = args[i]
+		case strings.HasPrefix(a, "--name="):
+			opts.title = strings.TrimPrefix(a, "--name=")
 		case a == "--report-to" && i+1 < len(args):
 			i++
 			opts.reportTo = args[i]
@@ -50,6 +81,8 @@ func parseStartArgs(args []string) (startOptions, error) {
 			opts.tags = append(opts.tags, strings.TrimPrefix(a, "--tag="))
 		case a == "--wait":
 			opts.wait = true
+		case a == "--end-with-parent":
+			opts.endWithParent = true
 		case a == "--secret" && i+1 < len(args):
 			i++
 			opts.secrets = append(opts.secrets, args[i])
@@ -67,11 +100,27 @@ func parseStartArgs(args []string) (startOptions, error) {
 				return opts, fmt.Errorf("invalid --timeout %q", args[i])
 			}
 			opts.timeoutSec = v
+		case a == "--pretty":
+		case strings.HasPrefix(a, "--") && opts.template != "":
+			return opts, fmt.Errorf("op start: unknown flag %q (put a task that starts with -- after --)", a)
 		default:
-			return opts, fmt.Errorf("op start: unexpected %q (put the command after --)", a)
+			words = append(words, a)
 		}
 	}
-	return opts, fmt.Errorf("op start: put the command after --, e.g. beaglectl op start -- make test")
+	return finish()
+}
+
+// spawnSpec is one process.spawn: a command, or a template and its task, which the daemon expands.
+type spawnSpec struct {
+	cwd           string
+	command       []string
+	template      string
+	task          string
+	title         string
+	env           map[string]string
+	endWithParent bool
+	tags          []string
+	secrets       []string
 }
 
 // startOperation runs command in the daemon and returns its operation and process ids. cwd must already
@@ -79,8 +128,18 @@ func parseStartArgs(args []string) (startOptions, error) {
 // secrets are names the daemon resolves from its own leases (process.spawn {secrets}): the value never
 // passes through this process.
 // tags label the process for the tag: event selector; the daemon refuses a malformed one.
-func startOperation(client *Client, cwd string, command []string, env map[string]string, tags []string, secrets ...string) (opID, processID string, err error) {
-	if len(command) == 0 {
+// endWithParent asks the daemon to end the command when its parent goes (process.spawn {endWithParent}):
+// the parent is env's BEAGLE_REPORT_TO, else the terminal this runs in. The daemon decides whether the
+// link counts and refuses the spawn when it does not; nothing is decided here.
+func startOperation(client *Client, cwd string, command []string, env map[string]string, endWithParent bool, tags []string, secrets ...string) (opID, processID string, err error) {
+	return startSpawn(client, spawnSpec{cwd: cwd, command: command, env: env, endWithParent: endWithParent, tags: tags, secrets: secrets})
+}
+
+// startSpawn is startOperation for a full spec: with a template, only its name and the task are sent —
+// the daemon of the host that runs it reads the template file and builds the argv.
+func startSpawn(client *Client, spec spawnSpec) (opID, processID string, err error) {
+	cwd, command, env, tags, secrets := spec.cwd, spec.command, spec.env, spec.tags, spec.secrets
+	if len(command) == 0 && spec.template == "" {
 		return "", "", fmt.Errorf("nothing to run")
 	}
 	conn, err := client.Call("sm.connect", map[string]any{"connectionKind": "local", "sessionKey": cliSessionKey})
@@ -96,13 +155,23 @@ func startOperation(client *Client, cwd string, command []string, env map[string
 
 	params := map[string]any{
 		"sessionManagerId": connected.SessionManagerID,
-		"command":          command[0],
-		"args":             command[1:],
 		"cols":             120,
 		"rows":             40,
 		// No job-control parent: under one, a stop of the command is honoured and waits for a resume
 		// that nobody sends to an operation, freezing the whole tree. Ignored by an older daemon.
 		"jobControl": false,
+	}
+	if spec.template != "" {
+		params["template"] = spec.template
+		if spec.task != "" {
+			params["task"] = spec.task
+		}
+	} else {
+		params["command"] = command[0]
+		params["args"] = command[1:]
+	}
+	if spec.title != "" {
+		params["title"] = spec.title
 	}
 	if cwd != "" {
 		params["cwd"] = cwd
@@ -115,6 +184,9 @@ func startOperation(client *Client, cwd string, command []string, env map[string
 	}
 	if len(tags) > 0 {
 		params["tags"] = tags
+	}
+	if spec.endWithParent {
+		params["endWithParent"] = true
 	}
 	spawned, err := client.Call("process.spawn", params)
 	if err != nil {
@@ -153,7 +225,9 @@ func cmdOpStart(args []string, host string) {
 	}
 	defer client.Close()
 
-	opID, processID, err := startOperation(client, cwd, opts.command, reportEnv(opts.reportTo), opts.tags, opts.secrets...)
+	opID, processID, err := startSpawn(client, spawnSpec{cwd: cwd, command: opts.command, template: opts.template,
+		task: opts.task, title: opts.title, env: reportEnv(opts.reportTo), endWithParent: opts.endWithParent,
+		tags: opts.tags, secrets: opts.secrets})
 	if err != nil {
 		fatal(err.Error())
 	}

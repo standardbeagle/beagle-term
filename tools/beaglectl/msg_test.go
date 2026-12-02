@@ -166,6 +166,32 @@ func TestMsgListJSONIsTheDaemonsReply(t *testing.T) {
 	}
 }
 
+func TestMsgSendSaysItHeldForTheUsersDraft(t *testing.T) {
+	var out, errOut bytes.Buffer
+	ok := printDeliveries(&out, &errOut, &msgSendReply{MessageID: "m3", Results: []msgDelivery{
+		{Address: "%1", Delivered: true, Mode: "typed", WaitedForDraftMs: 4200},
+		{Address: "%2", Delivered: true, Mode: "typed", WaitedForDraftMs: 60000, DraftExpired: true},
+		{Address: "%3", Delivered: true, Mode: "typed"},
+		{Address: "%4", Mode: "typed", Reason: "busy", State: "working", WaitedForDraftMs: 1500},
+	}})
+	if ok {
+		t.Fatal("a refused recipient must fail the send")
+	}
+	got := out.String()
+	for _, want := range []string{
+		"m3 -> %1 (typed) [held 4.2s for the user's unfinished line]\n",
+		"m3 -> %2 (typed) [held 60.0s for the user's unfinished line; they left it unsent, so the message was typed after their text]\n",
+		"m3 -> %3 (typed)\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if !strings.Contains(errOut.String(), "refused: busy (working)") || !strings.Contains(errOut.String(), "[held 1.5s") {
+		t.Errorf("refusal after a draft wait: %s", errOut.String())
+	}
+}
+
 func TestMsgSendCarriesTheTerminalsIdentityAndTheTypedOptions(t *testing.T) {
 	f := newMsgFake()
 	code, out, _ := runMsgT(t, f, "send", "%2", "please", "review", "--typed", "--no-enter", "--thread", "t7")

@@ -36,6 +36,10 @@ State is one of `needs-input`, `working`, `idle`, `exited`. The id every other v
 (see Ownership). `tmux kill-pane` is narrower — it ends only panes of your own session (see the
 beagleterm-agent-teams skill).
 
+A `send` that presses Enter waits while the user has an unfinished line in that terminal - until
+they send or clear it, or a minute after their last key - so yours never submits theirs half-typed;
+the reply then says `waitedForDraftMs`. Just let the call finish.
+
 To answer an interactive program: `send` or `key`, then `wait --after-change`, then `read`.
 Never poll `read` in a tight loop; `wait` blocks on the daemon.
 
@@ -44,6 +48,7 @@ Never poll `read` in a tight loop; `wait` blocks on the daemon.
     beaglectl term rename <id> "build"   # the tab's label (needs the window open)
     beaglectl term split <id>            # show it beside the foreground terminal
     beaglectl term split --off           # close the split
+    beaglectl term split --template reviewer "<task>"   # START an agent template in a pane beside yours
 
 ## Other hosts
 
@@ -65,6 +70,10 @@ happens next:
 
 You never need `--force` to type into a pane of your own tmux session or into the terminal you
 report to (`op start --report-to`): the daemon knows those are yours.
+
+A command you start with `op start --report-to self` mails you when it needs input or exits. Start
+it with `--end-with-parent` and it ends when your terminal does. `term split` spawns nothing; it
+only shows an existing terminal beside yours.
 
 BeagleTerm knows which terminal you are from a secret in your environment (`BEAGLE_PROCESS_TOKEN`),
 not from any id you name. Never print, log or pass it on.

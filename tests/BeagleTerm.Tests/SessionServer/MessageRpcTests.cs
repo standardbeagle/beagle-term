@@ -4,6 +4,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
+using Microsoft.Extensions.Time.Testing;
 using Porta.Pty;
 using Xunit;
 
@@ -628,6 +629,137 @@ public class MessageRpcTests
         Assert.True(Delivery(retry, rig.MatePane).GetProperty("delivered").GetBoolean());
         Assert.Equal(id, Result(retry).GetProperty("messageId").GetString());
         Assert.StartsWith($"[from p-chat claude | {id}] hi", rig.MatePty.Typed);
+    }
+
+    // ---- typed: the user's draft (UserDraft) ----------------------------------------------------
+
+    private static FakeTimeProvider DraftClock(Rig rig)
+    {
+        var time = new FakeTimeProvider();
+        rig.Mate.UseDraftForTest(new UserDraft(time));
+        return time;
+    }
+
+    private static string B64(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s));
+
+    private static async Task<JsonElement> ProcessInputAsync(Rig rig, Peer peer, string data, string? asProcess = null)
+    {
+        peer.Sink.SetLength(0);
+        var node = new System.Text.Json.Nodes.JsonObject { ["processId"] = "p-mate", ["data"] = B64(data) };
+        if (asProcess is not null) node[ProcessTokens.Param] = ProcessTokens.Issue(asProcess);
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(9, "process.input", node))!;
+        await rig.Processes.HandleAsync("process.input", peer.Client, request, CancellationToken.None);
+        return JsonDocument.Parse(Encoding.UTF8.GetString(peer.Sink.ToArray()).Split('\n')[0]).RootElement.Clone();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // interrupt is about a busy program, not the user's line
+    public async Task Typed_WaitsForTheUsersDraft_AndGoesInWhenTheySubmitIt(bool interrupt)
+    {
+        var rig = NewRig();
+        var time = DraftClock(rig);
+        rig.Mate.WriteInput(B64("half a thou"), fromUser: true);
+        rig.Mate.ReportActivity(ActivityClassifier.NeedsInput, null, DateTime.UtcNow);
+
+        var send = CallAsync(rig, "msg.send",
+            new { to = rig.MatePane, text = "hi", mode = "typed", from = rig.LeadPane, interrupt });
+        Assert.False(send.IsCompleted);
+        Assert.Equal("half a thou", rig.MatePty.Typed);
+
+        time.Advance(TimeSpan.FromSeconds(5));
+        rig.Mate.Draft.ObserveUser("ght\r"u8); // the user's Enter (the program stays at its prompt)
+        var d = Delivery(await send.WaitAsync(Bound), rig.MatePane);
+        Assert.True(d.GetProperty("delivered").GetBoolean());
+        Assert.Equal(5000, d.GetProperty("waitedForDraftMs").GetInt64());
+        Assert.False(d.TryGetProperty("draftExpired", out _));
+        Assert.EndsWith("] hi\r", rig.MatePty.Typed);
+    }
+
+    [Fact]
+    public async Task Typed_WithNoDraft_SaysNothingAboutWaiting()
+    {
+        var rig = NewRig();
+        DraftClock(rig);
+        rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var d = Delivery(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", mode = "typed" }), rig.MatePane);
+        Assert.True(d.GetProperty("delivered").GetBoolean());
+        Assert.False(d.TryGetProperty("waitedForDraftMs", out _));
+    }
+
+    [Fact]
+    public async Task Typed_AWalkedAwayDraft_IsTypedIntoOnceTheWindowPasses_AndTheReplySaysSo()
+    {
+        var rig = NewRig();
+        var time = DraftClock(rig);
+        rig.Mate.WriteInput(B64("abandoned"), fromUser: true);
+        rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+
+        var send = CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", mode = "typed" });
+        time.Advance(TimeSpan.FromSeconds(59));
+        Assert.False(send.IsCompleted);
+        time.Advance(TimeSpan.FromSeconds(1));
+        var d = Delivery(await send.WaitAsync(Bound), rig.MatePane);
+        Assert.True(d.GetProperty("delivered").GetBoolean());
+        Assert.True(d.GetProperty("draftExpired").GetBoolean());
+        Assert.Equal(60_000, d.GetProperty("waitedForDraftMs").GetInt64());
+        Assert.Equal(0, rig.Mate.Draft.Length); // its Enter took the user's line with it
+    }
+
+    [Fact]
+    public async Task Typed_WhenTheUsersEnterStartedACommand_IsRefusedAsBusy()
+    {
+        var rig = NewRig();
+        DraftClock(rig);
+        rig.Mate.WriteInput(B64("make"), fromUser: true);
+        rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var send = CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", mode = "typed" });
+        Assert.False(send.IsCompleted);
+
+        rig.Mate.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
+        rig.Mate.Draft.ObserveUser("\r"u8);
+        var d = Delivery(await send.WaitAsync(Bound), rig.MatePane);
+        Assert.Equal("busy", d.GetProperty("reason").GetString());
+        Assert.True(d.TryGetProperty("waitedForDraftMs", out _));
+        Assert.Equal("make", rig.MatePty.Typed);
+    }
+
+    [Fact]
+    public async Task Typed_WithTheDraftWaitOff_GoesInAtOnce()
+    {
+        var rig = NewRig();
+        DraftClock(rig);
+        rig.Processes.DraftWait = TimeSpan.Zero;
+        rig.Mate.WriteInput(B64("draft"), fromUser: true);
+        rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var d = Delivery(await CallAsync(rig, "msg.send", new { to = rig.MatePane, text = "hi", mode = "typed" }).WaitAsync(Bound), rig.MatePane);
+        Assert.True(d.GetProperty("delivered").GetBoolean());
+        Assert.False(d.TryGetProperty("waitedForDraftMs", out _));
+    }
+
+    [Fact]
+    public async Task ProcessInput_TheWindowsTypingIsTheDraft_AndAnAgentsEnterWaitsForIt()
+    {
+        var rig = NewRig(windowDeclared: true);
+        var time = DraftClock(rig);
+
+        // The user types through the window: never held, and it opens a draft. A terminal reply
+        // the window forwards (cursor position) adds nothing to it.
+        var typed = await ProcessInputAsync(rig, rig.Window, "git com\u001b[12;40R").WaitAsync(Bound);
+        Assert.True(typed.GetProperty("result").GetProperty("written").GetBoolean());
+        Assert.Equal(7, rig.Mate.Draft.Length);
+
+        // An agent's text without Enter is not held (it presses nothing)...
+        await ProcessInputAsync(rig, rig.Cli, "x", asProcess: "p-lead").WaitAsync(Bound);
+        // ...but its Enter waits for the user's line.
+        var agent = ProcessInputAsync(rig, rig.Cli, "ls\r", asProcess: "p-lead");
+        Assert.False(agent.IsCompleted);
+
+        time.Advance(TimeSpan.FromSeconds(2));
+        await ProcessInputAsync(rig, rig.Window, "\u0015").WaitAsync(Bound); // the user clears it
+        var reply = (await agent.WaitAsync(Bound)).GetProperty("result");
+        Assert.Equal(2000, reply.GetProperty("waitedForDraftMs").GetInt64());
+        Assert.EndsWith("\u0015ls\r", rig.MatePty.Typed);
     }
 
     [Fact]

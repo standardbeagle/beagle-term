@@ -29,7 +29,7 @@ Producers emit where the fact is already known; none of them polls for it:
 | `process.state` | `ActivityPublisher.EmitChanges`, on a change of verdict | `from`, `to` (`needs-input`/`working`/`idle`/`unknown`), `evidence` |
 | `process.turnEnded` | `ActivityPublisher`, when an agent's turn ends | `said` (bounded) |
 | `process.notify` | the activity tick; `RetireExited` for a program's last words | `title`, `body` |
-| `process.exited` | `ProcessRpcHandler.OnProcessExited` | `exitCode` |
+| `process.exited` | `ProcessRpcHandler.OnProcessExited` | `exitCode`, `endedWithParent` (only when the daemon ended it with its parent) |
 | `message.received` | `MessageRpcHandler.HandleSend`, about the recipient | `messageId`, `thread`, `from`, `mode`, never the text |
 | `operation.finished` | `OperationRpcHandler.PushFinished` | `operationId`, `state`, `exitCode` |
 | `desktop.changed` | `DesktopChangeFeed.Publish` | `op`, `rev` |

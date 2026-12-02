@@ -9,7 +9,8 @@ description: Run commands in the BeagleTerm session server that outlive your pro
 
     beaglectl op start --cwd <dir> -- <cmd> [args]           # returns at once with an operation id
     beaglectl op start --cwd <dir> --wait -- <cmd> [args]    # waits and mirrors the command's exit code
-    beaglectl op start --report-to self -- <cmd> [args]      # tell THIS terminal when it needs input or ends
+    beaglectl op start --report-to self -- <cmd> [args]      # mail THIS terminal when it needs input or ends
+    beaglectl op start --end-with-parent -- <cmd> [args]     # ended when this terminal exits, is killed or swept
     beaglectl op list [--running]
     beaglectl op get <id>                                    # state, exit code, output tail
     beaglectl op wait <id> --timeout 300
@@ -21,6 +22,36 @@ command's exit code; 124 means still running, 125 unknown id, 130 cancelled. Eve
 `--host wsl://… | ssh://…` like `term`.
 
 MCP: `run_command` starts one, then `operation_wait`, `operation_get`, `operation_cancel`.
+
+With `--report-to`, the parent gets mail from the child: `[op <id> exited <code>] <command>` with the last
+lines of its screen, and, when the parent is you (or the window started it),
+`[op <id> needs input] <name>: <what it asks>` once each time it starts waiting (15s apart at most).
+Read it with `beaglectl msg recv`.
+
+By default a command outlives you. `--end-with-parent` (MCP `end_with_parent: true`) is the opt-in:
+the daemon ends the command when its parent ends, and that parent's own end-with-parent children
+end too. The parent is `--report-to` when you give one, else your terminal. The spawn is refused
+(`no-parent`, `unproven-parent`, `parent-gone`) when the daemon cannot prove the parent or the
+parent is already gone. `op get` then shows `endedWithParent: "%3"`.
+
+## Start a specialist from a template
+
+An agent template is a named command line plus a role (a system prompt), kept as a `<name>.kdl`
+file on the host that runs it. Give the name and a task; that host's daemon fills in the rest.
+
+    beaglectl templates                                        # name, description, command (--json for all fields)
+    beaglectl op start --template reviewer --name review "Review src/x.rs only. Read-only."
+    beaglectl term split --template reviewer "Review src/x.rs only."   # a pane beside this terminal instead
+
+The task reaches the agent as ONE argument, exactly as written: quotes, `$()` and newlines are not
+interpreted, and nothing goes through a shell. Flags go before the task; a task that starts with
+`--` goes after `--`. The new terminal is named `<prefix>-<n>` unless `--name` says otherwise, and
+tagged `template:<name>` (so `events watch --select tag:template:reviewer` follows every reviewer).
+A WSL/SSH host's templates are that host's files: `--host` picks whose. An unknown name fails with
+the list command to run; a bad file is listed by `beaglectl templates` with the reason.
+
+MCP: `templates_list`, then `run_command` or `terminal_split` with `template` and `task` (and
+optionally `name`). Writing a template: docs/guides/agent-templates.md.
 
 `op cancel` refuses an operation whose terminal another client holds. When that is the user's
 window, only the user can allow it: ask them, and if they agree repeat it with `--force user`, which

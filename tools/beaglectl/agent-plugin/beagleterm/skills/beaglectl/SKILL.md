@@ -35,6 +35,7 @@ wait exits 0 when the state is reached, 124 on timeout, 125 when there is no suc
 ## Run something that outlives you
 
     beaglectl op start --cwd <dir> --wait -- <cmd> [args]   # mirrors the command's exit code
+    beaglectl op start --end-with-parent -- <cmd> [args]    # opt-in: ends when your terminal ends
     beaglectl op list --running
     beaglectl op get <id>
     beaglectl op wait <id> --timeout 300

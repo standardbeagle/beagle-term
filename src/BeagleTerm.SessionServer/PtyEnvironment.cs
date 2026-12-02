@@ -59,6 +59,10 @@ internal static class PtyEnvironment
             }
         }
 
+        // OSC 7577: a terminal never passes on a token from its own environment. A process.spawn
+        // terminal gets its own (SessionManagerInstance); every other terminal gets none.
+        env.Remove(Osc7577.TokenEnvVar);
+
         // PTY-specific vars
         TerminalIdentity.Apply(env, overlay);
         env["COLUMNS"] = cols.ToString();

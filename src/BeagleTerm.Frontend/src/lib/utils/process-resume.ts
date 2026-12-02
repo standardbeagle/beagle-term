@@ -386,3 +386,56 @@ export function attachToBackgroundSession(run: RestartInvocation, sessionId: str
   const argv = [...parts.slice(0, at + 1), 'attach', sessionId];
   return { label: argv.join(' '), command: argv[0], args: argv.slice(1), cwd: run.cwd, ruleId: run.ruleId };
 }
+
+/**
+ * What a terminal's own program said it is resumed with (OSC 7577 program resume), as the daemon that
+ * ran it recorded and judged it: argv element by element, and the directory to run it in. The
+ * frontend never builds or rewrites one — no resume rule applies to it, no line is split — it only
+ * offers it ("Resume") and runs it as given.
+ */
+export interface ResumeCommand {
+  argv: string[];
+  cwd?: string;
+}
+
+/**
+ * The daemon's `resumable` answer (`sm:processes`, `process:interrupted`): `{ processId: { argv, cwd? } }`.
+ * Anything malformed is dropped — an entry the page cannot run is no entry, and the marker then offers
+ * the ordinary Restart.
+ */
+export function parseResumable(wire: unknown): Record<string, ResumeCommand> {
+  const out: Record<string, ResumeCommand> = {};
+  if (!wire || typeof wire !== 'object' || Array.isArray(wire)) return out;
+  for (const [id, value] of Object.entries(wire as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object') continue;
+    const { argv, cwd } = value as { argv?: unknown; cwd?: unknown };
+    if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === 'string') || argv[0] === '') continue;
+    out[id] = typeof cwd === 'string' && cwd.length > 0 ? { argv: [...argv], cwd } : { argv: [...argv] };
+  }
+  return out;
+}
+
+/** The line a Resume button names (its tooltip): the argv as it will run. */
+export function resumeLabel(cmd: ResumeCommand): string {
+  return cmd.argv.map((a) => (a === '' || /[\s"'\\]/.test(a) ? JSON.stringify(a) : a)).join(' ');
+}
+
+/** The parts of an interruption that decide what its pane marker offers for a lost terminal. */
+export interface LostSessionActions {
+  reason: string;
+  restart?: unknown;
+  resume?: unknown;
+  resumeCommand?: (sessionId: string) => ResumeCommand | undefined;
+}
+
+/**
+ * What the marker of a terminal lost to a daemon restart offers: **Resume** when its program left a
+ * resume command (OSC 7577) and the reporter can run it, else **Restart** when the reporter can restart
+ * it (the recorded command line, as before), else nothing. Never an automatic relaunch: both are the
+ * user's click.
+ */
+export function lostSessionAction(entry: LostSessionActions | undefined, sessionId: string): 'resume' | 'restart' | null {
+  if (!entry || entry.reason !== 'daemon-restarted') return null;
+  if (entry.resume && entry.resumeCommand?.(sessionId)) return 'resume';
+  return entry.restart ? 'restart' : null;
+}

@@ -486,7 +486,10 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 daemonInstanceId = SessionServer.InstanceId,
                 alive = Array.Empty<object>(),
                 exited = Array.Empty<object>(),
-                lost = Array.Empty<object>()
+                lost = Array.Empty<object>(),
+                // OSC 7577: of the casualties the client asks about, the ones whose program left a
+                // resume command on this host. Absent when not asked (resumeFor).
+                resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken)
             }, cancellationToken);
             return;
         }
@@ -1536,7 +1539,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // can tell "this session exited" from "the daemon that owned it restarted" without a
         // second, non-atomic health round trip.
         await client.WriteResponseAsync(request.Id,
-            new { processes, daemonInstanceId = SessionServer.InstanceId, keptTranscripts = KeptPipesTranscripts(request) },
+            new
+            {
+                processes, daemonInstanceId = SessionServer.InstanceId, keptTranscripts = KeptPipesTranscripts(request),
+                // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).
+                resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
+            },
             cancellationToken);
     }
 

@@ -214,6 +214,8 @@ internal static class DispatchOrdering
         // new-window creates a terminal too, and list-windows reads. Layout commands, break, join and
         // rename change one pane (or window) and stay in order with its other changes.
         Add(Unordered, "pane.split", "pane.list", "pane.newWindow", "pane.windows");
+        // Agent templates: reads files on this host; no stream, no per-client state.
+        Add(Unordered, "template.list");
         Add((r, _) => Scoped("pane", r.GetStringParam("target")), "pane.respawn", "pane.kill", "pane.setTitle",
             "pane.break", "pane.join", "pane.layout", "pane.renameWindow");
         // Operation records (OperationRpcHandler). A wait owns no stream and can last an hour, so none of

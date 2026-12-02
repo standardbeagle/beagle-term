@@ -1018,44 +1018,23 @@ internal sealed class GitRpcHandler : CapabilityHandler
     /// a writer — or reader — appeared: <c>open(2)</c> waits, synchronously, before any await, so
     /// the request's chain and a thread-pool thread stayed stuck for good. On Unix the open is
     /// non-blocking and an unseekable result (FIFO, socket) is refused; a regular file ignores
-    /// <c>O_NONBLOCK</c>. Windows has no such files in a directory tree.
+    /// <c>O_NONBLOCK</c>. Windows has no such files in a directory tree. The open itself is
+    /// <see cref="RegularFileOpen"/>, shared with the agent template store.
     /// </summary>
     internal static SafeFileHandle OpenRegularFile(string fullPath, FileAccess access)
     {
-        if (OperatingSystem.IsWindows())
+        try
         {
             return access == FileAccess.Read
-                ? File.OpenHandle(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                ? RegularFileOpen.Open(fullPath, FileAccess.Read, FileShare.Read,
                     FileOptions.Asynchronous | FileOptions.SequentialScan)
-                : File.OpenHandle(fullPath, FileMode.Open, FileAccess.Write, FileShare.None,
-                    FileOptions.Asynchronous);
+                : RegularFileOpen.Open(fullPath, FileAccess.Write, FileShare.None, FileOptions.Asynchronous);
         }
-
-        var mac = OperatingSystem.IsMacOS();
-        int nonBlock = mac ? 0x4 : 0x800, cloExec = mac ? 0x1000000 : 0x80000, noCtty = mac ? 0x20000 : 0x100;
-        var flags = (access == FileAccess.Read ? 0 : 1) | nonBlock | cloExec | noCtty;
-        var fd = open(fullPath, flags);
-        if (fd < 0)
+        catch (NotARegularFileException)
         {
-            var errno = Marshal.GetLastPInvokeError();
-            // ENXIO: a write-only open of a FIFO nobody reads. Not a regular file either.
-            if (errno == 6) throw new GitRequestValidationException("Path is not a regular file");
-            throw new IOException($"open failed (errno {errno})");
-        }
-        var handle = new SafeFileHandle(fd, ownsHandle: true);
-        if (lseek(fd, 0, 1 /* SEEK_CUR */) < 0)
-        {
-            handle.Dispose();
             throw new GitRequestValidationException("Path is not a regular file");
         }
-        return handle;
     }
-
-    [DllImport("libc", SetLastError = true)]
-    private static extern int open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
-
-    [DllImport("libc", SetLastError = true)]
-    private static extern long lseek(int fd, long offset, int whence);
 
     private static void EnsureHandleRemainsContained(string cwd, SafeFileHandle handle)
     {

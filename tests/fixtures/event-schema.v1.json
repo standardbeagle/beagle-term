@@ -50,7 +50,7 @@
     "process.state": { "type": "object", "required": ["to"], "properties": {
       "from": { "type": ["string", "null"] }, "to": { "enum": ["needs-input", "working", "idle", "unknown"] },
       "evidence": { "type": ["string", "null"] } } },
-    "process.exited": { "type": "object", "required": ["exitCode"], "properties": { "exitCode": { "type": "integer" } } },
+    "process.exited": { "type": "object", "required": ["exitCode"], "properties": { "exitCode": { "type": "integer" }, "endedWithParent": { "type": ["string", "null"] } } },
     "process.turnEnded": { "type": "object", "properties": { "said": { "type": ["string", "null"] } } },
     "process.notify": { "type": "object", "properties": {
       "title": { "type": ["string", "null"] }, "body": { "type": ["string", "null"] } } },

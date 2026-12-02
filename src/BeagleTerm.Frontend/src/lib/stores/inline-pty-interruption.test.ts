@@ -32,12 +32,41 @@ function setup(states: [string, { executions: Execution[] }][]) {
     dropFromReverify: vi.fn(),
     forgetRecord: vi.fn(),
     spawnInline: vi.fn((): RestartResult | Promise<RestartResult> => ({ ok: true })),
+    resumeInline: vi.fn((): RestartResult | Promise<RestartResult> => ({ ok: true })),
     removeBlock: vi.fn()
   };
   return { deps, handler: createInlinePtyInterruption(deps) };
 }
 
 beforeEach(() => interruptions.reset());
+
+describe('inline PTY daemon-restart interruption: OSC 7577 Resume', () => {
+  it("offers the daemon's resume command per session, runs it as given, and replaces the lost block", () => {
+    const { deps, handler } = setup([['proc-a', { executions: [block('e1', 'p-1'), block('e2', 'p-2')] }]]);
+    handler.handle({
+      sessionManagerId: 'sm-1', processIds: ['p-1', 'p-2'], reason: 'daemon-restarted',
+      resumable: { 'p-1': { argv: ['nvim', '-S', '/tmp/s.vim'], cwd: '/src' } }
+    });
+    const entry = interruptions.interruptions[0];
+    expect(entry.resumeCommand?.('p-1')).toEqual({ argv: ['nvim', '-S', '/tmp/s.vim'], cwd: '/src' });
+    expect(entry.resumeCommand?.('p-2')).toBeUndefined();
+
+    expect(entry.resume?.('p-1')).toEqual({ ok: true });
+    expect(deps.resumeInline).toHaveBeenCalledWith('proc-a', { argv: ['nvim', '-S', '/tmp/s.vim'], cwd: '/src' }, 'sm-1');
+    expect(deps.spawnInline).not.toHaveBeenCalled();
+    expect(deps.removeBlock).toHaveBeenCalledWith('proc-a', 'e1');
+    expect(deps.removeBlock).not.toHaveBeenCalledWith('proc-a', 'e2');
+  });
+
+  it('a session with no recorded command is not resumed', () => {
+    const { deps, handler } = setup([['proc-a', { executions: [block('e1', 'p-1')] }]]);
+    handler.handle({ sessionManagerId: 'sm-1', processIds: ['p-1'], reason: 'daemon-restarted' });
+    const entry = interruptions.interruptions[0];
+    expect(entry.resumeCommand?.('p-1')).toBeUndefined();
+    expect(entry.resume?.('p-1')).toMatchObject({ ok: false });
+    expect(deps.resumeInline).not.toHaveBeenCalled();
+  });
+});
 
 describe('inline PTY daemon-restart interruption', () => {
   it('ends the block, keeps the record, and reports a daemon-restarted interruption for its owner', () => {

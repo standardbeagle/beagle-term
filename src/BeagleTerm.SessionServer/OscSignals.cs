@@ -19,6 +19,12 @@ namespace BeagleTerm.SessionServer;
 /// and control-stripped here, because the payload is whatever a program (or the file it is
 /// <c>cat</c>-ing) chose to print — see docs/guides/ai-cli-hooks.md.
 /// </para>
+/// <para>
+/// <c>OSC 7577</c> (program resume) is deliberately NOT parsed here: it is authenticated with a MAC over
+/// the exact bytes sent, so it is framed from the raw PTY stream (<see cref="Osc7577Framer"/>, fed from the
+/// same read loop) rather than from the emulator's decoded payload, and judged by
+/// <see cref="ProgramResumeTracker"/> — strict fields, a per-terminal token, a live same-user owner.
+/// </para>
 /// </summary>
 internal static class OscSignals
 {

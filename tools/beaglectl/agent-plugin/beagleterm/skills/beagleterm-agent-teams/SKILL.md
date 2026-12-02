@@ -19,6 +19,12 @@ Inside a BeagleTerm terminal you are in a tmux pane as far as any program can te
 So Claude Code agent teams and other tmux-aware tools spawn their teammates into visible BeagleTerm
 panes with no setup. Use ordinary tmux commands.
 
+To start a known specialist as a teammate, use an agent template instead of spelling out its
+command line and role: `beaglectl templates` lists them, and
+`beaglectl term split --template reviewer "Review src/x.rs only."` opens it in a pane beside yours
+(`--down` stacks it; MCP: `terminal_split` with `template` and `task`). The task is passed as one
+argument, never through a shell. See the beagleterm-operations skill.
+
 ## Supported
 
     tmux split-window [-h|-v] [-b] [-d] [-p 30 | -l 40|40%] [-t %3] [-c dir] [-P -F '#{pane_id}'] [cmd...]
