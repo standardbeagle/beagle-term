@@ -66,6 +66,8 @@ func main() {
 		cmdActivity(args)
 	case "op":
 		cmdOp(args)
+	case "check":
+		cmdCheck(args)
 	case "term":
 		cmdTerm(args)
 	case "desktop":
@@ -139,6 +141,8 @@ Usage:
   beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
                                 it keeps running after this process exits ("--wait" mirrors its exit code)
   (every "op" command takes --host wsl://[Distro] | ssh://[user@]host[:port], or BEAGLE_HOST)
+  beaglectl check list|get|report  Build/test/lint results the daemon recognised: counts, file:line diagnostics,
+                                failed tests (beaglectl check help)
   beaglectl activity list [--needs-input]   Every live process and what it is doing (waiting on you / working / idle)
   beaglectl activity report --state <s>     From an agent hook: say what this terminal is doing (uses BEAGLE_PROCESS_ID)
   beaglectl open [--panel|--system] <url>   Open a page on the machine the window is on, where Settings >

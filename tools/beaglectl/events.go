@@ -29,7 +29,8 @@ const eventsUsage = `beaglectl events — what happens on this host's daemon, as
 
   Selectors (any may match): *  process:<id>  pane:%N  sm:<sessionManagerId>  desktop:<id>
   Types (any may match): process.started process.state process.turnEnded process.notify process.exited
-        message.received operation.finished desktop.changed pane.opened pane.closed custom,
+        message.received operation.finished desktop.changed pane.opened pane.closed
+        check.started check.updated check.finished custom,
         a prefix like process.*, or *
   All take --host wsl://[Distro] | ssh://[user@]host[:port] (or BEAGLE_HOST).`
 
