@@ -23,9 +23,14 @@
     compact?: boolean;
     /** An archived review: shown as it was asked, answering nothing (no close, no actions, no app). */
     readOnly?: boolean;
+    /**
+     * Drawn inside a container that supplies its own header and scrolling (the interview popup):
+     * no header row, no border, and the body is not height-capped.
+     */
+    bare?: boolean;
   }
 
-  let { surface, compact = false, readOnly = false }: Props = $props();
+  let { surface, compact = false, readOnly = false, bare = false }: Props = $props();
   let root = $state<HTMLElement | null>(null);
   let flash = $state(false);
 
@@ -148,9 +153,10 @@
   }
 </script>
 
-<section class="surface" class:flash data-kind={surface.kind} data-state={surface.state}
+<section class="surface" class:flash class:bare data-kind={surface.kind} data-state={surface.state}
   data-testid={readOnly ? `archived-surface-${surface.id}` : `surface-${surface.id}`}
   aria-label={surface.title ?? surface.id} bind:this={root}>
+  {#if !bare}
   <header>
     {#if compact}
       <button class="toggle" aria-expanded={expanded} onclick={() => (expanded = !expanded)}
@@ -164,6 +170,7 @@
       <button class="close" onclick={dismiss} title="Dismiss" aria-label="Dismiss">{'×'}</button>
     {/if}
   </header>
+  {/if}
 
   {#if !compact || expanded}
     <div class="body" class:app={!!nativeApp && !nativeFailed}>
@@ -282,6 +289,16 @@
     border-radius: 4px;
     font-size: 12px;
     color: var(--fg-primary);
+  }
+  .surface.bare {
+    border: none;
+    background: transparent;
+  }
+  .surface.bare .body,
+  .surface.bare .body.app {
+    max-height: none;
+    overflow: visible;
+    padding: 0;
   }
   .surface.flash {
     outline: 2px solid var(--accent-blue);

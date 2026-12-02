@@ -233,13 +233,15 @@ function createSurfacesStore() {
      * Matching on the layout id alone drew nothing for any of those.
      */
     forProcess(processId: string | null | undefined, placement?: SurfacePlacement,
-      also?: string | null | readonly (string | null | undefined)[]): Surface[] {
+      also?: string | null | readonly (string | null | undefined)[],
+      opts?: { includeAnswered?: boolean }): Surface[] {
       const owners = new Set([processId, ...(Array.isArray(also) ? also : [also])].filter((x): x is string => !!x));
       if (owners.size === 0) return [];
       // An answered review has left the strip for its project's archive (the daemon decided it).
+      // `includeAnswered` keeps it, for a caller that says "sent, waiting" about it (an interview).
       return distinct(Object.values(byKey)
         .filter((s) => owners.has(s.ownerProcessId) && (!placement || s.placement === placement)
-          && s.review?.state !== 'submitted'))
+          && (opts?.includeAnswered || s.review?.state !== 'submitted')))
         .sort((a, b) => a.seq - b.seq);
     },
     /**

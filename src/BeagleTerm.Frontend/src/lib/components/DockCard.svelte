@@ -26,6 +26,9 @@
   import DockHoverCard from './DockHoverCard.svelte';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processRingState } from '$lib/stores/process-identity';
+  import { surfaces } from '$lib/stores/surfaces.svelte';
+  import { isInterview } from '$lib/stores/interview-popup.svelte';
+  import InterviewChip from './surfaces/interview/InterviewChip.svelte';
 
   interface Props {
     process: DesktopProcess;
@@ -197,6 +200,15 @@
     `${identity.who}: ${identity.lead}${identity.branch ? `, ${identity.branch}` : ''} — ${ACTIVITY_STATE_LABEL[ringState]}`
   );
 
+  /**
+   * Interviews this process asked: a docked agent's questions are answered from here too. The button
+   * opens the window's interview popup; it sits in the card's own row, never in the miniature (which
+   * is pointer-events:none).
+   */
+  const interviews = $derived(
+    surfaces.forProcess(process.id, undefined, process.daemonProcessId, { includeAnswered: true }).filter(isInterview)
+  );
+
   function onFocusIn(e: FocusEvent) {
     // Keyboard focus only: a click focuses the card too, and must not open details under the pointer.
     if (e.target === cardEl && cardEl?.matches(':focus-visible')) hover.enter('focus');
@@ -338,6 +350,14 @@
         }}
       >&#215;</button>
     {/if}
+  {/if}
+
+  {#if !collapsed && interviews.length > 0}
+    <div class="dock-chips" data-testid="dock-interviews">
+      {#each interviews as s (s.sessionManagerId + s.id)}
+        <InterviewChip surface={s} compact />
+      {/each}
+    </div>
   {/if}
 
   {#if showPreview && progressState && progressState !== 'clear'}
@@ -671,6 +691,14 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .dock-chips {
+    flex: 1 1 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
   }
 
   .dock-restore {

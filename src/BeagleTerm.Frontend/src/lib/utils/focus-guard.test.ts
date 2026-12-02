@@ -22,6 +22,13 @@ describe('isTypingElsewhere', () => {
     expect(isTypingElsewhere(own)).toBe(true);
   });
 
+  it('a button in a modal dialog (the interview popup) keeps the keyboard too', () => {
+    const own = mount<HTMLTextAreaElement>('<textarea class="cmd"></textarea>', '.cmd');
+    const option = mount<HTMLButtonElement>('<div role="dialog" aria-modal="true"><button class="opt">A</button></div>', '.opt');
+    option.focus();
+    expect(isTypingElsewhere(own)).toBe(true);
+  });
+
   it('nothing focused, or the input itself, is fair game', () => {
     const own = mount<HTMLTextAreaElement>('<textarea class="cmd"></textarea>', '.cmd');
     expect(isTypingElsewhere(own)).toBe(false);

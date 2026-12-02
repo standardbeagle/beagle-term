@@ -1,7 +1,9 @@
 /**
  * `beaglectl interview` through the real window (docs/features/surfaces.md, Apps): a program in a
- * desktop tile asks a round of questions, the page is drawn above that tile's output, the user
- * answers in it, and the answers come back to the waiting command.
+ * desktop tile asks a round of questions, the tile gets a Questions button (never the questions
+ * themselves, inline), the button or the Inbox's Answer opens them in a popup over the window, the
+ * user answers there, and the answers come back to the waiting command. Closing the popup is "not
+ * now": the round keeps waiting with what was typed.
  *
  * The Go tests pin the protocol against a fake daemon (tools/beaglectl/interview_test.go), and a
  * headless harness drove the page alone. Only this proves the parts in between: that a surface owned
@@ -22,13 +24,35 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, textarea, tabs, addDesktop, isWindows, claudeChat, chatHeader } from '../fixtures';
+import { closeAllSessions, textarea, tabs, addDesktop, isWindows, claudeChat, chatHeader, desktopSidebar } from '../fixtures';
 import { E2E_INSTANCE } from '../fixtures/remote-layout';
 
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 const terminals = (page: Page) => page.locator(`${active} .inline-pty .xterm`);
 const cliDir = resolve(__dirname, '../../../tools/beaglectl');
+
+/** An interview's button, attached to the pane (or chat) that asked. */
+const chipOf = (scope: Page | Locator, id: string) => scope.locator(`[data-testid="interview-chip"][data-surface-id="${id}"]`);
+/** The popup, which the app shell mounts over the window (never inside a pane). */
+const popupOf = (page: Page, id: string) => page.locator(`[data-testid="interview-popup"][data-surface-id="${id}"]`);
+
+/** Opens `id`'s questions from its button in `scope` and returns the popup and the interview in it. */
+async function openFromChip(page: Page, scope: Page | Locator, id: string): Promise<{ popup: Locator; iv: Locator }> {
+  const chip = chipOf(scope, id);
+  await expect(chip, 'the interview has no button where it was asked').toBeVisible({ timeout: 45_000 });
+  await chip.click();
+  const popup = popupOf(page, id);
+  await expect(popup).toBeVisible({ timeout: 10_000 });
+  return { popup, iv: popup.getByTestId('interview') };
+}
+
+async function lens(page: Page, id: 'inbox' | 'sessions'): Promise<void> {
+  const tab = desktopSidebar(page).locator(`[data-testid="rail-lenses"] [data-lens="${id}"]`);
+  await expect(tab).toBeVisible({ timeout: 15_000 });
+  if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click();
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+}
 
 async function typeIn(page: Page, term: Locator, line: string): Promise<void> {
   await term.click({ position: { x: 20, y: 6 } });
@@ -82,11 +106,10 @@ async function askInTile(page: Page, token: string, questions: unknown[]): Promi
   await expect.poll(() => screens(page), { timeout: 30_000 }).toContain(`asker-${token}`);
   await typeIn(page, asker, `Get-Content ${psQuote(file)} -Raw | & $bc interview ask iv-${token} `
     + `--title 'Kinds ${token}' --questions - --wait 180 | Set-Content ${psQuote(out)}`);
-  const card = page.locator(`${active} [data-testid="surface-iv-${token}"]`);
-  const iv = card.getByTestId('interview');
+  const { popup, iv } = await openFromChip(page, page.locator(active), `iv-${token}`);
   await expect(iv.locator('section[data-question]').first()).toBeVisible({ timeout: 45_000 });
-  await expect(card.locator('iframe')).toHaveCount(0);
-  return { iv, out, card };
+  await expect(popup.locator('iframe')).toHaveCount(0);
+  return { iv, out, card: popup };
 }
 
 async function answered(out: string): Promise<{ answers: Record<string, unknown>[] }> {
@@ -97,7 +120,7 @@ async function answered(out: string): Promise<{ answers: Record<string, unknown>
 test.describe('interview', () => {
   test.setTimeout(300_000);
 
-  test('a tile asks, the page above it is answered, and the answers reach the waiting command', async ({ browser }) => {
+  test('a tile asks, its button and the Inbox open the popup, and the answers reach the waiting command', async ({ browser }) => {
     const token = randomUUID().slice(0, 8);
     const { dir, bc } = buildCli(token);
 
@@ -160,18 +183,41 @@ test.describe('interview', () => {
       await tabs(page).nth(askTab).click();
       await expect(tabs(page).nth(askTab)).toHaveClass(/active/, { timeout: 10_000 });
 
-      // ---- the page, above THIS tile's output, and only on this desktop -----------------------
-      const card = page.locator(`${active} [data-testid="surface-iv-${token}"]`);
-      await expect(card, 'the interview page was not drawn on the tile that asked').toBeVisible({ timeout: 45_000 });
-      // The window draws it natively (surface-apps.ts): no page frame, the app's own controls.
-      const frame = card.getByTestId('interview');
-      await expect(frame.getByText(`Keep the log in SQLite ${token}?`)).toBeVisible({ timeout: 15_000 });
-      await expect(card.locator('iframe')).toHaveCount(0);
-      await expect(frame.getByText('recommended').first()).toBeVisible();
+      // ---- a button on THIS tile, never the questions inline, and only on this desktop ---------
+      const chip = chipOf(page.locator(active), `iv-${token}`);
+      await expect(chip, 'the interview has no button on the tile that asked').toBeVisible({ timeout: 45_000 });
+      await expect(chip).toContainText('2 to answer');
+      await expect(chip).toHaveAttribute('data-tone', 'needs');
+      await expect(page.locator(`${active} [data-testid="surface-iv-${token}"]`)).toHaveCount(0);
+      await expect(page.locator(`${active} [data-testid="interview"]`)).toHaveCount(0);
+      const popup = popupOf(page, `iv-${token}`);
+      await expect(popup, 'the popup opened by itself').toHaveCount(0);
 
-      // ---- answer: take the recommendation, write the text, send -----------------------------
-      await frame.getByRole('button', { name: 'Accept all recommendations' }).click();
+      // ---- the Inbox's Answer opens the popup; Esc closes it, and nothing is sent ----------------
+      await lens(page, 'inbox');
+      const inboxRow = desktopSidebar(page).locator(`[data-testid="inbox-review"] [data-inbox-key$=":iv-${token}"]`);
+      await expect(inboxRow, 'the waiting interview never reached the Inbox').toBeVisible({ timeout: 30_000 });
+      await inboxRow.getByRole('button', { name: 'Answer', exact: true }).click();
+      await expect(popup).toBeVisible({ timeout: 10_000 });
+      // The window draws it natively (surface-apps.ts): no page frame, the app's own controls.
+      const frame = popup.getByTestId('interview');
+      await expect(frame.getByText(`Keep the log in SQLite ${token}?`)).toBeVisible({ timeout: 15_000 });
+      await expect(popup.locator('iframe')).toHaveCount(0);
+      await expect(frame.getByText('recommended').first()).toBeVisible();
       await frame.locator('.q').nth(1).locator('textarea').first().fill(`never-${token}`);
+      await page.keyboard.press('Escape');
+      await expect(popup).toHaveCount(0);
+      expect(existsSync(out1), 'closing the popup answered the round').toBe(false);
+      await lens(page, 'sessions');
+      await expect(chip).toContainText('1 to answer');
+
+      // ---- reopened from the tile's button: what was typed is still there ----------------------
+      await chip.click();
+      await expect(popup).toBeVisible({ timeout: 10_000 });
+      await expect(frame.locator('.q').nth(1).locator('textarea').first()).toHaveValue(`never-${token}`);
+
+      // ---- answer: take the recommendation, send -----------------------------------------------
+      await frame.getByRole('button', { name: 'Accept all recommendations' }).click();
       await frame.getByRole('button', { name: 'Send answers' }).click();
 
       await expect.poll(() => readJson(out1)?.status, { timeout: 60_000, message: 'the answers never reached beaglectl' })
@@ -191,13 +237,20 @@ test.describe('interview', () => {
       await expect.poll(() => readJson(out2)?.status, { timeout: 60_000, message: 'the confirmation never came back' })
         .toBe('confirmed');
 
+      // ---- closed while the agent works (the popup is over the terminal); the agent finishes ----
+      await popup.getByTestId('interview-popup-close').click();
+      await expect(popup).toHaveCount(0);
       await typeIn(page, asker, `& $bc interview done --id iv-${token} 'done-${token}'`);
+      await expect(chip).toContainText('finished', { timeout: 30_000 });
+      await chip.click();
       await expect(frame.getByText(`done-${token}`)).toBeVisible({ timeout: 30_000 });
+      await page.keyboard.press('Escape');
+      await expect(popup).toHaveCount(0);
 
       // ---- the other desktop shows none of it -------------------------------------------------
       await tabs(page).nth(otherTab).click();
       await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });
-      await expect(page.locator(`${active} [data-testid="surface-iv-${token}"]`)).toHaveCount(0);
+      await expect(chipOf(page.locator(active), `iv-${token}`)).toHaveCount(0);
       // Back on the asking desktop BEFORE typing, as every other switch here waits. Typed during
       // the switch, the line went to no terminal: the asker's screen ends at `interview done`'s
       // answer and a bare prompt, and the page waited 30s for a close that was never run.
@@ -209,7 +262,7 @@ test.describe('interview', () => {
       await expect.poll(async () => (await screens(page)).replace(/\s+/g, ''),
         { timeout: 15_000, message: 'the close command never reached the asking tile' })
         .toContain(`interviewcloseiv-${token}`);
-      await expect(page.locator(`${active} [data-testid="surface-iv-${token}"]`)).toHaveCount(0, { timeout: 30_000 });
+      await expect(chipOf(page.locator(active), `iv-${token}`)).toHaveCount(0, { timeout: 30_000 });
     } catch (error) {
       const seen = await screens(page).catch(() => '');
       const strips = await page.evaluate(() => [...document.querySelectorAll('[data-testid^="surface"]')]
@@ -243,7 +296,7 @@ test.describe('interview', () => {
       await closeAllSessions().catch(() => {});
     }
   });
-  test('a /claude chat asks, and the page is drawn above its transcript', async ({ page }) => {
+  test('a /claude chat asks: a button on the chat opens the questions in the popup', async ({ page }) => {
     const token = randomUUID().slice(0, 8);
     const { bc } = buildCli(token);
     const questions = JSON.stringify([{ id: 'pick', title: `Pick one ${token}`,
@@ -269,9 +322,9 @@ test.describe('interview', () => {
         '--questions', '-', '--wait', '120'], stdin: questions })}`);
       await input.press('Enter');
 
-      const card = chat.locator(`[data-testid="surface-iv-${token}"]`);
-      await expect(card, 'the interview was not drawn in the chat that asked').toBeVisible({ timeout: 45_000 });
-      const frame = card.getByTestId('interview');
+      // The button is attached to the chat that asked; the questions open over the window.
+      const { iv: frame } = await openFromChip(page, chat, `iv-${token}`);
+      await expect(chat.locator('[data-testid="interview"]')).toHaveCount(0);
       await expect(frame.getByText(`Pick one ${token}`)).toBeVisible({ timeout: 15_000 });
       await frame.getByRole('button', { name: 'Accept all recommendations' }).click();
 
@@ -332,8 +385,7 @@ test.describe('interview', () => {
       await typeIn(page, asker, `Get-Content ${psQuote(questions)} -Raw | & $bc interview ask iv-${token} `
         + `--title 'Sizing ${token}' --questions - --wait 120 | Set-Content ${psQuote(out)}`);
 
-      const card = page.locator(`${active} [data-testid="surface-iv-${token}"]`);
-      const iv = card.getByTestId('interview');
+      const { popup: card, iv } = await openFromChip(page, page.locator(active), `iv-${token}`);
       await expect(iv.getByText(`Scope ${token}`)).toBeVisible({ timeout: 45_000 });
       await expect(card.locator('iframe')).toHaveCount(0);
 

@@ -7,6 +7,7 @@
       case 'open': return 'Open';
       case 'go-terminal': return 'Go to terminal';
       case 'open-review': return 'Review';
+      case 'answer-interview': return 'Answer';
       case 'answer-in-chat': return 'Answer in chat';
       case 'show-dialog': return 'Show dialog';
       case 'reconnect': return 'Reconnect';
