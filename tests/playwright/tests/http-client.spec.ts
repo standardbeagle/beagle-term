@@ -1,50 +1,89 @@
 /**
- * The HTTP client, end to end: a `curl` typed at the prompt is sent by the daemon itself and shows
- * up as the editable HTTP widget (not as curl's text), an edited header goes out on Resend, "Open as
- * panel" makes an `httpRequest` widget panel, and a reload brings that panel back with its request
- * definition WITHOUT sending it again.
+ * The HTTP client, end to end (docs/features/http-client.md):
  *
- * The unit layers pin each seam: the parse decision and its native fallbacks (HttpCommandLineTests),
- * the copy-as-curl round trip (CurlRoundTripTests), secrets and redaction (HttpRequestRunnerTests,
- * HttpClientRpcHandlerTests), the panel's payload and redaction requests (HttpRequestWidget vitest),
- * and that a restore is answered locally (http-client.test.ts). Only this proves the typed line
- * crosses sm.exec into the daemon's interception and that a real reload does not re-send.
+ * - a `curl` typed at the prompt runs the REAL program (the server sees curl's own User-Agent, and
+ *   no HTTP widget appears);
+ * - `beaglectl http …` run in a terminal of the page opens the HTTP request panel beside it, filled
+ *   in and NOT sent; an edited header goes out on Send;
+ * - the persisted panel has its typed Authorization blanked, and a reload brings the panel back
+ *   asking for it again, WITHOUT re-sending;
+ * - `beaglectl http --send --json` sends and opens nothing.
  *
- * The server is this spec's own, on 127.0.0.1, and counts its hits: "not re-sent" is a number, not
- * an absence of something on screen. A second desktop exists throughout and must show no widget
+ * The unit layers pin each seam: the importer (HttpCommandLineTests), the http.request RPC with a
+ * fake window (HttpClientRpcHandlerTests), redaction (HttpCredentialsTests), the window verb
+ * (window-command-handlers.test.ts), the CLI's flag split (tools/beaglectl/http_test.go), and that a
+ * typed curl has no HTTP path (TypedCurlRunsTheRealProgramTests). Only this proves the whole path:
+ * a real terminal's token reaches its daemon, the daemon parses and asks THIS window, and a reload
+ * restores what was persisted.
+ *
+ * beaglectl is the daemon's tmux shim under another name (the full CLI, built from this tree), as in
+ * process-messaging.spec.ts. The server is this spec's own, on 127.0.0.1, and counts its hits: "not
+ * sent" is a number. A second desktop exists throughout and must show no panel
  * (`.claude/rules/test-multi-desktop.md`).
  */
 
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { closeAllSessions, textarea, tabs, addDesktop, runCommand } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
 const active = '.desktop-content:not(.hidden)';
-const inlineWidget = (page: Page) => page.locator(`${active} .exec-slot:not(.parked) .execution-block [data-testid="http-widget"]`);
+const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
+const terminals = (page: Page) => page.locator(`${active} .inline-pty .xterm`);
 const panelWidget = (page: Page) => page.locator(`${active} .widget-panel [data-testid="http-widget"]`);
+const anyHttpWidget = (page: Page) => page.locator(`${active} [data-testid="http-widget"]`);
 
-async function setHeader(widget: Locator, value: string): Promise<void> {
+/** Every terminal on the active desktop as text (soft-wrapped rows joined), as process-messaging reads them. */
+async function terminalText(page: Page): Promise<string> {
+  const all = await page.evaluate((selector) => [...document.querySelectorAll(selector)].map((el) => {
+    const term = (el as HTMLElement & {
+      __beagleXterm?: { buffer: { active: { length: number; getLine(i: number): { isWrapped: boolean; translateToString(trim?: boolean): string } | undefined } } };
+    }).__beagleXterm;
+    const lines: string[] = [];
+    if (term) {
+      const buffer = term.buffer.active;
+      for (let i = 0; i < buffer.length; i++) {
+        const row = buffer.getLine(i);
+        const text = row?.translateToString(!buffer.getLine(i + 1)?.isWrapped) ?? '';
+        if (row?.isWrapped && lines.length > 0) lines[lines.length - 1] += text;
+        else lines.push(text);
+      }
+    }
+    return lines.join('\n');
+  }), `${active} .inline-pty .xterm`);
+  return all.join('\n');
+}
+
+async function typeIn(page: Page, term: Locator, line: string): Promise<void> {
+  await term.click({ position: { x: 20, y: 6 } });
+  await term.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type(line);
+  await page.keyboard.press('Enter');
+}
+
+async function headerValue(widget: Locator, index: number): Promise<Locator> {
   await widget.getByTestId('http-tab-headers').click();
-  const input = widget.getByTestId('http-header-value').first();
-  await input.fill(value);
-  await expect(input).toHaveValue(value);
+  return widget.getByTestId('http-header-value').nth(index);
 }
 
 test.describe('http client', () => {
-  test.setTimeout(180_000);
+  test.setTimeout(240_000);
 
   let server: Server;
   let port = 0;
   let hits = 0;
+  let last: { probe: string | null; auth: string | null; ua: string | null } = { probe: null, auth: null, ua: null };
 
   test.beforeAll(async () => {
     server = createServer((req, res) => {
       if (!req.url?.startsWith('/echo')) { res.writeHead(404).end(); return; }
       hits++;
+      const header = (name: string) => { const v = req.headers[name]; return typeof v === 'string' ? v : null; };
+      last = { probe: header('x-probe'), auth: header('authorization'), ua: header('user-agent') };
       res.writeHead(200, { 'content-type': 'application/json', 'x-hit': String(hits) });
-      res.end(JSON.stringify({ hit: hits, probe: req.headers['x-probe'] ?? null, method: req.method }));
+      res.end(JSON.stringify({ hit: hits, probe: last.probe, method: req.method }));
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     port = (server.address() as AddressInfo).port;
@@ -54,8 +93,9 @@ test.describe('http client', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  test('typed curl becomes the HTTP panel; edit, resend, pop out, reload restores without resending', async ({ page }) => {
+  test('typed curl runs curl; beaglectl http opens the panel unsent; reload keeps it, blanks the token, re-sends nothing', async ({ page }) => {
     const url = `http://127.0.0.1:${port}/echo`;
+    const token = randomUUID().slice(0, 8);
     await installBackendSocketSeam(page);
     await closeAllSessions();
     await page.goto('/?auto-session');
@@ -63,69 +103,96 @@ test.describe('http client', () => {
 
     const mainTab = (await tabs(page).count()) - 1;
     await addDesktop(page);
+    const otherTab = (await tabs(page).count()) - 1;
     await tabs(page).nth(mainTab).click();
     await expect(tabs(page).nth(mainTab)).toHaveClass(/active/, { timeout: 10_000 });
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 
-    // ---- typed curl: the daemon sends it, the widget shows it ---------------------------------
-    await runCommand(page, `curl -H 'X-Probe: one' ${url}`);
-    const inline = inlineWidget(page);
-    await expect(inline).toHaveCount(1, { timeout: 30_000 });
-    await expect(inline.getByTestId('http-status')).toContainText('200');
-    await expect(inline.getByTestId('http-response-body')).toContainText('one');
-    expect(hits).toBe(1);
+    // ---- a typed curl is curl --------------------------------------------------------------
+    await runCommand(page, `curl -s -H 'X-Probe: typed' ${url}`);
+    await expect.poll(() => hits, { timeout: 30_000, message: 'the typed curl never reached the server' }).toBe(1);
+    expect(last.probe).toBe('typed');
+    expect(last.ua ?? '').toMatch(/^curl\//);
+    await expect(anyHttpWidget(page)).toHaveCount(0);
 
-    // ---- edit a header and resend ------------------------------------------------------------
-    await setHeader(inline, 'two');
-    await inline.getByTestId('http-send').click();
-    await expect(inline.getByTestId('http-response-body')).toContainText('two', { timeout: 30_000 });
-    expect(hits).toBe(2);
+    // ---- a terminal with beaglectl ------------------------------------------------------------
+    const initial = await processTabs(page).count();
+    const script = Buffer.from(
+      `$bc = Join-Path ([IO.Path]::GetTempPath()) 'beaglectl-${token}.exe'; `
+      + `Copy-Item (Get-Command tmux -CommandType Application | Select-Object -First 1).Source $bc -Force; `
+      + `Write-Output ('ready-' + '${token}')`,
+      'utf16le').toString('base64');
+    await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
+    await textarea(page).press('Enter');
+    await expect.poll(() => processTabs(page).count(), { timeout: 30_000, message: 'the tile did not open' })
+      .toBeGreaterThan(Math.max(initial, 1));
+    await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'the tile never copied beaglectl' })
+      .toContain(`ready-${token}`);
+    const term = terminals(page).first();
 
-    // ---- open as a panel: shows what the prompt showed, sends nothing --------------------------
-    await inline.getByTestId('http-popout').click();
+    // ---- beaglectl http: the panel opens beside the terminal, filled in, not sent ------------
+    await typeIn(page, term, `& $bc http -H 'X-Probe: one' -H 'Authorization: Bearer typed-${token}' ${url}; "http=$LASTEXITCODE"`);
+    await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'beaglectl http failed' }).toMatch(/http=0/);
     const panel = panelWidget(page);
     await expect(panel).toHaveCount(1, { timeout: 15_000 });
-    await expect(panel.getByTestId('http-response-body')).toContainText('two');
-    await setHeader(panel, 'three');
-    // The panel's binding is the request definition; wait until the edit is what the layout holds.
-    await waitForLayoutPersisted(page, (desktops) => desktops.some((d) =>
-      (d.attachments ?? []).some((a) => a.kind === 'widget' && JSON.stringify(a).includes('three'))));
-    expect(hits).toBe(2);
+    await expect(panel.getByTestId('http-url')).toHaveValue(url);
+    await expect(await headerValue(panel, 0)).toHaveValue('one');
+    await expect(panel.getByTestId('http-response')).toHaveCount(0);
+    expect(hits).toBe(1);
 
-    // ---- reload: the panel comes back with its request, and nothing is re-sent ----------------
+    // ---- edit and send ------------------------------------------------------------------------
+    const probe = await headerValue(panel, 0);
+    await probe.fill('two');
+    await expect(probe).toHaveValue('two');
+    await panel.getByTestId('http-send').click();
+    await expect(panel.getByTestId('http-response-body')).toContainText('two', { timeout: 30_000 });
+    expect(hits).toBe(2);
+    expect(last.auth).toBe(`Bearer typed-${token}`);
+    expect(last.ua ?? '').not.toMatch(/^curl\//);
+
+    // ---- what is persisted: the definition, with the typed token blanked ---------------------
+    await waitForLayoutPersisted(page, (desktops) => desktops.some((d) =>
+      (d.attachments ?? []).some((a) => a.kind === 'widget' && JSON.stringify(a).includes('two'))));
+    const persisted = JSON.stringify(await waitForLayoutPersisted(page));
+    expect(persisted).not.toContain(`typed-${token}`);
+
+    // ---- reload: back with its request, the token asked for again, nothing re-sent ------------
     await page.reload();
     await waitForRestoreSettled(page);
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     const restored = panelWidget(page);
     await expect(restored).toHaveCount(1, { timeout: 30_000 });
-    await restored.getByTestId('http-tab-headers').click();
-    await expect(restored.getByTestId('http-header-value').first()).toHaveValue('three');
     await expect(restored.getByTestId('http-url')).toHaveValue(url);
+    await expect(restored.getByTestId('http-redacted')).toContainText('Authorization');
+    await expect(await headerValue(restored, 0)).toHaveValue('two');
+    await expect(await headerValue(restored, 1)).toHaveValue('');
     await expect(restored.getByTestId('http-response')).toHaveCount(0);
-    // Give a would-be re-send every chance to land before counting.
     await page.waitForTimeout(2_000);
     expect(hits).toBe(2);
 
-    // ---- and it still works: Send from the restored panel ------------------------------------
+    // ---- re-enter it and send from the restored panel ----------------------------------------
+    const auth = await headerValue(restored, 1);
+    await auth.fill(`Bearer again-${token}`);
     await expect(restored.getByTestId('http-send')).toBeEnabled({ timeout: 30_000 });
     await restored.getByTestId('http-send').click();
-    await expect(restored.getByTestId('http-response-body')).toContainText('three', { timeout: 30_000 });
+    await expect(restored.getByTestId('http-response-body')).toContainText('two', { timeout: 30_000 });
     expect(hits).toBe(3);
+    expect(last.auth).toBe(`Bearer again-${token}`);
+    await expect(restored.getByTestId('http-redacted')).toHaveCount(0);
+
+    // ---- --send --json sends from the terminal's host and opens nothing ---------------------
+    const term2 = terminals(page).first();
+    await expect(term2).toBeVisible({ timeout: 30_000 });
+    await typeIn(page, term2,
+      `& (Join-Path ([IO.Path]::GetTempPath()) 'beaglectl-${token}.exe') http --send --json -H 'X-Probe: json' ${url} | Out-Null; "sent=$LASTEXITCODE"`);
+    await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'beaglectl http --send --json failed' }).toMatch(/sent=0/);
+    expect(hits).toBe(4);
+    expect(last.probe).toBe('json');
+    await expect(panelWidget(page)).toHaveCount(1);
 
     // ---- the other desktop shows none of it ----------------------------------------------------
-    await tabs(page).nth(mainTab + 1).click();
-    await expect(page.locator(`${active} [data-testid="http-widget"]`)).toHaveCount(0);
-  });
-
-  test('a curl with a flag the panel does not know runs as before, not as the panel', async ({ page }) => {
-    await closeAllSessions();
-    await page.goto('/?auto-session');
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
-    const before = hits;
-    // An unknown flag is never dropped: the line falls back to whatever `curl` runs today.
-    await runCommand(page, `curl --tcp-nodelay -s http://127.0.0.1:${port}/echo`);
-    await expect(inlineWidget(page)).toHaveCount(0);
-    // Whatever ran, it was not the daemon's HTTP client: no widget, and at most the real program's one hit.
-    expect(hits - before).toBeLessThanOrEqual(1);
+    await tabs(page).nth(otherTab).click();
+    await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });
+    await expect(anyHttpWidget(page)).toHaveCount(0);
   });
 });

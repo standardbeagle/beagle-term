@@ -1,6 +1,6 @@
 ---
 name: beagleterm-widgets
-description: Get structured data out of the BeagleTerm window instead of scraping text - run PowerShell in the window's session and receive typed objects as JSON, read variables, read the data behind a rendered widget (tables, git panels, file listings), read terminal status, or open the problem-report form. Use when you need the objects behind what BeagleTerm draws, or the user asks you to file a BeagleTerm bug report.
+description: Get structured data out of the BeagleTerm window instead of scraping text - run PowerShell in the window's session and receive typed objects as JSON, read variables, read the data behind a rendered widget (tables, git panels, file listings), read terminal status, open an HTTP request in the window's HTTP client panel or send one and get the response as JSON (beaglectl http, http_request), or open the problem-report form. Use when you need the objects behind what BeagleTerm draws, want the user to see or edit an HTTP request, or the user asks you to file a BeagleTerm bug report.
 ---
 
 # Widgets, objects and reports
@@ -22,16 +22,33 @@ active one.
 
 MCP: `powershell_exec`, `powershell_var`, `widget_get`, `gui_status`.
 
-## curl and wget in the input bar
+## HTTP requests: beaglectl http
 
-A standalone `curl …` or `wget … -O -` typed in the input bar (bash mode, the default) is sent by
-the session's host itself and drawn as the HTTP client widget (`httpRequest`), not as curl's
-text. `beaglectl exec 'curl -s https://api.example/x'` therefore returns ONE object whose
-`properties.response` holds `status`, `headers` and `body`, and `beaglectl widget <id>` reads the
-same object later. Any flag the panel does not implement (`-o`, `-w`, `@file` data, pipes,
-`$VAR`…) runs the real program unchanged. To force the real program, write `command curl …` or
-`curl.exe …`. Your own terminal's shell (bash, zsh) is never affected - this is only the
-window's input bar.
+A `curl` or `wget` typed anywhere - the input bar, `beaglectl exec`, your own shell - always runs
+the real program. To put a request in the window's HTTP client panel instead, or to send one and
+get the response as JSON, use `beaglectl http`:
+
+    beaglectl http -X POST https://api.example/x -H 'A: b' -d '{}'   # open the panel beside you, filled in, NOT sent
+    beaglectl http curl -sS 'https://api.example/x' -H 'A: b'          # import a pasted curl command
+    beaglectl http wget --header='A: b' https://api.example/x          # ... or a wget one
+    beaglectl http --send https://api.example/x                        # send it from this host, open the panel with the response
+    beaglectl http --send --json https://api.example/x                 # send it, print {request, response, exitCode}; opens nothing
+
+The arguments are passed verbatim (no shell, no curl of your own involved) to this host's session
+server, which parses them, sends from this host, and opens the panel beside your terminal - so it
+works the same from a local, WSL or SSH terminal. beaglectl's own flags (`--send`, `--json`,
+`--open`, `--desktop D`, `--env NAME`, `--host URI`) go first; put `--` before the request if it
+starts with one of those names. With `--send` the exit status is curl's. Options the panel cannot
+represent (`@file` data, `-T`, `--resolve`, several URLs) are refused with the reason. Put a stored
+key in a header as `{{secret:NAME}}` and it is sent without you seeing it.
+
+When the panel is saved with its desktop, or saved to a collection, typed credentials
+(Authorization/Cookie/API-key headers, basic passwords, bearer tokens, API key values, a password
+in the URL) are blanked and the panel asks the user to re-enter them; `{{secret:NAME}}` references
+are kept.
+
+MCP: `http_request` - `args` (curl's arguments as an array) or `url`/`method`/`headers`/`body`;
+`send: true` returns the response and opens nothing unless `open: true`.
 
 ## Showing results to the user
 
