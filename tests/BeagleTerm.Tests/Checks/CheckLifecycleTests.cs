@@ -257,7 +257,9 @@ public sealed class CheckStoreTests : IDisposable
     {
         Assert.True(CheckPaths.Same(@"C:\Repo\", "c:/repo"));
         Assert.True(CheckPaths.Same("/repo/", "/repo"));
-        Assert.False(CheckPaths.Same("/Repo", "/repo"));
+        // A Unix-style path differs by case on a Unix host, and not on a Windows one, whose filesystem
+        // ignores case whatever the separators.
+        Assert.Equal(OperatingSystem.IsWindows(), CheckPaths.Same("/Repo", "/repo"));
     }
 }
 
