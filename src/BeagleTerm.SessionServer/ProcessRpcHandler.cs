@@ -249,6 +249,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         Register("process.run", HandleProcessRun);
         Register("process.spawn", HandleProcessSpawn);
+        RegisterTemplateMethods();
         Register("process.list", HandleProcessList);
         Register("process.kill", HandleProcessKill);
         Register("process.input", HandleProcessInput);
@@ -317,8 +318,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        string[]? args = null;
-        if (request.GetParam("args") is { } argsEl && argsEl.ValueKind == JsonValueKind.Array)
+        // An agent template (ProcessRpcHandler.Templates) stands in for command/args, cwd and env.
+        var (templateRefused, templated) = await ResolveTemplateAsync(client, request, "command", cancellationToken);
+        if (templateRefused) return;
+
+        string[]? args = templated?.Expanded.Args;
+        if (templated is null && request.GetParam("args") is { } argsEl && argsEl.ValueKind == JsonValueKind.Array)
         {
             args = argsEl.EnumerateArray()
                 .Where(a => a.ValueKind == JsonValueKind.String)
@@ -331,7 +336,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var usePty = request.GetParam("usePty") is { } ptyEl && ptyEl.ValueKind == JsonValueKind.False
             ? false
             : true;
-        var command = ResolveSpawnCommand(request.GetStringParam("command"), usePty);
+        var command = templated?.Expanded.Command ?? ResolveSpawnCommand(request.GetStringParam("command"), usePty);
 
         // Optional working directory, so an operation can start somewhere other than where the session
         // happens to be. Absent keeps the session's cwd (every existing caller).
@@ -409,9 +414,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        extraEnv = MergeTemplateEnv(templated, extraEnv);
+        tags = WithTemplateTag(tags, templated);
+
         // Where it starts, decided here rather than inside the spawn, so the reply can say: a
         // restart has to start it in the same place, and the session's cwd may have moved by then.
-        cwd ??= sm.Cwd;
+        cwd ??= templated?.Expanded.Cwd ?? sm.Cwd;
 
         try
         {
@@ -420,7 +428,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             var managed = await sm.SpawnProcessAsync(command, args, cols, rows,
                 OnProcessExited, cancellationToken, usePty, cwd, extraEnv,
                 tmuxPane: usePty ? PaneRegistry.PaneId(pane) : null, jobControl: jobControl);
-            if (usePty) _panes.Bind(managed.Id, pane, window: pane, cwd: cwd);
+            if (usePty) _panes.Bind(managed.Id, pane, window: pane, title: Title(request) ?? templated?.TitleFor(pane), cwd: cwd);
             managed.LaunchCwd = cwd;
 
             // Add to global process index for fast lookup
@@ -468,6 +476,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         repo = ReadRepo(cwd),
                         // Names of the secrets it started with (the tile's key badge). Never values.
                         secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                        // The agent template it was started from, when it was.
+                        template = templated?.Name,
                     }, cancellationToken);
                     // WriteLineAsync swallows transport errors and marks the client faulted
                     // instead of throwing, so a "successful" write can still have gone nowhere.

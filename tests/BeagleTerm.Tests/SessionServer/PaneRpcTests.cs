@@ -425,6 +425,48 @@ public class PaneRpcTests
 
     // -- Layout: split placement, new-window, break/join, layout commands, windows ------------------
 
+    /// <summary>
+    /// A split from a template (<c>beaglectl term split --template</c>): the daemon expands it, the
+    /// template's program is argv (never PaneCommand's one-string shell line), the task is one
+    /// argument, and the pane is named from the template and tagged with it.
+    /// </summary>
+    [Fact]
+    public async Task Split_FromATemplate_StartsItsArgv_NamedAndTagged()
+    {
+        var rig = NewRig();
+        var dir = Path.Combine(Path.GetTempPath(), "beagle-pane-templates-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "reviewer.kdl"),
+                "command \"claude\" \"--append-system-prompt\" \"{role}\"\nrole \"Read only.\"\nenv \"MODE\" \"review\"\nname-prefix \"rev\"\n");
+            rig.Handler.Templates = new BeagleTerm.SessionServer.Templates.AgentTemplateStore(() => dir);
+            const string task = "look at \"x\" $(id)\nthen y";
+
+            var reply = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "reviewer", task });
+
+            var result = reply.GetProperty("result");
+            var spawn = Assert.Single(rig.Spawns);
+            Assert.Equal("claude", spawn.Command);
+            Assert.Equal(["--append-system-prompt", "Read only.", task], spawn.Args);
+            Assert.Equal("review", spawn.Env!["MODE"]);
+            var processId = result.GetProperty("processId").GetString()!;
+            Assert.Contains("template:reviewer", rig.Handler.TagsOf(processId));
+            Assert.True(rig.Handler.Panes.TryGet(processId, out var pane));
+            Assert.Equal($"rev-{pane.Number}", pane.Title);
+
+            var missing = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "nope", task });
+            Assert.Equal("template-not-found", missing.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+            var both = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "reviewer", argv = new[] { "cat" } });
+            Assert.Equal("template-and-command", both.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+            Assert.Single(rig.Spawns); // neither refusal started anything
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task Split_RelaysHowThePaneWasPlaced()
     {
