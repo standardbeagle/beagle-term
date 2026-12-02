@@ -86,8 +86,9 @@ id is its lease id and it is cancelled with `fleet:release`.
   kept by spawn correlation id in `slot-waits.svelte.ts` so a desktop switch keeps it). Cancel
   sends `fleet:cancel {allocationId, machine, sessionManagerId, force: "user"}`; the GUI relays it
   to the daemon that owns that session manager (that daemon holds the hold, a WSL or SSH one
-  included), and relays the spawn's refusal as `process:error {code: "slot-cancelled"}`, which
-  the block prints as a grey "did not start" line rather than a fault. In the snapshot that wait
+  included), and relays the spawn's refusal as `process:error {code: "slot-cancelled"}`, on which
+  the desktop store ends the block with a note ("… claude did not start", an info output and an
+  end the user caused, not a failed start). In the snapshot that wait
   is an allocation owned by `{host: <this machine>, name: <program>}` until the terminal starts.
 - **Fail open.** No tman → starts at once (`no-tman`, said once in the log). tman refuses the hold
   (an older tman with no `agents` queue, a bad label) → starts at once. The gate never stops work.

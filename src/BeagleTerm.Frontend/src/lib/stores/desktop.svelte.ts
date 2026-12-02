@@ -78,6 +78,8 @@ export interface InlineSpawnRequest {
 
 /** The `code` the backend puts on a refusal from a daemon that no longer knows the manager. */
 const SESSION_MANAGER_GONE = 'session-manager-gone';
+/** The `code` on a spawn refusal after the user cancelled its wait for an agent slot. */
+const SLOT_CANCELLED = 'slot-cancelled';
 
 const inlinePtyCorrelations = new Set<string>();
 
@@ -1038,6 +1040,12 @@ function createDesktopStore() {
    */
   const INLINE_SPAWN_SILENCE_MS = 30_000;
 
+  /** The program an inline spawn names, for saying what did not start. */
+  function inlineSpawnProgram(executionId: string): string {
+    const command = inlineSpawnRequests.get(executionId)?.command;
+    return command?.split(/[\\/]/).pop()?.replace(/\.(exe|cmd|bat)$/i, '') || 'the program';
+  }
+
   /**
    * @param request What was spawned. Given, a refusal coded `session-manager-gone` is recovered
    *   (see {@link respawnAfterSessionManagerGone}); without it there is nothing to resend.
@@ -1085,7 +1093,7 @@ function createDesktopStore() {
    * reusing a dead request or spawning again), its Stop goes straight to Dismiss, and a mounted
    * terminal is told so it stops waiting.
    */
-  function failInlineSpawn(executionId: string, message: string) {
+  function failInlineSpawn(executionId: string, message: string, cancelled = false) {
     if (!abandonInlineSpawn(executionId)) return;
 
     const processId = ctx.getExecutionProcess(executionId);
@@ -1093,8 +1101,10 @@ function createDesktopStore() {
       updateProcessStateFn(processId, (s) => {
         const e = s.executions.find((x) => x.id === executionId);
         if (!e || e.endTime) return;
-        e.outputs = [...e.outputs, { type: 'error', message }];
-        endExecution(e, { exit: -1, reason: 'failed-start' });
+        // A spawn the user cancelled (its agent-slot wait) is not a fault: a note, and an ending
+        // they caused, so nothing is filed to come back to.
+        e.outputs = [...e.outputs, cancelled ? { type: 'info', message } : { type: 'error', message }];
+        endExecution(e, { exit: -1, reason: cancelled ? 'stopped' : 'failed-start' });
       });
     }
     for (const listener of [...(inlineSpawnFailureListeners.get(executionId) ?? [])]) listener(message);
@@ -1260,6 +1270,9 @@ function createDesktopStore() {
           // leaves it alone), so the outcome never depends on which listener runs first.
           if (payload.code === SESSION_MANAGER_GONE) {
             respawnAfterSessionManagerGone(executionId, payload.error ?? 'Session manager not found');
+          } else if (payload.code === SLOT_CANCELLED) {
+            // The user cancelled its wait for an agent slot (fleet-allocation.md): nothing started.
+            failInlineSpawn(executionId, `Cancelled while waiting for an agent slot; ${inlineSpawnProgram(executionId)} did not start`, true);
           } else {
             // A refusal is the spawn's outcome: the block ends with it. Merely forgetting the
             // spawn left the block open with nothing pending, so its next mount (a tab switch)

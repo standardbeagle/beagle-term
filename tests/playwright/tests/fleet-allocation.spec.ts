@@ -127,11 +127,14 @@ test.describe('fleet allocation (fake tman)', () => {
     await expect(row).toHaveAttribute('data-state', 'waiting', { timeout: 10_000 });
     await closePanel(page);
 
+    const executionId = await page.locator(`${ACTIVE} .exec-slot:not(.parked) .execution-block`).filter({ has: wait })
+      .getAttribute('data-execution-id');
+    expect(executionId).toBeTruthy();
+    const block = page.locator(`${ACTIVE} .execution-block[data-execution-id="${executionId}"]`);
     await wait.getByTestId('pty-slot-cancel').click();
     await expect(page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`)).toHaveCount(before, { timeout: 15_000 });
     // The daemon answered the spawn slot-cancelled: the block says so, and nothing started.
-    await expect(page.locator(`${ACTIVE} [data-testid="pty-spawn-failure"]`).last())
-      .toHaveText('Cancelled while waiting for an agent slot; claude did not start', { timeout: 10_000 });
+    await expect(block).toContainText('Cancelled while waiting for an agent slot; claude did not start', { timeout: 10_000 });
     // The hold is gone from the daemon's own record too.
     await openFleetFromGoto(page);
     await expect(page.locator(`[data-testid="fleet-allocation-row"][data-allocation-id="${allocationId}"]`)).toHaveCount(0, { timeout: POLL_BUDGET });
