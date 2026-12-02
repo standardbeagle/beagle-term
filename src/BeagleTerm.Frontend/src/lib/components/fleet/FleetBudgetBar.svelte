@@ -6,7 +6,7 @@
    * an image to assistive tech with the same facts in words, and a legend under it says them too,
    * because a hatch and a colour carry nothing to someone who cannot see them.
    */
-  import { amountText, barDescription, resourceName, type Bar } from '$lib/utils/fleet-view';
+  import { amountText, barDescription, resourceName, surfaceColor, type Bar } from '$lib/utils/fleet-view';
 
   interface Props {
     bar: Bar;
@@ -33,7 +33,7 @@
         data-kind={s.kind}
         data-surface={s.surfaceIndex ?? null}
         style:width="{s.percent}%"
-        style:--seg-color={s.kind === 'surface' ? `var(--fleet-surface-${(s.surfaceIndex ?? 0) % 4})` : null}
+        style:--seg-color={s.kind === 'surface' ? surfaceColor(s.surfaceIndex ?? 0) : null}
       ></span>
     {/each}
   </div>
@@ -41,7 +41,7 @@
     {#each bar.segments as s, i (i)}
       <li>
         <span class="swatch seg-{s.kind}"
-          style:--seg-color={s.kind === 'surface' ? `var(--fleet-surface-${(s.surfaceIndex ?? 0) % 4})` : null}></span>
+          style:--seg-color={s.kind === 'surface' ? surfaceColor(s.surfaceIndex ?? 0) : null}></span>
         {s.label} {amountText(bar.resource, s.value)}
       </li>
     {/each}

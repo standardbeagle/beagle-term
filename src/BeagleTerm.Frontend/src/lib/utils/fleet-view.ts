@@ -248,6 +248,13 @@ export function hostBar(group: HostGroup, r: BarResource): Bar | null {
   };
 }
 
+/** A surface's colour in its host's bar and swatches, by its place among the host's surfaces. */
+const SURFACE_COLORS = ['var(--accent)', 'var(--accent-cyan)', 'var(--category-accent)', 'var(--obj-process)'];
+
+export function surfaceColor(index: number): string {
+  return SURFACE_COLORS[((index % SURFACE_COLORS.length) + SURFACE_COLORS.length) % SURFACE_COLORS.length];
+}
+
 const RESOURCE_NAME: Record<BarResource, string> = { cores: 'Cores', memMb: 'Memory', slots: 'Slots' };
 
 export function amountText(r: BarResource, v: number): string {

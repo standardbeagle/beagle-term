@@ -10,7 +10,7 @@
   import type { FleetKind, FleetMachine, FleetReserveParams } from '$lib/types/fleet';
   import { FLEET_KINDS } from '$lib/types/fleet';
   import {
-    ageText, coresText, hostBar, memText, type BarResource, type HostGroup
+    ageText, coresText, hostBar, memText, surfaceColor, type BarResource, type HostGroup
   } from '$lib/utils/fleet-view';
   import FleetBudgetBar from './FleetBudgetBar.svelte';
 
@@ -39,9 +39,9 @@
   let reserveFor = $state<string | null>(null);
   let rQueue = $state('');
   let rKind = $state<FleetKind>('other');
-  let rCores = $state('');
-  let rMem = $state('');
-  let rSlots = $state('');
+  let rCores = $state<string | number | null>('');
+  let rMem = $state<string | number | null>('');
+  let rSlots = $state<string | number | null>('');
   let rReason = $state('');
   let rBusy = $state(false);
   let rError = $state<string | null>(null);
@@ -54,9 +54,11 @@
     rError = null;
   }
 
-  function num(v: string): number | undefined {
+  /** A number input binds a number, or null/'' when empty. */
+  function num(v: string | number | null | undefined): number | undefined {
+    if (v === null || v === undefined || String(v).trim() === '') return undefined;
     const n = Number(v);
-    return v.trim() !== '' && Number.isFinite(n) && n >= 0 ? n : undefined;
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
   }
 
   async function submitReserve(e: SubmitEvent) {
@@ -107,7 +109,7 @@
       <li class="surface" data-testid="fleet-surface" data-machine={m.name} data-state={m.state}>
         <div class="surface-line">
           {#if !group.standalone}
-            <span class="swatch" style:--seg-color="var(--fleet-surface-{i % 4})" aria-hidden="true"></span>
+            <span class="swatch" style:--seg-color={surfaceColor(i)} aria-hidden="true"></span>
           {/if}
           <span class="surface-name">{m.name}</span>
           <span class="badge role">{m.role}</span>
@@ -142,12 +144,12 @@
           {#if reserveFor === m.name}
             <form class="reserve" onsubmit={submitReserve} aria-label="Reserve on {m.name}">
               <label>Queue
-                <select bind:value={rQueue}>
+                <select value={rQueue} onchange={(e) => (rQueue = e.currentTarget.value)}>
                   {#each m.queues ?? [] as q (q.name)}<option value={q.name}>{q.name}</option>{/each}
                 </select>
               </label>
               <label>Kind
-                <select bind:value={rKind}>
+                <select value={rKind} onchange={(e) => (rKind = e.currentTarget.value as FleetKind)}>
                   {#each FLEET_KINDS as k (k)}<option value={k}>{k}</option>{/each}
                 </select>
               </label>

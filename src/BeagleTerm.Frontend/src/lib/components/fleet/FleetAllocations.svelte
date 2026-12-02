@@ -84,25 +84,25 @@
 <div class="allocs" data-testid="fleet-allocations">
   <div class="filters" role="group" aria-label="Filter allocations">
     <label>Kind
-      <select bind:value={kind} data-testid="fleet-filter-kind">
+      <select value={kind} onchange={(e) => (kind = e.currentTarget.value)} data-testid="fleet-filter-kind">
         <option value="">all</option>
         {#each kinds as k (k)}<option value={k}>{k}</option>{/each}
       </select>
     </label>
     <label>Machine
-      <select bind:value={machine} data-testid="fleet-filter-machine">
+      <select value={machine} onchange={(e) => (machine = e.currentTarget.value)} data-testid="fleet-filter-machine">
         <option value="">all</option>
         {#each machines as m (m)}<option value={m}>{m}</option>{/each}
       </select>
     </label>
     <label>Agent
-      <select bind:value={agent} data-testid="fleet-filter-agent">
+      <select value={agent} onchange={(e) => (agent = e.currentTarget.value)} data-testid="fleet-filter-agent">
         <option value="">all</option>
         {#each agents as a (a)}<option value={a}>{a}</option>{/each}
       </select>
     </label>
     <label>State
-      <select bind:value={stateFilter} data-testid="fleet-filter-state">
+      <select value={stateFilter} onchange={(e) => (stateFilter = e.currentTarget.value)} data-testid="fleet-filter-state">
         <option value="">all</option>
         {#each states as s (s)}<option value={s}>{s}</option>{/each}
       </select>

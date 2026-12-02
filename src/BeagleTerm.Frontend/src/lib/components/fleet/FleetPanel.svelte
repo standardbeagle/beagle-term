@@ -234,11 +234,6 @@
   }
 
   .fleet-panel {
-    /* The surface colours each host's bar and swatches use, in surface order. */
-    --fleet-surface-0: var(--accent);
-    --fleet-surface-1: var(--accent-cyan);
-    --fleet-surface-2: var(--category-accent);
-    --fleet-surface-3: var(--obj-process);
     display: flex;
     flex-direction: column;
     width: min(1280px, 100%);
