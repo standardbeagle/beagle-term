@@ -39,6 +39,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             ["process.output"] = "process:output",
             ["process.exited"] = "process:exited",
+            // An agent terminal waiting in tman's queue for an agent slot before its program starts
+            // (docs/features/fleet-allocation.md); carries the spawn's correlationId and the program name only.
+            ["process.slotWaiting"] = "process:slotWaiting",
             // The daemon's classification of an ordinary terminal (needs-input / working / idle), pushed
             // when it changes. Absent from older daemons; the frontend reads absence as "unknown".
             ["process.activity"] = "process:activity",
@@ -249,6 +252,12 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
                 .Select(a => a.GetString()!)
                 .ToArray();
         }
+
+        // Facts for the daemon's fleet decision: which request this is (process:slotWaiting names it) and
+        // who started it — a launcher's run is queued under tman, a command the user typed never is.
+        if (ids.CorrelationId is { } spawnCorrelation) rpcParams["correlationId"] = spawnCorrelation;
+        if (JsonPayload.String(payload, "launch") is { } launch && launch is "template" or "rerun" or "operation") rpcParams["launch"] = launch;
+        if (JsonPayload.String(payload, "kind") is { Length: > 0 and <= 32 } kind) rpcParams["kind"] = kind;
 
         var reply = await _pipeline.CallAsync(bridge, "process.spawn", rpcParams, scope);
         if (reply.Answered) return;
