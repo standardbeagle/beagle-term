@@ -146,7 +146,7 @@ func positional(args []string) []string {
 	return out
 }
 
-func flagValue(args []string, name string) (string, bool) {
+func checkFlag(args []string, name string) (string, bool) {
 	for i := 0; i < len(args); i++ {
 		if args[i] == name && i+1 < len(args) {
 			return args[i+1], true
@@ -167,7 +167,7 @@ func absPath(p string) string {
 
 func checkListParams(args []string) map[string]any {
 	params := map[string]any{"history": hasFlag(args, "--history")}
-	if repo, ok := flagValue(args, "--repo"); ok {
+	if repo, ok := checkFlag(args, "--repo"); ok {
 		// The daemon decides which repository holds it; a directory is all we pass.
 		params["cwd"] = absPath(repo)
 	}
@@ -177,12 +177,12 @@ func checkListParams(args []string) map[string]any {
 func checkReportParams(args []string) (map[string]any, error) {
 	params := map[string]any{}
 	for _, name := range []string{"kind", "tool", "state", "command", "id"} {
-		if v, ok := flagValue(args, "--"+name); ok {
+		if v, ok := checkFlag(args, "--"+name); ok {
 			params[name] = v
 		}
 	}
 	for _, name := range []string{"passed", "failed", "skipped", "errors", "warnings", "exit-code"} {
-		v, ok := flagValue(args, "--"+name)
+		v, ok := checkFlag(args, "--"+name)
 		if !ok {
 			continue
 		}
@@ -196,10 +196,10 @@ func checkReportParams(args []string) (map[string]any, error) {
 		}
 		params[key] = n
 	}
-	if f, ok := flagValue(args, "--file"); ok {
+	if f, ok := checkFlag(args, "--file"); ok {
 		params["file"] = absPath(f)
 	}
-	cwd, ok := flagValue(args, "--cwd")
+	cwd, ok := checkFlag(args, "--cwd")
 	if !ok {
 		cwd, _ = os.Getwd()
 	}
