@@ -1,0 +1,451 @@
+/**
+ * Pure shaping of a {@link FleetSnapshot} for the Fleet panel and the dock's one-line summary.
+ *
+ * Nothing here decides policy. Budgets, reserves, who may cancel what: the daemon (and tman) say,
+ * and these functions only arrange what they said for drawing — grouping surfaces under their
+ * physical host, splitting a bar into the segments the snapshot already accounts for, filtering
+ * and sorting rows the user asked to see.
+ */
+import type {
+  FleetAgent, FleetAllocation, FleetAction, FleetCapacity, FleetHost, FleetMachine, FleetQueue,
+  FleetSnapshot, FleetTime
+} from '$lib/types/fleet';
+
+/**
+ * The command that clears a runner's idle worktrees (older than 24h by default): the panel shows it
+ * to copy, never runs it — pruning stays fleet-run's.
+ */
+export function pruneCommand(machine: string): string {
+  return `fleet-run prune --host ${machine}`;
+}
+
+// --- Time and units ------------------------------------------------------------------------------
+
+/** Epoch ms from a number or an ISO string; undefined when absent or unreadable. */
+export function toMs(t: FleetTime | null | undefined): number | undefined {
+  if (t === null || t === undefined || t === '') return undefined;
+  if (typeof t === 'number') return Number.isFinite(t) ? t : undefined;
+  const ms = Date.parse(t);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+/** "30s", "4m", "1h 5m", "2d 3h"; "" when the time is unknown. */
+export function ageText(since: FleetTime | null | undefined, now: number): string {
+  const ms = toMs(since);
+  if (ms === undefined) return '';
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}h ${m % 60}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+/** "512 MB", "6.0 GB". */
+export function memText(mb: number | undefined | null): string {
+  if (mb === undefined || mb === null || !Number.isFinite(mb)) return '';
+  if (Math.abs(mb) < 1024) return `${Math.round(mb)} MB`;
+  return `${(mb / 1024).toFixed(1)} GB`;
+}
+
+/** "1.2 GB", "340 MB", "12 KB". */
+export function bytesText(bytes: number | undefined | null): string {
+  if (bytes === undefined || bytes === null || !Number.isFinite(bytes)) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let v = bytes;
+  let i = 0;
+  while (Math.abs(v) >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return i === 0 ? `${v} B` : `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
+}
+
+/** Cores with at most one decimal: 3, 0.5, 2.3. */
+export function coresText(c: number | undefined | null): string {
+  if (c === undefined || c === null || !Number.isFinite(c)) return '';
+  return String(Math.round(c * 10) / 10);
+}
+
+// --- Hosts ---------------------------------------------------------------------------------------
+
+/** The physical host a machine names, or undefined (the first contract draft's capacity object). */
+export function machineHostName(m: FleetMachine): string | undefined {
+  return typeof m.host === 'string' && m.host ? m.host : undefined;
+}
+
+/** A machine's own capacity, from `capacity` or the earlier `host: {cores, memMb}` shape. */
+export function machineCapacity(m: FleetMachine): FleetCapacity | undefined {
+  if (m.capacity) return m.capacity;
+  if (m.host && typeof m.host === 'object') return m.host;
+  return undefined;
+}
+
+/** One card: a physical host and its surfaces, or a machine standing alone. */
+export interface HostGroup {
+  name: string;
+  cores?: number;
+  memMb?: number;
+  userReserve?: FleetCapacity;
+  surfaces: FleetMachine[];
+  /** True when the snapshot named no host for it, so the card is the machine's own. */
+  standalone: boolean;
+}
+
+/**
+ * One card per physical host, its surfaces inside in the daemon's order; a machine whose host is
+ * not in `hosts` stands alone. Cards come in the order of their first machine, so a host is where
+ * its first surface would have been.
+ */
+export function groupHosts(snapshot: Pick<FleetSnapshot, 'machines' | 'hosts'>): HostGroup[] {
+  const hosts = new Map<string, FleetHost>();
+  for (const h of snapshot.hosts ?? []) hosts.set(h.name, h);
+  const byMachine = new Map<string, FleetMachine>();
+  for (const m of snapshot.machines) byMachine.set(m.name, m);
+
+  const memberOf = new Map<string, string>();
+  for (const h of hosts.values()) {
+    for (const s of h.surfaces ?? []) if (byMachine.has(s)) memberOf.set(s, h.name);
+  }
+  for (const m of snapshot.machines) {
+    const named = machineHostName(m);
+    if (named && hosts.has(named) && !memberOf.has(m.name)) memberOf.set(m.name, named);
+  }
+
+  const groups: HostGroup[] = [];
+  const placed = new Map<string, HostGroup>();
+  for (const m of snapshot.machines) {
+    const hostName = memberOf.get(m.name);
+    if (!hostName) {
+      const cap = machineCapacity(m);
+      groups.push({ name: m.name, cores: cap?.cores, memMb: cap?.memMb, surfaces: [m], standalone: true });
+      continue;
+    }
+    let g = placed.get(hostName);
+    if (!g) {
+      const h = hosts.get(hostName)!;
+      g = { name: h.name, cores: h.cores, memMb: h.memMb, userReserve: h.userReserve ?? undefined, surfaces: [], standalone: false };
+      placed.set(hostName, g);
+      groups.push(g);
+    }
+    g.surfaces.push(m);
+  }
+  // Surfaces in the host's own order.
+  for (const g of placed.values()) {
+    const order = hosts.get(g.name)!.surfaces ?? [];
+    g.surfaces.sort((a, b) => rank(order, a.name) - rank(order, b.name));
+  }
+  return groups;
+}
+
+function rank(order: readonly string[], name: string): number {
+  const i = order.indexOf(name);
+  return i < 0 ? order.length : i;
+}
+
+// --- Budget bars ---------------------------------------------------------------------------------
+
+export type BarResource = 'cores' | 'memMb' | 'slots';
+
+export type SegmentKind = 'surface' | 'reserve-used' | 'reserve' | 'unattributed' | 'free';
+
+export interface BarSegment {
+  kind: SegmentKind;
+  /** The surface's machine name for `surface`, else a fixed label. */
+  label: string;
+  value: number;
+  /** Share of the bar, 0..100. */
+  percent: number;
+  /** Index among the surfaces, for its colour. */
+  surfaceIndex?: number;
+}
+
+export interface Bar {
+  resource: BarResource;
+  total: number;
+  /** True when the host's capacity is known; else the bar is the sum of what the queues report. */
+  capacityKnown: boolean;
+  segments: BarSegment[];
+  /** Booked + reserve + unattributed beyond it exceeds the capacity. */
+  over: boolean;
+}
+
+function sum(values: Array<number | undefined>): number {
+  return values.reduce<number>((a, v) => a + (typeof v === 'number' && Number.isFinite(v) ? v : 0), 0);
+}
+
+/** What a surface's queues have booked of one resource. */
+export function surfaceBooked(m: FleetMachine, r: BarResource): number {
+  return sum((m.queues ?? []).map((q) => q.booked?.[r]));
+}
+
+/** The surface's budget of one resource, summed over its queues. */
+export function surfaceBudget(m: FleetMachine, r: BarResource): number {
+  return sum((m.queues ?? []).map((q) => q.budget?.[r]));
+}
+
+/**
+ * Load nobody booked on a surface. It is measured machine-wide, so every queue repeats it: the
+ * largest report is the surface's, never their sum.
+ */
+export function surfaceUnattributed(m: FleetMachine, r: 'cores' | 'memMb'): number {
+  return Math.max(0, ...(m.queues ?? []).map((q: FleetQueue) => q.unattributed?.[r] ?? 0));
+}
+
+/**
+ * A host's bar for one resource: a segment per surface's bookings, the user reserve (the part of it
+ * the user's own load is using, then the rest), unattributed load beyond the reserve, and free.
+ * Slots are a count of admissions, with no reserve and no unattributed load, so their bar is the
+ * surfaces' slot budgets. Returns null when there is nothing to draw (no slots budgeted anywhere).
+ */
+export function hostBar(group: HostGroup, r: BarResource): Bar | null {
+  const surfaces = group.surfaces;
+  const booked = surfaces.map((m) => surfaceBooked(m, r));
+  const segments: Omit<BarSegment, 'percent'>[] = surfaces.map((m, i) => ({
+    kind: 'surface', label: m.name, value: booked[i], surfaceIndex: i
+  }));
+
+  let reserve = 0;
+  let unattributed = 0;
+  let capacity: number | undefined;
+  if (r === 'slots') {
+    const budget = sum(surfaces.map((m) => surfaceBudget(m, 'slots')));
+    if (budget <= 0 && sum(booked) <= 0) return null;
+    capacity = budget;
+  } else {
+    reserve = Math.max(0, group.userReserve?.[r] ?? 0);
+    unattributed = sum(surfaces.map((m) => surfaceUnattributed(m, r)));
+    capacity = group[r];
+    if (capacity === undefined || !(capacity > 0)) {
+      const budget = sum(surfaces.map((m) => surfaceBudget(m, r)));
+      if (budget <= 0 && sum(booked) <= 0 && reserve <= 0 && unattributed <= 0) return null;
+      capacity = undefined;
+    }
+  }
+
+  // The user's own load eats into the reserve first; only what is beyond it is drawn apart.
+  const reserveUsed = Math.min(reserve, unattributed);
+  const beyond = unattributed - reserveUsed;
+  if (reserveUsed > 0) segments.push({ kind: 'reserve-used', label: 'your load (reserve)', value: reserveUsed });
+  if (reserve - reserveUsed > 0) segments.push({ kind: 'reserve', label: 'user reserve', value: reserve - reserveUsed });
+  if (beyond > 0) segments.push({ kind: 'unattributed', label: 'unattributed', value: beyond });
+
+  const used = sum(segments.map((s) => s.value));
+  const capacityKnown = capacity !== undefined;
+  const total = capacityKnown
+    ? capacity!
+    : r === 'slots' ? used : used + sum(surfaces.map((m) => Math.max(0, surfaceBudget(m, r) - surfaceBooked(m, r))));
+  const free = Math.max(0, total - used);
+  if (free > 0) segments.push({ kind: 'free', label: 'free', value: free });
+
+  const scale = Math.max(total, used);
+  return {
+    resource: r,
+    total,
+    capacityKnown,
+    over: used > total + 1e-9,
+    segments: segments
+      .filter((s) => s.value > 0)
+      .map((s) => ({ ...s, percent: scale > 0 ? (s.value / scale) * 100 : 0 }))
+  };
+}
+
+const RESOURCE_NAME: Record<BarResource, string> = { cores: 'Cores', memMb: 'Memory', slots: 'Slots' };
+
+export function amountText(r: BarResource, v: number): string {
+  return r === 'memMb' ? memText(v) : coresText(v);
+}
+
+/** The bar in words, for its accessible name and tooltip. */
+export function barDescription(bar: Bar): string {
+  const parts = bar.segments.map((s) => `${s.label} ${amountText(bar.resource, s.value)}`);
+  const total = `${amountText(bar.resource, bar.total)}${bar.capacityKnown ? '' : ' budgeted'}`;
+  return `${RESOURCE_NAME[bar.resource]} ${total}: ${parts.join(', ')}${bar.over ? ' (over capacity)' : ''}`;
+}
+
+export function resourceName(r: BarResource): string {
+  return RESOURCE_NAME[r];
+}
+
+// --- Allocations ---------------------------------------------------------------------------------
+
+/** The name to show for a run: its name, its program, else its kind. */
+export function allocationTitle(a: FleetAllocation): string {
+  return a.name || a.program || a.labels?.kind || a.kind || a.id;
+}
+
+/** The agent a run belongs to, by the labels the daemon attached. */
+export function allocationAgent(a: FleetAllocation): string {
+  return a.agentLabel || a.labels?.agent || a.owner?.name || '';
+}
+
+/** Labels to show as chips: the ones already in their own column are left out. */
+export function allocationChips(a: FleetAllocation): Array<[string, string]> {
+  const hidden = new Set(['kind', 'agent']);
+  return Object.entries(a.labels ?? {}).filter(([k]) => !hidden.has(k));
+}
+
+/**
+ * What the window may offer for a run. The daemon says, in `actions`; an older daemon that does not
+ * gets Cancel on anything not yet exited and no Unreserve, and the daemon still refuses what it
+ * would not do — the refusal is shown.
+ */
+export function allocationActions(a: FleetAllocation): FleetAction[] {
+  if (Array.isArray(a.actions)) return a.actions;
+  return a.state === 'exited' ? [] : ['cancel'];
+}
+
+export interface AllocationFilter {
+  kind?: string;
+  machine?: string;
+  agent?: string;
+  state?: string;
+  text?: string;
+}
+
+export function filterAllocations(rows: readonly FleetAllocation[], f: AllocationFilter): FleetAllocation[] {
+  const text = f.text?.trim().toLowerCase() ?? '';
+  return rows.filter((a) =>
+    (!f.kind || a.kind === f.kind)
+    && (!f.machine || a.machine === f.machine)
+    && (!f.agent || allocationAgent(a) === f.agent)
+    && (!f.state || a.state === f.state)
+    && (!text || [allocationTitle(a), a.program, a.machine, allocationAgent(a), a.kind, ...Object.values(a.labels ?? {})]
+      .some((v) => (v ?? '').toLowerCase().includes(text))));
+}
+
+export type AllocationSortKey = 'title' | 'kind' | 'machine' | 'agent' | 'state' | 'cores' | 'memMb' | 'slots' | 'peak' | 'position' | 'age';
+
+/** Waiting first (by position), then running, then the rest: the default order. */
+const STATE_ORDER: Record<string, number> = { waiting: 0, queued: 1, admitted: 2, running: 3, held: 4, exited: 5 };
+
+function sortValue(a: FleetAllocation, key: AllocationSortKey, now: number): string | number {
+  switch (key) {
+    case 'title': return allocationTitle(a).toLowerCase();
+    case 'kind': return a.kind ?? '';
+    case 'machine': return a.machine ?? '';
+    case 'agent': return allocationAgent(a).toLowerCase();
+    case 'state': return STATE_ORDER[a.state] ?? 9;
+    case 'cores': return a.cores ?? -1;
+    case 'memMb': return a.memMb ?? -1;
+    case 'slots': return a.slots ?? -1;
+    case 'peak': return a.peakMemMb ?? a.peakCores ?? -1;
+    case 'position': return a.position ?? Number.MAX_SAFE_INTEGER;
+    case 'age': return now - (toMs(a.admittedAt) ?? toMs(a.queuedAt) ?? now);
+  }
+}
+
+export function sortAllocations(
+  rows: readonly FleetAllocation[], key: AllocationSortKey | null, dir: 'asc' | 'desc', now: number
+): FleetAllocation[] {
+  const indexed = rows.map((a, i) => ({ a, i }));
+  indexed.sort((x, y) => {
+    if (key === null) {
+      const s = (STATE_ORDER[x.a.state] ?? 9) - (STATE_ORDER[y.a.state] ?? 9);
+      return s || (x.a.position ?? 0) - (y.a.position ?? 0) || x.i - y.i;
+    }
+    const vx = sortValue(x.a, key, now);
+    const vy = sortValue(y.a, key, now);
+    const c = typeof vx === 'number' && typeof vy === 'number' ? vx - vy : String(vx).localeCompare(String(vy));
+    return (dir === 'asc' ? c : -c) || x.i - y.i;
+  });
+  return indexed.map(({ a }) => a);
+}
+
+/** The distinct values of a field, sorted, for a filter's options. */
+export function distinct(values: Array<string | undefined>): string[] {
+  return [...new Set(values.filter((v): v is string => !!v))].sort((a, b) => a.localeCompare(b));
+}
+
+/** "Cancel “tman gate” (agent fleet-panel) on buildhost3?" — what the confirm names. */
+export function cancelQuestion(a: FleetAllocation): string {
+  const agent = allocationAgent(a);
+  const what = a.state === 'waiting' || a.state === 'queued' ? 'its place in the queue' : 'what it is running';
+  return `Cancel "${allocationTitle(a)}"${agent ? ` (agent ${agent})` : ''} on ${a.machine}? This ends ${what}.`;
+}
+
+// --- Agents --------------------------------------------------------------------------------------
+
+export interface AgentNode {
+  agent: FleetAgent;
+  children: AgentNode[];
+  allocations: FleetAllocation[];
+}
+
+/**
+ * Agents as a forest: an agent whose parent is not in the snapshot is a root. Children come from
+ * `childIds` and from `parentId`, whichever the daemon filled; a cycle is cut where it closes.
+ */
+export function agentTree(snapshot: Pick<FleetSnapshot, 'agents' | 'allocations'>): AgentNode[] {
+  const byId = new Map(snapshot.agents.map((a) => [a.id, a]));
+  const allocById = new Map(snapshot.allocations.map((a) => [a.id, a]));
+  const childrenOf = new Map<string, string[]>();
+  const hasParent = new Set<string>();
+  const link = (parent: string, child: string) => {
+    if (!byId.has(parent) || !byId.has(child) || parent === child) return;
+    const list = childrenOf.get(parent) ?? [];
+    if (!list.includes(child)) list.push(child);
+    childrenOf.set(parent, list);
+    hasParent.add(child);
+  };
+  for (const a of snapshot.agents) {
+    for (const c of a.childIds ?? []) link(a.id, c);
+    if (a.parentId) link(a.parentId, a.id);
+  }
+
+  const seen = new Set<string>();
+  const build = (a: FleetAgent): AgentNode => {
+    seen.add(a.id);
+    return {
+      agent: a,
+      allocations: (a.allocationIds ?? []).map((id) => allocById.get(id)).filter((x): x is FleetAllocation => !!x),
+      children: (childrenOf.get(a.id) ?? [])
+        .filter((id) => !seen.has(id))
+        .map((id) => build(byId.get(id)!))
+    };
+  };
+  const roots = snapshot.agents.filter((a) => !hasParent.has(a.id)).map(build);
+  // Whatever a cycle left unreached still gets a row.
+  for (const a of snapshot.agents) if (!seen.has(a.id)) roots.push(build(a));
+  return roots;
+}
+
+// --- Summary -------------------------------------------------------------------------------------
+
+const LIVE = new Set(['admitted', 'running', 'held']);
+const WAITING = new Set(['waiting', 'queued']);
+
+/**
+ * The dock's line: "hub 3/4 agents · buildhost3 2 running · 1 waiting". A machine with an agent slot
+ * budget says its slots; one with live runs says how many; a machine that cannot be read says so;
+ * an idle healthy one says nothing. Null when there is nothing to say.
+ */
+export function fleetSummary(snapshot: FleetSnapshot | null): string | null {
+  if (!snapshot || snapshot.machines.length === 0) return null;
+  const parts: string[] = [];
+  for (const m of snapshot.machines) {
+    if (m.state === 'unreachable' || m.state === 'stale') {
+      parts.push(`${m.name} ${m.state}`);
+      continue;
+    }
+    const slotBudget = surfaceBudget(m, 'slots');
+    if (slotBudget > 0) {
+      parts.push(`${m.name} ${coresText(surfaceBooked(m, 'slots'))}/${coresText(slotBudget)} agents`);
+      continue;
+    }
+    const running = snapshot.allocations.filter((a) => a.machine === m.name && LIVE.has(a.state)).length;
+    if (running > 0) parts.push(`${m.name} ${running} running`);
+  }
+  const waiting = snapshot.allocations.filter((a) => WAITING.has(a.state)).length;
+  if (waiting > 0) parts.push(`${waiting} waiting`);
+  return parts.length > 0 ? parts.join(' · ') : 'all idle';
+}
+
+export function machineRunCounts(snapshot: FleetSnapshot, machine: string): { running: number; waiting: number } {
+  let running = 0;
+  let waiting = 0;
+  for (const a of snapshot.allocations) {
+    if (a.machine !== machine) continue;
+    if (LIVE.has(a.state)) running++;
+    else if (WAITING.has(a.state)) waiting++;
+  }
+  return { running, waiting };
+}
