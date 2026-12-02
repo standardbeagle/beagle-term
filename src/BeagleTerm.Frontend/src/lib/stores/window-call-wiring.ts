@@ -45,7 +45,7 @@ export function startWindowCalls(overlays: OverlayManager): () => void {
       updateEditorBuffer: (o, content, dirty) => overlays.updateEditorBuffer(real(o), content, dirty),
       editorController: (o) => overlays.editorController(real(o)),
       openViewer: (o, path, opts) => overlays.openViewer(real(o), path, opts),
-      closeViewer: (o) => overlays.closeViewer(real(o)),
+      closeViewer: (o, opts) => overlays.closeViewer(real(o), opts),
       handlePtyRequest: (o, event) => overlays.handlePtyRequest(real(o), event)
     },
     panels: {

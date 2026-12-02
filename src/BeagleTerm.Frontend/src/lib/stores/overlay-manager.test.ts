@@ -362,6 +362,90 @@ describe('overlay lifetime across detach and shutdown', () => {
     expect(overlay.viewerBinding).toBeGreaterThan(next);
   });
 
+  // --- A file opened from the viewer's folder view goes back to the folder ------------------
+
+  it('closing a file opened from the viewer\'s folder view shows the folder again', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openViewer(overlay, '/home/u/docs', { ownerProcessId: 'proc-1' });
+    manager.openViewer(overlay, '/home/u/docs/a.md', { ownerProcessId: 'proc-1', fromViewer: true });
+    expect(overlay.viewerFilePath).toBe('/home/u/docs/a.md');
+
+    manager.closeViewer(overlay);
+    expect(overlay.viewerFilePath).toBe('/home/u/docs');
+    expect(overlay.viewerOwnerProcessId).toBe('proc-1');
+
+    manager.closeViewer(overlay);
+    expect(overlay.viewerFilePath).toBeNull();
+  });
+
+  it('goes back one folder at a time, and a /view from outside starts a fresh viewer', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openViewer(overlay, '/r', { ownerProcessId: 'p' });
+    manager.openViewer(overlay, '/r/sub', { ownerProcessId: 'p', fromViewer: true });
+    manager.openViewer(overlay, '/r/sub/f.txt', { ownerProcessId: 'p', fromViewer: true });
+    manager.closeViewer(overlay);
+    expect(overlay.viewerFilePath).toBe('/r/sub');
+    manager.closeViewer(overlay);
+    expect(overlay.viewerFilePath).toBe('/r');
+
+    manager.openViewer(overlay, '/r/sub', { ownerProcessId: 'p', fromViewer: true });
+    manager.openViewer(overlay, '/elsewhere.md', { ownerProcessId: 'p' });
+    manager.closeViewer(overlay);
+    expect(overlay.viewerFilePath).toBeNull();
+  });
+
+  it('a window command\'s close closes the viewer outright', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openViewer(overlay, '/r', { ownerProcessId: 'p' });
+    manager.openViewer(overlay, '/r/f.txt', { ownerProcessId: 'p', fromViewer: true });
+    manager.closeViewer(overlay, { all: true });
+    expect(overlay.viewerFilePath).toBeNull();
+    manager.openViewer(overlay, '/s', { ownerProcessId: 'p' });
+    manager.closeViewer(overlay);
+    expect(overlay.viewerFilePath).toBeNull();
+  });
+
+  it('closing an editor opened from the viewer\'s folder view shows the folder again', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openViewer(overlay, '/home/u/docs', { ownerProcessId: 'proc-1' });
+    manager.openEditor(overlay, '/home/u/docs/a.md', { ownerProcessId: 'proc-1', fromViewer: true });
+    expect(overlay.editingFilePath).toBe('/home/u/docs/a.md');
+    expect(overlay.viewerFilePath).toBeNull();
+
+    manager.closeEditor(overlay);
+    expect(overlay.editingFilePath).toBeNull();
+    expect(overlay.viewerFilePath).toBe('/home/u/docs');
+    manager.closeViewer(overlay);
+    expect(overlay.viewerFilePath).toBeNull();
+  });
+
+  it('the viewer\'s Edit on a file opened from a folder returns to the folder when the editor closes', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openViewer(overlay, '/r', { ownerProcessId: 'p' });
+    manager.openViewer(overlay, '/r/f.txt', { ownerProcessId: 'p', fromViewer: true });
+    manager.switchViewerToEditor(overlay, '/r/f.txt');
+    expect(overlay.viewerFilePath).toBeNull();
+    manager.closeEditor(overlay);
+    expect(overlay.viewerFilePath).toBe('/r');
+  });
+
+  it('an editor not opened from the viewer closes as before', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openViewer(overlay, '/r/f.txt', { ownerProcessId: 'p' });
+    manager.switchViewerToEditor(overlay, '/r/f.txt');
+    manager.closeEditor(overlay);
+    expect(overlay.viewerFilePath).toBeNull();
+    manager.openEditor(overlay, '/x.txt', { ownerProcessId: 'p' });
+    manager.closeEditor(overlay);
+    expect(overlay.viewerFilePath).toBeNull();
+  });
+
   // --- B03: the editor is bound to a resolved file, not to a path string ----------------------
 
   const pinned = {

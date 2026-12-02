@@ -44,8 +44,15 @@ export class ObjectRowActions {
   #timers = new Set<ReturnType<typeof setTimeout>>();
   #destroyed = false;
 
-  constructor(getSessionManagerId: () => string | undefined) {
+  readonly #inViewer: () => boolean;
+
+  /**
+   * `inViewer`: the rows are shown inside the file viewer (its folder view), so a file they open
+   * goes back to this folder when it is closed rather than closing the viewer.
+   */
+  constructor(getSessionManagerId: () => string | undefined, inViewer: () => boolean = () => false) {
     this.#getSessionManagerId = getSessionManagerId;
+    this.#inViewer = inViewer;
   }
 
   /** The session these rows belong to: the one that produced them, when the caller said. */
@@ -102,8 +109,9 @@ export class ObjectRowActions {
         const target = this.producingProcess();
         if (!target) return this.#refuse(action, SESSION_GONE);
         if (!overlay) return;
-        if (action.actionType === 'edit') this.#overlayManager.openEditor(overlay, resolved, { ownerProcessId: target.processId });
-        else this.#overlayManager.openViewer(overlay, resolved, { ownerProcessId: target.processId });
+        const fromViewer = this.#inViewer();
+        if (action.actionType === 'edit') this.#overlayManager.openEditor(overlay, resolved, { ownerProcessId: target.processId, fromViewer });
+        else this.#overlayManager.openViewer(overlay, resolved, { ownerProcessId: target.processId, fromViewer });
         break;
       }
       case 'database':

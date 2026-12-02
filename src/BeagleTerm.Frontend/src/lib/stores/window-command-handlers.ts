@@ -58,7 +58,7 @@ export interface WindowCommandDeps {
     updateEditorBuffer(overlay: WindowOverlay, content: string, dirty: boolean): void;
     editorController(overlay: WindowOverlay): EditorController | undefined;
     openViewer(overlay: WindowOverlay, path: string, opts: { ownerProcessId: string }): void;
-    closeViewer(overlay: WindowOverlay): void;
+    closeViewer(overlay: WindowOverlay, opts?: { all?: boolean }): void;
     handlePtyRequest(overlay: WindowOverlay, event: PtyRequestEvent): void;
   };
   panels: {
@@ -355,7 +355,8 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       const ref = str(args.id) ?? str(args.path);
       if (!ref) throw new WindowCommandError('invalid', 'id or path is required');
       const v = pickByIdOrPath(viewers(args), ref, 'viewer');
-      deps.overlays.closeViewer(v.overlay);
+      // a command's close means closed: not back to a folder the viewer was showing before
+      deps.overlays.closeViewer(v.overlay, { all: true });
       return { id: v.id, closed: true };
     }
   };
