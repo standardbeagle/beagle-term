@@ -55,6 +55,7 @@
   import { subscribeIframeRouting } from '$lib/stores/iframe-routing';
   import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
   import SettingsOverlay from '$lib/components/SettingsOverlay.svelte';
+  import InterviewPopup from '$lib/components/surfaces/interview/InterviewPopup.svelte';
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import type { FleetAgent } from '$lib/types/fleet';
@@ -1078,6 +1079,8 @@
       onClose={() => { showAttachSessionDialog = false; }}
     />
   {/if}
+  <!-- An interview's questions, over the window (opened from its pane's button, its dock card or the Inbox). -->
+  <InterviewPopup />
   {#if settingsDialog.isOpen}
     <SettingsOverlay onClose={() => settingsDialog.close()} />
   {/if}

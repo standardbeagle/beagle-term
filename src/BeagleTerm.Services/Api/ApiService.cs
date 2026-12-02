@@ -29,6 +29,9 @@ public sealed class ApiService : IDisposable
     internal long MaxHistoryBytes { get; init; } = 32L * 1024 * 1024;
 
     private readonly HttpClient _httpClient;
+    private readonly Func<HttpMessageHandler>? _insecureHandlerFactory;
+    private readonly Lock _insecureLock = new();
+    private HttpClient? _insecureClient;
     private readonly ConcurrentDictionary<string, ApiSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<ApiHistoryEntry> _history = new();
     private readonly Lock _historyLock = new();
@@ -42,11 +45,37 @@ public sealed class ApiService : IDisposable
     // Redirects are followed HERE, one hop at a time (see SendAsync). The handler's own
     // auto-redirect re-sends every header but Authorization to wherever Location points, which
     // carried a header API key and the session's default headers to another origin.
-    public ApiService() : this(new HttpClientHandler { AllowAutoRedirect = false }) { }
+    public ApiService() : this(NewHandler(insecure: false), () => NewHandler(insecure: true)) { }
 
-    internal ApiService(HttpMessageHandler handler)
+    internal ApiService(HttpMessageHandler handler) : this(handler, null) { }
+
+    /// <param name="insecureHandlerFactory">
+    /// The handler for a request that asked to skip certificate verification, built on first use.
+    /// Null (tests) sends those through <paramref name="handler"/> too.
+    /// </param>
+    internal ApiService(HttpMessageHandler handler, Func<HttpMessageHandler>? insecureHandlerFactory)
     {
         _httpClient = new HttpClient(handler);
+        _insecureHandlerFactory = insecureHandlerFactory;
+    }
+
+    private static HttpClientHandler NewHandler(bool insecure)
+    {
+        var handler = new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            AutomaticDecompression = System.Net.DecompressionMethods.All,
+        };
+        if (insecure)
+            handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
+        return handler;
+    }
+
+    private HttpClient ClientFor(ApiRequest request)
+    {
+        if (!request.Insecure || _insecureHandlerFactory is null) return _httpClient;
+        lock (_insecureLock)
+            return _insecureClient ??= new HttpClient(_insecureHandlerFactory());
     }
 
     /// <summary>
@@ -144,6 +173,7 @@ public sealed class ApiService : IDisposable
         var requestBody = request.Body;
         var initialUri = uri;
         var credentialsWithheld = false;
+        var client = ClientFor(request);
 
         // Send and capture timing
         try
@@ -174,10 +204,10 @@ public sealed class ApiService : IDisposable
                     out var requestHeadersWithheld);
                 credentialsWithheld |= requestHeadersWithheld;
 
-                httpResponse = await _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, ct)
+                httpResponse = await client.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, ct)
                     .ConfigureAwait(false);
 
-                var next = hop < MaxRedirects ? RedirectTarget(httpResponse, uri) : null;
+                var next = request.FollowRedirects && hop < MaxRedirects ? RedirectTarget(httpResponse, uri) : null;
                 if (next is null) break;
 
                 // 303 turns everything but HEAD into a GET; 301/302 do that to POST only (what
@@ -306,6 +336,7 @@ public sealed class ApiService : IDisposable
     public void Dispose()
     {
         _httpClient.Dispose();
+        lock (_insecureLock) _insecureClient?.Dispose();
     }
 
     /// <summary>
@@ -397,7 +428,18 @@ public sealed class ApiService : IDisposable
         if (body is not null)
         {
             var contentType = request.ContentType ?? "application/json";
-            httpRequest.Content = new StringContent(body, Encoding.UTF8, contentType);
+            if (contentType.Contains(';'))
+            {
+                // A media type with parameters (a multipart boundary, an explicit charset): the
+                // three-argument constructor accepts a bare media type only and throws on these.
+                var content = new StringContent(body, Encoding.UTF8);
+                content.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType);
+                httpRequest.Content = content;
+            }
+            else
+            {
+                httpRequest.Content = new StringContent(body, Encoding.UTF8, contentType);
+            }
         }
 
         return httpRequest;

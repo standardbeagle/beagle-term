@@ -19,6 +19,7 @@ installed on the host.
 | `OSC 7501 ; state=S:app=NAME` | Agent self-report (herdr). `S` is `blocked` (needs you), `working`, `idle` or `done`. An unknown state is ignored |
 | `OSC 1337 ; BeagleState=<needs-input\|working\|idle>[;evidence]` | Explicit state. Wins over screen-reading until the user types or the program prints fresh output |
 | `OSC 1337 ; BeagleStatus=<text>` | One-line status on the card. Empty clears it |
+| `OSC 7577 ; pid=P:time=T:argv=B64,B64…[:cwd=B64]:mac=HEX` | [Program resume](https://www.superlogical.com/rex/docs/build/program-resume): how to start this program again. `mac` is `sha256(<body before :mac=> + ":" + $OSC7577_TOKEN)` in lowercase hex; `…:clear=1:mac=…` withdraws it. See below |
 
 Wrap with `ESC ]` ... `BEL`:
 
@@ -33,6 +34,31 @@ Write to `/dev/tty`, not stdout: hooks usually have their stdout captured by the
 
 Limits: title 80 characters, everything else 200, control characters stripped. A flood of
 notifications keeps only the newest 8 and delivers them once.
+
+### Program resume (OSC 7577)
+
+A terminal started by a session server on Linux (WSL, SSH hosts, a Linux desktop) has a fresh
+random `OSC7577_TOKEN` in its environment. A program that reports with it tells BeagleTerm how
+to bring it back after the session server restarts. The daemon judges each report:
+
+- The MAC must match the token, checked in constant time. The report's `time` must be within 60s
+  of the host clock.
+- The whole sequence, opener and terminator included, must fit in 8192 bytes. It may be split
+  across reads.
+- `pid` must be a live process of the same user, descended from the terminal's first process.
+- Fields are strict: no duplicates, canonical base64, absolute `cwd`, at most 64 arguments. A
+  `need` that names an unknown key rejects the report.
+
+A report that authenticates but is invalid removes that program's record. The record is also
+dropped when the program sends `clear=1`, when it exits (after 2s), and when the terminal ends
+or you close it. It survives the daemon restarting: it is kept in the daemon's transcript store
+(`transcripts/resume/`) on the host that ran it.
+
+After a restart, the lost terminal's marker offers **Resume** instead of **Restart**. Resume runs
+that argv in that directory as a new terminal in the same place. Nothing is relaunched
+automatically. Without a record, the marker offers Restart, which runs the recorded command line.
+The token is a secret: it never appears in logs, events or RPC replies. A daemon that runs as
+root, or on a host where owners cannot be checked (macOS, Windows), sets no token.
 
 ## Ready-made hooks
 

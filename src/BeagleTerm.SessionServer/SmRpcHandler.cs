@@ -51,6 +51,13 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     /// </summary>
     internal RepoIdentityCache Repos { get; set; } = new();
 
+    /// <summary>
+    /// How long a batched row may wait for company (<see cref="ObjectRowBatch"/>'s <c>maxDelay</c>). Null: its
+    /// <see cref="ObjectRowBatch.MaxDelay"/>. A test that counts frames sets <see cref="Timeout.InfiniteTimeSpan"/>, so
+    /// the count is the size cap's and the ordering flushes', not how many 16 ms ticks the machine took to make the rows.
+    /// </summary>
+    internal TimeSpan? RowBatchDelay { get; set; }
+
     // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
     private readonly TranscriptStore? _transcripts;
 
@@ -479,7 +486,10 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 daemonInstanceId = SessionServer.InstanceId,
                 alive = Array.Empty<object>(),
                 exited = Array.Empty<object>(),
-                lost = Array.Empty<object>()
+                lost = Array.Empty<object>(),
+                // OSC 7577: of the casualties the client asks about, the ones whose program left a
+                // resume command on this host. Absent when not asked (resumeFor).
+                resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken)
             }, cancellationToken);
             return;
         }
@@ -650,7 +660,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         var record = new SmExecutionRecord(sessionId, execCts);
         if (objectBatches)
         {
-            record.Rows = new ObjectRowBatch(record, sessionId, executionId, frame => _ = sm.SendNotificationAsync(frame));
+            record.Rows = new ObjectRowBatch(record, sessionId, executionId, frame => _ = sm.SendNotificationAsync(frame),
+                RowBatchDelay);
         }
         if (outputBatches)
         {
@@ -1528,7 +1539,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // can tell "this session exited" from "the daemon that owned it restarted" without a
         // second, non-atomic health round trip.
         await client.WriteResponseAsync(request.Id,
-            new { processes, daemonInstanceId = SessionServer.InstanceId, keptTranscripts = KeptPipesTranscripts(request) },
+            new
+            {
+                processes, daemonInstanceId = SessionServer.InstanceId, keptTranscripts = KeptPipesTranscripts(request),
+                // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).
+                resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
+            },
             cancellationToken);
     }
 

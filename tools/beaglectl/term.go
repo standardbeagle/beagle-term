@@ -22,6 +22,7 @@ import (
 //	kill <id> [--force <clientId>]             end it
 //	rename <id> <name…>                        name the tab (the window's own label; needs the GUI running)
 //	split [<id>] [--off]                       show <id> beside the foreground terminal (--off closes the split; needs the GUI)
+//	split --template <name> [--name x] "<task>"  start an agent template in a new pane beside this terminal (templates.go)
 //
 // Ids are the processId values `term list` prints. Output is JSON unless a command says otherwise, and
 // the exit status carries the outcome (see the exit* constants), so a script need not parse anything.
@@ -30,6 +31,10 @@ func cmdTerm(args []string) {
 		fatal("term requires a subcommand\nUsage: beaglectl term list|read|send|key|wait|kill [<id>] [--host URI]")
 	}
 	sub, rest := args[0], args[1:]
+	if sub == "split" && hasTemplateFlag(rest) {
+		cmdTermSplitTemplate(rest)
+		return
+	}
 	if sub == "rename" || sub == "split" {
 		cmdTermWindow(sub, rest)
 		return

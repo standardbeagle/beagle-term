@@ -86,7 +86,9 @@ function setup() {
         const p = (panels.get(d) ?? []).find((x) => x.id === id);
         return !p ? 'not-found' : p.connected ? 'ok' : 'frozen';
       }),
-      close: vi.fn((d, id) => { panels.set(d, (panels.get(d) ?? []).filter((p) => p.id !== id)); })
+      close: vi.fn((d, id) => { panels.set(d, (panels.get(d) ?? []).filter((p) => p.id !== id)); }),
+      openHttp: vi.fn((_d, _sm, request) =>
+        (request as { url?: string }).url ? { id: 'panel-http-1' } : null)
     },
     panelKinds: {
       kinds: [{ kind: 'gitStatus', title: 'git status' }, { kind: 'gitBlame', title: 'git blame' }],
@@ -381,5 +383,30 @@ describe('window', () => {
     expect(await t.call('window', 'show', { desktopId: 'nope' })).toMatchObject({ ok: false, reason: 'not-found' });
     expect(await t.call('window', 'show', {})).toMatchObject({ ok: false, reason: 'invalid' });
     expect(await t.call('window', 'screenshot', {})).toMatchObject({ ok: false, reason: 'unsupported' });
+  });
+});
+
+describe('panel http (beaglectl http)', () => {
+  const request = { method: 'POST', url: 'https://x.test/a', headers: [{ name: 'A', value: 'b', enabled: true }] };
+
+  it('opens the definition the daemon parsed beside the caller, on the caller host', async () => {
+    const t = setup();
+    expect(await t.call('panel', 'http', { request }, { callerProcessId: 'proc-s', host: 'me@box:22' })).toMatchObject({
+      ok: true, result: { id: 'panel-http-1', kind: 'httpRequest', desktop: 'd2' }
+    });
+    expect(t.deps.panels.openHttp).toHaveBeenCalledWith('d2', 'sm-s', request, null, 's');
+  });
+
+  it('hands over a response the daemon already got (--send)', async () => {
+    const t = setup();
+    const response = { status: 200, body: 'ok' };
+    await t.call('panel', 'http', { request, response });
+    expect(t.deps.panels.openHttp).toHaveBeenCalledWith('d1', 'sm-a', request, response, 'a');
+  });
+
+  it('refuses a missing or unusable definition', async () => {
+    const t = setup();
+    expect(await t.call('panel', 'http', {})).toMatchObject({ ok: false, reason: 'invalid' });
+    expect(await t.call('panel', 'http', { request: { url: '' } })).toMatchObject({ ok: false, reason: 'invalid' });
   });
 });

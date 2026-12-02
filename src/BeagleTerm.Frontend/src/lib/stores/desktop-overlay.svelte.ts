@@ -104,6 +104,19 @@ export interface DesktopOverlayState {
    * viewer's cleanup, where state reads give the values from before the change.
    */
   viewerBinding: number;
+  /**
+   * Where closing the viewer goes back to: the folders (or documents) a file was opened FROM inside
+   * the viewer, most recent last. A file opened from a viewer's folder view replaces the folder in
+   * the same viewer, so without this closing the file closed the folder too. A plain field: nothing
+   * renders from it, and it is not persisted (a reload restores the viewer's current file).
+   */
+  viewerBack: ViewerReturn[];
+  /**
+   * The viewer to reopen when the editor closes: set when the editor was opened from inside the
+   * viewer (a folder view's Edit, or the viewer's own Edit button on a file opened from a folder),
+   * so closing the editor goes back to that folder instead of to the terminal. Null otherwise.
+   */
+  editorReturnsTo: ViewerReturn[] | null;
   // Database browser overlay (/db command, a listing's "Database" action)
   database: DatabaseOverlayTarget | null;
   // Iframe overlay
@@ -232,6 +245,9 @@ interface InternalSlot extends AgentChatSlot {
  *
  * @param onBackground - Called when an AI session is backgrounded (e.g. to show the BG sidebar).
  */
+/** A viewer to go back to: the file or folder it showed, and through which process. */
+export interface ViewerReturn { path: string; ownerProcessId: string | null }
+
 export function createDesktopOverlayState(onBackground?: () => void): DesktopOverlayState {
   let _bashMode = $state(true);
   let _editingFilePath = $state<string | null>(null);
@@ -245,6 +261,8 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   let _viewerOwnerProcessId = $state<string | null>(null);
   let _viewerCache = $state<ViewerCache | null>(null);
   let viewerBinding = 0;
+  let viewerBack: ViewerReturn[] = [];
+  let editorReturnsTo: ViewerReturn[] | null = null;
   let _database = $state<DatabaseOverlayTarget | null>(null);
   let _iframeState = $state<IframeRequestPayload | null>(null);
   let _terminalRef = $state<{ focusInput: () => void; jumpToLive?: () => boolean } | undefined>(undefined);
@@ -410,6 +428,10 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     set viewerCache(v) { _viewerCache = v; },
     get viewerBinding() { return viewerBinding; },
     set viewerBinding(v) { viewerBinding = v; },
+    get viewerBack() { return viewerBack; },
+    set viewerBack(v) { viewerBack = v; },
+    get editorReturnsTo() { return editorReturnsTo; },
+    set editorReturnsTo(v) { editorReturnsTo = v; },
     get database() { return _database; },
     set database(v) { _database = v; },
     get iframeState() { return _iframeState; },

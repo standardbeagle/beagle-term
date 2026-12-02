@@ -58,6 +58,8 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         startedAt = op.StartedAt,
         finishedAt = op.FinishedAt,
         tail = op.Tail,
+        // Why it ended, when the daemon ended it because its parent left (process.spawn {endWithParent}).
+        endedWithParent = op.EndedWithParent,
     };
 
     private async Task<OperationStore.Operation?> ResolveAsync(ServerClient client, JsonRpcRequest request,

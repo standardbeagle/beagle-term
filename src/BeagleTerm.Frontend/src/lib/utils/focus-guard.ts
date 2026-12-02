@@ -18,6 +18,9 @@ export function isTypingElsewhere(own: Element | null | undefined, doc: Document
   if (!active || active === own || active === doc.body) return false;
   if (typeof (active as Element).closest !== 'function') return false;
   const el = active as HTMLElement;
+  // A modal dialog (the interview popup, Settings) holds the keyboard on any control, a button
+  // included: a command finishing behind it must not pull focus out from under the user.
+  if (el.closest('[aria-modal="true"]')) return true;
   if (el.closest('.xterm')) return false;
   if (el.isContentEditable) return true;
   if (el instanceof HTMLTextAreaElement) return !el.readOnly && !el.disabled;

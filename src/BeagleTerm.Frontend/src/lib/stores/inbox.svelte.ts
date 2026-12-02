@@ -7,6 +7,7 @@
  * Nothing is snoozed yet (2b). To review holds interruptions, notices and ended agent turns
  * (`turn-outcomes.svelte.ts`), which opening settles.
  */
+import { isInterview } from './interview-popup.svelte';
 import { untrack } from 'svelte';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
@@ -92,7 +93,8 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
         project: reviewPlaceName(r.repo, r.cwd),
         desktopName: pane ? desktops.find((d) => d.id === pane.desktopId)?.name ?? null : null,
         ref: pane ? { to: 'process', desktopId: pane.desktopId, processId: pane.processId } : null,
-        since: Date.parse(r.since) || railClock.now
+        since: Date.parse(r.since) || railClock.now,
+        interview: isInterview(s)
       };
     }),
     backgroundOf: (id) => processActivity.telemetryCell(id)?.background,

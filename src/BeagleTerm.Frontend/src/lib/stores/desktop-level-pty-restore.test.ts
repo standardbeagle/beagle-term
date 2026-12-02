@@ -96,6 +96,7 @@ function ptyBlocks() {
 import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
 import { ptyReattach } from './pty-reattach';
+import { widgetPanelStore } from './widget-panels.svelte';
 
 /** Restores one desktop whose only process is a desktop-level PTY tile. */
 function restoreDesktopWithPtyTile(linkage: {
@@ -106,7 +107,7 @@ function restoreDesktopWithPtyTile(linkage: {
   args?: string[];
   /** The directory the tile was started in, as persisted on the row. */
   cwd?: string | null;
-} = {}) {
+} = {}, attachments: unknown[] = []) {
   emit('desktop:restored', {
     desktops: [{
       id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
@@ -117,7 +118,7 @@ function restoreDesktopWithPtyTile(linkage: {
         cwd: '/work/proj',
         ...linkage
       }],
-      attachments: []
+      attachments
     }]
   });
 }
@@ -162,6 +163,21 @@ describe('desktop-level PTY restore', () => {
       .find((o: any) => o.type === 'pty') as any;
     expect(pty).toMatchObject({ attachSessionId: 'p-htop', sessionManagerId: 'sm-tile' });
     expect(sent('desktop:removeProcess')).toHaveLength(0);
+  });
+
+  // A panel opened beside a tile (`beaglectl http`, a git panel) is owned by the tile; it is restored
+  // frozen until the tile's session is up, and must thaw onto that session — it used to stay frozen.
+  it('re-points and thaws a widget panel the tile owns once its session is up', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-A' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'key-1' }, [{
+      id: 'panel-1', kind: 'widget', ownerProcessId: 'tile',
+      payload: { widgetKind: 'gitStatus', repoPath: '/work/proj', connected: true }
+    }]);
+    await settle();
+
+    const panel = widgetPanelStore.panelsFor('d1').find((p) => p.id === 'panel-1');
+    expect(panel?.target.sessionManagerId).toBe('sm-tile');
+    expect(panel?.connected).toBe(true);
   });
 
   it('reattaches with the persisted args, and keeps the tile in the foreground', async () => {

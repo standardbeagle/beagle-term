@@ -48,8 +48,8 @@ import { createTmuxPanes } from './tmux-panes';
 import { processSuspension } from './process-suspension.svelte';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
-import { recordArgv, type RestartChoice, type RestartRecord } from '$lib/utils/process-resume';
-import { restartInlinePty } from './inline-pty-restart';
+import { recordArgv, type RestartChoice, type RestartRecord, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
+import { restartInlinePty, resumeInlinePty, RESTART_OWNER_GONE } from './inline-pty-restart';
 import { restartNeedsChoice, suggestRestartCwd } from './restart-cwd';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
@@ -731,6 +731,12 @@ function createDesktopStore() {
       spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info),
       cwd: { suggest: suggestRestartCwd }
     }, ownerProcessId, rec, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId, choice);
+  // Resume (OSC 7577): the program's own command, as its daemon recorded it — same owner, same
+  // current-manager rule as Restart.
+  const resumeInline = (ownerProcessId: string, cmd: ResumeCommand, sessionManagerId?: string) =>
+    resumeInlinePty({
+      spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info)
+    }, ownerProcessId, cmd, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId);
   const restore = createDesktopRestore({
     ctx,
     exec,
@@ -743,6 +749,7 @@ function createDesktopStore() {
     forgetAgentSession,
     forgetInlinePtySession,
     restartInlinePty: restartInline,
+    resumeInlinePty: resumeInline,
     restartCwd: { suggest: suggestRestartCwd },
     restorePaneLayout: (desktopId, payload) => panes.restore(desktopId, payload)
   });
@@ -1357,6 +1364,7 @@ function createDesktopStore() {
       const rec = sessionId ? restore.recordedPty(sessionId) : undefined;
       return restartInline(ownerProcessId, { command: commandLine, argv: rec?.argv, cwd: rec?.cwd }, sessionManagerId, choice);
     },
+    resumeInline: (ownerProcessId, cmd, sessionManagerId) => resumeInline(ownerProcessId, cmd, sessionManagerId),
     restartNeedsCwd: (sessionId, commandLine) => {
       const rec = restore.recordedPty(sessionId);
       return restartNeedsChoice(rec?.cwd, recordArgv({ command: commandLine, argv: rec?.argv }));
@@ -1795,7 +1803,31 @@ function createDesktopStore() {
     restoreStatus.reset();
   }
 
+  /**
+   * Re-runs a recognised check's recorded command (docs/features/checks.md) as a fresh block in the
+   * terminal it ran in — the tab whose session manager the daemon recorded, else the one the run arrived
+   * through, else the panel's owner — in its recorded directory, through the same spawn path a restart
+   * uses. Nothing is re-decided here: the command line, argv and cwd are the daemon's record.
+   */
+  function rerunCheck(
+    run: { command?: string | null; argv?: string[] | null; cwd?: string | null; sessionManagerId?: string | null; hostSessionManagerId?: string | null },
+    fallbackOwnerProcessId?: string | null
+  ): RestartResult | Promise<RestartResult> {
+    const owner = (run.sessionManagerId && findProcessBySessionManagerId(run.sessionManagerId)?.processId)
+      || (run.hostSessionManagerId && findProcessBySessionManagerId(run.hostSessionManagerId)?.processId)
+      || fallbackOwnerProcessId;
+    if (!owner) return { ok: false, message: RESTART_OWNER_GONE };
+    if (!run.command && !(run.argv && run.argv.length)) return { ok: false, message: 'Nothing recorded to re-run.' };
+    return restartInline(owner, {
+      command: run.command ?? (run.argv ?? []).join(' '),
+      argv: run.argv ?? undefined,
+      cwd: run.cwd ?? undefined
+    }, run.sessionManagerId ?? run.hostSessionManagerId ?? undefined);
+  }
+
   return {
+    rerunCheck,
+    findProcessBySessionManagerId,
     get desktops() { return desktops; },
     get activeDesktopId() { return activeDesktopId; },
     get activeDesktop() { return activeDesktop; },

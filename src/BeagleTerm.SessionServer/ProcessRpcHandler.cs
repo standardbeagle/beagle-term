@@ -124,7 +124,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // Its token goes with it: a leftover tool still holding it acts as nobody.
         ProcessTokens.Revoke(processId);
         _lastScreenSinks.TryRemove(processId, out _);
+        // Its end-with-parent children go with it — every way out of the index passes here.
+        EndChildrenOf(processId);
         _provenParent.TryRemove(processId, out _);
+        ForgetLineage(processId);
         try { ProcessGone?.Invoke(processId); }
         catch (Exception ex) { ServerLog.Log($"process.gone: {processId} subscriber failed: {ex.GetType().Name}"); }
     }
@@ -163,6 +166,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>The daemon's event bus, once wired (<see cref="SessionServer"/>); null emits nothing.</summary>
     internal Events.EventBus? Bus { get; set; }
 
+    /// <summary>Recognises build/test/lint commands and follows them to their outcome (docs/features/checks.md); null in tests that do not care.</summary>
+    internal Checks.CheckTracker? Checks { get; set; }
+
     /// <summary>What an event about <paramref name="managed"/> names: the process, its pane and session manager.</summary>
     internal Events.EventSubject EventSubjectOf(ManagedProcess managed) => new(
         ProcessId: managed.Id,
@@ -185,6 +191,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         _processIndex.TryAdd(managed.Id, managed);
         if (sm.ClientId is { Length: > 0 } owner) _processOwners[managed.Id] = owner;
         WireIndexed(managed);
+        // The command line as the session ran it: a build typed at a PowerShell prompt is a check too.
+        if (Checks?.Start(managed.Id, sm.Id, command, null, sm.Cwd) is { } check) managed.ObserveOutput(check.Feed);
         ServerLog.Log($"process.adopt: id={managed.Id} sm={sm.Id} terminal={terminal.SlavePath} command={command}");
         return managed.Id;
     }
@@ -249,6 +257,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         Register("process.run", HandleProcessRun);
         Register("process.spawn", HandleProcessSpawn);
+        RegisterTemplateMethods();
         Register("process.list", HandleProcessList);
         Register("process.kill", HandleProcessKill);
         Register("process.input", HandleProcessInput);
@@ -317,8 +326,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        string[]? args = null;
-        if (request.GetParam("args") is { } argsEl && argsEl.ValueKind == JsonValueKind.Array)
+        // An agent template (ProcessRpcHandler.Templates) stands in for command/args, cwd and env.
+        var (templateRefused, templated) = await ResolveTemplateAsync(client, request, "command", cancellationToken);
+        if (templateRefused) return;
+
+        string[]? args = templated?.Expanded.Args;
+        if (templated is null && request.GetParam("args") is { } argsEl && argsEl.ValueKind == JsonValueKind.Array)
         {
             args = argsEl.EnumerateArray()
                 .Where(a => a.ValueKind == JsonValueKind.String)
@@ -331,7 +344,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var usePty = request.GetParam("usePty") is { } ptyEl && ptyEl.ValueKind == JsonValueKind.False
             ? false
             : true;
-        var command = ResolveSpawnCommand(request.GetStringParam("command"), usePty);
+        var command = templated?.Expanded.Command ?? ResolveSpawnCommand(request.GetStringParam("command"), usePty);
 
         // Optional working directory, so an operation can start somewhere other than where the session
         // happens to be. Absent keeps the session's cwd (every existing caller).
@@ -409,9 +422,29 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        extraEnv = MergeTemplateEnv(templated, extraEnv);
+        tags = WithTemplateTag(tags, templated);
+
+        // The parent link, decided BEFORE anything runs: an `endWithParent` the daemon could not honour
+        // (no parent, an unproven one, one already gone) is refused, never started and left to outlive it.
+        var endWithParent = request.GetParam("endWithParent") is { ValueKind: JsonValueKind.True };
+        var link = DecideLink(
+            extraEnv is not null && extraEnv.TryGetValue(ReportToEnvVar, out var namedParent) ? namedParent : null,
+            CallerIdentity.Of(client, request), endWithParent);
+        if (link.Refusal is not null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, link.RefusalMessage!,
+                new { reason = link.Refusal }, cancellationToken);
+            return;
+        }
+        // A parent the daemon chose (the spawner itself) is named in the child's environment too, so its
+        // own `beaglectl activity report` hook tells the same parent.
+        if (link.ReportTo is { } parentRef && (extraEnv is null || !extraEnv.ContainsKey(ReportToEnvVar)))
+            (extraEnv ??= new Dictionary<string, string>())[ReportToEnvVar] = parentRef;
+
         // Where it starts, decided here rather than inside the spawn, so the reply can say: a
         // restart has to start it in the same place, and the session's cwd may have moved by then.
-        cwd ??= sm.Cwd;
+        cwd ??= templated?.Expanded.Cwd ?? sm.Cwd;
 
         // Fleet allocation (docs/features/fleet-allocation.md): an agent program waits for an agent slot
         // in this host's tman BEFORE it starts; a launcher-started command runs under `tman run`.
@@ -428,8 +461,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 tmuxPane: usePty ? PaneRegistry.PaneId(pane) : null, jobControl: jobControl);
             bound = true;
             admission.Bind(managed.Id);
-            // A wrapped command is named for what it runs, not for the tman in front of it.
-            if (usePty) _panes.Bind(managed.Id, pane, window: pane, title: admission.Wrapped ? ActivityClassifier.ProgramName(command) : null, cwd: cwd);
+            // A title the caller or its template gave wins; a command wrapped in tman is otherwise named
+            // for what it runs, not for the tman in front of it.
+            if (usePty) _panes.Bind(managed.Id, pane, window: pane,
+                title: Title(request) ?? templated?.TitleFor(pane) ?? (admission.Wrapped ? ActivityClassifier.ProgramName(command) : null), cwd: cwd);
             managed.LaunchCwd = cwd;
 
             // Add to global process index for fast lookup
@@ -437,18 +472,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             _processOwners[managed.Id] = client.Id;
             // The window's cell size: the PTY's pixel size and the screen's image measure.
             if (usePty && CellPixelSize.FromRequest(request) is { } cell) managed.ApplyCellSize(cell);
-            if (extraEnv is not null && extraEnv.TryGetValue(ReportToEnvVar, out var reportTo) && reportTo.Length > 0)
-            {
-                var line = args is { Length: > 0 } ? command + " " + string.Join(' ', args) : command;
-                _reportTo[managed.Id] = (reportTo, line.Length > 300 ? line[..300] + "…" : line);
-                var parentPid = reportTo[0] == '%' ? _panes.ResolveProcess(reportTo) : reportTo;
-                var spawner = CallerIdentity.Of(client, request);
-                if (parentPid is not null && (spawner.ProcessId == parentPid || spawner.IsWindow))
-                    _provenParent[managed.Id] = parentPid;
-            }
+            RecordLink(managed.Id, args is { Length: > 0 } ? command + " " + string.Join(' ', args) : command, link);
             SetInitialTags(managed.Id, tags);
             WireIndexed(managed);
             _operations?.Begin("process", managed.Id, sessionManagerId, command);
+            // Before the read loop starts (it starts after the reply), so the check reads every byte.
+            if (Checks?.Start(managed.Id, sessionManagerId, command, args, cwd) is { } check)
+                managed.ObserveOutput(check.Feed);
 
             ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={command} args=[{string.Join(' ', (args ?? Array.Empty<string>()).Select(x => '"' + x + '"'))}] cwd={cwd}");
 
@@ -477,6 +507,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         repo = ReadRepo(cwd),
                         // Names of the secrets it started with (the tile's key badge). Never values.
                         secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                        // The agent template it was started from, when it was.
+                        template = templated?.Name,
                         // The agent slot it took or the tman queue it runs in; absent when neither.
                         fleet = admission.Wire,
                     }, cancellationToken);
@@ -977,6 +1009,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        // A check stopped on purpose ends as cancelled, not failed (Checks/CheckTracker).
+        Checks?.OnCancelRequested(managed.Id);
         var outcome = await EndProcessAsync(managed, cancellationToken);
 
         if (!request.IsNotification)
@@ -1115,6 +1149,29 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         return _provenParent.TryGetValue(targetPid, out var down) && down == callerPid;
     }
 
+    /// <summary>
+    /// How long input that would press Enter waits for the user's unfinished line in that terminal,
+    /// since their last key (<see cref="UserDraft"/>; <c>BEAGLE_DRAFT_WAIT_SECONDS</c>, default 60,
+    /// 0 off). The one setting for every agent path that types into a terminal: <c>process.input</c>
+    /// from a non-window caller and <c>msg.send</c> typed.
+    /// </summary>
+    internal TimeSpan DraftWait { get; set; } =
+        UserDraft.WaitFromSetting(Environment.GetEnvironmentVariable(UserDraft.EnvVar));
+
+    /// <summary>
+    /// Holds input from anyone but the user's window that would submit a line while the user has
+    /// one unfinished in <paramref name="managed"/>. The user's own input is never held.
+    /// </summary>
+    internal Task<DraftWaitResult> WaitForUserDraftAsync(ManagedProcess managed, CancellationToken ct) =>
+        managed.HasScreen ? managed.Draft.WaitAsync(DraftWait, ct) : Task.FromResult(default(DraftWaitResult));
+
+    /// <summary>Whether base64 input presses Enter. Undecodable input is left for WriteInput to refuse.</summary>
+    private static bool SubmitsLine(string base64Data)
+    {
+        try { return UserDraft.Submits(Convert.FromBase64String(base64Data)); }
+        catch (FormatException) { return false; }
+    }
+
     private async Task HandleProcessInput(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -1151,10 +1208,20 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // exactly as any other input — and on a PTY the flag means nothing.
         var turnStart = request.GetParam("turnStart") is { ValueKind: JsonValueKind.True };
 
+        // The user's window types freely, and what it types is their draft. Anyone else's Enter
+        // waits while the user has an unfinished line here, so it does not submit theirs half-typed.
+        var fromUser = client.IsWindow;
+        var draft = default(DraftWaitResult);
+        if (!fromUser && !turnStart && SubmitsLine(data))
+        {
+            try { draft = await WaitForUserDraftAsync(managed, cancellationToken); }
+            catch (OperationCanceledException) { return; }
+        }
+
         try
         {
             if (turnStart) managed.WriteTurnStart(data);
-            else managed.WriteInput(data);
+            else managed.WriteInput(data, fromUser);
         }
         catch (ArgumentException ex)
         {
@@ -1194,7 +1261,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         if (!request.IsNotification)
         {
-            await client.WriteResponseAsync(request.Id, new { processId, written = true },
+            await client.WriteResponseAsync(request.Id, new
+                {
+                    processId,
+                    written = true,
+                    waitedForDraftMs = draft.Held ? (long?)draft.Waited.TotalMilliseconds : null,
+                    draftExpired = draft.Expired ? true : (bool?)null,
+                },
                 cancellationToken);
         }
     }
@@ -1555,7 +1628,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// terminal stayed in <c>list-panes</c> / <c>list-windows</c> and <c>%N</c> / <c>@N</c> kept
     /// resolving to it — and the report-to link, so the parent that asked to be told never was.
     /// </summary>
-    private void RetireExited(string processId, ManagedProcess? exiting, int exitCode, bool readTail)
+    private string? RetireExited(string processId, ManagedProcess? exiting, int exitCode, bool readTail)
     {
         // A program's last words: an OSC 9/777 "build finished" written just before it exits is
         // queued for the activity tick, which only visits live processes — after this it is never
@@ -1569,13 +1642,22 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         new { title = Events.EventTypes.Bound(title, 256), body = Events.EventTypes.Bound(body) });
         }
 
+        var endedWithParent = TakeEndedWithParent(processId);
         var linked = _reportTo.TryRemove(processId, out var link);
-        if (_operations is not null || linked)
+        var checking = Checks?.LiveFor(processId) is not null;
+        if (_operations is not null || linked || checking)
         {
             var tail = readTail && exiting is not null
                 ? exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars)
                 : null;
-            _operations?.Complete(processId, exitCode, tail);
+            _operations?.Complete(processId, exitCode, tail, endedWithParent);
+            if (checking)
+            {
+                var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled;
+                // The backstop (readTail false) retires a process disposed without an exit of its own.
+                if (readTail) Checks!.OnExited(processId, exitCode, tail, cancelled);
+                else Checks!.OnGone(processId);
+            }
 
             if (linked)
             {
@@ -1596,6 +1678,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         _panes.Forget(processId);
         ForgetTags(processId);
         lock (_suspensionSent) _suspensionSent.Remove(processId);
+        return endedWithParent;
     }
 
     internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)
@@ -1608,8 +1691,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         _processIndex.TryGetValue(processId, out var exiting);
         // Named before RetireExited forgets its pane.
         var subject = exiting is not null ? EventSubjectOf(exiting) : new Events.EventSubject(processId, null, sessionManagerId);
-        RetireExited(processId, exiting, exitCode, readTail: true);
-        Bus?.Emit(Events.EventTypes.ProcessExited, subject, new { exitCode });
+        var endedWithParent = RetireExited(processId, exiting, exitCode, readTail: true);
+        Bus?.Emit(Events.EventTypes.ProcessExited, subject,
+            endedWithParent is null ? (object)new { exitCode } : new { exitCode, endedWithParent });
         DeliverLastScreen(processId, exiting);
 
         // Prune the index so the exited (soon-disposed) process is no longer resolvable.

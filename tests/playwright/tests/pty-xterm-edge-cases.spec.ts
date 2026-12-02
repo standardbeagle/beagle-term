@@ -17,6 +17,7 @@ import { test, expect } from '@playwright/test';
 import {
   waitForSession,
   resetAppState,
+  closeAllSessions,
   textarea,
   xtermContainer,
   activePty,
@@ -81,6 +82,11 @@ test.describe('Local PTY edge cases', () => {
   let localPage: Page;
 
   test.beforeAll(async ({ browser }) => {
+    // A fresh page restores every desktop the E2E daemons still hold, and resetAppState keeps
+    // the FIRST of them. An earlier spec's leftover (pty-draw-once's SSH desktop, with its
+    // never-ending fake still drawing in a hidden tile) then became this page's Desktop 1, and
+    // `xtermContainer` matched that tile beside the one opened here. Start from none.
+    await closeAllSessions();
     localContext = await browser.newContext();
     localPage = await localContext.newPage();
     await waitForSession(localPage, '/?auto-session');
@@ -162,6 +168,8 @@ test.describe('WSL PTY edge cases', () => {
     sessionServerDeployed = await checkWslSessionServer();
 
     if (wslAvailable && distro && sessionServerDeployed) {
+      // Start from no desktops: see the local group. Here it is also the previous group's.
+      await closeAllSessions();
       wslContext = await browser.newContext();
       wslPage = await wslContext.newPage();
       try {
@@ -263,6 +271,8 @@ test.describe('SSH workspace PTY edge cases', () => {
     }
 
     if (sshAvailable && workspaceServerDeployed) {
+      // Start from no desktops: see the local group.
+      await closeAllSessions();
       sshContext = await browser.newContext();
       sshPage = await sshContext.newPage();
       try {

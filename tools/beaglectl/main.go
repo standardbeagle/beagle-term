@@ -66,6 +66,10 @@ func main() {
 		cmdActivity(args)
 	case "op":
 		cmdOp(args)
+	case "check":
+		cmdCheck(args)
+	case "templates", "template":
+		cmdTemplates(args)
 	case "term":
 		cmdTerm(args)
 	case "desktop":
@@ -88,6 +92,8 @@ func main() {
 		cmdWindow(cmd, args)
 	case "screenshot":
 		cmdWindow("window", append([]string{"screenshot"}, args...))
+	case "http":
+		cmdHTTP(args)
 	case "mcp":
 		cmdMCP(args)
 	case "tmux":
@@ -134,9 +140,15 @@ Usage:
   beaglectl widget <id>             Get widget data by ID
   beaglectl report                  Open the problem-report form in the running window
   beaglectl send <type> <json>      Send an arbitrary message
-  beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
-                                it keeps running after this process exits ("--wait" mirrors its exit code)
+  beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--end-with-parent] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
+                                it keeps running after this process exits ("--wait" mirrors its exit code;
+                                "--end-with-parent" ends it with its parent instead)
+  beaglectl op start --template <name> [--name <title>] [--cwd <dir>] [--host <uri>] "<task>"   Start an agent template:
+                                the host's daemon fills in its command and role, the task is one argument
+  beaglectl templates [--json] [--host <uri>]   The agent templates on this host: name, description, command
   (every "op" command takes --host wsl://[Distro] | ssh://[user@]host[:port], or BEAGLE_HOST)
+  beaglectl check list|get|report  Build/test/lint results the daemon recognised: counts, file:line diagnostics,
+                                failed tests (beaglectl check help)
   beaglectl activity list [--needs-input]   Every live process and what it is doing (waiting on you / working / idle)
   beaglectl activity report --state <s>     From an agent hook: say what this terminal is doing (uses BEAGLE_PROCESS_ID)
   beaglectl open [--panel|--system] <url>   Open a page on the machine the window is on, where Settings >
@@ -164,6 +176,11 @@ Usage:
                                 (these take --desktop <id|name>, --timeout <s> and --host; "<domain> help"
                                 lists the verbs. They go through this host's daemon to the window holding
                                 your terminal, so they work from WSL/SSH terminals too)
+  beaglectl http [--send [--json]] [--desktop D] <curl args> | curl <line…> | wget <line…>
+                                Open the HTTP request panel beside this terminal, filled in from curl- or
+                                wget-style arguments (parsed by this host's session server), without
+                                sending; --send sends it from this host, --send --json prints the response
+                                and opens nothing. A curl or wget you type yourself runs the real program
   beaglectl hooks print <claude|codex|gemini>  Print the hook config that makes that AI CLI report to BeagleTerm
   beaglectl hooks install <claude|codex|gemini> [--dry-run] [--project]   Merge it into that CLI's settings (keeps your config, saves a backup)
   beaglectl skill print|install [--dry-run] [--project]   Teach Claude Code these commands (writes .claude/skills/beaglectl/SKILL.md; saves a backup)
@@ -188,6 +205,8 @@ Usage:
   beaglectl term kill <id> [--force <clientId>|user]   End a terminal ("user": ask the user in the window)
   beaglectl term rename <id> <name…>       Rename a terminal's tab (needs the GUI running)
   beaglectl term split <id> | --off        Show a terminal beside the foreground one (needs the GUI running)
+  beaglectl term split --template <name> [--name <title>] [--cwd <dir>] [--down] "<task>"
+                                Start an agent template in a new pane beside this terminal
   beaglectl desktop list                   This host's desktops (tabs), plus those the window says other hosts own
   beaglectl desktop new <name…>            A new desktop on this host; a tab appears in the window
   beaglectl desktop rename <desktop> <name…> | close <desktop> | attach <desktop> | shutdown <desktop>

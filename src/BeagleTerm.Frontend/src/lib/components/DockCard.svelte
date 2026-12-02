@@ -15,6 +15,7 @@
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { checksStore } from '$lib/stores/checks.svelte';
   import { processSuspension } from '$lib/stores/process-suspension.svelte';
   import { processPreview } from '$lib/stores/process-preview.svelte';
   import { previewColor, runStyle, usableRuns } from '$lib/utils/preview-style';
@@ -26,6 +27,9 @@
   import DockHoverCard from './DockHoverCard.svelte';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processRingState } from '$lib/stores/process-identity';
+  import { surfaces } from '$lib/stores/surfaces.svelte';
+  import { isInterview } from '$lib/stores/interview-popup.svelte';
+  import InterviewChip from './surfaces/interview/InterviewChip.svelte';
 
   interface Props {
     process: DesktopProcess;
@@ -133,6 +137,8 @@
    * because "what is it doing" beats "where is it" once the program has said.
    */
   const status = $derived(daemonActivity?.status);
+  /** The tab's builds/tests/lints in one line (`build ✓ · test 2✗`), from the daemon's checks. */
+  const checksSummary = $derived(checksStore.summaryFor([process.sessionManagerId], [process.daemonProcessId]));
   const progress = $derived(daemonActivity?.progress);
   const progressState = $derived(daemonActivity?.progressState);
 
@@ -195,6 +201,15 @@
 
   const accessibleName = $derived(
     `${identity.who}: ${identity.lead}${identity.branch ? `, ${identity.branch}` : ''} — ${ACTIVITY_STATE_LABEL[ringState]}`
+  );
+
+  /**
+   * Interviews this process asked: a docked agent's questions are answered from here too. The button
+   * opens the window's interview popup; it sits in the card's own row, never in the miniature (which
+   * is pointer-events:none).
+   */
+  const interviews = $derived(
+    surfaces.forProcess(process.id, undefined, process.daemonProcessId, { includeAnswered: true }).filter(isInterview)
   );
 
   function onFocusIn(e: FocusEvent) {
@@ -295,6 +310,9 @@
       {:else if process.source?.cwd && identity.leadKind !== 'project'}
         <span class="dock-detail">{process.source.cwd}</span>
       {/if}
+      {#if checksSummary}
+        <span class="dock-detail checks" data-testid="dock-checks" title="Builds, tests and lints in this tab">{checksSummary}</span>
+      {/if}
     </span>
 
     <!--
@@ -338,6 +356,14 @@
         }}
       >&#215;</button>
     {/if}
+  {/if}
+
+  {#if !collapsed && interviews.length > 0}
+    <div class="dock-chips" data-testid="dock-interviews">
+      {#each interviews as s (s.sessionManagerId + s.id)}
+        <InterviewChip surface={s} compact />
+      {/each}
+    </div>
   {/if}
 
   {#if showPreview && progressState && progressState !== 'clear'}
@@ -671,6 +697,14 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .dock-chips {
+    flex: 1 1 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
   }
 
   .dock-restore {

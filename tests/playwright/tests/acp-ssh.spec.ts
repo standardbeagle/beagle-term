@@ -53,6 +53,10 @@ test.describe('/acp over SSH', () => {
 
   test.afterAll(async () => {
     await ctx?.close();
+    // The SSH desktop this describe made lives on the host's daemon, with its chats, and closing
+    // the page does not end it. The next page that restores, the worker's shared one in acp.spec,
+    // got it back as its only tab and ran its "local" /acp on the SSH host (opencode not found).
+    if (sshAvailable) await closeAllSessions();
   });
 
   test.beforeEach(async () => {

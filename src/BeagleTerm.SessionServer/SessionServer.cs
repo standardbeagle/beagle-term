@@ -92,9 +92,9 @@ public sealed class SessionServer : IAsyncDisposable
         RpcHandlerBase[] handlers =
         [
             _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
-            _processHandler, _operationHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
+            _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
             _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
-            _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel,
+            _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         ];
         return new[] { "health", "auth", "server.shutdown" }
             .Concat(handlers.SelectMany(h => h.RegisteredMethods));
@@ -125,9 +125,17 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly Events.EventBus _events = new();
     private Events.EventLog? _eventLog;
     private Events.EventRpcHandler _eventHandler = null!;
+    /// <summary><c>check.*</c>: the build/test/lint runs this host's terminals ran (docs/features/checks.md).</summary>
+    private Checks.CheckRpcHandler _checkHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
     private readonly DesktopRpcHandler _desktopHandler;
+    /// <summary>
+    /// The desktops database's store: one connection held open for the daemon's life, closed in
+    /// <see cref="DisposeAsync"/>. Left open, Windows keeps <c>desktops.db</c> locked after dispose, so a
+    /// test daemon's private state directory could not be removed.
+    /// </summary>
+    private readonly SessionStore _desktopStore;
     private readonly MessageRpcHandler _messageHandler;
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
     private readonly SmRpcHandler _smHandler;
@@ -172,6 +180,9 @@ public sealed class SessionServer : IAsyncDisposable
 #pragma warning disable CS0618
     internal string RegistryPathForTest => _registry.FilePath;
 #pragma warning restore CS0618
+
+    /// <summary>Test seam: the directory this daemon reads agent templates from (its temp root's, for a test daemon).</summary>
+    internal string TemplatesDirectoryForTest => _processHandler.Templates.Directory;
 
     /// <summary>
     /// The Unix domain socket path the server is listening on in local mode.
@@ -234,8 +245,8 @@ public sealed class SessionServer : IAsyncDisposable
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
-        _desktopHandler = new DesktopRpcHandler(new LayoutService(new SessionStore(Path.Combine(
-            isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db")), msg => ServerLog.Log(msg), keepsAWindowTab: false));
+        _desktopStore = new SessionStore(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
+        _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve, archive: OpenReviewArchive(_isolatedStateRoot));
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
@@ -246,6 +257,9 @@ public sealed class SessionServer : IAsyncDisposable
             _fleetHandler?.OnProcessGone(pid);
         };
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
+        // A test daemon reads templates from its own temp root, never the developer's config.
+        if (_isolatedStateRoot is { } templatesRoot)
+            _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
@@ -263,6 +277,8 @@ public sealed class SessionServer : IAsyncDisposable
         _secretHandler = new Secrets.SecretRpcHandler(null, Secrets.SecretLeaseCache.Process, clients: _clients);
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
+        // `beaglectl http` opens its panel beside the calling terminal through the window relay.
+        _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
     }
 
@@ -317,8 +333,8 @@ public sealed class SessionServer : IAsyncDisposable
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
-        _desktopHandler = new DesktopRpcHandler(new LayoutService(new SessionStore(Path.Combine(
-            _isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db")), msg => ServerLog.Log(msg), keepsAWindowTab: false));
+        _desktopStore = new SessionStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
+        _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve, archive: OpenReviewArchive(_isolatedStateRoot));
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
@@ -329,6 +345,9 @@ public sealed class SessionServer : IAsyncDisposable
             _fleetHandler?.OnProcessGone(pid);
         };
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
+        // A test daemon reads templates from its own temp root, never the developer's config.
+        if (_isolatedStateRoot is { } templatesRoot)
+            _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
@@ -355,6 +374,8 @@ public sealed class SessionServer : IAsyncDisposable
         }
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
+        // `beaglectl http` opens its panel beside the calling terminal through the window relay.
+        _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
     }
 
@@ -458,10 +479,28 @@ public sealed class SessionServer : IAsyncDisposable
         _operationHandler.Bus = _events;
         _messageHandler.Bus = _events;
         _desktopHandler.Feed.Bus = _events;
+        WireChecks();
         WireFleet();
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
         // onto the rows bound to the process, and a row bound to a new process gives its tags back.
         _processHandler.MirrorTagsOnto(_desktopHandler.Layout);
+    }
+
+    /// <summary>
+    /// Check recognition (docs/features/checks.md): the tracker follows recognised terminals from spawn to exit,
+    /// the store keeps the runs and mirrors the finished ones to <c>BeagleTermPaths.ChecksPath</c> (a test
+    /// daemon's private root), and <c>check.*</c> serves them. Called from <see cref="WireEvents"/>, so both
+    /// constructors wire it.
+    /// </summary>
+    private void WireChecks()
+    {
+        var file = new Checks.CheckRecordFile(_isolatedStateRoot is null
+            ? BeagleTermPaths.ChecksPath
+            : Path.Combine(_isolatedStateRoot, "checks.json"));
+        string? RepoRootOf(string? cwd) => string.IsNullOrEmpty(cwd) ? null : _smHandler.Repos.Get(cwd).Root;
+        var tracker = new Checks.CheckTracker(new Checks.CheckStore(file), RepoRootOf);
+        _processHandler.Checks = tracker;
+        _checkHandler = new Checks.CheckRpcHandler(tracker, RepoRootOf) { Bus = _events };
     }
 
     /// <summary>
@@ -1265,6 +1304,7 @@ public sealed class SessionServer : IAsyncDisposable
         // the process index intact so the processes stay resolvable for process.attach.
         RunCleanupStep("process", () => _processHandler.CleanupClient(client.Id));
         RunCleanupStep("operation", () => _operationHandler.CleanupClient(client.Id));
+        RunCleanupStep("check", () => _checkHandler.CleanupClient(client.Id));
         RunCleanupStep("events", () => _eventHandler.CleanupClient(client.Id));
         RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
@@ -1453,6 +1493,9 @@ public sealed class SessionServer : IAsyncDisposable
                 case var m when m.StartsWith("paste."):
                     await _capabilities.Paste.HandleAsync(m, client, request, cancellationToken);
                     break;
+                case var m when m.StartsWith("http."):
+                    await _capabilities.Http.HandleAsync(m, client, request, cancellationToken);
+                    break;
                 case var m when m.StartsWith("code."):
                     await _capabilities.CodeIntel.HandleAsync(m, client, request, cancellationToken);
                     break;
@@ -1476,6 +1519,9 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case var m when m.StartsWith("operation."):
                     await _operationHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
+                case var m when m.StartsWith("check."):
+                    await _checkHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
                 case var m when m.StartsWith("events."):
                     await _eventHandler.HandleAsync(m, client, request, cancellationToken);
@@ -1721,6 +1767,8 @@ public sealed class SessionServer : IAsyncDisposable
         {
             try { await _transcripts.DisposeAsync(); } catch { }
         }
+        // After every handler: the desktop handler's last writes go through this connection.
+        RunDisposeStep("desktop-store", _desktopStore.Dispose);
         if (_isolatedStateRoot is not null)
         {
             try { if (Directory.Exists(_isolatedStateRoot)) Directory.Delete(_isolatedStateRoot, recursive: true); }

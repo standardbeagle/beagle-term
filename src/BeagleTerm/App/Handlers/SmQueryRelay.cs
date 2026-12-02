@@ -149,8 +149,14 @@ internal sealed class SmQueryRelay : IMessageHandler
         var listParams = SessionParams(sessionManagerId);
         // Restore also asks which recorded pipes chats ended with their transcript kept (an exit keeps
         // it; only the user's Close forgets) — the daemon answers from its own store.
+        // And which recorded terminals left an OSC 7577 resume command there (the daemon decides
+        // what it is; the page only offers it).
         if (records is { Count: > 0 })
-            listParams["transcriptsFor"] = records.Select(r => r.Id).Distinct(StringComparer.Ordinal).Take(256).ToList();
+        {
+            var recordedIds = records.Select(r => r.Id).Distinct(StringComparer.Ordinal).Take(256).ToList();
+            listParams["transcriptsFor"] = recordedIds;
+            listParams["resumeFor"] = recordedIds;
+        }
         var reply = await _pipeline.SendAsync(sessionManagerId, "sm.listProcesses", listParams, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
@@ -186,6 +192,8 @@ internal sealed class SmQueryRelay : IMessageHandler
         // list that does not name its daemon, the daemon this GUI last saw on the connection.
         if (result.TryGetProperty("keptTranscripts", out var keptEl) && keptEl.ValueKind == JsonValueKind.Array)
             fields["keptTranscripts"] = keptEl.Clone();
+        if (result.TryGetProperty("resumable", out var resumableEl) && resumableEl.ValueKind == JsonValueKind.Object)
+            fields["resumable"] = resumableEl.Clone();
         if (records is { Count: > 0 })
         {
             var lastSeen = sessionManagerId is not null && _registry.TryGet(sessionManagerId, out var config)

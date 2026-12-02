@@ -39,7 +39,7 @@ internal sealed partial class ProcessRpcHandler
 
     /// <summary>One terminal to start for a pane: what <see cref="SpawnPaneOverride"/> replaces in tests.</summary>
     internal sealed record PaneSpawn(string SessionManagerId, string Command, string[] Args, string? Cwd,
-        int Cols, int Rows, string PaneId);
+        int Cols, int Rows, string PaneId, IReadOnlyDictionary<string, string>? Env = null);
 
     /// <summary>Test seam: starts a pane's terminal without a session manager or a real PTY.</summary>
     internal Func<PaneSpawn, CancellationToken, Task<ManagedProcess>>? SpawnPaneOverride { get; set; }
@@ -87,7 +87,7 @@ internal sealed partial class ProcessRpcHandler
         if (!_sessionManagers.TryGetValue(spawn.SessionManagerId, out var sm))
             throw new InvalidOperationException("The pane's session has ended");
         return sm.SpawnProcessAsync(spawn.Command, spawn.Args, spawn.Cols, spawn.Rows, OnProcessExited, ct,
-            usePty: true, cwdOverride: spawn.Cwd, extraEnv: null, tmuxPane: spawn.PaneId);
+            usePty: true, cwdOverride: spawn.Cwd, extraEnv: spawn.Env is { Count: > 0 } ? spawn.Env : null, tmuxPane: spawn.PaneId);
     }
 
     /// <summary>
@@ -174,12 +174,14 @@ internal sealed partial class ProcessRpcHandler
 
     /// <summary>Starts a pane's terminal and indexes it under <paramref name="number"/>; reading starts unheld.</summary>
     private async Task<ManagedProcess> StartPaneAsync(ManagedProcess source, int number, string[] argv,
-        string? cwd, CancellationToken ct)
+        string? cwd, CancellationToken ct, TemplateSpawn? templated = null)
     {
-        var (command, args) = PaneCommand(argv);
+        // A template's program is argv already: it never goes through PaneCommand's one-string-is-a-shell-line rule.
+        var (command, args) = templated is null ? PaneCommand(argv) : (templated.Expanded.Command, templated.Expanded.Args);
         var managed = await SpawnPaneAsync(new PaneSpawn(source.Model.SessionManagerId, command, args, cwd,
             source.Model.Cols > 0 ? source.Model.Cols : 80, source.Model.Rows > 0 ? source.Model.Rows : 24,
-            PaneRegistry.PaneId(number)), ct);
+            PaneRegistry.PaneId(number), templated?.Expanded.Env), ct);
+        if (templated is not null) SetInitialTags(managed.Id, [templated.Tag]);
         _processIndex.TryAdd(managed.Id, managed);
         WireIndexed(managed);
         _operations?.Begin("process", managed.Id, source.Model.SessionManagerId, command);
@@ -345,14 +347,17 @@ internal sealed partial class ProcessRpcHandler
             await RefuseAsync(client, request, joinRefused, PaneRegistry.PaneId(sourcePane.Number), ct);
             return;
         }
+        var (templateRefused, templated) = await ResolveTemplateAsync(client, request, "argv", ct);
+        if (templateRefused) return;
         var argv = StringArray(request, "argv");
-        var cwd = ValidCwd(request);
+        var cwd = ValidCwd(request) ?? templated?.Expanded.Cwd;
         var title = Title(request);
         var number = _panes.Allocate();
+        title ??= templated?.TitleFor(number);
         ManagedProcess managed;
         try
         {
-            managed = await StartPaneAsync(source, number, argv, cwd, ct);
+            managed = await StartPaneAsync(source, number, argv, cwd, ct, templated);
         }
         catch (ExecutableNotFoundException notFound)
         {

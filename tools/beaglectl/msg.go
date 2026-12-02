@@ -60,6 +60,10 @@ type msgDelivery struct {
 	Reason         string `json:"reason,omitempty"`
 	State          string `json:"state,omitempty"`
 	HolderClientID string `json:"holderClientId,omitempty"`
+	// The daemon held a typed send while the user had an unfinished line in that terminal.
+	WaitedForDraftMs int64 `json:"waitedForDraftMs,omitempty"`
+	// The draft window ran out with the line still unfinished: it was typed in anyway.
+	DraftExpired bool `json:"draftExpired,omitempty"`
 }
 
 type msgSendReply struct {
@@ -212,7 +216,7 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 	ok := true
 	for _, d := range r.Results {
 		if d.Delivered {
-			fmt.Fprintf(out, "%s -> %s (%s)\n", r.MessageID, d.Address, d.Mode)
+			fmt.Fprintf(out, "%s -> %s (%s)%s\n", r.MessageID, d.Address, d.Mode, draftNote(d))
 			continue
 		}
 		ok = false
@@ -227,9 +231,21 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 		case "user-held":
 			detail = "the user's window holds it; ask the user (force \"user\" asks them in the window)"
 		}
-		fmt.Fprintf(errOut, "%s -> %s refused: %s\n", r.MessageID, d.Address, detail)
+		fmt.Fprintf(errOut, "%s -> %s refused: %s%s\n", r.MessageID, d.Address, detail, draftNote(d))
 	}
 	return ok
+}
+
+// draftNote says the daemon held a typed send for the user's unfinished line, and for how long.
+func draftNote(d msgDelivery) string {
+	if d.WaitedForDraftMs <= 0 && !d.DraftExpired {
+		return ""
+	}
+	held := fmt.Sprintf("held %.1fs for the user's unfinished line", float64(d.WaitedForDraftMs)/1000)
+	if d.DraftExpired {
+		held += "; they left it unsent, so the message was typed after their text"
+	}
+	return " [" + held + "]"
 }
 
 // ---- the command --------------------------------------------------------------------------------

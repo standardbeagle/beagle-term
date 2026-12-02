@@ -1,0 +1,152 @@
+namespace BeagleTerm.SessionServer.Checks;
+
+/// <summary>What a check is: one build, test or lint invocation.</summary>
+internal static class CheckKinds
+{
+    public const string Build = "build";
+    public const string Test = "test";
+    public const string Lint = "lint";
+
+    public static bool IsValid(string? kind) => kind is Build or Test or Lint;
+}
+
+/// <summary>Where a run is. Only <see cref="Running"/> is not an outcome.</summary>
+internal static class CheckStates
+{
+    public const string Running = "running";
+    public const string Passed = "passed";
+    public const string Failed = "failed";
+    public const string Cancelled = "cancelled";
+
+    public static bool IsValid(string? state) => state is Running or Passed or Failed or Cancelled;
+    public static bool IsTerminal(string? state) => state is Passed or Failed or Cancelled;
+}
+
+/// <summary>How a run's facts were learned, strongest last.</summary>
+internal static class CheckSources
+{
+    /// <summary>Read from the terminal's output as it streamed.</summary>
+    public const string Output = "output";
+    /// <summary>Read from a report file the tool wrote (trx, JUnit XML, vitest/jest/eslint JSON).</summary>
+    public const string Report = "report";
+    /// <summary>Told by a client (<c>check.report</c>): a tool or agent said so.</summary>
+    public const string Reported = "reported";
+}
+
+internal static class CheckSeverities
+{
+    public const string Error = "error";
+    public const string Warning = "warning";
+    public const string Info = "info";
+
+    public static string Normalize(string? s) => s?.Trim().ToLowerInvariant() switch
+    {
+        "error" or "fatal error" or "fatal" or "failure" or "err" => Error,
+        "warning" or "warn" => Warning,
+        _ => Info,
+    };
+}
+
+/// <summary>
+/// One problem a check found. Every field is display data: <see cref="File"/> is a path the TOOL
+/// printed, never trusted — it is shown, and opening it goes through the editor's own file capability
+/// with that capability's rules. Lengths are bounded where the record is made (<see cref="CheckLimits"/>).
+/// </summary>
+internal sealed record CheckDiagnostic(string? File, int? Line, int? Col, string Severity, string? Code, string Message);
+
+/// <summary>A test that failed, by the name the runner gave it.</summary>
+internal sealed record CheckFailedTest(string Name, string? Message = null, string? File = null, int? Line = null);
+
+internal sealed record CheckCounts(int Errors, int Warnings, int Passed, int Failed, int Skipped)
+{
+    public static CheckCounts Zero { get; } = new(0, 0, 0, 0, 0);
+}
+
+/// <summary>Bounds on what one run may hold. A runaway tool costs at most this much daemon memory.</summary>
+internal static class CheckLimits
+{
+    public const int MaxDiagnostics = 200;
+    public const int MaxFailedTests = 100;
+    public const int MaxMessageChars = 500;
+    public const int MaxPathChars = 1024;
+    public const int MaxNameChars = 300;
+    public const int MaxCodeChars = 64;
+    public const int MaxCommandChars = 2000;
+    public const int MaxToolChars = 64;
+
+    public static string? Clip(string? s, int max)
+    {
+        if (s is null) return null;
+        s = s.Trim();
+        if (s.Length == 0) return null;
+        // One line: a message is shown in a row, and a newline in it would break the row and the event log.
+        if (s.AsSpan().IndexOfAny('\r', '\n') >= 0) s = s.Replace('\r', ' ').Replace('\n', ' ');
+        return s.Length <= max ? s : s[..(max - 1)] + "…";
+    }
+}
+
+/// <summary>
+/// A check run as the store holds it. Mutated only under <see cref="CheckStore"/>'s lock; everything
+/// read from outside goes through <see cref="CheckStore.Snapshot"/>, which copies.
+/// </summary>
+internal sealed class CheckRun
+{
+    public required string Id { get; init; }
+    public required string Kind { get; init; }
+    public required string Tool { get; init; }
+    public string? Command { get; init; }
+    /// <summary>The program and its arguments as started, so Rerun runs the same thing.</summary>
+    public IReadOnlyList<string>? Argv { get; init; }
+    public string? Cwd { get; init; }
+    /// <summary>The repository the run belongs to: the git root of <see cref="Cwd"/>, else the cwd itself.</summary>
+    public string? RepoRoot { get; init; }
+    public string? ProcessId { get; init; }
+    public string? SessionManagerId { get; init; }
+    public DateTime StartedAt { get; init; }
+    public DateTime? EndedAt { get; set; }
+    public string State { get; set; } = CheckStates.Running;
+    public int? ExitCode { get; set; }
+    public CheckCounts Counts { get; set; } = CheckCounts.Zero;
+    public List<CheckDiagnostic> Diagnostics { get; set; } = [];
+    public List<CheckFailedTest> FailedTests { get; set; } = [];
+    public string Source { get; set; } = CheckSources.Output;
+    /// <summary>Diagnostics or failed tests beyond the caps were dropped (counts still include them).</summary>
+    public bool Truncated { get; set; }
+    /// <summary>Read back from the record a previous daemon wrote: nothing behind it is running.</summary>
+    public bool Recovered { get; set; }
+
+    public long? DurationMs => EndedAt is { } end ? (long)Math.Max(0, (end - StartedAt).TotalMilliseconds) : null;
+
+    public CheckRun Copy() => new()
+    {
+        Id = Id, Kind = Kind, Tool = Tool, Command = Command, Argv = Argv, Cwd = Cwd, RepoRoot = RepoRoot,
+        ProcessId = ProcessId, SessionManagerId = SessionManagerId, StartedAt = StartedAt, EndedAt = EndedAt,
+        State = State, ExitCode = ExitCode, Counts = Counts, Diagnostics = [.. Diagnostics],
+        FailedTests = [.. FailedTests], Source = Source, Truncated = Truncated, Recovered = Recovered,
+    };
+
+    /// <summary>The wire shape (camelCase by the protocol's serializer).</summary>
+    public object Wire() => new
+    {
+        id = Id,
+        kind = Kind,
+        tool = Tool,
+        command = Command,
+        argv = Argv,
+        cwd = Cwd,
+        repoRoot = RepoRoot,
+        processId = ProcessId,
+        sessionManagerId = SessionManagerId,
+        startedAt = StartedAt,
+        endedAt = EndedAt,
+        state = State,
+        exitCode = ExitCode,
+        counts = new { errors = Counts.Errors, warnings = Counts.Warnings, passed = Counts.Passed, failed = Counts.Failed, skipped = Counts.Skipped },
+        diagnostics = Diagnostics.Select(d => new { file = d.File, line = d.Line, col = d.Col, severity = d.Severity, code = d.Code, message = d.Message }).ToArray(),
+        failedTests = FailedTests.Select(t => new { name = t.Name, message = t.Message, file = t.File, line = t.Line }).ToArray(),
+        durationMs = DurationMs,
+        source = Source,
+        truncated = Truncated,
+        recovered = Recovered,
+    };
+}

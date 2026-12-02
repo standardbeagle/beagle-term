@@ -1,6 +1,6 @@
 ---
 name: beagleterm-operations
-description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), report or watch activity states - needs-input, working, idle - for terminals and agents, and watch the daemon's event stream (beaglectl events watch|query|emit, events_watch and events_emit MCP tools) instead of polling. Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them or on whatever happens next across terminals, and when an agent's state should show in BeagleTerm's dock.
+description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), read build/test/lint results with file:line diagnostics and failed tests instead of scraping a screen (beaglectl check list|get|report, checks_get and check_report MCP tools), report or watch activity states - needs-input, working, idle - for terminals and agents, and watch the daemon's event stream (beaglectl events watch|query|emit, events_watch and events_emit MCP tools) instead of polling. Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them or on whatever happens next across terminals, and when an agent's state should show in BeagleTerm's dock.
 ---
 
 # Operations and activity
@@ -9,7 +9,8 @@ description: Run commands in the BeagleTerm session server that outlive your pro
 
     beaglectl op start --cwd <dir> -- <cmd> [args]           # returns at once with an operation id
     beaglectl op start --cwd <dir> --wait -- <cmd> [args]    # waits and mirrors the command's exit code
-    beaglectl op start --report-to self -- <cmd> [args]      # tell THIS terminal when it needs input or ends
+    beaglectl op start --report-to self -- <cmd> [args]      # mail THIS terminal when it needs input or ends
+    beaglectl op start --end-with-parent -- <cmd> [args]     # ended when this terminal exits, is killed or swept
     beaglectl op list [--running]
     beaglectl op get <id>                                    # state, exit code, output tail
     beaglectl op wait <id> --timeout 300
@@ -22,10 +23,61 @@ command's exit code; 124 means still running, 125 unknown id, 130 cancelled. Eve
 
 MCP: `run_command` starts one, then `operation_wait`, `operation_get`, `operation_cancel`.
 
+With `--report-to`, the parent gets mail from the child: `[op <id> exited <code>] <command>` with the last
+lines of its screen, and, when the parent is you (or the window started it),
+`[op <id> needs input] <name>: <what it asks>` once each time it starts waiting (15s apart at most).
+Read it with `beaglectl msg recv`.
+
+By default a command outlives you. `--end-with-parent` (MCP `end_with_parent: true`) is the opt-in:
+the daemon ends the command when its parent ends, and that parent's own end-with-parent children
+end too. The parent is `--report-to` when you give one, else your terminal. The spawn is refused
+(`no-parent`, `unproven-parent`, `parent-gone`) when the daemon cannot prove the parent or the
+parent is already gone. `op get` then shows `endedWithParent: "%3"`.
+
+## Start a specialist from a template
+
+An agent template is a named command line plus a role (a system prompt), kept as a `<name>.kdl`
+file on the host that runs it. Give the name and a task; that host's daemon fills in the rest.
+
+    beaglectl templates                                        # name, description, command (--json for all fields)
+    beaglectl op start --template reviewer --name review "Review src/x.rs only. Read-only."
+    beaglectl term split --template reviewer "Review src/x.rs only."   # a pane beside this terminal instead
+
+The task reaches the agent as ONE argument, exactly as written: quotes, `$()` and newlines are not
+interpreted, and nothing goes through a shell. Flags go before the task; a task that starts with
+`--` goes after `--`. The new terminal is named `<prefix>-<n>` unless `--name` says otherwise, and
+tagged `template:<name>` (so `events watch --select tag:template:reviewer` follows every reviewer).
+A WSL/SSH host's templates are that host's files: `--host` picks whose. An unknown name fails with
+the list command to run; a bad file is listed by `beaglectl templates` with the reason.
+
+MCP: `templates_list`, then `run_command` or `terminal_split` with `template` and `task` (and
+optionally `name`). Writing a template: docs/guides/agent-templates.md.
+
 `op cancel` refuses an operation whose terminal another client holds. When that is the user's
 window, only the user can allow it: ask them, and if they agree repeat it with `--force user`, which
 shows them an Allow / Deny question in the window (MCP: `force: "user"`). When it is another agent's
 client the error names its id, and `--force <clientId>` overrides it — tell the user first.
+
+## Build, test and lint results (checks)
+
+BeagleTerm's daemon recognises builds, test runs and lints in its terminals (`dotnet build|test`,
+`tman gate|test|vitest|check`, `cargo`, `go build|test|vet`, `pnpm|npm|yarn test|lint|build`, `vitest`,
+`jest`, `eslint`, `tsc`, `svelte-check`, `pytest`, `ruff`, `mypy`, `make`) and keeps each outcome: state,
+counts, diagnostics with file:line, failed tests by name. Read that instead of the screen:
+
+    beaglectl check list --repo .                  # latest run per tool in this repository
+    beaglectl check get <check-id> --json          # one run: every diagnostic and failed test
+    beaglectl events watch --type check.finished   # wait for the next one to end
+
+MCP: `checks_get` (`repo` or `id`). A run started with `op start` is recognised the same way.
+
+When you ran something BeagleTerm cannot see (a CI job, a wrapper script), report it so the user's
+Checks panel shows it; the daemon parses TRX, JUnit XML, vitest/jest JSON and eslint JSON itself:
+
+    beaglectl check report --kind test --tool pytest --state failed --file report.xml
+    beaglectl check report --kind lint --tool mylint --state passed --warnings 3
+
+MCP: `check_report`. `--state running` starts a run; report again with `--id` to finish it.
 
 ## Activity states
 

@@ -94,6 +94,13 @@ Running the command again in the same working tree refreshes the existing panel.
 
 Source: `src/BeagleTerm.Frontend/src/lib/stores/widget-panels.svelte.ts`.
 
+## HTTP client (`httpRequest`)
+
+An editable request beside its last response, as a widget panel bound to a session and sent from
+that session's host. It is opened on purpose with `beaglectl http` (or the MCP `http_request`
+tool); a `curl` or `wget` you type always runs the real program. Typed credentials are blanked when
+the panel or a collection is saved. See [http-client.md](http-client.md).
+
 ## Plugin widgets
 
 A kind that is not built in is looked up in the plugin registry

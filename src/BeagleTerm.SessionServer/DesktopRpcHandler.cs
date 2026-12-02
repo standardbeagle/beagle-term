@@ -722,6 +722,8 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             if (p.ValueKind != JsonValueKind.Object) throw new Invalid("'payload' must be an object");
             payload = p.GetRawText();
             if (payload.Length > MaxPayloadBytes) throw new Invalid("'payload' is too large");
+            // An HTTP request panel's definition is stored with its typed credentials blanked.
+            payload = BeagleTerm.Capabilities.HttpCredentials.ForPersistedPanelPayload(payload);
         }
 
         var desktop = _layout.ListDesktops().Desktops.FirstOrDefault(d => d.Id == desktopId);

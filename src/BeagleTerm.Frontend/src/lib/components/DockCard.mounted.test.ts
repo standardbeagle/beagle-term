@@ -42,6 +42,8 @@ vi.mock('$lib/stores/interruptions.svelte', () => ({ interruptions: { forOwner: 
 
 import { mount, unmount, tick } from 'svelte';
 import DockCard from './DockCard.svelte';
+import { surfaces } from '$lib/stores/surfaces.svelte';
+import { interviewPopup } from '$lib/stores/interview-popup.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -87,6 +89,51 @@ afterEach(() => {
   mounted = null;
   host?.remove();
   host = null;
+});
+
+describe('DockCard interview button', () => {
+  const interview = {
+    id: 'iv-1', ownerProcessId: 'd1', kind: 'frame', placement: 'panel', actions: [], state: 'fresh', seq: 1,
+    data: { app: 'beagle-interview/1', html: '<p/>', title: 'Plan', status: 'asking', round: 1,
+      questions: [{ id: 'name', title: 'Name?', kind: 'text' }] }
+  };
+
+  beforeEach(() => {
+    surfaces.reset();
+    interviewPopup.reset();
+  });
+
+  it("shows the docked agent's interview as a button in the card's row, outside the miniature, and opens the popup", async () => {
+    h.preview.set('d1', { lines: ['$ claude'], screen: { cols: 80, rows: 24, lines: ['$ claude'] } });
+    surfaces.changed({ sessionId: 'sm-1', surface: interview });
+    const onActivate = vi.fn();
+    const onRestore = vi.fn();
+    render({ process: { ...proc, daemonProcessId: 'd1' }, onActivate, onRestore });
+    await settle();
+    const chip = host!.querySelector<HTMLButtonElement>('[data-testid="interview-chip"]');
+    expect(chip).not.toBeNull();
+    expect(chip!.textContent).toContain('1 to answer');
+    expect(chip!.closest('.dock-mini, .dock-preview')).toBeNull();
+    expect(chip!.closest('[data-testid="dock-interviews"]')).not.toBeNull();
+    chip!.click();
+    chip!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(interviewPopup.target).toEqual({ ownerProcessId: 'd1', id: 'iv-1' });
+    expect(onActivate).not.toHaveBeenCalled();
+    expect(onRestore).not.toHaveBeenCalled();
+  });
+
+  it('has no button when collapsed, or for a card with no interview', async () => {
+    surfaces.changed({ sessionId: 'sm-1', surface: interview });
+    render({ process: { ...proc, daemonProcessId: 'd1' }, collapsed: true });
+    await settle();
+    expect(host!.querySelector('[data-testid="interview-chip"]')).toBeNull();
+    unmount(mounted!);
+    mounted = null;
+    host!.remove();
+    render({ process: { ...proc, daemonProcessId: 'other' } });
+    await settle();
+    expect(host!.querySelector('[data-testid="interview-chip"]')).toBeNull();
+  });
 });
 
 describe('DockCard docked-app surface', () => {

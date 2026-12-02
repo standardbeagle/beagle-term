@@ -132,6 +132,24 @@ internal sealed class WindowCallRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
+    /// A window call this daemon makes itself, for a caller whose identity it has already proved
+    /// (<c>http.request</c> opening its panel beside the calling terminal): the same round trip, cap and
+    /// "the caller's window first" rule as <c>window.call</c>. Never null: no window is <c>no-window</c>.
+    /// </summary>
+    internal async Task<WindowRequests.Answer> CallForAsync(string domain, string cmd, object args, string? callerProcessId,
+        CancellationToken ct)
+    {
+        if (!_feed.HasWindow) return new WindowRequests.Answer(false, null, "no-window");
+        var prefer = callerProcessId is { } pid ? HolderOf?.Invoke(pid) : null;
+        var answer = await _calls.SendAsync("window.callRequested", callId => new
+        {
+            callId, domain, cmd, args, callerProcessId,
+            timeoutMs = (long)DefaultTimeout.TotalMilliseconds,
+        }, DefaultTimeout, prefer, ct).ConfigureAwait(false);
+        return answer ?? new WindowRequests.Answer(false, null, "no-window");
+    }
+
+    /// <summary>
     /// <c>window.callResult {callId, ok, result?, reason?, detail?}</c> → <c>{settled}</c>. Only the
     /// window the call was handed to settles it. A reason outside the set, or a result over the cap,
     /// settles it as <c>failed</c> rather than leaving the caller to its deadline.

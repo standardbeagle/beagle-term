@@ -87,8 +87,11 @@ export interface OverlayManager {
   /** Close the editor overlay. */
   closeEditor(overlay: DesktopOverlayState): void;
 
-  /** Close the viewer overlay. */
-  closeViewer(overlay: DesktopOverlayState): void;
+  /**
+   * Close the viewer. A file opened from inside the viewer (its folder view) goes back to that
+   * folder instead; `all` closes the viewer outright, back stack and all.
+   */
+  closeViewer(overlay: DesktopOverlayState, opts?: { all?: boolean }): void;
 
   /**
    * Open the file editor for a file path; a restored draft becomes the unsaved buffer.
@@ -101,12 +104,19 @@ export interface OverlayManager {
       draft?: string; ownerProcessId?: string | null; identity?: EditorFileIdentity; returnFocus?: Element | null;
       /** 1-based line to put the cursor on once the file is open. */
       line?: number; column?: number;
+      /** Opened from inside the viewer (its folder view): closing the editor goes back to that viewer. */
+      fromViewer?: boolean;
     }
   ): void;
 
   /** Open a viewer for a file path. `returnFocus` as for openEditor. */
   openViewer(
-    overlay: DesktopOverlayState, filePath: string, opts?: { ownerProcessId?: string | null; returnFocus?: Element | null }
+    overlay: DesktopOverlayState, filePath: string,
+    opts?: {
+      ownerProcessId?: string | null; returnFocus?: Element | null;
+      /** Opened from inside the viewer (its folder view, a document's link): closing goes back to what it showed. */
+      fromViewer?: boolean;
+    }
   ): void;
 
   /**
@@ -580,6 +590,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   }
 
   function closeEditor(overlay: DesktopOverlayState): void {
+    const returnsTo = overlay.editorReturnsTo;
+    overlay.editorReturnsTo = null;
     overlay.editingFilePath = null;
     overlay.editorOwnerProcessId = null;
     overlay.editorContent = null;
@@ -587,10 +599,31 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     overlay.editorIdentity = null;
     const desktopId = desktopIdFor(overlay);
     if (desktopId) forgetOverlay(desktopId, 'editor');
+    // Opened from a viewer's folder view: show that folder again, as closing a file the viewer
+    // itself opened would. Focus stays with the viewer, so the editor's own return is dropped.
+    const back = returnsTo?.at(-1);
+    if (returnsTo && back) {
+      takeFocusReturn(overlay, 'editor');
+      if (overlay.viewerFilePath === null) {
+        // showViewer, not openViewer: the viewer's own focus return (the row it was first opened
+        // from) was kept while the editor was up, and must not be overwritten now
+        overlay.viewerBack = returnsTo.slice(0, -1);
+        showViewer(overlay, back.path, back.ownerProcessId);
+      }
+      return;
+    }
     returnFocus(overlay, 'editor');
   }
 
-  function closeViewer(overlay: DesktopOverlayState): void {
+  function closeViewer(overlay: DesktopOverlayState, opts: { all?: boolean } = {}): void {
+    // A file opened from inside the viewer goes back to the folder it was opened from.
+    if (opts.all) overlay.viewerBack = [];
+    const back = overlay.viewerBack.at(-1);
+    if (back) {
+      overlay.viewerBack = overlay.viewerBack.slice(0, -1);
+      showViewer(overlay, back.path, back.ownerProcessId);
+      return;
+    }
     overlay.viewerFilePath = null;
     overlay.viewerOwnerProcessId = null;
     overlay.viewerCache = null;
@@ -603,6 +636,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   function switchViewerToEditor(overlay: DesktopOverlayState, filePath: string): void {
     const ownerProcessId = overlay.viewerOwnerProcessId;
     const handed = takeFocusReturn(overlay, 'viewer');
+    // A file the viewer opened from a folder: the editor goes back to that folder when it closes.
+    const back = overlay.viewerBack;
+    overlay.viewerBack = [];
     overlay.viewerFilePath = null;
     overlay.viewerOwnerProcessId = null;
     overlay.viewerCache = null;
@@ -610,8 +646,12 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     const desktopId = desktopIdFor(overlay);
     if (desktopId) forgetOverlay(desktopId, 'viewer');
     openEditor(overlay, filePath, { ownerProcessId });
+    overlay.editorReturnsTo = back.length > 0 ? back : null;
+    // Focus goes back to the row the viewer was opened from: through the viewer when the editor
+    // returns to it, else straight from the editor.
     const entries = focusReturns.get(overlay) ?? {};
-    entries.editor = handed;
+    if (back.length > 0) entries.viewer = handed;
+    else entries.editor = handed;
     focusReturns.set(overlay, entries);
   }
 
@@ -626,10 +666,25 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     overlay: DesktopOverlayState, filePath: string,
     opts: {
       draft?: string; ownerProcessId?: string | null; identity?: EditorFileIdentity; returnFocus?: Element | null;
-      line?: number; column?: number;
+      line?: number; column?: number; fromViewer?: boolean;
     } = {}
   ): void {
     noteFocusReturn(overlay, 'editor', overlay.editingFilePath !== null, opts.returnFocus);
+    // From a viewer's folder view: the viewer gives way to the editor and comes back when it closes.
+    if (opts.fromViewer && overlay.viewerFilePath !== null) {
+      // the viewer's focus return is KEPT: the viewer comes back when the editor closes
+      const back = [...overlay.viewerBack, { path: overlay.viewerFilePath, ownerProcessId: overlay.viewerOwnerProcessId }];
+      overlay.viewerBack = [];
+      overlay.viewerFilePath = null;
+      overlay.viewerOwnerProcessId = null;
+      overlay.viewerCache = null;
+      overlay.viewerBinding += 1;
+      const vd = desktopIdFor(overlay);
+      if (vd) forgetOverlay(vd, 'viewer');
+      overlay.editorReturnsTo = back;
+    } else if (overlay.editingFilePath === null) {
+      overlay.editorReturnsTo = null;
+    }
     const desktopId = desktopIdFor(overlay);
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
     const ownerProcessId = opts.ownerProcessId !== undefined
@@ -688,13 +743,23 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    */
   function openViewer(
     overlay: DesktopOverlayState, filePath: string,
-    opts: { ownerProcessId?: string | null; returnFocus?: Element | null } = {}
+    opts: { ownerProcessId?: string | null; returnFocus?: Element | null; fromViewer?: boolean } = {}
   ): void {
     noteFocusReturn(overlay, 'viewer', overlay.viewerFilePath !== null, opts.returnFocus);
     const desktopId = desktopIdFor(overlay);
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
     const ownerProcessId = opts.ownerProcessId !== undefined
       ? opts.ownerProcessId : desktop?.foregroundProcessId ?? null;
+    if (overlay.viewerFilePath === null) overlay.viewerBack = [];
+    else if (opts.fromViewer && (overlay.viewerFilePath !== filePath || overlay.viewerOwnerProcessId !== ownerProcessId)) {
+      overlay.viewerBack = [...overlay.viewerBack, { path: overlay.viewerFilePath, ownerProcessId: overlay.viewerOwnerProcessId }];
+    } else if (!opts.fromViewer) overlay.viewerBack = [];
+    showViewer(overlay, filePath, ownerProcessId);
+  }
+
+  /** Point the open viewer at a file, keeping its focus return and back stack as they are. */
+  function showViewer(overlay: DesktopOverlayState, filePath: string, ownerProcessId: string | null): void {
+    const desktopId = desktopIdFor(overlay);
     if (overlay.viewerFilePath !== filePath || overlay.viewerOwnerProcessId !== ownerProcessId) {
       overlay.viewerCache = null;
       // A save from the viewer being torn down for this is about the previous file.

@@ -19,7 +19,7 @@
     "type": {
       "enum": ["process.started", "process.state", "process.exited", "process.turnEnded", "process.notify",
                "message.received", "operation.finished", "desktop.changed", "pane.opened", "pane.closed",
-               "fleet.queued", "fleet.leased", "fleet.released",
+               "fleet.queued", "fleet.leased", "fleet.released", "check.started", "check.updated", "check.finished",
                "fleet.waiting", "fleet.admitted", "fleet.ended", "fleet.cancelled", "custom"]
     },
     "subject": {
@@ -51,7 +51,7 @@
     "process.state": { "type": "object", "required": ["to"], "properties": {
       "from": { "type": ["string", "null"] }, "to": { "enum": ["needs-input", "working", "idle", "unknown"] },
       "evidence": { "type": ["string", "null"] } } },
-    "process.exited": { "type": "object", "required": ["exitCode"], "properties": { "exitCode": { "type": "integer" } } },
+    "process.exited": { "type": "object", "required": ["exitCode"], "properties": { "exitCode": { "type": "integer" }, "endedWithParent": { "type": ["string", "null"] } } },
     "process.turnEnded": { "type": "object", "properties": { "said": { "type": ["string", "null"] } } },
     "process.notify": { "type": "object", "properties": {
       "title": { "type": ["string", "null"] }, "body": { "type": ["string", "null"] } } },
@@ -81,6 +81,24 @@
       "target": { "type": "string" }, "state": { "enum": ["queued", "held", "ended"] },
       "holderHost": { "type": "string" }, "holderProcessId": { "type": "string" }, "holderName": { "type": ["string", "null"] },
       "reason": { "type": ["string", "null"] }, "why": { "type": ["string", "null"] } } },
+    "check.started": { "type": "object", "required": ["checkId", "kind", "tool", "state"], "properties": {
+      "checkId": { "type": "string" }, "kind": { "enum": ["build", "test", "lint"] }, "tool": { "type": "string" },
+      "state": { "enum": ["running", "passed", "failed", "cancelled"] }, "repoRoot": { "type": ["string", "null"] },
+      "errors": { "type": "integer", "minimum": 0 }, "warnings": { "type": "integer", "minimum": 0 },
+      "passed": { "type": "integer", "minimum": 0 }, "failed": { "type": "integer", "minimum": 0 },
+      "skipped": { "type": "integer", "minimum": 0 }, "durationMs": { "type": ["integer", "null"], "minimum": 0 } } },
+    "check.updated": { "type": "object", "required": ["checkId", "kind", "tool", "state"], "properties": {
+      "checkId": { "type": "string" }, "kind": { "enum": ["build", "test", "lint"] }, "tool": { "type": "string" },
+      "state": { "enum": ["running", "passed", "failed", "cancelled"] }, "repoRoot": { "type": ["string", "null"] },
+      "errors": { "type": "integer", "minimum": 0 }, "warnings": { "type": "integer", "minimum": 0 },
+      "passed": { "type": "integer", "minimum": 0 }, "failed": { "type": "integer", "minimum": 0 },
+      "skipped": { "type": "integer", "minimum": 0 }, "durationMs": { "type": ["integer", "null"], "minimum": 0 } } },
+    "check.finished": { "type": "object", "required": ["checkId", "kind", "tool", "state"], "properties": {
+      "checkId": { "type": "string" }, "kind": { "enum": ["build", "test", "lint"] }, "tool": { "type": "string" },
+      "state": { "enum": ["running", "passed", "failed", "cancelled"] }, "repoRoot": { "type": ["string", "null"] },
+      "errors": { "type": "integer", "minimum": 0 }, "warnings": { "type": "integer", "minimum": 0 },
+      "passed": { "type": "integer", "minimum": 0 }, "failed": { "type": "integer", "minimum": 0 },
+      "skipped": { "type": "integer", "minimum": 0 }, "durationMs": { "type": ["integer", "null"], "minimum": 0 } } },
     "fleet.waiting": { "type": "object", "required": ["allocationId", "machine", "kind", "state"], "properties": {
       "allocationId": { "type": "string" }, "machine": { "type": "string" }, "kind": { "type": "string" },
       "state": { "enum": ["waiting", "held", "ended"] }, "queue": { "type": ["string", "null"] },

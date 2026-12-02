@@ -42,6 +42,8 @@ export type InboxAct =
   | { act: 'go-terminal'; ref: ActivateRef }
   /** A review panel: bring its terminal forward (when it is on a desktop) and its card into view. */
   | { act: 'open-review'; ref: ActivateRef | null; ownerProcessId: string; surfaceId: string }
+  /** An interview's questions: open the interview popup over the window, wherever its terminal is. */
+  | { act: 'answer-interview'; ownerProcessId: string; surfaceId: string }
   | { act: 'answer-in-chat'; ref: ActivateRef }
   | { act: 'show-dialog'; requestId: string }
   | { act: 'reconnect'; hostKey: string }
@@ -157,6 +159,8 @@ export interface InboxReview {
   /** Its terminal, to bring forward; null when no open desktop shows it. */
   ref: ActivateRef | null;
   since: number;
+  /** An interview (`beagle-interview/1`): answered in the popup, so its button is Answer. */
+  interview?: boolean;
 }
 
 /** The longest reply line a review row carries; the rest is in the terminal. */
@@ -409,7 +413,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       phrases: ['waiting for your answer', ...(r.asker ? [r.asker] : [])],
       where: [...(r.desktopName ? [r.desktopName] : []), ...(r.project ? [r.project] : [])],
       since: r.since,
-      act: open,
+      act: r.interview ? { act: 'answer-interview', ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId } : open,
       open
     });
   }

@@ -539,9 +539,10 @@ internal sealed class LayoutHandler : IMessageHandler
             Str(p, "sourceKind"),
             Str(p, "sourceUri"),
             Str(p, "daemonInstanceId"),
-            // Stored verbatim. The layout does not interpret a kind's own fields — see
-            // LayoutService.RecordAttachment.
-            RawObject(p, "payload"));
+            // Stored verbatim — the layout does not interpret a kind's own fields (see
+            // LayoutService.RecordAttachment) — except that an HTTP request panel's definition loses
+            // its typed credentials first (HttpCredentials, the rule the daemon's layout also applies).
+            BeagleTerm.Capabilities.HttpCredentials.ForPersistedPanelPayload(RawObject(p, "payload")));
     }
 
     private Task HandleForgetAttachment(JsonElement p)

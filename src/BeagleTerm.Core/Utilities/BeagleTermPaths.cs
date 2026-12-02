@@ -98,6 +98,19 @@ public static class BeagleTermPaths
     public static string FleetResourcesPath => Path.Combine(DataDirectory, "fleet-resources.json");
 
     /// <summary>
+    /// The HTTP client's saved collections and environments, on the host whose daemon keeps them:
+    /// a WSL or SSH session's requests are that host's files. Per instance, under the data directory.
+    /// Never holds a secret's value — environments store <c>{{secret:NAME}}</c> references.
+    /// </summary>
+    public static string HttpClientDirectory => Path.Combine(DataDirectory, "http-client");
+
+    /// <summary>
+    /// The record of finished build/test/lint runs (docs/features/checks.md), kept by each daemon for
+    /// its own host so a restart still knows how the last build went. Bounded; per instance.
+    /// </summary>
+    public static string ChecksPath => Path.Combine(DataDirectory, "checks.json");
+
+    /// <summary>
     /// The fleet's machine inventory (docs/features/fleet-allocation.md): <c>~/.config/fleet/machines.kdl</c>,
     /// owned and deployed by dev-setup and shared with fleet-run, so it is NOT per instance and NOT under
     /// BeagleTerm's own config root. <c>FLEET_MACHINES_FILE</c> overrides it (tests), as it does for fleet-run.
@@ -216,6 +229,21 @@ public static class BeagleTermPaths
            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".beagleterm", "plugins");
 
     /// <summary>
+    /// Agent templates (<c>docs/guides/agent-templates.md</c>), one <c>&lt;name&gt;.kdl</c> each: the
+    /// <c>templates</c> folder under the data ROOT — the <c>data</c> setting, else <c>~/.config/beagleterm</c>.
+    /// Not per instance, on purpose: a template is the user's configuration, like <c>paths.conf</c>, so
+    /// the installed app, a dev build and every named instance on one host start the same reviewer.
+    /// It is a subfolder of an existing setting rather than a setting of its own; moving <c>data</c>
+    /// moves it. Read by the daemon of the host that runs the agent — a WSL/SSH host's templates
+    /// are that host's files.
+    /// </summary>
+    public static string TemplatesDirectory(PathSettings settings)
+        => Path.Combine(settings.Get(PathSetting.Data)?.Value ?? ConfigRoot, TemplatesDirectoryName);
+
+    /// <summary>The folder name <see cref="TemplatesDirectory"/> uses.</summary>
+    public const string TemplatesDirectoryName = "templates";
+
+    /// <summary>
     /// <c>plugins.kdl</c>: inside a configured plugins directory, else beside the default one
     /// (<c>~/.beagleterm/plugins.kdl</c>, where it has always been).
     /// </summary>
@@ -247,6 +275,7 @@ public static class BeagleTermPaths
             ("transcripts", TranscriptDirectoryFor(instance, settings) ?? "(off)", Src(PathSetting.Transcripts)),
             ("history", HistoryFile(settings) ?? "(PSReadLine default)", Src(PathSetting.History)),
             ("plugins", PluginsDirectory(settings), Src(PathSetting.Plugins)),
+            ("templates", TemplatesDirectory(settings), Src(PathSetting.Data)),
             ("temp", Path.GetTempPath(), "TEMP/TMPDIR"),
         ];
     }

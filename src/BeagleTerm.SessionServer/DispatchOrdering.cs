@@ -222,6 +222,8 @@ internal static class DispatchOrdering
         // new-window creates a terminal too, and list-windows reads. Layout commands, break, join and
         // rename change one pane (or window) and stay in order with its other changes.
         Add(Unordered, "pane.split", "pane.list", "pane.newWindow", "pane.windows");
+        // Agent templates: reads files on this host; no stream, no per-client state.
+        Add(Unordered, "template.list");
         Add((r, _) => Scoped("pane", r.GetStringParam("target")), "pane.respawn", "pane.kill", "pane.setTitle",
             "pane.break", "pane.join", "pane.layout", "pane.renameWindow");
         // Operation records (OperationRpcHandler). A wait owns no stream and can last an hour, so none of
@@ -274,6 +276,8 @@ internal static class DispatchOrdering
         // An emitter's posts apply in order; a wait never holds anything up.
         Add((r, _) => Scoped("surface-owner", r.GetStringParam("as") ?? r.GetStringParam("ownerProcessId")),
             "surface.post", "surface.update", "surface.close");
+        // check.*: reads and reports against the check store, which locks for itself; no stream to order.
+        Add(Unordered, "check.list", "check.get", "check.report");
         Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.archiveList", "surface.archiveGet");
         Add(Unordered, "msg.directory", "msg.recv", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
         // A one-shot command owns no stream: it runs a child to completion and returns its output.
@@ -361,6 +365,25 @@ internal static class DispatchOrdering
         // Each save writes a file under a fresh name and touches nothing shared: no chain.
         Add(Unordered, BeagleTerm.Capabilities.PasteCapabilityMethods.SaveImage);
 
+        // HTTP client: a send owns no stream (each is its own request; the history is locked), and
+        // parse/format/list are pure or locked reads. Saves and deletes of the host's collection and
+        // environment files are one chain, so one client's two saves land in the order sent (the
+        // store's lock keeps clients from interleaving inside a write).
+        Add(Unordered,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.Send,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.History,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.Parse,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.Format,
+            // beaglectl http / MCP http_request: parse, maybe send, maybe open a panel; owns no stream.
+            BeagleTerm.Capabilities.HttpCapabilityMethods.Request,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsList,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsList);
+        Add((_, _) => Scoped("http-store", null),
+            BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsSave,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsDelete,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsSave,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsDelete);
+
         return p;
     }
 
@@ -428,5 +451,9 @@ internal static class DispatchOrdering
     public static bool IsCancellable(string method) =>
         method is "sm.getCompletions" or "ps.getCompletions" or "sm.commandHelp"
             // A search the user has typed past: stopping it frees the index server for the next.
-            or BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Search;
+            or BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Search
+            // The panel's Cancel. Its only effects are the exchange itself and a history entry; a
+            // cancel that lands mid-send stops waiting for a request the user abandoned (a server
+            // may still have acted on it, exactly as with curl and Ctrl+C).
+            or BeagleTerm.Capabilities.HttpCapabilityMethods.Send;
 }

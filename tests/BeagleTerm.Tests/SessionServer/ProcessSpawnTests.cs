@@ -293,6 +293,43 @@ public class ProcessSpawnTests : IAsyncLifetime
     }
 
     [SkippableFact]
+    public async Task Spawn_FromATemplate_RunsItsArgv_WithTheTaskAsOneArgument_AndTheTemplateEnv()
+    {
+        SkipIfNoUnixShell();
+        var dir = _server.Server.TemplatesDirectoryForTest;
+        Directory.CreateDirectory(dir);
+        await File.WriteAllTextAsync(Path.Combine(dir, "echoer.kdl"),
+            "description \"prints its task\"\ncommand \"sh\" \"-c\" \"printf '<%s|%s>' \\\"$1\\\" \\\"$TPL_MARK\\\"\" \"sh\" \"{task}\"\nenv \"TPL_MARK\" \"marked\"\n");
+        var smId = await CreateSessionManagerAsync();
+
+        var reply = await _bridge.SendRequestAsync("process.spawn", new Dictionary<string, object>
+        {
+            ["sessionManagerId"] = smId, ["template"] = "echoer", ["task"] = "a b \"c\" $(echo x) {role}",
+            ["cols"] = 120, ["rows"] = 24,
+        });
+        Assert.False(reply.IsError, $"process.spawn failed: {reply.Error?.Message}");
+        var result = reply.Result!.Value;
+        Assert.Equal("echoer", result.GetProperty("template").GetString());
+        Assert.Equal("sh", result.GetProperty("command").GetString());
+        var processId = result.GetProperty("processId").GetString()!;
+        await _events.WaitForOutputAsync(processId, "<a b \"c\" $(echo x) {role}|marked>", ExitBudget);
+        await _events.WaitForExitAsync(processId, ExitBudget);
+
+        var missing = await _bridge.SendRequestAsync("process.spawn", new Dictionary<string, object>
+        {
+            ["sessionManagerId"] = smId, ["template"] = "nope", ["cols"] = 80, ["rows"] = 24,
+        });
+        Assert.True(missing.IsError);
+        Assert.Contains("No template named 'nope'", missing.Error!.Message);
+
+        var both = await _bridge.SendRequestAsync("process.spawn", new Dictionary<string, object>
+        {
+            ["sessionManagerId"] = smId, ["template"] = "echoer", ["command"] = "bash", ["cols"] = 80, ["rows"] = 24,
+        });
+        Assert.True(both.IsError);
+    }
+
+    [SkippableFact]
     public async Task Spawn_Env_PassesBeagleVariablesAndRefusesOthers()
     {
         SkipIfNoUnixShell();

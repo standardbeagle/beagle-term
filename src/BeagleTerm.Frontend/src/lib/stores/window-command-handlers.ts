@@ -58,7 +58,7 @@ export interface WindowCommandDeps {
     updateEditorBuffer(overlay: WindowOverlay, content: string, dirty: boolean): void;
     editorController(overlay: WindowOverlay): EditorController | undefined;
     openViewer(overlay: WindowOverlay, path: string, opts: { ownerProcessId: string }): void;
-    closeViewer(overlay: WindowOverlay): void;
+    closeViewer(overlay: WindowOverlay, opts?: { all?: boolean }): void;
     handlePtyRequest(overlay: WindowOverlay, event: PtyRequestEvent): void;
   };
   panels: {
@@ -66,6 +66,12 @@ export interface WindowCommandDeps {
     open(desktopId: string, kind: string, target: { sessionManagerId: string; repoPath: string }, args: null, ownerProcessId: string): WindowPanel;
     refresh(desktopId: string, panelId: string): 'ok' | 'not-found' | 'frozen' | 'not-refillable';
     close(desktopId: string, panelId: string): void;
+    /**
+     * An HTTP request panel, pre-filled from a definition the daemon parsed (`beaglectl http`). Null
+     * when the definition cannot be kept (no URL, too large).
+     */
+    openHttp(desktopId: string, sessionManagerId: string, request: unknown, response: unknown, ownerProcessId: string):
+      { id: string } | null;
   };
   panelKinds: {
     readonly kinds: readonly { kind: string; title: string }[];
@@ -355,7 +361,8 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       const ref = str(args.id) ?? str(args.path);
       if (!ref) throw new WindowCommandError('invalid', 'id or path is required');
       const v = pickByIdOrPath(viewers(args), ref, 'viewer');
-      deps.overlays.closeViewer(v.overlay);
+      // a command's close means closed: not back to a folder the viewer was showing before
+      deps.overlays.closeViewer(v.overlay, { all: true });
       return { id: v.id, closed: true };
     }
   };
@@ -405,6 +412,20 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       const { desktop, panel: p } = panelById(required(args, 'id'));
       deps.panels.close(desktop.id, p.id);
       return { id: p.id, closed: true };
+    },
+    /**
+     * `beaglectl http` / MCP `http_request`: the daemon of the caller's host parsed the request and
+     * asks for it to be shown beside the caller. The panel renders what it is given; it parses nothing.
+     */
+    http(args, ctx) {
+      const request = args.request;
+      if (!request || typeof request !== 'object') throw new WindowCommandError('invalid', 'request is required');
+      const desktop = targetDesktop(deps, args, ctx);
+      const owner = sessionOnHost(deps, desktop, args, ctx);
+      const sessionManagerId = requireConnected(owner);
+      const opened = deps.panels.openHttp(desktop.id, sessionManagerId, request, args.response ?? null, owner.id);
+      if (!opened) throw new WindowCommandError('invalid', 'the request has no URL or is too large to keep');
+      return { id: opened.id, kind: 'httpRequest', desktop: desktop.id };
     }
   };
 

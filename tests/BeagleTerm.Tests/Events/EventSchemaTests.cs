@@ -156,6 +156,16 @@ public sealed class EventSchemaTests
             fleet.OnProcessGone("p4");
         }
 
+        // A build recognised, updated with a diagnostic, and finished failed.
+        var checks = new BeagleTerm.SessionServer.Checks.CheckRpcHandler(
+            new BeagleTerm.SessionServer.Checks.CheckTracker(new BeagleTerm.SessionServer.Checks.CheckStore(), _ => "/repo")) { Bus = bus };
+        var check = checks.Store.Begin(new BeagleTerm.SessionServer.Checks.CheckRun
+        {
+            Id = "chk-1", Kind = "build", Tool = "dotnet", Command = "dotnet build -p:Secret=x", RepoRoot = "/repo",
+            ProcessId = "p5", SessionManagerId = "sm1", StartedAt = DateTime.UtcNow,
+        });
+        checks.Store.Update(check.Id, new(1, 0, 0, 0, 0), [new("a.cs", 1, 1, "error", "CS1", "bad")], [], false);
+        checks.Store.Finish(check.Id, "failed", 1);
         // A reservation in a (fake) tman: waiting, admitted, then cancelled by the user and ended.
         var launcher = new BeagleTerm.Tests.Fleet.FleetAllocationRpcTests.FakeLauncher();
         using var alloc = await BeagleTerm.Tests.Fleet.FleetAllocationRpcTests.NewAllocations(launcher);
@@ -177,6 +187,13 @@ public sealed class EventSchemaTests
         Assert.Contains(bus.Recent(EventFilter.Everything), e => e.Type == EventTypes.FleetCancelled);
 
         events.AddRange(bus.Recent(EventFilter.Everything));
+        Assert.Contains(events, e => e.Type == EventTypes.CheckStarted);
+        Assert.Contains(events, e => e.Type == EventTypes.CheckUpdated);
+        Assert.Contains(events, e => e.Type == EventTypes.CheckFinished);
+        // Events never carry a command line or terminal output.
+        Assert.DoesNotContain(events.Where(e => e.Type.StartsWith("check.", StringComparison.Ordinal)),
+            e => JsonRpcProtocol.SerializeValue(e.Wire()).Contains("Secret", StringComparison.Ordinal)
+                || JsonRpcProtocol.SerializeValue(e.Wire()).Contains("bad", StringComparison.Ordinal));
         Assert.Contains(events, e => e.Type == EventTypes.Custom);
         Assert.Contains(events, e => e.Type == EventTypes.OperationFinished);
         Assert.Contains(events, e => e.Type == EventTypes.ProcessExited);

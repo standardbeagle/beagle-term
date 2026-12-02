@@ -611,9 +611,32 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void MirrorToTranscript(ReadOnlySpan<byte> bytes) =>
         _transcripts?.AppendBase64(TranscriptKind, Model.Id, bytes);
 
+    /// <summary>Connects a reader to every chunk this process's ring stores (post-redaction). One at a time.</summary>
+    internal void ObserveOutput(PtyOutputPump.StoredChunkSink sink) => _pump.Observed = sink;
+
+    /// <summary>
+    /// This terminal's OSC 7577 state (<see cref="ProgramResumeTracker"/>): PTY processes on a host that
+    /// can verify owners only. Its record is forgotten when the user ends the terminal (the transcript
+    /// deletes below, which every user-initiated end runs) or the terminal exits on its own
+    /// (<see cref="ReportExitOnce"/>), and KEPT when the daemon lets it go (<see cref="Dispose"/>) —
+    /// what a restart keeps is the record, never the process.
+    /// </summary>
+    private ProgramResumeTracker? _resume;
+
+    /// <summary>Binds the tracker whose token this process was spawned with; its root is this process.</summary>
+    internal void BindResume(ProgramResumeTracker tracker)
+    {
+        _resume = tracker;
+        if (Model.Pid is { } pid) tracker.SetRoot(pid);
+    }
+
+    /// <summary>Test seam: the resume command this terminal's programs have recorded.</summary>
+    internal ResumeCommand? ResumeCommandForTest => _resume?.Current;
+
     /// <summary>Drops the persisted stream — the user closed the chat, so there is nothing to come back to.</summary>
     internal void DeleteTranscript()
     {
+        _resume?.Forget();
         _transcripts?.Delete(TranscriptKind, Model.Id);
         _transcripts = null;
     }
@@ -624,6 +647,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal async Task DeleteTranscriptAsync(CancellationToken ct)
     {
+        _resume?.Forget();
         if (_transcripts is not { } store) return;
         await store.DeleteAsync(TranscriptKind, Model.Id, ct);
         _transcripts = null;
@@ -647,7 +671,27 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _readCts.CancelAfter(TimeSpan.FromSeconds(2));
     }
 
-    public void WriteInput(string base64Data) => WriteBytes(DecodeInput(base64Data));
+    /// <summary>
+    /// Writes input. <paramref name="fromUser"/>: it came from the user's window, so it feeds the
+    /// user's <see cref="Draft"/>; anything else (an agent, a typed message) can only end one.
+    /// </summary>
+    public void WriteInput(string base64Data, bool fromUser = false)
+    {
+        var bytes = DecodeInput(base64Data);
+        WriteBytes(bytes);
+        if (!_pump.HasScreen) return;
+        if (fromUser) Draft.ObserveUser(bytes);
+        else Draft.ObserveOther(bytes);
+    }
+
+    /// <summary>
+    /// The user's unfinished line in this terminal, which a typed send waits for
+    /// (<see cref="UserDraft"/>). Meaningful only for a process with a screen.
+    /// </summary>
+    internal UserDraft Draft { get; private set; } = new();
+
+    /// <summary>Test seam: a draft tracker on a fake clock.</summary>
+    internal void UseDraftForTest(UserDraft draft) => Draft = draft;
 
     /// <summary>The checks that refuse an input before any byte reaches the program.</summary>
     private byte[] DecodeInput(string base64Data)
@@ -1045,6 +1089,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 // Every chunk goes through the ring (and the screen), then is drained to the
                 // attached client, if any — see PtyOutputPump.
                 var seq = _pump.Append(buffer, bytesRead);
+                // OSC 7577 frames from the raw bytes (a report split across reads still frames), and
+                // never the ring's copy: it is not shown, kept or sent anywhere.
+                _resume?.Feed(buffer.AsSpan(0, bytesRead));
                 // After the append, so the tick it asks for sees this chunk's LastOutputAt.
                 NudgeIfAwaitingAnswer();
                 // B11: a pipes process's lines are judged for a /claude turn's end, here, on the
@@ -1095,6 +1142,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void ReportExitOnce(int exitCode)
     {
         if (!_exit.TryClaimReport()) return;
+        // The terminal ended while the daemon still held it: nothing is left to resume. A disposal
+        // (daemon shutdown) never gets here with _disposed clear, so it keeps the record.
+        if (Volatile.Read(ref _disposed) == 0) _resume?.Forget();
         // After the read loop has ended, so a result line written just before exit has already
         // ended its turn: the exit ends only what is still open.
         _turns?.OnExited(_turnSink);
@@ -1114,6 +1164,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         Secrets.SecretUsage.Process.Forget(Model.Id);
+        _resume?.Dispose();
 
         _readCts?.Cancel();
         _connection.ProcessExited -= OnProcessExited;

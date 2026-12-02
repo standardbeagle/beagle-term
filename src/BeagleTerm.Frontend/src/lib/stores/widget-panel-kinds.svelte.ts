@@ -15,6 +15,7 @@ import type { Component } from 'svelte';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import { createGitClient, type GitTarget } from '$lib/stores/git';
 import { createCodeIntelClient } from '$lib/stores/code-intel.svelte';
+import { createHttpPanelClient, HTTP_RESTORE_METHOD, HTTP_WIDGET_KIND, restoreArgs } from '$lib/stores/http-client';
 import {
   isRefillableKind, normalizeRefill, panelArgs as gitPanelArgs, refillRequest as gitRefillRequest,
   type PanelArgs, type RefillRequest
@@ -23,6 +24,7 @@ import {
   codeModulesArgs, codeModulesRefill, codeSummaryArgs, codeSummaryRefill, normalizeCodeModulesData,
   normalizeCodeSummaryData
 } from '$lib/components/widgets/code-panels';
+import { checksRefill, createChecksClient, normalizeChecksData } from '$lib/components/widgets/checks-panel';
 
 export type { PanelArgs, RefillRequest };
 
@@ -123,6 +125,17 @@ const BUILTINS: PanelKindDef[] = [
     args: codeSummaryArgs
   },
   {
+    // The HTTP client. Its binding persists the request DEFINITION (`args.request`) and the refill
+    // is a local pseudo-method the client answers from it: a restore never re-sends a request.
+    kind: HTTP_WIDGET_KIND,
+    title: 'http',
+    owner: 'builtin',
+    createClient: (target) => createHttpPanelClient(target),
+    load: () => import('$lib/components/widgets/HttpRequestWidget.svelte'),
+    refill: (args) => (typeof args?.request === 'string' ? { method: HTTP_RESTORE_METHOD, params: { request: args.request } } : null),
+    args: (data) => restoreArgs(data)
+  },
+  {
     kind: 'codeModules',
     title: 'module map',
     owner: 'builtin',
@@ -131,6 +144,15 @@ const BUILTINS: PanelKindDef[] = [
     refill: codeModulesRefill,
     normalize: normalizeCodeModulesData,
     args: codeModulesArgs
+  },
+  {
+    kind: 'checks',
+    title: 'checks',
+    owner: 'builtin',
+    createClient: createChecksClient,
+    load: () => import('$lib/components/widgets/ChecksWidget.svelte'),
+    refill: checksRefill,
+    normalize: (value) => normalizeChecksData(value)
   }
 ];
 

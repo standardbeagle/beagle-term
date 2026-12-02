@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
-import { EditorView } from '@codemirror/view';
+import { EditorView, runScopeHandlers } from '@codemirror/view';
+import { openSearchPanel, searchPanelOpen } from '@codemirror/search';
 import FileEditor from './FileEditor.svelte';
 
 // This file needs the real client lifecycle; the repo's Node tests resolve Svelte's server entry.
@@ -491,5 +492,58 @@ describe('FileEditor encodings (B09)', () => {
     view().dispatch({ changes: { from: 0, insert: 'x' } });
     await settle();
     expect(calls('file:write')).toHaveLength(0);
+  });
+});
+
+describe('Escape', () => {
+  function escape() {
+    const handled = runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'Escape' }), 'editor');
+    flushSync();
+    return handled;
+  }
+
+  async function renderClean() {
+    request.mockResolvedValueOnce({ ok: true, value: { content: 'disk' } });
+    await render();
+  }
+
+  it('closes a clean editor without asking', async () => {
+    await renderClean();
+    expect(escape()).toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('asks before closing over unsaved changes, and stays open when the user declines', async () => {
+    await renderClean();
+    edit('changed');
+    escape();
+    expect(confirm).toHaveBeenCalledWith('You have unsaved changes. Close anyway?');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(view().state.doc.toString()).toBe('changed');
+  });
+
+  it('closes over unsaved changes once the user confirms', async () => {
+    await renderClean();
+    edit('changed');
+    vi.mocked(confirm).mockReturnValueOnce(true);
+    escape();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('closes the search panel first, and only the next Escape reaches the editor', async () => {
+    await renderClean();
+    openSearchPanel(view());
+    flushSync();
+    expect(searchPanelOpen(view().state)).toBe(true);
+    // The panel's own input has focus once open; send Escape from it as a user would.
+    const input = target.querySelector<HTMLInputElement>('.cm-search input');
+    expect(input).not.toBeNull();
+    input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(searchPanelOpen(view().state)).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    escape();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });
