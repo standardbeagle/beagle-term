@@ -37,7 +37,9 @@ internal sealed class AgentTemplateStore(Func<string> directory)
         {
             files = [];
             var seen = 0;
-            foreach (var path in System.IO.Directory.EnumerateFiles(dir, "*" + AgentTemplateParser.FileExtension, SearchOption.TopDirectoryOnly))
+            // Every entry, not just files: a .kdl that is a directory (or a link to one) is reported,
+            // where EnumerateFiles would hide it. What each entry IS is decided when it is opened.
+            foreach (var path in System.IO.Directory.EnumerateFileSystemEntries(dir, "*" + AgentTemplateParser.FileExtension, SearchOption.TopDirectoryOnly))
             {
                 if (++seen > AgentTemplateLimits.MaxDirectoryEntries) { truncatedScan = true; break; }
                 // EnumerateFiles' pattern also matches ".kdlx" on Windows (8.3 rules); be exact.
@@ -84,7 +86,7 @@ internal sealed class AgentTemplateStore(Func<string> directory)
         reason = null;
         if (!AgentTemplateParser.IsValidName(name)) return Lookup.NotFound;
         var path = Path.Combine(directory(), name + AgentTemplateParser.FileExtension);
-        if (!File.Exists(path)) return Lookup.NotFound;
+        if (!File.Exists(path) && !System.IO.Directory.Exists(path)) return Lookup.NotFound;
         return TryLoad(path, name!, out template, out reason) ? Lookup.Found : Lookup.Invalid;
     }
 
@@ -95,14 +97,33 @@ internal sealed class AgentTemplateStore(Func<string> directory)
         string text;
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            if (stream.Length > AgentTemplateLimits.MaxFileBytes)
+            // A directory (or a link to one) is not a template. Checked first because a directory
+            // opens read-only on Unix and would only fail later, less clearly.
+            if (System.IO.Directory.Exists(path))
+            {
+                reason = NotRegular;
+                return false;
+            }
+            // Never blocks: a FIFO or socket is refused at open (RegularFileOpen), so a mkfifo in the
+            // templates folder cannot stall the daemon. Everything below measures the OPENED handle,
+            // so a swap after the checks above cannot change what is read.
+            using var handle = RegularFileOpen.Open(path, FileAccess.Read, FileShare.ReadWrite, FileOptions.SequentialScan);
+            using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 0);
+            var length = stream.Length;
+            // A device seeks but has no length (/dev/null, /dev/zero through a link): refused unread.
+            // An empty regular file says nothing a template needs, so the two share a reason.
+            if (length == 0)
+            {
+                reason = NotRegular + ", or it is empty";
+                return false;
+            }
+            if (length > AgentTemplateLimits.MaxFileBytes)
             {
                 reason = $"the file is larger than {AgentTemplateLimits.MaxFileBytes / 1024} KB";
                 return false;
             }
             // Bounded by the cap even if the file grows between the length check and the read.
-            var buffer = new byte[Math.Min(stream.Length, AgentTemplateLimits.MaxFileBytes) + 1];
+            var buffer = new byte[Math.Min(length, AgentTemplateLimits.MaxFileBytes) + 1];
             var read = 0;
             int n;
             while (read < buffer.Length && (n = stream.Read(buffer, read, buffer.Length - read)) > 0) read += n;
@@ -113,6 +134,11 @@ internal sealed class AgentTemplateStore(Func<string> directory)
             }
             text = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(buffer, 0, read);
             if (text.Length > 0 && text[0] == '﻿') text = text[1..];
+        }
+        catch (NotARegularFileException)
+        {
+            reason = NotRegular;
+            return false;
         }
         catch (DecoderFallbackException)
         {
@@ -138,6 +164,8 @@ internal sealed class AgentTemplateStore(Func<string> directory)
             return false;
         }
     }
+
+    internal const string NotRegular = "not a regular file";
 
     private static string NameOf(string path) => Path.GetFileNameWithoutExtension(path);
 

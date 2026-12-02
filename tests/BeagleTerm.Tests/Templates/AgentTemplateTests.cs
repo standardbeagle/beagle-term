@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using BeagleTerm.SessionServer.Templates;
 using BeagleTerm.Utilities;
@@ -157,6 +158,59 @@ public sealed class AgentTemplateTests : IDisposable
     {
         File.WriteAllBytes(Path.Combine(_dir, "latin.kdl"), [0x63, 0x6F, 0xFF, 0xFE, 0x0A]);
         Assert.Contains("not UTF-8", Assert.Single(Store().List().Problems).Reason);
+    }
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int mkfifo([MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint mode);
+
+    /// <summary>
+    /// A FIFO named like a template used to block the daemon in open(2) until a writer appeared, for
+    /// good. It is reported, never read, and the listing (and a lookup) return at once.
+    /// </summary>
+    [SkippableFact]
+    public async Task AFifo_IsReportedNotRead_AndNeitherListingNorLookupBlocks()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "mkfifo test runs on Linux");
+        Write("good.kdl", "command \"x\"");
+        Assert.Equal(0, mkfifo(Path.Combine(_dir, "pipe.kdl"), Convert.ToUInt32("600", 8)));
+        var store = Store();
+
+        var listing = await Task.Run(store.List).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(["good"], listing.Templates.Select(t => t.Name));
+        var problem = Assert.Single(listing.Problems);
+        Assert.Equal("pipe", problem.Name);
+        Assert.Contains(AgentTemplateStore.NotRegular, problem.Reason);
+
+        var (lookup, reason) = await Task.Run(() => (store.TryGet("pipe", out _, out var r), r)).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(AgentTemplateStore.Lookup.Invalid, lookup);
+        Assert.Contains(AgentTemplateStore.NotRegular, reason);
+    }
+
+    /// <summary>A link to a directory or to a device is reported, never read (a device would read forever).</summary>
+    [SkippableFact]
+    public async Task ALinkToADirectoryOrADevice_IsReportedNotRead()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "symbolic links and /dev need a Unix host");
+        Write("good.kdl", "command \"x\"");
+        var target = Path.Combine(_dir, "target-dir");
+        Directory.CreateDirectory(target);
+        File.CreateSymbolicLink(Path.Combine(_dir, "dirlink.kdl"), target);
+        File.CreateSymbolicLink(Path.Combine(_dir, "zero.kdl"), "/dev/zero");
+        Directory.CreateDirectory(Path.Combine(_dir, "folder.kdl"));
+
+        var listing = await Task.Run(Store().List).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(["good"], listing.Templates.Select(t => t.Name));
+        Assert.Equal(["dirlink", "folder", "zero"], listing.Problems.Select(p => p.Name));
+        Assert.All(listing.Problems, p => Assert.Contains(AgentTemplateStore.NotRegular, p.Reason));
+    }
+
+    [Fact]
+    public void AnEmptyFile_IsReported()
+    {
+        Write("empty.kdl", "");
+        Assert.Contains("empty", Assert.Single(Store().List().Problems).Reason);
     }
 
     [Fact]
