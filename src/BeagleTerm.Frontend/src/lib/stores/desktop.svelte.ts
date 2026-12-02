@@ -48,8 +48,8 @@ import { createTmuxPanes } from './tmux-panes';
 import { processSuspension } from './process-suspension.svelte';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
-import { recordArgv, type RestartChoice, type RestartRecord } from '$lib/utils/process-resume';
-import { restartInlinePty } from './inline-pty-restart';
+import { recordArgv, type RestartChoice, type RestartRecord, type ResumeCommand } from '$lib/utils/process-resume';
+import { restartInlinePty, resumeInlinePty } from './inline-pty-restart';
 import { restartNeedsChoice, suggestRestartCwd } from './restart-cwd';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
@@ -729,6 +729,12 @@ function createDesktopStore() {
       spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info),
       cwd: { suggest: suggestRestartCwd }
     }, ownerProcessId, rec, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId, choice);
+  // Resume (OSC 7577): the program's own command, as its daemon recorded it — same owner, same
+  // current-manager rule as Restart.
+  const resumeInline = (ownerProcessId: string, cmd: ResumeCommand, sessionManagerId?: string) =>
+    resumeInlinePty({
+      spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info)
+    }, ownerProcessId, cmd, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId);
   const restore = createDesktopRestore({
     ctx,
     exec,
@@ -741,6 +747,7 @@ function createDesktopStore() {
     forgetAgentSession,
     forgetInlinePtySession,
     restartInlinePty: restartInline,
+    resumeInlinePty: resumeInline,
     restartCwd: { suggest: suggestRestartCwd },
     restorePaneLayout: (desktopId, payload) => panes.restore(desktopId, payload)
   });
@@ -1344,6 +1351,7 @@ function createDesktopStore() {
       const rec = sessionId ? restore.recordedPty(sessionId) : undefined;
       return restartInline(ownerProcessId, { command: commandLine, argv: rec?.argv, cwd: rec?.cwd }, sessionManagerId, choice);
     },
+    resumeInline: (ownerProcessId, cmd, sessionManagerId) => resumeInline(ownerProcessId, cmd, sessionManagerId),
     restartNeedsCwd: (sessionId, commandLine) => {
       const rec = restore.recordedPty(sessionId);
       return restartNeedsChoice(rec?.cwd, recordArgv({ command: commandLine, argv: rec?.argv }));

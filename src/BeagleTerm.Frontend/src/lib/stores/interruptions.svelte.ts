@@ -13,7 +13,7 @@
  */
 
 import { hostLabelOf } from '$lib/utils/host-name';
-import type { RestartChoice, RestartResult } from '$lib/utils/process-resume';
+import type { RestartChoice, RestartResult, ResumeCommand } from '$lib/utils/process-resume';
 import { flushSync } from 'svelte';
 import { on } from '$lib/stores/messages';
 import { notificationStore } from '$lib/stores/notifications.svelte';
@@ -124,6 +124,17 @@ export interface Interruption {
    * none provable): the marker then says "Restart in…" rather than promising a plain Restart.
    */
   restartNeedsCwd?: (sessionId: string) => boolean;
+  /**
+   * The resume command the lost terminal's own program recorded (OSC 7577), as the daemon that ran
+   * it answered restore — undefined when it recorded none. The daemon decides it; the marker only
+   * offers it (`lostSessionAction`), as "Resume" in place of Restart.
+   */
+  resumeCommand?: (sessionId: string) => ResumeCommand | undefined;
+  /**
+   * Runs {@link resumeCommand} as a fresh terminal under the same owner, in its directory, saying
+   * whether it started. The marker dismisses the tombstone only once it did, as for Restart.
+   */
+  resume?: (sessionId: string) => RestartResult | Promise<RestartResult>;
   at: Date;
 }
 
@@ -219,6 +230,10 @@ export interface ReportInput {
    * none provable): the marker then says "Restart in…" rather than promising a plain Restart.
    */
   restartNeedsCwd?: (sessionId: string) => boolean;
+  /** The lost terminal's OSC 7577 resume command, as its daemon answered (see `Interruption.resumeCommand`). */
+  resumeCommand?: (sessionId: string) => ResumeCommand | undefined;
+  /** Runs it as a fresh terminal under the same owner (see `Interruption.resume`). */
+  resume?: (sessionId: string) => RestartResult | Promise<RestartResult>;
   /**
    * Try `retry` quietly before showing anything ({@link QUIET_RETRY_DELAYS_MS}). Honoured only
    * for `unverified` with a retry: every other reason is a verdict, not a blip.
@@ -446,6 +461,8 @@ function createInterruptionStore() {
         ownerProcessId: input.ownerProcessId,
         restart: input.restart,
         restartNeedsCwd: input.restartNeedsCwd,
+        resumeCommand: input.resumeCommand,
+        resume: input.resume,
         at: new Date()
       };
 
