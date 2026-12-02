@@ -11,8 +11,8 @@
       "Microsoft.Extensions.TimeProvider.Testing": {
         "type": "Direct",
         "requested": "[10.*, )",
-        "resolved": "10.11.0",
-        "contentHash": "DTivKZ2Du0dJideTTa6vPj/eXKNRu+RxtjBX7NOOUXHBtHx1ehbE+lM+j3/5M3wU6BqzcZqEEyR4+FnPKs2rTA=="
+        "resolved": "10.11.1",
+        "contentHash": "+ao8Sj5oSSANi3rM1JN0u/76bTE61Afxb2idMhlLjB84Z/bFArnUQeRrXOqzqaqj8bxqPQQUKXwv3jai+IN+GA=="
       },
       "Microsoft.NET.Test.Sdk": {
         "type": "Direct",
@@ -528,16 +528,16 @@
       },
       "PsBash.Core": {
         "type": "Transitive",
-        "resolved": "0.15.4",
-        "contentHash": "8uZ2/VAjuOnPd+LmwtAg1EwbomXq1eTiZIQAEwdIknuRnzzlVyLJNcivXk0j4UbuJ2WO2rclSF6Em1ET7hgQ4g==",
+        "resolved": "0.15.6",
+        "contentHash": "lieyD4okrviDrAVGy8cmPZKVGqLdvP3cVJ/NSX7vpp0+2mzeoWTWEvneytUurPlsHk2Rbaf/ymvouxtn52Ippg==",
         "dependencies": {
-          "PsBash.Transpiler": "0.15.4"
+          "PsBash.Transpiler": "0.15.6"
         }
       },
       "PsBash.Transpiler": {
         "type": "Transitive",
-        "resolved": "0.15.4",
-        "contentHash": "bre/Zp1bf5uqLLiunwXjSlfYeJ9XUpyUWlGMTzln9OtG4QYY+NpkqhIY7eJYlR5kn9EgF0xVxWaLb25TVJY7KQ==",
+        "resolved": "0.15.6",
+        "contentHash": "UjJlXGaMa3zC81LGworLl474IcrS6z1Q6WeBQ9AFfZGtSkkOFGQKYV6PkzDv+6UBnpH3x2D4dwrryz3oFfpWpg==",
         "dependencies": {
           "Parlot": "1.5.7"
         }
@@ -1083,7 +1083,7 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.PowerShell.SDK": "[7.5.10, )",
-          "PsBash.Core": "[0.15.4, )"
+          "PsBash.Core": "[0.15.6, )"
         }
       },
       "beagleterm.services": {
