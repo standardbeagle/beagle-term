@@ -1089,15 +1089,44 @@ export async function resetAppState(page: Page): Promise<void> {
   // Dismiss any open completion dropdown
   await ta.press("Escape", { timeout: 5_000 }).catch(() => {});
 
-  // Clear all executions via Ctrl+L (frontend-only — PS history is unaffected)
-  await page.evaluate(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "l", ctrlKey: true, bubbles: true })
-    );
-  });
-  await expect(page.locator(`${active}.execution-block`))
-    .toHaveCount(0, { timeout: 3_000 })
-    .catch(() => {});
+  // Clear all executions via Ctrl+L (frontend-only — PS history is unaffected).
+  //
+  // While a terminal has focus, Ctrl+L is THAT terminal's key, not the app's
+  // (Terminal.svelte asks shouldYieldToTerminal first), so a reset that sends it then clears
+  // nothing. The Escape above does put focus on the command input, but a freshly spawned inline
+  // PTY focuses itself only once its layout has settled (InlinePtyTerminal's
+  // waitForLayoutAndCreate, after document.fonts.ready and 50ms layout retries) — on a slow
+  // runner that lands AFTER the previous test has finished, i.e. here. The block then survived
+  // the reset, and the next test's `.inline-pty .xterm` locator resolved to two terminals (the
+  // macOS smoke leg's pty.spec strict-mode failures). So the focus check and the key are one
+  // step in the page: nothing can take focus between them.
+  const sendClear = () =>
+    page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null;
+      const inTerminal = !!el?.closest?.(".xterm");
+      if (inTerminal) el!.blur();
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "l", ctrlKey: true, bubbles: true })
+      );
+      return inTerminal;
+    });
+  const blocks = page.locator(`${active}.execution-block`);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const tookFocusFromTerminal = await sendClear();
+    if (tookFocusFromTerminal) {
+      console.log(`[resetAppState] a terminal held focus at Ctrl+L (attempt ${attempt}); blurred it first`);
+    }
+    const cleared = await expect(blocks)
+      .toHaveCount(0, { timeout: 3_000 })
+      .then(() => true, () => false);
+    if (cleared) break;
+    console.log(`[resetAppState] Ctrl+L left ${await blocks.count()} execution block(s) (attempt ${attempt})`);
+  }
+  const leftTerminals = await page.locator(`${active}.inline-pty .xterm`).count();
+  if (leftTerminals > 0) {
+    const parked = await page.locator(`${active}.exec-slot.parked .inline-pty .xterm`).count();
+    console.log(`[resetAppState] ${leftTerminals} inline terminal(s) survived the reset (${parked} in parked slots)`);
+  }
 
   // Ensure textarea is ready
   await expect(ta).toBeEnabled({ timeout: 5_000 });
