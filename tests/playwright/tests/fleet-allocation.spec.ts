@@ -127,7 +127,7 @@ test.describe('fleet allocation (fake tman)', () => {
     await expect(row).toHaveAttribute('data-state', 'waiting', { timeout: 10_000 });
     await closePanel(page);
 
-    const executionId = await page.locator(`${ACTIVE} .exec-slot:not(.parked) .execution-block`).filter({ has: wait })
+    const executionId = await page.locator(`${ACTIVE} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('[data-testid="pty-slot-wait"]') }).last()
       .getAttribute('data-execution-id');
     expect(executionId).toBeTruthy();
     const block = page.locator(`${ACTIVE} .execution-block[data-execution-id="${executionId}"]`);
