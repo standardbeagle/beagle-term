@@ -39,7 +39,7 @@ public sealed class HttpVariablesTests
         Assert.Equal("id=7", r.Request.Body.Text);
         Assert.Equal("text/plain", r.Request.Body.ContentType);
         Assert.Equal(("me", "pw"), (r.Request.Auth.Username, r.Request.Auth.Password));
-        Assert.Equal(["tok-value", "pw"], r.SecretValues.Order());
+        Assert.Equal(["pw", "tok-value"], r.SecretValues.Order());
         // The template is untouched.
         Assert.Equal("{{ base }}/u/{{id}}", spec.Url);
     }
