@@ -47,7 +47,11 @@ MODE=${1:-check}
 # Match `.Event += handler`, `.Event += async ...`, AND `.Event += (` lambda
 # subscriptions. The trailing class includes `(` so bare param-lambda subscriptions
 # (`+= (_, e) =>`) are caught; tracker wrappers are still excluded by the `() =>` filter.
-PATTERN='\.[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\+=[[:space:]]*[A-Za-z_(]'
+# The member name must start with a LETTER: a `_`-prefixed member is a private field by this
+# codebase's convention (events are PascalCase, and no event in src/ is named `_x`), so
+# `other._dropped += _dropped` is arithmetic on a counter, not a subscription. Keep this in
+# step with the .ps1 pattern.
+PATTERN='\.[A-Za-z][A-Za-z0-9_]*[[:space:]]*\+=[[:space:]]*[A-Za-z_(]'
 
 TMP=$(mktemp 2>/dev/null || echo "/tmp/event-subscription-lint.$$")
 trap 'rm -f "$TMP"' EXIT

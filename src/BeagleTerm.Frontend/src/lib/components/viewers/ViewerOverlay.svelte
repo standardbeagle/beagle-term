@@ -321,7 +321,7 @@
           <div class="folder-empty">This folder is empty.</div>
         {:else}
           <div class="folder-body">
-            <FileListing objects={folderRows} sessionManagerId={sessionId ?? undefined} viewKey="viewer-folder:{resolvedPath}" />
+            <FileListing objects={folderRows} sessionManagerId={sessionId ?? undefined} viewKey="viewer-folder:{resolvedPath}" inViewer />
           </div>
         {/if}
       </div>

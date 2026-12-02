@@ -3,6 +3,7 @@ import { test, expect } from '../fixtures/shared';
 import {
   waitForSession,
   resetAppState,
+  closeAllSessions,
   textarea,
   acpChat,
   acpChatHeader,
@@ -44,6 +45,9 @@ test.describe('/acp on a WSL session', () => {
     // skip the very case this file exists to cover.
     agentInstalled = await checkWslAcpAgent(AGENT);
 
+    // A fresh page restores every desktop earlier specs left (acp-ssh's SSH one among them) and
+    // resetAppState keeps the first, which would run this /acp on the wrong host. Start from none.
+    await closeAllSessions();
     wslContext = await browser.newContext();
     wslPage = await wslContext.newPage();
     try {
@@ -58,6 +62,8 @@ test.describe('/acp on a WSL session', () => {
 
   test.afterAll(async () => {
     await wslContext?.close();
+    // Its WSL desktop lives on the distro's daemon; leave the next page none to restore.
+    if (wslContext) await closeAllSessions();
   });
 
   test.beforeEach(async () => {

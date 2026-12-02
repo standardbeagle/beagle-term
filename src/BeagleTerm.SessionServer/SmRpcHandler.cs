@@ -51,6 +51,13 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     /// </summary>
     internal RepoIdentityCache Repos { get; set; } = new();
 
+    /// <summary>
+    /// How long a batched row may wait for company (<see cref="ObjectRowBatch"/>'s <c>maxDelay</c>). Null: its
+    /// <see cref="ObjectRowBatch.MaxDelay"/>. A test that counts frames sets <see cref="Timeout.InfiniteTimeSpan"/>, so
+    /// the count is the size cap's and the ordering flushes', not how many 16 ms ticks the machine took to make the rows.
+    /// </summary>
+    internal TimeSpan? RowBatchDelay { get; set; }
+
     // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
     private readonly TranscriptStore? _transcripts;
 
@@ -653,7 +660,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         var record = new SmExecutionRecord(sessionId, execCts);
         if (objectBatches)
         {
-            record.Rows = new ObjectRowBatch(record, sessionId, executionId, frame => _ = sm.SendNotificationAsync(frame));
+            record.Rows = new ObjectRowBatch(record, sessionId, executionId, frame => _ = sm.SendNotificationAsync(frame),
+                RowBatchDelay);
         }
         if (outputBatches)
         {

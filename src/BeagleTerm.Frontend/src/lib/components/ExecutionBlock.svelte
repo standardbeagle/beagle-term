@@ -10,6 +10,9 @@
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { titleWorthShowing } from '$lib/utils/terminal-context';
   import { groupOutputs } from './output-groups';
+  import { checksStore } from '$lib/stores/checks.svelte';
+  import { countsLabel } from '$lib/utils/checks';
+  import { openChecksPanel } from '$lib/utils/checks-open';
 
   let copyLabel = $state('Copy');
 
@@ -62,6 +65,9 @@
   const stopControl = $derived(onStop ? stopControlFor(execution) : null);
 
   const hasPty = $derived(execution.outputs.some(o => o.type === 'pty'));
+
+  // The build/test/lint run the daemon recognised in this terminal, if any (docs/features/checks.md).
+  const check = $derived(hasPty ? checksStore.forBlock(execution.id, liveSessionId) : undefined);
 
   /**
    * Where a terminal block runs and what it is doing, for its header: the host (every kind alike —
@@ -209,6 +215,13 @@
           {stopControlLabel(stopControl)}
         </button>
       {/if}
+      {#if check}
+        <button type="button" class="ctrl-btn check-chip" data-testid="execution-checks-chip" data-state={check.state}
+          onclick={() => openChecksPanel(check)}
+          title="Open the Checks panel for {check.repoRoot ?? check.cwd ?? 'this repository'}">
+          <span class="check-dot" aria-hidden="true"></span>Checks{check.state === 'running' ? '' : ` · ${countsLabel(check)}`}
+        </button>
+      {/if}
       {#if hasPty && onDock && liveSessionId && !execution.endTime}
         <button type="button" class="ctrl-btn" data-testid="execution-dock" onclick={onDock}
           title="Dock this terminal to the right rail — it keeps running">
@@ -297,6 +310,11 @@
 </div>
 
 <style>
+  .check-chip { display: inline-flex; align-items: center; gap: 5px; }
+  .check-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
+  .check-chip[data-state='running'] .check-dot { background: var(--accent); }
+  .check-chip[data-state='failed'] .check-dot { background: var(--intent-error); }
+  .check-chip[data-state='passed'] .check-dot { background: var(--intent-success); }
   .execution-block {
     margin-bottom: var(--spacing-xs);
     position: relative;

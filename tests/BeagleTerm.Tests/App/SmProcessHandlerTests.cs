@@ -754,10 +754,12 @@ public class SmProcessHandlerTests : IAsyncLifetime
         Assert.True(allMessages.Any(m => m.Type == "sm:complete"),
             $"Expected sm:complete. Got {allMessages.Count} messages: {messageTypes}");
 
-        // Should have received sm:output or sm:object from the bridge notification forwarding
-        var hasOutput = allMessages.Any(m => m.Type is "sm:output" or "sm:object");
+        // Should have received the command's output from the bridge notification forwarding. The GUI
+        // asks sm.exec for batches (outputBatches), so text arrives as sm:outputs and rows as
+        // sm:objects; the single-frame forms are what a client that does not ask gets.
+        var hasOutput = allMessages.Any(m => m.Type is "sm:output" or "sm:outputs" or "sm:object" or "sm:objects");
         Assert.True(hasOutput,
-            $"Expected sm:output or sm:object. Got: {messageTypes}");
+            $"Expected sm:output(s) or sm:object(s). Got: {messageTypes}");
     }
 
     // ---- sm:state-changed via EventBridge tests ----

@@ -28,6 +28,9 @@ public static class CapabilityIds
     /// over a project root, answered by a pluggable provider on the host (lci first).
     /// </summary>
     public const string CodeIntel = "codeintel";
+
+    /// <summary>The HTTP client panel: requests sent, and collections/environments kept, on the host.</summary>
+    public const string Http = "http";
 }
 
 /// <summary>

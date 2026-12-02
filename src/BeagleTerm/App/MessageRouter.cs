@@ -233,6 +233,11 @@ public sealed class MessageRouter : IDisposable
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(SurfaceMessageHandler)),
                 () => _sessionTransportRegistry.DefaultSessionManagerId),
+            new CheckMessageHandler(_dispatcher.Sender,
+                new BridgeRequestPipeline(runtimeResolver,
+                    (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
+                    nameof(CheckMessageHandler)),
+                () => _sessionTransportRegistry.DefaultSessionManagerId),
             new LayoutHandler(_dispatcher.Sender, desktopBackend,
                 stopDesktop: new DesktopShutdown(_services.LocalBridgeManager, transportResolver,
                     _sessionTransportRegistry,
@@ -293,6 +298,7 @@ public sealed class MessageRouter : IDisposable
 
             new PasteImageHandler(_dispatcher.Sender, _services.SessionContextManager),
             new CodeIntelMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+            new HttpClientMessageHandler(_dispatcher.Sender, _services.SessionContextManager, runtimeResolver),
 
             new NotificationHandler(_dispatcher.Sender, _services.NotificationService),
 

@@ -75,6 +75,18 @@ internal sealed class SessionManagerBridgeResolver
             IsLocal: true, IsKnown: !named, HasBridgeManager: true);
     }
 
+    /// <summary>
+    /// The bridge of a session manager this backend registered (<see cref="SessionRoute.IsKnown"/>)
+    /// on a transport with a session server; null for anything else, never the local route in place
+    /// of an unknown id. For capabilities whose request must run on the named manager's host.
+    /// </summary>
+    public async Task<ISessionBridge?> TryKnownBridgeAsync(string sessionManagerId, CancellationToken ct = default)
+    {
+        var route = RouteFor(sessionManagerId);
+        if (!route.IsKnown || !route.HasBridgeManager || string.IsNullOrEmpty(sessionManagerId)) return null;
+        return await route.Manager.GetOrCreateBridgeAsync(route.Config, ct).ConfigureAwait(false);
+    }
+
     /// <summary>The manager a request addresses: the one it names, else the default.</summary>
     public string? Resolve(RequestIds ids) => ids.RoutingSessionId ?? _registry.DefaultSessionManagerId;
 

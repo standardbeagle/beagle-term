@@ -22,8 +22,10 @@ $allowlistPath = Join-Path $scriptDir 'event-subscription-allowlist.txt'
 # Also catch `.Event += (` param-lambda subscriptions, not just `+= identifier`.
 # The regex is character-for-character the .sh PATTERN (with [[:space:]] as \s) so the two
 # scripts flag the same set: `\w` would also match a leading digit, and `[\w(]` a digit after
-# `+=`, neither of which the .sh version accepts.
-$pattern = '\.[A-Za-z_][A-Za-z0-9_]*\s*\+=\s*[A-Za-z_(]'
+# `+=`, neither of which the .sh version accepts. The member name must start with a LETTER:
+# a `_`-prefixed member is a private field by convention (events are PascalCase), so
+# `other._dropped += _dropped` is counter arithmetic, not a subscription.
+$pattern = '\.[A-Za-z][A-Za-z0-9_]*\s*\+=\s*[A-Za-z_(]'
 
 # Tracker wrappers have `() =>` BEFORE the `+=` (`() => X.Event += h`). Only THOSE are
 # skipped — a bare `X.Event += () => Refresh()` (handler lambda, `+=` first) is still

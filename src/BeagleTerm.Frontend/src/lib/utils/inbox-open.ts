@@ -12,6 +12,7 @@ import { interruptions } from '$lib/stores/interruptions.svelte';
 import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
 import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
+import { interviewPopup, isInterview } from '$lib/stores/interview-popup.svelte';
 import type { InboxAct } from './inbox-items';
 import { openNode, type ChatSelector } from './rail-open';
 import { hostReconnect } from './connection-summary';
@@ -44,12 +45,23 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       openNode(act.ref, ctx.chats);
       if (!ctx.stay) ctx.focusWork?.();
       return;
-    case 'open-review':
+    case 'open-review': {
       // Its terminal first (its desktop comes forward), then its card: expanded, scrolled to, flashed.
+      // An interview has no card in its pane, only a button: its questions open in the popup.
+      const interview = surfaces.all.some((s) => s.ownerProcessId === act.ownerProcessId && s.id === act.surfaceId && isInterview(s));
       if (act.ref) openNode(act.ref, ctx.chats);
-      else ctx.say?.('Its terminal is not on an open desktop.');
+      else if (!interview) ctx.say?.('Its terminal is not on an open desktop.');
+      if (interview) {
+        interviewPopup.open({ ownerProcessId: act.ownerProcessId, id: act.surfaceId });
+        return;
+      }
       surfaces.requestFocus({ ownerProcessId: act.ownerProcessId, id: act.surfaceId });
       if (!ctx.stay) ctx.focusWork?.();
+      return;
+    }
+    case 'answer-interview':
+      // The popup takes focus itself and gives it back to this button when it closes.
+      interviewPopup.open({ ownerProcessId: act.ownerProcessId, id: act.surfaceId });
       return;
     case 'show-dialog':
       serverReplacePromptStore.showDialog();

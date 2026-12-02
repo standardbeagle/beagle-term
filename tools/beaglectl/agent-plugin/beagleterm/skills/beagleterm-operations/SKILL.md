@@ -1,6 +1,6 @@
 ---
 name: beagleterm-operations
-description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), report or watch activity states - needs-input, working, idle - for terminals and agents, and watch the daemon's event stream (beaglectl events watch|query|emit, events_watch and events_emit MCP tools) instead of polling. Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them or on whatever happens next across terminals, and when an agent's state should show in BeagleTerm's dock.
+description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), read build/test/lint results with file:line diagnostics and failed tests instead of scraping a screen (beaglectl check list|get|report, checks_get and check_report MCP tools), report or watch activity states - needs-input, working, idle - for terminals and agents, and watch the daemon's event stream (beaglectl events watch|query|emit, events_watch and events_emit MCP tools) instead of polling. Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them or on whatever happens next across terminals, and when an agent's state should show in BeagleTerm's dock.
 ---
 
 # Operations and activity
@@ -57,6 +57,27 @@ optionally `name`). Writing a template: docs/guides/agent-templates.md.
 window, only the user can allow it: ask them, and if they agree repeat it with `--force user`, which
 shows them an Allow / Deny question in the window (MCP: `force: "user"`). When it is another agent's
 client the error names its id, and `--force <clientId>` overrides it — tell the user first.
+
+## Build, test and lint results (checks)
+
+BeagleTerm's daemon recognises builds, test runs and lints in its terminals (`dotnet build|test`,
+`tman gate|test|vitest|check`, `cargo`, `go build|test|vet`, `pnpm|npm|yarn test|lint|build`, `vitest`,
+`jest`, `eslint`, `tsc`, `svelte-check`, `pytest`, `ruff`, `mypy`, `make`) and keeps each outcome: state,
+counts, diagnostics with file:line, failed tests by name. Read that instead of the screen:
+
+    beaglectl check list --repo .                  # latest run per tool in this repository
+    beaglectl check get <check-id> --json          # one run: every diagnostic and failed test
+    beaglectl events watch --type check.finished   # wait for the next one to end
+
+MCP: `checks_get` (`repo` or `id`). A run started with `op start` is recognised the same way.
+
+When you ran something BeagleTerm cannot see (a CI job, a wrapper script), report it so the user's
+Checks panel shows it; the daemon parses TRX, JUnit XML, vitest/jest JSON and eslint JSON itself:
+
+    beaglectl check report --kind test --tool pytest --state failed --file report.xml
+    beaglectl check report --kind lint --tool mylint --state passed --warnings 3
+
+MCP: `check_report`. `--state running` starts a run; report again with `--id` to finish it.
 
 ## Activity states
 

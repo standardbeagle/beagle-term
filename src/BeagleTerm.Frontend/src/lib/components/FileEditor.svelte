@@ -237,8 +237,10 @@
         // Keymaps
         // Controls follow Microsoft Edit (the `edit` TUI). Listed first so they win over the
         // CodeMirror defaults they replace (Ctrl+G is "go to line" there, not "find next").
-        // Escape is deliberately NOT bound: it closes the search panel and nothing else, as in
-        // Edit, where it dismisses menus and dialogs but never the file. Closing is Ctrl+Q / Ctrl+W.
+        // Escape closes the editor, but only once nothing inside it wants the key: it is bound LAST,
+        // so the search panel (searchKeymap) and a multi-cursor selection (defaultKeymap's
+        // simplifySelection) still take it first. Closing goes through closeEditor, which asks
+        // before discarding unsaved changes — the same path as Ctrl+Q / Ctrl+W and the Close button.
         keymap.of([
           { key: 'Mod-s', run: () => { void saveFile(); return true; } },
           { key: 'Mod-Shift-s', run: () => { openSaveAs(); return true; } },
@@ -253,6 +255,7 @@
           ...searchKeymap,
           ...historyKeymap,
           indentWithTab,
+          { key: 'Escape', run: () => { closeEditor(); return true; } },
         ]),
         wrapCompartment.of(wordWrap ? EditorView.lineWrapping : []),
 

@@ -47,7 +47,11 @@ const isolatedRuntimeEnvironment = {
   // writing desktops and migrations into the runner's real database — the half-measure
   // scripts/start-backend.ps1 -IsolatedRuntime exists to prevent; this is the same value it
   // sets, so a CI-started and a hand-started backend-e2e drive one database, not two.
-  BEAGLETERM_INSTANCE: 'e2e',
+  // applyLane() above has put the run's instance in BEAGLE_E2E_INSTANCE (`e2e` unless the caller
+  // named one), and the specs' own daemon/host lookups read the same variable — so a run that
+  // names its own instance (CI on a shared box: .github/workflows/e2e.yml) is one whole stack
+  // apart from a backend-e2e or dev backend running beside it, not half of one.
+  BEAGLETERM_INSTANCE: process.env.BEAGLE_E2E_INSTANCE || 'e2e',
   // SocketPathBuilder uses UID as its per-user fallback namespace. A run-specific
   // value prevents the test app from reconnecting to a developer's persistent
   // local SessionServer while still exercising the real daemon discovery path.
@@ -98,6 +102,12 @@ export default defineConfig({
           ...isolatedSshEnvironment,
           ...isolatedRuntimeEnvironment,
           ...claudeMockEnvironment,
+          // The backend accepts a WebSocket Origin only from the frontend's port
+          // (WebSocketTransport.IsAllowedOrigin: 5273 plus BEAGLE_FRONTEND_PORT), so a run whose
+          // frontend is not on 5273 must name it, or every session is refused at the upgrade.
+          BEAGLE_FRONTEND_PORT: [String(frontendPort), process.env.BEAGLE_FRONTEND_PORT]
+            .filter((p) => p && p.trim())
+            .join(','),
           NUGET_PACKAGES: buildLayout.packages,
           DOTNET_CLI_USE_MSBUILD_SERVER: '0',
         },

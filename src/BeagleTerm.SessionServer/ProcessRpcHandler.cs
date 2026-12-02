@@ -166,6 +166,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>The daemon's event bus, once wired (<see cref="SessionServer"/>); null emits nothing.</summary>
     internal Events.EventBus? Bus { get; set; }
 
+    /// <summary>Recognises build/test/lint commands and follows them to their outcome (docs/features/checks.md); null in tests that do not care.</summary>
+    internal Checks.CheckTracker? Checks { get; set; }
+
     /// <summary>What an event about <paramref name="managed"/> names: the process, its pane and session manager.</summary>
     internal Events.EventSubject EventSubjectOf(ManagedProcess managed) => new(
         ProcessId: managed.Id,
@@ -188,6 +191,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         _processIndex.TryAdd(managed.Id, managed);
         if (sm.ClientId is { Length: > 0 } owner) _processOwners[managed.Id] = owner;
         WireIndexed(managed);
+        // The command line as the session ran it: a build typed at a PowerShell prompt is a check too.
+        if (Checks?.Start(managed.Id, sm.Id, command, null, sm.Cwd) is { } check) managed.ObserveOutput(check.Feed);
         ServerLog.Log($"process.adopt: id={managed.Id} sm={sm.Id} terminal={terminal.SlavePath} command={command}");
         return managed.Id;
     }
@@ -460,6 +465,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             SetInitialTags(managed.Id, tags);
             WireIndexed(managed);
             _operations?.Begin("process", managed.Id, sessionManagerId, command);
+            // Before the read loop starts (it starts after the reply), so the check reads every byte.
+            if (Checks?.Start(managed.Id, sessionManagerId, command, args, cwd) is { } check)
+                managed.ObserveOutput(check.Feed);
 
             ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={command} args=[{string.Join(' ', (args ?? Array.Empty<string>()).Select(x => '"' + x + '"'))}] cwd={cwd}");
 
@@ -983,6 +991,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        // A check stopped on purpose ends as cancelled, not failed (Checks/CheckTracker).
+        Checks?.OnCancelRequested(managed.Id);
         var outcome = await EndProcessAsync(managed, cancellationToken);
 
         if (!request.IsNotification)
@@ -1616,12 +1626,20 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         var endedWithParent = TakeEndedWithParent(processId);
         var linked = _reportTo.TryRemove(processId, out var link);
-        if (_operations is not null || linked)
+        var checking = Checks?.LiveFor(processId) is not null;
+        if (_operations is not null || linked || checking)
         {
             var tail = readTail && exiting is not null
                 ? exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars)
                 : null;
             _operations?.Complete(processId, exitCode, tail, endedWithParent);
+            if (checking)
+            {
+                var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled;
+                // The backstop (readTail false) retires a process disposed without an exit of its own.
+                if (readTail) Checks!.OnExited(processId, exitCode, tail, cancelled);
+                else Checks!.OnGone(processId);
+            }
 
             if (linked)
             {

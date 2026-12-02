@@ -34,11 +34,13 @@
     sessionManagerId?: string;
     /** Stable identity of this listing (execution + output group): keeps its own view mode across a desktop switch. */
     viewKey?: string;
+    /** Shown inside the file viewer: a file opened from here returns to this folder when closed. */
+    inViewer?: boolean;
   }
 
-  let { objects, sessionManagerId, viewKey }: Props = $props();
+  let { objects, sessionManagerId, viewKey, inViewer = false }: Props = $props();
 
-  const rowActions = new ObjectRowActions(() => sessionManagerId);
+  const rowActions = new ObjectRowActions(() => sessionManagerId, () => inViewer);
   const ls = new FileListingState(() => objects, () => sessionManagerId ?? rowActions.producingSessionManagerId());
 
   const pop = new FilePopovers();

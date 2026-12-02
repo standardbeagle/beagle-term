@@ -611,6 +611,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void MirrorToTranscript(ReadOnlySpan<byte> bytes) =>
         _transcripts?.AppendBase64(TranscriptKind, Model.Id, bytes);
 
+    /// <summary>Connects a reader to every chunk this process's ring stores (post-redaction). One at a time.</summary>
+    internal void ObserveOutput(PtyOutputPump.StoredChunkSink sink) => _pump.Observed = sink;
+
     /// <summary>
     /// This terminal's OSC 7577 state (<see cref="ProgramResumeTracker"/>): PTY processes on a host that
     /// can verify owners only. Its record is forgotten when the user ends the terminal (the transcript

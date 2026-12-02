@@ -293,6 +293,12 @@ describe('review panels in the Inbox', () => {
     expect(row.act).toEqual({ act: 'open-review', ref, ownerProcessId: 'dp-1', surfaceId: 'plan' });
   });
 
+  it("an interview's button is Answer (the popup); its row still opens its terminal", () => {
+    const [row] = buildInbox(sources({ reviews: [review({ interview: true, title: 'Questions' })] })).review;
+    expect(row.act).toEqual({ act: 'answer-interview', ownerProcessId: 'dp-1', surfaceId: 'plan' });
+    expect(row.open).toEqual({ act: 'open-review', ref, ownerProcessId: 'dp-1', surfaceId: 'plan' });
+  });
+
   it('still lists one whose terminal is on no open desktop', () => {
     const [row] = buildInbox(sources({ reviews: [review({ ref: null, desktopName: null, project: null, asker: null })] })).review;
     expect(row.where).toEqual([]);

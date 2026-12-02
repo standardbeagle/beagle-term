@@ -53,6 +53,12 @@ internal static class EventTypes
     public const string PaneOpened = "pane.opened";
     public const string PaneClosed = "pane.closed";
     public const string Custom = "custom";
+    /// <summary>A build, test or lint run began (docs/features/checks.md).</summary>
+    public const string CheckStarted = "check.started";
+    /// <summary>A running check found more (throttled).</summary>
+    public const string CheckUpdated = "check.updated";
+    /// <summary>A check ended: passed, failed or cancelled.</summary>
+    public const string CheckFinished = "check.finished";
     /// <summary>A fleet lease was granted (<c>Fleet/FleetRpcHandler</c>; only the lease-owning local daemon emits these).</summary>
     public const string FleetLeased = "fleet.leased";
     /// <summary>A fleet lease ended: released, its holder exited, it expired, or the user released it.</summary>
@@ -64,6 +70,7 @@ internal static class EventTypes
     {
         ProcessStarted, ProcessState, ProcessExited, ProcessTurnEnded, ProcessNotify, MessageReceived,
         OperationFinished, DesktopChanged, PaneOpened, PaneClosed, Custom, FleetLeased, FleetReleased, FleetQueued,
+        CheckStarted, CheckUpdated, CheckFinished,
     };
 
     /// <summary>A text field bounded for the event stream and log: one line, at most <paramref name="max"/> chars.</summary>

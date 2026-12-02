@@ -74,9 +74,16 @@ public class ActivityClassifierTests
           ↓ 1 more
         """;
 
+    /// <remarks>
+    /// The screen is given LF line ends, as the daemon's screen tail always has them (<c>PtyScreen</c>
+    /// joins rows with <c>'\n'</c>). The fixtures here are raw string literals, which take the line ends
+    /// of the source file as checked out — CRLF under Windows Git's <c>autocrlf</c> — and a <c>'\r'</c>
+    /// before each <c>'\n'</c> is not something a real screen ever hands the classifier.
+    /// </remarks>
     private static ActivityClassifier.Verdict Decide(string command, string? screen, TimeSpan? quiet,
         string? cursorLine = null, ActivityClassifier.Verdict? previous = null) =>
-        ActivityClassifier.Decide(ActivityClassifier.MatchPrompt(command, screen, cursorLine), quiet, previous);
+        ActivityClassifier.Decide(ActivityClassifier.MatchPrompt(command, screen?.Replace("\r\n", "\n"), cursorLine),
+            quiet, previous);
 
     [Theory]
     [InlineData("claude", ClaudePrompt)]

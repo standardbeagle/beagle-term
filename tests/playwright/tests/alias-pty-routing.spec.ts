@@ -33,6 +33,15 @@ test.describe('Alias PTY routing', () => {
     await closeAllSessions();
   });
 
+  // Each test leaves its program running: bt-argv waits on a line so it is still there to read.
+  // The WSL one runs on the distro's daemon, which outlives the backend restart between E2E
+  // batches, and only THIS backend can still name its session manager to end it. Left there, it
+  // was listed under the dock's Unplaced with Show and End disabled (no window knows its manager),
+  // and background.spec's empty-dock check failed on it in the next batch.
+  test.afterAll(async () => {
+    await closeAllSessions();
+  });
+
   test('an alias for a CLI opens a terminal, like the CLI itself does', async ({ browser }) => {
     // Regression guard for the runspace split. Routing is a Get-Command lookup, so it only
     // answers correctly in the runspace the command EXECUTES in. Resolution used to be keyed

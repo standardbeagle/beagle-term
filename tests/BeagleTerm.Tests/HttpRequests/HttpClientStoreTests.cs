@@ -1,0 +1,123 @@
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Capabilities.Http;
+using Xunit;
+
+namespace BeagleTerm.Tests.HttpRequests;
+
+/// <summary>
+/// Collections and environments on the host: bounded, written atomically, a bad file reported and
+/// kept rather than fatal or overwritten, and a secret's value refused.
+/// </summary>
+public sealed class HttpClientStoreTests : IDisposable
+{
+    private const string HeldValue = "held-secret-value-42";
+    private readonly string _root = Directory.CreateTempSubdirectory("beagle-http-store-").FullName;
+    private readonly HttpClientStore _store;
+
+    public HttpClientStoreTests()
+    {
+        _store = new HttpClientStore(_root, text => text.Contains(HeldValue, StringComparison.Ordinal));
+    }
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    private static HttpCollection Collection(string name, int items = 1) => new()
+    {
+        Name = name,
+        Items = Enumerable.Range(0, items)
+            .Select(i => new HttpCollectionItem { Name = "r" + i, Folder = "users/admin", Request = new HttpRequestSpec { Url = "https://x.test/" + i } })
+            .ToList(),
+    };
+
+    [Fact]
+    public void SaveListDelete_RoundTrips_AndAssignsIds()
+    {
+        Assert.Null(_store.SaveCollection(Collection("api")).Error);
+        Assert.Null(_store.SaveCollection(Collection("api", 2)).Error); // upsert by name
+
+        var listed = _store.ListCollections();
+        Assert.Null(listed.Problem);
+        var only = Assert.Single(listed.Items);
+        Assert.Equal(2, only.Items.Count);
+        Assert.All(only.Items, i => Assert.False(string.IsNullOrEmpty(i.Id)));
+        Assert.Equal("users/admin", only.Items[0].Folder);
+
+        Assert.Null(_store.DeleteCollection("api").Error);
+        Assert.Empty(_store.ListCollections().Items);
+        Assert.NotNull(_store.DeleteCollection("api").Error);
+    }
+
+    [Fact]
+    public void Writes_LeaveNoTempFiles()
+    {
+        for (var i = 0; i < 5; i++) _store.SaveEnvironment(new HttpEnvironment { Name = "e" + i });
+        Assert.Equal([HttpClientStore.EnvironmentsFile], Directory.GetFiles(_root).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void Bounds_AreEnforcedOnSave()
+    {
+        Assert.NotNull(_store.SaveCollection(Collection("big", HttpClientStore.MaxItemsPerCollection + 1)).Error);
+        Assert.NotNull(_store.SaveCollection(Collection(new string('n', HttpClientStore.MaxNameChars + 1))).Error);
+        Assert.NotNull(_store.SaveCollection(Collection("  ")).Error);
+        for (var i = 0; i < HttpClientStore.MaxEnvironments; i++)
+            Assert.Null(_store.SaveEnvironment(new HttpEnvironment { Name = "e" + i }).Error);
+        Assert.NotNull(_store.SaveEnvironment(new HttpEnvironment { Name = "one-too-many" }).Error);
+        // Replacing an existing one is still allowed at the cap.
+        Assert.Null(_store.SaveEnvironment(new HttpEnvironment { Name = "e0" }).Error);
+    }
+
+    [Fact]
+    public void AnOversizedFile_IsReported_NotRead()
+    {
+        File.WriteAllBytes(Path.Combine(_root, HttpClientStore.CollectionsFile), new byte[HttpClientStore.MaxFileBytes + 1]);
+        var listed = _store.ListCollections();
+        Assert.Empty(listed.Items);
+        Assert.NotNull(listed.Problem);
+    }
+
+    [Fact]
+    public void ABadFile_IsReported_AndMovedAsideOnTheNextSave()
+    {
+        var path = Path.Combine(_root, HttpClientStore.EnvironmentsFile);
+        File.WriteAllText(path, "{ not json");
+
+        var listed = _store.ListEnvironments();
+        Assert.Empty(listed.Items);
+        Assert.Contains("not valid JSON", listed.Problem);
+
+        var saved = _store.SaveEnvironment(new HttpEnvironment { Name = "fresh" });
+        Assert.Null(saved.Error);
+        Assert.NotNull(saved.Preserved);
+        Assert.Equal("{ not json", File.ReadAllText(Path.Combine(_root, saved.Preserved!)));
+        Assert.Equal("fresh", Assert.Single(_store.ListEnvironments().Items).Name);
+    }
+
+    [Fact]
+    public void ASecretValue_IsRefused_AReferenceIsKept()
+    {
+        var refused = _store.SaveEnvironment(new HttpEnvironment
+        {
+            Name = "prod",
+            Variables = [new HttpKeyValue { Name = "token", Value = HeldValue }],
+        });
+        Assert.NotNull(refused.Error);
+        Assert.Contains("{{secret:NAME}}", refused.Error);
+        Assert.False(File.Exists(Path.Combine(_root, HttpClientStore.EnvironmentsFile)));
+
+        var collection = Collection("c") with
+        {
+            Items = [new HttpCollectionItem { Name = "r", Request = new HttpRequestSpec { Url = "https://x.test", Auth = new HttpAuthSpec { Type = "bearer", Token = HeldValue } } }],
+        };
+        Assert.NotNull(_store.SaveCollection(collection).Error);
+
+        Assert.Null(_store.SaveEnvironment(new HttpEnvironment
+        {
+            Name = "prod",
+            Variables = [new HttpKeyValue { Name = "token", Value = "{{secret:API_TOKEN}}" }],
+        }).Error);
+        var text = File.ReadAllText(Path.Combine(_root, HttpClientStore.EnvironmentsFile));
+        Assert.Contains("{{secret:API_TOKEN}}", text);
+        Assert.DoesNotContain(HeldValue, text);
+    }
+}

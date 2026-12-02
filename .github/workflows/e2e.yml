@@ -117,6 +117,10 @@ jobs:
         shell: pwsh
         env:
           CI: "true"
+          # Its own stack: see the env note on the playwright job's run step.
+          BACKEND_PORT: "5390"
+          BASE_URL: "http://127.0.0.1:5393"
+          BEAGLE_E2E_INSTANCE: "ci"
         run: |
           $env:BEAGLE_PLAYWRIGHT_BUILD_ROOT = Join-Path $env:RUNNER_TEMP 'beagle-term-playwright'
           $specs = 'smoke','execute','pty','history','completion','cancel','keyboard',
@@ -214,6 +218,19 @@ jobs:
         env:
           CI: "true"
           BEAGLE_E2E_BATCH: "8"
+          # The self-hosted runner (win-basebox) is also the shared E2E box basebox-win and a
+          # developer's machine, so a dev backend or an agent's backend-e2e may already hold 5280
+          # (and 5273, and instance `e2e`). Playwright's webServer then refuses to start
+          # ("http://localhost:5280 is already used"), and reuseExistingServer would be worse: the
+          # job would test someone else's build. So CI runs its own whole stack — ports outside
+          # the dev defaults, the lane ranges (5280-5283 / 5273-5276, fixtures/lanes.ts) and the
+          # demo-video stack (5380 / 5373, scripts/demo-video/start-demo-stack.mjs), and
+          # its own instance, i.e. its own sessions.db, socket namespace and daemon
+          # (AGENTS.md § Instance isolation). The vite proxy reads BACKEND_PORT too, and
+          # playwright.config.ts tells the backend to accept the frontend's port as an Origin.
+          BACKEND_PORT: "5390"
+          BASE_URL: "http://127.0.0.1:5393"
+          BEAGLE_E2E_INSTANCE: "ci"
         run: |
           $env:BEAGLE_PLAYWRIGHT_BUILD_ROOT = Join-Path $env:RUNNER_TEMP 'beagle-term-playwright'
           $batchSize = [int]$env:BEAGLE_E2E_BATCH

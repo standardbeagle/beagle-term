@@ -65,6 +65,18 @@ public record ApiRequest
     /// redirect target, a typo) must not carry them somewhere else.
     /// </summary>
     public bool AllowCrossOriginCredentials { get; init; }
+
+    /// <summary>
+    /// Skip TLS certificate verification for THIS request (<c>curl -k</c>). Never a session or
+    /// client default: the request that asks for it is the only one that gets it.
+    /// </summary>
+    public bool Insecure { get; init; }
+
+    /// <summary>
+    /// Follow 3xx redirects (each hop re-checked for credentials). On by default, which is what
+    /// <c>Invoke-Api</c> has always done; <c>curl</c> without <c>-L</c> returns the 3xx itself.
+    /// </summary>
+    public bool FollowRedirects { get; init; } = true;
 }
 
 /// <summary>

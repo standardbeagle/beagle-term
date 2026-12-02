@@ -35,7 +35,9 @@ test('importing a Ghostty theme applies its terminal colours and can be removed'
   // Deleting it goes at once (it can be undone) and puts the app back on System.
   await page.getByRole('button', { name: 'Delete e2e-ocean' }).click();
   await expect(imported.getByText('e2e-ocean', { exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+  // The scheme list's own Undo. Page-wide, "Undo" also matches the rail's toast for a desktop
+  // resetAppState just closed ("Closed \"Desktop 2\"" · Undo), a strict-mode violation.
+  await expect(page.getByLabel('Imported schemes').getByRole('button', { name: 'Undo' })).toBeVisible();
   await expect(page.getByRole('combobox', { name: 'Scheme' })).toHaveValue('system');
   await expect
     .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--term-bg').trim()))

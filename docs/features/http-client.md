@@ -1,0 +1,105 @@
+# HTTP client
+
+A Postman-style panel for one request at a time: an editable request beside its last response,
+with history, collections, environments and stored secrets. It is a widget panel
+(`httpRequest`) bound to a session, and every request it makes goes out from that session's host.
+
+**It never takes over curl or wget.** A `curl` or `wget` typed in the input bar, sent with
+`beaglectl exec`, run in a PTY or in your own shell runs the real program, exactly as it would
+without BeagleTerm. Nothing in `sm.exec`, the bash transpiler, PTY routing or `beaglectl exec`
+knows about HTTP (`TypedCurlRunsTheRealProgramTests` pins that, and an integration test checks
+that a typed curl reaches a loopback server with curl's own User-Agent). You open the panel on
+purpose.
+
+## Opening it: `beaglectl http`
+
+    beaglectl http -X POST https://api.example/x -H 'A: b' -d '{}'   # curl's arguments
+    beaglectl http curl -sS 'https://api.example/x' -H 'A: b'          # import a pasted curl command
+    beaglectl http wget --header='A: b' https://api.example/x          # ... or a wget one
+    beaglectl http --send https://api.example/x                        # send, then open with the response
+    beaglectl http --send --json https://api.example/x                 # send, print JSON, open nothing
+
+Run from any terminal - local, WSL or SSH - it opens the panel on the desktop holding that terminal
+(else the active one; `--desktop` chooses), bound to that terminal's session, filled in and **not
+sent**. `--send` sends it from that host first. `--send --json` prints `{request, response,
+exitCode}` and opens nothing (`--open` opens it as well). With `--send` the exit status is curl's
+exit code for the same outcome. `--env NAME` substitutes a saved environment of that host.
+
+beaglectl parses nothing. Its own flags come first (and `--send`/`--json`/`--pretty`/`--open` may
+also come last, where curl's `--json`, which always takes a value, cannot be meant); `--` ends them.
+Everything else is sent verbatim, with the terminal's `callerToken`, as `http.request {args}` to
+the host's own daemon. The daemon parses it (`HttpCommandLine.ParseArgs`), sends it if asked, and
+asks the window to open the panel beside the caller through the window relay (`window.callRequested`
+`panel http`, the same path as `beaglectl editor open`). Without a window: `no-window`, unless
+the request was only being sent, in which case the reply carries the response and
+`panel: {opened: false, reason}`.
+
+MCP: `http_request` takes `args` (curl's arguments as an array, or `["curl", ...]` /
+`["wget", ...]`) or `url`, `method`, `headers`, `body`; `send: true` returns the response and
+opens nothing unless `open: true`.
+
+### What the importer takes
+
+curl: the URL (also `--url`), `-X`, `-H`, `-d`, `--data-raw`, `--data-binary`, `--data-urlencode`
+(repeated values joined with `&`), `--json`, `-F` and `--form-string` (text fields only), `-u`,
+`--oauth2-bearer`, `-A`, `-e`, `-b` (`name=value`), `-L`, `-k`, `-I`, `-G`, `-g`, `--compressed`,
+`-m`, `-f`, silent and verbose flags. Output flags (`-o`, `-O`, `-w`, `-D`, `-#`, `-N`,
+`--create-dirs`) are accepted and ignored: the panel shows the response. A URL is taken literally;
+the panel never globs.
+
+wget: the URL, `--method`, `--header`, `--body-data`/`--post-data`, `--user`/`--password`,
+`--no-check-certificate`, `-T`, `-U`, `-O`.
+
+Refused, with the reason: an unknown option, `@file` data or headers, file form fields, upload
+(`-T`), more than one URL, shell syntax in a pasted line, a recursive wget.
+
+## The panel
+
+The request side: method and URL, query-parameter and header tables, a body (raw, JSON,
+form-urlencoded or multipart text fields), auth (bearer, basic or API key), options (`-k`, `-L`,
+`--compressed`, `-f`, timeout), Send and Cancel. The response side: status, time, size, headers,
+and the body as collapsible JSON or raw text, with Copy body. `-k` is a warning on both sides.
+
+Copy as curl is formatted by the daemon (`CurlFormatter`) and round-trips through the importer. It
+redacts `Authorization`, `Cookie` and API-key values unless *include credentials* is ticked.
+
+The panel's binding persists the request **definition** only. A reload restores it and never
+re-sends it: the refill is a local `http:restore` that never reaches the wire.
+
+## Typed credentials are not persisted
+
+When a panel is recorded with its desktop (`desktop.recordAttachment`, in the daemon's
+`DesktopRpcHandler` and the GUI's `LayoutHandler` alike) and when a collection is saved
+(`HttpClientStore.SaveCollection`), `HttpCredentials.ForPersistence` blanks:
+
+- the `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `Api-Key` and
+  `X-Auth-Token` headers, and the header an API-key auth names;
+- the basic-auth password, the bearer token and the API key value (and typed values left in an
+  auth type that is not selected);
+- a password in the URL's userinfo (`https://user:pw@host`).
+
+A blanked field gets `redacted: true` and its name goes into `redactedFields`; a restored panel
+marks the fields and says which to re-enter. A value made only of `{{secret:NAME}}` /
+`{{var}}` references (with an optional scheme word such as `Bearer`) is kept verbatim. A collection
+save that blanked anything answers `redacted: [...]` and the panel says so; a save containing a
+held secret's VALUE is still refused. A panel's live state keeps what the user typed until they
+leave; only what is written down is blanked.
+
+## History, collections, environments
+
+History is the host's, in memory, 200 entries at most. Collections and environments are files on
+the session's host: `collections.json` and `environments.json` under `<data dir>/http-client/`
+(`BeagleTermPaths.HttpClientDirectory`), each `{ "version": 1, "items": [...] }`, written to a temp
+file and renamed into place. Limits: 4 MB per file, 100 collections of 500 requests, 50
+environments of 500 variables. A file that cannot be read is reported, and the next save moves it
+aside as `<name>.bad-<stamp>`.
+
+Environments substitute `{{var}}`. `{{secret:NAME}}` names a BeagleTerm secret; the host resolves
+it at send time, and its value is never written to a file, sent to the frontend or logged.
+
+## RPCs
+
+`http.request` (parse + send and/or open, for `beaglectl http` / MCP), `http.send`,
+`http.history`, `http.parse`, `http.format`, `http.collections.*`, `http.environments.*`. Cancel
+aborts `http.send` through `$/cancelRequest`. The window relays its panel's `http:*` messages to
+the session's host.

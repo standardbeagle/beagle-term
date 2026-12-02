@@ -3,6 +3,7 @@ import { test, expect } from '../fixtures/shared';
 import {
   waitForSession,
   resetAppState,
+  closeAllSessions,
   runCommand,
   textarea,
   executionOutput,
@@ -56,6 +57,12 @@ test.describe('slash commands from WSL session', () => {
     if (wslAvailable) distro = await getDefaultWslDistro();
     if (!wslAvailable || !distro) return;
 
+    // A fresh page restores every desktop the E2E daemons still hold, and resetAppState keeps the
+    // FIRST tab. With an earlier spec's local desktop left behind ("Second", from
+    // sidebar-interactions), that was the one kept: the WSL desktop was closed as an extra, the
+    // re-navigation below brought back the same layout, and /claude ran on the local shell.
+    // Start from none, so this page's only desktop is the WSL one it connects.
+    await closeAllSessions();
     wslContext = await browser.newContext();
     wslPage = await wslContext.newPage();
     try {

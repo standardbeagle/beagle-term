@@ -570,7 +570,7 @@
       onClose={() => overlayManager.closeViewer(overlay)}
       onResolvedPath={(path) => overlayManager.pinViewerPath(overlay, path)}
       onOpenUrl={(url) => { if (desktopId) void browserPanelStore.open(desktopId, url).catch(() => {}); }}
-      onOpenFile={(path) => overlayManager.openViewer(overlay, path, { ownerProcessId: overlay.viewerOwnerProcessId })}
+      onOpenFile={(path) => overlayManager.openViewer(overlay, path, { ownerProcessId: overlay.viewerOwnerProcessId, fromViewer: true })}
       onEdit={(path) => overlayManager.switchViewerToEditor(overlay, path)}
     />
     {/key}

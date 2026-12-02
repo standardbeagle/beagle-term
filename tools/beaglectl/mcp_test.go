@@ -68,7 +68,7 @@ func TestMCPHandshakeAndToolList(t *testing.T) {
 			t.Errorf("%v has no object schema", tool["name"])
 		}
 	}
-	for _, want := range []string{"terminal_list", "terminal_read", "terminal_send", "terminal_key", "terminal_wait", "terminal_kill", "run_command", "operation_wait"} {
+	for _, want := range []string{"terminal_list", "terminal_read", "terminal_send", "terminal_key", "terminal_wait", "terminal_kill", "run_command", "operation_wait", "checks_get", "check_report"} {
 		if !names[want] {
 			t.Errorf("missing tool %s", want)
 		}

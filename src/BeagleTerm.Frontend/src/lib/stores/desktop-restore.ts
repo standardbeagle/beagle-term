@@ -2182,6 +2182,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
         sessionKey: pr.sessionKey ?? conn.key
       }));
       exec.createDesktopPtyTerminal(processId, { command: current.command, args: current.args }, { sessionManagerId });
+      drawSafely(() => widgetPanelStore.bindSession(desktopId, processId, sessionManagerId));
+      drawSafely(() => taskStore.bindOwner(desktopId, processId, sessionManagerId));
       queueAgentsForProcess(desktopId, processId, sessionManagerId);
       flushSync();
     }).catch((err: Error) => {
@@ -2245,6 +2247,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
       }
       ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, sessionManagerId, connectionStatus: undefined }));
       flushSync();
+      // Widget panels and tasks owned by this tile were restored frozen (no session yet): re-point
+      // and thaw them, as a PowerShell tab's reconnect and a warm rebind do. Without it a panel
+      // opened beside a tile (`beaglectl http`) came back frozen and empty after every reload.
+      drawSafely(() => widgetPanelStore.bindSession(desktopId, processId, sessionManagerId));
+      drawSafely(() => taskStore.bindOwner(desktopId, processId, sessionManagerId));
+      drawSafely(() => flushSync());
       // A chat recorded against this tile is verified on this tile's host before the tile's own
       // liveness is known, so a tile that turns out dead on the same daemon cannot strand it.
       queueAgentsForProcess(desktopId, processId, sessionManagerId);

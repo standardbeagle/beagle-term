@@ -25,6 +25,21 @@ public sealed class StagedDeployShellTests : IDisposable
     private string Upload => Path.Combine(_home, Layout.UploadFileName(Token));
     private string Posix(string path) => path.Replace('\\', '/');
 
+    /// <summary>
+    /// A path inside the temp home as a shell word relative to <c>$HOME</c> — never as this process
+    /// spells it. On Windows the MSYS runtime converts <c>HOME</c> to its own form at startup
+    /// (<c>C:/…/_temp/x</c> becomes <c>/tmp/x</c> under Git's <c>usertemp</c> mount) but leaves an
+    /// argument alone, so a literal <c>C:/…</c> path both missed every comparison with a
+    /// <c>$HOME</c>-built one (the sweep removed this deploy's own upload) and reached GNU tar, which
+    /// reads <c>C:</c> as a remote host ("Cannot connect to C: resolve failed"). A real deploy hands
+    /// the script the host's own absolute path, which is what <c>$HOME</c> is there.
+    /// </summary>
+    private string InHome(string path) =>
+        "\"$HOME\"/" + PosixShell.Quote(Path.GetRelativePath(_home, path).Replace('\\', '/'));
+
+    /// <summary>The temp home as the shell sees it (what the script reports as <c>path=</c>).</summary>
+    private string ShellHome(string sh) => Run(sh, "printf '%s' \"$HOME\"");
+
     public void Dispose()
     {
         try { Directory.Delete(_home, recursive: true); } catch { /* best effort */ }
@@ -133,9 +148,10 @@ public sealed class StagedDeployShellTests : IDisposable
         Assert.Equal("space", report.FailedStage);
         Assert.Equal(requiredKb, report.NeedKb);
         Assert.True(report.FreeKb < requiredKb);
-        Assert.Equal(Posix(_home), report.Path);
+        var home = ShellHome(sh);
+        Assert.Equal(home, report.Path);
         var phrase = report.UserPhrase();
-        Assert.Contains("MB needed in " + Posix(_home), phrase);
+        Assert.Contains("MB needed in " + home, phrase);
         Assert.Contains("short by", phrase);
 
         Assert.Equal(before, Snapshot(Install));
@@ -149,7 +165,7 @@ public sealed class StagedDeployShellTests : IDisposable
         var sh = RequireShell();
         await WriteOldFdInstallAsync();
 
-        var output = Run(sh, StagedDeploy.PreflightScript(Layout, Token, 1L << 40, PosixShell.Quote(Posix(Upload))));
+        var output = Run(sh, StagedDeploy.PreflightScript(Layout, Token, 1L << 40, InHome(Upload)));
         var report = StagedDeploy.Parse(output);
         Skip.If(report.Warnings.Any(w => w.Contains("free space")), "df is not readable here");
 
@@ -190,7 +206,7 @@ public sealed class StagedDeployShellTests : IDisposable
         var otherInstance = MakeDir(RemoteHostLayout.For("dev").StagingDirName("dead"), old);
         var ownUpload = MakeFile(Layout.UploadFileName(Token), old);
 
-        Run(sh, StagedDeploy.PreflightScript(Layout, Token, 1, PosixShell.Quote(Posix(ownUpload))));
+        Run(sh, StagedDeploy.PreflightScript(Layout, Token, 1, InHome(ownUpload)));
 
         Assert.False(Directory.Exists(staleStaging));
         Assert.False(Directory.Exists(stalePrevious));
@@ -224,7 +240,7 @@ public sealed class StagedDeployShellTests : IDisposable
     {
         var sh = RequireShell();
         await WriteOldFdInstallAsync();
-        var sock = $"SOCK=\"{Posix(_home)}/run/s.sock\"; ";
+        var sock = "SOCK=\"$HOME/run/s.sock\"; ";
 
         var fd = Run(sh, sock + StagedDeploy.StartPreviousScript(Layout, useFd: true, "echo STARTED"));
         Assert.Contains("STARTED", fd);
@@ -286,12 +302,12 @@ public sealed class StagedDeployShellTests : IDisposable
 
     private string Prepare(bool useFd, string hash, long requiredKb = 1, string? dotnet = "dotnet") =>
         StagedDeploy.PrepareScript(new StagedDeploy.PrepareSpec(Layout, Token,
-            TarSetup: $"_TAR={PosixShell.Quote(Posix(Upload))} && [ -f \"$_TAR\" ]", RemoveTar: true,
+            TarSetup: $"_TAR={InHome(Upload)} && [ -f \"$_TAR\" ]", RemoveTar: true,
             UseFd: useFd, LocalHash: hash, RequiredKb: requiredKb, DotnetWord: useFd ? dotnet : null));
 
     private string Swap(bool useFd, bool removeUpload) =>
-        $"SOCK=\"{Posix(_home)}/run/s.sock\"; " +
-        StagedDeploy.SwapScript(Layout, Token, useFd, removeUpload ? PosixShell.Quote(Posix(Upload)) : null);
+        "SOCK=\"$HOME/run/s.sock\"; " +
+        StagedDeploy.SwapScript(Layout, Token, useFd, removeUpload ? InHome(Upload) : null);
 
     private async Task WriteOldFdInstallAsync()
     {

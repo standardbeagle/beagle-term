@@ -42,7 +42,8 @@ survive GUI reloads and reconnects but not a daemon restart.
 - `kind` is fixed once posted. A different kind needs a new id.
 - `placement`: `panel` (the default), `pinned`, `overlay`, `inline`. The strip above a terminal's
   output draws `pinned` (collapsed to a line) and `panel`. Overlay and inline placements are not
-  drawn yet.
+  drawn yet. An interview (`app: "beagle-interview/1"`) is the exception, whatever its placement:
+  see Apps below.
 - `state`: `fresh`, `stale` (the emitter is recomputing), `closed` (the owner exited; see below).
 
 | kind | required data | notes |
@@ -233,6 +234,21 @@ The window shows "not saved" for it rather than losing it silently.
   `surfaces.act` with the same frame actions and the same values the page sends (`round`, `sid`,
   `answers`), so beaglectl, the daemon and the needs-input attention path are unchanged. Drafts live
   in `interview-state.svelte.ts`, keyed by surface, so a desktop switch keeps a half-answered round.
+
+  **An interview opens in a popup, never in the pane.** Drawn in the strip it took a fixed-height
+  block of the agent's pane with its own scrollbar, and a second question's inputs ended up under
+  the terminal. The strip (terminal pane and /claude chat), the process's dock card and the Inbox now
+  carry a button instead (`InterviewChip`: "Questions · round 2 · 3 to answer" in the needs-you
+  accent, "Sent — waiting for the agent", "the agent is working", "summary to confirm"), and each
+  opens the one modal dialog the app shell mounts (`InterviewPopup`, state in
+  `stores/interview-popup.svelte.ts`). The Inbox row's button is Answer; its body (and a pending
+  row in Reviews) goes to the terminal and opens the popup. Esc, × and the backdrop close the popup
+  only — "not now": nothing is sent, the round keeps waiting, drafts stay. Dismiss in its header is
+  the old card's × (`surface:dismiss`); End interview stays inside it. Focus moves in, is trapped,
+  and returns to the button that opened it (or its rebuilt twin, `data-focus-key`). A new round
+  never opens the popup or takes focus: the button changes, and the daemon's needs-input lights
+  the tab and lists the row. The popup draws the card bare (`SurfaceCard bare`), so an interview
+  this build cannot draw natively shows its page there too. Other panels are drawn as before.
   An option `preview` is the one piece of agent HTML it draws: in a frame sandboxed without
   `allow-scripts` and a CSP allowing inline style and `data:` images only — never a shadow root in
   the window's own document, where an `onerror` attribute would run in the app.

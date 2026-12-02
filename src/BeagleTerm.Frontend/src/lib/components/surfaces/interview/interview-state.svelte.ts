@@ -13,14 +13,31 @@ export interface InterviewSession {
   round: number;
   drafts: Record<string, Draft>;
   timing: Timing;
-  /** The round whose answer this window sent, until the agent answers with a new round. */
+  /**
+   * The round whose answer this window sent, until the agent answers. Cleared whenever the agent
+   * shows different questions, not only a different round number: an interview the user closed and
+   * the agent then started again under the same surface id begins at round 1 once more, and keeping
+   * "round 1 was sent" locked the new questions behind "Sent. Waiting for the agent".
+   */
   sentRound: number;
+  /** Which interview's round this is: the title and question ids. A change starts the round clean. */
+  roundIdentity: string;
+  /** What the questions say. A change means the agent answered, so nothing is still awaited. */
+  content: string;
   summary: Record<string, string>;
   summaryNote: string;
 }
 
 /** A window open for days meets many interviews; it remembers the drafts of the most recent few. */
 export const MAX_SESSIONS = 32;
+
+function roundIdentityOf(data: InterviewData): string {
+  return JSON.stringify([data.title, data.questions.map((q) => q.id)]);
+}
+
+function contentOf(data: InterviewData): string {
+  return JSON.stringify([data.intro ?? null, data.questions.map((q) => [q.id, q.title])]);
+}
 
 function createInterviewState() {
   let sessions = $state<Record<string, InterviewSession>>({});
@@ -33,17 +50,29 @@ function createInterviewState() {
      */
     prepare(key: string, data: InterviewData, now = Date.now()): void {
       if (!sessions[key]) {
-        sessions[key] = { round: -1, drafts: {}, timing: newTiming(now), sentRound: 0, summary: {}, summaryNote: '' };
+        sessions[key] = {
+          round: -1, drafts: {}, timing: newTiming(now), sentRound: 0, summary: {}, summaryNote: '',
+          roundIdentity: '', content: ''
+        };
         recent = [...recent.filter((k) => k !== key), key];
         while (recent.length > MAX_SESSIONS) delete sessions[recent.shift()!];
       }
       const s = sessions[key];
-      if (s.round !== data.round) {
+      const identity = roundIdentityOf(data);
+      const content = contentOf(data);
+      if (s.round !== data.round || s.roundIdentity !== identity) {
         s.round = data.round;
+        s.roundIdentity = identity;
         s.drafts = {};
         s.timing = newTiming(now);
         s.summary = {};
         s.summaryNote = '';
+        s.sentRound = 0;
+      }
+      if (s.content !== content) {
+        // A first prepare records the content; only a later change is the agent answering.
+        if (s.content !== '') s.sentRound = 0;
+        s.content = content;
       }
       for (const q of data.questions) {
         if (!s.drafts[q.id]) s.drafts[q.id] = KIND_LOGIC[q.kind]?.init(q) ?? {};
