@@ -103,6 +103,9 @@ func startOperation(client *Client, cwd string, command []string, env map[string
 		// No job-control parent: under one, a stop of the command is honoured and waits for a resume
 		// that nobody sends to an operation, freezing the whole tree. Ignored by an older daemon.
 		"jobControl": false,
+		// A fact for the daemon's fleet decision (docs/features/fleet-allocation.md): this is a launched
+		// operation, so where the host has tman it runs under `tman run` with a kind the daemon infers.
+		"launch": "operation",
 	}
 	if cwd != "" {
 		params["cwd"] = cwd

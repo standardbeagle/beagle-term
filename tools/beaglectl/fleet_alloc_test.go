@@ -1,0 +1,121 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+const allocSnapshot = `{"rev":4,"at":1764590400000,"machines":[
+ {"name":"hub","role":"hub","reach":"local","state":"ok","host":"hub","os":"linux","surface":"native",
+  "queues":[{"name":"agents","budget":{"cores":4,"memMb":4096,"slots":4},"booked":{"cores":1,"memMb":1024,"slots":2},"free":{"cores":3,"memMb":3072,"slots":2},"waitingCount":1}]},
+ {"name":"buildhost3","role":"runner","reach":"ssh","state":"unreachable","error":"did not answer in time","host":"buildhost3","os":"linux","surface":"native","queues":[]}],
+ "allocations":[{"id":"fa-1","machine":"hub","queue":"agents","kind":"agent","state":"waiting","agentLabel":"lead","position":1,
+   "owner":{"host":"hub","processId":"p1","name":"claude"},"slots":1,"queuedAt":1764590390000,"source":"beagleterm","actions":["unreserve","cancel"]}]}`
+
+func TestFleetTop_ShowsMachinesQueuesAndAllocations(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.allocation": {allocSnapshot}}}
+	cli, out, errOut := newFleetCLI(f)
+	cli.now = func() time.Time { return time.UnixMilli(1764590400000) }
+	if code := cli.run([]string{"top"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	s := out.String()
+	for _, want := range []string{"agents 2/4 slots +1", "unreachable (did not answer in time)", "fa-1", "wait#1", "lead", "claude@hub 10s"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("top lacks %q:\n%s", want, s)
+		}
+	}
+}
+
+func TestFleetTop_Json_IsTheSnapshot(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.allocation": {allocSnapshot}}}
+	cli, out, _ := newFleetCLI(f)
+	if code := cli.run([]string{"top", "--json"}); code != 0 || !strings.Contains(out.String(), `"rev":4`) {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+}
+
+func TestFleetReserve_PassesFacts_AndWaitsInOneRequest(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "sess-1")
+	f := &fakeFleet{replies: map[string][]string{"fleet.reserve": {`{"allocation":{"id":"fa-2","machine":"hub","kind":"build","state":"held"}}`}}}
+	cli, out, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"reserve", "--kind", "build", "--cores", "4", "--mem", "2G", "--wait", "--timeout", "5m"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	p := f.callsOf("fleet.reserve")[0]
+	if p["kind"] != "build" || p["cores"] != float64(4) || p["memMb"] != float64(2048) || p["wait"] != true ||
+		p["waitMs"] != float64(300000) || p["agentSession"] != "sess-1" {
+		t.Fatalf("params %v", p)
+	}
+	if !strings.HasPrefix(out.String(), "fa-2\thub\theld") {
+		t.Fatalf("out %q", out)
+	}
+}
+
+func TestFleetReserve_StillWaitingAfterTheTimeout_Exits124(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.reserve": {`{"allocation":{"id":"fa-3","machine":"hub","kind":"test","state":"waiting"}}`}}}
+	cli, _, _ := newFleetCLI(f)
+	if code := cli.run([]string{"reserve", "--kind", "test", "--wait", "--timeout", "1s"}); code != 124 {
+		t.Fatalf("exit %d", code)
+	}
+}
+
+func TestFleetCancel_SomeoneElses_PrintsTheDaemonsRefusal(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.cancel": {"!not-yours"}}}
+	cli, _, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"cancel", "fa-9"}); code != 1 || !strings.Contains(errOut.String(), "not-yours") {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+}
+
+func TestParseMemMb(t *testing.T) {
+	for in, want := range map[string]int64{"512": 512, "512M": 512, "512mb": 512, "2G": 2048, "1.5g": 1536} {
+		if got, err := parseMemMb(in); err != nil || got != want {
+			t.Errorf("parseMemMb(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	if _, err := parseMemMb("lots"); err == nil {
+		t.Error("lots parsed")
+	}
+}
+
+func TestFleetHooks_ReserveBeforeASubagent_ReleaseWhenOneStops(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("LocalAppData", dir)
+	t.Setenv("BEAGLE_FLEET_SUBAGENT_WAIT", "2m")
+	f := &fakeFleet{replies: map[string][]string{"fleet.reserve": {
+		`{"allocation":{"id":"fa-a","machine":"hub","kind":"subagent","state":"held"}}`,
+		`{"allocation":{"id":"fa-b","machine":"hub","kind":"subagent","state":"held"}}`,
+	}}}
+	cli, _, _ := newFleetCLI(f)
+	pre := `{"session_id":"s1","tool_name":"Agent","tool_use_id":"t1","tool_input":{"description":"look around","subagent_type":"Explore"}}`
+	if cli.hook("pre-agent", strings.NewReader(pre)) != 0 || cli.hook("pre-agent", strings.NewReader(pre)) != 0 {
+		t.Fatal("a hook exited nonzero")
+	}
+	p := f.callsOf("fleet.reserve")[0]
+	if p["kind"] != "subagent" || p["agentSession"] != "s1" || p["agentLabel"] != "Explore" || p["waitMs"] != float64(120000) {
+		t.Fatalf("params %v", p)
+	}
+	cli.hook("subagent-stop", strings.NewReader(`{"session_id":"s1","agent_id":"a1","agent_type":"Explore"}`))
+	un := f.callsOf("fleet.unreserve")
+	if len(un) != 1 || un[0]["allocationId"] != "fa-a" {
+		t.Fatalf("unreserve %v", un)
+	}
+	// A bad session id, or garbage on stdin, does nothing and never blocks.
+	if cli.hook("pre-agent", strings.NewReader(`{"session_id":"../x"}`)) != 0 || cli.hook("pre-agent", strings.NewReader("nope")) != 0 {
+		t.Fatal("a hook exited nonzero")
+	}
+	if len(f.callsOf("fleet.reserve")) != 2 {
+		t.Fatal("reserved for a bad session")
+	}
+}
+
+func TestFleetHook_OffUnlessOptedIn(t *testing.T) {
+	t.Setenv("BEAGLE_FLEET_SUBAGENTS", "")
+	if fleetHook([]string{"pre-agent"}) != 0 || fleetHooksEnabled() {
+		t.Fatal("hooks acted without BEAGLE_FLEET_SUBAGENTS")
+	}
+}

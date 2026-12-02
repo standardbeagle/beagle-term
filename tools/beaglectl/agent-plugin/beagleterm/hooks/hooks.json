@@ -1,0 +1,19 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          { "type": "command", "command": "beaglectl fleet hook pre-agent", "timeout": 900 }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "beaglectl fleet hook subagent-stop", "timeout": 30 }
+        ]
+      }
+    ]
+  }
+}
