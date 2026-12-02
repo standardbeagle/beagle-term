@@ -340,11 +340,12 @@ for (const host of [localHost, wslHost, sshHost]) {
       // Unsaved changes: Esc asks first, and declining keeps the editor and the draft.
       await page.keyboard.press('Control+A');
       await page.keyboard.type('keys-saved-by-ctrl-s');
-      const asked = page.waitForEvent('dialog');
+      // confirm() blocks the page, so keyboard.press does not return until the dialog is answered:
+      // answer it from a handler registered first, never after awaiting the press.
+      let asked: string | null = null;
+      page.once('dialog', (d) => { asked = d.message(); void d.dismiss(); });
       await page.keyboard.press('Escape');
-      const dialog = await asked;
-      expect(dialog.message()).toBe('You have unsaved changes. Close anyway?');
-      await dialog.dismiss();
+      expect(asked).toBe('You have unsaved changes. Close anyway?');
       await expect(fileEditor(page)).toBeVisible();
       await expect(modifiedIndicator(page)).toHaveCount(1);
       await page.keyboard.press('Control+S');
@@ -353,9 +354,11 @@ for (const host of [localHost, wslHost, sshHost]) {
         .poll(() => host.read(file)?.toString('utf8').trim(), { timeout: 15_000 })
         .toBe('keys-saved-by-ctrl-s');
 
-      // Clean buffer: Esc closes without asking (an unexpected dialog would fail the test).
-      const unexpected = (d: { message(): string }) => { throw new Error(`unexpected dialog: ${d.message()}`); };
-      page.on('dialog', unexpected);
+      // Clean buffer: Esc closes without asking. Any dialog is recorded and dismissed (an
+      // unanswered one would block the page), then fails the test below.
+      const unexpected: string[] = [];
+      const record = (d: { message(): string; dismiss(): Promise<void> }) => { unexpected.push(d.message()); void d.dismiss(); };
+      page.on('dialog', record);
       try {
         await page.keyboard.press('Escape');
         await expect(fileEditor(page)).toHaveCount(0, { timeout: 10_000 });
@@ -366,8 +369,9 @@ for (const host of [localHost, wslHost, sshHost]) {
         await page.keyboard.press('Control+Q');
         await expect(fileEditor(page)).toHaveCount(0, { timeout: 10_000 });
       } finally {
-        page.off('dialog', unexpected);
+        page.off('dialog', record);
       }
+      expect(unexpected).toEqual([]);
     });
 
     test('edit: a save over a file changed on the host is refused and keeps the draft', async () => {
