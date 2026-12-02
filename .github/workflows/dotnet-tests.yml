@@ -3,7 +3,12 @@ name: .NET Tests
 # Runs the xUnit suite on every PR and push to main. Integration tests that need
 # WSL / SSH-Docker / a live remote are written as [SkippableFact] + Skip.If(...), so
 # on a runner without those fixtures they report as skipped (visible), not passed.
-# Category=Live tests (which hit real external services) are excluded here.
+# Category=Live tests (which hit real external services) are excluded here, and so are the
+# Category=Perf measurement probes (tests/BeagleTerm.Tests/Perf), as in `tman test` and
+# `tman gate`: they print numbers and assert no budget, so a pass proves nothing the tests here
+# do not, and a measurement taken beside thousands of parallel tests on a shared runner measures
+# the runner. Under that load CommandPathLatencyProbe's fixed 30s waits ran out (it passes 20/20
+# run on its own on the same machine). Run them deliberately: `tman perf`.
 
 on:
   push:
@@ -86,7 +91,7 @@ jobs:
           dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
           -c Debug
           -p:SkipFrontend=true
-          --filter "Category!=Live"
+          --filter "Category!=Live&Category!=Perf"
           --blame-hang-timeout 4m --blame-hang-dump-type none
           --logger "trx;LogFileName=test-results.trx"
           --results-directory ${{ github.workspace }}/test-results
