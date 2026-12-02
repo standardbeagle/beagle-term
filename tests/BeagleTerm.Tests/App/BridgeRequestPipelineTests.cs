@@ -55,6 +55,21 @@ public sealed class BridgeRequestPipelineTests
         Assert.False(sent[1].Payload.TryGetProperty("sessionManagerId", out _));
     }
 
+    // A PTY tile's manager is registered by sm:connect with no PowerShell session context; an http
+    // panel bound to it must reach that host. An id nobody registered is never sent locally instead.
+    [Fact]
+    public async Task TryKnownBridge_RoutesARegisteredManager_AndRefusesAnUnknownOne()
+    {
+        var registry = new SessionTransportRegistry();
+        registry.Register("sm-tile", new LocalTransportConfig());
+        var bridge = new ThrowingBridge();
+        var routes = new SessionManagerBridgeResolver(new Manager(bridge), null, registry);
+
+        Assert.Same(bridge, await routes.TryKnownBridgeAsync("sm-tile"));
+        Assert.Null(await routes.TryKnownBridgeAsync("sm-nobody"));
+        Assert.Null(await routes.TryKnownBridgeAsync(""));
+    }
+
     [Fact]
     public async Task BridgeThatThrows_IsAnsweredOnTheRequestsChannel_NotLeftToTheCatchAll()
     {

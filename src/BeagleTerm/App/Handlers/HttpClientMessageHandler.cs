@@ -32,8 +32,18 @@ internal sealed class HttpClientMessageHandler : IMessageHandler
     private readonly MessageSender _sender;
     private readonly Func<string?, Task<ISessionBridge?>> _resolveBridge;
 
-    public HttpClientMessageHandler(MessageSender sender, SessionContextManager sessionContextManager)
-        : this(sender, id => SessionContextResolution.ResolveBridgeAsync(sessionContextManager, id)) { }
+    /// <param name="routes">
+    /// The session-manager routes. A panel is bound to the session manager of the terminal it was
+    /// opened beside, and a desktop PTY tile's manager is registered there (by <c>sm:connect</c>) but
+    /// has no PowerShell session context: without this a panel opened by <c>beaglectl http</c> from a
+    /// tile answered every Send with "not connected". Only a KNOWN manager is routed; an unknown id
+    /// is still refused rather than sent from the local host.
+    /// </param>
+    public HttpClientMessageHandler(MessageSender sender, SessionContextManager sessionContextManager,
+        SessionManagerBridgeResolver routes)
+        : this(sender, async id =>
+            await SessionContextResolution.ResolveBridgeAsync(sessionContextManager, id).ConfigureAwait(false)
+            ?? (id is null ? null : await routes.TryKnownBridgeAsync(id).ConfigureAwait(false))) { }
 
     internal HttpClientMessageHandler(MessageSender sender, Func<string?, Task<ISessionBridge?>> resolveBridge)
     {

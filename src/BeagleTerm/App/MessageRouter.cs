@@ -293,7 +293,7 @@ public sealed class MessageRouter : IDisposable
 
             new PasteImageHandler(_dispatcher.Sender, _services.SessionContextManager),
             new CodeIntelMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
-            new HttpClientMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+            new HttpClientMessageHandler(_dispatcher.Sender, _services.SessionContextManager, runtimeResolver),
 
             new NotificationHandler(_dispatcher.Sender, _services.NotificationService),
 
