@@ -76,11 +76,11 @@
       },
       "PsBash.Core": {
         "type": "Direct",
-        "requested": "[0.15.6, )",
-        "resolved": "0.15.6",
-        "contentHash": "lieyD4okrviDrAVGy8cmPZKVGqLdvP3cVJ/NSX7vpp0+2mzeoWTWEvneytUurPlsHk2Rbaf/ymvouxtn52Ippg==",
+        "requested": "[0.15.7, )",
+        "resolved": "0.15.7",
+        "contentHash": "zh5vxcrU1AWqJeqyt/VeF3r9LNv9IRyH/BtD4et7Gfi3UEKr1dOgi5EghBYaNunwWWD0vdbpxjZRZ255hD5dUw==",
         "dependencies": {
-          "PsBash.Transpiler": "0.15.6"
+          "PsBash.Transpiler": "0.15.7"
         }
       },
       "Humanizer.Core": {
@@ -334,8 +334,8 @@
       },
       "PsBash.Transpiler": {
         "type": "Transitive",
-        "resolved": "0.15.6",
-        "contentHash": "UjJlXGaMa3zC81LGworLl474IcrS6z1Q6WeBQ9AFfZGtSkkOFGQKYV6PkzDv+6UBnpH3x2D4dwrryz3oFfpWpg==",
+        "resolved": "0.15.7",
+        "contentHash": "Pn69hy3WMO6W1z8pIRq77qO9lZ+Jwbupo5XTGikhD1FLfdH3AxYkKD1PWYq/BpExRFCjbvH12j3ie7PGcGEgrQ==",
         "dependencies": {
           "Parlot": "1.5.7"
         }
