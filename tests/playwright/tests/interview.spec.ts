@@ -198,8 +198,17 @@ test.describe('interview', () => {
       await tabs(page).nth(otherTab).click();
       await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });
       await expect(page.locator(`${active} [data-testid="surface-iv-${token}"]`)).toHaveCount(0);
+      // Back on the asking desktop BEFORE typing, as every other switch here waits. Typed during
+      // the switch, the line went to no terminal: the asker's screen ends at `interview done`'s
+      // answer and a bare prompt, and the page waited 30s for a close that was never run.
       await tabs(page).nth(askTab).click();
-      await typeIn(page, terminals(page).last(), `& $bc interview close iv-${token}`);
+      await expect(tabs(page).nth(askTab)).toHaveClass(/active/, { timeout: 10_000 });
+      await expect(asker).toBeVisible({ timeout: 10_000 });
+      await typeIn(page, asker, `& $bc interview close iv-${token}`);
+      // Whitespace dropped: the tile is narrow, and the echoed line may wrap anywhere.
+      await expect.poll(async () => (await screens(page)).replace(/\s+/g, ''),
+        { timeout: 15_000, message: 'the close command never reached the asking tile' })
+        .toContain(`interviewcloseiv-${token}`);
       await expect(page.locator(`${active} [data-testid="surface-iv-${token}"]`)).toHaveCount(0, { timeout: 30_000 });
     } catch (error) {
       const seen = await screens(page).catch(() => '');
