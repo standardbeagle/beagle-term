@@ -228,16 +228,24 @@ test.describe('interview', () => {
       // The page is told the agent has them.
       await expect(frame.getByText(/working on your answers/i)).toBeVisible({ timeout: 15_000 });
 
-      // ---- the next round re-renders the same page: the summary, confirmed -------------------
+      // ---- closed while the agent works: the popup is modal, over the terminal it types into ----
+      await popup.getByTestId('interview-popup-close').click();
+      await expect(popup).toHaveCount(0);
+      await expect(chip).toHaveAttribute('data-tone', 'waiting');
+
+      // ---- the next round changes the button, never opens the popup; the summary, confirmed -----
       await typeIn(page, asker, `Get-Content ${psQuote(summary)} -Raw | & $bc interview summary iv-${token} `
         + `--summary - --wait 120 | Set-Content ${psQuote(out2)}`);
+      await expect(chip).toContainText('summary to confirm', { timeout: 30_000 });
+      await expect(popup, 'a new round opened the popup by itself').toHaveCount(0);
+      await chip.click();
       const looksRight = frame.getByRole('button', { name: 'Looks right' });
       await expect(looksRight).toBeVisible({ timeout: 30_000 });
       await looksRight.click();
       await expect.poll(() => readJson(out2)?.status, { timeout: 60_000, message: 'the confirmation never came back' })
         .toBe('confirmed');
 
-      // ---- closed while the agent works (the popup is over the terminal); the agent finishes ----
+      // ---- closed again; the agent finishes ------------------------------------------------------
       await popup.getByTestId('interview-popup-close').click();
       await expect(popup).toHaveCount(0);
       await typeIn(page, asker, `& $bc interview done --id iv-${token} 'done-${token}'`);
