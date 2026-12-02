@@ -2,6 +2,8 @@
 
 Agents share some machines: two runs of the Windows E2E suite on one box break each other. A
 **lease** is a turn on such a machine. Linux build runners are booked by `fleet-run`, not here.
+What every machine's tman runs, and the agent slots BeagleTerm takes, are in
+[fleet-allocation.md](fleet-allocation.md); a lease is one kind of allocation there.
 
 | Piece | Where |
 |---|---|
