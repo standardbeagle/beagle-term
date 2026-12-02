@@ -7,8 +7,11 @@ namespace BeagleTerm.SessionServer.Capabilities.Http;
 /// <summary>An answer from the store: what it holds, and what it could not read (never fatal).</summary>
 internal sealed record HttpStoreList<T>(IReadOnlyList<T> Items, string? Problem);
 
-/// <summary>Why a save or delete was refused, as an allowlisted message; null on success.</summary>
-internal sealed record HttpStoreOutcome(string? Error, string? Preserved = null)
+/// <summary>
+/// Why a save or delete was refused, as an allowlisted message; null on success. <c>Redacted</c> names
+/// the typed credentials a saved collection had blanked (<c>"&lt;request&gt;: Authorization header"</c>).
+/// </summary>
+internal sealed record HttpStoreOutcome(string? Error, string? Preserved = null, IReadOnlyList<string>? Redacted = null)
 {
     public static readonly HttpStoreOutcome Ok = new((string?)null);
 }
@@ -84,11 +87,20 @@ internal sealed class HttpClientStore
         }
         if (AnyString(JsonSerializer.SerializeToElement(collection, Json), _containsSecretValue))
             return new("This collection contains a secret's value; refer to it as {{secret:NAME}} instead");
+        // A typed credential is never written to the file: blanked and marked, and the caller is told
+        // which (HttpCredentials is the one rule; a {{secret:NAME}} reference is kept).
+        var redacted = new List<string>();
         var withIds = collection with
         {
-            Items = collection.Items.Select(i => string.IsNullOrEmpty(i.Id) ? i with { Id = Guid.NewGuid().ToString("N") } : i).ToList(),
+            Items = collection.Items.Select(i =>
+            {
+                var safe = HttpCredentials.ForPersistence(i.Request);
+                foreach (var field in safe.RedactedFields ?? []) redacted.Add($"{i.Name}: {field}");
+                return (string.IsNullOrEmpty(i.Id) ? i with { Id = Guid.NewGuid().ToString("N") } : i) with { Request = safe };
+            }).ToList(),
         };
-        return Upsert(CollectionsFile, withIds, c => c.Name, MaxCollections);
+        var outcome = Upsert(CollectionsFile, withIds, c => c.Name, MaxCollections);
+        return outcome.Error is null && redacted.Count > 0 ? outcome with { Redacted = redacted } : outcome;
     }
 
     public HttpStoreOutcome SaveEnvironment(HttpEnvironment environment)

@@ -6,7 +6,7 @@ namespace BeagleTerm.SessionServer.Capabilities.Http;
 /// <summary>
 /// A request as a curl command line — "Copy as curl". For a request in the parser's canonical form
 /// (enabled rows only; no Content-Type header beside a raw body; basic, bearer or no auth)
-/// <c>HttpCommandLine.Decide(Format(r, includeCredentials: true)).Request</c> equals <c>r</c>; the
+/// <c>HttpCommandLine.Parse(Format(r, includeCredentials: true)).Request</c> equals <c>r</c>; the
 /// round trip is property-tested. Disabled rows are left out (curl has no off switch), and API-key
 /// auth becomes the header or query parameter it is sent as.
 ///
@@ -20,14 +20,8 @@ internal static class CurlFormatter
 {
     internal const string Redacted = "REDACTED";
 
-    private static readonly HashSet<string> SensitiveHeaders = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Authorization", "Proxy-Authorization", "Cookie", "Set-Cookie", "X-Api-Key", "Api-Key", "X-Auth-Token",
-    };
-
-    public static bool IsSensitiveHeader(string name, HttpAuthSpec? auth = null) =>
-        SensitiveHeaders.Contains(name)
-        || (auth is { Type: HttpAuthTypes.ApiKey } && string.Equals(auth.KeyName, name, StringComparison.OrdinalIgnoreCase));
+    /// <summary>Which headers are credentials is <see cref="HttpCredentials"/>'s rule, shared with persistence.</summary>
+    public static bool IsSensitiveHeader(string name, HttpAuthSpec? auth = null) => HttpCredentials.IsSensitiveHeader(name, auth);
 
     /// <summary>The value as shown when credentials are withheld; a secret reference stays itself.</summary>
     public static string RedactValue(string? value) =>
