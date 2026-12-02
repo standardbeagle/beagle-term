@@ -47,7 +47,11 @@ const isolatedRuntimeEnvironment = {
   // writing desktops and migrations into the runner's real database — the half-measure
   // scripts/start-backend.ps1 -IsolatedRuntime exists to prevent; this is the same value it
   // sets, so a CI-started and a hand-started backend-e2e drive one database, not two.
-  BEAGLETERM_INSTANCE: 'e2e',
+  // applyLane() above has put the run's instance in BEAGLE_E2E_INSTANCE (`e2e` unless the caller
+  // named one), and the specs' own daemon/host lookups read the same variable — so a run that
+  // names its own instance (CI on a shared box: .github/workflows/e2e.yml) is one whole stack
+  // apart from a backend-e2e or dev backend running beside it, not half of one.
+  BEAGLETERM_INSTANCE: process.env.BEAGLE_E2E_INSTANCE || 'e2e',
   // SocketPathBuilder uses UID as its per-user fallback namespace. A run-specific
   // value prevents the test app from reconnecting to a developer's persistent
   // local SessionServer while still exercising the real daemon discovery path.
