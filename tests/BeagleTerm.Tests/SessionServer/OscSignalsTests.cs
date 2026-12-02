@@ -301,14 +301,18 @@ public class OscSignalsTests
             .Select(l => JsonDocument.Parse(l).RootElement.Clone())
             .Where(e => e.TryGetProperty("method", out var m) && m.GetString() == method).ToList();
 
-    /// <summary>Polls the publisher until <paramref name="method"/> has been sent <paramref name="count"/> times (bounded).</summary>
-    private static async Task<List<JsonElement>> PollUntil(ActivityPublisher pub, MemoryStream sink, string method, int count)
+    /// <summary>
+    /// Polls the publisher until <paramref name="method"/> has been sent <paramref name="count"/> times and,
+    /// when given, the latest one satisfies <paramref name="last"/> (bounded).
+    /// </summary>
+    private static async Task<List<JsonElement>> PollUntil(ActivityPublisher pub, MemoryStream sink, string method, int count,
+        Func<JsonElement, bool>? last = null)
     {
         for (var i = 0; i < 300; i++)
         {
             pub.Poll(DateTime.UtcNow);
             var s = Sent(sink, method);
-            if (s.Count >= count) return s;
+            if (s.Count >= count && (last is null || last(s[^1]))) return s;
             await Task.Delay(10);
         }
         return Sent(sink, method);
@@ -400,7 +404,11 @@ public class OscSignalsTests
         var (pub, pty, sink, _) = Rig("bash"); // no classifier rule: this is the program talking, not a guess
         pty.Feed(Osc("1337;BeagleStatus=compiling 3/10") + Osc("9;4;1;30"));
 
-        var sent = await PollUntil(pub, sink, "process.activity", 1);
+        // The two sequences are parsed one after the other on the read loop, and a tick can land
+        // between them: a first push may carry the status alone, and the progress follows on the next
+        // (a changed surface is pushed again). What is asserted is where the pushes settle.
+        var sent = await PollUntil(pub, sink, "process.activity", 1,
+            e => e.GetProperty("params").TryGetProperty("progress", out _));
         var p = sent[^1].GetProperty("params");
         Assert.Equal("compiling 3/10", p.GetProperty("status").GetString());
         Assert.Equal(30, p.GetProperty("progress").GetInt32());

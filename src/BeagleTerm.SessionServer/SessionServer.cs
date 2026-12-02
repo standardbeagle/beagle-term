@@ -128,6 +128,12 @@ public sealed class SessionServer : IAsyncDisposable
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
     private readonly DesktopRpcHandler _desktopHandler;
+    /// <summary>
+    /// The desktops database's store: one connection held open for the daemon's life, closed in
+    /// <see cref="DisposeAsync"/>. Left open, Windows keeps <c>desktops.db</c> locked after dispose, so a
+    /// test daemon's private state directory could not be removed.
+    /// </summary>
+    private readonly SessionStore _desktopStore;
     private readonly MessageRpcHandler _messageHandler;
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
     private readonly SmRpcHandler _smHandler;
@@ -234,8 +240,8 @@ public sealed class SessionServer : IAsyncDisposable
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
-        _desktopHandler = new DesktopRpcHandler(new LayoutService(new SessionStore(Path.Combine(
-            isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db")), msg => ServerLog.Log(msg), keepsAWindowTab: false));
+        _desktopStore = new SessionStore(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
+        _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve, archive: OpenReviewArchive(_isolatedStateRoot));
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
@@ -317,8 +323,8 @@ public sealed class SessionServer : IAsyncDisposable
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
-        _desktopHandler = new DesktopRpcHandler(new LayoutService(new SessionStore(Path.Combine(
-            _isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db")), msg => ServerLog.Log(msg), keepsAWindowTab: false));
+        _desktopStore = new SessionStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
+        _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve, archive: OpenReviewArchive(_isolatedStateRoot));
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
@@ -1695,6 +1701,8 @@ public sealed class SessionServer : IAsyncDisposable
         {
             try { await _transcripts.DisposeAsync(); } catch { }
         }
+        // After every handler: the desktop handler's last writes go through this connection.
+        RunDisposeStep("desktop-store", _desktopStore.Dispose);
         if (_isolatedStateRoot is not null)
         {
             try { if (Directory.Exists(_isolatedStateRoot)) Directory.Delete(_isolatedStateRoot, recursive: true); }
