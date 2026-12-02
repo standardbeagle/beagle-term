@@ -64,6 +64,9 @@ internal sealed class CheckStore
                 _running.Remove(oldest.Id);
                 oldest.State = CheckStates.Cancelled;
                 oldest.EndedAt = Now;
+                // It ended as far as this store can tell: kept in the history like any other end.
+                _finished.Add(oldest);
+                TrimLocked();
                 lost = oldest.Copy();
                 ServerLog.Log($"check store full ({MaxRunning} running): dropped {oldest.Id}");
             }

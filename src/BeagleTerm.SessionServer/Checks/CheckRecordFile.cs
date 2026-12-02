@@ -46,6 +46,8 @@ internal sealed class CheckRecordFile(string path)
             if (!info.Exists) return [];
             if (info.Length > MaxBytes) { ServerLog.Log($"checks: {path} is over {MaxBytes} bytes; ignored"); return []; }
             var doc = JsonSerializer.Deserialize<Doc>(File.ReadAllText(path), Json);
+            // A record another build wrote in a shape this one does not know is not guessed at.
+            if (doc is not null && doc.Version != Version) { ServerLog.Log($"checks: {path} is version {doc.Version}; ignored"); return []; }
             var runs = new List<CheckRun>();
             foreach (var e in doc?.Runs ?? [])
             {
