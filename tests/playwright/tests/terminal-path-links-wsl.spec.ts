@@ -16,7 +16,7 @@ import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import {
-  waitForSession, resetAppState, textarea, xtermContainer, focusXterm,
+  waitForSession, resetAppState, closeAllSessions, textarea, xtermContainer, focusXterm,
   checkWslFixture, checkWslSessionServer, getDefaultWslDistro, isWindows,
 } from '../fixtures';
 
@@ -61,6 +61,11 @@ test.describe('terminal path links (WSL)', () => {
     const distro = await getDefaultWslDistro();
     if (!distro) { reason = 'no WSL distro'; return; }
     if (!(await checkWslSessionServer())) { reason = 'WSL session server not deployed'; return; }
+    // A fresh page restores every desktop the E2E daemons still hold, and resetAppState keeps the
+    // FIRST tab: with a local Desktop 1 left by earlier specs it closed this WSL desktop ("Closed
+    // \"Desktop 2\"") and `/x sh` ran on Windows ("'sh' was not found on the host's PATH").
+    // Start from none, so this page's only desktop is the WSL one it connects.
+    await closeAllSessions();
     context = await browser.newContext();
     page = await context.newPage();
     await waitForSession(page, `/?auto-session=${encodeURIComponent(`wsl://${distro}`)}`);
