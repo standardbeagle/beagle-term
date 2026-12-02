@@ -150,6 +150,13 @@ test.describe('http client', () => {
     expect(last.auth).toBe(`Bearer typed-${token}`);
     expect(last.ua ?? '').not.toMatch(/^curl\//);
 
+    // ---- --send --json sends from the terminal's host and opens nothing ---------------------
+    await typeIn(page, term, `& $bc http --send --json -H 'X-Probe: json' ${url} | Out-Null; "sent=$LASTEXITCODE"`);
+    await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'beaglectl http --send --json failed' }).toMatch(/sent=0/);
+    expect(hits).toBe(3);
+    expect(last.probe).toBe('json');
+    await expect(panelWidget(page)).toHaveCount(1);
+
     // ---- what is persisted: the definition, with the typed token blanked ---------------------
     await waitForLayoutPersisted(page, (desktops) => desktops.some((d) =>
       (d.attachments ?? []).some((a) => a.kind === 'widget' && JSON.stringify(a).includes('two'))));
@@ -168,7 +175,7 @@ test.describe('http client', () => {
     await expect(await headerValue(restored, 1)).toHaveValue('');
     await expect(restored.getByTestId('http-response')).toHaveCount(0);
     await page.waitForTimeout(2_000);
-    expect(hits).toBe(2);
+    expect(hits).toBe(3);
 
     // ---- re-enter it and send from the restored panel ----------------------------------------
     const auth = await headerValue(restored, 1);
@@ -176,19 +183,9 @@ test.describe('http client', () => {
     await expect(restored.getByTestId('http-send')).toBeEnabled({ timeout: 30_000 });
     await restored.getByTestId('http-send').click();
     await expect(restored.getByTestId('http-response-body')).toContainText('two', { timeout: 30_000 });
-    expect(hits).toBe(3);
+    expect(hits).toBe(4);
     expect(last.auth).toBe(`Bearer again-${token}`);
     await expect(restored.getByTestId('http-redacted')).toHaveCount(0);
-
-    // ---- --send --json sends from the terminal's host and opens nothing ---------------------
-    const term2 = terminals(page).first();
-    await expect(term2).toBeVisible({ timeout: 30_000 });
-    await typeIn(page, term2,
-      `& (Join-Path ([IO.Path]::GetTempPath()) 'beaglectl-${token}.exe') http --send --json -H 'X-Probe: json' ${url} | Out-Null; "sent=$LASTEXITCODE"`);
-    await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'beaglectl http --send --json failed' }).toMatch(/sent=0/);
-    expect(hits).toBe(4);
-    expect(last.probe).toBe('json');
-    await expect(panelWidget(page)).toHaveCount(1);
 
     // ---- the other desktop shows none of it ----------------------------------------------------
     await tabs(page).nth(otherTab).click();
