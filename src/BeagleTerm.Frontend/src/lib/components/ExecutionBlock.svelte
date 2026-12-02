@@ -10,6 +10,8 @@
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { titleWorthShowing } from '$lib/utils/terminal-context';
   import { groupOutputs } from './output-groups';
+  import { loadHttpRequestWidget } from './lazy-components';
+  import { describeLoadError } from '$lib/utils/lazy-module';
 
   let copyLabel = $state('Copy');
 
@@ -242,6 +244,17 @@
           <OutputBlock block={group.block.block} />
         {:else if group.type === 'objects'}
           <ObjectTable objects={group.objects} sessionManagerId={execution.sessionManagerId} viewKey={`${execution.id}:${group.key}`} />
+        {:else if group.type === 'http'}
+          {#await loadHttpRequestWidget() then { default: HttpRequestWidget }}
+            <HttpRequestWidget
+              data={group.object.properties}
+              sessionManagerId={execution.sessionManagerId ?? execution.sessionId}
+              onPopOut={(data) => void import('$lib/stores/http-panel').then((m) =>
+                m.popOutHttpPanel(data, execution.sessionManagerId ?? execution.sessionId))}
+            />
+          {:catch error}
+            <div class="error-message">Could not load the HTTP client: {describeLoadError(error)}</div>
+          {/await}
         {:else if group.type === 'error'}
           <div class="error-message">{group.message}</div>
         {:else if group.type === 'info'}

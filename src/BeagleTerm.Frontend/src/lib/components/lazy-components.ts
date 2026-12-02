@@ -17,3 +17,5 @@ export const loadFileEditor = lazyModule(() => import('./FileEditor.svelte'));
 export const loadTreeViewer = lazyModule(() => import('./viewers/TreeViewer.svelte'));
 /** marked + KaTeX + DOMPurify: loaded the first time a Markdown file is viewed. */
 export const loadMarkdownViewer = lazyModule(() => import('./viewers/MarkdownViewer.svelte'));
+/** The HTTP client widget under a typed curl/wget: loaded the first time one renders. */
+export const loadHttpRequestWidget = lazyModule(() => import('./widgets/HttpRequestWidget.svelte'));

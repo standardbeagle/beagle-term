@@ -19,6 +19,7 @@ import type { TerminalOutput, ObjectData } from '$lib/types';
 export type OutputGroup = { key: string } & (
   | { type: 'text'; block: TerminalOutput & { type: 'text' } }
   | { type: 'objects'; objects: ObjectData[] }
+  | { type: 'http'; object: ObjectData }
   | { type: 'error'; message: string }
   | { type: 'info'; message: string }
   | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
@@ -59,7 +60,11 @@ export function groupOutputs(outputs: readonly TerminalOutput[]): OutputGroup[] 
   }
 
   for (const output of outputs) {
-    if (output.type === 'object') {
+    if (output.type === 'object' && output.data.widget === 'httpRequest') {
+      // A typed curl the daemon sent itself: the HTTP client widget, never a row of a table.
+      flushObjects();
+      groups.push({ key: keyOf(output, 'http'), type: 'http', object: output.data });
+    } else if (output.type === 'object') {
       // One table per run of one kind and one shape. Rows without columns (a PSCustomObject, a hashtable) used to be
       // a group EACH, so 5,000 of them were 5,000 ObjectTables, each with its own subscriptions and row actions.
       const shape = `${output.data.kind}|${output.data.columns?.length ? 'table' : 'list'}`;

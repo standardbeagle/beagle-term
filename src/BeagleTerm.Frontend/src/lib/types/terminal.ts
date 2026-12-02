@@ -117,6 +117,7 @@ export type WidgetKind =
   | 'gitBisect'
   | 'gitConflict'
   | 'apiResponse'
+  | 'httpRequest'
   | 'dbResultGrid'
   | 'fileGrid'
   | 'processGrid'
