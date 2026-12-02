@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, runCommand, textarea, fileEditor, cmEditor, cmContent } from '../fixtures';
+import { resetAppState, runCommand, textarea, fileEditor, cmEditor, cmContent, editorCloseBtn } from '../fixtures';
 
 /**
  * Checks (docs/features/checks.md): the daemon recognises a build typed in a terminal, keeps its outcome,
@@ -73,7 +73,10 @@ test('a failing build is recognised, opened at its line, fixed and rerun to a pa
   await expect(cmEditor(page)).toBeVisible({ timeout: 10_000 });
   await expect(cmContent(page)).toContainText('brokenLine', { timeout: 10_000 });
   await expect(page.locator('.desktop-content:not(.hidden) .file-editor .cm-activeLine').first()).toContainText('brokenLine', { timeout: 10_000 });
-  await page.keyboard.press('Escape');
+  // The editor covers the panel; closing it brings the panel back.
+  await editorCloseBtn(page).click();
+  await expect(fileEditor(page)).toBeHidden({ timeout: 10_000 });
+  await expect(widget(page)).toBeVisible({ timeout: 10_000 });
 
   // Fix it on disk and press Rerun: the recorded command runs again in its terminal and directory.
   writeFileSync(join(root, 'Program.cs'), FIXED);
