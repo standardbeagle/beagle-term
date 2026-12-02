@@ -90,8 +90,18 @@ test.describe('OSC 7577 program resume (WSL)', () => {
       // Bracket patterns: a bare pattern would match this sh -c and kill it first (AGENTS.md).
       wslExec(`pkill -KILL -f '[S]essionServer.dll --daemon'; pkill -KILL -f '[w]orkspace-server --daemon'; true`);
 
-      await page.goto(url);
+      // Reload to '/', never to `url`: a page opened with ?auto-session does not restore the layout
+      // (App.svelte: `initialize({ restore: autoSessionUri === null })`), it opens a fresh session,
+      // so no restore runs and no tombstone can ever appear. The WSL tab is still the foreground
+      // in the persisted layout, so the restore brings it back in front.
+      await page.goto('/');
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 120_000 });
+      // The pane holding the lost terminal is the WSL tab, and it is the one in front. The status
+      // bar names the FOREGROUND process's host (the failed run's said "local").
+      await expect(
+        page.locator('.status-bar .connection-indicator .connection-label'),
+        'the restored foreground is not the WSL tab that held the terminal',
+      ).toHaveText(distro!, { timeout: 120_000 });
       await expect(tombstones(page)).toHaveCount(1, { timeout: 120_000 });
       await waitForRestoreSettled(page);
 
