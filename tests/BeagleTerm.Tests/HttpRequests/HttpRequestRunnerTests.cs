@@ -234,31 +234,6 @@ public sealed class HttpRequestRunnerTests : IDisposable
         Assert.True(result.Response.Insecure);
     }
 
-    [Fact]
-    public void PromptObject_IsAnHttpRequestWidget_OfPlainValues()
-    {
-        var obj = HttpRequestRunner.ToObject(new HttpExchangeResult(
-            new HttpRequestSpec { Url = "https://x.test" },
-            new HttpResponseView { Status = 200, Body = "ok" }, 0), "curl");
-        Assert.Equal("httpRequest", obj.Widget);
-        Assert.IsType<Dictionary<string, object?>>(obj.Properties["request"]);
-        Assert.Equal("ok", ((Dictionary<string, object?>)obj.Properties["response"]!)["body"]);
-    }
-
-    [Fact]
-    public void PromptObject_StaysUnderTheHistoryEntryCap_SoItKeepsItsWidget()
-    {
-        var body = new string('x', 900 * 1024);
-        var obj = HttpRequestRunner.ToObject(new HttpExchangeResult(
-            new HttpRequestSpec { Url = "https://x.test" },
-            new HttpResponseView { Status = 200, Body = body }, 0), "curl");
-        var response = (Dictionary<string, object?>)obj.Properties["response"]!;
-        Assert.Equal(HttpRequestRunner.MaxPromptBodyChars, ((string)response["body"]!).Length);
-        Assert.Equal(true, response["bodyTruncated"]);
-        var capped = BeagleTerm.SessionServer.ConsoleHistoryBudget.Cap(obj, out _);
-        Assert.Equal("httpRequest", ((BeagleTerm.PowerShell.Types.ObjectData)capped!).Widget);
-    }
-
     private sealed class RecordingHandler : HttpMessageHandler
     {
         public HttpRequestMessage? Last { get; private set; }

@@ -1017,56 +1017,6 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         };
     }
 
-    /// <summary>
-    /// One object of an execution, into the transcript and to the client — redacted first, and dropped
-    /// once the execution has been settled (see <see cref="SmExecutionRecord.TryReport"/>).
-    /// </summary>
-    private static void ReportObject(SmExecutionRecord record, ConsoleProcess console, SessionManagerInstance sm,
-        string sessionId, string executionId, BeagleTerm.PowerShell.Types.ObjectData obj) =>
-        record.TryReport((console, sm, sessionId, executionId, record, obj: Secrets.SecretText.Redact(obj)), static s =>
-        {
-            s.record.Lines?.FlushLocked();
-            s.console.AppendObject(s.obj, s.executionId);
-            if (s.record.Rows is { } rows)
-            {
-                rows.AddLocked(s.obj);
-                return;
-            }
-            _ = s.sm.SendNotificationAsync(ObjectRowFrames.Single(s.sessionId, s.executionId, s.obj));
-        });
-
-    /// <summary>
-    /// Sends the prompt's curl/wget (already decided widget-able by <see cref="Capabilities.Http.HttpCommandLine"/>)
-    /// through the daemon's HTTP runner and reports ONE object, the request and its response, which the
-    /// block renders as the HTTP client panel. The program is not run. Recorded exactly as a command is:
-    /// the typed line in the transcript and in the shell history, the object as its output.
-    /// </summary>
-    private async Task<int> RunHttpCommandAsync(Capabilities.Http.HttpRequestRunner http,
-        BeagleTerm.Capabilities.HttpRequestSpec request, SessionManagerInstance sm, ConsoleProcess console,
-        string sessionId, string executionId, string command, SmExecutionRecord record)
-    {
-        _runningExecutionBySession[sessionId] = executionId;
-        try
-        {
-            console.AppendCommand(Secrets.SecretText.Redact(command), executionId);
-            sm.RecordTypedCommand(command);
-            var exchange = await http.SendAsync(request, environment: null, record.Cts.Token);
-            var source = command.TrimStart().StartsWith("wget", StringComparison.Ordinal) ? "wget" : "curl";
-            var shown = Capabilities.Http.HttpRequestRunner.ToObject(exchange, source);
-            // On screen like any widget: `widget.get` (beaglectl, the MCP widget_get tool) reads it.
-            sm.AddScreenObject(shown);
-            ReportObject(record, console, sm, sessionId, executionId, shown);
-            return exchange.ExitCode;
-        }
-        finally
-        {
-            _runningExecutionBySession.TryRemove(new KeyValuePair<string, string>(sessionId, executionId));
-        }
-    }
-
-    /// <summary>The daemon's HTTP runner (<c>http.*</c>); null in a server built without capabilities.</summary>
-    internal Capabilities.Http.HttpRequestRunner? HttpRunner { get; set; }
-
     private void Forget(string executionId, SmExecutionRecord record)
     {
         _runningExecutions.TryRemove(new KeyValuePair<string, SmExecutionRecord>(executionId, record));
@@ -1105,16 +1055,6 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             var execCts = record.Cts;
             try
             {
-                // A standalone curl/wget opens the HTTP client panel instead of running the program.
-                // Decided by HttpCommandLine alone; anything it refuses runs exactly as typed.
-                if (bashMode && HttpRunner is { } http
-                    && Capabilities.Http.HttpCommandLine.Decide(command) is { Request: { } httpRequest })
-                {
-                    var exitCode = await RunHttpCommandAsync(http, httpRequest, sm, console, sessionId, executionId, command, record);
-                    await SettleAsync(sm, record, executionId, exitCode);
-                    return;
-                }
-
                 var effectiveCommand = bashMode
                     ? sm.TranspileBash(command) ?? command
                     : command;
@@ -1175,7 +1115,17 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                                 s.output
                             }));
                         }),
-                        obj => ReportObject(record, console, sm, sessionId, executionId, obj),
+                        obj => record.TryReport((console, sm, sessionId, executionId, record, obj: Secrets.SecretText.Redact(obj)), static s =>
+                        {
+                            s.record.Lines?.FlushLocked();
+                            s.console.AppendObject(s.obj, s.executionId);
+                            if (s.record.Rows is { } rows)
+                            {
+                                rows.AddLocked(s.obj);
+                                return;
+                            }
+                            _ = s.sm.SendNotificationAsync(ObjectRowFrames.Single(s.sessionId, s.executionId, s.obj));
+                        }),
                         error => record.TryReport((console, sm, sessionId, executionId, record, error: Secrets.SecretText.Redact(error)), static s =>
                         {
                             s.record.FlushHeldLocked();

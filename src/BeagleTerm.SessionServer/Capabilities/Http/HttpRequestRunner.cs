@@ -1,10 +1,8 @@
-using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell.Api;
-using BeagleTerm.PowerShell.Types;
 
 namespace BeagleTerm.SessionServer.Capabilities.Http;
 
@@ -303,54 +301,4 @@ internal sealed partial class HttpRequestRunner : IDisposable
             FollowRedirects = spec.FollowRedirects,
         };
     }
-
-    // ---- the prompt's object ----------------------------------------------------------------
-
-    /// <summary>Widget kind of the prompt's object, and of the panel kind it pops out into.</summary>
-    internal const string WidgetKind = "httpRequest";
-
-    /// <summary>
-    /// The object a typed curl/wget reports: the request (template) and its response, as plain
-    /// dictionaries so the output path's secret redaction walks every string in it.
-    /// </summary>
-    /// <summary>
-    /// The largest body the prompt's object carries. The object is also a console-history entry,
-    /// and an entry over <c>ConsoleHistoryBudget.MaxEntryChars</c> (1M) is kept as a generic row
-    /// WITHOUT its widget — the panel would come back blank. Sending again from the panel shows the
-    /// full (display-capped) body.
-    /// </summary>
-    internal const int MaxPromptBodyChars = 256 * 1024;
-
-    public static ObjectData ToObject(HttpExchangeResult result, string source)
-    {
-        var r = result.Response;
-        if (r.Body is { Length: > MaxPromptBodyChars } big)
-            r = r with { Body = big[..MaxPromptBodyChars], BodyTruncated = true };
-        var status = r.Status == 0 ? (r.Error ?? "failed") : r.Status.ToString(CultureInfo.InvariantCulture);
-        return new ObjectData
-        {
-            Id = Guid.NewGuid().ToString(),
-            TypeName = "BeagleHttpExchange",
-            DisplayName = $"{result.Request.Method} {result.Request.Url} -> {status}",
-            Kind = ObjectKind.ApiResponse,
-            Widget = WidgetKind,
-            Properties = new Dictionary<string, object?>
-            {
-                ["source"] = source,
-                ["request"] = ToPlain(JsonSerializer.SerializeToElement(result.Request, Json)),
-                ["response"] = ToPlain(JsonSerializer.SerializeToElement(r, Json)),
-            },
-        };
-    }
-
-    internal static object? ToPlain(JsonElement e) => e.ValueKind switch
-    {
-        JsonValueKind.Object => e.EnumerateObject().ToDictionary(p => p.Name, p => ToPlain(p.Value), StringComparer.Ordinal),
-        JsonValueKind.Array => e.EnumerateArray().Select(ToPlain).ToList(),
-        JsonValueKind.String => e.GetString(),
-        JsonValueKind.Number => e.TryGetInt64(out var l) ? l : e.GetDouble(),
-        JsonValueKind.True => true,
-        JsonValueKind.False => false,
-        _ => null,
-    };
 }
