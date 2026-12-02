@@ -21,7 +21,7 @@
   import { interruptions, describeLostSession } from '$lib/stores/interruptions.svelte';
   import { processStore } from '$lib/stores/process.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
-  import { RESTART_CHOOSE_CWD, type RestartChoice } from '$lib/utils/process-resume';
+  import { RESTART_CHOOSE_CWD, lostSessionAction, resumeLabel, type RestartChoice } from '$lib/utils/process-resume';
 
   interface Props {
     /** The session (a `process.*` id for a PTY) this pane is bound to. */
@@ -80,6 +80,30 @@
    * nothing runs until they confirm it.
    */
   let choosing = $state<{ value: string } | null>(null);
+
+  /**
+   * Resume (the program's own OSC 7577 command, as the daemon recorded it) or Restart (the recorded
+   * command line): never both, and never on its own — `lostSessionAction` decides, from the entry.
+   */
+  const lostAction = $derived(lostSessionAction(entry && reason ? { ...entry, reason } : undefined, sessionId));
+  const resumeCommand = $derived(lostAction === 'resume' ? entry?.resumeCommand?.(sessionId) : undefined);
+
+  /** Runs the program's resume command as a fresh terminal; the tombstone goes once it started. */
+  async function resume() {
+    const run = entry?.resume;
+    if (!run || busy) return;
+    busy = true;
+    actionFailure = null;
+    try {
+      const result = await run(sessionId);
+      if (result.ok) desktopStore.dismissLostSession(sessionId);
+      else actionFailure = result.message;
+    } catch (err) {
+      actionFailure = `Not resumed: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      busy = false;
+    }
+  }
 
   /** Whether Restart will have to ask: said on the button, so it never promises a plain restart. */
   const needsCwd = $derived(entry?.restartNeedsCwd?.(sessionId) ?? false);
@@ -155,7 +179,11 @@
       <span class="failure" role="alert" data-testid="restart-failure">{actionFailure}</span>
     {/if}
     <span class="actions">
-      {#if reason === 'daemon-restarted' && entry?.restart && !choosing}
+      {#if lostAction === 'resume' && resumeCommand && !choosing}
+        <button type="button" class="marker-btn" data-testid="resume-interruption" title={`Run ${resumeLabel(resumeCommand)}${resumeCommand.cwd ? ` in ${resumeCommand.cwd}` : ''}`} onclick={() => resume()} disabled={busy}>
+          {busy ? 'Resuming…' : 'Resume'}
+        </button>
+      {:else if lostAction === 'restart' && !choosing}
         <button type="button" class="marker-btn" data-testid="restart-interruption" onclick={() => restart()} disabled={busy}>
           {busy ? 'Restarting…' : needsCwd ? 'Restart in…' : 'Restart'}
         </button>

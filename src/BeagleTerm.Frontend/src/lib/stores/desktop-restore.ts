@@ -49,7 +49,7 @@ import type { OpenSessionRequest } from './process-session';
 import { fallbackForegroundProcessId, endingOf, processPresence, endExecution, type EndReason } from './desktop-shared';
 import { rememberAgentLaunch } from './agent-attachment';
 import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
-import { mergeRules, planTileRestart, recordArgv, type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeRule } from '$lib/utils/process-resume';
+import { mergeRules, parseResumable, planTileRestart, recordArgv, type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeCommand, type ResumeRule } from '$lib/utils/process-resume';
 import { tileArgv } from '$lib/utils/desktop-pty-tile';
 import { restartNeedsChoice, startCwdFor, type StartCwd, type StartCwdDeps } from './restart-cwd';
 import { followBackgroundRefusal } from './inline-pty-restart';
@@ -224,6 +224,11 @@ export interface RestoreDeps {
    * it: the same act serves the backend's `process:interrupted` path).
    */
   restartInlinePty(ownerProcessId: string, rec: RestartRecord, sessionManagerId: string, choice?: RestartChoice): RestartResult | Promise<RestartResult>;
+  /**
+   * Runs the OSC 7577 resume command a lost inline terminal's program recorded (the daemon's
+   * `resumable` answer) as a fresh terminal under its owner. Absent: the marker offers Restart only.
+   */
+  resumeInlinePty?(ownerProcessId: string, cmd: ResumeCommand, sessionManagerId: string): RestartResult | Promise<RestartResult>;
   /** How a tile with no recorded directory gets one (restart-cwd.ts); defaults to the host lookup and no suggestion. */
   restartCwd?: StartCwdDeps;
   /** The desktop's pane layout, from its `panes` attachment (desktop-panes.ts). */
@@ -1831,6 +1836,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
     listRequest<{
       processes: Array<{ id: string; kind?: string; state: string; name?: string }> | null;
       verdicts?: RestoreVerdicts;
+      /** OSC 7577: recorded terminals whose program left a resume command on the host (`resumeFor`). */
+      resumable?: unknown;
     }>('sm:list-processes', 'sm:processes', ['sm:error'],
       { sessionManagerId, verify: verifyRecords(mine.map((r) => ({ id: r.sessionId, daemonInstanceId: r.daemonInstanceId }))) },
       sessionManagerId,
@@ -1975,6 +1982,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
     }
 
     if (lost.length > 0) {
+      // The daemon's answer, not ours: what each casualty's own program said it resumes with.
+      const resumable = parseResumable(outcome.value.resumable);
+      const resumeInline = deps.resumeInlinePty;
       interruptions.report({
         sessionManagerId,
         sessionIds: lost,
@@ -1999,7 +2009,18 @@ export function createDesktopRestore(deps: RestoreDeps) {
         restartNeedsCwd: (sessionId) => {
           const rec = mine.find((r) => r.sessionId === sessionId);
           return restartNeedsChoice(rec?.cwd, recordArgv({ command: rec?.command ?? '', argv: rec?.argv }));
-        }
+        },
+        // Resume, when the program recorded how (OSC 7577): offered by the marker in place of
+        // Restart, run as given, never automatically.
+        resumeCommand: (sessionId) => resumable[sessionId],
+        resume: resumeInline
+          ? (sessionId) => {
+            const cmd = resumable[sessionId];
+            return cmd
+              ? resumeInline(ownerProcessId, cmd, sessionManagerId)
+              : { ok: false, message: 'Not resumed: no resume command was recorded for this terminal.' };
+          }
+          : undefined
       });
     }
 
@@ -2231,6 +2252,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
       listRequest<{
         processes: Array<{ id: string; state: string }> | null;
         verdicts?: RestoreVerdicts;
+        /** OSC 7577: the tile's resume command, when its program left one on the host (`resumeFor`). */
+        resumable?: unknown;
       }>('sm:list-processes', 'sm:processes', ['sm:error'],
         { sessionManagerId, verify: verifyRecords([{ id: daemonProcessId, daemonInstanceId: p.daemonInstanceId }]) },
         sessionManagerId,
@@ -2347,6 +2370,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // A restart spawns a new PTY into this tile and rebinds the record to it; the marker's
         // dismiss that follows a restart must not then retire the tile that now holds it.
         let restarted = false;
+        // OSC 7577: the command the tile's own program said it resumes with, as the daemon kept it.
+        const tileResume = parseResumable(outcome.value.resumable)[daemonProcessId];
         interruptions.report({
           sessionManagerId,
           sessionIds: [daemonProcessId],
@@ -2408,7 +2433,25 @@ export function createDesktopRestore(deps: RestoreDeps) {
             };
             const where = startCwdFor(p.startCwd, tileArgvList(p), currentManager(), choice, deps.restartCwd);
             return where instanceof Promise ? where.then(startIn) : startIn(where);
-          }
+          },
+          // Resume: the program's own command, run as given in this tile — no resume rule, no
+          // directory question (the daemon judged the report). Once only, like Restart.
+          resumeCommand: () => tileResume,
+          resume: tileResume
+            ? (): RestartResult => {
+              if (restarted) return { ok: true };
+              restarted = true;
+              ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
+              const current = ctx.getDesktops().find((d) => d.id === desktopId)
+                ?.processes.find((x) => x.id === processId)?.sessionManagerId ?? sessionManagerId;
+              exec.createDesktopPtyTerminal(
+                processId,
+                { command: tileResume.argv[0], args: tileResume.argv.slice(1) },
+                { sessionManagerId: current, ...(tileResume.cwd ? { cwd: tileResume.cwd } : {}) });
+              flushSync();
+              return { ok: true };
+            }
+            : undefined
         });
         flushSync();
       });

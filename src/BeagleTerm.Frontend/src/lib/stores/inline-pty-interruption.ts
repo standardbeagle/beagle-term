@@ -16,13 +16,15 @@
 
 import type { Execution } from '$lib/types';
 import { interruptions } from './interruptions.svelte';
-import type { RestartChoice, RestartResult } from '$lib/utils/process-resume';
+import { parseResumable, type RestartChoice, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
 
 export interface ProcessInterruptedPayload {
   sessionManagerId?: string;
   processIds?: string[];
   reason?: string;
   daemonInstanceId?: string;
+  /** OSC 7577: the resume command each casualty's program recorded, as its daemon answered (`resumable`). */
+  resumable?: unknown;
 }
 
 export interface InlinePtyInterruptionDeps {
@@ -39,6 +41,8 @@ export interface InlinePtyInterruptionDeps {
   /** Starts a fresh inline terminal under `ownerProcessId`, saying whether it did. */
   spawnInline(ownerProcessId: string, commandLine: string, sessionManagerId?: string, sessionId?: string,
     choice?: RestartChoice): RestartResult | Promise<RestartResult>;
+  /** Runs a recorded OSC 7577 resume command as a fresh inline terminal under `ownerProcessId`. */
+  resumeInline?(ownerProcessId: string, cmd: ResumeCommand, sessionManagerId?: string): RestartResult | Promise<RestartResult>;
   /** Whether restarting this session will have to ask where (see `Interruption.restartNeedsCwd`). */
   restartNeedsCwd?(sessionId: string, commandLine: string): boolean;
   /**
@@ -77,8 +81,17 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
       }
     }
 
+    const resumable = parseResumable(payload.resumable);
     for (const [ownerProcessId, lost] of byOwner) {
       for (const { sessionId } of lost) deps.dropFromReverify(sessionId);
+      // Replaced only once the new one started: a refused restart or resume leaves the lost block,
+      // and its marker says why.
+      const replaced = (sessionId: string) => (result: RestartResult): RestartResult => {
+        if (result.ok) {
+          for (const l of lost) if (l.sessionId === sessionId) deps.removeBlock(ownerProcessId, l.executionId);
+        }
+        return result;
+      };
       interruptions.report({
         sessionManagerId: payload.sessionManagerId ?? '',
         sessionIds: [...new Set(lost.map((l) => l.sessionId))],
@@ -91,19 +104,20 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
           : undefined,
         restart: (sessionId, choice) => {
           const entry = lost.find((l) => l.sessionId === sessionId);
-          // Replaced only once the new one started: a refused restart leaves the lost block, and
-          // its marker says why.
-          const replaced = (result: RestartResult): RestartResult => {
-            if (result.ok) {
-              for (const l of lost) if (l.sessionId === sessionId) deps.removeBlock(ownerProcessId, l.executionId);
-            }
-            return result;
-          };
           const result = choice
             ? deps.spawnInline(ownerProcessId, entry?.command ?? '', payload.sessionManagerId, sessionId, choice)
             : deps.spawnInline(ownerProcessId, entry?.command ?? '', payload.sessionManagerId, sessionId);
-          return result instanceof Promise ? result.then(replaced) : replaced(result);
-        }
+          return result instanceof Promise ? result.then(replaced(sessionId)) : replaced(sessionId)(result);
+        },
+        resumeCommand: (sessionId) => resumable[sessionId],
+        resume: deps.resumeInline
+          ? (sessionId) => {
+            const cmd = resumable[sessionId];
+            if (!cmd) return { ok: false, message: 'Not resumed: no resume command was recorded for this terminal.' };
+            const result = deps.resumeInline!(ownerProcessId, cmd, payload.sessionManagerId);
+            return result instanceof Promise ? result.then(replaced(sessionId)) : replaced(sessionId)(result);
+          }
+          : undefined
       });
     }
     return byOwner.size > 0;

@@ -13,8 +13,8 @@
  */
 
 import {
-  attachToBackgroundSession, backgroundSessionIn, planRecordedRestart, recordArgv,
-  type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeRule
+  attachToBackgroundSession, backgroundSessionIn, planRecordedRestart, recordArgv, resumeLabel,
+  type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeCommand, type ResumeRule
 } from '$lib/utils/process-resume';
 import { startCwdFor, type StartCwd, type StartCwdDeps } from './restart-cwd';
 import { onceInlinePtyExited, type InlinePtyExit } from './inline-pty-exits';
@@ -104,6 +104,27 @@ export function followBackgroundRefusal(
 
 export const RESTART_OWNER_GONE =
   'Not restarted: the tab this terminal belonged to is no longer open.';
+
+/**
+ * Resume (OSC 7577): runs the command the lost terminal's own program recorded, exactly as the
+ * daemon answered it — argv as given, in its directory (none recorded: the session's own) — as a
+ * fresh terminal under the same owner. No resume rule, no alias lookup, no directory question: the
+ * program said how it is resumed, and the daemon judged the report.
+ */
+export function resumeInlinePty(
+  deps: Pick<InlinePtyRestartDeps, 'spawn'>,
+  ownerProcessId: string,
+  cmd: ResumeCommand,
+  sessionManagerId?: string
+): RestartResult {
+  const id = deps.spawn(ownerProcessId, resumeLabel(cmd), {
+    command: cmd.argv[0],
+    args: cmd.argv.slice(1),
+    sessionManagerId,
+    ...(cmd.cwd ? { cwd: cmd.cwd } : {})
+  });
+  return id ? { ok: true } : { ok: false, message: RESTART_OWNER_GONE };
+}
 
 export function restartInlinePty(
   deps: InlinePtyRestartDeps,

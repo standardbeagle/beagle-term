@@ -1,8 +1,57 @@
 import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_RESUME_RULES, RESTART_NEEDS_CWD, hasOption, mergeRules, planRecordedRestart, planRestart, planTileRestart, programIndex,
-  programName, restartInvocation, backgroundSessionIn, attachToBackgroundSession, claudeSessionIdIn, recordArgv
+  programName, restartInvocation, backgroundSessionIn, attachToBackgroundSession, claudeSessionIdIn, recordArgv,
+  lostSessionAction, parseResumable, resumeLabel
 } from './process-resume';
+
+describe('OSC 7577: Resume vs Restart on a terminal lost to a daemon restart', () => {
+  const cmd = { argv: ['nvim', '-S', '/tmp/s.vim'], cwd: '/src' };
+  const restart = () => ({ ok: true as const });
+  const resume = () => ({ ok: true as const });
+
+  it('offers Resume when the daemon recorded a resume command and the reporter can run it', () => {
+    expect(lostSessionAction({ reason: 'daemon-restarted', restart, resume, resumeCommand: () => cmd }, 'p-1')).toBe('resume');
+  });
+
+  it('offers Restart, exactly as before, when nothing was recorded for this session', () => {
+    expect(lostSessionAction({ reason: 'daemon-restarted', restart, resume, resumeCommand: () => undefined }, 'p-1')).toBe('restart');
+    expect(lostSessionAction({ reason: 'daemon-restarted', restart }, 'p-1')).toBe('restart');
+    // A command for ANOTHER session of the same report is not this one's.
+    const forP2 = (id: string) => (id === 'p-2' ? cmd : undefined);
+    expect(lostSessionAction({ reason: 'daemon-restarted', restart, resume, resumeCommand: forP2 }, 'p-1')).toBe('restart');
+    expect(lostSessionAction({ reason: 'daemon-restarted', restart, resume, resumeCommand: forP2 }, 'p-2')).toBe('resume');
+  });
+
+  it('offers Restart when a command is recorded but the reporter cannot run it', () => {
+    expect(lostSessionAction({ reason: 'daemon-restarted', restart, resumeCommand: () => cmd }, 'p-1')).toBe('restart');
+  });
+
+  it('offers nothing for other reasons, or with neither action', () => {
+    expect(lostSessionAction({ reason: 'unverified', restart, resume, resumeCommand: () => cmd }, 'p-1')).toBeNull();
+    expect(lostSessionAction({ reason: 'held-elsewhere', restart }, 'p-1')).toBeNull();
+    expect(lostSessionAction({ reason: 'daemon-restarted' }, 'p-1')).toBeNull();
+    expect(lostSessionAction(undefined, 'p-1')).toBeNull();
+  });
+
+  it("reads the daemon's resumable answer, dropping what it cannot run", () => {
+    expect(parseResumable({
+      a: { argv: ['nvim', ''], cwd: '/src' },
+      b: { argv: ['htop'] },
+      c: { argv: [] },
+      d: { argv: ['', 'x'] },
+      e: { argv: ['x', 3] },
+      f: 'nope',
+      g: { argv: ['y'], cwd: '' }
+    })).toEqual({ a: { argv: ['nvim', ''], cwd: '/src' }, b: { argv: ['htop'] }, g: { argv: ['y'] } });
+    expect(parseResumable(undefined)).toEqual({});
+    expect(parseResumable(['x'])).toEqual({});
+  });
+
+  it('names the argv as it will run, quoting what would read ambiguously', () => {
+    expect(resumeLabel({ argv: ['nvim', '-S', 'a b.vim', ''] })).toBe('nvim -S "a b.vim" ""');
+  });
+});
 
 describe('claudeSessionIdIn names a conversation only when the argv does', () => {
   const id = '3de68b43-0f5c-4a3e-9d2b-0123456789ab';
