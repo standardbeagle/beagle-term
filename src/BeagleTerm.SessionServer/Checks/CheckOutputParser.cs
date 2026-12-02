@@ -29,16 +29,23 @@ internal enum CheckParserFamilies
 /// <para>
 /// Bounded: diagnostics and failed tests stop at <see cref="CheckLimits"/> (the counts keep counting, and
 /// <see cref="Truncated"/> says so); each field is clipped; a pattern that takes too long on a hostile line
-/// is skipped (<see cref="MatchTimeout"/>). Diagnostics are de-duplicated — MSBuild prints every error
+/// costs time linear in its length (<see cref="Opts"/>: the non-backtracking engine, and a line is at most
+/// <see cref="CheckLineAssembler.MaxLineChars"/>). Diagnostics are de-duplicated — MSBuild prints every error
 /// again in its summary.
 /// </para>
 /// </summary>
 internal sealed class CheckOutputParser(CheckParserFamilies families)
 {
-    private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(50);
-    private const RegexOptions Opts = RegexOptions.Compiled | RegexOptions.CultureInvariant;
+    /// <summary>
+    /// Every pattern runs on the non-backtracking engine, so a hostile line costs time linear in its length and
+    /// needs no budget. A wall-clock match timeout used to bound it, and it dropped ordinary lines: 50ms is
+    /// shorter than a pattern's first match (compile and JIT) and than a descheduled thread on a loaded host,
+    /// and a timed-out line was skipped whole — the first error of a build went missing exactly when the
+    /// machine was busiest.
+    /// </summary>
+    private const RegexOptions Opts = RegexOptions.NonBacktracking | RegexOptions.CultureInvariant;
 
-    private static Regex R(string pattern, RegexOptions extra = RegexOptions.None) => new(pattern, Opts | extra, MatchTimeout);
+    private static Regex R(string pattern, RegexOptions extra = RegexOptions.None) => new(pattern, Opts | extra);
 
     // --- MSBuild / tsc (non-pretty): File(line,col): error CODE: message [project]
     private static readonly Regex ParenDiag = R(@"^\s*(?<file>[^\s(][^(]*?)\((?<line>\d+)(?:,(?<col>\d+))?(?:[,-]\d+)*\)\s*:\s*(?<sev>error|warning|info)\s*(?<code>[A-Za-z]+\d+)?\s*:\s*(?<msg>.*?)(?:\s+\[[^\]]+\])?\s*$", RegexOptions.IgnoreCase);
@@ -78,6 +85,7 @@ internal sealed class CheckOutputParser(CheckParserFamilies families)
     private static readonly Regex CargoHeader = R(@"^(?<sev>error|warning)(?:\[(?<code>[\w:]+)\])?:\s+(?<msg>.+)$");
     private static readonly Regex CargoArrow = R(@"^\s*-->\s+(?<file>.+?):(?<line>\d+):(?<col>\d+)\s*$");
     private static readonly Regex CargoTestResult = R(@"^test result: \w+\. (?<p>\d+) passed; (?<f>\d+) failed; (?<s>\d+) ignored");
+    private static readonly Regex CargoNoise = R(@"generated \d+ warnings?|test failed, to rerun");
     private static readonly Regex CargoTestFailed = R(@"^test (?<name>\S+) \.\.\. FAILED\s*$");
 
     // --- go
@@ -125,8 +133,7 @@ internal sealed class CheckOutputParser(CheckParserFamilies families)
             FlushCargo();
             return;
         }
-        try { Dispatch(line); }
-        catch (RegexMatchTimeoutException) { /* a hostile line is not worth a stalled read loop */ }
+        Dispatch(line);
     }
 
     private void Dispatch(string line)
@@ -146,7 +153,7 @@ internal sealed class CheckOutputParser(CheckParserFamilies families)
                 var msg = m.Groups["msg"].Value;
                 // Cargo's own wrap-up lines are not problems in the code.
                 if (!msg.StartsWith("could not compile", StringComparison.Ordinal) && !msg.StartsWith("aborting due", StringComparison.Ordinal)
-                    && !msg.StartsWith("build failed", StringComparison.Ordinal) && !Regex.IsMatch(msg, @"generated \d+ warnings?|test failed, to rerun", RegexOptions.None, MatchTimeout))
+                    && !msg.StartsWith("build failed", StringComparison.Ordinal) && !CargoNoise.IsMatch(msg))
                     _cargoPending = (m.Groups["sev"].Value, Group(m, "code"), msg);
                 return;
             }

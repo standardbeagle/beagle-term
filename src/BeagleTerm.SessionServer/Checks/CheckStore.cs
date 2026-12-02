@@ -197,7 +197,7 @@ internal sealed class CheckStore
     private void QueueSave()
     {
         if (_file is null || Interlocked.Exchange(ref _saveQueued, 1) == 1) return;
-        _ = Task.Run(() =>
+        _queuedSave = Task.Run(() =>
         {
             Interlocked.Exchange(ref _saveQueued, 0);
             List<CheckRun> snapshot;
@@ -205,6 +205,11 @@ internal sealed class CheckStore
             _file.Save(snapshot);
         });
     }
+
+    private volatile Task? _queuedSave;
+
+    /// <summary>Test seam: the last queued background write, so a test can let it land before reading the directory.</summary>
+    internal Task QueuedSaveForTest => _queuedSave ?? Task.CompletedTask;
 
     /// <summary>Test seam: writes the record now, on this thread.</summary>
     internal bool SaveNowForTest()

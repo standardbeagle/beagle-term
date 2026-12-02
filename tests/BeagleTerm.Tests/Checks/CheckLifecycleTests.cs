@@ -200,7 +200,7 @@ public sealed class CheckStoreTests : IDisposable
     }
 
     [Fact]
-    public void FinishedRuns_ArePersisted_AndReadBackAsRecovered_NeverRunning()
+    public async Task FinishedRuns_ArePersisted_AndReadBackAsRecovered_NeverRunning()
     {
         var path = Path.Combine(_dir.FullName, "checks.json");
         var store = new CheckStore(new CheckRecordFile(path));
@@ -208,6 +208,8 @@ public sealed class CheckStoreTests : IDisposable
         store.Update(r.Id, new CheckCounts(2, 0, 0, 0, 0), [new("a.cs", 3, 1, "error", "CS1002", "; expected")], [], false);
         store.Finish(r.Id, CheckStates.Failed, 1);
         var running = store.Begin(NewRun(tool: "other"));
+        // Finish queued a background write; let it land, or its temp file is still there below.
+        await store.QueuedSaveForTest.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(store.SaveNowForTest());
 
         var reborn = new CheckStore(new CheckRecordFile(path));

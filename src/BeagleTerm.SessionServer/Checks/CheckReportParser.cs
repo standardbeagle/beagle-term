@@ -164,7 +164,7 @@ internal static class CheckReportParser
     {
         if (string.IsNullOrEmpty(stack)) return (null, null);
         var m = System.Text.RegularExpressions.Regex.Match(stack, @" in (?<file>.+?):line (?<line>\d+)",
-            System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromMilliseconds(50));
+            System.Text.RegularExpressions.RegexOptions.NonBacktracking);
         return m.Success && int.TryParse(m.Groups["line"].Value, out var line) ? (m.Groups["file"].Value, line) : (null, null);
     }
 
