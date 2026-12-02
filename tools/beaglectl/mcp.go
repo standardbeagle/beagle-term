@@ -463,11 +463,28 @@ func terminalMCPTools() []mcpTool {
 			},
 		},
 		{
-			Name:        "terminal_split",
-			Description: "Show a terminal beside the foreground one in the running BeagleTerm window, or close the split with off=true. Needs the window open.",
+			Name: "terminal_split",
+			Description: "Show a terminal beside the foreground one in the running BeagleTerm window, or close the split with off=true. Needs the window open. " +
+				"With template: start that agent template (templates_list) in a new pane beside your own terminal instead, task being its assignment; returns the new pane and processId.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
-				"id": idProp["id"], "off": map[string]any{"type": "boolean", "description": "Close the split instead."}}},
+				"id": idProp["id"], "off": map[string]any{"type": "boolean", "description": "Close the split instead."},
+				"template": str("An agent template's name: start it in a new pane beside yours (id and off are then ignored)."),
+				"task":     str("With template: the assignment, passed to the agent as one argument."),
+				"name":     str("With template: the new terminal's name (default <template prefix>-<n>)."),
+				"cwd":      str("With template: working directory (absolute)."),
+				"down":     flag("With template: stack the pane below yours instead of beside it.")}},
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				if tpl := strArg(a, "template"); tpl != "" {
+					p, err := templateSplitParams(os.Getenv("TMUX_PANE"), tpl, strArg(a, "task"), strArg(a, "name"), strArg(a, "cwd"), boolArg(a, "down"))
+					if err != nil {
+						return "", err
+					}
+					// The pane lives on the daemon this agent runs under: never a host argument.
+					return s.withClient(map[string]any{}, func(c *Client) (string, error) {
+						r, err := c.Call("pane.split", p)
+						return string(r), templateErrorOrNil(err)
+					})
+				}
 				args := []string{}
 				if off, _ := a["off"].(bool); off {
 					args = append(args, "--off")
@@ -485,10 +502,14 @@ func terminalMCPTools() []mcpTool {
 		{
 			Name: "run_command",
 			Description: "Start a command in the daemon. It keeps running if this chat or the BeagleTerm window closes. Returns an operation id; " +
-				"with wait=true, blocks (up to timeout_seconds) and returns the result with the exit code and output tail.",
-			InputSchema: map[string]any{"type": "object", "required": []string{"command"}, "properties": map[string]any{
+				"with wait=true, blocks (up to timeout_seconds) and returns the result with the exit code and output tail. " +
+				"Give command, or template (an agent template from templates_list) plus task to start a specialist agent.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"host":            schema(nil)["properties"].(map[string]any)["host"],
 				"command":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Program and arguments, e.g. [\"make\",\"test\"]. Not a shell line."},
+				"template":        str("Instead of command: an agent template's name (templates_list). The host's daemon fills in its program and role."),
+				"task":            str("With template: the agent's assignment, passed as one argument."),
+				"name":            str("The terminal's name (with template, default <template prefix>-<n>)."),
 				"cwd":             str("Working directory (absolute on the host that runs it)."),
 				"wait":            flag("Wait for it to finish."),
 				"timeout_seconds": num("With wait: give up after this long (default 120, at most 600)."),
@@ -500,8 +521,12 @@ func terminalMCPTools() []mcpTool {
 			}},
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				command := strListArg(a, "command")
-				if len(command) == 0 {
-					return "", errors.New("command is required")
+				template := strArg(a, "template")
+				if len(command) == 0 && template == "" {
+					return "", errors.New("command (or template) is required")
+				}
+				if len(command) > 0 && template != "" {
+					return "", errors.New("give command or template, not both")
 				}
 				cwd := strArg(a, "cwd")
 				if cwd != "" && strArg(a, "host") == "" && os.Getenv("BEAGLE_HOST") == "" {
@@ -512,9 +537,10 @@ func terminalMCPTools() []mcpTool {
 					cwd = abs
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
-					opID, procID, err := startOperation(c, cwd, command, nil, strListArg(a, "tags"), strListArg(a, "secrets")...)
+					opID, procID, err := startSpawn(c, spawnSpec{cwd: cwd, command: command, template: template,
+						task: strArg(a, "task"), title: strArg(a, "name"), tags: strListArg(a, "tags"), secrets: strListArg(a, "secrets")})
 					if err != nil {
-						return "", err
+						return "", templateErrorOrNil(err)
 					}
 					if !boolArg(a, "wait") {
 						return fmt.Sprintf(`{"operationId":%q,"processId":%q}`, opID, procID), nil
@@ -525,6 +551,19 @@ func terminalMCPTools() []mcpTool {
 					}
 					r, err := c.Call("operation.wait", map[string]any{"operationId": opID, "timeoutMs": int(timeout * 1000)})
 					return string(r), err
+				})
+			},
+		},
+		{
+			Name: "templates_list",
+			Description: "The agent templates on a host: name, description, command, role (abridged). Start one with run_command or terminal_split " +
+				"{template, task}. Files the daemon could not use are listed under problems with the reason.",
+			InputSchema: schema(nil),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return s.withClient(a, func(c *Client) (string, error) {
+					r, err := c.Call("template.list", map[string]any{})
+					return string(r), templateErrorOrNil(err)
 				})
 			},
 		},
