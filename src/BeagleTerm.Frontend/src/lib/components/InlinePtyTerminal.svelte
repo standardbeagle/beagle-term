@@ -183,6 +183,8 @@
 
   /** Set when the backend could not spawn this process at all (see process:error). */
   let spawnFailure = $state<string | null>(null);
+  /** The spawn ended because the user cancelled its agent-slot wait: said plainly, not as a fault. */
+  let spawnCancelled = $state(false);
   /** The waiting strip is up (see WAIT_SHOW_MS). */
   const waiting = $derived(waitShown && !painted && !exited && !completed && !spawnFailure);
 
@@ -1243,10 +1245,15 @@
         // refusal: it rebinds and resends (onInlineSpawnResent below), or ends the block with the
         // error (onInlineSpawnFailed). Acting here too would race it.
         if (payload.code === 'session-manager-gone') return;
-        spawnFailure = payload.error;
-        // The user cancelled its wait for an agent slot: nothing started. Said plainly, not as a fault.
-        if (payload.code === 'slot-cancelled') pty?.terminal.writeln(`\x1b[90m[cancelled while waiting for an agent slot; ${programName} did not start]\x1b[0m`);
-        else pty?.terminal.writeln(`\x1b[31m${payload.error}\x1b[0m`);
+        // The user cancelled its wait for an agent slot: nothing started. Said plainly, not as a
+        // fault — and on the block itself, since a program that never started has no terminal yet.
+        if (payload.code === 'slot-cancelled') {
+          spawnCancelled = true;
+          spawnFailure = `Cancelled while waiting for an agent slot; ${programName} did not start`;
+        } else {
+          spawnFailure = payload.error;
+          pty?.terminal.writeln(`\x1b[31m${payload.error}\x1b[0m`);
+        }
         handleExit(-1);
       });
 
@@ -1439,7 +1446,8 @@
     >{run.text}</a>{:else if run.style}<span style={run.style}>{run.text}</span>{:else}{run.text}{/if}{/each}{/each}</pre>
   {/if}
   {#if spawnFailure}
-    <div class="spawn-failure" role="alert">{spawnFailure}</div>
+    <div class="spawn-failure" class:cancelled={spawnCancelled} role={spawnCancelled ? 'status' : 'alert'}
+      data-testid="pty-spawn-failure">{spawnFailure}</div>
   {/if}
   {#if !isFullscreen}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1498,6 +1506,11 @@
     border-top: 1px solid var(--border-color);
     font-size: 12px;
     white-space: pre-wrap;
+  }
+
+  .spawn-failure.cancelled {
+    color: var(--fg-muted);
+    background-color: transparent;
   }
 
   .inline-pty {

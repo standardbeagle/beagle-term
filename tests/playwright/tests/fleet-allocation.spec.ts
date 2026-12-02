@@ -33,20 +33,6 @@ async function openDockRail(page: Page): Promise<void> {
   }
 }
 
-/** Every xterm's buffer on the active desktop, as text (xterm draws to a canvas). */
-async function terminalText(page: Page): Promise<string> {
-  return page.evaluate(() => {
-    let text = '';
-    for (const el of Array.from(document.querySelectorAll('.desktop-content:not(.hidden) .xterm')) as Array<
-      HTMLElement & { __beagleXterm?: { buffer: { active: { length: number; getLine(i: number): { translateToString(t?: boolean): string } | undefined } } } }>) {
-      const buf = el.__beagleXterm?.buffer.active;
-      if (!buf) continue;
-      for (let i = 0; i < buf.length; i++) text += (buf.getLine(i)?.translateToString(true) ?? '') + '\n';
-    }
-    return text;
-  });
-}
-
 async function openFleetFromGoto(page: Page): Promise<void> {
   await textarea(page).focus();
   await page.keyboard.press('Control+Alt+G');
@@ -144,8 +130,8 @@ test.describe('fleet allocation (fake tman)', () => {
     await wait.getByTestId('pty-slot-cancel').click();
     await expect(page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`)).toHaveCount(before, { timeout: 15_000 });
     // The daemon answered the spawn slot-cancelled: the block says so, and nothing started.
-    await expect.poll(() => terminalText(page), { timeout: 10_000 })
-      .toContain('cancelled while waiting for an agent slot; claude did not start');
+    await expect(page.locator(`${ACTIVE} [data-testid="pty-spawn-failure"]`).last())
+      .toHaveText('Cancelled while waiting for an agent slot; claude did not start', { timeout: 10_000 });
     // The hold is gone from the daemon's own record too.
     await openFleetFromGoto(page);
     await expect(page.locator(`[data-testid="fleet-allocation-row"][data-allocation-id="${allocationId}"]`)).toHaveCount(0, { timeout: POLL_BUDGET });
