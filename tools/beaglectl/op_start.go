@@ -16,13 +16,14 @@ const cliSessionKey = "beaglectl-cli"
 
 // startOptions is what precedes the `--` in `beaglectl op start`.
 type startOptions struct {
-	cwd        string
-	wait       bool
-	timeoutSec float64  // -1 when not given
-	reportTo   string   // parent terminal to tell when this one needs input or finishes; "self" = $BEAGLE_PROCESS_ID
-	secrets    []string // names the daemon resolves from this host's leases into the command's environment
-	tags       []string // labels for the tag: event selector
-	command    []string
+	cwd           string
+	wait          bool
+	timeoutSec    float64  // -1 when not given
+	reportTo      string   // parent terminal to tell when this one needs input or finishes; "self" = $BEAGLE_PROCESS_ID
+	endWithParent bool     // the daemon ends this one when its (proven) parent goes; parent = reportTo, else this terminal
+	secrets       []string // names the daemon resolves from this host's leases into the command's environment
+	tags          []string // labels for the tag: event selector
+	command       []string
 }
 
 // parseStartArgs splits `[--cwd D] [--wait] [--timeout S] -- cmd args...`. Everything after the first
@@ -50,6 +51,8 @@ func parseStartArgs(args []string) (startOptions, error) {
 			opts.tags = append(opts.tags, strings.TrimPrefix(a, "--tag="))
 		case a == "--wait":
 			opts.wait = true
+		case a == "--end-with-parent":
+			opts.endWithParent = true
 		case a == "--secret" && i+1 < len(args):
 			i++
 			opts.secrets = append(opts.secrets, args[i])
@@ -79,7 +82,10 @@ func parseStartArgs(args []string) (startOptions, error) {
 // secrets are names the daemon resolves from its own leases (process.spawn {secrets}): the value never
 // passes through this process.
 // tags label the process for the tag: event selector; the daemon refuses a malformed one.
-func startOperation(client *Client, cwd string, command []string, env map[string]string, tags []string, secrets ...string) (opID, processID string, err error) {
+// endWithParent asks the daemon to end the command when its parent goes (process.spawn {endWithParent}):
+// the parent is env's BEAGLE_REPORT_TO, else the terminal this runs in. The daemon decides whether the
+// link counts and refuses the spawn when it does not; nothing is decided here.
+func startOperation(client *Client, cwd string, command []string, env map[string]string, endWithParent bool, tags []string, secrets ...string) (opID, processID string, err error) {
 	if len(command) == 0 {
 		return "", "", fmt.Errorf("nothing to run")
 	}
@@ -115,6 +121,9 @@ func startOperation(client *Client, cwd string, command []string, env map[string
 	}
 	if len(tags) > 0 {
 		params["tags"] = tags
+	}
+	if endWithParent {
+		params["endWithParent"] = true
 	}
 	spawned, err := client.Call("process.spawn", params)
 	if err != nil {
@@ -153,7 +162,7 @@ func cmdOpStart(args []string, host string) {
 	}
 	defer client.Close()
 
-	opID, processID, err := startOperation(client, cwd, opts.command, reportEnv(opts.reportTo), opts.tags, opts.secrets...)
+	opID, processID, err := startOperation(client, cwd, opts.command, reportEnv(opts.reportTo), opts.endWithParent, opts.tags, opts.secrets...)
 	if err != nil {
 		fatal(err.Error())
 	}

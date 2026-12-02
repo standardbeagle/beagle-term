@@ -497,6 +497,9 @@ func terminalMCPTools() []mcpTool {
 						"Resolved by the host's session server; you never see the value. secret_list says which are held. Never ask the user for a key."},
 				"tags": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
 					"description": "Labels for events_watch's tag: selector, e.g. [\"team:refactor\"]."},
+				"report_to": str("Parent terminal (process id, %N pane, or \"self\") mailed when the command needs input (proven parent) or exits."),
+				"end_with_parent": flag("End the command when its parent terminal (report_to, else yours) exits, is killed or is swept. " +
+					"Default: it outlives you. Refused when the daemon cannot prove the parent or it is already gone."),
 			}},
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				command := strListArg(a, "command")
@@ -512,7 +515,7 @@ func terminalMCPTools() []mcpTool {
 					cwd = abs
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
-					opID, procID, err := startOperation(c, cwd, command, nil, strListArg(a, "tags"), strListArg(a, "secrets")...)
+					opID, procID, err := startOperation(c, cwd, command, reportEnv(strArg(a, "report_to")), boolArg(a, "end_with_parent"), strListArg(a, "tags"), strListArg(a, "secrets")...)
 					if err != nil {
 						return "", err
 					}

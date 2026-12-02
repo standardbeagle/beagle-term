@@ -134,8 +134,9 @@ Usage:
   beaglectl widget <id>             Get widget data by ID
   beaglectl report                  Open the problem-report form in the running window
   beaglectl send <type> <json>      Send an arbitrary message
-  beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
-                                it keeps running after this process exits ("--wait" mirrors its exit code)
+  beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--end-with-parent] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
+                                it keeps running after this process exits ("--wait" mirrors its exit code;
+                                "--end-with-parent" ends it with its parent instead)
   (every "op" command takes --host wsl://[Distro] | ssh://[user@]host[:port], or BEAGLE_HOST)
   beaglectl activity list [--needs-input]   Every live process and what it is doing (waiting on you / working / idle)
   beaglectl activity report --state <s>     From an agent hook: say what this terminal is doing (uses BEAGLE_PROCESS_ID)

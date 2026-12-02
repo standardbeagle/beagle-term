@@ -76,3 +76,13 @@ func TestParseStartArgsReadsReportTo(t *testing.T) {
 		t.Fatalf("%v %+v", err, o)
 	}
 }
+
+func TestParseStartArgsReadsEndWithParent(t *testing.T) {
+	o, err := parseStartArgs([]string{"--end-with-parent", "--", "make", "--end-with-parent"})
+	if err != nil || !o.endWithParent || o.reportTo != "" || len(o.command) != 2 {
+		t.Fatalf("%v %+v", err, o)
+	}
+	if o, _ := parseStartArgs([]string{"--", "make"}); o.endWithParent {
+		t.Fatal("end-with-parent must be opt-in")
+	}
+}
