@@ -43,6 +43,15 @@ test.describe('tasks', () => {
     test.setTimeout(150_000);
     const cards = page.locator('[data-testid="task-card"]');
     const titles = () => cards.locator('.task-title').allInnerTexts();
+    // A drop animates: the dropped card eases home (.settling, a transform transition) and the card
+    // it passed slides into its slot (animate:flip, 200ms). A bounding box read during that is where
+    // the card is DRAWN mid-flight, and a press there lands on whatever is drawn there by the time it
+    // arrives — the next drag picked up the wrong card and left the order as it was. Measure only
+    // once the list is still, as a user's eye does.
+    const list = page.getByRole('list', { name: 'Tasks', exact: true });
+    const still = () => expect.poll(() => list.evaluate((el) =>
+      el.getAnimations({ subtree: true }).filter((a) => a.effect?.getComputedTiming().endTime !== Infinity).length
+      + el.querySelectorAll('.sortable-item.settling, .sortable-item.dragging').length)).toBe(0);
 
     for (const title of ['Sort one', 'Sort two']) {
       const ta = textarea(page);
@@ -53,6 +62,7 @@ test.describe('tasks', () => {
     await expect.poll(titles).toEqual(['Sort one', 'Sort two']);
 
     // The second card by its body (its title, not a button) above the first: the whole card is grabbed.
+    await still();
     let from = (await cards.nth(1).locator('.task-title').boundingBox())!;
     let to = (await cards.nth(0).locator('.task-title').boundingBox())!;
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
@@ -66,6 +76,7 @@ test.describe('tasks', () => {
     // The handle on the left drags too.
     const handles = page.getByTestId('task-drag-handle');
     await expect(handles).toHaveCount(2);
+    await still();
     from = (await handles.nth(1).boundingBox())!;
     to = (await handles.nth(0).boundingBox())!;
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
@@ -75,6 +86,7 @@ test.describe('tasks', () => {
     await expect.poll(titles).toEqual(['Sort one', 'Sort two']);
 
     // Alt+Up on a card's button moves that card.
+    await still();
     await cards.nth(1).getByRole('button', { name: 'Diff' }).focus();
     await page.keyboard.press('Alt+ArrowUp');
     await expect.poll(titles).toEqual(['Sort two', 'Sort one']);

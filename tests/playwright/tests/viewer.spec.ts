@@ -287,6 +287,12 @@ test.describe('relative paths, Markdown and text encoding', () => {
     await expect(markdownViewer(page).locator('.file-name')).toHaveAttribute('title', join(docsDir, 'guide', 'other.md'));
     expect(page.url()).toBe(appUrl);
 
+    // A file the viewer opened from a document's link is a step inside the viewer (its back stack,
+    // cd21819c): closing it goes back to the document that linked it, and closing that closes the viewer.
+    await page.keyboard.press('Escape');
+    await expect(markdownBody(page).locator('h1')).toHaveText('Bifrost 🚀', { timeout: 15_000 });
+    await expect(markdownViewer(page).locator('.file-name')).toHaveAttribute('title', join(docsDir, 'README.md'));
+
     await closeViewer(page);
   });
 

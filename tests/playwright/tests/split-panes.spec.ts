@@ -25,6 +25,22 @@ test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
 });
 
+// The worker page outlives this file, and these tests leave Desktop 1 with the terminals they added
+// and a split across two of them. The next spec on the page then saw the other pane's blocks as
+// executions of ITS desktop (ssh-output-routing: "local desktop A should have no executions").
+// End what was added and leave one terminal, unsplit.
+test.afterAll(async ({ localPage: page }) => {
+  await resetAppState(page);
+  await unfoldActiveDesktop(page);
+  const others = page.locator('.children[data-active] [data-testid="process-row"]:not([data-foreground])');
+  for (let n = await others.count(); n > 0; n = await others.count()) {
+    await others.first().click({ button: 'middle' });
+    await expect.poll(() => others.count(), { timeout: 10_000 }).toBeLessThan(n);
+  }
+  await expect(page.locator('.desktop-content:not(.hidden) [data-testid="split-panes"]')).toHaveCount(0, { timeout: 5_000 });
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+});
+
 async function addSecondProcess(page: import('@playwright/test').Page) {
   // The app state outlives a test, so count what is there rather than assume one terminal.
   // The taskbar is hidden while there is a single terminal, so 0 tabs means 1 terminal.
