@@ -54,6 +54,9 @@
   import { subscribeIframeRouting } from '$lib/stores/iframe-routing';
   import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
   import SettingsOverlay from '$lib/components/SettingsOverlay.svelte';
+  import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
+  import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
+  import type { FleetAgent } from '$lib/types/fleet';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
   import ClipboardPrompt from '$lib/components/ClipboardPrompt.svelte';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
@@ -176,6 +179,18 @@
   let showGoto = $state(false);
   let gotoStates = $state<GotoState[]>([]);
   let gotoQuery = $state('');
+  /** The Fleet panel's agent row: its terminal, wherever this window shows it. */
+  function focusFleetAgent(agent: FleetAgent): boolean {
+    if (!agent.processId) return false;
+    const pane = desktopStore.locateDaemonProcessPane(agent.processId);
+    if (!pane) return false;
+    desktopStore.setActiveDesktop(pane.desktopId);
+    desktopStore.foregroundProcess(pane.desktopId, pane.processId);
+    centerFocus.request(pane.desktopId);
+    fleetPanel.close();
+    return true;
+  }
+
   function openGoto(states: GotoState[], query = '') { gotoStates = states; gotoQuery = query; showGoto = true; }
   /**
    * Ctrl+Alt+J: the next item that needs you, in Inbox order (spec v11 §3.8) — the same walk the
@@ -1061,6 +1076,9 @@
   {/if}
   {#if settingsDialog.isOpen}
     <SettingsOverlay onClose={() => settingsDialog.close()} />
+  {/if}
+  {#if fleetPanel.isOpen}
+    <FleetPanel onClose={() => fleetPanel.close()} onFocusAgent={focusFleetAgent} />
   {/if}
   {#if reportDialog.open}
     <ReportProblem onClose={() => reportDialog.hide()} />
