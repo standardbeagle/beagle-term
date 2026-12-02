@@ -24,6 +24,7 @@ import {
   codeModulesArgs, codeModulesRefill, codeSummaryArgs, codeSummaryRefill, normalizeCodeModulesData,
   normalizeCodeSummaryData
 } from '$lib/components/widgets/code-panels';
+import { checksRefill, createChecksClient, normalizeChecksData } from '$lib/components/widgets/checks-panel';
 
 export type { PanelArgs, RefillRequest };
 
@@ -143,6 +144,15 @@ const BUILTINS: PanelKindDef[] = [
     refill: codeModulesRefill,
     normalize: normalizeCodeModulesData,
     args: codeModulesArgs
+  },
+  {
+    kind: 'checks',
+    title: 'checks',
+    owner: 'builtin',
+    createClient: createChecksClient,
+    load: () => import('$lib/components/widgets/ChecksWidget.svelte'),
+    refill: checksRefill,
+    normalize: (value) => normalizeChecksData(value)
   }
 ];
 

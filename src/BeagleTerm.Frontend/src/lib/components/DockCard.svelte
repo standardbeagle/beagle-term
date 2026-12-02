@@ -15,6 +15,7 @@
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { checksStore } from '$lib/stores/checks.svelte';
   import { processSuspension } from '$lib/stores/process-suspension.svelte';
   import { processPreview } from '$lib/stores/process-preview.svelte';
   import { previewColor, runStyle, usableRuns } from '$lib/utils/preview-style';
@@ -136,6 +137,8 @@
    * because "what is it doing" beats "where is it" once the program has said.
    */
   const status = $derived(daemonActivity?.status);
+  /** The tab's builds/tests/lints in one line (`build ✓ · test 2✗`), from the daemon's checks. */
+  const checksSummary = $derived(checksStore.summaryFor([process.sessionManagerId], [process.daemonProcessId]));
   const progress = $derived(daemonActivity?.progress);
   const progressState = $derived(daemonActivity?.progressState);
 
@@ -306,6 +309,9 @@
         <span class="dock-detail status" title={status}>{status}</span>
       {:else if process.source?.cwd && identity.leadKind !== 'project'}
         <span class="dock-detail">{process.source.cwd}</span>
+      {/if}
+      {#if checksSummary}
+        <span class="dock-detail checks" data-testid="dock-checks" title="Builds, tests and lints in this tab">{checksSummary}</span>
       {/if}
     </span>
 

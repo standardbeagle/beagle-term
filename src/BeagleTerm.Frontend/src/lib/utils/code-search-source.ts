@@ -143,7 +143,8 @@ export function createCodeSearchSource(clientFor = clientCache()): SearchSource 
 /** The panel commands, matched by name: "code sum", "module", "map". */
 export const CODE_COMMANDS: ReadonlyArray<{ kind: string; title: string; keywords: string; detail: string }> = [
   { kind: 'codeSummary', title: 'Code summary', keywords: 'code summary overview project languages entry points', detail: 'Languages, size, entry points and modules of this project' },
-  { kind: 'codeModules', title: 'Module map', keywords: 'module map dependencies graph imports calls architecture', detail: 'Interactive module dependency graph of this project' }
+  { kind: 'codeModules', title: 'Module map', keywords: 'module map dependencies graph imports calls architecture', detail: 'Interactive module dependency graph of this project' },
+  { kind: 'checks', title: 'Checks', keywords: 'checks build test lint errors warnings failed diagnostics status', detail: 'Build, test and lint results in this project' }
 ];
 
 export function createCodeCommandSource(): SearchSource {
@@ -153,7 +154,7 @@ export function createCodeCommandSource(): SearchSource {
     owner: 'builtin',
     minQueryLength: 2,
     requiresProject: true,
-    maxHits: 2,
+    maxHits: 3,
     search(ctx: SearchContext): SearchHit[] {
       const root = ctx.project!.root;
       const name = relativeToProject('', root).split('/').filter(Boolean).pop() ?? root;
