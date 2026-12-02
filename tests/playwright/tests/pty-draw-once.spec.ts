@@ -128,6 +128,9 @@ for (const channel of channels) {
       throw err;
     } finally {
       await ctx.close();
+      // The fake never exits, and its desktop lives on the host's daemon: left alone, the next
+      // fresh page restores it (on the SSH host, as a remote Desktop 1) with the fake still running.
+      await closeAllSessions();
     }
   });
 }
