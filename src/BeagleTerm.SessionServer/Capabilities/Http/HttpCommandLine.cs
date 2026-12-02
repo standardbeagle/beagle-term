@@ -3,7 +3,7 @@ using BeagleTerm.Capabilities;
 
 namespace BeagleTerm.SessionServer.Capabilities.Http;
 
-/// <summary>A command line as a request the panel can take, or why it is not one (and runs as typed).</summary>
+/// <summary>A curl/wget command line as a request, or why it is not one the client can take.</summary>
 internal sealed record HttpCommandDecision(HttpRequestSpec? Request, string? NativeReason)
 {
     public bool IsWidget => Request is not null;
@@ -11,38 +11,56 @@ internal sealed record HttpCommandDecision(HttpRequestSpec? Request, string? Nat
 }
 
 /// <summary>
-/// THE one place that decides whether a typed <c>curl</c> / <c>wget</c> opens the HTTP client panel
-/// instead of running the program, and that turns it into a request. The daemon asks it for every
-/// bash-mode line at the prompt (<c>SmRpcHandler</c>) and for <c>http.parse</c>; nothing else may
-/// decide it — not the frontend, not the GUI backend.
+/// THE one place that turns curl or wget arguments into an HTTP client request — an IMPORT, never an
+/// interception. A <c>curl</c> or <c>wget</c> the user types runs the real program, always; this is
+/// only asked by <c>beaglectl http</c> / the MCP <c>http_request</c> tool (<c>http.request</c>) and by
+/// the panel's own <c>http.parse</c>. Nothing else may parse them — not the frontend, not beaglectl,
+/// not the GUI backend.
 ///
 /// <para>
-/// The rule is narrow on purpose: a single <c>curl</c>/<c>wget</c> invocation whose words are literal
-/// (<see cref="ShellWords"/>), naming one URL, with only flags this parser understands completely.
-/// Anything else — a pipe, a redirect, an output file (<c>-o</c>, <c>-O</c>, <c>-w</c>), a file
-/// argument (<c>-d @file</c>, <c>-F f=@x</c>), an unknown flag — runs the real program, because
-/// dropping a flag that changes what is sent or where the output goes would silently change the
-/// command. <c>wget</c> writes a file unless told <c>-O -</c>, so only that form qualifies.
-/// </para>
-/// <para>
-/// Escape hatch: <c>command curl …</c> or <c>\curl …</c> always runs the real program.
+/// Two entry points, one parser: <see cref="Parse"/> takes a pasted line (split by
+/// <see cref="ShellWords"/>, which refuses shell syntax it cannot reproduce: pipes, <c>$VAR</c>,
+/// substitutions), <see cref="ParseArgs"/> takes argv a shell has already split, as beaglectl
+/// forwards it verbatim. Flags that only say where curl puts its output (<c>-o</c>, <c>-O</c>,
+/// <c>-w</c>, <c>-D</c>, progress) are ignored: the panel shows the response. A flag that changes what
+/// is sent and that the client cannot reproduce (<c>@file</c> data, an unknown option, two URLs) is
+/// refused with its reason, never dropped. The panel never globs, so <c>[]</c> and <c>{{var}}</c> in
+/// a URL are literal (variables are substituted at send time).
 /// </para>
 /// </summary>
 internal static class HttpCommandLine
 {
     private const string FormContentType = "application/x-www-form-urlencoded";
 
-    public static HttpCommandDecision Decide(string commandLine)
+    /// <summary>A pasted command line: <c>curl …</c> or <c>wget …</c>.</summary>
+    public static HttpCommandDecision Parse(string commandLine)
     {
         var trimmed = commandLine.Trim();
         if (trimmed.Length == 0) return HttpCommandDecision.Native("empty");
-        // `\curl` bypasses aliases in a shell; here it bypasses the panel. Checked on the RAW text:
-        // the tokenizer would read `\c` as `c`.
-        if (trimmed[0] == '\\') return HttpCommandDecision.Native("escaped");
         if (!trimmed.StartsWith("curl", StringComparison.Ordinal) && !trimmed.StartsWith("wget", StringComparison.Ordinal))
             return HttpCommandDecision.Native("not curl or wget");
         if (!ShellWords.TrySplit(trimmed, out var words, out var refusal))
             return HttpCommandDecision.Native(refusal!);
+        return ParseWords(words);
+    }
+
+    /// <summary>
+    /// Arguments as a shell split them. <c>curl …</c> / <c>wget …</c> import that command; anything
+    /// else is read as curl's arguments (<c>-X POST https://x -H 'A: b'</c>). A single argument that is
+    /// itself a whole <c>curl …</c> line (pasted inside quotes) is split as a line.
+    /// </summary>
+    public static HttpCommandDecision ParseArgs(IReadOnlyList<string> argv)
+    {
+        if (argv.Count == 0) return HttpCommandDecision.Native("no arguments");
+        if (argv.Count == 1 && (argv[0].TrimStart().StartsWith("curl ", StringComparison.Ordinal)
+                                || argv[0].TrimStart().StartsWith("wget ", StringComparison.Ordinal)))
+            return Parse(argv[0]);
+        var words = argv[0] is "curl" or "wget" ? argv.ToList() : ["curl", .. argv];
+        return ParseWords(words);
+    }
+
+    private static HttpCommandDecision ParseWords(List<string> words)
+    {
         if (words.Count < 2) return HttpCommandDecision.Native("no arguments");
         return words[0] switch
         {
@@ -62,19 +80,22 @@ internal static class HttpCommandLine
         ['A'] = "--user-agent", ['e'] = "--referer", ['b'] = "--cookie", ['m'] = "--max-time",
         ['L'] = "--location", ['k'] = "--insecure", ['I'] = "--head", ['G'] = "--get", ['g'] = "--globoff",
         ['s'] = "--silent", ['S'] = "--show-error", ['i'] = "--include", ['v'] = "--verbose", ['f'] = "--fail",
+        ['o'] = "--output", ['O'] = "--remote-name", ['w'] = "--write-out", ['D'] = "--dump-header",
+        ['#'] = "--progress-bar", ['N'] = "--no-buffer",
     };
 
     private static readonly HashSet<string> CurlValued = new(StringComparer.Ordinal)
     {
         "--request", "--header", "--data", "--data-ascii", "--data-raw", "--data-binary", "--data-urlencode",
         "--json", "--form", "--form-string", "--user", "--user-agent", "--referer", "--cookie", "--max-time",
-        "--url", "--oauth2-bearer",
+        "--url", "--oauth2-bearer", "--output", "--write-out", "--dump-header",
     };
 
     private static readonly HashSet<string> CurlFlags = new(StringComparer.Ordinal)
     {
         "--location", "--insecure", "--head", "--get", "--globoff", "--compressed", "--silent", "--show-error",
-        "--include", "--verbose", "--no-progress-meter", "--fail",
+        "--include", "--verbose", "--no-progress-meter", "--fail", "--remote-name", "--progress-bar",
+        "--no-buffer", "--create-dirs",
     };
 
     private static HttpCommandDecision ParseCurl(List<string> words)
@@ -119,7 +140,7 @@ internal static class HttpCommandLine
         var data = new List<(DataKind Kind, string Text)>();
         var multipart = new List<HttpKeyValue>();
         HttpAuthSpec auth = new();
-        bool insecure = false, follow = false, head = false, get = false, globoff = false, compressed = false, fail = false;
+        bool insecure = false, follow = false, head = false, get = false, compressed = false, fail = false;
         double? timeout = null;
 
         foreach (var (name, value) in options)
@@ -195,17 +216,17 @@ internal static class HttpCommandLine
                 case "--insecure": insecure = true; break;
                 case "--head": head = true; break;
                 case "--get": get = true; break;
-                case "--globoff": globoff = true; break;
+                case "--globoff": break; // the panel never globs
                 case "--compressed": compressed = true; break;
                 case "--fail": fail = true; break;
-                // --silent --show-error --include --verbose --no-progress-meter: how the terminal
-                // shows progress and headers. The panel always shows the headers.
+                // --silent --show-error --include --verbose --no-progress-meter, and the output flags
+                // (-o -O -w -D --progress-bar): how and where curl shows what came back. The panel
+                // shows the response itself, so they change nothing it sends.
             }
         }
 
         if (urls.Count != 1) return HttpCommandDecision.Native(urls.Count == 0 ? "no URL" : "more than one URL");
         var url = urls[0];
-        if (!globoff && url.IndexOfAny(['[', ']', '{', '}']) >= 0) return HttpCommandDecision.Native("URL globbing");
         if (url.Contains('#')) return HttpCommandDecision.Native("URL fragment");
         if (url.Length == 0) return HttpCommandDecision.Native("empty URL");
         if (multipart.Count > 0 && data.Count > 0) return HttpCommandDecision.Native("both form and data");
@@ -393,8 +414,8 @@ internal static class HttpCommandLine
             urls.Add(w);
         }
 
-        // wget without -O - writes a file: that is the user's intent, and only wget does it.
-        if (output != "-") return HttpCommandDecision.Native("wget writes a file");
+        // -O names where wget writes; the panel shows the response, so it changes nothing sent.
+        _ = output;
         if (urls.Count != 1) return HttpCommandDecision.Native(urls.Count == 0 ? "no URL" : "more than one URL");
         if (urls[0].Contains('#')) return HttpCommandDecision.Native("URL fragment");
         if ((user is null) != (password is null)) return HttpCommandDecision.Native("user without a password");

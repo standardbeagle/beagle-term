@@ -14,7 +14,7 @@ vi.mock('$lib/stores/messages', () => ({
 
 import {
   applyDisplayUrl, createHttpPanelClient, displayUrl, emptyRequest, HTTP_RESTORE_METHOD, normalizeRequest,
-  restoreArgs, restoredData, seedPanelResponse, sendHttp
+  restoreArgs, restoredData, seedPanelResponse, sendHttp, withoutRedactionMarks
 } from './http-client';
 import { panelKinds } from './widget-panel-kinds.svelte';
 
@@ -43,7 +43,7 @@ describe('http-client store', () => {
     const first = await client.call<Record<string, unknown>>(HTTP_RESTORE_METHOD, { request: args.request });
     expect(first.ok && (first.value.request as { method: string }).method).toBe('POST');
     expect(first.ok && (first.value.response as { body: string }).body).toBe('ok');
-    // The seed is the pop-out's, once: a later restore (a reload) shows no response.
+    // The seed (beaglectl http --send) is taken once: a later restore (a reload) shows no response.
     const again = await client.call<Record<string, unknown>>(HTTP_RESTORE_METHOD, { request: args.request });
     expect(again.ok && again.value.response).toBeNull();
     expect(tryRequest).not.toHaveBeenCalled();
@@ -74,6 +74,21 @@ describe('http-client store', () => {
     expect(r.auth).toMatchObject({ type: 'bearer', token: 't' });
     expect(r.headers).toEqual([{ name: 'A', value: '', enabled: true }]);
     expect(restoredData({ request: '{not json' })).toEqual({});
+  });
+
+  it('keeps the daemon\'s redaction marks, and drops them on request', () => {
+    const r = normalizeRequest({
+      url: 'http://h/', headers: [{ name: 'Authorization', value: '', redacted: true }],
+      auth: { type: 'basic', username: 'u', password: '', redacted: true }, redactedFields: ['Authorization header', 'Basic password', 3]
+    });
+    expect(r.headers[0]).toEqual({ name: 'Authorization', value: '', enabled: true, redacted: true });
+    expect(r.auth.redacted).toBe(true);
+    expect(r.redactedFields).toEqual(['Authorization header', 'Basic password']);
+    const clean = withoutRedactionMarks(r);
+    expect(clean.headers[0]).toEqual({ name: 'Authorization', value: '', enabled: true });
+    expect(clean.auth.redacted).toBeUndefined();
+    expect(clean.redactedFields).toBeUndefined();
+    expect(normalizeRequest({ url: 'http://h/' }).redactedFields).toBeUndefined();
   });
 
   it('the URL box and the query rows are one value', () => {

@@ -186,19 +186,43 @@ describe('HttpRequestWidget', () => {
     }
   });
 
-  it('inline edits survive an unmount (a desktop switch) keyed by the reported object', async () => {
-    const data = structuredClone(baseData);
-    const { client } = fakeClient(() => ({ items: [] }));
-    // Inline: no panel client prop; give it a session so its own client could route.
-    render({ data, sessionManagerId: 'sm-1' });
-    await until(() => !!host!.querySelector('[data-testid="http-url"]'), 'url');
-    type(q<HTMLInputElement>('http-url'), 'http://127.0.0.1:9/edited');
-    await unmount(mounted!);
-    mounted = null;
-    host!.remove();
-    render({ data, sessionManagerId: 'sm-1' });
-    await until(() => !!host!.querySelector('[data-testid="http-url"]'), 'url again');
-    expect(q<HTMLInputElement>('http-url').value).toBe('http://127.0.0.1:9/edited');
-    void client;
+  it('a restored panel says which typed credentials to re-enter, and a send clears the notice', async () => {
+    const { client, calls } = fakeClient((m) => (m === 'http:send' ? { response: { status: 200, headers: [] } } : { items: [] }));
+    render({
+      data: { request: {
+        url: 'http://h/',
+        headers: [{ name: 'Authorization', value: '', enabled: true, redacted: true }, { name: 'X-Key', value: '{{secret:KEY}}', enabled: true }],
+        redactedFields: ['Authorization header']
+      } },
+      client
+    });
+    await until(() => !!host!.querySelector('[data-testid="http-redacted"]'), 'redacted notice');
+    expect(q('http-redacted').textContent).toContain('Authorization header');
+    q('http-tab-headers').click();
+    await until(() => !!host!.querySelector('[data-testid="http-header-value"]'), 'header table');
+    const values = host!.querySelectorAll<HTMLInputElement>('[data-testid="http-header-value"]');
+    expect(values[0].value).toBe('');
+    expect(values[0].classList.contains('needs-reentry')).toBe(true);
+    expect(values[1].value).toBe('{{secret:KEY}}');
+    type(values[0], 'Bearer typed');
+    q('http-send').click();
+    await until(() => !host!.querySelector('[data-testid="http-redacted"]'), 'notice cleared');
+    const sent = calls.find((c) => c.method === 'http:send')!.params.request as { headers: { value: string }[] };
+    expect(sent.headers[0].value).toBe('Bearer typed');
+  });
+
+  it('saving to a collection says which typed credentials were not kept', async () => {
+    const { client } = fakeClient((m) => (m === 'http:saveCollection'
+      ? { saved: true, redacted: ['get: Authorization header'] }
+      : { items: [] }));
+    render({ data: { request: { url: 'http://h/', headers: [{ name: 'Authorization', value: 'Bearer t', enabled: true }] } }, client });
+    await until(() => !!host!.querySelector('[data-testid="http-collections"]'), 'collections button');
+    q('http-collections').click();
+    await until(() => !!host!.querySelector('[data-testid="http-save"]'), 'save row');
+    type(q<HTMLInputElement>('http-save-name'), 'get');
+    type(q<HTMLInputElement>('http-save-collection'), 'api');
+    q('http-save').click();
+    await until(() => text().includes('without typed credentials'), 'save notice');
+    expect(text()).toContain('get: Authorization header');
   });
 });

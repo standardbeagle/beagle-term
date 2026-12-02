@@ -6,9 +6,9 @@ namespace BeagleTerm.SessionServer.Capabilities.Http;
 
 /// <summary>
 /// <c>http.*</c>: the HTTP client panel's host side. Sends from this host, keeps this host's history,
-/// collections and environments, and owns the curl/wget parse and format — the GUI and the frontend
-/// relay and render, they decide nothing (a curl line is a request only if <see cref="HttpCommandLine"/>
-/// says so).
+/// collections and environments, and owns the curl/wget import and the curl format — beaglectl, the
+/// GUI and the frontend pass argv or a definition and render; they decide nothing. A curl or wget the
+/// user TYPES never comes here: it runs the real program (<c>TypedCurlRunsTheRealProgramTests</c>).
 ///
 /// <para>
 /// Every input is bounded before it is used: the request params arrive inside a frame the transport
@@ -28,6 +28,14 @@ internal sealed class HttpClientRpcHandler : CapabilityHandler, IDisposable
 
     public HttpRequestRunner Runner { get; }
 
+    /// <summary>
+    /// Opens a panel in the window beside a caller (<see cref="WindowCallRpcHandler.CallForAsync"/>):
+    /// domain, cmd, args, the caller's PROVEN process id. Null in a daemon built without windows.
+    /// </summary>
+    internal Func<string, string, object, string?, CancellationToken, Task<WindowRequests.Answer>>? OpenInWindow { get; set; }
+
+    internal const int MaxArgs = 1000;
+
     public HttpClientRpcHandler(HttpClientStore store, HttpRequestRunner runner)
     {
         _store = store;
@@ -36,6 +44,7 @@ internal sealed class HttpClientRpcHandler : CapabilityHandler, IDisposable
         Register(HttpCapabilityMethods.History, HandleHistory);
         Register(HttpCapabilityMethods.Parse, HandleParse);
         Register(HttpCapabilityMethods.Format, HandleFormat);
+        Register(HttpCapabilityMethods.Request, HandleRequest);
         Register(HttpCapabilityMethods.CollectionsList, (c, r, ct) => c.ReplyAsync(r, Listed(_store.ListCollections()), ct));
         Register(HttpCapabilityMethods.EnvironmentsList, (c, r, ct) => c.ReplyAsync(r, Listed(_store.ListEnvironments()), ct));
         Register(HttpCapabilityMethods.CollectionsSave, (c, r, ct) => SaveAsync<HttpCollection>(c, r, "collection", _store.SaveCollection, ct));
@@ -122,6 +131,122 @@ internal sealed class HttpClientRpcHandler : CapabilityHandler, IDisposable
         }
     }
 
+    /// <summary>
+    /// <c>http.request {args?: string[], request?: {...}, send?, open?, environment?, desktop?, callerToken?}</c>
+    /// — <c>beaglectl http</c> and the MCP <c>http_request</c> tool. <c>args</c> is argv exactly as the
+    /// caller's shell split it (<see cref="HttpCommandLine.ParseArgs"/>: <c>curl …</c>, <c>wget …</c>, or
+    /// curl's arguments alone); <c>request</c> is a definition instead. With <c>send</c> it is sent from
+    /// this host and the reply carries <c>response</c> and curl's <c>exitCode</c>. With <c>open</c>
+    /// (default: when not sending) the window opens it as an HTTP panel beside the calling terminal —
+    /// proved by its token, never a claimed id — showing the response when one was sent. Nothing is
+    /// sent unless asked.
+    /// </summary>
+    private async Task HandleRequest(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        HttpRequestSpec? spec;
+        string? error = null;
+        if (request.GetParam("args") is { ValueKind: JsonValueKind.Array } argv)
+        {
+            if (argv.GetArrayLength() > MaxArgs || argv.GetRawText().Length > MaxRequestChars)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Too many arguments", ct);
+                return;
+            }
+            var words = new List<string>();
+            foreach (var a in argv.EnumerateArray())
+            {
+                if (a.ValueKind != JsonValueKind.String)
+                {
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "'args' must be strings", ct);
+                    return;
+                }
+                words.Add(a.GetString()!);
+            }
+            var decision = HttpCommandLine.ParseArgs(words);
+            spec = decision.Request;
+            if (spec is null) error = $"Cannot import that request: {decision.NativeReason}";
+        }
+        else
+        {
+            spec = Read<HttpRequestSpec>(request, "request", out error);
+            if (error == "'request' is required") error = "Give 'args' (curl or wget arguments) or 'request'";
+        }
+        error ??= Validate(spec!);
+        if (error is not null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, error, ct);
+            return;
+        }
+
+        var send = request.GetParam("send") is { ValueKind: JsonValueKind.True };
+        var open = request.GetParam("open") is { ValueKind: JsonValueKind.True or JsonValueKind.False } o
+            ? o.ValueKind == JsonValueKind.True
+            : !send;
+
+        HttpExchangeResult? exchange = null;
+        if (send)
+        {
+            HttpEnvironment? environment = null;
+            if (request.GetStringParam("environment") is { Length: > 0 } envName
+                && (environment = _store.FindEnvironment(envName)) is null)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such environment on this host", ct);
+                return;
+            }
+            try
+            {
+                exchange = await Runner.SendAsync(spec!, environment, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, HttpCapabilityMethods.Request, ex, ct);
+                return;
+            }
+        }
+
+        object? panel = null;
+        if (open)
+        {
+            var callerProcessId = CallerIdentity.Of(client, request).ProcessId;
+            var desktop = request.GetStringParam("desktop");
+            var args = new Dictionary<string, object?> { ["request"] = exchange?.Request ?? spec };
+            if (exchange is not null) args["response"] = exchange.Response;
+            if (!string.IsNullOrEmpty(desktop) && desktop.Length <= 256) args["desktop"] = desktop;
+            var answer = OpenInWindow is { } openInWindow
+                ? await openInWindow("panel", "http", args, callerProcessId, ct)
+                : new WindowRequests.Answer(false, null, "no-window");
+            if (!answer.Ok)
+            {
+                var reason = WindowCallContract.ReasonOrFailed(answer.Reason);
+                var detail = WindowCallContract.ScrubDetail(reason, answer.Detail);
+                if (exchange is null)
+                {
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, WindowCallContract.Reasons[reason],
+                        detail is null ? new { reason } : new { reason, detail }, ct);
+                    return;
+                }
+                // Sent already: the answer is the response; the panel's failure rides along.
+                panel = new { opened = false, reason, message = WindowCallContract.Reasons[reason] };
+            }
+            else
+            {
+                panel = answer.Result;
+            }
+        }
+
+        await client.ReplyAsync(request, new
+        {
+            request = exchange?.Request ?? spec,
+            response = exchange?.Response,
+            exitCode = exchange?.ExitCode,
+            panel,
+        }, ct);
+    }
+
     private async Task HandleHistory(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.GetParam("id") is { ValueKind: JsonValueKind.Number } idEl && idEl.TryGetInt32(out var id))
@@ -148,7 +273,7 @@ internal sealed class HttpClientRpcHandler : CapabilityHandler, IDisposable
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "'commandLine' is required", ct);
             return;
         }
-        var decision = HttpCommandLine.Decide(line);
+        var decision = HttpCommandLine.Parse(line);
         await client.ReplyAsync(request, new { widget = decision.IsWidget, request = decision.Request, reason = decision.NativeReason }, ct);
     }
 
@@ -188,7 +313,7 @@ internal sealed class HttpClientRpcHandler : CapabilityHandler, IDisposable
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, outcome.Error, ct);
             return;
         }
-        await client.ReplyAsync(request, new { saved = true, preserved = outcome.Preserved }, ct);
+        await client.ReplyAsync(request, new { saved = true, preserved = outcome.Preserved, redacted = outcome.Redacted }, ct);
     }
 
     private static async Task DeleteAsync(ServerClient client, JsonRpcRequest request, Func<string, HttpStoreOutcome> delete, CancellationToken ct)

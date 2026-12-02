@@ -82,7 +82,7 @@ public sealed class CurlRoundTripTests
             var rng = new Random(seed);
             var request = Generate(rng);
             var line = CurlFormatter.Format(request, includeCredentials: true);
-            var decision = HttpCommandLine.Decide(line);
+            var decision = HttpCommandLine.Parse(line);
             Assert.True(decision.IsWidget, $"seed {seed}: refused ({decision.NativeReason}): {line}");
             Assert.Equal(JsonSerializer.Serialize(request, Json), JsonSerializer.Serialize(decision.Request, Json));
         }

@@ -88,6 +88,8 @@ func main() {
 		cmdWindow(cmd, args)
 	case "screenshot":
 		cmdWindow("window", append([]string{"screenshot"}, args...))
+	case "http":
+		cmdHTTP(args)
 	case "mcp":
 		cmdMCP(args)
 	case "tmux":
@@ -164,6 +166,11 @@ Usage:
                                 (these take --desktop <id|name>, --timeout <s> and --host; "<domain> help"
                                 lists the verbs. They go through this host's daemon to the window holding
                                 your terminal, so they work from WSL/SSH terminals too)
+  beaglectl http [--send [--json]] [--desktop D] <curl args> | curl <line…> | wget <line…>
+                                Open the HTTP request panel beside this terminal, filled in from curl- or
+                                wget-style arguments (parsed by this host's session server), without
+                                sending; --send sends it from this host, --send --json prints the response
+                                and opens nothing. A curl or wget you type yourself runs the real program
   beaglectl hooks print <claude|codex|gemini>  Print the hook config that makes that AI CLI report to BeagleTerm
   beaglectl hooks install <claude|codex|gemini> [--dry-run] [--project]   Merge it into that CLI's settings (keeps your config, saves a backup)
   beaglectl skill print|install [--dry-run] [--project]   Teach Claude Code these commands (writes .claude/skills/beaglectl/SKILL.md; saves a backup)

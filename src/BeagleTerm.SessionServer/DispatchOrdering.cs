@@ -359,6 +359,8 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.HttpCapabilityMethods.History,
             BeagleTerm.Capabilities.HttpCapabilityMethods.Parse,
             BeagleTerm.Capabilities.HttpCapabilityMethods.Format,
+            // beaglectl http / MCP http_request: parse, maybe send, maybe open a panel; owns no stream.
+            BeagleTerm.Capabilities.HttpCapabilityMethods.Request,
             BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsList,
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsList);
         Add((_, _) => Scoped("http-store", null),

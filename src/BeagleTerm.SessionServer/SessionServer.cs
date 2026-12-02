@@ -269,8 +269,8 @@ public sealed class SessionServer : IAsyncDisposable
         _secretHandler = new Secrets.SecretRpcHandler(null, Secrets.SecretLeaseCache.Process, clients: _clients);
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
-        // A standalone curl/wget at the prompt is sent by the same runner the panel uses (one history).
-        _smHandler.HttpRunner = _capabilities.Http.Runner;
+        // `beaglectl http` opens its panel beside the calling terminal through the window relay.
+        _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
     }
 
@@ -363,8 +363,8 @@ public sealed class SessionServer : IAsyncDisposable
         }
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
-        // A standalone curl/wget at the prompt is sent by the same runner the panel uses (one history).
-        _smHandler.HttpRunner = _capabilities.Http.Runner;
+        // `beaglectl http` opens its panel beside the calling terminal through the window relay.
+        _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
     }
 

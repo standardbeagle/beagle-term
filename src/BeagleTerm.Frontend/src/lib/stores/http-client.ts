@@ -3,9 +3,11 @@
  * session the panel is bound to (`sessionManagerId`), so a request from a WSL or SSH panel goes out
  * from that host and its collections and environments are that host's files.
  *
- * Nothing here decides anything about a request. Whether a typed curl is one, what it parses to,
- * how it is formatted back to curl, variable and secret resolution, credential redaction — all of
- * that is the daemon's (`HttpCommandLine`, `CurlFormatter`, `HttpVariables`). This module mints the
+ * Nothing here decides anything about a request. What curl/wget arguments parse to (`beaglectl
+ * http`, the panel's import), how a request is formatted back to curl, variable and secret
+ * resolution, which credentials are blanked when a definition is persisted — all of that is the
+ * daemon's (`HttpCommandLine`, `CurlFormatter`, `HttpVariables`, `HttpCredentials`). A curl the user
+ * types is never this panel's: it runs the real program. This module mints the
  * calls (through `rpc.ts`, so correlation, silence deadlines and Abort all apply) and normalises
  * what comes back so a widget can never be handed a half-shaped object.
  */
@@ -15,6 +17,8 @@ export interface HttpKeyValue {
   name: string;
   value: string;
   enabled: boolean;
+  /** A typed credential the daemon blanked when this was persisted; the user re-enters it. */
+  redacted?: boolean;
 }
 
 export type HttpBodyMode = 'none' | 'raw' | 'json' | 'form' | 'multipart';
@@ -35,6 +39,8 @@ export interface HttpAuthSpec {
   keyName?: string | null;
   keyValue?: string | null;
   keyIn?: 'header' | 'query' | null;
+  /** A typed password, token or key value was blanked when persisted. */
+  redacted?: boolean;
 }
 
 export interface HttpRequestSpec {
@@ -49,6 +55,8 @@ export interface HttpRequestSpec {
   timeoutSeconds?: number | null;
   compressed: boolean;
   failOnError: boolean;
+  /** What a persist blanked ("Authorization header", "Basic password", "URL password"): to re-enter. */
+  redactedFields?: string[] | null;
 }
 
 export interface HttpResponseView {
@@ -100,7 +108,7 @@ export interface HttpPanelData {
   response?: HttpResponseView | null;
 }
 
-/** The kind of the prompt's object and of the panel it pops out into (`HttpRequestRunner.WidgetKind`). */
+/** The widget kind of an HTTP request panel (`HttpCredentials.PanelWidgetKind` on the daemon). */
 export const HTTP_WIDGET_KIND = 'httpRequest';
 
 // --- normalisation -----------------------------------------------------------------------------
@@ -113,7 +121,7 @@ function rows(v: unknown): HttpKeyValue[] {
   if (!Array.isArray(v)) return [];
   return v
     .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
-    .map((r) => ({ name: str(r.name), value: str(r.value), enabled: r.enabled !== false }));
+    .map((r) => ({ name: str(r.name), value: str(r.value), enabled: r.enabled !== false, ...(r.redacted === true ? { redacted: true } : {}) }));
 }
 
 const BODY_MODES: readonly HttpBodyMode[] = ['none', 'raw', 'json', 'form', 'multipart'];
@@ -157,14 +165,34 @@ export function normalizeRequest(raw: unknown): HttpRequestSpec {
       password: opt(auth.password),
       keyName: opt(auth.keyName),
       keyValue: opt(auth.keyValue),
-      keyIn: auth.keyIn === 'query' ? 'query' : auth.keyIn === 'header' ? 'header' : null
+      keyIn: auth.keyIn === 'query' ? 'query' : auth.keyIn === 'header' ? 'header' : null,
+      ...(auth.redacted === true ? { redacted: true } : {})
     },
     insecure: r.insecure === true,
     followRedirects: r.followRedirects === true,
     timeoutSeconds: typeof r.timeoutSeconds === 'number' ? r.timeoutSeconds : null,
     compressed: r.compressed === true,
-    failOnError: r.failOnError === true
+    failOnError: r.failOnError === true,
+    ...(Array.isArray(r.redactedFields) && r.redactedFields.length > 0
+      ? { redactedFields: r.redactedFields.filter((f): f is string => typeof f === 'string') }
+      : {})
   };
+}
+
+/**
+ * The request with the "re-enter these" markers dropped: once a request has been sent, what the user
+ * supplied is what they meant. A later persist blanks typed credentials again on its own (daemon).
+ */
+export function withoutRedactionMarks(request: HttpRequestSpec): HttpRequestSpec {
+  const unmark = (rows: HttpKeyValue[]): HttpKeyValue[] => rows.map((row) => ({ name: row.name, value: row.value, enabled: row.enabled }));
+  const auth = { ...request.auth };
+  delete auth.redacted;
+  const next: HttpRequestSpec = {
+    ...request, query: unmark(request.query), headers: unmark(request.headers), auth,
+    body: { ...request.body, fields: unmark(request.body.fields) }
+  };
+  delete next.redactedFields;
+  return next;
 }
 
 export function normalizeResponse(raw: unknown): HttpResponseView | null {
@@ -186,7 +214,7 @@ export function normalizeResponse(raw: unknown): HttpResponseView | null {
   };
 }
 
-/** A widget payload (the prompt's object properties, or a panel's data) as panel data. */
+/** A widget payload (a panel's data, or a reply) as panel data. */
 export function normalizePanelData(raw: Record<string, unknown> | null | undefined): HttpPanelData {
   return { request: normalizeRequest(raw?.request), response: normalizeResponse(raw?.response) };
 }
@@ -285,7 +313,8 @@ async function list<T>(client: HttpPanelClient, method: string): Promise<RpcOutc
 
 export const listCollections = (c: HttpPanelClient) => list<HttpCollection>(c, 'http:listCollections');
 export const listEnvironments = (c: HttpPanelClient) => list<HttpEnvironment>(c, 'http:listEnvironments');
-export const saveCollection = (c: HttpPanelClient, collection: HttpCollection) => c.call<{ saved: boolean; preserved?: string }>('http:saveCollection', { collection });
+export const saveCollection = (c: HttpPanelClient, collection: HttpCollection) =>
+  c.call<{ saved: boolean; preserved?: string | null; redacted?: string[] | null }>('http:saveCollection', { collection });
 export const saveEnvironment = (c: HttpPanelClient, environment: HttpEnvironment) => c.call<{ saved: boolean; preserved?: string }>('http:saveEnvironment', { environment });
 export const deleteCollection = (c: HttpPanelClient, name: string) => c.call<{ deleted: boolean }>('http:deleteCollection', { name });
 export const deleteEnvironment = (c: HttpPanelClient, name: string) => c.call<{ deleted: boolean }>('http:deleteEnvironment', { name });
@@ -318,28 +347,11 @@ export function restoredData(args: Record<string, unknown> | null | undefined): 
   }
 }
 
-// --- inline drafts -----------------------------------------------------------------------------
-
-/**
- * Edits made to the inline widget under a typed curl, keyed by the object the daemon reported. A
- * desktop switch unmounts the widget; the execution (and so the object) lives on, and so do its
- * edits. Weak, so a block dropped by the output cap takes its draft with it.
- */
-const inlineDrafts = new WeakMap<object, HttpPanelData>();
-
-export function inlineDraftOf(data: Record<string, unknown>): HttpPanelData | undefined {
-  return inlineDrafts.get(data);
-}
-
-export function setInlineDraft(data: Record<string, unknown>, draft: HttpPanelData): void {
-  inlineDrafts.set(data, draft);
-}
-
 // --- the panel client --------------------------------------------------------------------------
 
 /**
- * A response handed to a panel as it pops out, so the panel opens showing what the prompt showed.
- * Keyed by the panel's unique `repoPath` and taken once, by that panel's first restore call. A
+ * A response handed to a panel as it opens (`beaglectl http --send`), so it opens showing it. Keyed
+ * by the panel's unique `repoPath` and taken once, by that panel's first restore call. A
  * reload has no seed, so a restored panel shows its request and no response: nothing is re-sent.
  */
 const seeds = new Map<string, HttpResponseView>();
@@ -367,7 +379,7 @@ export interface HttpPanelClient {
 export const HTTP_PANEL_DISCONNECTED = 'The panel is disconnected';
 
 /**
- * The client an HTTP panel (and the prompt's inline widget) talks through. Every call is bound to
+ * The client an HTTP panel talks through. Every call is bound to
  * the panel's session; `http:restore` is answered here, from the binding, and never reaches the
  * wire. Disconnect or dispose aborts whatever is in flight, a running Send included.
  */

@@ -5,22 +5,23 @@ using Xunit;
 namespace BeagleTerm.Tests.HttpRequests;
 
 /// <summary>
-/// The one decision: is a typed line a curl/wget the HTTP client panel takes, and as what request.
-/// Everything refused runs the real program, so every case here that is not a request is a line
-/// that must keep running exactly as before.
+/// The one importer: curl/wget arguments (a pasted line, or argv beaglectl forwards verbatim) as an
+/// HTTP client request, or the reason they cannot be one. It never intercepts a typed command — see
+/// <c>TypedCurlRunsTheRealProgramTests</c> — so a refusal here is an error shown to whoever asked to
+/// import, never a fallback.
 /// </summary>
 public sealed class HttpCommandLineTests
 {
     private static HttpRequestSpec Widget(string line)
     {
-        var d = HttpCommandLine.Decide(line);
+        var d = HttpCommandLine.Parse(line);
         Assert.True(d.IsWidget, $"expected a request, got native: {d.NativeReason}");
         return d.Request!;
     }
 
     private static void Native(string line)
     {
-        var d = HttpCommandLine.Decide(line);
+        var d = HttpCommandLine.Parse(line);
         Assert.False(d.IsWidget, $"expected native for: {line}");
         Assert.False(string.IsNullOrEmpty(d.NativeReason));
     }
@@ -192,11 +193,74 @@ public sealed class HttpCommandLineTests
     }
 
     [Theory]
-    // Output to a file, a write-out, an upload: only the program does those.
+    // Output flags say where curl puts what came back; the panel shows it, so they are ignored.
     [InlineData("curl -o out.html https://x.test")]
-    [InlineData("curl -O https://x.test/f.zip")]
+    [InlineData("curl -O https://x.test")]
     [InlineData("curl --output f https://x.test")]
-    [InlineData("curl -w '%{http_code}' https://x.test")]
+    [InlineData("curl -sw '%{http_code}' https://x.test")]
+    [InlineData("curl -D - --progress-bar https://x.test")]
+    public void OutputFlags_AreIgnored(string line)
+    {
+        var r = Widget(line);
+        Assert.Equal("https://x.test", r.Url);
+        Assert.Equal("GET", r.Method);
+        Assert.Empty(r.Headers);
+    }
+
+    [Fact]
+    public void Url_WithBracketsOrVariables_IsLiteral()
+    {
+        Assert.Equal("https://x.test/[1-3]", Widget("curl 'https://x.test/[1-3]'").Url);
+        Assert.Equal("https://x.test/{{id}}", Widget("curl 'https://x.test/{{id}}'").Url);
+    }
+
+    [Fact]
+    public void Wget_WithoutStdout_IsImportedToo()
+    {
+        Assert.Equal("https://x.test", Widget("wget https://x.test").Url);
+        Assert.Equal("https://x.test", Widget("wget -O page.html https://x.test").Url);
+    }
+
+    [Fact]
+    public void Args_CurlStyle_WithoutTheProgramName()
+    {
+        var d = HttpCommandLine.ParseArgs(["-X", "POST", "https://x.test", "-H", "A: b", "-d", "{}"]);
+        Assert.True(d.IsWidget, d.NativeReason);
+        Assert.Equal("POST", d.Request!.Method);
+        Assert.Equal(("A", "b"), (d.Request.Headers[0].Name, d.Request.Headers[0].Value));
+        Assert.Equal("{}", d.Request.Body.Text);
+    }
+
+    [Fact]
+    public void Args_AreTakenVerbatim_NotReSplitOrExpanded()
+    {
+        // A shell already expanded and split these; `$HOME` and `|` here are literal text.
+        var d = HttpCommandLine.ParseArgs(["curl", "-H", "X-A: $HOME | x", "https://x.test/a b"]);
+        Assert.True(d.IsWidget, d.NativeReason);
+        Assert.Equal("$HOME | x", d.Request!.Headers[0].Value);
+        Assert.Equal("https://x.test/a b", d.Request.Url);
+    }
+
+    [Fact]
+    public void Args_WgetImport_AndAPastedLineInOneArgument()
+    {
+        var wget = HttpCommandLine.ParseArgs(["wget", "--method=PUT", "--body-data", "x", "https://x.test"]);
+        Assert.Equal("PUT", wget.Request!.Method);
+        var pasted = HttpCommandLine.ParseArgs(["curl -H 'A: b' https://x.test"]);
+        Assert.True(pasted.IsWidget, pasted.NativeReason);
+        Assert.Equal("A", pasted.Request!.Headers[0].Name);
+    }
+
+    [Fact]
+    public void Args_Refusals_SayWhy()
+    {
+        Assert.Equal("no arguments", HttpCommandLine.ParseArgs([]).NativeReason);
+        Assert.Equal("data from a file", HttpCommandLine.ParseArgs(["-d", "@f", "https://x.test"]).NativeReason);
+        Assert.Equal("unsupported option --resolve", HttpCommandLine.ParseArgs(["--resolve", "x:1:2", "https://x.test"]).NativeReason);
+    }
+
+    [Theory]
+    // An upload reads a file.
     [InlineData("curl -T file https://x.test")]
     // Unknown flags are never dropped.
     [InlineData("curl --resolve x:443:1.2.3.4 https://x.test")]
@@ -225,24 +289,19 @@ public sealed class HttpCommandLineTests
     [InlineData("curl https://x.test # comment")]
     [InlineData("curl https://x.test\ncurl https://y.test")]
     [InlineData("curl 'unterminated")]
-    // curl's own URL globbing, more than one URL, none.
-    [InlineData("curl 'https://x.test/[1-3]'")]
+    // More than one URL, none.
     [InlineData("curl https://a.test https://b.test")]
     [InlineData("curl -s")]
     [InlineData("curl")]
     [InlineData("curl --help")]
-    // Escape hatches.
-    [InlineData("command curl https://x.test")]
-    [InlineData("\\curl https://x.test")]
-    // wget writes a file by default.
-    [InlineData("wget https://x.test")]
-    [InlineData("wget -O page.html https://x.test")]
+    // A wget option the client cannot reproduce.
     [InlineData("wget -r https://x.test")]
     // Not curl at all.
     [InlineData("curly https://x.test")]
     [InlineData("FOO=1 curl https://x.test")]
     [InlineData("curl.exe https://x.test")]
-    public void RunsTheRealProgram(string line) => Native(line);
+    [InlineData("command curl https://x.test")]
+    public void IsRefused(string line) => Native(line);
 
     [Fact]
     public void ExplicitMethodWinsOverImplied()

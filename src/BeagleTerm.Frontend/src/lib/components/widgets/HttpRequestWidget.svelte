@@ -1,43 +1,34 @@
 <script lang="ts">
   /**
-   * The HTTP client: an editable request and its last response. Rendered inline under a typed
-   * `curl`/`wget` (the daemon sent the request and reported this object) and as an `httpRequest`
-   * widget panel. It decides nothing about a request: sending, copy-as-curl, variables, secrets and
-   * credential redaction are the daemon's (`http.*` on the panel's host). It edits a definition,
-   * renders a reply, and hands the panel store its data so the binding persists.
+   * The HTTP client: an editable request and its last response, as an `httpRequest` widget panel
+   * (opened by `beaglectl http` / the MCP `http_request` tool, or restored with its desktop). A typed
+   * curl never lands here: it runs the real program. It decides nothing about a request: parsing,
+   * sending, copy-as-curl, variables, secrets and which credentials a persisted definition loses are
+   * the daemon's (`http.*` on the panel's host). It edits a definition, renders a reply, says which
+   * typed credentials came back blank, and hands the panel store its data so the binding persists.
    */
   import { onMount, untrack } from 'svelte';
   import HttpJsonNode from './HttpJsonNode.svelte';
   import {
-    applyDisplayUrl, createHttpPanelClient, displayUrl, formatCurl, historyEntry, inlineDraftOf, listCollections,
-    listEnvironments, listHistory, normalizePanelData, saveCollection, sendHttp, setInlineDraft,
+    applyDisplayUrl, displayUrl, formatCurl, historyEntry, listCollections,
+    listEnvironments, listHistory, normalizePanelData, saveCollection, sendHttp, withoutRedactionMarks,
     type HttpCollection, type HttpHistoryEntry, type HttpKeyValue, type HttpPanelClient, type HttpPanelData,
     type HttpRequestSpec, type HttpResponseView
   } from '$lib/stores/http-client';
 
   interface Props {
     data: Record<string, unknown>;
-    /** The panel's client. Absent inline: the widget makes one bound to `sessionManagerId`. */
-    client?: HttpPanelClient;
+    /** The panel's client: every call goes to the panel's host. */
+    client: HttpPanelClient;
     connected?: boolean;
     onData?: (data: Record<string, unknown>) => void;
-    /** Inline only: the session manager of the execution that produced this object. */
-    sessionManagerId?: string;
-    /** Inline only: open this request as an `httpRequest` panel. */
-    onPopOut?: (data: HttpPanelData) => void;
   }
 
-  let { data, client, connected = true, onData, sessionManagerId = '', onPopOut }: Props = $props();
+  let { data, client, connected = true, onData }: Props = $props();
 
-  // Inline, the object the daemon reported is the identity edits are kept under (no-dom-state: a
-  // desktop switch remounts this component, and the edits must survive it).
-  // Read once at mount: a widget's client and its inline identity do not change under it.
-  const { ownClient, initial, first } = untrack(() => ({
-    ownClient: client ? null : createHttpPanelClient({ sessionManagerId, repoPath: '' }),
-    initial: (client ? null : inlineDraftOf(data)) ?? normalizePanelData(data),
-    first: data
-  }));
-  const http = $derived(client ?? ownClient!);
+  // Read once at mount; later replacements arrive through the effect below.
+  const { initial, first } = untrack(() => ({ initial: normalizePanelData(data), first: data }));
+  const http = $derived(client);
 
   let request = $state<HttpRequestSpec>(initial.request);
   let response = $state<HttpResponseView | null>(initial.response ?? null);
@@ -77,10 +68,9 @@
     return { request: $state.snapshot(request) as HttpRequestSpec, response: response ? ($state.snapshot(response) as HttpResponseView) : null };
   }
 
-  /** Every edit: keep it where it survives a remount, and (debounced) give the panel its data to persist. */
+  /** Every edit: (debounced) give the panel its data, which the panel store keeps and persists. */
   function changed(): void {
     const snap = snapshot();
-    if (!client) setInlineDraft(data, snap);
     if (!onData) return;
     if (persistTimer !== null) clearTimeout(persistTimer);
     persistTimer = setTimeout(() => {
@@ -101,10 +91,10 @@
     changed();
   }
 
-  function flash(message: string): void {
+  function flash(message: string, ms = 2500): void {
     notice = message;
     if (noticeTimer !== null) clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => { if (!destroyed) notice = null; }, 2500);
+    noticeTimer = setTimeout(() => { if (!destroyed) notice = null; }, ms);
   }
 
   async function send(): Promise<void> {
@@ -116,6 +106,8 @@
     if (sending === controller) sending = null;
     if (outcome.ok) {
       response = outcome.value.response;
+      // Sent: whatever the user re-entered (or chose not to) is what they meant.
+      if (request.redactedFields?.length) request = withoutRedactionMarks(request);
     } else if (outcome.error.code === 'aborted') {
       flash('Cancelled');
     } else {
@@ -184,7 +176,12 @@
     const outcome = await saveCollection(http, next);
     if (destroyed) return;
     if (!outcome.ok) { flash(outcome.error.message); return; }
-    flash(outcome.value.preserved ? `Saved; the unreadable file was kept as ${outcome.value.preserved}` : 'Saved');
+    const blanked = outcome.value.redacted?.length
+      ? ` without typed credentials (${outcome.value.redacted.join(', ')}); use {{secret:NAME}} to keep one`
+      : '';
+    flash(outcome.value.preserved
+      ? `Saved${blanked}; the unreadable file was kept as ${outcome.value.preserved}`
+      : `Saved${blanked}`, blanked ? 8000 : 2500);
     side = 'none';
     await openSide('collections');
   }
@@ -229,7 +226,6 @@
       if (persistTimer !== null) { clearTimeout(persistTimer); emit(snapshot()); }
       if (noticeTimer !== null) clearTimeout(noticeTimer);
       sending?.abort();
-      ownClient?.dispose();
     };
   });
 </script>
@@ -241,7 +237,7 @@
         <tr>
           <td><input type="checkbox" bind:checked={row.enabled} onchange={changed} aria-label="Enabled" /></td>
           <td><input class="kv-name" data-testid={`http-${testid}-name`} placeholder="name" bind:value={row.name} oninput={changed} /></td>
-          <td><input class="kv-value" data-testid={`http-${testid}-value`} placeholder="value" bind:value={row.value} oninput={changed} /></td>
+          <td><input class="kv-value" class:needs-reentry={row.redacted && !row.value} data-testid={`http-${testid}-value`} placeholder={row.redacted ? 're-enter (not kept when saved)' : 'value'} bind:value={row.value} oninput={changed} /></td>
           <td><button type="button" class="icon" title="Remove" onclick={() => removeRow(rows, i)}>×</button></td>
         </tr>
       {/each}
@@ -276,6 +272,12 @@
       <button type="button" class="primary" data-testid="http-send" disabled={!connected || !request.url.trim()} onclick={send}>Send</button>
     {/if}
   </div>
+  {#if request.redactedFields?.length}
+    <div class="redacted" data-testid="http-redacted">
+      Re-enter {request.redactedFields.join(', ')}: typed credentials are not kept when this panel is saved.
+      Use <code>{'{{secret:NAME}}'}</code> to keep one.
+    </div>
+  {/if}
   {#if request.insecure}
     <div class="insecure" data-testid="http-insecure">TLS certificate checks are OFF for this request (-k)</div>
   {/if}
@@ -339,10 +341,7 @@
     <button type="button" data-testid="http-copy-curl" onclick={copyCurl}>Copy as curl</button>
     <label class="small"><input type="checkbox" bind:checked={includeCredentials} /> include credentials</label>
     <button type="button" onclick={() => openSide('history')} class:active={side === 'history'}>History</button>
-    <button type="button" onclick={() => openSide('collections')} class:active={side === 'collections'}>Collections</button>
-    {#if onPopOut}
-      <button type="button" data-testid="http-popout" onclick={() => onPopOut?.(snapshot())}>Open as panel</button>
-    {/if}
+    <button type="button" data-testid="http-collections" onclick={() => openSide('collections')} class:active={side === 'collections'}>Collections</button>
     {#if notice}<span class="notice" data-testid="http-notice">{notice}</span>{/if}
   </div>
 
@@ -366,10 +365,10 @@
         </div>
       {/each}
       <div class="save-row">
-        <input placeholder="request name" bind:value={saveName} />
-        <input placeholder="collection" bind:value={saveCollectionName} list="http-collections" />
+        <input placeholder="request name" data-testid="http-save-name" bind:value={saveName} />
+        <input placeholder="collection" data-testid="http-save-collection" bind:value={saveCollectionName} list="http-collections" />
         <datalist id="http-collections">{#each collections as c (c.name)}<option value={c.name}></option>{/each}</datalist>
-        <button type="button" onclick={saveToCollection}>Save</button>
+        <button type="button" data-testid="http-save" onclick={saveToCollection}>Save</button>
       </div>
     </div>
   {/if}
@@ -442,6 +441,8 @@
   .small { font-size: 11px; color: var(--fg-muted); }
   .notice { color: var(--fg-muted); }
   .insecure, .badge.warn { color: var(--intent-warning); }
+  .redacted { color: var(--intent-warning); font-size: 0.85em; padding: 4px 0; }
+  .needs-reentry { outline: 1px solid var(--intent-warning); }
   .badge { border: 1px solid currentColor; border-radius: 8px; padding: 0 6px; font-size: 11px; color: var(--fg-muted); }
   .side-list { list-style: none; margin: 0; padding: 4px; border: 1px solid var(--border-color); border-radius: 3px; max-height: 200px; overflow: auto; }
   .side-list .m { font-weight: 600; }

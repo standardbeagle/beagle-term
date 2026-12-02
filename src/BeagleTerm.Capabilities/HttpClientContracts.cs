@@ -1,10 +1,13 @@
+using System.Text.Json.Serialization;
+
 namespace BeagleTerm.Capabilities;
 
 /// <summary>
-/// JSON-RPC methods of the HTTP client capability: the Postman-style request panel a standalone
-/// <c>curl</c> / <c>wget</c> at the prompt opens. Every one runs on the host of the session it is
-/// sent for, so a request from a WSL or SSH session goes out from that host, and its collections
-/// and environments are that host's files.
+/// JSON-RPC methods of the HTTP client capability: the Postman-style request panel. It is opened on
+/// purpose — <c>beaglectl http</c>, the MCP <c>http_request</c> tool, the panel itself — and never by a
+/// typed <c>curl</c> / <c>wget</c>, which always runs the real program. Every method runs on the host
+/// of the session (or the terminal) it is sent for, so a request from a WSL or SSH session goes out
+/// from that host, and its collections and environments are that host's files.
 /// </summary>
 public static class HttpCapabilityMethods
 {
@@ -19,6 +22,13 @@ public static class HttpCapabilityMethods
 
     /// <summary>A request as a curl command line (credentials redacted unless asked for).</summary>
     public const string Format = "http.format";
+
+    /// <summary>
+    /// <c>beaglectl http</c> / MCP <c>http_request</c>: curl- or wget-style argv (or a structured
+    /// request) from a terminal of this host. Parsed here; either opened as a panel in the window
+    /// beside the calling terminal (pre-filled, not sent) or, with <c>send</c>, sent and answered.
+    /// </summary>
+    public const string Request = "http.request";
 
     public const string CollectionsList = "http.collections.list";
     public const string CollectionsSave = "http.collections.save";
@@ -35,6 +45,12 @@ public sealed record HttpKeyValue
     public string Value { get; init; } = "";
     /// <summary>Unticked rows stay in the definition and are not sent.</summary>
     public bool Enabled { get; init; } = true;
+    /// <summary>
+    /// Its value was a typed credential blanked when the definition was persisted
+    /// (<see cref="HttpCredentials.ForPersistence"/>); the user re-enters it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Redacted { get; init; }
 }
 
 /// <summary>Body modes. <c>raw</c> is text as typed; <c>form</c> is url-encoded fields; <c>multipart</c> is text fields only.</summary>
@@ -83,6 +99,9 @@ public sealed record HttpAuthSpec
     public string? KeyValue { get; init; }
     /// <summary><c>header</c> (default) or <c>query</c>.</summary>
     public string? KeyIn { get; init; }
+    /// <summary>A typed secret here (password, token, key value) was blanked when persisted.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Redacted { get; init; }
 }
 
 /// <summary>
@@ -107,8 +126,14 @@ public sealed record HttpRequestSpec
     public double? TimeoutSeconds { get; init; }
     /// <summary><c>--compressed</c>: kept so a copied command says so; responses are always decompressed.</summary>
     public bool Compressed { get; init; }
-    /// <summary><c>curl -f</c>: a status of 400 or more fails the command (exit 22). Prompt only.</summary>
+    /// <summary><c>curl -f</c>: a status of 400 or more fails the command (exit 22).</summary>
     public bool FailOnError { get; init; }
+    /// <summary>
+    /// The fields blanked when this definition was persisted, named for the user ("Authorization
+    /// header", "Basic password", "URL password"): what to re-enter. Null when nothing was.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? RedactedFields { get; init; }
 }
 
 /// <summary>What came back, shaped for the panel. A transport failure has <c>Status</c> 0 and an <c>Error</c>.</summary>

@@ -15,6 +15,7 @@ import { environmentStore } from './environment.svelte';
 import { widgetPanelStore } from './widget-panels.svelte';
 import { panelKinds } from './widget-panel-kinds.svelte';
 import { browserPanelStore } from './browser-panels.svelte';
+import { openHttpPanel } from './http-panel';
 import { dockStore } from './dock.svelte';
 import { attentionStore } from './attention.svelte';
 import { chatActivityState } from './ai-chat.svelte';
@@ -52,7 +53,9 @@ export function startWindowCalls(overlays: OverlayManager): () => void {
       panelsFor: (desktopId) => widgetPanelStore.panelsFor(desktopId),
       open: (desktopId, kind, target, args, owner) => widgetPanelStore.open(desktopId, kind, target, args, owner),
       refresh: (desktopId, panelId) => widgetPanelStore.refresh(desktopId, panelId),
-      close: (desktopId, panelId) => widgetPanelStore.close(desktopId, panelId)
+      close: (desktopId, panelId) => widgetPanelStore.close(desktopId, panelId),
+      openHttp: (desktopId, sessionManagerId, request, response, owner) =>
+        openHttpPanel(desktopId, sessionManagerId, request, response, owner)
     },
     panelKinds: {
       get kinds() {
