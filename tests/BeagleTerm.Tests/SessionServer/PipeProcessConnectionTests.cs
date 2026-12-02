@@ -89,6 +89,22 @@ public class PipeProcessConnectionTests
     }
 
     [Fact]
+    public void OnceWaitForExitSaysExited_ExitCodeIsTheRealCode()
+    {
+        // PtyExitTracker takes the code from the connection when the read loop ends before the exit
+        // event: it asks WaitForExit(0) and then reads ExitCode. The code used to be recorded only by
+        // the Exited handler, which can still be running on the thread pool when the wait already
+        // answers true, so that read could see 0 for a child that exited nonzero.
+        for (var i = 0; i < 5; i++)
+        {
+            var (command, args) = ExitWith(42);
+            using var connection = PipeProcessConnection.Spawn(command, args, cwd: null, environment: null);
+            Assert.True(connection.WaitForExit(20_000), "the child never exited");
+            Assert.Equal(42, connection.ExitCode);
+        }
+    }
+
+    [Fact]
     public async Task AHandlerAddedAfterTheExit_StillHearsIt()
     {
         // Every real subscriber (ManagedProcess) adds its handler after Spawn returns, so a process that
