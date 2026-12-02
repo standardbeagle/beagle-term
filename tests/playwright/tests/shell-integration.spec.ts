@@ -5,7 +5,7 @@
 import { test, expect } from '../fixtures/shared';
 import {
   resetAppState, textarea, focusXterm, xtermContainer, addDesktop, checkWslFixture, getDefaultWslDistro,
-  unfoldActiveDesktop,
+  unfoldActiveDesktop, localBashUnavailable,
 } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
@@ -14,7 +14,12 @@ test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
 });
 
-async function openBash(page: import('@playwright/test').Page) {
+/** `/x bash` in the active desktop; `onLocal` (the default) skips, with the reason, where this host's bash cannot run a shell. */
+async function openBash(page: import('@playwright/test').Page, onLocal = true) {
+  if (onLocal) {
+    const noBash = await localBashUnavailable();
+    test.skip(!!noBash, noBash ?? '');
+  }
   await textarea(page).fill('/x bash');
   await textarea(page).press('Enter');
   await expect(xtermContainer(page)).toContainText('$', { timeout: 45_000 });
@@ -51,7 +56,7 @@ test('an OSC 52 read asks first: Deny answers empty, Allow once answers with the
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.evaluate(() => navigator.clipboard.writeText('secret-xyz'));
   if (wslDistro) await addDesktop(page, `wsl://${wslDistro}`, 180_000);
-  await openBash(page);
+  await openBash(page, !wslDistro);
 
   // The program asks, then reads the reply in raw mode up to the ST's backslash and prints it.
   const ask = (tag: string) =>

@@ -14,7 +14,9 @@
 import { execFileSync, execSync } from 'child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { resolve } from 'path';
+import { chromium } from '@playwright/test';
 import { getPlaywrightBuildLayout } from './fixtures/build-layout';
+import { laneCount } from './fixtures/lanes';
 
 function quote(path: string): string {
   return `"${path.replace(/"/g, '\\"')}"`;
@@ -187,11 +189,46 @@ function removeFixture(name: string, dir: string): void {
   }
 }
 
-export default function globalSetup(): (() => void) | void {
+/**
+ * Loads the app once before any spec, when this run started its own frontend (CI: the webServer in
+ * playwright.config.ts, a fresh Vite per playwright process).
+ *
+ * A fresh Vite transforms every module on the first page load and optimizes dependencies on the
+ * way, and the session daemon behind it starts its first PowerShell host at the same moment. On the
+ * CI runner that first load took longer than the 30s test timeout, so the FIRST spec of every
+ * batch failed in `page.goto` ("Test timeout of 30000ms exceeded") and passed on its retry — in one
+ * run ports-drawer, stalled-requests, output-scroll-follow, pty-shift-enter and slash-commands, one
+ * per batch, none of them about anything they test. `tman e2e` never sees it: its frontend is a
+ * long-lived Vite the runner keeps warm. Paying the cold load here, under its own budget, gives
+ * every spec the warm app the rest of the batch gets.
+ */
+async function warmFrontend(): Promise<void> {
+  if (!process.env.CI || laneCount() !== 1) return;
+  const baseUrl = process.env.BASE_URL || 'http://localhost:5273';
+  const started = Date.now();
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.goto(`${baseUrl}/?auto-session`, { timeout: 240_000 });
+    await page
+      .locator('.desktop-content:not(.hidden) .command-input textarea[placeholder*="Enter command"]')
+      .waitFor({ state: 'visible', timeout: 240_000 });
+    console.log(`[global-setup] Frontend warmed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+  } catch (err: unknown) {
+    // Not a gate: a frontend that cannot load fails the specs themselves, with their own evidence.
+    const msg = err instanceof Error ? err.message : String(err);
+    console.log(`[global-setup] Frontend warm-up did not finish (non-blocking): ${msg.split('\n')[0]}`);
+  } finally {
+    await browser.close();
+  }
+}
+
+export default async function globalSetup(): Promise<(() => void) | void> {
   const fixturesDir = resolve(__dirname, 'fixtures');
   const repoRoot = resolve(__dirname, '..', '..');
 
   buildSessionServer(repoRoot);
+  await warmFrontend();
 
   if (process.env.BEAGLE_SKIP_FIXTURE_SETUP === 'true') {
     console.log('[global-setup] Skipping optional fixture setup (BEAGLE_SKIP_FIXTURE_SETUP=true)');

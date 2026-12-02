@@ -10,17 +10,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, runCommand } from '../fixtures';
+import { E2E_INSTANCE } from '../fixtures/remote-layout';
 
 test.describe.configure({ mode: 'serial' });
 
 const CLI_DIR = path.resolve(__dirname, '../../../tools/beaglectl');
 const CLI = path.join(CLI_DIR, 'beaglectl' + (process.platform === 'win32' ? '.exe' : ''));
 // The CLI finds the window through the INSTANCE's control.json (state/instances/<name>/), and the
-// E2E backend runs as `e2e`; without the variable it looked in the default instance's state
-// directory and answered "no running BeagleTerm found". Same env as beaglectl-operations.spec.
+// E2E backend runs as the run's instance; without the variable it looked in the default instance's
+// state directory and answered "no running BeagleTerm found". Same env as beaglectl-operations.spec.
+// The instance is E2E_INSTANCE, never BEAGLETERM_INSTANCE: CI names its own (`ci`), and reading the
+// unset BEAGLETERM_INSTANCE sent the CLI to an `e2e` control.json an earlier run had left behind,
+// whose socket no longer existed ("A socket operation encountered a dead network").
 const ctlEnv = {
   ...process.env,
-  BEAGLETERM_INSTANCE: process.env.BEAGLETERM_INSTANCE ?? 'e2e',
+  BEAGLETERM_INSTANCE: E2E_INSTANCE,
   UID: process.env.BEAGLE_E2E_UID ?? 'beagle-e2e',
 };
 const ctl = (...args: string[]) => execFileSync(CLI, args, { encoding: 'utf8', timeout: 20_000, env: ctlEnv }).trim();

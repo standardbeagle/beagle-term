@@ -242,12 +242,17 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await textarea(page).fill('/x pwsh -NoProfile');
     await textarea(page).press('Enter');
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
-    await page.evaluate(() => {
-      document.querySelector('.desktop-content:not(.hidden) .xterm')?.setAttribute('data-spacing-probe', '');
-    });
+    // Tag the terminal once pwsh has drawn its prompt, not the moment a .xterm first shows: a block
+    // still starting can be rendered again before it settles, and a tag on the element it replaced
+    // goes with it — which on the slower CI runner left nothing for the evaluate below to find
+    // ("Cannot read properties of null (reading '__beagleXterm')").
+    await expect.poll(() => readXtermContent(page), { timeout: 30_000, message: 'pwsh never drew its prompt' })
+      .toMatch(/PS .*>/);
+    await xtermContainer(page).last().evaluate((el) => el.setAttribute('data-spacing-probe', ''));
 
     await clickNewDesktop(page);
     await expect(tabs(page)).toHaveCount(2);
+    await expect(page.locator('[data-spacing-probe]'), 'the tagged terminal left the page').toHaveCount(1);
     await expect(page.locator('[data-spacing-probe]')).toBeHidden();
 
     const hidden = await page.evaluate(() => {

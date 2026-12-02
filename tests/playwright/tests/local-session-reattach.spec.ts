@@ -7,6 +7,7 @@ import {
   xtermContainer,
   focusXterm,
   readXtermContent,
+  localBashUnavailable,
 } from '../fixtures';
 
 /**
@@ -139,6 +140,8 @@ test('PTY detached output replays into scrollback after a page reload', async ({
  * on reload while the text came back.
  */
 test('a live PTY keeps its OSC 133 exit-status bars after a page reload', async ({ browser }) => {
+  const noBash = await localBashUnavailable();
+  test.skip(!!noBash, noBash ?? '');
   await closeAllSessions();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();

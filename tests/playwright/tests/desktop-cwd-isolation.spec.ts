@@ -134,8 +134,12 @@ test.describe('Local ↔ Local CWD isolation', () => {
 
     // Desktop 2 CWD must differ from Desktop 1's post-cd CWD
     expect(desk2Cwd).not.toBe(desk1Cwd);
-    // Desktop 2 CWD should match the initial (home) dir, not TEMP
-    expect(desk2Cwd).toBe(initialCwd);
+    // Desktop 2 CWD should match the initial (home) dir, not TEMP. As a DIRECTORY: Windows paths
+    // are caseless, and the two sides come from different sources — `Set-Location $HOME` (the
+    // profile folder as the shell resolves it) and a new session's start directory (USERPROFILE).
+    // Under the CI runner's NETWORK SERVICE account those spell the same folder
+    // C:\Windows\ServiceProfiles\NetworkService and C:\WINDOWS\ServiceProfiles\NetworkService.
+    expect(isWindows ? desk2Cwd.toLowerCase() : desk2Cwd).toBe(isWindows ? initialCwd.toLowerCase() : initialCwd);
   });
 
   test('cd in Desktop 2 does not change CWD shown for Desktop 1', async ({ localPage: page }) => {
