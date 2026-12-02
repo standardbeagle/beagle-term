@@ -41,10 +41,17 @@ internal sealed class PipeProcessConnection : IPtyConnection
         _process.EnableRaisingEvents = true;
         _process.Exited += (_, _) =>
         {
-            // Cache it: Process.ExitCode throws once the handle is disposed, and the exit event
-            // can be observed after teardown has begun.
-            try { _exitCode = _process.ExitCode; } catch { _exitCode = -1; }
-            ProcessExited?.Invoke(this, MakeExitedArgs(_exitCode));
+            EventHandler<PtyExitedEventArgs>? handlers;
+            lock (_exitLock)
+            {
+                // Cache it: Process.ExitCode throws once the handle is disposed, and the exit event
+                // can be observed after teardown has begun.
+                try { _exitCode = _process.ExitCode; } catch { _exitCode = -1; }
+                _hasExited = true;
+                handlers = _processExited;
+                _processExited = null;
+            }
+            handlers?.Invoke(this, MakeExitedArgs(_exitCode));
         };
     }
 
@@ -192,7 +199,39 @@ internal sealed class PipeProcessConnection : IPtyConnection
     public int Pid => SafePid;
     public int ExitCode => _exitCode;
 
-    public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+    private readonly object _exitLock = new();
+    private EventHandler<PtyExitedEventArgs>? _processExited;
+    private bool _hasExited;
+
+    /// <summary>
+    /// Raised once, when the process exits — also for a handler added AFTER it exited. Every subscriber
+    /// adds its handler after <see cref="Spawn"/> has returned, and a process that exits at once (a
+    /// command that is not there, an <c>exit 3</c>) used to raise the event to nobody: its
+    /// <see cref="ManagedProcess"/> never heard and the process stayed "running" for good. A late handler
+    /// is called on the thread pool, as the exit event itself is, never inside the caller's
+    /// <c>+=</c> (which is in a constructor).
+    /// </summary>
+    public event EventHandler<PtyExitedEventArgs>? ProcessExited
+    {
+        add
+        {
+            if (value is null) return;
+            lock (_exitLock)
+            {
+                if (!_hasExited)
+                {
+                    _processExited += value;
+                    return;
+                }
+            }
+            var args = MakeExitedArgs(_exitCode);
+            ThreadPool.QueueUserWorkItem(_ => value(this, args));
+        }
+        remove
+        {
+            lock (_exitLock) _processExited -= value;
+        }
+    }
 
     private int SafePid
     {

@@ -89,6 +89,22 @@ public class PipeProcessConnectionTests
     }
 
     [Fact]
+    public async Task AHandlerAddedAfterTheExit_StillHearsIt()
+    {
+        // Every real subscriber (ManagedProcess) adds its handler after Spawn returns, so a process that
+        // exits at once would otherwise raise the event to nobody and stay "running" for good.
+        var (command, args) = ExitWith(4);
+        using var connection = PipeProcessConnection.Spawn(command, args, cwd: null, environment: null);
+        var first = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.ProcessExited += (_, e) => first.TrySetResult(e.ExitCode);
+        Assert.Equal(4, await first.Task.WaitAsync(TimeSpan.FromSeconds(20)));
+
+        var late = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.ProcessExited += (_, e) => late.TrySetResult(e.ExitCode);
+        Assert.Equal(4, await late.Task.WaitAsync(TimeSpan.FromSeconds(20)));
+    }
+
+    [Fact]
     public void ResizeIsANoOpRatherThanAFailure()
     {
         // Callers hold an IPtyConnection without knowing which kind it is; a pipe has no geometry,
