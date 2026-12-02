@@ -80,6 +80,10 @@ public sealed class RowBatchingTests : IAsyncLifetime
     [Fact]
     public async Task Rows_AreBatched_InOrder_AroundTheExecutionsText_AndBeforeItsCompletion()
     {
+        // Frames are counted, so no timer: with the 16 ms one, a loaded runner that takes longer than a tick to make
+        // 600 objects sends a partial frame per tick (CI on win-basebox: 12 frames). What this test proves is the
+        // size cap and the ordering flushes; the timer's own guarantee is ACancelMidListing's and ObjectRowBatchTests'.
+        _handler.RowBatchDelay = Timeout.InfiniteTimeSpan;
         var (client, wire, sm) = await Connect("rows-order");
         var ex = await Exec(client, wire, sm,
             $"{Rows(1, 600)}; Write-Host 'between'; {Rows(601, 610)}");
@@ -99,8 +103,10 @@ public sealed class RowBatchingTests : IAsyncLifetime
         Assert.Equal(Enumerable.Range(1, 600).Select(i => i.ToString()).Append("between")
             .Concat(Enumerable.Range(601, 10).Select(i => i.ToString())), seen);
 
-        // 610 rows in a handful of frames, not 610.
-        Assert.InRange(timeline.Count(f => f.Method == "sm.objects"), 3, 10);
+        // 610 rows in four frames, not 610: two full ones (MaxRows), the rest of the 600 flushed by the text, and the
+        // last ten flushed by the completion.
+        Assert.Equal(new[] { ObjectRowBatch.MaxRows, ObjectRowBatch.MaxRows, 600 - 2 * ObjectRowBatch.MaxRows, 10 },
+            timeline.Where(f => f.Method == "sm.objects").Select(f => f.Params.GetProperty("data").GetArrayLength()));
     }
 
     [Fact]

@@ -97,7 +97,9 @@ public sealed class RowPathProbe : IAsyncLifetime
         else
         {
             for (int i = 0; i < rows; i++) File.WriteAllText(Path.Combine(dir, $"file-{i:D5}.txt"), "");
-            command = $"ls {dir}";
+            // Quoted, as bash needs a Windows path to be: unquoted, each backslash escapes the next character, so
+            // `ls C:\Users\...\dir` lists `C:Users...dir`, which does not exist, and every ls case counted 0 rows.
+            command = $"ls '{dir}'";
             bashMode = true;
             // The producer alone, timed where it runs.
             var only = await RunToCompletion(client, wire, sessionId,
