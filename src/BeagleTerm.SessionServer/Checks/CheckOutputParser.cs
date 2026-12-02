@@ -1,0 +1,370 @@
+using System.Text.RegularExpressions;
+
+namespace BeagleTerm.SessionServer.Checks;
+
+/// <summary>Which tools' output shapes a run is read for. A package script or <c>make</c> may run any of them.</summary>
+[Flags]
+internal enum CheckParserFamilies
+{
+    None = 0,
+    /// <summary>MSBuild / dotnet build / dotnet test (VSTest and Microsoft.Testing.Platform summaries).</summary>
+    Dotnet = 1,
+    /// <summary>tsc, vitest, jest, eslint (stylish), svelte-check.</summary>
+    Js = 2,
+    Cargo = 4,
+    Go = 8,
+    /// <summary>pytest, ruff, mypy.</summary>
+    Python = 16,
+    /// <summary>gcc/clang-style <c>file:line:col: error: message</c>.</summary>
+    Generic = 32,
+    All = Dotnet | Js | Cargo | Go | Python | Generic,
+}
+
+/// <summary>
+/// Reads a check's output one plain line at a time (<see cref="CheckLineAssembler"/>) and keeps what it
+/// says: diagnostics, failed tests, and the tool's own summary counts. The build/test/compile-error rules
+/// that used to live in the GUI (<c>BuiltInWatchRules</c>) are ported here, and grown to the shapes each
+/// tool really prints.
+///
+/// <para>
+/// Bounded: diagnostics and failed tests stop at <see cref="CheckLimits"/> (the counts keep counting, and
+/// <see cref="Truncated"/> says so); each field is clipped; a pattern that takes too long on a hostile line
+/// is skipped (<see cref="MatchTimeout"/>). Diagnostics are de-duplicated — MSBuild prints every error
+/// again in its summary.
+/// </para>
+/// </summary>
+internal sealed class CheckOutputParser(CheckParserFamilies families)
+{
+    private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(50);
+    private const RegexOptions Opts = RegexOptions.Compiled | RegexOptions.CultureInvariant;
+
+    private static Regex R(string pattern, RegexOptions extra = RegexOptions.None) => new(pattern, Opts | extra, MatchTimeout);
+
+    // --- MSBuild / tsc (non-pretty): File(line,col): error CODE: message [project]
+    private static readonly Regex ParenDiag = R(@"^\s*(?<file>[^\s(][^(]*?)\((?<line>\d+)(?:,(?<col>\d+))?(?:[,-]\d+)*\)\s*:\s*(?<sev>error|warning|info)\s*(?<code>[A-Za-z]+\d+)?\s*:\s*(?<msg>.*?)(?:\s+\[[^\]]+\])?\s*$", RegexOptions.IgnoreCase);
+    // MSBUILD : error MSB1009: ..., CSC : error CS2001: ...
+    private static readonly Regex ToolDiag = R(@"^\s*(?<file>[^\s:]+?)\s*:\s*(?<sev>error|warning)\s+(?<code>[A-Z]+\d+)\s*:\s*(?<msg>.*?)(?:\s+\[[^\]]+\])?\s*$");
+    private static readonly Regex DotnetErrorCount = R(@"^\s*(?<n>\d+)\s+Error\(s\)\s*$");
+    private static readonly Regex DotnetWarningCount = R(@"^\s*(?<n>\d+)\s+Warning\(s\)\s*$");
+    private static readonly Regex DotnetTerminalSummary = R(@"^\s*Build (?:succeeded|failed)(?: with (?:(?<e>\d+) error\(s\))?(?: and )?(?:(?<w>\d+) warning\(s\))?)?", RegexOptions.IgnoreCase);
+    // Failed!  - Failed:     1, Passed:    10, Skipped:     0, Total:    11, Duration: 2 s - App.Tests.dll
+    private static readonly Regex VsTestSummary = R(@"^\s*(?:Passed|Failed)!\s*-\s*Failed:\s*(?<f>\d+),\s*Passed:\s*(?<p>\d+),\s*Skipped:\s*(?<s>\d+)");
+    // Test summary: total: 11, failed: 1, succeeded: 10, skipped: 0, duration: 2.1s
+    private static readonly Regex MtpSummary = R(@"^\s*Test summary:\s*total:\s*\d+,\s*failed:\s*(?<f>\d+),\s*succeeded:\s*(?<p>\d+),\s*skipped:\s*(?<s>\d+)", RegexOptions.IgnoreCase);
+    // Classic VSTest: "  Failed App.Tests.MathTests.Adds [3 ms]"
+    private static readonly Regex VsTestFailed = R(@"^\s+Failed\s+(?<name>[^\s\[][^\[]*?)\s+\[[^\]]*\]\s*$");
+    private static readonly Regex MtpFailed = R(@"^\s*failed\s+(?<name>\S.*?)\s+\(\d[\d.]*\s*m?s\)\s*$");
+
+    // --- tsc --pretty: src/a.ts:3:7 - error TS2322: message
+    private static readonly Regex TscPretty = R(@"^(?<file>(?:[A-Za-z]:)?[^\s:][^:]*?):(?<line>\d+):(?<col>\d+)\s+-\s+(?<sev>error|warning)\s+(?<code>TS\d+):\s*(?<msg>.*)$");
+    private static readonly Regex FoundErrors = R(@"^Found (?<n>\d+) errors?\b");
+    // vitest
+    private static readonly Regex VitestTests = R(@"^\s*Tests\s+(?<body>.+?)\s*\((?<total>\d+)\)\s*$");
+    private static readonly Regex VitestFail = R(@"^\s*FAIL\s+(?<file>\S+)(?:\s+>\s+(?<name>.+?))?\s*$");
+    // jest
+    private static readonly Regex JestTests = R(@"^\s*Tests:\s+(?<body>.+?),\s*\d+\s+total\s*$");
+    private static readonly Regex JestFailed = R(@"^\s+●\s+(?<name>.+?)\s*$");
+    // eslint (stylish)
+    private static readonly Regex EslintFile = R(@"^(?<file>(?:[A-Za-z]:\\|/)\S.*?)\s*$");
+    private static readonly Regex EslintEntry = R(@"^\s+(?<line>\d+):(?<col>\d+)\s+(?<sev>error|warning)\s+(?<msg>.+?)(?:\s{2,}(?<code>[@\w/.-]+))?\s*$");
+    private static readonly Regex EslintSummary = R(@"[✖x]\s+\d+\s+problems?\s+\((?<e>\d+)\s+errors?,\s*(?<w>\d+)\s+warnings?\)");
+    // svelte-check: a location line, then "Error: message (code)"; or the machine format.
+    private static readonly Regex BareLocation = R(@"^(?<file>(?:[A-Za-z]:)?[^\s:][^:]*?):(?<line>\d+):(?<col>\d+)\s*$");
+    private static readonly Regex SvelteMessage = R(@"^(?<sev>Error|Warn|Warning|Hint):\s+(?<msg>.+?)(?:\s+\((?<code>[\w-]+)\))?\s*$");
+    private static readonly Regex SvelteMachine = R(@"^\d+\s+(?<sev>ERROR|WARNING)\s+""(?<file>[^""]+)""\s+(?<line>\d+):(?<col>\d+)\s+""(?<msg>.*)""\s*$");
+    private static readonly Regex SvelteSummary = R(@"svelte-check found (?<e>\d+) errors? and (?<w>\d+) warnings?");
+
+    // --- cargo / clippy: a header, then " --> file:line:col"
+    private static readonly Regex CargoHeader = R(@"^(?<sev>error|warning)(?:\[(?<code>[\w:]+)\])?:\s+(?<msg>.+)$");
+    private static readonly Regex CargoArrow = R(@"^\s*-->\s+(?<file>.+?):(?<line>\d+):(?<col>\d+)\s*$");
+    private static readonly Regex CargoTestResult = R(@"^test result: \w+\. (?<p>\d+) passed; (?<f>\d+) failed; (?<s>\d+) ignored");
+    private static readonly Regex CargoTestFailed = R(@"^test (?<name>\S+) \.\.\. FAILED\s*$");
+
+    // --- go
+    private static readonly Regex GoDiag = R(@"^(?<file>(?:\./|[A-Za-z]:)?[^\s:]*\.go):(?<line>\d+):(?:(?<col>\d+):)?\s+(?<msg>.+)$");
+    private static readonly Regex GoTestLog = R(@"^\s+(?<file>[\w./\\-]+_test\.go):(?<line>\d+):\s+(?<msg>.+)$");
+    private static readonly Regex GoTestOutcome = R(@"^--- (?<what>FAIL|PASS|SKIP): (?<name>\S+)");
+
+    // --- python
+    private static readonly Regex PytestSummary = R(@"^=+\s+(?<body>\d+ [\w ,]+?)\s+in\s+[\d.]+s");
+    private static readonly Regex PytestFailed = R(@"^(?:FAILED|ERROR)\s+(?<loc>\S+?)(?:\s+-\s+(?<msg>.*))?\s*$");
+    private static readonly Regex PytestLocation = R(@"^(?<file>[^\s:]+\.py):(?<line>\d+):\s+(?<msg>\w*(?:Error|Exception|Failed)\b.*)$");
+    private static readonly Regex Ruff = R(@"^(?<file>(?:[A-Za-z]:)?[^:\s][^:]*?):(?<line>\d+):(?<col>\d+):\s+(?<code>[A-Z]{1,4}\d{2,4})\s+(?:\[\*\]\s+)?(?<msg>.+)$");
+
+    // --- generic: gcc/clang/mypy
+    private static readonly Regex GenericDiag = R(@"^(?<file>(?:[A-Za-z]:)?[^:\s][^:]*?):(?<line>\d+):(?:(?<col>\d+):)?\s*(?<sev>fatal error|error|warning)\s*:\s*(?<msg>.*?)(?:\s+\[(?<code>[\w-]+)\])?\s*$");
+
+    private static readonly Regex CountPart = R(@"(?<n>\d+)\s+(?<what>failed|passed|skipped|skip|todo|errors?|pending)\b", RegexOptions.IgnoreCase);
+
+    private readonly HashSet<CheckDiagnostic> _seen = [];
+    private readonly HashSet<string> _seenTests = new(StringComparer.Ordinal);
+    private readonly List<CheckDiagnostic> _diagnostics = [];
+    private readonly List<CheckFailedTest> _failedTests = [];
+    private int _diagErrors, _diagWarnings;
+    private int? _sumErrors, _sumWarnings;
+    private int _passed, _failed, _skipped;
+    private bool _sawTestSummary;
+    private int _goPassed, _goFailed, _goSkipped;
+    private string? _eslintFile;
+    private (string File, int Line, int Col)? _location;
+    private (string Sev, string? Code, string Msg)? _cargoPending;
+
+    /// <summary>Bumped whenever something a reader would show changed: the trigger for a throttled update.</summary>
+    public int Version { get; private set; }
+    public bool Truncated { get; private set; }
+    public long LinesRead { get; private set; }
+
+    private bool Has(CheckParserFamilies f) => (families & f) != 0;
+
+    public void Line(string raw)
+    {
+        LinesRead++;
+        var line = raw.TrimEnd();
+        if (line.Length < 2)
+        {
+            FlushCargo();
+            return;
+        }
+        try { Dispatch(line); }
+        catch (RegexMatchTimeoutException) { /* a hostile line is not worth a stalled read loop */ }
+    }
+
+    private void Dispatch(string line)
+    {
+        Match m;
+        if (Has(CheckParserFamilies.Cargo))
+        {
+            if (_cargoPending is { } pending && (m = CargoArrow.Match(line)).Success)
+            {
+                _cargoPending = null;
+                AddDiag(m.Groups["file"].Value, Int(m, "line"), Int(m, "col"), pending.Sev, pending.Code, pending.Msg);
+                return;
+            }
+            if ((m = CargoHeader.Match(line)).Success)
+            {
+                FlushCargo();
+                var msg = m.Groups["msg"].Value;
+                // Cargo's own wrap-up lines are not problems in the code.
+                if (!msg.StartsWith("could not compile", StringComparison.Ordinal) && !msg.StartsWith("aborting due", StringComparison.Ordinal)
+                    && !msg.StartsWith("build failed", StringComparison.Ordinal) && !Regex.IsMatch(msg, @"generated \d+ warnings?|test failed, to rerun", RegexOptions.None, MatchTimeout))
+                    _cargoPending = (m.Groups["sev"].Value, Group(m, "code"), msg);
+                return;
+            }
+            if ((m = CargoTestResult.Match(line)).Success) { AddTests(Int(m, "p"), Int(m, "f"), Int(m, "s")); return; }
+            if ((m = CargoTestFailed.Match(line)).Success) { AddFailedTest(m.Groups["name"].Value); return; }
+        }
+
+        if (Has(CheckParserFamilies.Dotnet) || Has(CheckParserFamilies.Js))
+        {
+            if ((m = ParenDiag.Match(line)).Success)
+            {
+                AddDiag(m.Groups["file"].Value, Int(m, "line"), Int(m, "col"), m.Groups["sev"].Value, Group(m, "code"), m.Groups["msg"].Value);
+                return;
+            }
+        }
+
+        if (Has(CheckParserFamilies.Dotnet))
+        {
+            if ((m = VsTestSummary.Match(line)).Success || (m = MtpSummary.Match(line)).Success)
+            {
+                AddTests(Int(m, "p"), Int(m, "f"), Int(m, "s"));
+                return;
+            }
+            if ((m = VsTestFailed.Match(line)).Success || (m = MtpFailed.Match(line)).Success) { AddFailedTest(m.Groups["name"].Value); return; }
+            if ((m = DotnetErrorCount.Match(line)).Success) { SetSum(errors: Int(m, "n")); return; }
+            if ((m = DotnetWarningCount.Match(line)).Success) { SetSum(warnings: Int(m, "n")); return; }
+            if ((m = DotnetTerminalSummary.Match(line)).Success)
+            {
+                SetSum(errors: Int(m, "e") ?? 0, warnings: Int(m, "w") ?? 0);
+                return;
+            }
+            if ((m = ToolDiag.Match(line)).Success)
+            {
+                var file = m.Groups["file"].Value;
+                // "MSBUILD", "CSC", "EXEC": a tool's name, not a file.
+                AddDiag(file.IndexOfAny(['.', '/', '\\']) >= 0 ? file : null, null, null, m.Groups["sev"].Value, m.Groups["code"].Value, m.Groups["msg"].Value);
+                return;
+            }
+        }
+
+        if (Has(CheckParserFamilies.Js))
+        {
+            if ((m = TscPretty.Match(line)).Success)
+            {
+                AddDiag(m.Groups["file"].Value, Int(m, "line"), Int(m, "col"), m.Groups["sev"].Value, m.Groups["code"].Value, m.Groups["msg"].Value);
+                return;
+            }
+            if ((m = SvelteSummary.Match(line)).Success) { SetSum(errors: Int(m, "e"), warnings: Int(m, "w")); return; }
+            if ((m = EslintSummary.Match(line)).Success) { SetSum(errors: Int(m, "e"), warnings: Int(m, "w")); return; }
+            if ((m = VitestTests.Match(line)).Success) { AddTestsFromBody(m.Groups["body"].Value); return; }
+            if ((m = JestTests.Match(line)).Success) { AddTestsFromBody(m.Groups["body"].Value); return; }
+            if ((m = VitestFail.Match(line)).Success)
+            {
+                var file = m.Groups["file"].Value;
+                AddFailedTest(m.Groups["name"].Success ? file + " > " + m.Groups["name"].Value : file, file: file);
+                return;
+            }
+            if ((m = JestFailed.Match(line)).Success) { AddFailedTest(m.Groups["name"].Value); return; }
+            if (_eslintFile is not null && (m = EslintEntry.Match(line)).Success)
+            {
+                AddDiag(_eslintFile, Int(m, "line"), Int(m, "col"), m.Groups["sev"].Value, Group(m, "code"), m.Groups["msg"].Value);
+                return;
+            }
+            if ((m = SvelteMachine.Match(line)).Success)
+            {
+                AddDiag(m.Groups["file"].Value, Int(m, "line"), Int(m, "col"), m.Groups["sev"].Value, null, m.Groups["msg"].Value);
+                return;
+            }
+            if (_location is { } loc && (m = SvelteMessage.Match(line)).Success)
+            {
+                _location = null;
+                AddDiag(loc.File, loc.Line, loc.Col, m.Groups["sev"].Value, Group(m, "code"), m.Groups["msg"].Value);
+                return;
+            }
+            if ((m = BareLocation.Match(line)).Success)
+            {
+                _location = (m.Groups["file"].Value, Int(m, "line") ?? 0, Int(m, "col") ?? 0);
+                return;
+            }
+            if ((m = EslintFile.Match(line)).Success) { _eslintFile = m.Groups["file"].Value; return; }
+        }
+
+        if (Has(CheckParserFamilies.Go))
+        {
+            if ((m = GoTestOutcome.Match(line)).Success)
+            {
+                switch (m.Groups["what"].Value)
+                {
+                    case "FAIL": _goFailed++; AddFailedTest(m.Groups["name"].Value); break;
+                    case "PASS": _goPassed++; break;
+                    default: _goSkipped++; break;
+                }
+                Version++;
+                return;
+            }
+            if ((m = GoTestLog.Match(line)).Success) { AddDiag(m.Groups["file"].Value, Int(m, "line"), null, CheckSeverities.Error, null, m.Groups["msg"].Value); return; }
+            if ((m = GoDiag.Match(line)).Success) { AddDiag(m.Groups["file"].Value, Int(m, "line"), Int(m, "col"), CheckSeverities.Error, null, m.Groups["msg"].Value); return; }
+        }
+
+        if (Has(CheckParserFamilies.Python))
+        {
+            if ((m = PytestSummary.Match(line)).Success) { AddTestsFromBody(m.Groups["body"].Value); return; }
+            if ((m = PytestFailed.Match(line)).Success)
+            {
+                var loc = m.Groups["loc"].Value;
+                var sep = loc.IndexOf("::", StringComparison.Ordinal);
+                AddFailedTest(loc, Group(m, "msg"), sep > 0 ? loc[..sep] : null);
+                return;
+            }
+            if ((m = PytestLocation.Match(line)).Success) { AddDiag(m.Groups["file"].Value, Int(m, "line"), null, CheckSeverities.Error, null, m.Groups["msg"].Value); return; }
+            if ((m = Ruff.Match(line)).Success) { AddDiag(m.Groups["file"].Value, Int(m, "line"), Int(m, "col"), CheckSeverities.Error, m.Groups["code"].Value, m.Groups["msg"].Value); return; }
+        }
+
+        if (Has(CheckParserFamilies.Python) || Has(CheckParserFamilies.Generic) || Has(CheckParserFamilies.Js))
+        {
+            if ((m = FoundErrors.Match(line)).Success) { SetSum(errors: Int(m, "n")); return; }
+        }
+
+        if (Has(CheckParserFamilies.Generic) || Has(CheckParserFamilies.Python))
+        {
+            if ((m = GenericDiag.Match(line)).Success)
+                AddDiag(m.Groups["file"].Value, Int(m, "line"), Int(m, "col"), m.Groups["sev"].Value, Group(m, "code"), m.Groups["msg"].Value);
+        }
+    }
+
+    /// <summary>Ends the stream: a cargo header still waiting for its location is kept without one.</summary>
+    public void Finish() => FlushCargo();
+
+    private void FlushCargo()
+    {
+        if (_cargoPending is not { } p) return;
+        _cargoPending = null;
+        AddDiag(null, null, null, p.Sev, p.Code, p.Msg);
+    }
+
+    private void AddDiag(string? file, int? line, int? col, string severity, string? code, string msg)
+    {
+        var sev = CheckSeverities.Normalize(severity);
+        var d = new CheckDiagnostic(
+            CheckLimits.Clip(file, CheckLimits.MaxPathChars), line is > 0 ? line : null, col is > 0 ? col : null, sev,
+            CheckLimits.Clip(code, CheckLimits.MaxCodeChars), CheckLimits.Clip(msg, CheckLimits.MaxMessageChars) ?? "");
+        if (!_seen.Add(d))
+            return;
+        if (sev == CheckSeverities.Error) _diagErrors++;
+        else if (sev == CheckSeverities.Warning) _diagWarnings++;
+        if (_diagnostics.Count < CheckLimits.MaxDiagnostics) _diagnostics.Add(d);
+        else Truncated = true;
+        // The dedupe set is bounded too: past the cap only counts move, and those are what a reader sees.
+        if (_seen.Count > CheckLimits.MaxDiagnostics * 20) _seen.Clear();
+        Version++;
+    }
+
+    private void AddFailedTest(string name, string? message = null, string? file = null)
+    {
+        var n = CheckLimits.Clip(name, CheckLimits.MaxNameChars);
+        if (n is null || !_seenTests.Add(n)) return;
+        if (_failedTests.Count < CheckLimits.MaxFailedTests)
+            _failedTests.Add(new CheckFailedTest(n, CheckLimits.Clip(message, CheckLimits.MaxMessageChars), CheckLimits.Clip(file, CheckLimits.MaxPathChars)));
+        else Truncated = true;
+        if (_seenTests.Count > CheckLimits.MaxFailedTests * 20) _seenTests.Clear();
+        Version++;
+    }
+
+    private void AddTests(int? passed, int? failed, int? skipped)
+    {
+        _sawTestSummary = true;
+        _passed += passed ?? 0;
+        _failed += failed ?? 0;
+        _skipped += skipped ?? 0;
+        Version++;
+    }
+
+    /// <summary>"1 failed | 10 passed | 2 skipped", "1 failed, 10 passed", "2 failed, 10 passed, 1 error".</summary>
+    private void AddTestsFromBody(string body)
+    {
+        int p = 0, f = 0, s = 0;
+        var any = false;
+        foreach (Match part in CountPart.Matches(body))
+        {
+            any = true;
+            var n = int.Parse(part.Groups["n"].Value, System.Globalization.CultureInfo.InvariantCulture);
+            switch (part.Groups["what"].Value.ToLowerInvariant())
+            {
+                case "passed": p += n; break;
+                case "failed" or "error" or "errors": f += n; break;
+                default: s += n; break;
+            }
+        }
+        if (any) AddTests(p, f, s);
+    }
+
+    private void SetSum(int? errors = null, int? warnings = null)
+    {
+        if (errors is { } e) _sumErrors = e;
+        if (warnings is { } w) _sumWarnings = w;
+        Version++;
+    }
+
+    private static int? Int(Match m, string group)
+        => m.Groups[group] is { Success: true } g && int.TryParse(g.Value, System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : null;
+
+    private static string? Group(Match m, string group) => m.Groups[group] is { Success: true, Length: > 0 } g ? g.Value : null;
+
+    /// <summary>What has been read so far. Counts prefer the tool's own summary over what was seen line by line.</summary>
+    public CheckCounts Counts
+    {
+        get
+        {
+            var errors = _sumErrors ?? _diagErrors;
+            var warnings = _sumWarnings ?? _diagWarnings;
+            int passed, failed, skipped;
+            if (_sawTestSummary) (passed, failed, skipped) = (_passed, _failed, _skipped);
+            else (passed, failed, skipped) = (_goPassed, Math.Max(_goFailed, _failedTests.Count), _goSkipped);
+            return new CheckCounts(errors, warnings, passed, failed, skipped);
+        }
+    }
+
+    public IReadOnlyList<CheckDiagnostic> Diagnostics => _diagnostics;
+    public IReadOnlyList<CheckFailedTest> FailedTests => _failedTests;
+}

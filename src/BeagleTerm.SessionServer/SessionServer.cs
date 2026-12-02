@@ -92,7 +92,7 @@ public sealed class SessionServer : IAsyncDisposable
         RpcHandlerBase[] handlers =
         [
             _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
-            _processHandler, _operationHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
+            _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
             _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
             _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         ];
@@ -125,6 +125,8 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly Events.EventBus _events = new();
     private Events.EventLog? _eventLog;
     private Events.EventRpcHandler _eventHandler = null!;
+    /// <summary><c>check.*</c>: the build/test/lint runs this host's terminals ran (docs/features/checks.md).</summary>
+    private Checks.CheckRpcHandler _checkHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
     private readonly DesktopRpcHandler _desktopHandler;
@@ -468,10 +470,28 @@ public sealed class SessionServer : IAsyncDisposable
         _operationHandler.Bus = _events;
         _messageHandler.Bus = _events;
         _desktopHandler.Feed.Bus = _events;
+        WireChecks();
         WireFleet();
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
         // onto the rows bound to the process, and a row bound to a new process gives its tags back.
         _processHandler.MirrorTagsOnto(_desktopHandler.Layout);
+    }
+
+    /// <summary>
+    /// Check recognition (docs/features/checks.md): the tracker follows recognised terminals from spawn to exit,
+    /// the store keeps the runs and mirrors the finished ones to <c>BeagleTermPaths.ChecksPath</c> (a test
+    /// daemon's private root), and <c>check.*</c> serves them. Called from <see cref="WireEvents"/>, so both
+    /// constructors wire it.
+    /// </summary>
+    private void WireChecks()
+    {
+        var file = new Checks.CheckRecordFile(_isolatedStateRoot is null
+            ? BeagleTermPaths.ChecksPath
+            : Path.Combine(_isolatedStateRoot, "checks.json"));
+        string? RepoRootOf(string? cwd) => string.IsNullOrEmpty(cwd) ? null : _smHandler.Repos.Get(cwd).Root;
+        var tracker = new Checks.CheckTracker(new Checks.CheckStore(file), RepoRootOf);
+        _processHandler.Checks = tracker;
+        _checkHandler = new Checks.CheckRpcHandler(tracker, RepoRootOf) { Bus = _events };
     }
 
     /// <summary>
@@ -1249,6 +1269,7 @@ public sealed class SessionServer : IAsyncDisposable
         // the process index intact so the processes stay resolvable for process.attach.
         RunCleanupStep("process", () => _processHandler.CleanupClient(client.Id));
         RunCleanupStep("operation", () => _operationHandler.CleanupClient(client.Id));
+        RunCleanupStep("check", () => _checkHandler.CleanupClient(client.Id));
         RunCleanupStep("events", () => _eventHandler.CleanupClient(client.Id));
         RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
@@ -1463,6 +1484,9 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case var m when m.StartsWith("operation."):
                     await _operationHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
+                case var m when m.StartsWith("check."):
+                    await _checkHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
                 case var m when m.StartsWith("events."):
                     await _eventHandler.HandleAsync(m, client, request, cancellationToken);

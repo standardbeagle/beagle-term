@@ -520,6 +520,12 @@ internal sealed class PtyOutputPump
     /// </summary>
     internal StoredChunkSink? Stored { get; set; }
 
+    /// <summary>
+    /// A reader of every stored chunk, screen or pipe alike — a check run's parser (Checks/CheckTracker).
+    /// Same contract as <see cref="Stored"/>: post-redaction, in order, under the lock, must not block.
+    /// </summary>
+    internal StoredChunkSink? Observed { get; set; }
+
     private readonly Secrets.SecretRedactor _redactor = new();
     private Timer? _redactorFlush;
 
@@ -556,6 +562,11 @@ internal sealed class PtyOutputPump
             // (and process.transcript handed it back after a restart) while the ring showed the
             // placeholder. The sink only enqueues (TranscriptStore never blocks an append).
             Stored?.Invoke(bytes);
+            if (Observed is { } observed)
+            {
+                try { observed(bytes); }
+                catch (Exception ex) { Observed = null; ServerLog.Log($"output observer failed and was removed: {ex.GetType().Name}"); }
+            }
             // A pipe has no screen to keep: running JSONL through a terminal emulator builds a
             // wrapped, unusable "screen" that a resume would refuse to serve anyway.
             //

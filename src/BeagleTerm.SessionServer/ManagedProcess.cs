@@ -611,6 +611,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void MirrorToTranscript(ReadOnlySpan<byte> bytes) =>
         _transcripts?.AppendBase64(TranscriptKind, Model.Id, bytes);
 
+    /// <summary>Connects a reader to every chunk this process's ring stores (post-redaction). One at a time.</summary>
+    internal void ObserveOutput(PtyOutputPump.StoredChunkSink sink) => _pump.Observed = sink;
+
     /// <summary>Drops the persisted stream — the user closed the chat, so there is nothing to come back to.</summary>
     internal void DeleteTranscript()
     {
