@@ -350,6 +350,23 @@ internal static class DispatchOrdering
         // Each save writes a file under a fresh name and touches nothing shared: no chain.
         Add(Unordered, BeagleTerm.Capabilities.PasteCapabilityMethods.SaveImage);
 
+        // HTTP client: a send owns no stream (each is its own request; the history is locked), and
+        // parse/format/list are pure or locked reads. Saves and deletes of the host's collection and
+        // environment files are one chain, so one client's two saves land in the order sent (the
+        // store's lock keeps clients from interleaving inside a write).
+        Add(Unordered,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.Send,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.History,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.Parse,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.Format,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsList,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsList);
+        Add((_, _) => Scoped("http-store", null),
+            BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsSave,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsDelete,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsSave,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsDelete);
+
         return p;
     }
 
@@ -417,5 +434,9 @@ internal static class DispatchOrdering
     public static bool IsCancellable(string method) =>
         method is "sm.getCompletions" or "ps.getCompletions" or "sm.commandHelp"
             // A search the user has typed past: stopping it frees the index server for the next.
-            or BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Search;
+            or BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Search
+            // The panel's Cancel. Its only effects are the exchange itself and a history entry; a
+            // cancel that lands mid-send stops waiting for a request the user abandoned (a server
+            // may still have acted on it, exactly as with curl and Ctrl+C).
+            or BeagleTerm.Capabilities.HttpCapabilityMethods.Send;
 }

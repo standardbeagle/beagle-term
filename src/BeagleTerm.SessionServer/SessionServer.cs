@@ -94,7 +94,7 @@ public sealed class SessionServer : IAsyncDisposable
             _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
             _processHandler, _operationHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
             _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
-            _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel,
+            _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         ];
         return new[] { "health", "auth", "server.shutdown" }
             .Concat(handlers.SelectMany(h => h.RegisteredMethods));
@@ -269,6 +269,8 @@ public sealed class SessionServer : IAsyncDisposable
         _secretHandler = new Secrets.SecretRpcHandler(null, Secrets.SecretLeaseCache.Process, clients: _clients);
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
+        // A standalone curl/wget at the prompt is sent by the same runner the panel uses (one history).
+        _smHandler.HttpRunner = _capabilities.Http.Runner;
         WireEvents();
     }
 
@@ -361,6 +363,8 @@ public sealed class SessionServer : IAsyncDisposable
         }
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
+        // A standalone curl/wget at the prompt is sent by the same runner the panel uses (one history).
+        _smHandler.HttpRunner = _capabilities.Http.Runner;
         WireEvents();
     }
 
@@ -1432,6 +1436,9 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case var m when m.StartsWith("paste."):
                     await _capabilities.Paste.HandleAsync(m, client, request, cancellationToken);
+                    break;
+                case var m when m.StartsWith("http."):
+                    await _capabilities.Http.HandleAsync(m, client, request, cancellationToken);
                     break;
                 case var m when m.StartsWith("code."):
                     await _capabilities.CodeIntel.HandleAsync(m, client, request, cancellationToken);

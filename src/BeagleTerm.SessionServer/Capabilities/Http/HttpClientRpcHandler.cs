@@ -1,0 +1,210 @@
+using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer.Capabilities.Http;
+
+/// <summary>
+/// <c>http.*</c>: the HTTP client panel's host side. Sends from this host, keeps this host's history,
+/// collections and environments, and owns the curl/wget parse and format — the GUI and the frontend
+/// relay and render, they decide nothing (a curl line is a request only if <see cref="HttpCommandLine"/>
+/// says so).
+///
+/// <para>
+/// Every input is bounded before it is used: the request params arrive inside a frame the transport
+/// already bounds, and each DTO is checked (<see cref="Validate"/>) before it is sent or saved.
+/// Errors are allowlisted messages; an unexpected fault goes through <c>RpcErrorScrub</c>.
+/// </para>
+/// </summary>
+internal sealed class HttpClientRpcHandler : CapabilityHandler, IDisposable
+{
+    /// <summary>A single request definition, serialized, may be at most this long.</summary>
+    internal const int MaxRequestChars = 1024 * 1024;
+    internal const int MaxRows = 500;
+
+    private readonly HttpClientStore _store;
+
+    public override string CapabilityId => CapabilityIds.Http;
+
+    public HttpRequestRunner Runner { get; }
+
+    public HttpClientRpcHandler(HttpClientStore store, HttpRequestRunner runner)
+    {
+        _store = store;
+        Runner = runner;
+        Register(HttpCapabilityMethods.Send, HandleSend);
+        Register(HttpCapabilityMethods.History, HandleHistory);
+        Register(HttpCapabilityMethods.Parse, HandleParse);
+        Register(HttpCapabilityMethods.Format, HandleFormat);
+        Register(HttpCapabilityMethods.CollectionsList, (c, r, ct) => c.ReplyAsync(r, Listed(_store.ListCollections()), ct));
+        Register(HttpCapabilityMethods.EnvironmentsList, (c, r, ct) => c.ReplyAsync(r, Listed(_store.ListEnvironments()), ct));
+        Register(HttpCapabilityMethods.CollectionsSave, (c, r, ct) => SaveAsync<HttpCollection>(c, r, "collection", _store.SaveCollection, ct));
+        Register(HttpCapabilityMethods.EnvironmentsSave, (c, r, ct) => SaveAsync<HttpEnvironment>(c, r, "environment", _store.SaveEnvironment, ct));
+        Register(HttpCapabilityMethods.CollectionsDelete, (c, r, ct) => DeleteAsync(c, r, _store.DeleteCollection, ct));
+        Register(HttpCapabilityMethods.EnvironmentsDelete, (c, r, ct) => DeleteAsync(c, r, _store.DeleteEnvironment, ct));
+    }
+
+    public void Dispose() => Runner.Dispose();
+
+    private static object Listed<T>(HttpStoreList<T> list) => new { items = list.Items, problem = list.Problem };
+
+    /// <summary>Reads a DTO param, bounded by its raw length first. Null with an error when it is not one.</summary>
+    internal static T? Read<T>(JsonRpcRequest request, string name, out string? error) where T : class
+    {
+        error = null;
+        if (request.GetParam(name) is not { ValueKind: JsonValueKind.Object } el)
+        {
+            error = $"'{name}' is required";
+            return null;
+        }
+        if (el.GetRawText().Length > MaxRequestChars)
+        {
+            error = $"'{name}' is too large";
+            return null;
+        }
+        try
+        {
+            return el.Deserialize<T>(HttpRequestRunner.Json) ?? throw new JsonException();
+        }
+        catch (JsonException)
+        {
+            error = $"'{name}' is not well formed";
+            return null;
+        }
+    }
+
+    /// <summary>Shape checks for a request definition. Null when it is fine.</summary>
+    internal static string? Validate(HttpRequestSpec r)
+    {
+        if (string.IsNullOrWhiteSpace(r.Url)) return "A URL is required";
+        if (r.Query is null || r.Headers is null || r.Body is null || r.Auth is null || r.Body.Fields is null) return "The request is not well formed";
+        if (r.Query.Count > MaxRows || r.Headers.Count > MaxRows || r.Body.Fields.Count > MaxRows) return $"At most {MaxRows} rows per table";
+        if (!HttpBodyModes.IsKnown(r.Body.Mode)) return "Unknown body mode";
+        if (!HttpAuthTypes.IsKnown(r.Auth.Type)) return "Unknown auth type";
+        if (r.Auth.KeyIn is not (null or "header" or "query")) return "API key goes in a header or the query";
+        if (r.TimeoutSeconds is { } t && (t <= 0 || t > 86400)) return "Timeout must be between 0 and 86400 seconds";
+        return null;
+    }
+
+    private async Task HandleSend(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var spec = Read<HttpRequestSpec>(request, "request", out var error);
+        error ??= spec is null ? "'request' is required" : Validate(spec);
+        if (error is not null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, error, ct);
+            return;
+        }
+
+        HttpEnvironment? environment = null;
+        if (request.GetStringParam("environment") is { Length: > 0 } envName)
+        {
+            environment = _store.FindEnvironment(envName);
+            if (environment is null)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such environment on this host", ct);
+                return;
+            }
+        }
+
+        try
+        {
+            var result = await Runner.SendAsync(spec!, environment, ct);
+            await client.ReplyAsync(request, new { request = result.Request, response = result.Response }, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, HttpCapabilityMethods.Send, ex, ct);
+        }
+    }
+
+    private async Task HandleHistory(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.GetParam("id") is { ValueKind: JsonValueKind.Number } idEl && idEl.TryGetInt32(out var id))
+        {
+            var include = request.GetParam("includeCredentials") is { ValueKind: JsonValueKind.True };
+            var entry = Runner.HistoryEntry(id, include);
+            if (entry is null)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such history entry", ct);
+                return;
+            }
+            await client.ReplyAsync(request, new { entry }, ct);
+            return;
+        }
+        var limit = request.GetParam("limit") is { ValueKind: JsonValueKind.Number } l && l.TryGetInt32(out var n) ? n : 50;
+        await client.ReplyAsync(request, new { entries = Runner.History(limit) }, ct);
+    }
+
+    private static async Task HandleParse(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var line = request.GetStringParam("commandLine");
+        if (string.IsNullOrWhiteSpace(line))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "'commandLine' is required", ct);
+            return;
+        }
+        var decision = HttpCommandLine.Decide(line);
+        await client.ReplyAsync(request, new { widget = decision.IsWidget, request = decision.Request, reason = decision.NativeReason }, ct);
+    }
+
+    private static async Task HandleFormat(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var spec = Read<HttpRequestSpec>(request, "request", out var error);
+        error ??= spec is null ? "'request' is required" : Validate(spec);
+        if (error is not null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, error, ct);
+            return;
+        }
+        var include = request.GetParam("includeCredentials") is { ValueKind: JsonValueKind.True };
+        await client.ReplyAsync(request, new { commandLine = CurlFormatter.Format(spec!, include) }, ct);
+    }
+
+    private static async Task SaveAsync<T>(ServerClient client, JsonRpcRequest request, string name,
+        Func<T, HttpStoreOutcome> save, CancellationToken ct) where T : class
+    {
+        var item = Read<T>(request, name, out var error);
+        if (item is HttpCollection c)
+        {
+            foreach (var i in c.Items)
+            {
+                var bad = i.Request is null ? "no request" : Validate(i.Request);
+                if (bad is not null) { error = $"'{i.Name}': {bad}"; break; }
+            }
+        }
+        if (error is not null || item is null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, error ?? $"'{name}' is required", ct);
+            return;
+        }
+        var outcome = save(item);
+        if (outcome.Error is not null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, outcome.Error, ct);
+            return;
+        }
+        await client.ReplyAsync(request, new { saved = true, preserved = outcome.Preserved }, ct);
+    }
+
+    private static async Task DeleteAsync(ServerClient client, JsonRpcRequest request, Func<string, HttpStoreOutcome> delete, CancellationToken ct)
+    {
+        var name = request.GetStringParam("name");
+        if (string.IsNullOrEmpty(name))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "'name' is required", ct);
+            return;
+        }
+        var outcome = delete(name);
+        if (outcome.Error is not null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, outcome.Error, ct);
+            return;
+        }
+        await client.ReplyAsync(request, new { deleted = true }, ct);
+    }
+}

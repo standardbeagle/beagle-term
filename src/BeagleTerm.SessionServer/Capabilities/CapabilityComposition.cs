@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer.Capabilities.CodeIntel;
+using BeagleTerm.SessionServer.Capabilities.Http;
 
 namespace BeagleTerm.SessionServer.Capabilities;
 
@@ -17,7 +18,8 @@ internal sealed class CapabilityComposition : IDisposable
         DbRpcHandler db,
         ProcessInfoRpcHandler processInfo,
         PasteRpcHandler paste,
-        CodeIntelRpcHandler codeIntel)
+        CodeIntelRpcHandler codeIntel,
+        HttpClientRpcHandler http)
     {
         Catalog = catalog;
         Capabilities = capabilities;
@@ -27,6 +29,7 @@ internal sealed class CapabilityComposition : IDisposable
         ProcessInfo = processInfo;
         Paste = paste;
         CodeIntel = codeIntel;
+        Http = http;
     }
 
     public CapabilityCatalog Catalog { get; }
@@ -37,6 +40,7 @@ internal sealed class CapabilityComposition : IDisposable
     public ProcessInfoRpcHandler ProcessInfo { get; }
     public PasteRpcHandler Paste { get; }
     public CodeIntelRpcHandler CodeIntel { get; }
+    public HttpClientRpcHandler Http { get; }
 
     public static CapabilityComposition Create()
     {
@@ -58,6 +62,10 @@ internal sealed class CapabilityComposition : IDisposable
         // same index server per root.
         var codeIntel = new CodeIntelRpcHandler(CodeIntelRegistry.ForHost);
         catalog.Register(codeIntel);
+        // Collections and environments are this host's files; requests go out from this host.
+        var http = new HttpClientRpcHandler(
+            new HttpClientStore(BeagleTerm.Utilities.BeagleTermPaths.HttpClientDirectory), new HttpRequestRunner());
+        catalog.Register(http);
 
         return new CapabilityComposition(
             catalog,
@@ -67,12 +75,14 @@ internal sealed class CapabilityComposition : IDisposable
             db,
             processInfo,
             paste,
-            codeIntel);
+            codeIntel,
+            http);
     }
 
     public void Dispose()
     {
         Db.Dispose();
         FileTree.Dispose();
+        Http.Dispose();
     }
 }

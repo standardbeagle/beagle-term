@@ -453,6 +453,13 @@ public sealed class PowerShellHost : IDisposable
         return _executionEngine.GetScreenObjects();
     }
 
+    /// <summary>Add a widget object the session showed without running a pipeline (see the engine's).</summary>
+    public void AddScreenObject(ObjectData objectData)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _executionEngine.AddScreenObject(objectData);
+    }
+
     /// <summary>
     /// Clear the screen registry (remove all tracked widget objects)
     /// </summary>

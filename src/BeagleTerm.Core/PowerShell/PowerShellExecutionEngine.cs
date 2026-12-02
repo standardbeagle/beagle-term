@@ -288,6 +288,12 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         return _screenObjects.Snapshot();
     }
 
+    /// <summary>
+    /// A widget object the session showed without a pipeline producing it (a typed curl the daemon
+    /// sent itself), so <c>$__Screen</c> and <c>widget.get</c> see it like any other.
+    /// </summary>
+    public void AddScreenObject(ObjectData objectData) => _screenObjects.Add(objectData);
+
     public void ClearScreen()
     {
         _screenObjects.Clear();

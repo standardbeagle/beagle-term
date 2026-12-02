@@ -464,6 +464,16 @@ internal sealed class SessionManagerInstance : IDisposable
         }, ReadWait);
     }
 
+    /// <summary>
+    /// Records a line the user typed that did not run on the runspace (a curl the HTTP client panel
+    /// answered) for ArrowUp recall, under the same rules <see cref="ExecuteAsync"/> applies.
+    /// </summary>
+    public void RecordTypedCommand(string command)
+    {
+        try { if (!Secrets.SecretText.ContainsHeldValue(command)) PowerShellHost.AppendToHistoryFile(command); }
+        catch (Exception ex) { ServerLog.Log($"History append failed for {Id}: {ex.Message}"); }
+    }
+
     public void Cancel() => _host.Cancel();
 
     public string? TranspileBash(string command)
@@ -529,6 +539,9 @@ internal sealed class SessionManagerInstance : IDisposable
 
     /// <summary>The widget/object registry of this session (a snapshot; needs no gate).</summary>
     public IReadOnlyDictionary<string, ObjectData> GetScreenObjects() => _host.GetScreenObjects();
+
+    /// <summary>Put a widget object on this session's screen registry (a typed curl's exchange).</summary>
+    public void AddScreenObject(ObjectData objectData) => _host.AddScreenObject(objectData);
 
     /// <summary>
     /// Runs an internal management script (module list/import/remove) on this session's runspace.

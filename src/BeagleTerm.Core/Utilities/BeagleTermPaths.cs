@@ -97,6 +97,13 @@ public static class BeagleTermPaths
     /// </summary>
     public static string FleetResourcesPath => Path.Combine(DataDirectory, "fleet-resources.json");
 
+    /// <summary>
+    /// The HTTP client's saved collections and environments, on the host whose daemon keeps them:
+    /// a WSL or SSH session's requests are that host's files. Per instance, under the data directory.
+    /// Never holds a secret's value — environments store <c>{{secret:NAME}}</c> references.
+    /// </summary>
+    public static string HttpClientDirectory => Path.Combine(DataDirectory, "http-client");
+
     public static string DataDirectoryFor(string? instance, PathSettings settings)
         => InstanceDirectory(settings.Get(PathSetting.Data)?.Value ?? ConfigRoot, instance);
 
