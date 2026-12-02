@@ -19,6 +19,12 @@ reconnecting. It does not survive a restart of the session server: mailboxes liv
   recipient's terminal and presses Enter. Use it only for a program that reads nothing but its own
   screen, or to tell an agent "check your mailbox". It is refused unless the target is idle or
   waiting on input (`--interrupt` overrides), and for pipes processes that have no terminal.
+- **Typed waits for the user's draft.** If the user is halfway through typing in that terminal,
+  the send is held (even with `--interrupt`) until they press Enter or clear the line, or until a
+  minute has passed since their last key. Then it goes in after their unsent text. `msg send`
+  prints `[held 4.2s for the user's unfinished line]`; the result says `waitedForDraftMs` (and
+  `draftExpired` when the minute ran out). It is not an error and not a hang: just wait for the
+  call. `term send --enter` and `tmux send-keys … Enter` from an agent wait the same way.
 
 ## Commands
 
