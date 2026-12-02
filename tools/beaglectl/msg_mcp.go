@@ -45,7 +45,9 @@ func messagingMCPTools() []mcpTool {
 				"`[from %3 you | m12] text` into the recipient's terminal and presses Enter: use it only for a program " +
 				"that reads nothing but its own screen (another agent's prompt), or to tell an agent to check its " +
 				"mailbox. Typed is refused unless the target is idle or needs-input (interrupt=true overrides) and " +
-				"for pipes processes. A terminal of your own team (same tmux session, report-to link) takes it whoever holds it; " +
+				"for pipes processes. While the user has an unfinished line in that terminal, typed waits (even with " +
+				"interrupt) until they send or clear it, or up to a minute after their last key; the result's " +
+				"waitedForDraftMs says it held, draftExpired that it went in after their unsent line. A terminal of your own team (same tmux session, report-to link) takes it whoever holds it; " +
 				"one another agent holds is refused naming that holder (force: its id, only after telling the user), and one " +
 				"the user's window holds needs the user's Allow (force \"user\"). " +
 				"to: %N, a processId, @N (every pane in that window except you), \"*\" (everyone but you), or a " +

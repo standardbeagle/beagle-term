@@ -72,7 +72,11 @@ Returns `{processes: [row], daemonInstanceId}`. Each row has:
 
 ### `msg.send {to?, text, mode?, from?, replyTo?, thread?, interrupt?, submit?, force?, retryOf?}`
 
-Returns `{messageId, thread, from, results: [{address, processId, delivered, mode, reason?, state?, holderClientId?}]}`.
+Returns `{messageId, thread, from, results: [{address, processId, delivered, mode, reason?, state?, holderClientId?, waitedForDraftMs?, draftExpired?}]}`.
+
+`waitedForDraftMs` is present when a typed delivery waited for the user's unfinished line (see
+"Draft wait" below); `draftExpired: true` says the draft window ran out and the line was typed in
+after the user's unsent text.
 
 - `mode`: `mailbox` (default) or `typed`.
 - `from`: the sender's own process id or pane id. It must name a live process of this daemon, or the
@@ -95,7 +99,7 @@ Refusals for one recipient appear in `results[].reason` and do not fail the requ
 | `mailbox-full` | that mailbox already holds the maximum |
 | `store-full` | the daemon's total message budget is used up |
 | `no-terminal` | `typed` mode, but the target is a pipes process |
-| `busy` | `typed` mode, and the target is `working` or `unknown` (`state` says which), with no `interrupt` |
+| `busy` | `typed` mode, and the target is `working` or `unknown` (`state` says which), with no `interrupt` — also after a draft wait, when the user's own Enter started something |
 | `held` | `typed` mode, and another client holds the terminal (`holderClientId`) |
 | `exited` | the target exited during delivery |
 
@@ -148,7 +152,41 @@ Rules for typed delivery:
   `force` takes a holder id or an array of them, so naming the holder overrides. The CLI and the MCP
   tools retry once with `force` set to the refusing holders and `retryOf` set, the same rule
   `tmux send-keys` follows. The sender named the target, and that is the intent the guard asks for.
+- It waits for the user's unfinished line (below), `interrupt` or not.
 - "Delivered" means the bytes reached the PTY, not that anything read them.
+
+### Draft wait
+
+If the user is halfway through typing in the target terminal, a typed line would be spliced into
+theirs. So the daemon tracks, per terminal with a screen, whether the USER has an open draft
+(`UserDraft`, on `ManagedProcess`), and typed delivery waits while one is open: until the user submits
+or clears it, or until the draft window has passed since their last key. Then it goes in anyway (a
+walked-away draft must not hold messages forever; herdr-core's rule) and the result says
+`draftExpired: true`. The wait is not a refusal and has no fixed deadline of its own: the request's
+`$/progress` heartbeat keeps the caller's silence deadline alive, and a cancelled request stops waiting.
+After a wait the activity check runs again, so a line is refused `busy` if the user's Enter started a
+command.
+
+- Only input from the user's window feeds the draft: a connection that declared itself a window
+  (`desktop.subscribe` / `surface.list {window: true}`) and never presented a process token. An agent's
+  input never opens a draft, but its Enter, Ctrl-C or Ctrl-U ends one: that line has gone.
+- Printable text and each UTF-8 character count one; Backspace/DEL take one back. CR, LF, Ctrl-C and
+  Ctrl-U end the draft, as do their kitty (`CSI 13 u`, `CSI 99;5 u`) and win32-input-mode forms.
+  Shift+Enter (`CSI 13;2 u`, ESC CR in one write) does not.
+- Bracketed paste counts its text; an Enter inside a paste does not submit.
+- Escape sequences type nothing: cursor and function keys, Alt+key, mouse reports, focus in/out, and the
+  terminal's own REPLIES that the window forwards as input — `CSI … R` (cursor position), `CSI ? … c`
+  (device attributes), `OSC 10/11 ; … BEL|ST` (colours), DCS and APC strings. A legacy Alt+] sends the
+  same bytes as an OSC opener, so what follows an opener counts provisionally and is taken back when a
+  terminator proves it was a reply. Sequences split across writes are reassembled.
+- A lone Esc does not clear: a shell reads it as Meta, an editor as "leave insert mode". On an ambiguous
+  key the tracker holds (a delay) rather than clears (a splice).
+- The same wait applies to `process.input` from anyone but the window when the input presses Enter
+  (`beaglectl term send --enter`, `tmux send-keys … Enter`, `link`'s report to a parent): its reply then
+  carries `waitedForDraftMs` / `draftExpired`. Input without an Enter is not held — it submits nothing.
+- The window is `BEAGLE_DRAFT_WAIT_SECONDS` in the daemon's environment: default 60, `0` turns the wait
+  off, at most 600. It is read once at daemon start (`ProcessRpcHandler.DraftWait`).
+- Mailbox delivery and exit reports (`DeliverExitReport`) never type, so they never wait.
 
 Mailbox delivery reaches anything that runs `beaglectl`. Typed delivery reaches anything that reads its
 own terminal. If you cannot tell which kind of reader the target is, use mailbox delivery and tell it to

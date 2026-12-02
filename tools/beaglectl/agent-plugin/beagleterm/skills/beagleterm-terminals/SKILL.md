@@ -36,6 +36,10 @@ State is one of `needs-input`, `working`, `idle`, `exited`. The id every other v
 (see Ownership). `tmux kill-pane` is narrower — it ends only panes of your own session (see the
 beagleterm-agent-teams skill).
 
+A `send` that presses Enter waits while the user has an unfinished line in that terminal - until
+they send or clear it, or a minute after their last key - so yours never submits theirs half-typed;
+the reply then says `waitedForDraftMs`. Just let the call finish.
+
 To answer an interactive program: `send` or `key`, then `wait --after-change`, then `read`.
 Never poll `read` in a tight loop; `wait` blocks on the daemon.
 
