@@ -94,6 +94,74 @@ Running the command again in the same working tree refreshes the existing panel.
 
 Source: `src/BeagleTerm.Frontend/src/lib/stores/widget-panels.svelte.ts`.
 
+## HTTP client (`httpRequest`)
+
+Typing a standalone `curl` or `wget` in the input bar opens a Postman-style client instead of
+printing curl's text. The daemon of the session's host decides whether it can take the line
+(`HttpCommandLine.Decide`, `src/BeagleTerm.SessionServer/Capabilities/Http/`), sends the request
+itself, and reports one `httpRequest` object. The frontend renders it and decides nothing.
+
+**What it takes.** The URL, including `--url`. Also:
+
+- `-X`, `-H`
+- `-d`, `--data-raw`, `--data-binary`, `--data-urlencode` (repeated values are joined with `&`)
+- `--json`, `-F` and `--form-string` (text fields only)
+- `-u`, `--oauth2-bearer`, `-A`, `-e`, `-b` (in its `name=value` form)
+- `-L`, `-k`, `-I`, `-G`, `-g`, `--compressed`, `-m`, `-f`, plus silent and verbose flags
+
+For wget: the URL, `--method`, `--header`, `--body-data`/`--post-data`, `--user`/`--password`,
+`--no-check-certificate`, `-T`, `-U`, and `-O -` (required).
+
+**What it never takes.** Anything that changes what curl would do in a way the client cannot
+reproduce runs the real program exactly as before. That includes:
+
+- an unknown flag, or output flags (`-o`, `-w`, `-D`)
+- `@file` data or headers, file form fields (`-F f=@x`)
+- URL globbing, more than one URL
+- shell syntax (`|`, `>`, `$VAR`, backticks, `;`)
+- PowerShell mode (bash mode off)
+
+**Escape hatch.** `command curl …` or `curl.exe …` always runs the real program.
+
+**The panel.** The request side has:
+
+- method and URL
+- query-parameter and header tables
+- a body: raw, JSON, form-urlencoded or multipart text fields
+- auth: bearer, basic or API key
+- options: `-k`, `-L`, `--compressed`, `-f`, timeout
+- Send and Cancel
+
+The response side shows status, time, size, headers, and the body as collapsible JSON or raw text,
+with Copy body. `-k` is shown as a warning on both sides.
+
+Copy as curl is formatted by the daemon (`CurlFormatter`) and round-trips through the parser. It
+redacts `Authorization`, `Cookie` and API-key values unless *include credentials* is ticked.
+
+"Open as panel" makes an `httpRequest` widget panel. Its binding persists the request
+**definition** only. A reload restores the definition and never re-sends it: the refill is a local
+`http:restore` that never reaches the wire.
+
+**History, collections, environments.** History is the host's, in memory, with 200 entries at most.
+Collections and environments are files on the session's host: `collections.json` and
+`environments.json` under `<data dir>/http-client/` (`BeagleTermPaths.HttpClientDirectory`). Each
+file is `{ "version": 1, "items": [...] }`.
+
+Writes go to a temp file that is then renamed into place. The limits are:
+
+- 4 MB per file
+- 100 collections of 500 requests each
+- 50 environments of 500 variables each
+
+A file that cannot be read is reported. The next save moves it aside as `<name>.bad-<stamp>`.
+
+Environments substitute `{{var}}`. `{{secret:NAME}}` names a BeagleTerm secret. The host resolves
+it at send time, and its value is never written to a file, sent to the frontend or logged. A save
+that contains a held secret's value is refused.
+
+The RPCs are `http.send`, `http.history`, `http.parse`, `http.format`, and
+`http.collections.*` / `http.environments.*`. Cancel aborts `http.send` through `$/cancelRequest`.
+
 ## Plugin widgets
 
 A kind that is not built in is looked up in the plugin registry

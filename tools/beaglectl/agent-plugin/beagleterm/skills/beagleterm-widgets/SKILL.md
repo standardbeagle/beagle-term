@@ -22,6 +22,17 @@ active one.
 
 MCP: `powershell_exec`, `powershell_var`, `widget_get`, `gui_status`.
 
+## curl and wget in the input bar
+
+A standalone `curl …` or `wget … -O -` typed in the input bar (bash mode, the default) is sent by
+the session's host itself and drawn as the HTTP client widget (`httpRequest`), not as curl's
+text. `beaglectl exec 'curl -s https://api.example/x'` therefore returns ONE object whose
+`properties.response` holds `status`, `headers` and `body`, and `beaglectl widget <id>` reads the
+same object later. Any flag the panel does not implement (`-o`, `-w`, `@file` data, pipes,
+`$VAR`…) runs the real program unchanged. To force the real program, write `command curl …` or
+`curl.exe …`. Your own terminal's shell (bash, zsh) is never affected - this is only the
+window's input bar.
+
 ## Showing results to the user
 
 Output that PowerShell can treat as objects renders as a widget: emit objects (for example
