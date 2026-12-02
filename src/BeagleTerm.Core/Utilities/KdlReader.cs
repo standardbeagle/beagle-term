@@ -142,6 +142,36 @@ internal ref struct KdlReader
     }
 
     /// <summary>
+    /// Reads the further quoted string arguments of the node just read by <see cref="TryReadNode"/>
+    /// (<c>command "claude" "--flag" "{task}"</c>) into <paramref name="into"/>, stopping at the end
+    /// of the node's line, a <c>;</c>, a block, or anything that is not a quoted string. Only spaces
+    /// and tabs separate arguments: a newline ends the node, as in KDL. Returns the count read.
+    /// </summary>
+    public int ReadMoreArguments(List<string> into)
+    {
+        var count = 0;
+        while (true)
+        {
+            while (_pos < _content.Length && (_content[_pos] == ' ' || _content[_pos] == '\t'))
+                _pos++;
+            if (_pos >= _content.Length || _content[_pos] != '"')
+                return count;
+            into.Add(ReadQuotedString());
+            count++;
+        }
+    }
+
+    /// <summary>
+    /// True when only whitespace and comments remain. A top-level read loop ends on anything it
+    /// cannot read as a node, so a caller that must not silently ignore the rest of a file asks this.
+    /// </summary>
+    public bool IsAtEnd()
+    {
+        SkipWhitespaceAndComments();
+        return _pos >= _content.Length;
+    }
+
+    /// <summary>
     /// Skip over a block body (if one follows). Safe to call even when
     /// there is no block (node terminates with newline or semicolon).
     /// </summary>

@@ -173,6 +173,9 @@ public sealed class SessionServer : IAsyncDisposable
     internal string RegistryPathForTest => _registry.FilePath;
 #pragma warning restore CS0618
 
+    /// <summary>Test seam: the directory this daemon reads agent templates from (its temp root's, for a test daemon).</summary>
+    internal string TemplatesDirectoryForTest => _processHandler.Templates.Directory;
+
     /// <summary>
     /// The Unix domain socket path the server is listening on in local mode.
     /// Empty until <see cref="StartLocalAsync"/> has bound the socket.
@@ -246,6 +249,9 @@ public sealed class SessionServer : IAsyncDisposable
             _fleetHandler?.OnProcessGone(pid);
         };
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
+        // A test daemon reads templates from its own temp root, never the developer's config.
+        if (_isolatedStateRoot is { } templatesRoot)
+            _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
@@ -329,6 +335,9 @@ public sealed class SessionServer : IAsyncDisposable
             _fleetHandler?.OnProcessGone(pid);
         };
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
+        // A test daemon reads templates from its own temp root, never the developer's config.
+        if (_isolatedStateRoot is { } templatesRoot)
+            _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;

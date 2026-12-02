@@ -34,6 +34,25 @@ end too. The parent is `--report-to` when you give one, else your terminal. The 
 (`no-parent`, `unproven-parent`, `parent-gone`) when the daemon cannot prove the parent or the
 parent is already gone. `op get` then shows `endedWithParent: "%3"`.
 
+## Start a specialist from a template
+
+An agent template is a named command line plus a role (a system prompt), kept as a `<name>.kdl`
+file on the host that runs it. Give the name and a task; that host's daemon fills in the rest.
+
+    beaglectl templates                                        # name, description, command (--json for all fields)
+    beaglectl op start --template reviewer --name review "Review src/x.rs only. Read-only."
+    beaglectl term split --template reviewer "Review src/x.rs only."   # a pane beside this terminal instead
+
+The task reaches the agent as ONE argument, exactly as written: quotes, `$()` and newlines are not
+interpreted, and nothing goes through a shell. Flags go before the task; a task that starts with
+`--` goes after `--`. The new terminal is named `<prefix>-<n>` unless `--name` says otherwise, and
+tagged `template:<name>` (so `events watch --select tag:template:reviewer` follows every reviewer).
+A WSL/SSH host's templates are that host's files: `--host` picks whose. An unknown name fails with
+the list command to run; a bad file is listed by `beaglectl templates` with the reason.
+
+MCP: `templates_list`, then `run_command` or `terminal_split` with `template` and `task` (and
+optionally `name`). Writing a template: docs/guides/agent-templates.md.
+
 `op cancel` refuses an operation whose terminal another client holds. When that is the user's
 window, only the user can allow it: ask them, and if they agree repeat it with `--force user`, which
 shows them an Allow / Deny question in the window (MCP: `force: "user"`). When it is another agent's
