@@ -1,0 +1,312 @@
+using System.Management.Automation;
+using System.Management.Automation.Runspaces;
+using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Remoting;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Utilities;
+
+namespace BeagleTerm.SessionServer.PsRemote;
+
+/// <summary>
+/// The remote half of a <c>psremote://</c> session manager: the runspace on the other host, the
+/// credential that opened it (in memory only, for a reopen), and what happens when the link drops.
+///
+/// <para>
+/// Owned by the daemon's <see cref="SessionManagerInstance"/>, never by the GUI, so the remote
+/// session outlives a page reload exactly as a local runspace does; a GUI disconnect releases the
+/// manager and leaves this open. What ends it is the user's own stop, or the abandonment sweep.
+/// </para>
+/// <para>
+/// Recovery differs by transport, and the console says which happened:
+/// <list type="bullet">
+/// <item>WSMan keeps a session the client lost hold of as a <i>disconnected</i> session on the
+/// server. A drop is answered by <see cref="Runspace.Connect"/> on the same runspace, and the
+/// command that was running resumes into the same block (<see cref="PowerShellHost.ResumeDisconnected"/>).
+/// A runspace the SDK reports Broken is looked up on the server by instance id and reattached; a
+/// daemon restart does the same from the id recorded in <see cref="PsRemoteLedger"/>.</item>
+/// <item>SSH has no such thing: a broken link is a new session, and variables, modules and the
+/// running command are gone. The console says so rather than present it as the old one.</item>
+/// </list>
+/// </para>
+/// </summary>
+internal sealed class PsRemoteChannel : IDisposable
+{
+    private readonly EventSubscriptionTracker _tracker = new(m => ServerLog.Log(m, "psremote"));
+    private IDisposable? _stateSubscription;
+    private int _disposed;
+    // Set while THIS process disconnects the runspace on purpose (daemon exit), so the state
+    // change that follows is not read as a drop.
+    private volatile bool _releasing;
+
+    public PsRemoteTransportConfig Config { get; }
+
+    /// <summary>The credential that opened the session. Never logged, never sent anywhere but WinRM.</summary>
+    private readonly PSCredential? _credential;
+
+    /// <summary>The host over the CURRENT runspace; replaced by <see cref="RecoverAsync"/> when a new one is opened.</summary>
+    public PowerShellHost Host { get; private set; }
+
+    /// <summary>The remote side's identity, read once at open: user, machine, home, platform, PowerShell version.</summary>
+    public PsRemoteEndpoint Endpoint { get; private set; }
+
+    /// <summary>
+    /// A command that was still running in a disconnected session this channel reattached to (a
+    /// daemon restart, or a session started outside BeagleTerm). Taken once by the owner, which
+    /// drains its output into the console.
+    /// </summary>
+    public System.Management.Automation.PowerShell? TakeResumedCommand() => Interlocked.Exchange(ref _resumed, null);
+    private System.Management.Automation.PowerShell? _resumed;
+
+    /// <summary>True when this channel came up by reattaching to a session that already existed on the server.</summary>
+    public bool Reattached { get; private set; }
+
+    /// <summary>Raised (off any lock) when the link dropped without this process asking: the owner starts recovery.</summary>
+    public event Action<PsRemoteChannel, RunspaceState>? Dropped;
+
+    public Guid InstanceId => Host.GetRunspace().InstanceId;
+
+    /// <summary>WSMan can keep a session across a drop or a daemon restart; SSH cannot.</summary>
+    public bool CanReattach => Config.EffectiveTransport == PsRemoteTransport.WSMan;
+
+    private PsRemoteChannel(PsRemoteTransportConfig config, PSCredential? credential, PowerShellHost host,
+        PsRemoteEndpoint endpoint)
+    {
+        Config = config;
+        _credential = credential;
+        Host = host;
+        Endpoint = endpoint;
+        Watch(host.GetRunspace());
+    }
+
+    /// <summary>
+    /// Opens the channel: reattaches to <paramref name="reattachTo"/> (or the config's own
+    /// <c>session=</c>) when the transport can and the session is still there, else opens a new one.
+    /// Throws <see cref="PsRemoteException"/> only.
+    /// </summary>
+    public static async Task<PsRemoteChannel> OpenAsync(PsRemoteTransportConfig config, PSCredential? credential,
+        string name, Guid? reattachTo, CancellationToken ct)
+    {
+        Runspace runspace;
+        System.Management.Automation.PowerShell? resumed = null;
+        var reattached = false;
+        var target = config.SessionInstanceId ?? reattachTo;
+        if (target is { } id && config.EffectiveTransport == PsRemoteTransport.WSMan)
+        {
+            try
+            {
+                (runspace, resumed) = await PsRemoteConnector.ReattachAsync(config, credential, id, ct).ConfigureAwait(false);
+                reattached = true;
+            }
+            catch (PsRemoteException ex) when (ex.Reason == PsRemoteFailure.SessionNotFound && config.SessionInstanceId is null)
+            {
+                // The session this daemon recorded is gone (it timed out on the server, or another
+                // client took it). A new one is the honest answer; the caller says so.
+                ServerLog.Log($"psremote: recorded session {id:D} on {config.HostLabel} is gone; opening a new one", "psremote");
+                runspace = await PsRemoteConnector.OpenAsync(config, credential, ct).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            runspace = await PsRemoteConnector.OpenAsync(config, credential, ct).ConfigureAwait(false);
+        }
+
+        PowerShellHost host;
+        try
+        {
+            host = PowerShellHost.ForRemoteRunspace(runspace, BeagleServices.Converters, name);
+        }
+        catch (Exception ex)
+        {
+            try { runspace.Dispose(); } catch { }
+            throw PsRemoteConnector.Classify(ex, config, credential);
+        }
+
+        var channel = new PsRemoteChannel(config, credential, host, ReadEndpoint(host, config))
+        {
+            Reattached = reattached,
+        };
+        channel._resumed = resumed;
+        return channel;
+    }
+
+    /// <summary>
+    /// Brings the link back after <see cref="Dropped"/>. WSMan: reconnect the same runspace (a
+    /// running command resumes), else reattach by instance id, else open anew. SSH: open anew.
+    /// The caller holds the session's exec gate when a NEW host may replace <see cref="Host"/> —
+    /// see <paramref name="mayReplaceHost"/>.
+    /// </summary>
+    /// <returns>What kind of recovery it was, for the console's System entry.</returns>
+    public async Task<PsRemoteRecovery> RecoverAsync(bool mayReplaceHost, CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
+        var runspace = Host.GetRunspace();
+
+        if (CanReattach && runspace.RunspaceStateInfo.State == RunspaceState.Disconnected)
+        {
+            try
+            {
+                await Task.Run(runspace.Connect, ct).WaitAsync(ct).ConfigureAwait(false);
+                var resumed = Host.ResumeDisconnected();
+                return resumed ? PsRemoteRecovery.ReconnectedResumed : PsRemoteRecovery.Reconnected;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                ServerLog.Log($"psremote: reconnect of {Config.HostLabel} failed: " +
+                    PsRemoteConnector.Redact(ex.Message, _credential), "psremote");
+                if (!mayReplaceHost) throw PsRemoteConnector.Classify(ex, Config, _credential);
+            }
+        }
+
+        if (!mayReplaceHost)
+            return PsRemoteRecovery.NeedsReplacement;
+
+        Runspace fresh;
+        System.Management.Automation.PowerShell? resumedCommand = null;
+        var outcome = PsRemoteRecovery.Reopened;
+        if (CanReattach)
+        {
+            try
+            {
+                (fresh, resumedCommand) = await PsRemoteConnector.ReattachAsync(Config, _credential, runspace.InstanceId, ct)
+                    .ConfigureAwait(false);
+                outcome = PsRemoteRecovery.Reattached;
+            }
+            catch (PsRemoteException ex) when (ex.Reason == PsRemoteFailure.SessionNotFound)
+            {
+                fresh = await PsRemoteConnector.OpenAsync(Config, _credential, ct).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            fresh = await PsRemoteConnector.OpenAsync(Config, _credential, ct).ConfigureAwait(false);
+        }
+
+        var cwd = Host.GetCurrentDirectory();
+        var old = Host;
+        var host = PowerShellHost.ForRemoteRunspace(fresh, BeagleServices.Converters, old.Name);
+        _stateSubscription?.Dispose();
+        Host = host;
+        Watch(fresh);
+        try { old.Dispose(); } catch { }
+        Endpoint = ReadEndpoint(host, Config);
+        if (resumedCommand is not null) _resumed = resumedCommand;
+        // A new session starts in the remote home; put it back where the user was.
+        if (outcome == PsRemoteRecovery.Reopened && !string.IsNullOrEmpty(cwd) && cwd != "~")
+            host.SetCurrentDirectory(cwd);
+        return outcome;
+    }
+
+    /// <summary>
+    /// Lets go of the remote session without ending it where the transport can keep it (the daemon
+    /// is exiting; a restart reattaches through <see cref="PsRemoteLedger"/>). True when it was kept.
+    /// </summary>
+    public bool ReleaseForReattach()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return false;
+        _releasing = true;
+        _stateSubscription?.Dispose();
+        _tracker.Dispose();
+        DisposeResumed();
+        return CanReattach ? Host.ReleaseRemoteForReattach() : CloseHost();
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        _releasing = true;
+        _stateSubscription?.Dispose();
+        _tracker.Dispose();
+        DisposeResumed();
+        CloseHost();
+    }
+
+    private bool CloseHost()
+    {
+        try { Host.Dispose(); } catch { }
+        return false;
+    }
+
+    private void DisposeResumed()
+    {
+        var resumed = Interlocked.Exchange(ref _resumed, null);
+        try { resumed?.Dispose(); } catch { }
+    }
+
+    private void Watch(Runspace runspace)
+    {
+        EventHandler<RunspaceStateEventArgs> onState = (_, e) =>
+        {
+            var state = e.RunspaceStateInfo.State;
+            if (_releasing || Volatile.Read(ref _disposed) == 1) return;
+            if (state is RunspaceState.Broken or RunspaceState.Disconnected)
+            {
+                ServerLog.Log($"psremote: link to {Config.HostLabel} is {state}" +
+                    (e.RunspaceStateInfo.Reason is { } why
+                        ? $" ({why.GetType().Name}: {PsRemoteConnector.Redact(why.Message, _credential)})" : ""),
+                    "psremote");
+                try { Dropped?.Invoke(this, state); }
+                catch (Exception ex) { ServerLog.Log($"psremote: drop handler failed: {ex.GetType().Name}", "psremote"); }
+            }
+        };
+        _stateSubscription = _tracker.Track(
+            () => runspace.StateChanged += onState,
+            () => runspace.StateChanged -= onState);
+    }
+
+    /// <summary>The remote identity, in one round trip. Best effort: a field that cannot be read is the config's.</summary>
+    private static PsRemoteEndpoint ReadEndpoint(PowerShellHost host, PsRemoteTransportConfig config)
+    {
+        try
+        {
+            using var ps = System.Management.Automation.PowerShell.Create();
+            ps.Runspace = host.GetRunspace();
+            // Works under a JEA endpoint's NoLanguage mode too: every value is a plain expression
+            // or a variable the endpoint always defines; whatever it forbids comes back null.
+            ps.AddScript(
+                "[pscustomobject]@{ User = $env:USERNAME; UserAlt = $env:USER; Computer = $env:COMPUTERNAME; " +
+                "ComputerAlt = $env:HOSTNAME; HomeDir = $HOME; Platform = $PSVersionTable.Platform; " +
+                "Version = \"$($PSVersionTable.PSVersion)\"; Edition = $PSVersionTable.PSEdition; " +
+                "Language = \"$($ExecutionContext.SessionState.LanguageMode)\" }");
+            var row = ps.Invoke().FirstOrDefault();
+            string? Read(string name) => row?.Properties[name]?.Value?.ToString() is { Length: > 0 } v ? v : null;
+            return new PsRemoteEndpoint(
+                Read("User") ?? Read("UserAlt") ?? config.Username ?? "",
+                Read("Computer") ?? Read("ComputerAlt") ?? config.Hostname,
+                Read("HomeDir") ?? "~",
+                Read("Platform") ?? (config.EffectiveTransport == PsRemoteTransport.WSMan ? "Win32NT" : "Unix"),
+                Read("Version"),
+                Read("Language"));
+        }
+        catch
+        {
+            // A restricted endpoint may refuse scripts outright: the session still works for the
+            // commands it does allow, so this is not a connect failure.
+            return new PsRemoteEndpoint(config.Username ?? "", config.Hostname, "~",
+                config.EffectiveTransport == PsRemoteTransport.WSMan ? "Win32NT" : "Unix", null, "Restricted");
+        }
+    }
+}
+
+/// <summary>Who and what is on the far side of a <see cref="PsRemoteChannel"/>.</summary>
+internal sealed record PsRemoteEndpoint(
+    string User, string Computer, string Home, string Platform, string? PsVersion, string? LanguageMode)
+{
+    /// <summary>A JEA or other constrained endpoint: scripts and most language features are refused there.</summary>
+    public bool IsRestricted => LanguageMode is { } mode
+        && !mode.Equals("FullLanguage", StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>How a dropped link came back.</summary>
+internal enum PsRemoteRecovery
+{
+    /// <summary>The same remote session reconnected; nothing was lost.</summary>
+    Reconnected,
+    /// <summary>The same session reconnected, and the command that was running resumed its output.</summary>
+    ReconnectedResumed,
+    /// <summary>The session still existed on the server and was picked up by instance id.</summary>
+    Reattached,
+    /// <summary>A new session replaced the lost one: state from before is gone.</summary>
+    Reopened,
+    /// <summary>Only a new host would bring it back, and the caller did not allow that here.</summary>
+    NeedsReplacement,
+}

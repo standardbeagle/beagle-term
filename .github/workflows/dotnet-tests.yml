@@ -102,3 +102,56 @@ jobs:
         with:
           name: dotnet-test-results
           path: ${{ github.workspace }}/test-results
+
+  # psremote://…?transport=wsman against REAL WinRM. It needs a machine whose remoting
+  # configuration may be changed: the self-hosted runner is a developer box and the E2E boxes
+  # have no WinRM, so this one job takes a hosted windows-latest VM, which is thrown away after
+  # it. scripts/ci/setup-wsman-loopback.ps1 enables remoting, registers a JEA-style restricted
+  # endpoint and an HTTPS listener with a self-signed certificate; the tests are the WSMan
+  # category, opted into with BEAGLE_WSMAN_TESTS=1 (they skip everywhere else).
+  wsman-remoting:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-hosted-${{ runner.os }}-${{ hashFiles('**/packages.lock.json') }}
+          restore-keys: nuget-hosted-${{ runner.os }}-
+
+      - name: Set PowerShell SDK home
+        shell: pwsh
+        run: |
+          "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
+
+      - name: Enable WinRM loopback (throwaway VM)
+        shell: powershell
+        run: ./scripts/ci/setup-wsman-loopback.ps1
+
+      - name: Run WSMan remoting tests
+        env:
+          BEAGLE_WSMAN_TESTS: "1"
+        run: >
+          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
+          -c Debug
+          -p:SkipFrontend=true
+          --filter "Category=WSMan|FullyQualifiedName~BeagleTerm.Tests.PsRemote."
+          --blame-hang-timeout 4m --blame-hang-dump-type none
+          --logger "trx;LogFileName=wsman-results.trx"
+          --logger "console;verbosity=normal"
+          --results-directory ${{ github.workspace }}/test-results
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wsman-test-results
+          path: ${{ github.workspace }}/test-results

@@ -43,7 +43,7 @@ internal sealed class SessionManagerBridgeResolver
     /// (raw <c>ssh://</c>, <c>docker://</c>).
     /// </summary>
     public ISessionBridgeManager? ManagerFor(TransportConfig config)
-        => config is LocalTransportConfig ? _localBridgeManager : _transportResolver?.GetBridgeManager(config);
+        => config.ServedByLocalDaemon ? _localBridgeManager : _transportResolver?.GetBridgeManager(config);
 
     /// <summary>
     /// Where a request naming <paramref name="sessionManagerId"/> is sent. Always yields a usable
@@ -63,7 +63,7 @@ internal sealed class SessionManagerBridgeResolver
         var named = !string.IsNullOrEmpty(sessionManagerId);
         if (named && _registry.TryGet(sessionManagerId!, out var config))
         {
-            if (config is LocalTransportConfig)
+            if (config.ServedByLocalDaemon)
                 return new SessionRoute(_localBridgeManager, config, IsLocal: true, IsKnown: true, HasBridgeManager: true);
             if (ManagerFor(config) is { } remote)
                 return new SessionRoute(remote, config, IsLocal: false, IsKnown: true, HasBridgeManager: true);

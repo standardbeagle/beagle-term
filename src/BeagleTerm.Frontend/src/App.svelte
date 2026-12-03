@@ -230,9 +230,9 @@
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
 
-    // Detect connection URIs (wsl://Distro, ssh://host, workspace://host)
+    // Detect connection URIs (wsl://Distro, ssh://host, workspace://host, psremote://host)
     // and route them through the connection handler instead of raw execution.
-    const uriMatch = command.match(/^(wsl|ssh|workspace):\/\/(.+)$/i);
+    const uriMatch = command.match(/^(wsl|ssh|workspace|psremote):\/\/(.+)$/i);
     if (uriMatch) {
       const kind = uriMatch[1].toLowerCase();
       const name = uriMatch[2];

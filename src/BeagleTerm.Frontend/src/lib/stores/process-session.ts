@@ -288,6 +288,7 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
       scheme.startsWith('wsl://') ? 'wsl'
       : scheme.startsWith('ssh://') ? 'ssh'
       : scheme.startsWith('docker://') ? 'docker'
+      : scheme.startsWith('psremote://') ? 'psremote'
       : 'workspace';
     return { source: { kind, uri: host, cwd } };
   }

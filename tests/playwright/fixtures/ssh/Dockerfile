@@ -65,6 +65,10 @@ RUN sed -i 's/#PubkeyAuthentication yes/PubkeyAuthentication yes/' /etc/ssh/sshd
     && sed -i 's/#PasswordAuthentication yes/PasswordAuthentication yes/' /etc/ssh/sshd_config \
     && sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/' /etc/ssh/sshd_config
 
+# PowerShell remoting over SSH (psremote://…?transport=ssh): sshd hands the `powershell`
+# subsystem to pwsh in server mode. pwsh is installed above, so every fixture can serve it.
+RUN printf '\nSubsystem powershell /usr/bin/pwsh -sshs -nologo\n' >> /etc/ssh/sshd_config
+
 # Copy all available public keys (conditional install per auth mode below)
 COPY test_key.pub /tmp/test_key_rsa.pub
 COPY test_key_ed25519.pub /tmp/test_key_ed25519.pub

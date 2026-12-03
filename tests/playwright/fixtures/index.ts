@@ -176,7 +176,7 @@ export async function addDesktop(page: Page, connectionUri?: string, readyTimeou
 
 /** The remote connection URI named in a page URL or a bare URI, or null for a local session. */
 function remoteUriIn(urlOrUri: string): string | null {
-  const m = /(wsl|workspace|ssh):\/\/[^&\s]+/i.exec(decodeURIComponent(urlOrUri));
+  const m = /(wsl|workspace|ssh|psremote):\/\/[^&\s]+/i.exec(decodeURIComponent(urlOrUri));
   return m ? m[0] : null;
 }
 
@@ -215,7 +215,7 @@ async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: numbe
   // layout between specs) shows a badge at once, and the fixture then typed into whatever the
   // foreground was — a restored WSL tab — while the auto-session was still connecting. The status
   // bar names the FOREGROUND process's own host, so that is where the proof has to come from.
-  const host = remoteUri.replace(/^[a-z]+:\/\//i, "");
+  const host = remoteUri.replace(/^[a-z]+:\/\//i, "").replace(/\?.*$/, "");
   if (host) {
     await expect(
       page.locator(".status-bar .connection-indicator .connection-label"),

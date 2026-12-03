@@ -66,6 +66,22 @@ public static class TransportConfigProfileFactory
                     Container = profile.Container,
                 };
 
+            case PsRemoteTransportConfig.Scheme:
+                if (string.IsNullOrEmpty(profile.Hostname))
+                    throw new ArgumentException("A PowerShell remoting profile requires a hostname");
+
+                // The remoting options (transport, ssl, endpoint, auth, credential SOURCE, timeouts,
+                // proxy, insecure certificate opt-ins) are stored in the profile's auth column in
+                // the URI's own query syntax, and read by the URI's own parser — one spelling, one
+                // reader, and no schema change (a migration would lock an older installed build out
+                // of the database). Never a password: only where one comes from.
+                return new PsRemoteTransportConfig
+                {
+                    Hostname = profile.Hostname,
+                    Port = profile.Port is > 0 ? profile.Port : null,
+                    Username = string.IsNullOrEmpty(profile.Username) ? null : profile.Username,
+                }.WithOptions(profile.AuthMethod);
+
             default:
                 throw new ArgumentException(
                     $"Unsupported transport kind: {profile.TransportKind}");

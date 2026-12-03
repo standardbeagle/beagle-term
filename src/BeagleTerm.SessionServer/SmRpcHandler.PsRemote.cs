@@ -1,0 +1,290 @@
+using System.Management.Automation;
+using System.Security;
+using System.Text.Json;
+using BeagleTerm.PowerShell.Remoting;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.SessionServer.PsRemote;
+using BeagleTerm.Sessions;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// <c>sm.connect</c> for a <c>psremote://</c> URI, and <c>sm.remoteSessions</c>: a session manager
+/// whose console runs in a PowerShell remoting runspace on another host, opened and owned by this
+/// daemon (see <see cref="PsRemoteChannel"/>).
+/// </summary>
+internal sealed partial class SmRpcHandler
+{
+    /// <summary>
+    /// Where WinRM session ids are kept across a daemon restart (<see cref="PsRemoteLedger"/>). Null
+    /// for an in-process test daemon that did not ask for one: every connect then opens anew.
+    /// </summary>
+    internal PsRemoteLedger? RemoteLedger { get; set; }
+
+    /// <summary>
+    /// A BeagleTerm secret's value for a remoting credential, by name, for any of the given host
+    /// keys (the vault's explicit-scope rule). Null: no vault (a test daemon or a remote daemon).
+    /// </summary>
+    internal Func<string, IReadOnlyList<string>, string?>? RemoteSecret { get; set; }
+
+    /// <summary>Test seam: opens the channel. Production: <see cref="PsRemoteChannel.OpenAsync"/>.</summary>
+    internal Func<PsRemoteTransportConfig, PSCredential?, string, Guid?, CancellationToken, Task<PsRemoteChannel>> OpenRemote { get; set; }
+        = PsRemoteChannel.OpenAsync;
+
+    private async Task ConnectRemoteAsync(ServerClient client, JsonRpcRequest request, string indexKey,
+        string connectionUri, CancellationToken ct)
+    {
+        PsRemoteTransportConfig config;
+        try
+        {
+            config = TransportConfig.Parse(connectionUri) as PsRemoteTransportConfig
+                ?? throw new ArgumentException("Not a psremote:// URI");
+        }
+        catch (ArgumentException ex)
+        {
+            // Our own parser's messages: they name the option, never a value that could be secret
+            // (a credential is never part of the URI).
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, ex.Message, ct);
+            return;
+        }
+
+        PSCredential? credential;
+        try
+        {
+            credential = ResolveCredential(config, request.GetParam("credential"));
+        }
+        catch (PsRemoteException ex)
+        {
+            // Only a prompted credential is the GUI's to supply; a missing secret is the user's to fix.
+            await client.WriteErrorAsync(request.Id,
+                config.Credential == PsRemoteCredentialKind.Prompt ? JsonRpcProtocol.CredentialRequired : JsonRpcProtocol.InvalidParams,
+                ex.Message, CredentialData(config, ex.Reason), ct);
+            return;
+        }
+
+        var sessionId = Guid.NewGuid().ToString("N");
+        PsRemoteChannel channel;
+        try
+        {
+            channel = await OpenRemote(config, credential, $"psremote-{sessionId[..8]}",
+                config.EffectiveTransport == PsRemoteTransport.WSMan ? RemoteLedger?.Lookup(indexKey) : null, ct);
+        }
+        catch (PsRemoteException ex)
+        {
+            ServerLog.Log($"psremote: connect to {config.ConnectionKey} failed: {ex.Reason} {ex.Detail}", "psremote");
+            // A refused prompted credential is asked for again; anything else is the answer.
+            var code = ex.Reason == PsRemoteFailure.AuthFailed && config.Credential == PsRemoteCredentialKind.Prompt
+                ? JsonRpcProtocol.CredentialRequired
+                : JsonRpcProtocol.InternalError;
+            await client.WriteErrorAsync(request.Id, code, ex.Message, CredentialData(config, ex.Reason), ct);
+            return;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "sm.connect", ex, ct);
+            return;
+        }
+
+        SessionManagerInstance sm;
+        try
+        {
+            sm = new SessionManagerInstance(sessionId, client.Id, channel, connectionUri);
+        }
+        catch (Exception ex)
+        {
+            channel.Dispose();
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "sm.connect", ex, ct);
+            return;
+        }
+        sm.BindNotificationClient(client);
+        sm.IndexKey = indexKey;
+
+        if (_transcripts is { } transcripts)
+        {
+            try
+            {
+                await sm.Console.BindPersistenceAsync(transcripts, indexKey, new TranscriptHeader
+                {
+                    Command = ConnectionKind.PsRemote.ToString(),
+                    Cwd = sm.Cwd,
+                    DaemonInstanceId = SessionServer.InstanceId,
+                }, ct);
+                sm.Transcripts = transcripts;
+            }
+            catch (Exception ex)
+            {
+                try { sm.Dispose(); } catch { }
+                await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "sm.connect", ex, ct);
+                return;
+            }
+        }
+
+        if (!_registry.TryPublish(sm, indexKey, client.Id))
+        {
+            sm.Dispose();
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                "Failed to register session manager", ct);
+            return;
+        }
+
+        if (channel.CanReattach) RemoteLedger?.Record(indexKey, channel.InstanceId);
+
+        var restricted = channel.Endpoint.IsRestricted;
+        sm.Console.AppendSystem(new
+        {
+            @event = channel.Reattached ? "psremote-reattached" : "psremote-opened",
+            host = config.HostLabel,
+            transport = PsRemoteTransportConfig.TransportName(config.EffectiveTransport),
+            endpoint = config.ConfigurationName,
+            restricted,
+            reason = channel.Reattached
+                ? $"picked the disconnected PowerShell session on {config.HostLabel} back up; its state is intact"
+                : $"opened a PowerShell remoting session on {config.HostLabel}" +
+                  (restricted ? $" (restricted endpoint {config.ConfigurationName}: only the commands it exposes run)" : ""),
+        });
+        if (channel.TakeResumedCommand() is { } running)
+            _ = sm.DrainResumedCommandAsync(running);
+
+        ReleaseIfClientIsGone(client, sm);
+
+        var info = sm.GetEnvironmentInfo();
+        await client.WriteResponseAsync(request.Id, new
+        {
+            sessionManagerId = sessionId,
+            cwd = sm.Cwd,
+            env = new { user = info.User, hostname = info.Hostname, home = info.Home, platform = info.Platform },
+            shell = info.PsVersion,
+            reattached = false,
+            recoveredHistory = sm.Console.Recovery is not null,
+            psRemote = new
+            {
+                connectionKey = config.ConnectionKey,
+                transport = PsRemoteTransportConfig.TransportName(config.EffectiveTransport),
+                endpoint = config.ConfigurationName,
+                restricted,
+                reattachedSession = channel.Reattached,
+                insecureCertificate = config.SkipsCertificateChecks,
+                instanceId = channel.CanReattach ? channel.InstanceId.ToString("D") : null,
+            },
+            daemonInstanceId = SessionServer.InstanceId
+        }, ct);
+    }
+
+    /// <summary>
+    /// The credential a connect presents: none (single sign-on / SSH keys), the named secret, or the
+    /// one the GUI prompted for. Throws <see cref="PsRemoteException"/> naming what is missing.
+    /// The password is held only as a <see cref="SecureString"/> from here on.
+    /// </summary>
+    internal PSCredential? ResolveCredential(PsRemoteTransportConfig config, JsonElement? supplied)
+    {
+        switch (config.Credential)
+        {
+            case PsRemoteCredentialKind.Default:
+                return null;
+
+            case PsRemoteCredentialKind.Secret:
+            {
+                var value = RemoteSecret?.Invoke(config.CredentialSecret!, SecretKeysFor(config));
+                if (value is null)
+                    throw new PsRemoteException(PsRemoteFailure.CredentialRequired,
+                        $"The BeagleTerm secret '{config.CredentialSecret}' is missing, or is not scoped to " +
+                        $"{config.HostLabel}. Scope it to host:psremote:{config.Hostname} (or this connection's key) " +
+                        "in Settings > Secrets.");
+                return new PSCredential(UserFor(config, null), ToSecure(value));
+            }
+
+            default:
+            {
+                string? password = null, user = null;
+                if (supplied is { ValueKind: JsonValueKind.Object } c)
+                {
+                    if (c.TryGetProperty("password", out var p) && p.ValueKind == JsonValueKind.String) password = p.GetString();
+                    if (c.TryGetProperty("user", out var u) && u.ValueKind == JsonValueKind.String) user = u.GetString();
+                }
+                if (string.IsNullOrEmpty(password))
+                    throw new PsRemoteException(PsRemoteFailure.CredentialRequired,
+                        $"PowerShell remoting to {config.HostLabel} needs the password for {UserFor(config, user)}.");
+                return new PSCredential(UserFor(config, user), ToSecure(password));
+            }
+        }
+    }
+
+    /// <summary>
+    /// The keys a credential secret may be scoped to: the connection's exact key, or the shorter
+    /// <c>psremote:&lt;host&gt;</c> that every profile for that host shares.
+    /// </summary>
+    internal static IReadOnlyList<string> SecretKeysFor(PsRemoteTransportConfig config) =>
+        [config.ConnectionKey!, $"{PsRemoteTransportConfig.Scheme}:{config.Hostname}"];
+
+    private static string UserFor(PsRemoteTransportConfig config, string? supplied) =>
+        !string.IsNullOrEmpty(supplied) ? supplied
+        : config.Username ?? Environment.UserName;
+
+    private static SecureString ToSecure(string value)
+    {
+        var secure = new SecureString();
+        foreach (var ch in value) secure.AppendChar(ch);
+        secure.MakeReadOnly();
+        return secure;
+    }
+
+    /// <summary>What the GUI needs to prompt: the host, the user, and why. Never a secret.</summary>
+    private static object CredentialData(PsRemoteTransportConfig config, PsRemoteFailure reason) => new
+    {
+        reason = reason.ToString(),
+        connectionKey = config.ConnectionKey,
+        host = config.HostLabel,
+        user = config.Username,
+    };
+
+    /// <summary>
+    /// <c>sm.remoteSessions {uri, credential?}</c>: the PowerShell sessions this user has on the
+    /// URI's host (WSMan), connected or disconnected, including ones started outside BeagleTerm —
+    /// each with the <c>psremote://…&amp;session=&lt;id&gt;</c> URI that attaches to it.
+    /// </summary>
+    private async Task HandleSmRemoteSessions(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        PsRemoteTransportConfig config;
+        try
+        {
+            config = TransportConfig.Parse(request.GetStringParam("uri") ?? "") as PsRemoteTransportConfig
+                ?? throw new ArgumentException("uri must be a psremote:// URI");
+        }
+        catch (ArgumentException ex)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ex.Message, ct);
+            return;
+        }
+
+        try
+        {
+            var credential = ResolveCredential(config, request.GetParam("credential"));
+            var sessions = await PsRemoteConnector.ListDisconnectedAsync(config, credential, ct);
+            await client.ReplyAsync(request, new
+            {
+                host = config.HostLabel,
+                sessions = sessions.Select(s => new
+                {
+                    instanceId = s.InstanceId.ToString("D"),
+                    name = s.Name,
+                    state = s.State,
+                    availability = s.Availability,
+                    configurationName = s.ConfigurationName,
+                    computerName = s.ComputerName,
+                    uri = (config with { SessionInstanceId = s.InstanceId }).Uri,
+                }).ToList(),
+            }, ct);
+        }
+        catch (PsRemoteException ex)
+        {
+            ServerLog.Log($"psremote: listing sessions on {config.ConnectionKey} failed: {ex.Reason} {ex.Detail}", "psremote");
+            await client.ReplyErrorAsync(request,
+                config.Credential == PsRemoteCredentialKind.Prompt
+                    && ex.Reason is PsRemoteFailure.CredentialRequired or PsRemoteFailure.AuthFailed
+                    ? JsonRpcProtocol.CredentialRequired : JsonRpcProtocol.InternalError,
+                ex.Message, CredentialData(config, ex.Reason), ct);
+        }
+    }
+}

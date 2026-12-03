@@ -44,7 +44,7 @@ public sealed class ReadOnlyProfileException : InvalidOperationException
 public sealed class ConnectionProfileService
 {
     private static readonly HashSet<string> ValidTransportKinds =
-        new(StringComparer.OrdinalIgnoreCase) { "ssh", "wsl", "docker", "local" };
+        new(StringComparer.OrdinalIgnoreCase) { "ssh", "wsl", "docker", "local", BeagleTerm.Pty.Transport.PsRemoteTransportConfig.Scheme };
 
     private static readonly HashSet<string> ValidAuthMethods =
         new(StringComparer.OrdinalIgnoreCase) { "agent", "keyfile", "password" };
@@ -336,7 +336,11 @@ public sealed class ConnectionProfileService
                 $"Invalid TransportKind '{profile.TransportKind}'. " +
                 $"Must be one of: {string.Join(", ", ValidTransportKinds)}");
 
-        if (profile.AuthMethod is not null && !ValidAuthMethods.Contains(profile.AuthMethod))
+        // A PowerShell remoting profile keeps its options in the auth column (URI query syntax),
+        // validated with the rest of it below.
+        var isPsRemote = string.Equals(profile.TransportKind, BeagleTerm.Pty.Transport.PsRemoteTransportConfig.Scheme,
+            StringComparison.OrdinalIgnoreCase);
+        if (!isPsRemote && profile.AuthMethod is not null && !ValidAuthMethods.Contains(profile.AuthMethod))
             throw new ArgumentException(
                 $"Invalid AuthMethod '{profile.AuthMethod}'. " +
                 $"Must be one of: {string.Join(", ", ValidAuthMethods)}");
@@ -360,6 +364,22 @@ public sealed class ConnectionProfileService
                 break;
 
             case "local":
+                break;
+
+            case BeagleTerm.Pty.Transport.PsRemoteTransportConfig.Scheme:
+                if (string.IsNullOrWhiteSpace(profile.Hostname))
+                    throw new ArgumentException("Hostname is required for PowerShell remoting profiles");
+                // 0 is "the transport's default port" (5985, 5986 with SSL, 22 over SSH).
+                if (profile.Port < 0 || profile.Port > 65535)
+                    throw new ArgumentException($"Invalid port: {profile.Port}");
+                // The URI's own parser: refuses CredSSP, Basic, an option it does not know, and an
+                // option that does not apply to the chosen transport, by name.
+                new BeagleTerm.Pty.Transport.PsRemoteTransportConfig
+                {
+                    Hostname = profile.Hostname,
+                    Port = profile.Port > 0 ? profile.Port : null,
+                    Username = string.IsNullOrEmpty(profile.Username) ? null : profile.Username,
+                }.WithOptions(profile.AuthMethod);
                 break;
         }
     }

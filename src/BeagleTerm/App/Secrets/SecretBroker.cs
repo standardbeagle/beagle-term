@@ -82,7 +82,9 @@ internal sealed class SecretBroker : IDisposable
     public void OnBridgeConnected(ISessionBridge bridge, TransportConfig config)
     {
         var key = config.ConnectionKey;
-        if (string.IsNullOrEmpty(key) || string.Equals(key, "local", StringComparison.OrdinalIgnoreCase)) return;
+        // A config the local daemon serves (psremote://) rides the local bridge, which is not a host to lend to.
+        if (string.IsNullOrEmpty(key) || config.ServedByLocalDaemon
+            || string.Equals(key, "local", StringComparison.OrdinalIgnoreCase)) return;
         if (!_hosts.TryAdd(bridge, key)) return;
         if (_relay is { } relay)
         {

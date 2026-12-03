@@ -57,6 +57,16 @@ public abstract record TransportConfig
     public abstract string HostLabel { get; }
 
     /// <summary>
+    /// True when the session server that serves this config is THIS computer's own daemon: a local
+    /// config, and a channel the local daemon holds open to another host on the session's behalf
+    /// (<see cref="PsRemoteTransportConfig"/> — the daemon owns the remote runspace, so it survives
+    /// a GUI reload like any other session). Which bridge manager to use, whether secrets are lent
+    /// to a remote daemon, whether the daemon is asked for a local session — all follow from this
+    /// one answer, never from the config's type.
+    /// </summary>
+    public virtual bool ServedByLocalDaemon => false;
+
+    /// <summary>
     /// <c>scheme://[user@]host[:port]</c>. The port is left out when nothing named it, so the URI
     /// parses back to a config that still leaves it to <c>~/.ssh/config</c> — one that pinned the
     /// placeholder 22 would turn a restore or a re-adopt into a connect to :22. An IPv6 literal is
@@ -139,11 +149,15 @@ public abstract record TransportConfig
             };
         }
 
+        // PowerShell remoting: psremote://[user@]host[:port][?transport=ssh|wsman&...]
+        if (hostUri.StartsWith(PsRemoteTransportConfig.Scheme + "://", StringComparison.OrdinalIgnoreCase))
+            return PsRemoteTransportConfig.ParseUri(hostUri);
+
         // Any other scheme is not a transport. Reject it before alias resolution: a user's
         // `Host *` block would otherwise accept "ftp://server" as an SSH alias.
         if (hostUri.Contains("://", StringComparison.Ordinal))
             throw new ArgumentException(
-                "Unsupported host URI scheme. Use ssh://, workspace://, wsl:// or docker://.");
+                "Unsupported host URI scheme. Use ssh://, workspace://, wsl://, docker:// or psremote://.");
 
         // Bare user@host format -> SSH
         if (hostUri.Contains('@'))
@@ -254,7 +268,7 @@ public abstract record TransportConfig
         };
     }
 
-    private static (string Hostname, int? Port, string? Username) ParseHostUri(string hostPart)
+    private protected static (string Hostname, int? Port, string? Username) ParseHostUri(string hostPart)
     {
         string? username = null;
         string hostname;
@@ -455,6 +469,7 @@ public sealed record LocalTransportConfig : TransportConfig
     public override string Kind => LocalKind;
     public override string? ConnectionKey => LocalConnectionKey;
     public override string HostLabel => "local";
+    public override bool ServedByLocalDaemon => true;
 }
 
 /// <summary>

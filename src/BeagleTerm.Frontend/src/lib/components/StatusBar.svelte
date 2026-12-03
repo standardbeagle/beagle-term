@@ -53,6 +53,8 @@
     switch (kind) {
       case 'ssh':
         return hostname ?? 'remote';
+      case 'psremote':
+        return hostname ?? 'PS remote';
       case 'wsl':
         return hostname ?? 'WSL';
       case 'docker':

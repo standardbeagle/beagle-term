@@ -38,6 +38,13 @@ public static class JsonRpcProtocol
     public const int SessionGone = -32030;
 
     /// <summary>
+    /// A <c>psremote://</c> connect whose profile asks for a prompted credential, sent without one
+    /// (or with one the host refused). The GUI answers by prompting and connecting again with
+    /// <c>credential</c>; the message says which host and why.
+    /// </summary>
+    public const int CredentialRequired = -32040;
+
+    /// <summary>
     /// Attempts to parse a JSON-RPC request from a line of text.
     /// Returns null if parsing fails.
     /// </summary>

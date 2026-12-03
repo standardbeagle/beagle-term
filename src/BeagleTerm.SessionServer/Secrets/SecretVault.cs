@@ -201,6 +201,26 @@ internal sealed class SecretVault
         }
     }
 
+    /// <summary>
+    /// The value of the secret <paramref name="name"/> for a credential the daemon itself presents
+    /// (a <c>psremote://</c> connect), or null when there is no such secret or it is not scoped to
+    /// any of <paramref name="connectionKeys"/>. Only an EXPLICIT host scope counts: a password
+    /// handed to a remote host's authentication is never covered by the <c>hosts:*</c> wildcard.
+    /// The value goes no further than the remoting credential; it is not leased or lent.
+    /// </summary>
+    public string? CredentialValue(string name, IReadOnlyList<string> connectionKeys)
+    {
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(name, out var entry)) return null;
+            var key = connectionKeys.FirstOrDefault(k => SecretPolicy.AllowsExplicitly(entry.Scopes, k));
+            if (key is null) return null;
+            entry.LastUsed[key] = _time.GetUtcNow();
+            TrySaveLocked();
+            return entry.Open(_key);
+        }
+    }
+
     private static void Validate(string? envName, string? description, string? delivery, IReadOnlyList<string>? scopes)
     {
         if (envName is not null && !SecretRules.IsValidName(envName)) throw new ArgumentException("envName must be a valid environment variable name");

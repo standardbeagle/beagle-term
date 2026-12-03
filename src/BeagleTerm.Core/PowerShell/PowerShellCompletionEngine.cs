@@ -247,32 +247,15 @@ internal sealed class PowerShellCompletionEngine
             // completer or a dynamic-parameter probe can write one while TabExpansion2 still
             // answers in full. Dropping the answer on HadErrors left the merged reply with only
             // its history item — one item, so no dropdown.
-            var completionObj = results.Count > 0 ? results[0].BaseObject as CommandCompletion : null;
-            if (completionObj == null || completionObj.CompletionMatches.Count == 0)
+            var answer = results.Count > 0 ? ReadCompletion(results[0]) : null;
+            if (answer is null || answer.Completions.Count == 0)
             {
                 LogNativeMiss(ps.HadErrors
                     ? $"no matches, errors: {ps.Streams.Error.FirstOrDefault()?.Exception?.Message}"
                     : "no matches", sw);
                 return null;
             }
-
-            var items = completionObj.CompletionMatches
-                .Take(50)
-                .Select(m => new TabCompletionItem
-                {
-                    CompletionText = m.CompletionText,
-                    ListItemText = m.ListItemText,
-                    ResultType = MapCompletionResultType(m.ResultType),
-                    ToolTip = m.ToolTip
-                })
-                .ToList();
-
-            return new TabCompletionResult
-            {
-                ReplacementIndex = completionObj.ReplacementIndex,
-                ReplacementLength = completionObj.ReplacementLength,
-                Completions = items
-            };
+            return answer;
         }
         catch (OperationCanceledException)
         {
@@ -283,6 +266,66 @@ internal sealed class PowerShellCompletionEngine
             LogNativeMiss($"{ex.GetType().Name}: {ex.Message}", sw);
             return null;
         }
+    }
+
+    /// <summary>
+    /// TabExpansion2's answer, from a local runspace (a live <see cref="CommandCompletion"/>) or a
+    /// remote one (the same object deserialized into a property bag: PSRP does not rehydrate it).
+    /// </summary>
+    internal static TabCompletionResult? ReadCompletion(PSObject result)
+    {
+        if (result.BaseObject is CommandCompletion live)
+        {
+            return new TabCompletionResult
+            {
+                ReplacementIndex = live.ReplacementIndex,
+                ReplacementLength = live.ReplacementLength,
+                Completions = live.CompletionMatches.Take(50).Select(m => new TabCompletionItem
+                {
+                    CompletionText = m.CompletionText,
+                    ListItemText = m.ListItemText,
+                    ResultType = MapCompletionResultType(m.ResultType),
+                    ToolTip = m.ToolTip
+                }).ToList()
+            };
+        }
+
+        if (result.Properties["CompletionMatches"]?.Value is not { } matchesValue) return null;
+        var matches = matchesValue is PSObject { BaseObject: System.Collections.IEnumerable inner } ? inner
+            : matchesValue as System.Collections.IEnumerable;
+        if (matches is null) return null;
+
+        var items = new List<TabCompletionItem>();
+        foreach (var raw in matches)
+        {
+            if (items.Count >= 50) break;
+            if (raw is not PSObject m) continue;
+            var text = m.Properties["CompletionText"]?.Value?.ToString();
+            if (string.IsNullOrEmpty(text)) continue;
+            var typeText = m.Properties["ResultType"]?.Value?.ToString();
+            items.Add(new TabCompletionItem
+            {
+                CompletionText = text,
+                ListItemText = m.Properties["ListItemText"]?.Value?.ToString() ?? text,
+                ResultType = Enum.TryParse<CompletionResultType>(typeText, ignoreCase: true, out var type)
+                    ? MapCompletionResultType(type) : "text",
+                ToolTip = m.Properties["ToolTip"]?.Value?.ToString() ?? text
+            });
+        }
+        return new TabCompletionResult
+        {
+            ReplacementIndex = ToInt(result.Properties["ReplacementIndex"]?.Value),
+            ReplacementLength = ToInt(result.Properties["ReplacementLength"]?.Value),
+            Completions = items
+        };
+
+        static int ToInt(object? value) => value switch
+        {
+            int i => i,
+            PSObject { BaseObject: int i } => i,
+            _ when int.TryParse(value?.ToString(), out var parsed) => parsed,
+            _ => 0,
+        };
     }
 
     // A native miss leaves the reply to history/smart items alone, which reads in the UI as

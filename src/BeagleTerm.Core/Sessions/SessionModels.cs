@@ -8,7 +8,12 @@ public enum ConnectionKind
     Local,
     Ssh,
     Wsl,
-    Docker
+    Docker,
+    /// <summary>
+    /// A PowerShell console whose runspace is on another host, held open over PSRP by this daemon
+    /// (<c>psremote://</c>; <c>PsRemoteTransportConfig</c>).
+    /// </summary>
+    PsRemote
 }
 
 /// <summary>

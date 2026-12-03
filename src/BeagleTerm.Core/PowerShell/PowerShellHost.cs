@@ -74,6 +74,17 @@ public sealed class PowerShellHost : IDisposable
     public string Id { get; }
     public string Name { get; }
 
+    // True for a host over a runspace on another machine (ForRemoteRunspace): no ps-bash, no
+    // injected services, and no SessionStateProxy — every read is a pipeline.
+    private readonly bool _remoteRunspace;
+
+    /// <summary>
+    /// Whether this host's runspace runs on another machine (PowerShell remoting). Such a host has
+    /// none of the local host's in-process extras: ps-bash, the injected BeagleTerm services, the
+    /// session environment and the secret drive all live in THIS process and cannot reach it.
+    /// </summary>
+    public bool HasRemoteRunspace => _remoteRunspace;
+
     /// <summary>
     /// Whether the PsBash runtime module (Invoke-BashGrep, Invoke-BashHead, etc.)
     /// was successfully imported into this runspace.
@@ -306,6 +317,52 @@ public sealed class PowerShellHost : IDisposable
     }
 
     /// <summary>
+    /// A host over <paramref name="openedRunspace"/>, a runspace on another machine that the caller
+    /// has already opened (PowerShell remoting). Execution, completion and cwd tracking work as for
+    /// a local host — each is a pipeline — and output arrives as deserialized PSObjects, which the
+    /// converters render like any other object. The host owns the runspace from here on.
+    /// </summary>
+    public static PowerShellHost ForRemoteRunspace(Runspace openedRunspace,
+        IObjectTypeConverter[]? converters = null, string? name = null)
+    {
+        ArgumentNullException.ThrowIfNull(openedRunspace);
+        if (openedRunspace.RunspaceStateInfo.State != RunspaceState.Opened)
+            throw new InvalidOperationException("The remote runspace is not open");
+        return new PowerShellHost(openedRunspace, converters ?? [], name);
+    }
+
+    private PowerShellHost(Runspace remoteRunspace, IObjectTypeConverter[] converters, string? name)
+    {
+        Id = Guid.NewGuid().ToString();
+        Name = name ?? $"Remote-{Id[..8]}";
+        SessionEnvironment = null;
+        _ownedServices = [];
+        _runspace = remoteRunspace;
+        _remoteRunspace = true;
+        _psBashLoadError = "ps-bash runs in this computer's PowerShell, not in a remote runspace";
+
+        // The remote side's own location (its home, for a fresh session): no local directory
+        // means anything over there.
+        var initialCwd = "~";
+        try
+        {
+            using var ps = System.Management.Automation.PowerShell.Create();
+            ps.Runspace = _runspace;
+            ps.AddCommand("Get-Location");
+            if (ps.Invoke().FirstOrDefault()?.ToString() is { Length: > 0 } where) initialCwd = where;
+        }
+        catch
+        {
+            // A first read that fails leaves "~"; the next command refreshes it.
+        }
+
+        _executionEngine = new PowerShellExecutionEngine(_runspace, converters, initialCwd, remoteRunspace: true);
+        _completionEngine = new PowerShellCompletionEngine(_runspace, new OutputTypeRegistry());
+        _counted = 1;
+        PowerShellActivity.HostConstructed();
+    }
+
+    /// <summary>
     /// This host's own environment, when it was built with one: what its <c>Env:</c> drive and
     /// its native commands see. Null for a host that shares the process environment.
     /// </summary>
@@ -344,6 +401,33 @@ public sealed class PowerShellHost : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _executionEngine.Cancel();
+    }
+
+    /// <summary>
+    /// After a remote runspace reconnected, picks the command that was running when it dropped back
+    /// up, so its output continues into the same block. True when there was one to resume.
+    /// </summary>
+    /// <summary>
+    /// Streams the output of <paramref name="running"/> — a command left running in a disconnected
+    /// session this host's runspace reattached to — through the same handlers a command typed here
+    /// would use, until it ends. Remote runspaces only.
+    /// </summary>
+    public Task ResumeAdoptedAsync(
+        System.Management.Automation.PowerShell running,
+        Action<OutputBlock> onOutput,
+        Action<ObjectData> onObject,
+        Action<string> onError,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_remoteRunspace) throw new InvalidOperationException("Only a remote runspace has commands to resume");
+        return _executionEngine.ExecuteAsync("", onOutput, onObject, onError, cancellationToken, adopt: running);
+    }
+
+    public bool ResumeDisconnected()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _remoteRunspace && _executionEngine.ResumeDisconnected();
     }
 
     /// <summary>
@@ -468,7 +552,16 @@ public sealed class PowerShellHost : IDisposable
     public object? GetVariable(string name)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return _runspace.SessionStateProxy.GetVariable(name);
+        if (!_remoteRunspace)
+            return _runspace.SessionStateProxy.GetVariable(name);
+
+        // A remote runspace has no SessionStateProxy (PSNotSupportedException): ask it.
+        using var ps = System.Management.Automation.PowerShell.Create();
+        ps.Runspace = _runspace;
+        ps.AddCommand("Get-Variable").AddParameter("Name", name).AddParameter("ValueOnly")
+          .AddParameter("Scope", "Global").AddParameter("ErrorAction", "SilentlyContinue");
+        var result = ps.Invoke();
+        return result.Count == 0 ? null : result.Count == 1 ? result[0] : result.ToArray();
     }
 
     /// <summary>
@@ -477,7 +570,18 @@ public sealed class PowerShellHost : IDisposable
     public void SetVariable(string name, object? value)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _runspace.SessionStateProxy.SetVariable(name, value);
+        if (!_remoteRunspace)
+        {
+            _runspace.SessionStateProxy.SetVariable(name, value);
+            return;
+        }
+
+        // The value is serialized to the remote side, as any argument is.
+        using var ps = System.Management.Automation.PowerShell.Create();
+        ps.Runspace = _runspace;
+        ps.AddCommand("Set-Variable").AddParameter("Name", name).AddParameter("Value", value)
+          .AddParameter("Scope", "Global");
+        ps.Invoke();
     }
 
     /// <summary>
@@ -536,6 +640,8 @@ public sealed class PowerShellHost : IDisposable
     /// </summary>
     public string? TryTranspileBash(string command)
     {
+        // ps-bash's Invoke-Bash* functions exist only in a local runspace.
+        if (_remoteRunspace) return null;
         if (!_psBashModuleLoaded)
         {
             if (_psBashLoadError != null)
@@ -1161,13 +1267,54 @@ public sealed class PowerShellHost : IDisposable
 
         _executionEngine.Cancel();
 
-        ReleaseBackgroundJobs();
+        if (!_remoteRunspace) ReleaseBackgroundJobs();
         _secrets?.Dispose();
         try { _runspace.Close(); } catch { }
         _runspace.Dispose();
         // After the session runspace, so no command is still feeding the format renderer.
         try { _executionEngine.Dispose(); } catch { }
         DisposeOwnedServices();
+    }
+
+    /// <summary>
+    /// Lets go of a remote runspace WITHOUT ending the session on the far side, where the transport
+    /// can keep one (WSMan disconnected sessions): the remote shell stays up and a later connect can
+    /// reattach to it by its instance id. True when the session was left running; false when it
+    /// could not be (SSH, or a runspace that cannot disconnect), in which case it was closed.
+    /// </summary>
+    public bool ReleaseRemoteForReattach()
+    {
+        if (!_remoteRunspace) throw new InvalidOperationException("Not a remote runspace");
+        if (Interlocked.Exchange(ref _counted, 0) == 1)
+            PowerShellActivity.HostDisposed();
+        if (_disposed) return false;
+        _disposed = true;
+
+        var kept = false;
+        try
+        {
+            if (_runspace.RunspaceStateInfo.State == RunspaceState.Opened
+                && _runspace.GetCapabilities().HasFlag(RunspaceCapability.SupportsDisconnect))
+            {
+                _runspace.Disconnect();
+                kept = true;
+            }
+        }
+        catch
+        {
+            kept = false;
+        }
+
+        if (!kept)
+        {
+            _executionEngine.Cancel();
+            try { _runspace.Close(); } catch { }
+            try { _runspace.Dispose(); } catch { }
+        }
+        // A disconnected runspace is deliberately not disposed: disposing closes the shell it left
+        // running, which is the one thing this method exists not to do.
+        try { _executionEngine.Dispose(); } catch { }
+        return kept;
     }
 
     private static readonly TimeSpan BackgroundTeardownTimeout = TimeSpan.FromSeconds(5);

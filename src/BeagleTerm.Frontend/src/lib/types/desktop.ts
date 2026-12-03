@@ -14,7 +14,7 @@ export type ProcessType = 'powershell' | 'pty' | 'agent';
 /** The agent chat providers an `agent` process can present. */
 export type AgentProcessKind = 'acp' | 'copilot' | 'claude';
 export type ProcessState = 'running' | 'backgrounded' | 'suspended' | 'detached' | 'exited';
-export type SourceKind = 'local' | 'ssh' | 'workspace' | 'wsl' | 'docker';
+export type SourceKind = 'local' | 'ssh' | 'workspace' | 'wsl' | 'docker' | 'psremote';
 
 export interface ProcessSource {
   kind: SourceKind;

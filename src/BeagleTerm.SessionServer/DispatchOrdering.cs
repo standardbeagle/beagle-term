@@ -210,6 +210,8 @@ internal static class DispatchOrdering
         // Read an environment (the named session's SessionEnvironment store, else the daemon's) or
         // the PSReadLine history file; never a session's runspace or per-client state.
         Add(Unordered, "ps.resolveEditor", "ps.getHistory");
+        // Asks a remote host which disconnected PowerShell sessions it holds: no manager, no stream.
+        Add(Unordered, "sm.remoteSessions");
 
         // PTY processes (ProcessRpcHandler).
         Add(SpawnInto, "process.spawn", "process.list");

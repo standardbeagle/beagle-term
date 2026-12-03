@@ -3,6 +3,14 @@
   import { sessionStore } from '$lib/stores/session.svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import type { ConnectionProfile, TransportKind, AuthMethod, ProfileListResultPayload } from '$lib/types';
+  import {
+    buildPsRemoteOptions,
+    defaultPsRemoteOptions,
+    parsePsRemoteOptions,
+    skipsCertificateChecks,
+    type PsRemoteOptions
+  } from '$lib/utils/psremote-options';
+  import PsRemoteSessions from './PsRemoteSessions.svelte';
 
   interface Props {
     onClose: () => void;
@@ -37,6 +45,23 @@
   let formContainer = $state('');
   let formColor = $state('');
   let formIcon = $state('');
+  /** A PowerShell remoting profile's options; stored as a query string in `authMethod`. */
+  let psOpts = $state<PsRemoteOptions>(defaultPsRemoteOptions());
+  /**
+   * The saved profile's URI, for listing its disconnected sessions: only for a saved, unedited
+   * WinRM profile (SSH remoting has no disconnected sessions). The daemon parses and validates it.
+   */
+  const savedPsRemoteUri = $derived.by(() => {
+    const p = selectedProfile;
+    if (!p || p.transportKind !== 'psremote' || formDirty || !p.hostname) return null;
+    const opts = parsePsRemoteOptions(p.authMethod as string | undefined);
+    if (opts.transport === 'ssh') return null;
+    const user = p.username ? `${encodeURIComponent(p.username)}@` : '';
+    const port = p.port && p.port > 0 ? `:${p.port}` : '';
+    const query = (p.authMethod as string | undefined) ?? '';
+    return `psremote://${user}${p.hostname}${port}${query ? `?${query}` : ''}`;
+  });
+  const psInsecure = $derived(formKind === 'psremote' && psOpts.transport !== 'ssh' && skipsCertificateChecks(psOpts));
 
   const colorSwatches = [
     '#569cd6', '#4ec9b0', '#ce9178', '#dcdcaa',
@@ -48,18 +73,19 @@
     ssh: 'SSH',
     wsl: 'WSL',
     docker: 'Docker',
-    local: 'Local'
+    local: 'Local',
+    psremote: 'PowerShell Remoting'
   };
 
   /** Kinds listed in the sidebar — every kind a stored profile can have. */
-  const kindOrder: TransportKind[] = ['ssh', 'wsl', 'docker'];
+  const kindOrder: TransportKind[] = ['ssh', 'wsl', 'psremote', 'docker'];
 
   /**
    * Kinds a profile can be created as. Docker is not one of them: a container has no BeagleTerm
    * session server, so a saved container profile cannot connect (the backend refuses it with
    * the reason). It used to be offered and saved, and every connect then failed.
    */
-  const creatableKinds: TransportKind[] = ['ssh', 'wsl'];
+  const creatableKinds: TransportKind[] = ['ssh', 'wsl', 'psremote'];
 
   const profilesByKind = $derived(() => {
     const result: { kind: TransportKind; label: string; profiles: ConnectionProfile[] }[] = [];
@@ -96,7 +122,14 @@
     formHostname = profile.hostname ?? '';
     formPort = profile.port ?? 22;
     formUsername = profile.username ?? '';
-    formAuthMethod = profile.authMethod ?? 'agent';
+    if (profile.transportKind === 'psremote') {
+      // Port 0 is "the transport's default" (5985 / 5986 / 22); the options live in authMethod.
+      psOpts = parsePsRemoteOptions(profile.authMethod as string | undefined);
+      formAuthMethod = 'agent';
+    } else {
+      psOpts = defaultPsRemoteOptions();
+      formAuthMethod = profile.authMethod ?? 'agent';
+    }
     formIdentityFiles = profile.identityFiles ?? '';
     formSshConfigHost = profile.sshConfigHost ?? '';
     formDistro = profile.distro ?? '';
@@ -121,6 +154,7 @@
     formContainer = '';
     formColor = '';
     formIcon = '';
+    psOpts = defaultPsRemoteOptions();
     formDirty = false;
     testResult = null;
     deleteConfirmId = null;
@@ -145,6 +179,16 @@
   }
 
   /**
+   * SSH's port (22) is not WinRM's: switching to PowerShell Remoting with the SSH default still in
+   * the field moves it to 0, "the transport's default" (5985, 5986 with TLS, 22 over SSH).
+   */
+  function handleKindChange() {
+    if (formKind === 'psremote' && formPort === 22) formPort = 0;
+    else if (formKind === 'ssh' && formPort === 0) formPort = 22;
+    markDirty();
+  }
+
+  /**
    * The same rules the backend applies (`ConnectionProfileService.Validate`), so a form that
    * passes here is not refused there. In particular the hostname is required: an alias from
    * ~/.ssh/config goes IN the hostname field and the backend resolves it. "SSH Config Host"
@@ -158,6 +202,15 @@
         return 'Hostname is required (a host name, an address, or a Host alias from ~/.ssh/config)';
       }
       if (!Number.isInteger(formPort) || formPort < 1 || formPort > 65535) return 'Port must be 1-65535';
+    }
+    if (formKind === 'psremote') {
+      if (!formHostname.trim()) return 'Computer name is required';
+      if (!Number.isInteger(formPort) || formPort < 0 || formPort > 65535) {
+        return 'Port must be 0 (the default) or 1-65535';
+      }
+      if (psOpts.credential === 'secret' && !psOpts.secretName.trim()) {
+        return 'Name the BeagleTerm secret that holds the password';
+      }
     }
     if (formKind === 'wsl' && !formDistro.trim()) return 'Distro is required';
     if (formKind === 'docker' && !formContainer.trim()) return 'Container is required';
@@ -178,6 +231,12 @@
       base.authMethod = formAuthMethod;
       base.identityFiles = formIdentityFiles.trim() || undefined;
       // Never sent: it is the import's provenance, set only by importing (see validate()).
+    } else if (formKind === 'psremote') {
+      base.hostname = formHostname.trim() || undefined;
+      base.port = formPort;
+      base.username = formUsername.trim() || undefined;
+      // The backend parses and validates this with the same reader a psremote:// URI uses.
+      base.authMethod = buildPsRemoteOptions(psOpts) as AuthMethod;
     } else if (formKind === 'wsl') {
       base.distro = formDistro.trim() || undefined;
     } else if (formKind === 'docker') {
@@ -384,6 +443,12 @@
             Host block and cannot be changed or deleted here — edit ~/.ssh/config, then Import SSH again.
           </div>
         {/if}
+        {#if psInsecure}
+          <div class="form-notice insecure-notice" role="alert" data-testid="psremote-insecure">
+            Insecure: certificate checks are off for this profile, so the connection cannot prove it
+            reached {formHostname || 'this computer'}. Use only for a lab or a host you are setting up.
+          </div>
+        {/if}
         {#if formKind === 'docker'}
           <div class="form-notice docker-notice" role="note">
             Container connections cannot be opened yet: a container has no BeagleTerm session server.
@@ -404,7 +469,7 @@
           />
 
           <label class="form-label" for="ce-kind">Kind</label>
-          <select id="ce-kind" class="form-input" bind:value={formKind} onchange={markDirty}>
+          <select id="ce-kind" class="form-input" bind:value={formKind} onchange={handleKindChange}>
             {#each kindChoices as kind}
               <option value={kind} disabled={!creatableKinds.includes(kind)}>{kindLabels[kind]}</option>
             {/each}
@@ -466,6 +531,138 @@
               <!-- Provenance, shown and never edited: only an import sets it. -->
               <label class="form-label" for="ce-sshhost">SSH Config Host</label>
               <input id="ce-sshhost" class="form-input" type="text" value={formSshConfigHost} readonly />
+            {/if}
+          {/if}
+
+          {#if formKind === 'psremote'}
+            <label class="form-label" for="ce-ps-host">Computer</label>
+            <input
+              id="ce-ps-host"
+              class="form-input"
+              type="text"
+              bind:value={formHostname}
+              oninput={markDirty}
+              placeholder="server01.corp.example.com"
+              required
+            />
+
+            <label class="form-label" for="ce-ps-transport">Transport</label>
+            <select id="ce-ps-transport" class="form-input" bind:value={psOpts.transport} onchange={markDirty}>
+              <option value="auto">Automatic (WinRM on Windows, SSH elsewhere)</option>
+              <option value="wsman">WinRM (WS-Management)</option>
+              <option value="ssh">SSH (pwsh subsystem)</option>
+            </select>
+
+            <label class="form-label" for="ce-ps-port">Port</label>
+            <input
+              id="ce-ps-port"
+              class="form-input"
+              type="number"
+              min="0"
+              max="65535"
+              bind:value={formPort}
+              oninput={markDirty}
+              title="0 uses the default: 5985 (HTTP), 5986 (HTTPS) or 22 (SSH)"
+            />
+
+            <label class="form-label" for="ce-ps-user">Username</label>
+            <input
+              id="ce-ps-user"
+              class="form-input"
+              type="text"
+              bind:value={formUsername}
+              oninput={markDirty}
+              placeholder={psOpts.transport === 'ssh' ? 'user' : 'blank = you (Kerberos/Negotiate)'}
+            />
+
+            {#if psOpts.transport !== 'ssh'}
+              <label class="form-label" for="ce-ps-ssl">HTTPS</label>
+              <label class="form-check">
+                <input id="ce-ps-ssl" type="checkbox" bind:checked={psOpts.ssl} onchange={markDirty} />
+                Use TLS (port 5986)
+              </label>
+
+              <label class="form-label" for="ce-ps-config">Endpoint</label>
+              <input
+                id="ce-ps-config"
+                class="form-input"
+                type="text"
+                bind:value={psOpts.configuration}
+                oninput={markDirty}
+                placeholder="Microsoft.PowerShell (or a JEA endpoint)"
+              />
+
+              <label class="form-label" for="ce-ps-auth">Authentication</label>
+              <select id="ce-ps-auth" class="form-input" bind:value={psOpts.auth} onchange={markDirty}>
+                <option value="default">Default (Negotiate)</option>
+                <option value="negotiate">Negotiate</option>
+                <option value="kerberos">Kerberos</option>
+              </select>
+
+              <label class="form-label" for="ce-ps-cred">Credential</label>
+              <select id="ce-ps-cred" class="form-input" bind:value={psOpts.credential} onchange={markDirty}>
+                <option value="default">Current Windows user</option>
+                <option value="prompt">Ask when connecting</option>
+                <option value="secret">BeagleTerm secret</option>
+              </select>
+
+              {#if psOpts.credential === 'secret'}
+                <label class="form-label" for="ce-ps-secret">Secret</label>
+                <input
+                  id="ce-ps-secret"
+                  class="form-input"
+                  type="text"
+                  bind:value={psOpts.secretName}
+                  oninput={markDirty}
+                  placeholder="OPS_PASSWORD (scoped to host:psremote:<computer>)"
+                />
+              {/if}
+
+              <label class="form-label" for="ce-ps-open">Open timeout (s)</label>
+              <input id="ce-ps-open" class="form-input" type="text" inputmode="numeric"
+                bind:value={psOpts.openTimeout} oninput={markDirty} placeholder="default" />
+
+              <label class="form-label" for="ce-ps-op">Operation timeout (s)</label>
+              <input id="ce-ps-op" class="form-input" type="text" inputmode="numeric"
+                bind:value={psOpts.operationTimeout} oninput={markDirty} placeholder="default" />
+
+              <label class="form-label" for="ce-ps-proxy">Proxy</label>
+              <select id="ce-ps-proxy" class="form-input" bind:value={psOpts.proxy} onchange={markDirty}>
+                <option value="default">Default</option>
+                <option value="none">None</option>
+                <option value="winhttp">WinHTTP</option>
+                <option value="ie">Internet Explorer settings</option>
+                <option value="auto">Auto-detect</option>
+              </select>
+
+              {#if psOpts.ssl}
+                <!-- svelte-ignore a11y_label_has_associated_control -->
+                <label class="form-label">Certificate</label>
+                <div class="ps-insecure-group">
+                  <label class="form-check insecure">
+                    <input type="checkbox" bind:checked={psOpts.skipCa} onchange={markDirty} />
+                    Skip CA check (insecure)
+                  </label>
+                  <label class="form-check insecure">
+                    <input type="checkbox" bind:checked={psOpts.skipCn} onchange={markDirty} />
+                    Skip name check (insecure)
+                  </label>
+                  <label class="form-check insecure">
+                    <input type="checkbox" bind:checked={psOpts.skipRevocation} onchange={markDirty} />
+                    Skip revocation check (insecure)
+                  </label>
+                </div>
+              {/if}
+            {:else}
+              <label class="form-label" for="ce-ps-key">Identity File</label>
+              <input
+                id="ce-ps-key"
+                class="form-input"
+                type="text"
+                bind:value={psOpts.keyFile}
+                oninput={markDirty}
+                placeholder="blank = ssh agent / default keys"
+              />
             {/if}
           {/if}
 
@@ -544,6 +741,10 @@
           >
             {testResult.message}
           </div>
+        {/if}
+
+        {#if savedPsRemoteUri && selectedProfile}
+          <PsRemoteSessions uri={savedPsRemoteUri} hostLabel={selectedProfile.hostname ?? ''} />
         {/if}
 
         <div class="form-actions">
@@ -902,5 +1103,26 @@
 
   .delete-btn:hover:not(:disabled) {
     background-color: color-mix(in srgb, var(--intent-error) 15%, var(--surface-base));
+  }
+  .form-check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+  }
+
+  .form-check.insecure {
+    color: var(--color-error, #f44747);
+  }
+
+  .ps-insecure-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .insecure-notice {
+    border-color: var(--color-error, #f44747);
+    color: var(--color-error, #f44747);
   }
 </style>

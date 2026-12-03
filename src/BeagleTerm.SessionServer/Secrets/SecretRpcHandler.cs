@@ -28,6 +28,13 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
     internal static readonly TimeSpan MaxLeaseLifetime = TimeSpan.FromDays(7);
 
     private readonly SecretVault? _vault;
+
+    /// <summary>
+    /// A secret's value for a credential this daemon presents itself (<see cref="SecretVault.CredentialValue"/>);
+    /// null with no vault (a test daemon), no such secret, or no explicit scope for any of the keys.
+    /// </summary>
+    internal string? CredentialValue(string name, IReadOnlyList<string> connectionKeys) =>
+        _vault?.CredentialValue(name, connectionKeys);
     private readonly SecretLeaseCache _cache;
     private readonly TimeProvider _time;
     private readonly string? _vaultProblem;

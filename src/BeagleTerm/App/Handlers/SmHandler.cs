@@ -31,6 +31,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     private readonly SmConnectHandler _connect;
     private readonly SmReconnectHandler _reconnect;
     private readonly SmQueryRelay _queries;
+    private readonly PsRemoteSessionsRelay _remoteSessions;
 
     /// <summary>
     /// Forwards server-side sm.* notifications to frontend sm:* messages.
@@ -55,6 +56,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // A program of a running command needs a terminal: the daemon opened one as a process of this
             // session ({ sessionId, executionId, processId }) and the command's block attaches to it inline.
             ["sm.terminal"] = "sm:terminal",
+            // A psremote:// session's remote link dropped, is coming back, or was lost: the daemon owns
+            // that runspace, so it reports the state in the connection vocabulary under the channel's key.
+            ["sm.connectionState"] = "connection:stateChanged",
             ["job.discovered"] = "job:discovered",
             ["job.stateChanged"] = "job:stateChanged",
             ["job.removed"] = "job:removed",
@@ -109,6 +113,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         _connect = new SmConnectHandler(sender, transportResolver, _registry, routes, store, wire);
         _reconnect = new SmReconnectHandler(sender, transportResolver, _registry, wire);
         _queries = new SmQueryRelay(sender, _registry, _pipeline, NameEndingAsync);
+        _remoteSessions = new PsRemoteSessionsRelay(sender, _pipeline);
     }
 
     /// <summary>
@@ -140,6 +145,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // capability.
         _queries.Register(register);
         _reconnect.Register(register);
+        _remoteSessions.Register(register);
     }
 
     // Kept as SmHandler members for their callers outside this split; BridgeRefusals owns them.

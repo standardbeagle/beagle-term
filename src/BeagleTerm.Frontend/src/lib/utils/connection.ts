@@ -14,6 +14,8 @@ export function connectionKindFromString(kind: string): ConnectionKind {
       return 'wsl';
     case 'docker':
       return 'docker';
+    case 'psremote':
+      return 'psremote';
     case 'local':
     default:
       return 'local';

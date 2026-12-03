@@ -35,11 +35,17 @@ internal sealed class PowerShellExecutionEngine : IDisposable
     // Owns its own runspace, built on the first format record ever seen (see the class).
     private readonly FormatRecordRenderer _formatRenderer = new();
 
-    public PowerShellExecutionEngine(Runspace runspace, IObjectTypeConverter[] converters, string initialCwd)
+    // A runspace on another machine: it has no SessionStateProxy, and the result variables below
+    // ($__LastResult, $__Screen …) hold THIS process's ObjectData, which means nothing over there.
+    private readonly bool _remoteRunspace;
+
+    public PowerShellExecutionEngine(Runspace runspace, IObjectTypeConverter[] converters, string initialCwd,
+        bool remoteRunspace = false)
     {
         _runspace = runspace ?? throw new ArgumentNullException(nameof(runspace));
         _converters = converters ?? throw new ArgumentNullException(nameof(converters));
         _cachedCwd = initialCwd ?? throw new ArgumentNullException(nameof(initialCwd));
+        _remoteRunspace = remoteRunspace;
     }
 
     public async Task ExecuteAsync(
@@ -47,7 +53,8 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         Action<OutputBlock> onOutput,
         Action<ObjectData> onObject,
         Action<string> onError,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        System.Management.Automation.PowerShell? adopt = null)
     {
         var effectiveCommand = command;
 
@@ -56,13 +63,22 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         lock (_lock)
         {
             _currentCts = linkedCts;
-            _currentPipeline = System.Management.Automation.PowerShell.Create();
-            _currentPipeline.Runspace = _runspace;
+            if (adopt is not null)
+            {
+                // A command already running on the remote server (a disconnected session this
+                // process reattached to): its output is collected from here on, not started anew.
+                _currentPipeline = adopt;
+            }
+            else
+            {
+                _currentPipeline = System.Management.Automation.PowerShell.Create();
+                _currentPipeline.Runspace = _runspace;
+            }
         }
 
         try
         {
-            _currentPipeline.AddScript(effectiveCommand);
+            if (adopt is null) _currentPipeline.AddScript(effectiveCommand);
 
             var outputCollection = new PSDataCollection<PSObject>();
 
@@ -166,7 +182,9 @@ internal sealed class PowerShellExecutionEngine : IDisposable
             };
 
             var pipeline = _currentPipeline;
-            var asyncResult = pipeline.BeginInvoke<PSObject, PSObject>(null, outputCollection);
+            var asyncResult = adopt is not null
+                ? pipeline.ConnectAsync(outputCollection, null, null)
+                : pipeline.BeginInvoke<PSObject, PSObject>(null, outputCollection);
 
             try
             {
@@ -174,7 +192,9 @@ internal sealed class PowerShellExecutionEngine : IDisposable
                 // a ~62 ms tick on Windows — so every command, `$null` included, took at least one
                 // tick, and every command queued behind it started that much later. FromAsync
                 // waits on the async result's handle and resumes the moment the pipeline ends.
-                var completion = Task.Factory.FromAsync(asyncResult, pipeline.EndInvoke);
+                var completion = _remoteRunspace
+                    ? RemoteCompletionAsync(pipeline, asyncResult)
+                    : Task.Factory.FromAsync(asyncResult, pipeline.EndInvoke);
 
                 // Cancellation asks the pipeline to stop and then waits for it to have stopped, as
                 // Stop() did. BeginStop, not Stop: the callback runs on whichever thread cancels
@@ -238,6 +258,65 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// A remote command ends when its pipeline reaches a FINAL state. A WSMan pipeline whose
+    /// connection dropped is <see cref="PSInvocationState.Disconnected"/> — still running on the
+    /// server, its output buffered there — and must not be reported finished: once the runspace
+    /// reconnects, <see cref="ResumeDisconnected"/> picks it up and its output continues into the
+    /// same block. Waiting on the async result alone cannot tell those apart.
+    /// </summary>
+    private static Task RemoteCompletionAsync(System.Management.Automation.PowerShell pipeline, IAsyncResult asyncResult)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Check(PSInvocationStateInfo info)
+        {
+            switch (info.State)
+            {
+                case PSInvocationState.Completed:
+                    done.TrySetResult();
+                    break;
+                case PSInvocationState.Stopped:
+                    done.TrySetException(new PipelineStoppedException());
+                    break;
+                case PSInvocationState.Failed:
+                    done.TrySetException(info.Reason ?? new RuntimeException("The remote command failed"));
+                    break;
+            }
+        }
+        EventHandler<PSInvocationStateChangedEventArgs> onState = (_, e) => Check(e.InvocationStateInfo);
+        var tracker = new BeagleTerm.Utilities.EventSubscriptionTracker();
+        tracker.Track(
+            () => pipeline.InvocationStateChanged += onState,
+            () => pipeline.InvocationStateChanged -= onState);
+        // A pipeline that finished before the handler was attached raised nothing to it.
+        Check(pipeline.InvocationStateInfo);
+        return done.Task.ContinueWith(t =>
+        {
+            tracker.Dispose();
+            // Surface what EndInvoke would (a terminating error); a completed pipeline returns at once.
+            if (t.IsCompletedSuccessfully && asyncResult.IsCompleted)
+            {
+                try { pipeline.EndInvoke(asyncResult); } catch (InvalidOperationException) { }
+            }
+            return t;
+        }, TaskScheduler.Default).Unwrap();
+    }
+
+    /// <summary>
+    /// Re-attaches the running command to its pipeline after the remote runspace reconnected: its
+    /// buffered and further output arrives through the same handlers, into the same block. True
+    /// when a disconnected command was resumed.
+    /// </summary>
+    public bool ResumeDisconnected()
+    {
+        System.Management.Automation.PowerShell? pipeline;
+        lock (_lock) pipeline = _currentPipeline;
+        if (pipeline is null || pipeline.InvocationStateInfo.State != PSInvocationState.Disconnected)
+            return false;
+        pipeline.ConnectAsync();
+        return true;
+    }
+
     public void Dispose() => _formatRenderer.Dispose();
 
     public string GetCurrentDirectory() => _cachedCwd;
@@ -274,8 +353,11 @@ internal sealed class PowerShellExecutionEngine : IDisposable
             ps.Runspace = _runspace;
             ps.AddCommand("Get-Location");
             var result = ps.Invoke();
-            var cwd = result.FirstOrDefault()?.BaseObject?.ToString();
-            if (cwd != null)
+            // A remote PathInfo arrives deserialized: a property bag whose base object does not
+            // print as the path, so read Path when it is there.
+            var first = result.FirstOrDefault();
+            var cwd = (first?.Properties["Path"]?.Value ?? first?.BaseObject)?.ToString();
+            if (!string.IsNullOrEmpty(cwd))
                 _cachedCwd = cwd;
         }
         catch
@@ -291,7 +373,8 @@ internal sealed class PowerShellExecutionEngine : IDisposable
     public void ClearScreen()
     {
         _screenObjects.Clear();
-        _runspace.SessionStateProxy.SetVariable("__Screen", new Dictionary<string, ObjectData>());
+        if (!_remoteRunspace)
+            _runspace.SessionStateProxy.SetVariable("__Screen", new Dictionary<string, ObjectData>());
     }
 
     public List<ObjectData> GetChildren(string directoryPath)
@@ -414,6 +497,10 @@ internal sealed class PowerShellExecutionEngine : IDisposable
 
     private void UpdateResultVariables(PSObject? lastPSObject, ResultObjectWindow lastObjects, ObjectData? lastWidget)
     {
+        // The widget registry stays this host's own (GetScreenObjects); the variables are a local
+        // runspace's view of it and cannot be set over there.
+        if (_remoteRunspace) return;
+
         var proxy = _runspace.SessionStateProxy;
 
         proxy.SetVariable("__LastResult", lastPSObject?.BaseObject);

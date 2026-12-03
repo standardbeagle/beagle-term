@@ -23,10 +23,11 @@
   const kindLabels: Record<string, string> = {
     ssh: 'SSH',
     wsl: 'WSL',
-    docker: 'Docker'
+    docker: 'Docker',
+    psremote: 'PowerShell Remoting'
   };
 
-  const kindOrder = ['ssh', 'wsl', 'docker'];
+  const kindOrder = ['ssh', 'wsl', 'psremote', 'docker'];
 
   let filteredByKind = $derived(() => {
     const byKind = sessionStore.profilesByKind;

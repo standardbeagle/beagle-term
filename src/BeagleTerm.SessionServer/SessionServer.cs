@@ -367,6 +367,10 @@ public sealed class SessionServer : IAsyncDisposable
         {
             var (vault, problem) = Secrets.SecretRpcHandler.TryOpen(BeagleTermPaths.SecretsDirectory, Secrets.SecretKeyProtectors.ForPlatform());
             _secretHandler = new Secrets.SecretRpcHandler(vault, Secrets.SecretLeaseCache.Process, vaultProblem: problem, clients: _clients);
+            // psremote:// sessions: a credential may come from the vault, and a WinRM session id is
+            // remembered so a restart reattaches the same remote session.
+            _smHandler.RemoteSecret = _secretHandler.CredentialValue;
+            _smHandler.RemoteLedger = PsRemote.PsRemoteLedger.In(BeagleTermPaths.DataDirectory);
         }
         else
         {
@@ -1694,6 +1698,15 @@ public sealed class SessionServer : IAsyncDisposable
 
         // Dispose all sessions (kills PTY processes)
         RunDisposeStep("sessions", _sessionHandler.DisposeAll);
+
+        // A WinRM session is let go, not ended: disconnected on the server, so the next daemon
+        // reattaches it (PsRemoteLedger) with its state and any running command intact. The
+        // manager's own dispose below then finds the channel already released.
+        foreach (var (id, sm) in _sessionManagers)
+        {
+            if (sm.Remote is { CanReattach: true } remote)
+                RunDisposeStep($"psremote release {id[..Math.Min(8, id.Length)]}", () => remote.ReleaseForReattach());
+        }
 
         // Dispose all session managers
         foreach (var (id, sm) in _sessionManagers)

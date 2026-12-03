@@ -21,6 +21,12 @@ internal sealed class SmConnectHandler : IMessageHandler
     private readonly SessionManagerBridgeResolver _routes;
     private readonly SessionStore? _store;
     private readonly Action<ISessionBridge, string?> _wire;
+    // Asks the user for a password a connect needs (psremote credential=prompt). Its pending
+    // questions live in the process-wide CredentialPromptState, so auth:response reaches it.
+    private readonly CredentialPromptService _credentials;
+
+    /// <summary>How many times one connect asks for a password before giving up.</summary>
+    internal const int MaxCredentialPrompts = 3;
 
     public SmConnectHandler(MessageSender sender, ITransportResolver transportResolver,
         SessionTransportRegistry registry, SessionManagerBridgeResolver routes, SessionStore? store,
@@ -32,6 +38,7 @@ internal sealed class SmConnectHandler : IMessageHandler
         _routes = routes;
         _store = store;
         _wire = wire;
+        _credentials = new CredentialPromptService(sender);
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -207,6 +214,14 @@ internal sealed class SmConnectHandler : IMessageHandler
         {
             rpcParams["connectionKind"] = "local";
         }
+        else if (transportConfig is { ServedByLocalDaemon: true, Uri: { } servedUri }
+                 && transportConfig.ConnectionKey != TransportConfig.LocalConnectionKey)
+        {
+            // A remote runspace the local daemon opens (psremote://): it is told the config's own
+            // kind and canonical URI — the profile's options included — never the page's spelling.
+            rpcParams["connectionKind"] = transportConfig.Kind;
+            rpcParams["connectionUri"] = servedUri;
+        }
         else
         {
             if (connectionKind is not null) rpcParams["connectionKind"] = connectionKind;
@@ -263,6 +278,39 @@ internal sealed class SmConnectHandler : IMessageHandler
                 DiagnosticLog.Log($"[SmHandler] sm.connect failed again after re-acquire: {retryEx}");
                 scope.Error("The session server went away while connecting; try again");
                 return;
+            }
+        }
+
+        // A connect that needs a password the profile does not keep (psremote credential=prompt):
+        // ask the user through the same dialog SSH uses, and connect again with it. A refused
+        // password is asked for again, a few times; a dismissed dialog ends the connect.
+        for (var asked = 0; response.IsError && response.Error?.Code == JsonRpcProtocol.CredentialRequired
+                            && transportConfig is not null && asked < MaxCredentialPrompts; asked++)
+        {
+            string password;
+            try
+            {
+                password = await _credentials.PromptAsync(response.Error.Message, CredentialHost.Of(transportConfig));
+            }
+            catch (OperationCanceledException)
+            {
+                scope.Error($"Connecting to {transportConfig.HostLabel} was cancelled: no password was given");
+                return;
+            }
+            rpcParams["credential"] = new Dictionary<string, object?> { ["password"] = password };
+            try
+            {
+                response = await bridge.SendRequestAsync("sm.connect", rpcParams);
+            }
+            catch (IOException)
+            {
+                scope.Error("The session server went away while connecting; try again");
+                return;
+            }
+            finally
+            {
+                // Held no longer than the request that carried it.
+                rpcParams.Remove("credential");
             }
         }
 

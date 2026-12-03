@@ -1,7 +1,7 @@
 // Connection profile types and workspace (remote session) types
 
 // Connection profile types (session store)
-export type TransportKind = 'ssh' | 'wsl' | 'docker' | 'local';
+export type TransportKind = 'ssh' | 'wsl' | 'docker' | 'local' | 'psremote';
 export type AuthMethod = 'agent' | 'keyfile' | 'password';
 
 export interface ConnectionProfile {

@@ -40,7 +40,9 @@ public sealed class BridgeManagerSet
     /// </summary>
     public ISessionBridgeManager? ManagerFor(TransportConfig? config) => config switch
     {
-        LocalTransportConfig => _local,
+        // A config the local daemon serves itself (local://, and psremote://, whose remote runspace
+        // the local daemon opens and owns) rides the local bridge.
+        { ServedByLocalDaemon: true } => _local,
         WslTransportConfig => _wsl,
         WorkspaceTransportConfig => _workspace,
         _ => null,
@@ -50,5 +52,5 @@ public sealed class BridgeManagerSet
     /// As <see cref="ManagerFor"/>, for a config on another host only: null for a local config.
     /// </summary>
     public ISessionBridgeManager? RemoteManagerFor(TransportConfig? config)
-        => config is LocalTransportConfig ? null : ManagerFor(config);
+        => config is null or { ServedByLocalDaemon: true } ? null : ManagerFor(config);
 }

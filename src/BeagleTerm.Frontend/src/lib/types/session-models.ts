@@ -4,7 +4,7 @@
 
 import type { RepoIdentity } from './terminal';
 
-export type ConnectionKind = 'local' | 'ssh' | 'wsl' | 'docker';
+export type ConnectionKind = 'local' | 'ssh' | 'wsl' | 'docker' | 'psremote';
 
 export type SessionManagerState = 'connected' | 'reconnecting' | 'disconnected' | 'failed';
 

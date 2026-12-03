@@ -16,7 +16,7 @@ namespace BeagleTerm.SessionServer;
 /// sm.exec wraps PowerShell execution and appends results to the console
 /// process history as HistoryEntry records.
 /// </summary>
-internal sealed class SmRpcHandler : RpcHandlerBase
+internal sealed partial class SmRpcHandler : RpcHandlerBase
 {
     // Who exists, which key names whom, who holds what, and the per-key lock — see the registry.
     private readonly SessionManagerRegistry _registry;
@@ -95,6 +95,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         Register("sm.getCompletions", HandleSmGetCompletions);
         Register("sm.getChildren", HandleSmGetChildren);
         Register("sm.commandHelp", HandleSmCommandHelp);
+        Register("sm.remoteSessions", HandleSmRemoteSessions);
     }
 
     private async Task HandleSmConnect(ServerClient client, JsonRpcRequest request,
@@ -236,6 +237,13 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 reattached = true,
                 daemonInstanceId = SessionServer.InstanceId
             }, cancellationToken);
+            return;
+        }
+
+        // A runspace on another host: opened here, owned here, no spare and no build turn.
+        if (connectionKind == ConnectionKind.PsRemote)
+        {
+            await ConnectRemoteAsync(client, request, indexKey, connectionUri, cancellationToken);
             return;
         }
 
@@ -526,7 +534,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         if (string.IsNullOrWhiteSpace(uri))
             return false;
 
-        var validSchemes = new[] { "local://", "ssh://", "wsl://", "docker://" };
+        var validSchemes = new[] { "local://", "ssh://", "wsl://", "docker://", "psremote://" };
         return validSchemes.Any(s => uri.StartsWith(s, StringComparison.OrdinalIgnoreCase));
     }
 

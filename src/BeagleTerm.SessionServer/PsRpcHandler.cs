@@ -316,14 +316,26 @@ internal sealed class PsRpcHandler : RpcHandlerBase
     /// names; it is logged and replaced. The two allowlisted daemon messages are fixed text.
     /// </para>
     /// </summary>
+    internal const string RemoteLinkLost =
+        "The connection to the remote computer failed while the command ran. BeagleTerm is reconnecting; run it again once the session is back.";
+
     internal static string DescribeExecFault(string context, Exception ex)
     {
         switch (ex)
         {
+            case System.Management.Automation.Remoting.PSRemotingTransportException:
+            case System.Management.Automation.Remoting.PSRemotingDataStructureException:
+                // A remoting TRANSPORT fault is a RuntimeException too, but it is the link failing,
+                // not the user's command: its text is the SDK's (server, user, WinRM internals).
+                ServerLog.Log($"{context}: remoting transport fault: {ex.GetType().Name}: {ex.Message}");
+                return RemoteLinkLost;
             case System.Management.Automation.RuntimeException:
                 return ex.Message;
             case RunspaceBusyException:
                 return RunspaceBusyException.UserMessage;
+            case BeagleTerm.PowerShell.Remoting.PsRemoteException:
+                // Composed from fixed text and the config's own names, never an SDK message.
+                return ex.Message;
             case CwdSyncException:
                 return ex.Message;
             case InvalidOperationException when ex.Message == SessionManagerInstance.StoppingMessage:
