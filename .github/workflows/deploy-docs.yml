@@ -21,6 +21,7 @@ concurrency:
 jobs:
   deploy:
     name: Deploy to GitHub Pages
+    # push to main and workflow_dispatch only: needs write access, so no fork reaches this runner.
     runs-on: [self-hosted, Linux, X64]
     environment:
       name: github-pages

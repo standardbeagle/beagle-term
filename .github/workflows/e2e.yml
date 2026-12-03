@@ -23,45 +23,34 @@ on:
       - ".github/workflows/e2e.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   # The gate. Basic local-command specs only (no WSL, no SSH, no Docker fixtures), on Windows AND
   # macOS, so macOS gets real coverage and a broken core fails in minutes instead of after the
   # full suite. It is the only E2E that runs on a pull request. Both legs block.
   #
-  # The macOS leg is off until 2026-12-01 (UTC): the account's hosted minutes are blocked on billing
-  # until then. It comes back by itself on that date; delete MACOS_FROM and this job once it has.
-  legs:
-    runs-on: [self-hosted, Linux, X64]
-    outputs:
-      matrix: ${{ steps.legs.outputs.matrix }}
-    steps:
-      - id: legs
-        env:
-          MACOS_FROM: '2026-12-01'
-        run: |
-          # Windows runs on basebox's own runner (win-basebox); only macOS uses hosted minutes.
-          # `os` stays the leg's name (the job title and the report artifact are named by it).
-          legs='{"os":"windows-latest","runner":"[\"self-hosted\", \"Windows\", \"X64\"]","advisory":false}'
-          if [[ "$(date -u +%F)" > "$MACOS_FROM" || "$(date -u +%F)" == "$MACOS_FROM" ]]; then
-            legs="$legs"',{"os":"macos-latest","runner":"\"macos-latest\"","advisory":false}'
-          else
-            echo "::notice::macOS smoke leg is off until $MACOS_FROM (hosted-minutes billing)"
-          fi
-          echo "matrix={\"include\":[$legs]}" >> "$GITHUB_OUTPUT"
-
+  # Runners: macOS is always GitHub-hosted (free for a public repository). Windows runs on
+  # the self-hosted runner, except for a pull request from a fork, which gets GitHub-hosted Windows: no fork
+  # ever reaches a self-hosted runner (see "Runners" in CONTRIBUTING.md). The smoke specs need
+  # nothing a hosted runner lacks.
   smoke:
     name: smoke (${{ matrix.os }})
-    needs: legs
-    runs-on: ${{ fromJSON(matrix.runner) }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && matrix.os || fromJSON(matrix.self_hosted) }}
     # 25, not 15: on the self-hosted Windows runners a job spends ~7 min setting up when its tool cache is
     # cold (.NET SDK ~3 min, Playwright ~2.5) and the smoke batches take ~10 more; 15 cut the third batch
     # off and the job read "cancelled" (2 of win-basebox's last 4 smoke jobs, 2026-12-03), which a rerun
     # only repeats. The batches' own per-test timeouts still catch a real hang.
     timeout-minutes: 25
-    continue-on-error: ${{ matrix.advisory }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}
+      matrix:
+        include:
+          - os: windows-latest
+            self_hosted: '["self-hosted", "Windows", "X64"]'
+          - os: macos-latest
+            self_hosted: '"macos-latest"'
 
     steps:
       - uses: actions/checkout@v4
@@ -148,6 +137,7 @@ jobs:
 
   # The full suite is NOT a pull-request check: it needs WSL and Docker fixtures a hosted runner
   # lacks and takes over an hour. Run it from the Actions tab, or locally with `tman e2e`.
+  # workflow_dispatch needs write access, so this self-hosted job is never reachable from a fork.
   playwright:
     if: github.event_name == 'workflow_dispatch'
     needs: smoke

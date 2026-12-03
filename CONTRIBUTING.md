@@ -31,3 +31,28 @@ Use conventional commit prefixes (`feat`, `fix`, `docs`, `test`). Keep unrelated
 ## Documentation
 
 The user guide lives in `site/guide/` (Astro Starlight); the developer docs site in `site/devdocs/` (Docusaurus) renders `docs/`. Every claim about behaviour must match the code; link or name the source when you add one.
+
+## CI runners
+
+Pull requests from forks run on GitHub-hosted runners: the unit gate and the full .NET suite on
+`windows-latest`, the frontend checks and lint on `ubuntu-latest`, and the E2E smoke specs on
+`windows-latest` and `macos-latest`. Integration tests that need WSL, the Docker SSH fixtures or a
+live remote report as skipped there, not passed. The full Playwright suite needs WSL and the
+Docker fixtures; a maintainer runs it from the Actions tab once your change looks ready.
+
+Pushes, tags and pull requests from branches of this repository run on the project's self-hosted
+runners. Two things keep a fork off those machines, and neither depends on the workflow files,
+which a fork's pull request can edit:
+
+- Every self-hosted runner runs `scripts/ci/runner-guard/job-started.{ps1,sh}` as its job-started
+  hook, which fails any job whose event comes from a fork. Install a copy kept outside the
+  runner's work directory, as the script header describes; `pwsh scripts/ci/runner-guard/test.ps1`
+  tests it.
+- Workflows from outside contributors wait for a maintainer's approval before they run.
+
+The `runs-on:` expressions in `.github/workflows/` send an honest fork pull request to hosted
+runners so it works. They do not stop a dishonest one.
+
+Releases (`release.yml`) run only for a `v*` tag pushed to this repository, in the `release`
+environment, which holds the update-signing key and the releases-repo token and requires a
+reviewer's approval.
