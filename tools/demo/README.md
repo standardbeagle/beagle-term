@@ -127,7 +127,7 @@ Rules the existing scenarios follow:
   says "Enter command" (AGENTS.md). `openRemote` / `fx.addDesktop` wait for it.
 - **Say what is faked.** If a failure is injected or a row is seeded, `demo.note` it.
 
-`node tests/playwright/node_modules/typescript/bin/tsc -p tools/demo` type-checks the tool
+`tests/playwright/node_modules/.bin/tsrs -p tools/demo` type-checks the tool
 (the runner itself transpiles without checking).
 
 ## How it runs

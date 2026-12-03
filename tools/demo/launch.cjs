@@ -7,7 +7,7 @@
 //
 //   1. resolves packages from tests/playwright/node_modules (the one Playwright install), and
 //   2. registers a `.ts` loader built on the `typescript` package that install already has
-//      (`transpileModule` — transpile only, no type check; run `tsc -p tools/demo` for that).
+//      (`transpileModule` — transpile only, no type check; run `tsrs -p tools/demo` for that).
 'use strict';
 
 const fs = require('node:fs');
