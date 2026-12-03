@@ -225,6 +225,19 @@ public sealed class FleetAllocationPartsTests
         Assert.False(none.Caps.HasTman);
     }
 
+    [Fact]
+    public void AnSshFailure_IsReportedByItsLastLines_NotTheConfigNoiseBeforeThem()
+    {
+        var stderr = "The system cannot find the path specified.\r\n"
+            + "No ED25519 host key is known for basebox-win and you have requested strict checking.\r\n"
+            + "Host key verification failed.\r\n";
+        var error = FleetMachinePoller.ErrorText(stderr);
+        Assert.Contains("No ED25519 host key is known for basebox-win", error);
+        Assert.EndsWith("Host key verification failed.", error);
+        Assert.Null(FleetMachinePoller.ErrorText("\r\n"));
+        Assert.True(FleetMachinePoller.ErrorText(new string('x', 5000))!.Length <= 301);
+    }
+
     // ---- the snapshot -------------------------------------------------------------------------------
 
     [Fact]

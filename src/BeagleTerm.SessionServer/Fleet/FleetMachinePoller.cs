@@ -109,7 +109,7 @@ internal sealed class FleetMachinePoller : IDisposable
                 "no-tman" => "tman is not installed there",
                 _ when queue.TimedOut => "did not answer in time",
                 _ when queue.StartFailed => "could not be reached",
-                _ => FirstLine(queue.Stderr) ?? $"exit {queue.ExitCode}",
+                _ => ErrorText(queue.Stderr) ?? $"exit {queue.ExitCode}",
             };
             // A machine that answered recently keeps its last report, marked stale, for a while.
             if (state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < _interval * 3)
@@ -181,11 +181,22 @@ internal sealed class FleetMachinePoller : IDisposable
         }
     }
 
-    private static string? FirstLine(string s)
+    /// <summary>
+    /// What a failed call said, for the machine's error: its LAST lines, not its first. ssh writes the
+    /// cause last, after whatever its config printed on the way — a <c>Match exec</c> written for sh and
+    /// run by cmd.exe prints "The system cannot find the path specified." before every connect, and the
+    /// first line alone hid "No ED25519 host key is known for …" behind it on every Windows box.
+    /// </summary>
+    internal static string? ErrorText(string s)
     {
-        var line = s.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
-        return line is null ? null : line.Length > 200 ? line[..200] : line;
+        var lines = s.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (lines.Length == 0) return null;
+        var text = string.Join(" · ", lines.TakeLast(MaxErrorLines));
+        return text.Length > MaxErrorChars ? "…" + text[^MaxErrorChars..] : text;
     }
+
+    private const int MaxErrorLines = 3;
+    private const int MaxErrorChars = 300;
 
     /// <summary>Whether two polls report the same thing (the time of the poll aside).</summary>
     private static bool SameContent(MachinePoll a, MachinePoll b) =>
