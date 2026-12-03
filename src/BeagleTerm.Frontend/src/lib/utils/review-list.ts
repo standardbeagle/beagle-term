@@ -104,10 +104,21 @@ function basename(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
+/**
+ * A Windows path names one folder however it is cased (C:\WINDOWS\… and C:\Windows\… are the same
+ * directory, and a service account's profile is spelled both ways), so it is keyed case-folded and
+ * without a trailing separator. A POSIX path is case-sensitive and kept as it is.
+ */
+function folderKey(cwd: string): string {
+  return /^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith('\\\\')
+    ? cwd.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase()
+    : cwd;
+}
+
 function groupOf(repo: RepoIdentity | null, cwd: string | null, hostKey: string | null): { key: string; name: string; path: string | null } {
   const key = projectKeyOf(repo ?? undefined, hostKey);
   if (key && repo) return { key, name: projectNameOf(repo), path: null };
-  if (cwd) return { key: `folder:${hostKey ?? 'local'}|${cwd}`, name: basename(cwd), path: cwd };
+  if (cwd) return { key: `folder:${hostKey ?? 'local'}|${folderKey(cwd)}`, name: basename(cwd), path: cwd };
   return { key: NO_PROJECT, name: 'No project', path: null };
 }
 

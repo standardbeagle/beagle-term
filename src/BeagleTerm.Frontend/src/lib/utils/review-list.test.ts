@@ -64,6 +64,16 @@ describe('groupReviews', () => {
     expect(groups[2].name).toBe('No project');
   });
 
+  it('files one Windows folder once however its path is cased', () => {
+    const upper = archived({ archiveId: 'rv-a', repo: null, cwd: 'C:\\WINDOWS\\ServiceProfiles\\NetworkService' });
+    const lower = archived({ archiveId: 'rv-b', repo: null, cwd: 'C:\\Windows\\ServiceProfiles\\NetworkService\\' });
+    const posix = archived({ archiveId: 'rv-c', repo: null, cwd: '/Src/App' });
+    const posix2 = archived({ archiveId: 'rv-d', repo: null, cwd: '/src/app' });
+    const groups = groupReviews([], [upper, lower, posix, posix2], () => 'local');
+    expect(groups).toHaveLength(3);
+    expect(groups.find((g) => g.archived.length === 2)?.archived.map((a) => a.archiveId).sort()).toEqual(['rv-a', 'rv-b']);
+  });
+
   it('keys a repository without an origin by host, as the Projects lens does', () => {
     const local = archived({ repo: { state: 'repo', root: '/src/app' } });
     expect(groupReviews([], [local], () => 'wsl:Ubuntu')[0].key).toBe('local:wsl:Ubuntu|/src/app');
