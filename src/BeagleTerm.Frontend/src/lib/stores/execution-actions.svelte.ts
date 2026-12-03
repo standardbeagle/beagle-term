@@ -1254,7 +1254,9 @@ export function createExecutionActions(ctx: DesktopContext) {
           command,
           args: [],
           attachSessionId: payload.processId,
-          sessionManagerId: payload.sessionId
+          sessionManagerId: payload.sessionId,
+          // The user's command started it: it may take the keyboard, as a spawned TUI does.
+          fromCommand: true
         }]);
       })
     );

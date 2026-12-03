@@ -53,7 +53,7 @@
     /** Start another process on the active desktop (the connection picker): the desktop menu's "New Process…". */
     onNewProcess?: () => void;
     /** Put focus on the work surface (Enter on a rail row, §5.1 Rule 3). */
-    onFocusWork?: () => void;
+    onFocusWork?: (opts?: { restore?: boolean }) => void;
     /** Esc in the rail: back to where focus came from. */
     onLeaveRail?: () => void;
     /** "Search everything in Go to…" from the filter's no-match state. */

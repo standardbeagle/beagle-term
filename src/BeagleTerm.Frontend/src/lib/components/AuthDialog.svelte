@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
 
   interface Props {
@@ -26,13 +27,16 @@
   }
 
   onMount(() => {
-    inputRef?.focus();
+    // It appeared on its own: it takes the keyboard unless the user is typing somewhere, and then
+    // waits to be clicked or reached with the jump-to-blocked shortcut (center-focus claimDialog).
+    centerFocus.claimDialog(inputRef);
     // Auto-cancel on the BACKEND's budget, not a shorter one of our own. The prompter allows a
     // human 180s (CredentialPrompter.DefaultPromptTimeoutMs); cancelling at 60 took the question
     // off the screen while the connect was still waiting for an answer, so a user who was reading
     // the fingerprint lost the connect to a dialog that had already given up on them.
     const timeout = setTimeout(() => onCancel(requestId), 180_000);
-    return () => clearTimeout(timeout);
+    const asked = inputRef;
+    return () => { clearTimeout(timeout); centerFocus.releaseDialog(asked); };
   });
 </script>
 

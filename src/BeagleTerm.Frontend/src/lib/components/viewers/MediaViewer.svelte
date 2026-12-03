@@ -8,6 +8,7 @@
 -->
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { baseName } from '$lib/utils/path-display';
 
   interface Props {
@@ -58,7 +59,11 @@
   }
 
   onMount(() => {
-    requestAnimationFrame(() => (mediaEl ?? stageEl)?.focus({ preventScroll: true }));
+    // The user opened it: into the media (center-focus claimOpen). Restored or agent-opened: not.
+    requestAnimationFrame(() => {
+      const target = mediaEl ?? stageEl;
+      if (target && centerFocus.claimOpen(target, 'viewer')) target.focus({ preventScroll: true });
+    });
     return () => { mediaEl?.pause?.(); };
   });
 </script>

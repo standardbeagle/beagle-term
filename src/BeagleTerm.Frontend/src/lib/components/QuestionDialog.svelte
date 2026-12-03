@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
 
   interface Props {
     question: string;
@@ -28,7 +29,11 @@
   }
 
   onMount(() => {
-    inputRef?.focus();
+    // It appeared on its own: it takes the keyboard unless the user is typing somewhere, and then
+    // waits to be clicked or reached with the jump-to-blocked shortcut (center-focus claimDialog).
+    centerFocus.claimDialog(inputRef);
+    const asked = inputRef;
+    return () => centerFocus.releaseDialog(asked);
   });
 </script>
 

@@ -21,7 +21,7 @@ export type OutputGroup = { key: string } & (
   | { type: 'objects'; objects: ObjectData[] }
   | { type: 'error'; message: string }
   | { type: 'info'; message: string; startAgain?: { respawnId: string } }
-  | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string }
+  | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string; fromCommand?: boolean }
   | { type: 'ai-response'; output: TerminalOutput & { type: 'ai-response' } }
 );
 
@@ -78,7 +78,8 @@ export function groupOutputs(outputs: readonly TerminalOutput[]): OutputGroup[] 
         attachSessionId: output.attachSessionId,
         sessionManagerId: output.sessionManagerId,
         cwd: output.cwd,
-        ...(output.respawnOf ? { respawnOf: output.respawnOf } : {})
+        ...(output.respawnOf ? { respawnOf: output.respawnOf } : {}),
+        ...(output.fromCommand ? { fromCommand: true } : {})
       });
     } else {
       flushObjects();

@@ -8,6 +8,7 @@
    * session is a resolver the model re-reads per request, which is what survives a reconnect.
    */
   import { onMount, untrack } from 'svelte';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
   import DatabaseSchema from './DatabaseSchema.svelte';
   import DatabaseResult from './DatabaseResult.svelte';
   import { DatabaseBrowserModel } from '$lib/stores/database-browser.svelte';
@@ -32,6 +33,11 @@
 
   onMount(() => {
     void model.open();
+    // Opened by the user: into the query editor (center-focus claimOpen). It never focused at all,
+    // so the keyboard stayed in the command input under the browser.
+    const focusFrame = requestAnimationFrame(() => {
+      if (editor && centerFocus.claimOpen(editor, 'database')) editor.focus({ preventScroll: true });
+    });
     // A page unload never runs the unmount below. Send db:close fire-and-forget — no reply can be
     // awaited while the page goes away — and let the daemon's idle sweep catch what this misses.
     const closeOnUnload = () => {
@@ -46,6 +52,7 @@
     // Whatever unmounts this — Close, a desktop shut down, the tab closed — the daemon's
     // connection goes with it: a db connection is destroyed, not released.
     return () => {
+      cancelAnimationFrame(focusFrame);
       window.removeEventListener('beforeunload', closeOnUnload);
       window.removeEventListener('pagehide', closeOnUnload);
       model.dispose();

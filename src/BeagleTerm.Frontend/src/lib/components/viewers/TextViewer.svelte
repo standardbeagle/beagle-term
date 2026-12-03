@@ -7,6 +7,7 @@
 -->
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import { baseName } from '$lib/utils/path-display';
   import type { ViewerCache } from '$lib/stores/desktop-overlay.svelte';
@@ -93,8 +94,12 @@
       const top = mountedCache?.scrollTop ?? 0;
       requestAnimationFrame(() => { if (bodyEl) bodyEl.scrollTop = top; });
     }
-    // Keyboard users land inside the viewer: arrows and Page keys scroll the text.
-    requestAnimationFrame(() => bodyEl?.focus({ preventScroll: true }));
+    // Keyboard users land inside the viewer: arrows and Page keys scroll the text. Only when the
+    // user opened it (center-focus claimOpen) — a restored viewer, or one an agent opened, shows
+    // without taking the keyboard.
+    requestAnimationFrame(() => {
+      if (bodyEl && centerFocus.claimOpen(bodyEl, 'viewer')) bodyEl.focus({ preventScroll: true });
+    });
     return () => {
       lifetime.abort();
       if (content !== null) save();

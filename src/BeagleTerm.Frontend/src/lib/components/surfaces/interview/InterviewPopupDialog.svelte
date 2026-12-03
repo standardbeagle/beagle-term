@@ -14,6 +14,7 @@
   import { surfaces, type Surface } from '$lib/stores/surfaces.svelte';
   import { interviewPopup } from '$lib/stores/interview-popup.svelte';
   import { captureFocusReturn, restoreFocusReturn } from '$lib/utils/focus-return';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
   import SurfaceCard from '../SurfaceCard.svelte';
   import { readInterview } from './interview-model';
@@ -58,11 +59,14 @@
       if (destroyed || !dialogEl) return;
       // Into the first answerable control, else the dialog itself (the app may still be loading).
       const first = dialogEl.querySelector<HTMLElement>('.iv-popup-body input:not([disabled]), .iv-popup-body textarea:not([disabled]), .iv-popup-body button:not([disabled])');
-      (first ?? dialogEl).focus({ preventScroll: true });
+      // An agent's popup appears on its own: into it unless the user is typing somewhere
+      // (center-focus claimDialog); opened from a click, focus is on that button and it goes in.
+      centerFocus.claimDialog(first ?? dialogEl);
     });
     return () => {
       destroyed = true;
       window.removeEventListener('keydown', onKey, { capture: true });
+      if (dialogEl) centerFocus.releaseDialog(dialogEl);
     };
   });
 </script>

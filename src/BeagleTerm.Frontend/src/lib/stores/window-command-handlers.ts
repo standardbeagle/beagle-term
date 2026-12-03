@@ -53,13 +53,13 @@ export interface WindowCommandDeps {
   overlayOf(desktopId: string): WindowOverlay | undefined;
   ensureOverlay(desktopId: string): WindowOverlay;
   overlays: {
-    openEditor(overlay: WindowOverlay, path: string, opts: { ownerProcessId: string; line?: number; column?: number }): void;
+    openEditor(overlay: WindowOverlay, path: string, opts: { ownerProcessId: string; line?: number; column?: number; focus?: boolean }): void;
     closeEditor(overlay: WindowOverlay): void;
     updateEditorBuffer(overlay: WindowOverlay, content: string, dirty: boolean): void;
     editorController(overlay: WindowOverlay): EditorController | undefined;
-    openViewer(overlay: WindowOverlay, path: string, opts: { ownerProcessId: string }): void;
+    openViewer(overlay: WindowOverlay, path: string, opts: { ownerProcessId: string; focus?: boolean }): void;
     closeViewer(overlay: WindowOverlay, opts?: { all?: boolean }): void;
-    handlePtyRequest(overlay: WindowOverlay, event: PtyRequestEvent): void;
+    handlePtyRequest(overlay: WindowOverlay, event: PtyRequestEvent, opts?: { focus?: boolean }): void;
   };
   panels: {
     panelsFor(desktopId: string): readonly WindowPanel[];
@@ -92,6 +92,11 @@ export interface WindowCommandDeps {
    * its tab instead (desktop-sync's rule — a script never steals the keyboard). True when it switched.
    */
   focus(desktopId: string, processId?: string): boolean;
+  /**
+   * `window.show` is about to switch desktops for a capture, not for the user: the keyboard must
+   * stay where the user has it (center-focus noteQuietSwitch).
+   */
+  quietSwitch?(desktopId: string): void;
 }
 
 // --- Arguments -----------------------------------------------------------------------------------
@@ -296,7 +301,9 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
           throw new WindowCommandError('dirty', `the editor on that desktop has unsaved changes to ${short(overlay.editingFilePath)}`);
         }
       }
-      deps.overlays.openEditor(overlay, path, { ownerProcessId: owner.id, line: positive(args.line), column: positive(args.column) });
+      // A window command is another program's doing, never a keystroke here: what it opens shows
+      // without taking the keyboard from wherever the user is typing (docs/features/focus.md §c).
+      deps.overlays.openEditor(overlay, path, { ownerProcessId: owner.id, line: positive(args.line), column: positive(args.column), focus: false });
       return { id: `editor:${desktop.id}`, path, desktop: desktop.id };
     },
     list(args) {
@@ -351,7 +358,7 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       const path = required(args, 'path');
       const desktop = targetDesktop(deps, args, ctx);
       const owner = sessionOnHost(deps, desktop, args, ctx);
-      deps.overlays.openViewer(deps.ensureOverlay(desktop.id), path, { ownerProcessId: owner.id });
+      deps.overlays.openViewer(deps.ensureOverlay(desktop.id), path, { ownerProcessId: owner.id, focus: false });
       return { id: `viewer:${desktop.id}`, path, desktop: desktop.id };
     },
     list(args) {
@@ -442,7 +449,7 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       const overlay = deps.ensureOverlay(desktop.id);
       const before = new Set(overlay.allChats().map((s) => s.id));
       // Exactly what typing `/claude` (or `/pilot`, `/acp <agent>`) in that terminal does.
-      deps.overlays.handlePtyRequest(overlay, { type, args: [], command: str(args.command), sessionManagerId });
+      deps.overlays.handlePtyRequest(overlay, { type, args: [], command: str(args.command), sessionManagerId }, { focus: false });
       const slot = overlay.allChats().find((s) => !before.has(s.id));
       if (!slot) throw new WindowCommandError('failed', 'the chat did not open');
       return { id: slot.id, kind, desktop: desktop.id };
@@ -528,6 +535,7 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
         throw new WindowCommandError('not-found', `no desktop is ${short(desktopId)}`);
       }
       const previous = deps.activeDesktopId();
+      if (previous !== desktopId) deps.quietSwitch?.(desktopId);
       const shown = previous === desktopId || deps.focus(desktopId);
       return { shown, previous };
     }

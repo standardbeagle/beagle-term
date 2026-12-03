@@ -57,7 +57,8 @@
     onRenameRequest: (desktopId: string | null) => void;
     onDesktopMenu: (e: MouseEvent, desktopId: string) => void;
     /** Put focus on the work surface of the desktop just opened (Rule 3). */
-    onFocusWork?: () => void;
+    /** `restore`: a desktop was opened (not one of its processes): back to where focus was on it. */
+    onFocusWork?: (opts?: { restore?: boolean }) => void;
     /** Esc: back to where the user came from. */
     onLeave?: () => void;
     /** Opens a menu of plain items at a point (a host note's acts). */
@@ -215,7 +216,7 @@
 
   function activateDesktop(desktopId: string, go: boolean) {
     openDesktop(desktopId);
-    if (go) onFocusWork?.();
+    if (go) onFocusWork?.({ restore: true });
   }
 
   function activateNode(node: RailNode, go: boolean) {

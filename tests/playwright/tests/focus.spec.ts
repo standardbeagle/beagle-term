@@ -1,0 +1,356 @@
+/**
+ * The keyboard-focus contract (docs/features/focus.md), rule by rule, in the real app.
+ *
+ * Every check is two-sided: `document.activeElement` is where the rule says, AND a typed sentinel
+ * appears in exactly one place — the right desktop's input or terminal — and in no other input on
+ * any desktop. Focus that is "right" by activeElement but loses or misroutes keys is the bug this
+ * file exists to catch (a switch whose first keys went to the previous desktop; a remote PTY that
+ * dropped what was typed before it bound; an agent's `editor open` that took the next keystroke).
+ */
+import { execFile, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { resolve } from 'node:path';
+import type { Page } from '@playwright/test';
+import { test, expect } from '../fixtures/shared';
+import {
+  addDesktop,
+  checkSshFixture,
+  checkWorkspaceServer,
+  readXtermContent,
+  resetAppState,
+  runCommand,
+  tabs,
+  textarea,
+  waitForSession,
+} from '../fixtures';
+
+test.describe.configure({ mode: 'serial' });
+
+const MOCK_TUI = resolve(__dirname, '../fixtures/mock-tui.js').replace(/\\/g, '/');
+const CLI_DIR = path.resolve(__dirname, '../../../tools/beaglectl');
+const CLI = path.join(CLI_DIR, 'beaglectl' + (process.platform === 'win32' ? '.exe' : ''));
+const ctlEnv = {
+  ...process.env,
+  BEAGLETERM_INSTANCE: process.env.BEAGLETERM_INSTANCE ?? 'e2e',
+  UID: process.env.BEAGLE_E2E_UID ?? 'beagle-e2e',
+};
+
+/** beaglectl, asynchronously: the test types WHILE the agent's command lands. */
+function ctlAsync(...args: string[]): Promise<string> {
+  return new Promise((ok, fail) =>
+    execFile(CLI, args, { encoding: 'utf8', timeout: 20_000, env: ctlEnv }, (err, out, errOut) =>
+      err ? fail(new Error(`beaglectl ${args.join(' ')}: ${errOut || err.message}`)) : ok(out.trim())
+    )
+  );
+}
+
+function ensureCli(): string | undefined {
+  const built = fs.existsSync(CLI) ? fs.statSync(CLI).mtimeMs : 0;
+  const newest = Math.max(
+    ...fs.readdirSync(CLI_DIR)
+      .filter((f) => f.endsWith('.go') || f === 'go.mod' || f === 'go.sum')
+      .map((f) => fs.statSync(path.join(CLI_DIR, f)).mtimeMs)
+  );
+  if (built >= newest) return undefined;
+  try {
+    execFileSync('go', ['build', '-o', CLI, '.'], { cwd: CLI_DIR, stdio: 'pipe', timeout: 180_000 });
+    return undefined;
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException & { stderr?: Buffer };
+    if (e.code === 'ENOENT') return 'Go is not on PATH, so tools/beaglectl cannot be built';
+    throw new Error(`go build failed for tools/beaglectl: ${e.stderr?.toString() ?? e.message}`);
+  }
+}
+
+/**
+ * Where the keyboard is, named by what it means: `input:<desktop>`, `xterm:<desktop>`,
+ * `chat:<desktop>`, `overlay:<desktop>` (an editor / viewer layer), `body`, or `other:<tag.class>`.
+ * `hidden` is appended when the element is on a desktop that is not on screen — always a bug.
+ */
+async function focusedWhere(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const a = document.activeElement as HTMLElement | null;
+    if (!a || a === document.body) return 'body';
+    const content = a.closest('.desktop-content') as HTMLElement | null;
+    const desk = content?.getAttribute('data-desktop-id') ?? '?';
+    const hidden = content?.classList.contains('hidden') ? ' hidden' : '';
+    if (a.closest('.command-input')) return `input:${desk}${hidden}`;
+    if (a.closest('.xterm')) return `xterm:${desk}${hidden}`;
+    if (a.closest('.file-editor, .viewer-overlay')) return `overlay:${desk}${hidden}`;
+    if (a.closest('.ai-chat')) return `chat:${desk}${hidden}`;
+    return `other:${a.tagName.toLowerCase()}.${String(a.className).split(' ')[0]}${hidden}`;
+  });
+}
+
+async function activeDesktopId(page: Page): Promise<string> {
+  return page.evaluate(
+    () => document.querySelector('.desktop-content:not(.hidden)')?.getAttribute('data-desktop-id') ?? '?'
+  );
+}
+
+/** Every desktop's command-input value, by desktop id. */
+async function inputValues(page: Page): Promise<Record<string, string>> {
+  return page.evaluate(() => {
+    const out: Record<string, string> = {};
+    for (const c of document.querySelectorAll('.desktop-content')) {
+      const ta = c.querySelector('.command-input textarea') as HTMLTextAreaElement | null;
+      out[c.getAttribute('data-desktop-id') ?? '?'] = ta?.value ?? '';
+    }
+    return out;
+  });
+}
+
+/** The sentinel is in `desktopId`'s input, and in no other desktop's. */
+async function expectSentinelOnlyIn(page: Page, desktopId: string, sentinel: string) {
+  await expect.poll(async () => (await inputValues(page))[desktopId], { timeout: 5_000 }).toBe(sentinel);
+  const values = await inputValues(page);
+  for (const [id, v] of Object.entries(values)) {
+    if (id !== desktopId) expect(v, `sentinel leaked into desktop ${id}`).not.toContain(sentinel);
+  }
+}
+
+async function expectNoSentinelInInputs(page: Page, sentinel: string) {
+  for (const [id, v] of Object.entries(await inputValues(page))) {
+    expect(v, `sentinel landed in desktop ${id}'s input`).not.toContain(sentinel);
+  }
+}
+
+async function clearInputs(page: Page) {
+  await page.evaluate(() => {
+    for (const ta of document.querySelectorAll<HTMLTextAreaElement>('.command-input textarea')) {
+      ta.value = '';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+}
+
+async function startMockTui(page: Page, typeahead?: string) {
+  await textarea(page).fill(`node "${MOCK_TUI}"`);
+  await textarea(page).press('Enter');
+  // Typed at once, before the PTY has bound: rule h — the keys follow the command into it.
+  if (typeahead) await page.keyboard.type(typeahead + '\n');
+  await expect.poll(() => readXtermContent(page), { timeout: 60_000 }).toContain('TTY:');
+}
+
+let cliUnavailable: string | undefined;
+test.beforeAll(() => {
+  test.setTimeout(240_000);
+  cliUnavailable = ensureCli();
+});
+
+test.beforeEach(async ({ localPage }) => {
+  await resetAppState(localPage);
+  await clearInputs(localPage);
+});
+
+test.describe('a. switching desktops', () => {
+  test('lands at once on the input, and keys typed straight after Ctrl+N go to that desktop only', async ({ localPage: page }) => {
+    const d1 = await activeDesktopId(page);
+    await addDesktop(page);
+    const d2 = await activeDesktopId(page);
+    expect(d2).not.toBe(d1);
+    expect(await focusedWhere(page)).toBe(`input:${d2}`);
+
+    // Switch and type in the same breath: nothing between the shortcut and the first key.
+    await page.keyboard.press('Control+1');
+    await page.keyboard.type('s1-sentinel');
+    expect(await focusedWhere(page)).toBe(`input:${d1}`);
+    await expectSentinelOnlyIn(page, d1, 's1-sentinel');
+
+    await page.keyboard.press('Control+2');
+    await page.keyboard.type('s2-sentinel');
+    expect(await focusedWhere(page)).toBe(`input:${d2}`);
+    await expectSentinelOnlyIn(page, d2, 's2-sentinel');
+    await expect.poll(async () => (await inputValues(page))[d1]).toBe('s1-sentinel');
+  });
+
+  test('returns to the terminal it was in, not the input', async ({ localPage: page }) => {
+    const d1 = await activeDesktopId(page);
+    await addDesktop(page);
+    const d2 = await activeDesktopId(page);
+    await startMockTui(page);
+    await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d2}`);
+
+    await tabs(page).nth(0).click();
+    await expect.poll(() => focusedWhere(page)).toBe(`input:${d1}`);
+    await tabs(page).nth(1).click();
+    await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d2}`);
+
+    await page.keyboard.type('back-sentinel\n');
+    await expect.poll(() => readXtermContent(page), { timeout: 10_000 }).toContain('STDIN:back-sentinel');
+    await expectNoSentinelInInputs(page, 'back-sentinel');
+    await page.keyboard.type('exit\n');
+  });
+
+  test('closing a tab lands on its neighbour\'s input, never the body', async ({ localPage: page }) => {
+    await addDesktop(page);
+    await page.keyboard.press('Control+w');
+    await expect(tabs(page)).toHaveCount(1, { timeout: 10_000 });
+    const d1 = await activeDesktopId(page);
+    await expect.poll(() => focusedWhere(page)).toBe(`input:${d1}`);
+    await page.keyboard.type('after-close');
+    await expectSentinelOnlyIn(page, d1, 'after-close');
+  });
+});
+
+test.describe('b. processes the user starts', () => {
+  test('an interactive PTY takes the keyboard with what was typed ahead; on exit it comes back', async ({ localPage: page }) => {
+    const d1 = await activeDesktopId(page);
+    await startMockTui(page, 'ahead-sentinel');
+    await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d1}`);
+    await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('STDIN:ahead-sentinel');
+    await expectNoSentinelInInputs(page, 'ahead-sentinel');
+
+    await page.keyboard.type('exit\n');
+    await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`input:${d1}`);
+    await page.keyboard.type('after-exit');
+    await expectSentinelOnlyIn(page, d1, 'after-exit');
+  });
+
+  test('a command that opens no terminal leaves the keyboard in the input', async ({ localPage: page }) => {
+    const d1 = await activeDesktopId(page);
+    await runCommand(page, 'Write-Output "plain"');
+    expect(await focusedWhere(page)).toBe(`input:${d1}`);
+    await page.keyboard.type('still-here');
+    await expectSentinelOnlyIn(page, d1, 'still-here');
+  });
+
+  test('a PTY the user started, then left for another desktop, does not pull them back', async ({ localPage: page }) => {
+    const d1 = await activeDesktopId(page);
+    await addDesktop(page);
+    const d2 = await activeDesktopId(page);
+    await page.keyboard.press('Control+1');
+    await textarea(page).fill(`node "${MOCK_TUI}"`);
+    await textarea(page).press('Enter');
+    await page.keyboard.press('Control+2');
+    await page.keyboard.type('elsewhere');
+    // Long enough for the PTY on d1 to have bound.
+    await page.waitForTimeout(3_000);
+    expect(await focusedWhere(page)).toBe(`input:${d2}`);
+    await expectSentinelOnlyIn(page, d2, 'elsewhere');
+    void d1;
+  });
+});
+
+test.describe('b. over SSH', () => {
+  test('keys typed before the remote PTY binds reach it; exit hands back the input', async ({ browser }) => {
+    test.setTimeout(240_000);
+    test.skip(!(await checkSshFixture()), 'SSH fixture not running');
+    test.skip(!(await checkWorkspaceServer()), 'Workspace server not deployed in SSH fixture');
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+      await waitForSession(page, `/?auto-session=${encodeURIComponent('workspace://testuser@beagle-test-ssh-ed25519')}`);
+      const d = await activeDesktopId(page);
+      await textarea(page).fill('/x bash');
+      await textarea(page).press('Enter');
+      await page.keyboard.type('echo SSH$((40+2))\n');
+      await expect.poll(() => readXtermContent(page), { timeout: 60_000 }).toContain('SSH42');
+      await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d}`);
+      await expectNoSentinelInInputs(page, 'SSH$((40+2))');
+      await page.keyboard.type('exit\n');
+      await expect.poll(() => focusedWhere(page), { timeout: 30_000 }).toBe(`input:${d}`);
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+test.describe('c. nothing the user did not start takes the keyboard', () => {
+  test('an agent opens an editor and a viewer while the user types', async ({ localPage: page }) => {
+    test.skip(!!cliUnavailable, cliUnavailable);
+    const d1 = await activeDesktopId(page);
+    const file = path.join(os.tmpdir(), `focus-spec-${Date.now()}.txt`);
+    fs.writeFileSync(file, 'one\ntwo\nthree\n');
+    await textarea(page).click();
+    const typed = 'typing-through-the-agent';
+    await Promise.all([
+      page.keyboard.type(typed, { delay: 60 }),
+      (async () => {
+        await ctlAsync('editor', 'open', file, '--line', '2');
+        await ctlAsync('viewer', 'open', file);
+      })(),
+    ]);
+    await expect(page.locator('.desktop-content:not(.hidden) .file-editor')).toBeVisible({ timeout: 10_000 });
+    expect(await focusedWhere(page)).toBe(`input:${d1}`);
+    await expectSentinelOnlyIn(page, d1, typed);
+  });
+
+  test('an agent splits the window while the user types', async ({ localPage: page }) => {
+    test.skip(!!cliUnavailable, cliUnavailable);
+    const d1 = await activeDesktopId(page);
+    await page.keyboard.press('Shift+Alt+N');
+    const auto = page.locator('.autocomplete-input');
+    await expect(auto).toBeVisible({ timeout: 5_000 });
+    await auto.fill('local');
+    await auto.press('Enter');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    await textarea(page).click();
+    const typed = 'typing-through-the-split';
+    const ids: string[] = await page.evaluate(async () => {
+      const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+        desktopStore: { activeDesktop?: { processes: { id: string }[] } };
+      };
+      return (m.desktopStore.activeDesktop?.processes ?? []).map((p) => p.id);
+    });
+    await Promise.all([page.keyboard.type(typed, { delay: 60 }), ctlAsync('term', 'split', ids[0])]);
+    await expect(page.locator('.desktop-content:not(.hidden) [data-testid="pane-split"]')).toBeVisible({ timeout: 10_000 });
+    expect(await focusedWhere(page)).toMatch(new RegExp(`^input:${d1}$`));
+    const values = Object.values(await inputValues(page)).join('|');
+    expect(values).toContain(typed);
+    await ctlAsync('term', 'split', '--off');
+  });
+});
+
+test.describe('d. overlays the user opens', () => {
+  test('a viewer takes focus on open, and Esc returns it to the input it came from', async ({ localPage: page }) => {
+    const d1 = await activeDesktopId(page);
+    const file = path.join(os.tmpdir(), `focus-view-${Date.now()}.txt`).replace(/\\/g, '/');
+    fs.writeFileSync(file, 'viewer body\n');
+    await textarea(page).fill(`/view ${file}`);
+    await textarea(page).press('Enter');
+    await expect(page.locator('.desktop-content:not(.hidden) .viewer-overlay')).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => focusedWhere(page)).toBe(`overlay:${d1}`);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.desktop-content:not(.hidden) .viewer-overlay')).toHaveCount(0, { timeout: 5_000 });
+    await expect.poll(() => focusedWhere(page)).toBe(`input:${d1}`);
+    await page.keyboard.type('after-viewer');
+    await expectSentinelOnlyIn(page, d1, 'after-viewer');
+  });
+});
+
+test.describe('f/g. reload and window refocus', () => {
+  test('a reload lands once on the active desktop\'s input and stays there', async ({ localPage: page }) => {
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    await page.evaluate(() => {
+      (window as unknown as { __focusMoves: string[] }).__focusMoves = [];
+      window.addEventListener('focusin', (e) => {
+        const t = e.target as HTMLElement;
+        (window as unknown as { __focusMoves: string[] }).__focusMoves.push(`${t.tagName}.${String(t.className).split(' ')[0]}`);
+      }, true);
+    });
+    const d = await activeDesktopId(page);
+    await expect.poll(() => focusedWhere(page), { timeout: 10_000 }).toBe(`input:${d}`);
+    // Settled: nothing moves it in the next seconds of restore traffic.
+    await page.waitForTimeout(3_000);
+    const moves = await page.evaluate(() => (window as unknown as { __focusMoves: string[] }).__focusMoves);
+    expect(moves.filter((m) => !m.startsWith('TEXTAREA')), `focus moved during restore: ${moves.join(', ')}`).toEqual([]);
+    expect(await focusedWhere(page)).toBe(`input:${d}`);
+  });
+
+  test('regaining window focus returns to the remembered element', async ({ localPage: page }) => {
+    const d = await activeDesktopId(page);
+    await textarea(page).click();
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      window.dispatchEvent(new FocusEvent('blur'));
+      window.dispatchEvent(new FocusEvent('focus'));
+    });
+    await expect.poll(() => focusedWhere(page)).toBe(`input:${d}`);
+    await page.keyboard.type('refocus');
+    await expectSentinelOnlyIn(page, d, 'refocus');
+  });
+});

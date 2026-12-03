@@ -14,6 +14,13 @@
 /** Marks a desktop's center root (Terminal.svelte), valued with the desktop id. */
 export const CENTER_ROOT_ATTR = 'data-center-root';
 
+/**
+ * Marks a desktop's whole content (App.svelte's `.desktop-content`), valued with the desktop id.
+ * Wider than the center: the editor, viewer and chat layers of a desktop live here too, and focus
+ * in any of them is "on that desktop" for the per-desktop memory.
+ */
+export const DESKTOP_ATTR = 'data-desktop-id';
+
 /** What the front of a center wants focused. */
 export type CenterFocusSpec =
   /** A PowerShell console's command input. */
@@ -78,14 +85,71 @@ function hiddenByAncestor(el: Element): boolean {
   return el.closest('[hidden], [aria-hidden="true"], .desktop-content.hidden, .overlay-layer.hidden') !== null;
 }
 
+const MODAL_SELECTOR = '[aria-modal="true"], dialog[open], [role="alertdialog"]';
+
+/** The desktop whose content holds `el` (its `data-desktop-id`), if any. */
+export function desktopOf(el: Element | null | undefined): string | null {
+  if (!el || typeof (el as Element).closest !== 'function') return null;
+  return (el as Element).closest(`[${DESKTOP_ATTR}]`)?.getAttribute(DESKTOP_ATTR) ?? null;
+}
+
+/**
+ * Whether `el` can take focus where it stands: in the document, not inside a hidden desktop or
+ * layer, not in a parked (display:none) execution slot, not disabled. A focus() on anything else
+ * either does nothing or puts the keyboard somewhere the user cannot see.
+ */
+export function canTakeFocus(el: Element | null | undefined): el is HTMLElement {
+  if (!(el instanceof HTMLElement) || !el.isConnected) return false;
+  if (hiddenByAncestor(el) || !inFront(el)) return false;
+  return !(el as HTMLButtonElement).disabled;
+}
+
+/**
+ * Focus is in a place the user cannot type into any more: nowhere (the body), or an element a
+ * desktop switch or a parked slot has hidden. The browser moves focus off a hidden element only
+ * at its next style pass, so for a moment `activeElement` still names it — a key pressed then
+ * would land in a desktop that is no longer on screen.
+ */
+export function focusIsLost(active: Element | null | undefined, doc: Document = document): boolean {
+  if (focusIsIdle(active, doc)) return true;
+  return active instanceof Element && (hiddenByAncestor(active) || !inFront(active));
+}
+
+/**
+ * A place the user types into: a text field, an editor, a terminal. Something that appears on its
+ * own (a consent question, a chat an agent opened) must not take the keyboard from one of these —
+ * the next keystroke the user meant for their terminal would answer it instead.
+ */
+export function isTypingTarget(el: Element | null | undefined): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.closest('.xterm')) return true;
+  if (el.isContentEditable || el.closest('.cm-editor')) return true;
+  if (el instanceof HTMLTextAreaElement) return !el.readOnly && !el.disabled;
+  if (el instanceof HTMLInputElement) {
+    return !el.readOnly && !el.disabled && !NON_TEXT_INPUTS.has(el.type);
+  }
+  return false;
+}
+
+const NON_TEXT_INPUTS = new Set([
+  'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit',
+]);
+
+/** The modal dialog holding `el`, if any. */
+export function modalOf(el: Element | null | undefined): Element | null {
+  if (!el || typeof (el as Element).closest !== 'function') return null;
+  return (el as Element).closest(MODAL_SELECTOR);
+}
+
 /**
  * A dialog is up that owns the keyboard (Settings, Go To, a credential prompt, a confirm). The
  * center never takes focus out from under one; its request waits for the dialog to close.
  */
-export function modalOpen(doc: Document = document): boolean {
-  const candidates = doc.querySelectorAll('[aria-modal="true"], dialog[open], [role="alertdialog"]');
+export function modalOpen(doc: Document = document, ignore?: (dialog: Element) => boolean): boolean {
+  const candidates = doc.querySelectorAll(MODAL_SELECTOR);
   for (const el of Array.from(candidates)) {
     if (!el.isConnected || hiddenByAncestor(el)) continue;
+    if (ignore?.(el)) continue;
     return true;
   }
   return false;

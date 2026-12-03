@@ -69,6 +69,7 @@
   import { themeStore } from '$lib/theme/theme.svelte';
   import { typographyStore } from '$lib/theme/typography.svelte';
   import { isInlinePtyExitWatched, publishInlinePtyExited } from '$lib/stores/inline-pty-exits';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
 
   interface Props {
     command?: string;
@@ -81,6 +82,8 @@
     cwd?: string;
     /** "Start again": the daemon spawns the request it kept under this id; command/args/cwd only label it. */
     respawnOf?: string;
+    /** Attached, but a program the user's own command started (`sm:terminal`): may take the keyboard. */
+    fromCommand?: boolean;
     executionId: string;
     isFullscreen?: boolean;
     completed?: boolean;
@@ -94,7 +97,7 @@
 
   let {
     command, args = [], host: _host, psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd, respawnOf,
-    executionId: _executionId, isFullscreen = false, completed = false,
+    fromCommand = false, executionId: _executionId, isFullscreen = false, completed = false,
     refreshToken = 0,
     onSessionCreated, onSessionExited, onFocus, onBlur
   }: Props = $props();
@@ -736,6 +739,9 @@
     /** The bound-but-blank resync (RESYNC_UNPAINTED_MS), cleared on teardown. */
     let unpaintedResyncId: ReturnType<typeof setTimeout> | null = null;
 
+    /** Keys the focus owner held while this terminal was on its way (center-focus typeahead). */
+    let unregisterTypeSink: (() => void) | null = null;
+
     const teardown = () => {
       destroyed = true;
       estimateRefit?.dispose();
@@ -766,6 +772,8 @@
       unsubPageVisibility?.();
       outputFlow?.end();
       outputFlow = null;
+      unregisterTypeSink?.();
+      unregisterTypeSink = null;
       unsubProcessSpawned?.();
       unsubProcessExited?.();
       unsubProcessError?.();
@@ -895,11 +903,24 @@
       /** This block's own `process:attach`, so its refusal is told apart from another window's. */
       let attachCorrelationId: string | null = null;
       let ourSessionCreated = false;
+      /**
+       * Keys typed into the terminal before its process is bound — the spawn is still in flight,
+       * which on a WSL or SSH host is a round trip or more. They used to be dropped (onData had no
+       * process to send them to), so the first characters typed into a fresh `vim` vanished.
+       * Held here and sent, in order, the moment it binds.
+       */
+      let pendingInput = '';
+      const PENDING_INPUT_MAX = 64 * 1024;
 
       function handleSessionReady() {
         const newIgnoreUntil = Date.now() + 1500;
         if (newIgnoreUntil > ignoreResizeUntil) ignoreResizeUntil = newIgnoreUntil;
         setupResizeObserver();
+        if (pendingInput && processId && !exited) {
+          const held = pendingInput;
+          pendingInput = '';
+          processStore.sendInput(processId, held, answeringManager ?? sessionManagerId);
+        }
       }
 
       /** This stream's flow-control acks, made on first use once the process id is known. */
@@ -953,6 +974,8 @@
       }
 
       function handleExit(exitCode: number) {
+        // The program is gone: if it had the keyboard, the command input of its pane takes it back.
+        if (containerRef && !exited) centerFocus.handBack(containerRef);
         // What the gate holds is the program's last words: written before the flow ends. A hidden
         // terminal that overflowed has no screen left to resync from, so it says what it skipped.
         if (outputGate?.end()) writeNotice('\x1b[90m[output while hidden was skipped]\x1b[0m');
@@ -1271,6 +1294,10 @@
 
       pty.terminal.onData((data: string) => {
         if (exited) return;
+        if (!processId) {
+          if (pendingInput.length + data.length <= PENDING_INPUT_MAX) pendingInput += data;
+          return;
+        }
         if (processId) {
           // Stamp before the send so "fe.pty.echo" covers the whole round trip the user
           // feels: serialize → socket → backend → transport → shell → echo back → paint.
@@ -1282,10 +1309,26 @@
         }
       });
 
-      if (!attachSessionId) {
-        focused = true;
-        pty.terminal.focus();
-        onFocus?.();
+      // Typed-ahead keys the focus owner held for this terminal go to its program.
+      if (containerRef) {
+        unregisterTypeSink = centerFocus.registerTypeSink(containerRef, (data) => {
+          if (!exited) pty?.terminal.input(data, true);
+        });
+      }
+
+      // A terminal the user just started takes the keyboard — through the focus owner, which
+      // refuses when the user has moved on since submitting, the desktop is not on screen, or the
+      // block is only re-attaching (a restore, a tmux pane, a reconnect). It used to focus itself
+      // unconditionally on every fresh spawn, up to 30s after the submit if the route waited.
+      if ((!attachSessionId || fromCommand) && containerRef) {
+        const claim = centerFocus.claimSpawn(containerRef, { spawned: !attachSessionId });
+        if (claim.granted) {
+          focused = true;
+          pty.terminal.focus();
+          onFocus?.();
+          // What the user typed into the command input after submitting was meant for this program.
+          if (claim.typeahead) pty.terminal.input(claim.typeahead, true);
+        }
       }
     }
 

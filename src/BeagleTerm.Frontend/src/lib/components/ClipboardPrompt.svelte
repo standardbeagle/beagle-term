@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { clipboardPrompt } from '$lib/stores/clipboard-prompt.svelte';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
 
   const req = $derived(clipboardPrompt.current);
   let denyButton: HTMLButtonElement | undefined = $state();
@@ -24,9 +25,15 @@
     };
   });
 
-  // Deny holds focus, so a stray Enter or space refuses rather than grants.
+  // Deny holds focus, so a stray Enter or space refuses rather than grants — and only when the
+  // user is not typing: the program asking is usually the one in the terminal they are typing
+  // into, and every keystroke after the question appeared would have gone to the prompt
+  // (center-focus claimDialog). Escape answers it from anywhere (above).
   $effect(() => {
-    if (req) denyButton?.focus();
+    if (!req || !denyButton) return;
+    const asked = denyButton;
+    untrack(() => centerFocus.claimDialog(asked));
+    return () => centerFocus.releaseDialog(asked);
   });
 </script>
 

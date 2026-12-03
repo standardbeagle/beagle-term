@@ -1,0 +1,403 @@
+// @vitest-environment happy-dom
+/**
+ * The focus contract (docs/features/focus.md), rule by rule, against the one owner.
+ * center-focus.svelte.test.ts covers the request/serve cycle itself; this file covers what the
+ * contract adds to it: per-desktop memory, user vs automatic focus, spawned terminals, dialogs
+ * that appear on their own, layers the user opens, a capture's quiet switch, and typed-ahead keys.
+ */
+import { describe, it, expect, vi, afterEach } from 'vitest';
+
+// Client reactivity: the server build's $effect never runs, and serveCenterFocus is an effect.
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+import { flushSync } from 'svelte';
+import { createCenterFocus, serveCenterFocus, type CenterFocus } from './center-focus.svelte';
+import { focusIsLost, isTypingTarget, type CenterFocusSpec } from '$lib/utils/center-focus';
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, parent?: Element) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  parent?.appendChild(e);
+  return e;
+}
+
+/** A desktop as App.svelte renders it: `.desktop-content[data-desktop-id]` around its center. */
+function desktop(id: string, hidden = false) {
+  const content = el('div', { class: hidden ? 'desktop-content hidden' : 'desktop-content', 'data-desktop-id': id }, document.body);
+  const root = el('div', { class: 'terminal', 'data-center-root': id }, content);
+  const out = el('div', { class: 'output-container' }, root);
+  const slot = el('div', { class: 'command-input-slot' }, root);
+  const input = el('textarea', { class: 'command-input' }, slot);
+  return { content, root, out, input };
+}
+
+function block(out: Element, executionId: string) {
+  const slot = el('div', { class: 'exec-slot' }, out);
+  const b = el('div', { 'data-execution-id': executionId }, slot);
+  const header = el('div', { 'data-block-header': '', tabindex: '0' }, b);
+  const container = el('div', { class: 'pty-container' }, b);
+  const xterm = el('div', { class: 'xterm' }, container);
+  const helper = el('textarea', { class: 'xterm-helper-textarea' }, xterm);
+  return { block: b, header, container, helper };
+}
+
+function hide(content: HTMLElement, hidden: boolean) {
+  content.classList.toggle('hidden', hidden);
+}
+
+function key(k: string, init: KeyboardEventInit = {}) {
+  const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init });
+  (document.activeElement ?? document.body).dispatchEvent(e);
+  return e;
+}
+
+const disposers: (() => void)[] = [];
+afterEach(() => {
+  while (disposers.length) disposers.pop()!();
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  document.body.innerHTML = '';
+});
+
+function install(store: CenterFocus) {
+  disposers.push(store.install(window));
+}
+
+function serve(store: CenterFocus, id: string, spec: () => CenterFocusSpec, active: () => boolean) {
+  const root = () => document.querySelector(`[data-center-root="${id}"]`);
+  disposers.push($effect.root(() => {
+    serveCenterFocus({ desktopId: () => id, isActive: active, root, spec }, store);
+  }));
+}
+
+async function until(cond: () => boolean, ms = 1500): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+describe('typing targets and lost focus', () => {
+  it('a field, an editor and a terminal are typed into; a button or checkbox is not', () => {
+    expect(isTypingTarget(el('input', { type: 'text' }, document.body))).toBe(true);
+    expect(isTypingTarget(el('textarea', {}, document.body))).toBe(true);
+    const xterm = el('div', { class: 'xterm' }, document.body);
+    expect(isTypingTarget(el('textarea', {}, xterm))).toBe(true);
+    expect(isTypingTarget(el('button', {}, document.body))).toBe(false);
+    expect(isTypingTarget(el('input', { type: 'checkbox' }, document.body))).toBe(false);
+    expect(isTypingTarget(el('textarea', { readonly: '' }, document.body))).toBe(false);
+  });
+
+  it('focus on a hidden desktop is as lost as focus on nothing', () => {
+    const d = desktop('d1');
+    d.input.focus();
+    expect(focusIsLost(document.activeElement)).toBe(false);
+    hide(d.content, true);
+    expect(focusIsLost(document.activeElement)).toBe(true);
+    d.input.blur();
+    expect(focusIsLost(document.activeElement)).toBe(true);
+  });
+});
+
+describe('rule a: switching desktops returns to where focus last was', () => {
+  it('a switch lands at once — no frame in which a key is lost — on the remembered element', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    const d2 = desktop('d2', true);
+    const b2 = block(d2.out, 'e2');
+    let active = $state('d2');
+    serve(store, 'd1', () => ({ kind: 'input' }), () => active === 'd1');
+    serve(store, 'd2', () => ({ kind: 'input' }), () => active === 'd2');
+    // The user was in a block header on d2 (not its command input).
+    hide(d2.content, false);
+    b2.header.focus();
+    hide(d2.content, true);
+    store.noteActiveDesktop('d2');
+    store.noteActiveDesktop('d1');
+    d1.input.focus();
+    // Back to d2, synchronously as the switch is noted.
+    hide(d1.content, true);
+    hide(d2.content, false);
+    active = 'd2';
+    flushSync();
+    store.noteActiveDesktop('d2');
+    expect(document.activeElement).toBe(b2.header);
+    // And to d1: its command input, where it was.
+    hide(d2.content, true);
+    hide(d1.content, false);
+    active = 'd1';
+    flushSync();
+    store.noteActiveDesktop('d1');
+    expect(document.activeElement).toBe(d1.input);
+  });
+
+  it('a remembered element that is gone falls back to the front\'s input', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    const d2 = desktop('d2');
+    const b2 = block(d2.out, 'e2');
+    serve(store, 'd2', () => ({ kind: 'input' }), () => true);
+    b2.header.focus();
+    b2.block.parentElement!.remove();
+    store.noteActiveDesktop('d1');
+    d1.input.focus();
+    store.noteActiveDesktop('d2');
+    expect(document.activeElement).toBe(d2.input);
+  });
+
+  it('focus in the desktop being left, outside its center (its editor), still follows the switch', () => {
+    const store = createCenterFocus();
+    const d1 = desktop('d1');
+    const editor = el('div', { class: 'cm-editor', tabindex: '0' }, d1.content);
+    store.noteActiveDesktop('d1');
+    editor.focus();
+    store.noteActiveDesktop('d2');
+    expect(store.current?.desktopId).toBe('d2');
+  });
+});
+
+describe('rules b/c: automatic focus never takes the keyboard from the user', () => {
+  it('an offer lands only from nowhere, or from inside what ended', () => {
+    const store = createCenterFocus();
+    const d1 = desktop('d1');
+    const b = block(d1.out, 'e1');
+    const field = el('input', { type: 'text' }, document.body);
+    field.focus();
+    expect(store.offer('d1')).toBeNull();
+    b.helper.focus();
+    expect(store.offer('d1')).toBeNull(); // another terminal is somewhere the user types
+    expect(store.offer('d1', { within: b.container })).not.toBeNull(); // the one that exited
+    store.reset();
+    b.helper.blur();
+    expect(store.offer('d1')).not.toBeNull();
+  });
+
+  it('unlessTyping: from a button (the one that made the desktop), never from a field or a modal', () => {
+    const store = createCenterFocus();
+    desktop('d1');
+    const button = el('button', {}, document.body);
+    button.focus();
+    expect(store.offer('d1')).toBeNull();
+    expect(store.offer('d1', { unlessTyping: true })).not.toBeNull();
+    store.reset();
+    const rename = el('input', { type: 'text', class: 'tab-rename-input' }, document.body);
+    rename.focus();
+    expect(store.offer('d1', { unlessTyping: true })).toBeNull();
+    const dialog = el('div', { role: 'dialog', 'aria-modal': 'true' }, document.body);
+    el('button', {}, dialog).focus();
+    expect(store.offer('d1', { unlessTyping: true })).toBeNull();
+  });
+
+  it('an offer never displaces the user\'s own request', () => {
+    const store = createCenterFocus();
+    const req = store.request('d2');
+    expect(store.offer('d1')).toBeNull();
+    expect(store.current?.seq).toBe(req?.seq);
+  });
+
+  it('an exited terminal hands the keyboard to the command input, not to itself', async () => {
+    const store = createCenterFocus();
+    const d1 = desktop('d1');
+    const b = block(d1.out, 'e1');
+    // The front still names the dead terminal until the store catches up.
+    serve(store, 'd1', () => ({ kind: 'xterm', executionId: 'e1' }), () => true);
+    b.helper.focus();
+    store.handBack(b.container);
+    flushSync();
+    await until(() => document.activeElement === d1.input);
+  });
+
+  it('when the front changes and focus was left nowhere (a pane closed), the center offers itself', async () => {
+    const store = createCenterFocus();
+    const d1 = desktop('d1');
+    let spec = $state<CenterFocusSpec>({ kind: 'xterm', executionId: 'gone' });
+    const field = el('input', { type: 'text' }, document.body);
+    field.focus();
+    serve(store, 'd1', () => spec, () => true);
+    flushSync();
+    expect(document.activeElement).toBe(field); // the user's field: left alone
+    field.blur(); // the element holding focus went away: focus is left on the body
+    spec = { kind: 'input' };
+    flushSync();
+    await until(() => document.activeElement === d1.input);
+  });
+});
+
+describe('rule b: a terminal the user started', () => {
+  it('takes the keyboard once, with what was typed into the input since the submit', () => {
+    const store = createCenterFocus();
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    d1.input.value = ':q';
+    const b = block(d1.out, 'e1');
+    const claim = store.claimSpawn(b.container, { spawned: true });
+    expect(claim).toEqual({ granted: true, typeahead: ':q' });
+    expect(d1.input.value).toBe('');
+    // Once: the next block on that desktop has no submit behind it.
+    const other = block(d1.out, 'e2');
+    expect(store.claimSpawn(other.container).granted).toBe(false);
+  });
+
+  it('is refused when the user moved on since the submit, or the desktop is not on screen', () => {
+    const store = createCenterFocus();
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    el('input', { type: 'text' }, document.body).focus();
+    expect(store.claimSpawn(block(d1.out, 'e1').container, { spawned: true }).granted).toBe(false);
+
+    d1.input.focus();
+    store.noteSubmit('d1');
+    hide(d1.content, true);
+    expect(store.claimSpawn(block(d1.out, 'e2').container, { spawned: true }).granted).toBe(false);
+  });
+
+  it('an attached block with no submit behind it (restore, a tmux pane) never takes it', () => {
+    const store = createCenterFocus();
+    const d1 = desktop('d1');
+    expect(store.claimSpawn(block(d1.out, 'e1').container).granted).toBe(false);
+    // A spawn with no submit (its own "Start again") may, from inside its block or from nowhere.
+    const b = block(d1.out, 'e2');
+    b.header.focus();
+    expect(store.claimSpawn(b.container, { spawned: true }).granted).toBe(true);
+    el('input', { type: 'text' }, document.body).focus();
+    expect(store.claimSpawn(block(d1.out, 'e3').container, { spawned: true }).granted).toBe(false);
+  });
+});
+
+describe('rule c: dialogs that appear on their own', () => {
+  it('defer while the user is typing, and come forward on request', () => {
+    const store = createCenterFocus();
+    const d1 = desktop('d1');
+    d1.input.focus();
+    const dialog = el('div', { role: 'alertdialog', 'aria-modal': 'true' }, document.body);
+    const deny = el('button', {}, dialog);
+    expect(store.claimDialog(deny)).toBe(false);
+    expect(document.activeElement).toBe(d1.input);
+    expect(store.takeDeferredDialog()).toBe(true);
+    expect(document.activeElement).toBe(deny);
+  });
+
+  it('take focus from nowhere or from a button', () => {
+    const store = createCenterFocus();
+    const dialog = el('div', { role: 'dialog', 'aria-modal': 'true' }, document.body);
+    const ok = el('button', {}, dialog);
+    expect(store.claimDialog(ok)).toBe(true);
+    expect(document.activeElement).toBe(ok);
+  });
+
+  it('a deferred dialog does not hold up a desktop switch', async () => {
+    const store = createCenterFocus();
+    const d1 = desktop('d1');
+    const d2 = desktop('d2');
+    serve(store, 'd2', () => ({ kind: 'input' }), () => true);
+    d1.input.focus();
+    const dialog = el('div', { role: 'alertdialog', 'aria-modal': 'true' }, document.body);
+    store.claimDialog(el('button', {}, dialog));
+    store.request('d2');
+    flushSync();
+    await until(() => document.activeElement === d2.input);
+  });
+});
+
+describe('rule d: layers the user opens take the keyboard; others do not', () => {
+  it('a user open is claimed once; a restore or an agent\'s open is not', () => {
+    const store = createCenterFocus();
+    const d1 = desktop('d1');
+    const layer = el('div', { class: 'overlay-layer viewer-layer' }, d1.content);
+    const body = el('div', { tabindex: '0' }, layer);
+    d1.input.focus();
+    store.noteOpen('d1', 'viewer');
+    expect(store.claimOpen(body, 'viewer')).toBe(true);
+    expect(store.claimOpen(body, 'viewer')).toBe(false);
+    store.noteOpen('d1', 'viewer', false);
+    expect(store.claimOpen(body, 'viewer')).toBe(false);
+  });
+
+  it('is refused when the user is typing somewhere else by the time it mounts', () => {
+    const store = createCenterFocus();
+    const d1 = desktop('d1');
+    const layer = el('div', {}, d1.content);
+    d1.input.focus();
+    store.noteOpen('d1', 'editor');
+    const b = block(d1.out, 'e1');
+    b.helper.focus();
+    expect(store.claimOpen(layer, 'editor')).toBe(false);
+  });
+});
+
+describe('rule h: keys typed while focus is on its way are not lost', () => {
+  it('are held while a request waits, and typed into the target when it lands', async () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    let mounted = $state(false);
+    serve(store, 'd1', () => (mounted ? { kind: 'input' } : { kind: 'xterm', executionId: 'later' }), () => true);
+    store.request('d1');
+    flushSync();
+    for (const k of ['l', 's']) expect(key(k).defaultPrevented).toBe(true);
+    expect(key('a', { ctrlKey: true }).defaultPrevented).toBe(false); // a shortcut is not text
+    mounted = true;
+    flushSync();
+    await until(() => document.activeElement === d1.input);
+    expect(d1.input.value).toBe('ls');
+  });
+
+  it('go to a terminal through its sink, Enter as \\r', async () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    const b = block(d1.out, 'e1');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    let ready = $state(false);
+    serve(store, 'd1', () => ({ kind: 'xterm', executionId: ready ? 'e1' : 'nope' }), () => true);
+    store.request('d1');
+    flushSync();
+    key('i'); key('x'); key('Enter');
+    ready = true;
+    flushSync();
+    await until(() => typed.length > 0);
+    expect(typed.join('')).toBe('ix\r');
+    expect(document.activeElement).toBe(b.helper);
+  });
+
+  it('a capture\'s quiet switch keeps the user\'s place and keys for the desktop they are on', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    const d2 = desktop('d2', true);
+    let active = $state('d1');
+    serve(store, 'd1', () => ({ kind: 'input' }), () => active === 'd1');
+    serve(store, 'd2', () => ({ kind: 'input' }), () => active === 'd2');
+    store.noteActiveDesktop('d1');
+    d1.input.focus();
+    // window.show d2 for a screenshot.
+    store.noteQuietSwitch('d2');
+    hide(d1.content, true);
+    hide(d2.content, false);
+    active = 'd2';
+    flushSync();
+    store.noteActiveDesktop('d2');
+    expect(document.activeElement).not.toBe(d2.input);
+    key('h'); key('i');
+    // And back.
+    hide(d2.content, true);
+    hide(d1.content, false);
+    active = 'd1';
+    flushSync();
+    store.noteActiveDesktop('d1');
+    expect(document.activeElement).toBe(d1.input);
+    expect(d1.input.value).toBe('hi');
+    expect(d2.input.value).toBe('');
+  });
+});

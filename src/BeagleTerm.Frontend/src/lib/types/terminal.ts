@@ -306,6 +306,12 @@ export type TerminalOutput =
        */
       startAgain?: { respawnId: string } }
   | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; cwd?: string; sessionManagerId?: string;
+      /**
+       * A program the user's own running command started (`sm:terminal`: the htop of `clear && htop`),
+       * attached rather than spawned. Like a spawn, it may take the keyboard (center-focus claimSpawn);
+       * an attach for any other reason (restore, re-attach, a tmux pane) never does. Never persisted.
+       */
+      fromCommand?: boolean;
       /** Spawn the request the daemon kept under this id (a "Start again"), not command/args/cwd, which only label it. */
       respawnOf?: string;
       /** The repository `cwd` is in, as the daemon read it at the spawn (its reply's `repo`). In memory only. */

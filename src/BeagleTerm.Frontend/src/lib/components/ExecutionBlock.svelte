@@ -285,6 +285,7 @@
             sessionManagerId={group.sessionManagerId}
             cwd={group.cwd}
             respawnOf={group.respawnOf}
+            fromCommand={group.fromCommand}
             executionId={execution.id}
             isFullscreen={filled}
             {refreshToken}

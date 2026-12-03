@@ -199,6 +199,9 @@
    * rail's pulse takes, so the shortcut, the pulse and the Inbox count cannot disagree.
    */
   async function jumpToBlocked() {
+    // A question that appeared while the user was typing waited for them (center-focus claimDialog):
+    // this is them asking for it.
+    if (centerFocus.takeDeferredDialog()) return;
     const went = await sidebarRef?.goNextNeeding();
     if (went === false && inboxStore().eligible.length === 0) {
       notificationStore.showToast('Nothing needs you', 'Nothing is waiting on you on the desktops open here.', 'info');
@@ -356,7 +359,13 @@
           notificationStore.showToast('Nothing out of view', 'Nothing running in this pane has scrolled out of sight.', 'info');
         }
         break;
-      case 'pane:split': if (desktopStore.activeDesktopId) desktopStore.toggleSplit(desktopStore.activeDesktopId); break;
+      case 'pane:split':
+        if (desktopStore.activeDesktopId) {
+          desktopStore.toggleSplit(desktopStore.activeDesktopId);
+          // The user split it: the keyboard goes with the split (an agent's split does not ask).
+          centerFocus.request(desktopStore.activeDesktopId);
+        }
+        break;
       case 'desktop:kill-all': desktopStore.killAllProcesses(); break;
       case 'sidebar:toggle-collapse': sidebarRef?.toggleCollapse(); break;
       case 'command:focus': terminalRef?.focusInput(); break;
@@ -392,11 +401,12 @@
    * next. A desktop with no command input yet (the connection picker) still takes focus OUT of
    * the rail, so the global keys (Ctrl+Up/Down, Ctrl+W) mean what they did before a click.
    */
-  function focusWork() {
+  function focusWork(opts: { restore?: boolean } = {}) {
     railStore.rememberReturn(null);
     // The center takes it once the opened desktop's front is mounted (a chat moved into its pane,
-    // a docked terminal's block re-attached) — whatever kind of process is in front.
-    centerFocus.request(desktopStore.activeDesktopId);
+    // a docked terminal's block re-attached) — whatever kind of process is in front. A desktop
+    // row (rather than one of its processes) goes back to where focus last was on it.
+    centerFocus.request(desktopStore.activeDesktopId, { restore: opts.restore === true });
     void tick().then(() => {
       if (sidebarRef?.hasRailFocus()) (document.activeElement as HTMLElement | null)?.blur();
     });
@@ -523,6 +533,9 @@
   onMount(() => {
     // A dialog that closes with nowhere to give focus back to hands it to the work (§3.6).
     setFocusTrapFallback(() => centerFocus.request(desktopStore.activeDesktopId));
+    // The focus owner's window listeners: what had focus on each desktop, and keys typed while a
+    // focus is still on its way (docs/features/focus.md).
+    const uninstallFocusOwner = centerFocus.install(window);
     // Per-host recovery state, before anything that recovers against a host subscribes.
     const stopHostRecovery = hostRecovery.init({ lookupManager: (id) => sessionManagerStore.getSessionManager(id) });
     // The user's names for their hosts: loaded before anything is named, saved on each rename.
@@ -540,7 +553,12 @@
     // The toast's and the drawer's "Go to source" — resolved where the source is now.
     notificationStore.setSourceFocus({
       resolve: (n) => desktopStore.resolveNotificationTarget(n),
-      focus: (target) => desktopStore.focusNotificationTarget(target)
+      // "Go to source" is the user asking to be shown it: the keyboard goes with them. It used to
+      // stay on the toast, which then closed, leaving focus on the body.
+      focus: (target) => {
+        desktopStore.focusNotificationTarget(target);
+        centerFocus.request(target.desktopId);
+      }
     });
     notificationStore.initialize();
     modelHistoryStore.initialize();
@@ -724,6 +742,7 @@
       window.removeEventListener('focus', handleWindowFocus);
       window.removeEventListener('blur', handleWindowBlur);
       document.removeEventListener('focusin', handleFocusIn);
+      uninstallFocusOwner();
       terminalAttention.stop();
       browserOpen.stop();
       uninstallLinks();
@@ -784,7 +803,7 @@
              another session's cwd — the wrong path, possibly the wrong host — and issue list/watch
              RPCs there. Until this session's own env arrives, show the placeholder instead. -->
         {@const ftRoot = environmentStore.getSessionInfo(fgProc?.sessionId)?.cwd}
-        <div class="desktop-content" class:hidden={!isActive}>
+        <div class="desktop-content" class:hidden={!isActive} data-desktop-id={desktop.id}>
           {#if showFileTree}
             <div class="filetree-panel">
               {#if ftSmId && ftRoot}

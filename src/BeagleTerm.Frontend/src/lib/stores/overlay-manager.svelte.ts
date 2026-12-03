@@ -56,7 +56,7 @@ const nullAiChatSession: AiChatSession = {
   isConnected: false, isProcessing: false, initialPromptSent: false, pendingStart: null, daemonRestarted: null,
   providerState: null, scrollTop: 0, agentCwd: null, totalCost: 0, stats: new AgentStats(),
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
-  providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {},
+  providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
   bridgeFailure: null,
   open: () => {}, close: () => {}, background: () => {}, foreground: () => {},
   // Epoch 0, not "now": this stand-in exists only while no desktop is active, and dating it to
@@ -81,8 +81,11 @@ export interface OverlayManager {
   /** Direct access to the overlayStates map (for iframe routing). */
   readonly overlayStates: Map<string, DesktopOverlayState>;
 
-  /** Handle a PTY request event from the terminal. */
-  handlePtyRequest(overlay: DesktopOverlayState, event: PtyRequestEvent): void;
+  /**
+   * Handle a PTY request event from the terminal. `focus: false` when nobody at the keyboard asked
+   * (an agent's `beaglectl chat open`): the chat opens without taking the keyboard.
+   */
+  handlePtyRequest(overlay: DesktopOverlayState, event: PtyRequestEvent, opts?: { focus?: boolean }): void;
 
   /** Close the editor overlay. */
   closeEditor(overlay: DesktopOverlayState): void;
@@ -106,6 +109,8 @@ export interface OverlayManager {
       line?: number; column?: number;
       /** Opened from inside the viewer (its folder view): closing the editor goes back to that viewer. */
       fromViewer?: boolean;
+      /** False when nobody at the keyboard asked (a restore, an agent): the editor does not take focus. */
+      focus?: boolean;
     }
   ): void;
 
@@ -116,6 +121,8 @@ export interface OverlayManager {
       ownerProcessId?: string | null; returnFocus?: Element | null;
       /** Opened from inside the viewer (its folder view, a document's link): closing goes back to what it showed. */
       fromViewer?: boolean;
+      /** False when nobody at the keyboard asked (a restore, an agent): the viewer does not take focus. */
+      focus?: boolean;
     }
   ): void;
 
@@ -397,11 +404,12 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       for (const restore of desktopStore.takePendingOverlayRestores(desktop.id)) {
         const overlay = overlayStates.get(desktop.id)!;
         if (restore.kind === 'editor') {
+          // Restored, not opened: the startup focus is the desktop's one target, not each layer.
           openEditor(overlay, restore.path, {
-            draft: restore.draft, ownerProcessId: restore.ownerProcessId ?? null, identity: restore.identity
+            draft: restore.draft, ownerProcessId: restore.ownerProcessId ?? null, identity: restore.identity, focus: false
           });
         } else {
-          openViewer(overlay, restore.path, { ownerProcessId: restore.ownerProcessId ?? null });
+          openViewer(overlay, restore.path, { ownerProcessId: restore.ownerProcessId ?? null, focus: false });
         }
       }
     }
@@ -508,14 +516,14 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     }
   });
 
-  function handlePtyRequest(overlay: DesktopOverlayState, event: PtyRequestEvent): void {
+  function handlePtyRequest(overlay: DesktopOverlayState, event: PtyRequestEvent, opts: { focus?: boolean } = {}): void {
     if (event.type === 'edit') {
       if (event.args.length > 0) {
         const desktop = desktopStore.desktops.find((d) => d.id === desktopIdFor(overlay));
         const owner = desktop?.processes.find((p) =>
           event.sessionManagerId ? p.sessionManagerId === event.sessionManagerId
             : event.psSessionId ? p.sessionId === event.psSessionId : p.id === desktop.foregroundProcessId);
-        openEditor(overlay, event.args[0], { ownerProcessId: owner?.id ?? null });
+        openEditor(overlay, event.args[0], { ownerProcessId: owner?.id ?? null, focus: opts.focus });
       }
     } else if (event.type === 'claude' || event.type === 'pilot' || event.type === 'acp') {
       // Always a NEW chat beside any already open of the kind — never `open()` on the one on
@@ -543,6 +551,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         }, { ownerProcessId });
       }
       linkNewChat(desktop?.id, overlay, slot);
+      // Typed `/claude` (or opened from a button): the new chat takes the keyboard when it mounts.
+      // A chat an agent opened does not — it shows, rings and waits.
+      if (opts.focus !== false) slot.session.requestFocus();
     }
   }
 
@@ -666,10 +677,11 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     overlay: DesktopOverlayState, filePath: string,
     opts: {
       draft?: string; ownerProcessId?: string | null; identity?: EditorFileIdentity; returnFocus?: Element | null;
-      line?: number; column?: number; fromViewer?: boolean;
+      line?: number; column?: number; fromViewer?: boolean; focus?: boolean;
     } = {}
   ): void {
     noteFocusReturn(overlay, 'editor', overlay.editingFilePath !== null, opts.returnFocus);
+    centerFocus.noteOpen(desktopIdFor(overlay), 'editor', opts.focus !== false);
     // From a viewer's folder view: the viewer gives way to the editor and comes back when it closes.
     if (opts.fromViewer && overlay.viewerFilePath !== null) {
       // the viewer's focus return is KEPT: the viewer comes back when the editor closes
@@ -743,9 +755,10 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    */
   function openViewer(
     overlay: DesktopOverlayState, filePath: string,
-    opts: { ownerProcessId?: string | null; returnFocus?: Element | null; fromViewer?: boolean } = {}
+    opts: { ownerProcessId?: string | null; returnFocus?: Element | null; fromViewer?: boolean; focus?: boolean } = {}
   ): void {
     noteFocusReturn(overlay, 'viewer', overlay.viewerFilePath !== null, opts.returnFocus);
+    centerFocus.noteOpen(desktopIdFor(overlay), 'viewer', opts.focus !== false);
     const desktopId = desktopIdFor(overlay);
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
     const ownerProcessId = opts.ownerProcessId !== undefined
@@ -806,6 +819,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     opts: { sessionManagerId?: string | null; ownerProcessId?: string | null; returnFocus?: Element | null } = {}
   ): void {
     noteFocusReturn(overlay, 'database', overlay.database !== null, opts.returnFocus);
+    centerFocus.noteOpen(desktopIdFor(overlay), 'database');
     const desktopId = desktopIdFor(overlay) ?? null;
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
     const foreground = desktop?.processes.find((p) => p.id === desktop.foregroundProcessId);

@@ -1506,10 +1506,10 @@ import type { Execution } from '$lib/types';
     if (fullscreenExecutionId === executionId) {
       fullscreenExecutionId = null;
     }
-    if (focusedPtyExecutionId === executionId) {
-      focusedPtyExecutionId = null;
-      commandInputRef?.focus();
-    }
+    // The keyboard goes back to the command input through the focus owner, which the block asked
+    // as it exited (center-focus handBack) — only if it still had it. Focusing here directly took
+    // it from wherever the user had gone since, on any desktop.
+    if (focusedPtyExecutionId === executionId) focusedPtyExecutionId = null;
   }
 
   // Debounced spinner: only show after 300ms to avoid flashing for fast commands

@@ -11,6 +11,8 @@
   import { hostLabelOf } from '$lib/utils/host-name';
   import { secretConsentStore, type SecretConsentAnswer, type SecretConsentQuestion } from '$lib/stores/secret-consent.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { untrack } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { processConnectionKey } from '$lib/stores/connection.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
@@ -44,9 +46,13 @@
 
   // Focus the middle choice — neither a standing grant nor a refusal — once per question. A store
   // request focuses "Don't store": Enter on a question that appeared mid-typing must not write the vault.
+  // And only when the user is not typing: an agent asks for a secret on its own schedule, and the
+  // next keystroke meant for a terminal would answer it (center-focus claimDialog).
   $effect(() => {
-    if (current?.kind === 'store') denyStoreRef?.focus();
-    else if (current) allowOnceRef?.focus();
+    const asked = current?.kind === 'store' ? denyStoreRef : current ? allowOnceRef : undefined;
+    if (!asked) return;
+    untrack(() => centerFocus.claimDialog(asked));
+    return () => centerFocus.releaseDialog(asked);
   });
 
   function answer(q: SecretConsentQuestion, a: SecretConsentAnswer) {

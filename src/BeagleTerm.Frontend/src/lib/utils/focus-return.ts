@@ -68,7 +68,15 @@ function isReturnable(el: Element | null): el is HTMLElement {
 export function captureFocusReturn(explicit?: Element | null): FocusReturn | null {
   if (typeof document === 'undefined') return null;
   const el = [explicit ?? null, origin, document.activeElement].find(isReturnable) ?? null;
-  if (!el) return null;
+  return el ? describeFocusTarget(el) : null;
+}
+
+/**
+ * Describe `el` so a rebuilt DOM can answer for it: the element itself, plus the execution block it
+ * lived in and its own stable key. Also what the per-desktop focus memory keeps
+ * (center-focus.svelte.ts).
+ */
+export function describeFocusTarget(el: HTMLElement): FocusReturn {
   let key: string | null = null;
   let keyAttr: FocusReturn['keyAttr'] = null;
   for (const attr of KEY_ATTRS) {

@@ -3,6 +3,8 @@
   import { REPLACE_ANSWER_NO, REPLACE_ANSWER_YES } from '$lib/stores/server-replace-prompt.svelte';
   import type { DesktopOnConnection } from '$lib/stores/connection.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { untrack } from 'svelte';
 
   interface Props {
     /** Every pending question. A restart asks once per host at about the same moment; one dialog shows them all. */
@@ -58,7 +60,11 @@
   // Focus the safe choice once: Replace ends live sessions, Keep does not. Not on every arrival — a
   // question landing mid-click must not move the focus under the user.
   $effect(() => {
-    keepRef?.focus();
+    if (!keepRef) return;
+    const asked = keepRef;
+    // Not from under the user's typing either (center-focus claimDialog).
+    untrack(() => centerFocus.claimDialog(asked));
+    return () => centerFocus.releaseDialog(asked);
   });
 
   function handleKeyDown(event: KeyboardEvent) {

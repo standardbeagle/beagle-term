@@ -142,6 +142,12 @@ export interface AiChatSession {
   readonly focusRequest: number;
   requestFocus(): void;
   /**
+   * The request {@link requestFocus} made, once: where focus was when it was made, so the chat can
+   * tell whether the user has moved on since. A remount does not re-run an old request — a chat
+   * moved between panes by an agent's layout change used to pull the keyboard back every time.
+   */
+  takeFocusRequest(): { origin: Element | null } | null;
+  /**
    * When the agent last produced ANYTHING, of any kind. Shared across /acp, /claude and
    * /copilot so "has this gone quiet?" is one question with one answer, rather than three
    * providers each inventing their own clock. Advanced by updateStatus (which every provider
@@ -373,6 +379,8 @@ export function createAiChatSession(
   let _pendingInputRequest: { question: string } | null = $state(null);
   let _providerNeedsInput = $state(false);
   let _focusRequest = $state(0);
+  // Plain: where focus was at the request, consumed once by AiChat.
+  let _pendingFocus: { origin: Element | null } | null = null;
   let _lastActivityAt = $state(Date.now());
   let _bridgeFailure: { provider: string; reason: string } | null = $state(null);
   // Plain: read by message handlers, never rendered.
@@ -465,7 +473,15 @@ export function createAiChatSession(
         _pendingPermission != null || _pendingQuestion != null;
     },
     get focusRequest() { return _focusRequest; },
-    requestFocus() { _focusRequest++; },
+    requestFocus() {
+      _pendingFocus = { origin: typeof document === 'undefined' ? null : document.activeElement };
+      _focusRequest++;
+    },
+    takeFocusRequest() {
+      const pending = _pendingFocus;
+      _pendingFocus = null;
+      return pending;
+    },
 
     get bridgeFailure() { return _bridgeFailure; },
     set bridgeFailure(v) { _bridgeFailure = v; },

@@ -1,0 +1,81 @@
+# Keyboard focus
+
+Where the keyboard goes, and who decides it. Every rule below has one owner,
+`centerFocus` (`src/BeagleTerm.Frontend/src/lib/stores/center-focus.svelte.ts`). Components never
+call `.focus()` on their own initiative: they report a fact ("the user submitted", "this block
+spawned", "this layer was opened by the user", "this dialog appeared") and the owner decides.
+
+Tests: `center-focus.contract.svelte.test.ts` (one `describe` per rule) and
+`tests/playwright/tests/focus.spec.ts` (each rule in the real app, using a typed sentinel that must
+appear in the right place and nowhere else).
+
+## Vocabulary
+
+- **Lost focus**: the active element is the body, nothing, or an element that cannot take a key
+  (on a hidden desktop, parked, disconnected). `focusIsLost`.
+- **Typing target**: a text field, a textarea, a contentEditable, a CodeMirror editor or an xterm.
+  `isTypingTarget`. A button, a checkbox or a rail row is not.
+- **User act**: a keystroke or click of the user's that asks for the move: switching a desktop,
+  submitting a command, opening a layer, splitting a pane, "Go to source", `beaglectl desktop
+  focus`. A **request** (`centerFocus.request`) is a user act; it waits (up to 10s) for its target
+  to mount and is dropped if the user moves focus somewhere else meanwhile.
+- **Offer**: something that happened on its own (a session came up, a process exited, a pane
+  closed). `centerFocus.offer` lands only where it cannot take the keyboard from anyone: from lost
+  focus, from inside what ended, or (for a desktop the user just made) from a non-typing element.
+  It never replaces a pending request and never lands under a modal.
+
+## The contract
+
+**a. Desktop switch.** Click, Ctrl+1..9 / Ctrl+Tab, the rail, `beaglectl desktop focus`, or a tab
+close moving to its neighbour: focus lands on the element it was last on in that desktop
+(remembered per desktop on every `focusin`), else the front's primary input. It is applied
+synchronously as the switch is noted, so there is no frame in which a key goes to the previous
+desktop or to the body. Never a hidden desktop's element.
+
+**b. Processes the user started.** A submit records an intent (`noteSubmit`). The PTY that
+command opens claims it once bound (`claimSpawn`): granted only if focus is still where the user
+left it (the input, the block, or nowhere), the desktop is on screen and no modal is up. A command
+that opens no PTY leaves focus in the input. When the process exits, focus goes back to that
+pane's input (`handBack`), only if it was in the terminal or lost. Local, WSL and SSH are the same
+path; a slow remote bind changes when the claim happens, not whether.
+
+**c. Nothing else steals focus.** Agents (`beaglectl` / MCP: chat, editor, viewer, split),
+tmux `split-window` / `new-window`, restore, other windows, surfaces, consent and permission
+questions, inbox prompts and toasts may draw attention (ring, badge, flash) but never move the
+keyboard. A dialog that appears while the user types is shown without focus
+(`claimDialog` defers it); "jump to blocked" brings it forward (`takeDeferredDialog`). The one
+exception is an explicit request to be shown something: `desktop focus`, "Go to source".
+
+**d. Overlays and dialogs.** A layer the user opens (editor, viewer, database, chat) takes focus
+when it mounts (`noteOpen` → `claimOpen`). Closing or Esc returns focus to exactly the element it
+came from if it still exists (`focus-return.ts`), else rule a. Focus traps release on close.
+
+**e. Panes.** A split the user made gives the new pane focus; an agent's or tmux's does not.
+Killing the focused pane, docking or undocking it leaves focus on the body; the center then offers
+itself (rule a's fallback).
+
+**f. Startup, restore, reload.** One target: the active desktop's front, offered once its server
+mounts. Restored chats, viewers, editors and terminals do not focus themselves. Once the user has
+clicked or typed, nothing automatic moves focus.
+
+**g. Window refocus.** When the OS window regains focus and focus was lost, it returns to the
+remembered element of the active desktop.
+
+**h. Typeahead.** While a request is pending and focus is lost, printable keys, Enter and
+Backspace are captured (up to 256) and replayed into the target when it lands: a field gets
+them as text, a terminal through its type sink. Keys typed into the input between submit and a
+PTY binding move into the PTY; keys typed into an xterm before its process binds are held and
+sent once it does. A request for another desktop discards the buffer, so keys never reach a stale
+target.
+
+## Adding something that focuses
+
+Do not call `.focus()`. Decide which fact you have:
+
+| You have | Call |
+|---|---|
+| The user asked to go somewhere | `centerFocus.request(desktopId)` |
+| Something finished or appeared on its own | `centerFocus.offer(desktopId, ...)` |
+| A layer the user opened is mounting | `noteOpen` where it is opened, `claimOpen` where it mounts |
+| A dialog appeared | `claimDialog(el)`, `releaseDialog()` on destroy |
+| A terminal spawned / exited | `claimSpawn` / `handBack` |

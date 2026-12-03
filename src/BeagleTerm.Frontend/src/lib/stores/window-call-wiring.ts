@@ -18,6 +18,7 @@ import { browserPanelStore } from './browser-panels.svelte';
 import { openHttpPanel } from './http-panel';
 import { dockStore } from './dock.svelte';
 import { attentionStore } from './attention.svelte';
+import { centerFocus } from './center-focus.svelte';
 import { chatActivityState } from './ai-chat.svelte';
 import type { DesktopOverlayState } from './desktop-overlay.svelte';
 import type { OverlayManager } from './overlay-manager.svelte';
@@ -47,7 +48,7 @@ export function startWindowCalls(overlays: OverlayManager): () => void {
       editorController: (o) => overlays.editorController(real(o)),
       openViewer: (o, path, opts) => overlays.openViewer(real(o), path, opts),
       closeViewer: (o, opts) => overlays.closeViewer(real(o), opts),
-      handlePtyRequest: (o, event) => overlays.handlePtyRequest(real(o), event)
+      handlePtyRequest: (o, event, opts) => overlays.handlePtyRequest(real(o), event, opts)
     },
     panels: {
       panelsFor: (desktopId) => widgetPanelStore.panelsFor(desktopId),
@@ -73,6 +74,8 @@ export function startWindowCalls(overlays: OverlayManager): () => void {
       toggleVisible: () => dockStore.toggleVisible()
     },
     chatState: (slot) => chatActivityState(slot.session, Date.now()),
+    // A capture's switch away and back: the user's keyboard is held, not moved (focus.md §c).
+    quietSwitch: (desktopId) => centerFocus.noteQuietSwitch(desktopId),
     // desktop-sync's rule for `beaglectl desktop focus`: switch only when the window already has
     // focus; otherwise light the tab, so a script never takes the keyboard.
     focus: (desktopId, processId) => {

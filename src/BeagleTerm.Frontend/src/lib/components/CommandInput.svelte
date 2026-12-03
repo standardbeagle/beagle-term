@@ -21,7 +21,7 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { queryBashModeStatus } from '$lib/utils/bash-mode-status';
-  import { isTypingElsewhere } from '$lib/utils/focus-guard';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { isTerminalFocused, TERMINAL_ESCAPE_CHORD } from '$lib/utils/terminal-focus';
 
   interface Props {
@@ -95,6 +95,9 @@
     // command; reading the active tab after it sent the command to whatever the user had switched
     // to in the meantime — possibly a different host.
     const target = desktopStore.captureExecutionTarget();
+    // If this turns into a terminal (vim, htop, ssh), that terminal takes the keyboard when it
+    // binds — unless the user has moved on by then (center-focus claimSpawn).
+    centerFocus.noteSubmit(target?.desktopId);
     // The keypress is when the user submitted, and what fe.cmd.* measure from.
     const submittedAt = performance.now();
     // Bash mode preference from this desktop's overlay, read at the same moment for the same
@@ -124,7 +127,7 @@
   let inputElement: HTMLTextAreaElement;
   let overlayElement = $state<HTMLDivElement | undefined>(undefined);
   let rootElement = $state<HTMLDivElement | undefined>(undefined);
-  let wasExecuting = $state(false);
+  let wasExecuting = false;
   let inputFocused = $state(false);
 
   // Past ten rows the textarea scrolls; the mirror behind it does not, so it has to be
@@ -268,30 +271,29 @@
     return trackPlacement(updateHelpPlacement);
   });
 
-  // The focuses nobody asked for — mount, session ready, command finished — never take the
-  // keyboard from another text field (a tab's rename box commits on blur). See focus-guard.
-  function autoFocus() {
-    if (!isTypingElsewhere(inputElement)) inputElement?.focus();
-  }
-
-  // Refocus input when command execution completes
+  // The focuses nobody asked for — a command finished, the session came up — are OFFERS to the one
+  // focus owner (center-focus.svelte.ts): they land only when focus is nowhere, so they never take
+  // the keyboard from a field, the rail or another pane's terminal. And they are THIS desktop's:
+  // `isExecuting` / `isSessionReady` describe the active desktop's foreground, so a desktop switch
+  // or a foreground change flips them without anything having finished — every desktop's input
+  // used to read that as "command done" and grab the keyboard (out of the rail, mid-switch).
+  // An interactive program's own exit hands the keyboard back itself (InlinePtyTerminal).
+  let edgeKey: string | null = null;
+  let wasSessionReady = false;
   $effect(() => {
     const isExecuting = desktopStore.isExecuting;
-    if (wasExecuting && !isExecuting) {
-      // Command just finished - refocus input
-      tick().then(autoFocus);
-    }
-    wasExecuting = isExecuting;
-  });
-
-  // Auto-focus input when session becomes ready (e.g. after WSL/SSH connects)
-  let wasSessionReady = $state(false);
-  $effect(() => {
     const ready = desktopStore.isSessionReady;
-    if (!wasSessionReady && ready) {
-      tick().then(autoFocus);
-    }
+    const active = desktopStore.activeDesktopId;
+    const key = `${active}\u0000${desktopStore.activeDesktop?.foregroundProcessId ?? ''}`;
+    const mine = !desktopId || desktopId === active;
+    const sameFront = key === edgeKey;
+    edgeKey = key;
+    const finished = sameFront && wasExecuting && !isExecuting;
+    const cameUp = sameFront && !wasSessionReady && ready;
+    wasExecuting = isExecuting;
     wasSessionReady = ready;
+    if (mine && finished) untrack(() => centerFocus.offer(active));
+    else if (mine && cameUp) untrack(() => centerFocus.offer(active, { unlessTyping: true }));
   });
 
   /**
@@ -354,7 +356,8 @@
   }
 
   onMount(() => {
-    autoFocus();
+    // No focus of its own on mount: the desktop's center offers itself once it is on screen and
+    // focus is nowhere (serveCenterFocus) — one target at startup, not one per desktop's input.
 
     // focusin/focusout bubble, so the document sees focus enter and leave every terminal. A
     // focusout runs before the next element has focus; read activeElement once it has.

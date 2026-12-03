@@ -14,6 +14,7 @@
   import { resolveChatEscapeAction, resolveChatCtrlC, CTRL_C_EXIT_WINDOW_MS } from '$lib/utils/chat-escape';
   import { chatActivityState, chatNeedsClock, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
+  import { focusIsIdle, focusIsLost, focusMovedSince } from '$lib/utils/center-focus';
   import { startPendingAttempt } from '$lib/stores/agent-attempt';
   import type { Snippet } from 'svelte';
   import SurfaceStrip from './surfaces/SurfaceStrip.svelte';
@@ -195,15 +196,24 @@
 
   const panelState = $derived(chatActivityState(session, activityClock.now));
 
-  // A tab switch (or a background card's Foreground) asks this chat to take the keyboard. The
-  // request lives on the session, so it also reaches a chat that is mounting right now.
+  // The user opened this chat, or brought it forward (a tab, a dock card's Foreground, Split):
+  // it takes the keyboard. The request lives on the session, so it also reaches a chat that is
+  // mounting right now — and it is taken ONCE, so a remount (an agent's layout change moving the
+  // chat between panes) does not pull the keyboard back. A chat nobody asked for (restored, or
+  // opened by an agent through `beaglectl chat open`) never asks. Dropped when the user has put
+  // focus somewhere else of their own since the request (center-focus focusMovedSince).
   $effect(() => {
     if (session.focusRequest === 0) return;
-    // Mid-turn the composer is disabled and cannot take focus; the chat root can (Ctrl+C and
-    // Escape are handled there), so the keyboard is still this agent's rather than the page's.
+    const pending = untrack(() => session.takeFocusRequest());
+    if (!pending) return;
     tick().then(() => {
+      if (!rootRef?.isConnected) return;
+      const active = document.activeElement;
+      if (!focusIsLost(active) && focusMovedSince(pending.origin, active, rootRef)) return;
+      // Mid-turn the composer is disabled and cannot take focus; the chat root can (Ctrl+C and
+      // Escape are handled there), so the keyboard is still this agent's rather than the page's.
       if (inputRef && !inputRef.disabled) inputRef.focus();
-      else rootRef?.focus({ preventScroll: true });
+      else rootRef.focus({ preventScroll: true });
     });
   });
 
@@ -467,9 +477,15 @@
   // A turn disables the input, and a disabled element drops focus to the page: keep it in the
   // chat so Ctrl+C and Escape still reach this panel mid-turn.
   let rootRef = $state<HTMLDivElement>();
+  /** The composer had the keyboard and lost it only to being disabled (a turn starting). */
+  let composerHadFocus = false;
   $effect(() => {
     if (!inputDisabled || !rootRef || !inputRef) return;
-    if (document.activeElement === inputRef || document.activeElement === document.body) {
+    // Only when the composer HAD the keyboard. From the body it took focus for any turn that
+    // started — an agent's own turn, or a restore replaying a conversation — which made the
+    // startup focus land on whichever chat replayed last.
+    const active = document.activeElement;
+    if (active === inputRef || (focusIsIdle(active) && composerHadFocus)) {
       untrack(() => rootRef?.focus({ preventScroll: true }));
     }
   });
@@ -523,7 +539,9 @@
         inputRef.style.height = 'auto';
         inputRef.style.height = Math.min(inputRef.scrollHeight, 200) + 'px';
       }
-      inputRef?.focus();
+      // No focus here: every mount used to take the keyboard — each chat a restore brought back,
+      // and a chat an agent opened while the user typed in a terminal. Focus comes only from a
+      // request (the effect above), which only the user's own actions make.
     });
 
     return () => {
@@ -802,7 +820,8 @@
       bind:this={inputRef}
       bind:value={session.inputValue}
       oninput={handleInput}
-      onfocus={noteSeen}
+      onfocus={() => { composerHadFocus = true; noteSeen(); }}
+      onblur={(e) => { if (e.relatedTarget || !inputRef?.disabled) composerHadFocus = false; }}
       onkeydown={(e) => { if (!handleSlashKey(e)) handleKeyDownInner(e); }}
       placeholder={placeholder}
       disabled={inputDisabled}

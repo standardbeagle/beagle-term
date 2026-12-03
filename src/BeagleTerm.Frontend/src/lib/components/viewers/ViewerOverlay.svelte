@@ -1,6 +1,7 @@
 <script lang="ts">
   import { baseName } from '$lib/utils/path-display';
   import { onMount, flushSync, untrack } from 'svelte';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { send, on } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
   import { transferStore } from '$lib/stores/transfer.svelte';
@@ -92,6 +93,25 @@
   let isLoading = $state(!cachedResolvedViewer());
   let error = $state<string | null>(null);
   let resolvedViewer = $state<ViewerKind | null>(cachedResolvedViewer());
+
+  // Opened by the user: the viewer takes the keyboard. Text and media take it themselves, on the
+  // element their keys work in; this is every other kind (a folder, a tree, a document), a frame
+  // later so theirs goes first. A restored or agent-opened viewer never asks (claimOpen refuses).
+  $effect(() => {
+    const kind = resolvedViewer;
+    void centerFocus.openSeq;
+    if (!kind) return;
+    let frame: number | null = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        const root = rootElement;
+        if (!root || !untrack(() => centerFocus.claimOpen(root, 'viewer'))) return;
+        const into = root.querySelector<HTMLElement>('[tabindex="0"], button:not([disabled]), input:not([disabled])');
+        (into ?? root).focus({ preventScroll: true });
+      });
+    });
+    return () => { if (frame !== null) cancelAnimationFrame(frame); };
+  });
   let iframeUrl = $state(cachedIframeUrl());
   let mimeType = $state(mountedCache?.mimeType ?? '');
   let fileSize = $state<number | null>(mountedCache?.totalSize ?? null);
@@ -303,7 +323,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
-<div class="viewer-overlay" bind:this={rootElement} onclick={(e) => { if (e.target === e.currentTarget) handleClose(); }}>
+<div class="viewer-overlay" tabindex="-1" bind:this={rootElement} onclick={(e) => { if (e.target === e.currentTarget) handleClose(); }}>
   <div class="viewer-container">
     {#if isLoading}
       <div class="loading-state">
@@ -441,6 +461,9 @@
 </div>
 
 <style>
+  /* Focusable only as the fallback target of an open; the controls inside carry the ring. */
+  .viewer-overlay:focus { outline: none; }
+
   .viewer-overlay {
     position: absolute;
     inset: 0;

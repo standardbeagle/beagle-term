@@ -172,7 +172,7 @@ describe('editor', () => {
     const t = setup();
     expect(await t.call('editor', 'open', { path: '/etc/hosts', line: 3 }, { host: 'wsl:Ubuntu' }))
       .toEqual({ correlationId: 'c', ok: true, result: { id: 'editor:d1', path: '/etc/hosts', desktop: 'd1' } });
-    expect(t.deps.overlays.openEditor).toHaveBeenCalledWith(t.overlays.get('d1'), '/etc/hosts', { ownerProcessId: 'w', line: 3, column: undefined });
+    expect(t.deps.overlays.openEditor).toHaveBeenCalledWith(t.overlays.get('d1'), '/etc/hosts', { ownerProcessId: 'w', line: 3, column: undefined, focus: false });
     expect(await t.call('editor', 'list')).toMatchObject({
       result: { editors: [{ id: 'editor:d1', path: '/etc/hosts', desktop: 'd1', dirty: false, host: 'wsl:Ubuntu' }] }
     });
@@ -253,7 +253,7 @@ describe('viewer', () => {
     const t = setup();
     expect(await t.call('viewer', 'open', { path: '/r.md' }, { host: 'me@box:22', callerProcessId: 'proc-s' }))
       .toMatchObject({ ok: true, result: { id: 'viewer:d2', path: '/r.md', desktop: 'd2' } });
-    expect(t.deps.overlays.openViewer).toHaveBeenCalledWith(t.overlays.get('d2'), '/r.md', { ownerProcessId: 's' });
+    expect(t.deps.overlays.openViewer).toHaveBeenCalledWith(t.overlays.get('d2'), '/r.md', { ownerProcessId: 's', focus: false });
     expect(await t.call('viewer', 'list')).toMatchObject({ result: { viewers: [{ id: 'viewer:d2', path: '/r.md', desktop: 'd2' }] } });
     expect(await t.call('viewer', 'close', { path: 'r.md' })).toMatchObject({ ok: true, result: { id: 'viewer:d2', closed: true } });
     expect(await t.call('viewer', 'close', { id: 'viewer:d2' })).toMatchObject({ ok: false, reason: 'not-found' });
@@ -309,7 +309,7 @@ describe('chat', () => {
     });
     expect(t.deps.overlays.handlePtyRequest).toHaveBeenCalledWith(t.overlays.get('d1'), {
       type: 'pilot', args: [], command: undefined, sessionManagerId: 'sm-w'
-    });
+    }, { focus: false });
     expect(await t.call('chat', 'open', { kind: 'gpt' })).toMatchObject({ ok: false, reason: 'invalid' });
   });
 

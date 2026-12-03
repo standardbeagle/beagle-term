@@ -1,6 +1,7 @@
 <script lang="ts">
   import { baseName } from '$lib/utils/path-display';
   import { onMount, onDestroy, untrack } from 'svelte';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { EditorState, Compartment } from '@codemirror/state';
   import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightSpecialChars, drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightActiveLine } from '@codemirror/view';
   import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
@@ -306,7 +307,20 @@
     const col = Math.max(0, Math.min((target.column ?? 1) - 1, line.length));
     view.dispatch({ selection: { anchor: line.from + col }, scrollIntoView: true });
     view.dispatch({ effects: EditorView.scrollIntoView(line.from + col, { y: 'center' }) });
-    view.focus();
+  });
+
+  // Opened by the user (a click, `/edit`, a search hit): the editor takes the keyboard once the
+  // file is in — each time they open it, the same file at a new line included. It used to focus
+  // only on a jump, so a plain open left the keyboard in the command input underneath; and a jump
+  // an agent asked for (`beaglectl editor open --line`) took it from wherever the user was typing.
+  $effect(() => {
+    void centerFocus.openSeq;
+    void jump;
+    const view = editorView;
+    if (!view || isLoading) return;
+    untrack(() => {
+      if (centerFocus.claimOpen(editorContainer, 'editor')) view.focus();
+    });
   });
 
   /** Read the pinned file. The caller unwraps it with `readReply`, in the same turn it resolves. */

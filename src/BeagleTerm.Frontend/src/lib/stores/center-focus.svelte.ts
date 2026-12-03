@@ -1,6 +1,9 @@
 /**
- * The one owner of "put the keyboard in this desktop's center" — the foreground process's input:
- * a console's command input, a terminal's xterm, an agent chat's composer.
+ * The one owner of keyboard focus for the work surface. Contract: docs/features/focus.md.
+ *
+ * "Put the keyboard in this desktop's center" — the foreground process's input: a console's
+ * command input, a terminal's xterm, an agent chat's composer — or, coming BACK to a desktop, the
+ * element that last had focus on it (a pane, an inline terminal block, a chat, the editor).
  *
  * Every way back to a desktop asks here: the rail and its lenses (Inbox, Projects) opening an item,
  * a dock card's Restore or Show, a desktop switch, an overlay or panel closing, Go To, the window
@@ -10,25 +13,49 @@
  * A request is data, not a DOM call, because what it names is often not mounted yet: a chat is
  * moved into its pane after the foreground switch, and a docked terminal's block arrives only once
  * its session re-attaches. The desktop's Terminal serves requests for its own desktop
- * ({@link serveCenterFocus}): after mount, and again while the target is missing, until it lands,
- * the user moves focus elsewhere, or {@link CENTER_FOCUS_WAIT_MS} passes.
+ * ({@link serveCenterFocus}): at once when it can, after mount, and again while the target is
+ * missing, until it lands, the user moves focus elsewhere, or {@link CENTER_FOCUS_WAIT_MS} passes.
  *
- * It never steals: a request waits while a dialog is open, and is dropped when focus has moved
- * since it was made to somewhere other than the body or the center (`focusMovedSince`). A tmux
- * teammate pane opening is not a way back and does not ask, so the leader keeps the keyboard.
+ * Two kinds of asking, and the difference is the whole point:
+ *  - {@link CenterFocus.request} — the USER did something that means "take me there" (a click, a
+ *    shortcut, `beaglectl desktop focus`). It may move focus from wherever it is now.
+ *  - {@link CenterFocus.offer} — something happened on its own (a command finished, a session came
+ *    up, a pane closed, an interactive program exited). It lands only when focus is nowhere, or
+ *    still inside the thing that ended. It never takes the keyboard from where the user is.
+ * Things nobody asked for at all (an agent's chat, a consent question) go through
+ * {@link CenterFocus.claimDialog}, which defers while the user is typing.
+ *
+ * It never steals: a request waits while a dialog holds the keyboard, and is dropped when focus has
+ * moved since it was made to somewhere other than the body or the center (`focusMovedSince`).
+ * Keys typed while a request is pending and focus is nowhere are held and typed into the target
+ * when it lands, so a desktop switch or a terminal still binding never loses a keystroke.
  */
 import { tick, untrack } from 'svelte';
 import {
+  canTakeFocus,
   centerRootOf,
-  focusIsIdle,
+  desktopOf,
+  focusIsLost,
   focusMovedSince,
+  isTypingTarget,
+  modalOf,
   modalOpen,
   type CenterFocusSpec,
   findCenterTarget
 } from '$lib/utils/center-focus';
+import { describeFocusTarget, resolveFocusReturn, type FocusReturn } from '$lib/utils/focus-return';
 
 export const CENTER_FOCUS_WAIT_MS = 10_000;
 export const CENTER_FOCUS_RETRY_MS = 120;
+/**
+ * How long a submitted command may take to turn into a terminal and still be given the keyboard.
+ * The backend can hold a route behind a running command for up to 30s.
+ */
+export const SPAWN_INTENT_MS = 45_000;
+/** Keys held for a pending request: past this, the user is not typing ahead, something is wrong. */
+export const TYPEAHEAD_MAX = 256;
+/** A quiet switch (a capture's) must follow its note at once; an older note is stale. */
+export const QUIET_SWITCH_MS = 2_000;
 
 export interface CenterFocusRequest {
   readonly seq: number;
@@ -36,6 +63,12 @@ export interface CenterFocusRequest {
   /** Where focus was when it was asked; focus that has moved on from here is the user's. */
   readonly origin: Element | null;
   readonly at: number;
+  /** Coming back to the desktop: the element that last had focus there, before its front's input. */
+  readonly restore: boolean;
+  /** Nobody asked (an {@link CenterFocus.offer}): a user's request is never replaced by one. */
+  readonly auto: boolean;
+  /** What to focus instead of what the front wants (a terminal that exited: the command input). */
+  readonly spec: CenterFocusSpec | null;
 }
 
 export type CenterFocusAttempt = 'done' | 'wait' | 'dropped';
@@ -50,96 +83,6 @@ const defaultDeps: CenterFocusDeps = {
   doc: () => (typeof document === 'undefined' ? null : document)
 };
 
-export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
-  let current = $state<CenterFocusRequest | null>(null);
-  let seq = 0;
-  let lastActiveDesktop: string | null | undefined;
-
-  function request(desktopId: string | null | undefined): CenterFocusRequest | null {
-    if (!desktopId) return null;
-    const req: CenterFocusRequest = {
-      seq: ++seq,
-      desktopId,
-      origin: deps.doc()?.activeElement ?? null,
-      at: deps.now()
-    };
-    current = req;
-    return req;
-  }
-
-  function settle(req: CenterFocusRequest): void {
-    if (current === req) current = null;
-  }
-
-  /**
-   * One try at `req` against a center: `root` is the desktop's center element, `spec` what its
-   * front wants focused.
-   */
-  function attempt(req: CenterFocusRequest, root: Element | null, spec: CenterFocusSpec): CenterFocusAttempt {
-    if (current !== req) return 'dropped';
-    const doc = deps.doc();
-    if (!doc || spec.kind === 'none' || deps.now() - req.at > CENTER_FOCUS_WAIT_MS) {
-      settle(req);
-      return 'dropped';
-    }
-    // A dialog first: focus inside one is the dialog's, not a sign the user went elsewhere.
-    if (modalOpen(doc)) return 'wait';
-    if (focusMovedSince(req.origin, doc.activeElement, root, doc)) {
-      settle(req);
-      return 'dropped';
-    }
-    const target = findCenterTarget(root, spec);
-    if (!target) return 'wait';
-    if (doc.activeElement !== target) target.focus({ preventScroll: true });
-    if (doc.activeElement !== target) return 'wait';
-    settle(req);
-    return 'done';
-  }
-
-  return {
-    get current() { return current; },
-    request,
-    settle,
-    attempt,
-
-    /**
-     * The active desktop changed (a tab, Ctrl+Tab, Ctrl+1..9, a reattach, Go To). The new center
-     * takes the keyboard when it was in a center — the one being left, now hidden — or nowhere.
-     * Focus in the rail (arrowing through desktops) or a field stays where it is; an action that
-     * also moves focus (opening a rail row) asks for itself.
-     */
-    noteActiveDesktop(desktopId: string | null): void {
-      const prev = lastActiveDesktop;
-      lastActiveDesktop = desktopId;
-      if (prev === undefined || prev === desktopId || !desktopId) return;
-      const doc = deps.doc();
-      const active = doc?.activeElement ?? null;
-      if (!doc || focusIsIdle(active, doc) || centerRootOf(active)) request(desktopId);
-    },
-
-    /**
-     * The window got focus back (alt-tab). The browser restores a focused element by itself; when
-     * there was none, the active desktop's center takes it. A field the user was in is restored by
-     * the browser and never reaches here as idle.
-     */
-    noteWindowFocus(desktopId: string | null): void {
-      const doc = deps.doc();
-      if (!doc || !desktopId) return;
-      if (focusIsIdle(doc.activeElement, doc)) request(desktopId);
-    },
-
-    /** Tests. */
-    reset(): void {
-      current = null;
-      lastActiveDesktop = undefined;
-    }
-  };
-}
-
-export type CenterFocus = ReturnType<typeof createCenterFocus>;
-
-export const centerFocus = createCenterFocus();
-
 export interface CenterFocusServer {
   desktopId: () => string | null | undefined;
   /** Whether this desktop is the one on screen: a hidden center cannot take focus. */
@@ -149,11 +92,503 @@ export interface CenterFocusServer {
 }
 
 /**
- * Serve requests for one desktop's center. Call from a component's script (it creates an effect):
- * on a request for this desktop it tries after the next tick and frame, then every
- * {@link CENTER_FOCUS_RETRY_MS} until the attempt lands or is dropped.
+ * Where typed-ahead keys go when their target lands. The command input and a chat composer are
+ * plain text fields and need none; a terminal registers one, because xterm turns keys into program
+ * input itself and a synthetic key event would not reach the program.
+ */
+export type TypeSink = (data: string) => void;
+
+interface SpawnIntent {
+  desktopId: string;
+  origin: Element | null;
+  at: number;
+}
+
+/** The layers that open over a desktop's center and take the keyboard when the user opens them. */
+export type OpenLayer = 'editor' | 'viewer' | 'database';
+
+/** How long an opened layer may take to mount (the editor's module loads lazily) and still focus. */
+export const OPEN_INTENT_MS = CENTER_FOCUS_WAIT_MS;
+
+export interface SpawnClaim {
+  /** Whether the new terminal takes the keyboard. */
+  granted: boolean;
+  /** What the user typed into the command input after submitting, for the program to receive. */
+  typeahead: string;
+}
+
+export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
+  // Raw, never deep: `attempt` matches a request by identity (`current !== req`), and a deep
+  // $state hands back a proxy, so every synchronous attempt (tryNow, a switch's first frame) was
+  // 'dropped' and only the effect's retry — a frame later, keys lost — ever landed.
+  let current = $state.raw<CenterFocusRequest | null>(null);
+  let seq = 0;
+  let lastActiveDesktop: string | null | undefined;
+  /** Per desktop: what last had focus there. Element refs are data, never reactive state. */
+  const memory = new Map<string, FocusReturn>();
+  const servers = new Set<CenterFocusServer>();
+  const sinks = new Map<Element, TypeSink>();
+  /** Dialogs that appeared while the user was typing and so did not take focus. */
+  const deferredDialogs = new Map<Element, HTMLElement>();
+  let spawnIntent: SpawnIntent | null = null;
+  let typeahead: string[] = [];
+  /** Per `desktopId\u0000layer`: the user opened it; its component takes focus once, on mount. */
+  const openIntents = new Map<string, { origin: Element | null; at: number }>();
+  /** Bumped per user open, so a mounted layer re-checks (the same file opened again at a line). */
+  let openSeq = $state(0);
+  /** A switch about to happen for a capture (`window.show`), not for the user. */
+  let quiet: { desktopId: string; at: number } | null = null;
+
+  function lost(active: Element | null, doc: Document): boolean {
+    return focusIsLost(active, doc);
+  }
+
+  function makeRequest(desktopId: string, restore: boolean, auto: boolean, spec: CenterFocusSpec | null = null): CenterFocusRequest {
+    // Keys held for a request go to its desktop: a new request for another desktop drops them, one
+    // for the same desktop (the switch back after a capture) keeps them.
+    if (current?.desktopId !== desktopId) typeahead = [];
+    const req: CenterFocusRequest = {
+      seq: ++seq,
+      desktopId,
+      origin: deps.doc()?.activeElement ?? null,
+      at: deps.now(),
+      restore,
+      auto,
+      spec
+    };
+    current = req;
+    tryNow(req);
+    return req;
+  }
+
+  /** The user asked: take the keyboard there, from wherever it is. */
+  function request(desktopId: string | null | undefined, opts: { restore?: boolean } = {}): CenterFocusRequest | null {
+    if (!desktopId) return null;
+    return makeRequest(desktopId, opts.restore === true, false);
+  }
+
+  /**
+   * Nobody asked: something ended or came up on its own. Lands only when focus is nowhere, or
+   * inside `within` (the terminal that just exited), and never displaces a user's request.
+   * `unlessTyping` widens "nowhere" to "not in anything the user types into": a session coming up
+   * on the desktop the user just made may take focus from the button that made it, never from a
+   * field, an editor or another terminal.
+   */
+  function offer(
+    desktopId: string | null | undefined,
+    opts: { within?: Element | null; restore?: boolean; unlessTyping?: boolean; spec?: CenterFocusSpec } = {}
+  ): CenterFocusRequest | null {
+    const doc = deps.doc();
+    if (!desktopId || !doc) return null;
+    if (current && !current.auto) return null;
+    // A capture is showing this desktop for a moment; the user is not here (noteQuietSwitch).
+    if (quiet && quiet.desktopId === desktopId && deps.now() - quiet.at < QUIET_SWITCH_MS) return null;
+    const active = doc.activeElement;
+    const inside = !!opts.within && !!active && opts.within.contains(active);
+    const free = lost(active, doc) || (opts.unlessTyping === true && !isTypingTarget(active));
+    if (!inside && !free) return null;
+    if (modalOf(active)) return null;
+    return makeRequest(desktopId, opts.restore === true, true, opts.spec ?? null);
+  }
+
+  function settle(req: CenterFocusRequest): void {
+    if (current === req) {
+      current = null;
+      typeahead = [];
+    }
+  }
+
+  function recall(desktopId: string): HTMLElement | null {
+    const entry = memory.get(desktopId);
+    if (!entry) return null;
+    const el = resolveFocusReturn(entry);
+    if (!canTakeFocus(el) || modalOf(el) || desktopOf(el) !== desktopId) return null;
+    return el;
+  }
+
+  function isDeferred(dialog: Element): boolean {
+    return deferredDialogs.has(dialog);
+  }
+
+  /**
+   * One try at `req` against a center: `root` is the desktop's center element, `spec` what its
+   * front wants focused.
+   */
+  function attempt(req: CenterFocusRequest, root: Element | null, frontSpec: CenterFocusSpec): CenterFocusAttempt {
+    if (current !== req) return 'dropped';
+    const spec = req.spec ?? frontSpec;
+    const doc = deps.doc();
+    if (!doc || deps.now() - req.at > CENTER_FOCUS_WAIT_MS) {
+      settle(req);
+      return 'dropped';
+    }
+    // A dialog first: focus inside one is the dialog's, not a sign the user went elsewhere. One
+    // that appeared while the user typed and so never took focus does not hold anything up.
+    if (modalOf(doc.activeElement) || modalOpen(doc, isDeferred)) return 'wait';
+    const active = doc.activeElement;
+    if (!lost(active, doc) && focusMovedSince(req.origin, active, root, doc)) {
+      settle(req);
+      return 'dropped';
+    }
+    const remembered = req.restore ? recall(req.desktopId) : null;
+    if (!remembered && spec.kind === 'none') {
+      settle(req);
+      return 'dropped';
+    }
+    const target = remembered ?? findCenterTarget(root, spec);
+    if (!target) return 'wait';
+    if (doc.activeElement !== target) target.focus({ preventScroll: true });
+    if (doc.activeElement !== target) return 'wait';
+    const keys = typeahead;
+    typeahead = [];
+    settle(req);
+    if (keys.length > 0) replay(target, keys.join(''));
+    return 'done';
+  }
+
+  /** At once, when the desktop's center is already on screen: no frame in which a key is lost. */
+  function tryNow(req: CenterFocusRequest): void {
+    for (const server of servers) {
+      const ok = untrack(() => server.desktopId() === req.desktopId && server.isActive());
+      if (!ok) continue;
+      untrack(() => attempt(req, server.root() ?? null, server.spec()));
+      return;
+    }
+  }
+
+  // --- Typed-ahead keys ------------------------------------------------------------------------
+
+  function sinkFor(target: Element): TypeSink | null {
+    for (let el: Element | null = target; el; el = el.parentElement) {
+      const sink = sinks.get(el);
+      if (sink) return sink;
+    }
+    return null;
+  }
+
+  /** Type `data` (text, `\r` for Enter, `\x7f` for Backspace) into the element that took focus. */
+  function replay(target: HTMLElement, data: string): void {
+    const sink = sinkFor(target);
+    if (sink) {
+      sink(data);
+      return;
+    }
+    const doc = target.ownerDocument;
+    let text = '';
+    const flushText = () => {
+      if (!text) return;
+      insertText(target, text);
+      text = '';
+    };
+    for (const ch of data) {
+      if (ch === '\r') {
+        flushText();
+        target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+      } else if (ch === '\x7f') {
+        flushText();
+        if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+          const before = target.value;
+          if (!doc.execCommand?.('delete') || target.value === before) {
+            target.value = before.slice(0, -1);
+            target.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        } else {
+          doc.execCommand?.('delete');
+        }
+      } else {
+        text += ch;
+      }
+    }
+    flushText();
+  }
+
+  function insertText(target: HTMLElement, text: string): void {
+    const doc = target.ownerDocument;
+    // The browser's own insertion keeps the caret, the undo stack and the input event a bound
+    // value listens for; a plain field assignment is the fallback where that is unavailable.
+    const field = target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement ? target : null;
+    const before = field?.value;
+    const inserted = doc.execCommand?.('insertText', false, text) === true;
+    if (inserted && (!field || field.value !== before)) return;
+    if (field) {
+      const start = field.selectionStart ?? field.value.length;
+      const end = field.selectionEnd ?? field.value.length;
+      field.value = field.value.slice(0, start) + text + field.value.slice(end);
+      field.selectionStart = field.selectionEnd = start + text.length;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }
+
+  function keyData(event: KeyboardEvent): string | null {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return null;
+    if (event.key === 'Enter') return '\r';
+    if (event.key === 'Backspace') return '\x7f';
+    return event.key.length === 1 ? event.key : null;
+  }
+
+  /**
+   * Window keydown, capture phase: a key pressed while a request is still on its way and focus is
+   * nowhere (or on an element a switch just hid) is the user typing into where they are going.
+   */
+  function onKeyDown(event: KeyboardEvent): void {
+    if (!current || event.defaultPrevented) return;
+    const doc = deps.doc();
+    if (!doc || !lost(doc.activeElement, doc)) return;
+    const data = keyData(event);
+    if (data === null || typeahead.length >= TYPEAHEAD_MAX) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    typeahead.push(data);
+  }
+
+  /** Window focusin: remember, per desktop, what the user is in. */
+  function onFocusIn(event: FocusEvent): void {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const desktopId = desktopOf(target);
+    if (!desktopId || modalOf(target) || !canTakeFocus(target)) return;
+    memory.set(desktopId, describeFocusTarget(target));
+  }
+
+  return {
+    get current() { return current; },
+    request,
+    offer,
+    settle,
+    attempt,
+
+    /**
+     * The active desktop changed (a tab, Ctrl+Tab, Ctrl+1..9, a reattach, Go To, a tab closing).
+     * The new desktop takes the keyboard — where it last was there, else its front's input — when
+     * focus was on a desktop (the one being left, now hidden) or nowhere. Focus in the rail
+     * (arrowing through desktops) or a field outside the desktops stays where it is; an action
+     * that also moves focus (opening a rail row) asks for itself.
+     */
+    noteActiveDesktop(desktopId: string | null): void {
+      const prev = lastActiveDesktop;
+      lastActiveDesktop = desktopId;
+      if (prev === undefined || prev === desktopId || !desktopId) return;
+      const doc = deps.doc();
+      const active = doc?.activeElement ?? null;
+      if (!doc) return;
+      const hush = quiet;
+      quiet = null;
+      if (hush && hush.desktopId === desktopId && deps.now() - hush.at < QUIET_SWITCH_MS) {
+        // Shown for a capture. The user's place is on the desktop being left: hold a request for
+        // it (served when it is back on screen, keys typed meanwhile kept for it) instead of
+        // moving the keyboard to a desktop the user did not ask for.
+        if (prev && (lost(active, doc) || centerRootOf(active) || desktopOf(active))) makeRequest(prev, true, false);
+        return;
+      }
+      if (lost(active, doc) || centerRootOf(active) || desktopOf(active)) request(desktopId, { restore: true });
+    },
+
+    /**
+     * The window got focus back (alt-tab). The browser restores a focused element by itself; when
+     * there was none, the active desktop takes it back where it last was.
+     */
+    noteWindowFocus(desktopId: string | null): void {
+      const doc = deps.doc();
+      if (!doc || !desktopId) return;
+      if (lost(doc.activeElement, doc)) request(desktopId, { restore: true });
+    },
+
+    /** Where focus last was on `desktopId`, if that is still somewhere it can go. */
+    recall,
+
+    /** The next switch to `desktopId` is a capture's (`window.show`), not the user's. */
+    noteQuietSwitch(desktopId: string): void {
+      quiet = { desktopId, at: deps.now() };
+    },
+
+    /** Read by a layer's focus effect so it re-runs on each user open. */
+    get openSeq() { return openSeq; },
+
+    /**
+     * A layer was opened on `desktopId`. By the user (`byUser`): its component takes the keyboard
+     * when it mounts ({@link claimOpen}). Otherwise (a restore, an agent's `beaglectl editor open`)
+     * it does not — and any user open still pending for that layer is forgotten.
+     */
+    noteOpen(desktopId: string | null | undefined, layer: OpenLayer, byUser = true): void {
+      if (!desktopId) return;
+      const key = `${desktopId}\u0000${layer}`;
+      if (!byUser) {
+        openIntents.delete(key);
+        return;
+      }
+      openIntents.set(key, { origin: deps.doc()?.activeElement ?? null, at: deps.now() });
+      openSeq++;
+    },
+
+    /**
+     * A layer's component (`el` inside it) is ready to take the keyboard. Granted once per user
+     * open, on a desktop on screen, unless the user has put focus somewhere else of their own since.
+     */
+    claimOpen(el: Element | null | undefined, layer: OpenLayer): boolean {
+      const doc = deps.doc();
+      const desktopId = desktopOf(el);
+      if (!doc || !el || !desktopId) return false;
+      const key = `${desktopId}\u0000${layer}`;
+      const intent = openIntents.get(key);
+      if (!intent) return false;
+      openIntents.delete(key);
+      if (deps.now() - intent.at > OPEN_INTENT_MS || focusIsLost(el, doc)) return false;
+      const active = doc.activeElement;
+      if (modalOf(active) && !el.contains(active)) return false;
+      // Refused only when the user is now typing somewhere other than where they opened it from.
+      return active === intent.origin || el.contains(active) || lost(active, doc) || !isTypingTarget(active);
+    },
+
+    /**
+     * The user submitted a command on `desktopId`. If it turns into a terminal (vim, htop, ssh, a
+     * pager), that terminal takes the keyboard — unless the user has moved on by the time it binds.
+     */
+    noteSubmit(desktopId: string | null | undefined): void {
+      if (!desktopId) return;
+      spawnIntent = { desktopId, origin: deps.doc()?.activeElement ?? null, at: deps.now() };
+    },
+
+    /**
+     * A terminal block (`el`) for a command just started. Granted once per submit, on the desktop
+     * it was typed on, while that desktop is on screen and focus is still where the submit left it
+     * (the command input) or nowhere. Whatever the user typed into the command input since the
+     * submit is handed over: in a real terminal it would have been the program's input.
+     */
+    claimSpawn(el: Element, opts: { spawned?: boolean } = {}): SpawnClaim {
+      const none = { granted: false, typeahead: '' };
+      const doc = deps.doc();
+      if (!doc) return none;
+      const intent = spawnIntent;
+      if (!intent || desktopOf(el) !== intent.desktopId) {
+        // No submit behind it. A block that SPAWNS its process is only ever made by the user (a
+        // typed command, its "Start again" button, a task); with nothing to tie it to a submit it
+        // may still take the keyboard from inside its own block (the button just clicked) or from
+        // nowhere. An attached one with no submit behind it never does.
+        if (!opts.spawned || focusIsLost(el, doc)) return none;
+        const block = el.closest('[data-execution-id]');
+        const active = doc.activeElement;
+        const here = (!!block && !!active && block.contains(active)) || lost(active, doc);
+        return here && !modalOf(active) ? { granted: true, typeahead: '' } : none;
+      }
+      if (deps.now() - intent.at > SPAWN_INTENT_MS) {
+        spawnIntent = null;
+        return none;
+      }
+      spawnIntent = null;
+      if (focusIsLost(el, doc)) return none;
+      const active = doc.activeElement;
+      if (modalOf(active)) return none;
+      const stayed = active === intent.origin || el.contains(active) || lost(active, doc);
+      if (!stayed) return none;
+      let text = '';
+      const origin = intent.origin;
+      if (active === origin && (origin instanceof HTMLTextAreaElement || origin instanceof HTMLInputElement) && origin.value) {
+        text = origin.value;
+        origin.value = '';
+        origin.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return { granted: true, typeahead: text };
+    },
+
+    /**
+     * An interactive program's terminal (`el`) ended: the keyboard goes back to its desktop's
+     * front (the command input) if it was in that terminal, or nowhere.
+     */
+    handBack(el: Element): void {
+      offer(desktopOf(el), { within: el, spec: { kind: 'input' } });
+    },
+
+    /**
+     * A dialog that opened on its own (a consent question, a credential prompt, an agent's popup)
+     * wants `target` focused. It gets it unless the user is typing somewhere — then it waits for
+     * them to click it or press the jump-to-blocked shortcut ({@link takeDeferredDialog}), so a
+     * keystroke meant for a terminal cannot answer it.
+     */
+    claimDialog(target: HTMLElement | null | undefined): boolean {
+      const doc = deps.doc();
+      if (!doc || !target || !target.isConnected) return false;
+      const dialog = modalOf(target) ?? target.closest('[role="dialog"]') ?? target;
+      const active = doc.activeElement;
+      if (dialog.contains(active) || !isTypingTarget(active) || lost(active, doc)) {
+        deferredDialogs.delete(dialog);
+        target.focus({ preventScroll: true });
+        return doc.activeElement === target;
+      }
+      deferredDialogs.set(dialog, target);
+      return false;
+    },
+
+    /** The user asked to go to what is waiting for them: a dialog that deferred takes focus now. */
+    takeDeferredDialog(): boolean {
+      const doc = deps.doc();
+      for (const [dialog, target] of deferredDialogs) {
+        deferredDialogs.delete(dialog);
+        if (!dialog.isConnected || !target.isConnected) continue;
+        target.focus({ preventScroll: true });
+        if (doc?.activeElement === target) return true;
+      }
+      return false;
+    },
+
+    /** A dialog closed: forget it was waiting. */
+    releaseDialog(target: HTMLElement | null | undefined): void {
+      if (!target) return;
+      for (const [dialog, t] of deferredDialogs) if (t === target || dialog === target) deferredDialogs.delete(dialog);
+    },
+
+    /** A terminal (`el`, its `.xterm` host or an ancestor) types held keys into its program. */
+    registerTypeSink(el: Element, sink: TypeSink): () => void {
+      sinks.set(el, sink);
+      return () => { if (sinks.get(el) === sink) sinks.delete(el); };
+    },
+
+    /** Serve requests for one desktop's center: see {@link serveCenterFocus}. */
+    addServer(server: CenterFocusServer): () => void {
+      servers.add(server);
+      return () => servers.delete(server);
+    },
+
+    /** The window listeners: focus memory and held keys. Returns the uninstall. */
+    install(target: Pick<Window, 'addEventListener' | 'removeEventListener'> = window): () => void {
+      target.addEventListener('focusin', onFocusIn as EventListener, true);
+      target.addEventListener('keydown', onKeyDown as EventListener, true);
+      return () => {
+        target.removeEventListener('focusin', onFocusIn as EventListener, true);
+        target.removeEventListener('keydown', onKeyDown as EventListener, true);
+      };
+    },
+
+    /** Tests. */
+    reset(): void {
+      current = null;
+      lastActiveDesktop = undefined;
+      memory.clear();
+      deferredDialogs.clear();
+      spawnIntent = null;
+      typeahead = [];
+      openIntents.clear();
+      quiet = null;
+    }
+  };
+}
+
+export type CenterFocus = ReturnType<typeof createCenterFocus>;
+
+export const centerFocus = createCenterFocus();
+
+/**
+ * Serve requests for one desktop's center. Call from a component's script (it creates effects):
+ *  - a request for this desktop is tried at once when made (the store calls back), then after the
+ *    next tick and frame, then every {@link CENTER_FOCUS_RETRY_MS} until it lands or is dropped;
+ *  - when what the front wants focused changes (a pane closed, a process docked, the first
+ *    restore of the page) and focus is nowhere, the center offers itself — so the keyboard is
+ *    never left on the body by something that removed the element holding it.
  */
 export function serveCenterFocus(server: CenterFocusServer, store: CenterFocus = centerFocus): void {
+  // Registered now, not in an effect: a request made before the next flush can be served at once.
+  const unregister = store.addServer(server);
+  $effect(() => unregister);
+
   $effect(() => {
     const req = store.current;
     if (!req || req.desktopId !== server.desktopId() || !server.isActive()) return;
@@ -175,5 +610,14 @@ export function serveCenterFocus(server: CenterFocusServer, store: CenterFocus =
       if (timer !== null) clearTimeout(timer);
       if (frame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
     };
+  });
+
+  $effect(() => {
+    // Tracked: the front's shape. Everything else is read untracked.
+    const spec = server.spec();
+    const active = server.isActive();
+    const desktopId = server.desktopId();
+    if (!active || !desktopId || spec.kind === 'none') return;
+    untrack(() => store.offer(desktopId, { restore: true }));
   });
 }

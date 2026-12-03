@@ -32,6 +32,7 @@ import { isOwnEdit } from './layout-commands';
 import { desktopStore } from './desktop.svelte';
 import { dockStore } from './dock.svelte';
 import { attentionStore } from './attention.svelte';
+import { centerFocus } from './center-focus.svelte';
 import { applyWindowCommand } from './window-commands';
 import type { Desktop } from '$lib/types/desktop';
 
@@ -283,7 +284,15 @@ export function startDesktopSync(): () => void {
     desktops: () => desktopStore.desktops,
     activeDesktopId: () => desktopStore.activeDesktopId,
     windowHasFocus: () => typeof document !== 'undefined' && document.hasFocus(),
-    remote: desktopStore.remote,
+    remote: {
+      ...desktopStore.remote,
+      // `beaglectl desktop focus` / "show me": the one remote act that may move the keyboard
+      // (docs/features/focus.md §c), and only while the window already has focus (above).
+      focus: (desktopId: string, processId?: string) => {
+        desktopStore.remote.focus(desktopId, processId);
+        centerFocus.request(desktopId);
+      }
+    },
     applyPlacement: (d, p, k) => dockStore.applyPlacement(d, p, k),
     light: (desktopId, reason, desktopName) =>
       attentionStore.request(desktopId, 'desktop-sync', reason, { durable: false, desktopName }),

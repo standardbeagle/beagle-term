@@ -384,6 +384,8 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     if (!slot.restarting || !_slots[kind].includes(slot)) return;
     slot.session.open(replaced ? { ...init, restartOf: replaced } : init);
     slot.restarting = false;
+    // The user pressed Restart in this chat: the restarted one has the keyboard.
+    slot.session.requestFocus();
   }
 
   function closeAllChats(): void {
