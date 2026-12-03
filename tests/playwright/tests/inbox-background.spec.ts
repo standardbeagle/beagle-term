@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, runCommand, closeDockedProcesses, desktopSidebar, isWindows } from '../fixtures/index';
+import { resetAppState, runCommand, closeDockedProcesses, desktopSidebar, isWindows, addDesktop } from '../fixtures/index';
 
 /**
  * An agent whose turn is over while work it started still runs is "working in background" in the
@@ -93,6 +93,11 @@ test('an agent waiting on its own background work is working in background, and 
   const finished = sidebar.locator('[data-testid="inbox-review"] li.row[data-kind="outcome"]');
   await expect(finished).toHaveCount(0);
   await expect(working).toHaveCount(1);
+
+  // A turn that ends in front of the user is read as it ends (process-attention's `watching`), so it
+  // would never be listed: look away to another desktop first, as a user waiting on it would.
+  await addDesktop(page);
+  await openInbox(page);
 
   // The background work ends; the turn is now really over.
   writeFileSync(release, '');
