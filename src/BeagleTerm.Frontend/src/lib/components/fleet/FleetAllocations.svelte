@@ -76,7 +76,8 @@
   }
 
   function peak(a: FleetAllocation): string {
-    return [a.peakCores !== undefined ? `${coresText(a.peakCores)}c` : '', a.peakMemMb !== undefined ? memText(a.peakMemMb) : '']
+    const current = a.currentCores !== undefined && a.state === 'running' ? `now ${coresText(a.currentCores)}c` : '';
+    return [current, a.peakCores !== undefined ? `${coresText(a.peakCores)}c` : '', a.peakMemMb !== undefined ? memText(a.peakMemMb) : '']
       .filter(Boolean).join(' / ');
   }
 </script>
@@ -142,6 +143,10 @@
               {#if a.exclusive}<span class="chip warn">exclusive</span>{/if}
               {#if a.hold}<span class="chip">hold</span>{/if}
               {#if a.service}<span class="chip">service</span>{/if}
+              {#if a.overuse}
+                <span class="chip warn" data-testid="fleet-overuse"
+                  title="Using {coresText(a.overuse.measured)} cores against {coresText(a.overuse.booked)} booked ({a.overuse.stage})">over booking: {coresText(a.overuse.measured)}/{coresText(a.overuse.booked)}c</span>
+              {/if}
               {#each allocationChips(a) as [k, v] (k)}
                 <span class="chip" title="{k}={v}">{k}={v}</span>
               {/each}

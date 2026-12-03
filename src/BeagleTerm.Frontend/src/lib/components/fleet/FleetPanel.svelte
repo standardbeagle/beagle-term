@@ -19,6 +19,8 @@
   import FleetHostCard from './FleetHostCard.svelte';
   import FleetAllocations from './FleetAllocations.svelte';
   import FleetAgentTree from './FleetAgentTree.svelte';
+  import SurfaceStrip from '../surfaces/SurfaceStrip.svelte';
+  import { FLEET_OVERUSE_OWNER } from '$lib/types/fleet';
 
   interface Props {
     onClose: () => void;
@@ -147,6 +149,8 @@
     {/if}
 
     <div class="panel-body">
+      <!-- The daemon's over-use questions that no terminal of this window carries (a run nobody here started). -->
+      <SurfaceStrip processId={FLEET_OVERUSE_OWNER} />
       {#if !snapshot}
         <p class="empty" data-testid="fleet-empty">
           {fleetAllocationStore.error

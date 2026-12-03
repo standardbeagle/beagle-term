@@ -84,6 +84,27 @@ wait_seconds), `fleet_unreserve` and `fleet_cancel`.
 Subagents: with `BEAGLE_FLEET_SUBAGENTS=1` set, the beagleterm plugin's hooks take a subagent slot
 before each Agent/Task call and give it back when the subagent stops. Off by default.
 
+## Use only what you book
+
+A booking is a limit, not a ticket: `fleet-run --cores N`, a reservation (`fleet_reserve`,
+`beaglectl fleet reserve`) and a lease all promise the machine's other users that you will stay
+inside them. Most tools take every core they see unless told otherwise. `fleet-run` exports
+`FLEET_RUN_CORES`; cap the tool to it: `dotnet build -m:$FLEET_RUN_CORES` (and
+`DOTNET_PROCESSOR_COUNT`), xunit `maxParallelThreads`, `vitest --maxWorkers=$FLEET_RUN_CORES`,
+`cargo -j`, `go -p`, `make -j`.
+
+BeagleTerm measures every tman run. When one keeps well over its booking for a few minutes (more
+than 1.5x the booked cores and at least one more, sustained), the terminal that started it gets a
+message from "BeagleTerm fleet": typed into your prompt when you are idle, otherwise in your mailbox
+(`beaglectl msg recv`) with a one-line nudge when your turn ends. It names the machine, the run, the
+booked and measured cores. When you get it:
+
+1. Stop the run (`beaglectl fleet cancel <run-id> --machine <machine>`, or end the command).
+2. Start it again capped to `$FLEET_RUN_CORES`, or re-run it with a larger `fleet-run --cores`.
+3. Do not start more heavy runs until it is fixed.
+
+If the run stays over, the user is asked whether to cancel it, and their answer is final.
+
 ## When it refuses
 
 - *force-required* / *not yours*: the allocation belongs to another terminal or agent; leave it.

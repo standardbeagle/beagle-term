@@ -799,4 +799,42 @@ public class MessageRpcTests
         Assert.Equal("bad-channel", Reason(await CallAsync(rig, "msg.signal", new { channel = "has space" })));
         Assert.Equal("not-locked", Reason(await CallAsync(rig, "msg.unlock", new { channel = "free" })));
     }
+
+    // ---- the daemon's own notes (fleet over-use) ----------------------------------------------
+
+    [Fact]
+    public async Task DaemonNote_Typed_GoesIntoAnIdleTerminalTheWindowHolds_AsOneLineFromBeagleTerm()
+    {
+        var rig = NewRig(mateHeldByWindow: true, windowDeclared: true);
+        rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var d = await rig.Handler.SendFromDaemonAsync("p-mate", "BeagleTerm fleet", "cap it\nto 2 cores\u001b[0m", typed: true, CancellationToken.None);
+        Assert.True(d.Delivered);
+        Assert.Matches(@"^\[BeagleTerm fleet \| m\d+\] cap it to 2 cores\[0m\r$", rig.MatePty.Typed);
+    }
+
+    [Theory]
+    [InlineData(ActivityClassifier.Working)]
+    [InlineData(ActivityClassifier.NeedsInput)] // Enter would answer whatever the prompt has highlighted
+    public async Task DaemonNote_Typed_IsRefusedUnlessTheTerminalIsIdle(string state)
+    {
+        var rig = NewRig();
+        rig.Mate.ReportActivity(state, null, DateTime.UtcNow);
+        var d = await rig.Handler.SendFromDaemonAsync("p-mate", "BeagleTerm fleet", "cap it", typed: true, CancellationToken.None);
+        Assert.False(d.Delivered);
+        Assert.Equal("busy", d.Reason);
+        Assert.Equal("", rig.MatePty.Typed);
+    }
+
+    [Fact]
+    public async Task DaemonNote_Mailbox_LandsInTheTerminalsMailbox_WholeAndMultiLine()
+    {
+        var rig = NewRig();
+        rig.Mate.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
+        var d = await rig.Handler.SendFromDaemonAsync("p-mate", "BeagleTerm fleet", "line one\nline two", typed: false, CancellationToken.None);
+        Assert.True(d.Delivered);
+        var m = Assert.Single(Result(await CallAsync(rig, "msg.recv", new { @as = rig.MatePane })).GetProperty("messages").EnumerateArray());
+        Assert.Equal("line one\nline two", m.GetProperty("text").GetString());
+        Assert.Equal("BeagleTerm fleet", m.GetProperty("from").GetProperty("name").GetString());
+        Assert.False((await rig.Handler.SendFromDaemonAsync("p-gone", "BeagleTerm fleet", "x", typed: false, CancellationToken.None)).Delivered);
+    }
 }

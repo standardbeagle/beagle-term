@@ -25,7 +25,9 @@ internal sealed record TmanEntry(
     bool Exclusive,
     IReadOnlyDictionary<string, string> Labels,
     string? AgentSession,
-    int? Pid);
+    int? Pid,
+    double? CurrentCores = null,   // cores the run's process tree kept busy over tman's latest 1s sample
+    double? CpuSeconds = null);    // cpu the tree used since its first sample (ls --json); the mean over a poll interval is its delta
 
 internal sealed record TmanQueue(
     string Name,
@@ -198,7 +200,9 @@ internal static class TmanJson
             Bool(e, "exclusive"),
             labels,
             Bound(Str(e, "agentSession"), 128),
-            Int(e, "pid") is int pid and > 0 ? pid : null);
+            Int(e, "pid") is int pid and > 0 ? pid : null,
+            Num(e, "currentCores") is { } cc and >= 0 ? cc : null,
+            Num(e, "cpuSeconds") is { } cs and >= 0 ? cs : null);
     }
 
     /// <summary>The executable a command line starts with, without directory or extension.</summary>

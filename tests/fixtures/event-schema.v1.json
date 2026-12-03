@@ -20,7 +20,7 @@
       "enum": ["process.started", "process.state", "process.exited", "process.turnEnded", "process.notify",
                "message.received", "operation.finished", "desktop.changed", "pane.opened", "pane.closed",
                "fleet.queued", "fleet.leased", "fleet.released", "check.started", "check.updated", "check.finished",
-               "fleet.waiting", "fleet.admitted", "fleet.ended", "fleet.cancelled", "custom"]
+               "fleet.waiting", "fleet.admitted", "fleet.ended", "fleet.cancelled", "fleet.overuse", "custom"]
     },
     "subject": {
       "type": "object",
@@ -117,6 +117,20 @@
       "program": { "type": ["string", "null"] }, "holderHost": { "type": ["string", "null"] },
       "holderProcessId": { "type": ["string", "null"] }, "position": { "type": ["integer", "null"] },
       "why": { "type": ["string", "null"] } } },
+    "fleet.overuse": { "type": "object", "required": ["state", "stage", "machine", "measured", "threshold", "since", "ownerHow"], "properties": {
+      "state": { "enum": ["started", "told", "nudged", "asked", "left", "cancelled", "cancel-failed", "ended"] },
+      "stage": { "enum": ["started", "told", "asked", "left", "cancelling"] },
+      "machine": { "type": "string" },
+      "runId": { "type": ["string", "null"] },
+      "name": { "type": ["string", "null"] },
+      "booked": { "type": ["number", "null"] },
+      "measured": { "type": "number" },
+      "threshold": { "type": "number" },
+      "since": { "type": "number" },
+      "owner": { "type": ["string", "null"] },
+      "ownerHow": { "enum": ["btproc", "owner", "session", "name", "none"] },
+      "questionId": { "type": ["string", "null"] },
+      "detail": { "type": ["object", "null"] } } },
     "fleet.cancelled": { "type": "object", "required": ["allocationId", "machine", "source", "by"], "properties": {
       "allocationId": { "type": "string" }, "machine": { "type": "string" }, "kind": { "type": ["string", "null"] },
       "source": { "enum": ["tman", "lease", "beagleterm"] }, "by": { "enum": ["user", "agent"] } } },

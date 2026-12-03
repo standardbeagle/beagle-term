@@ -502,6 +502,55 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         ServerLog.Log($"msg.{what}: {id} {childId} -> {parent.Address} delivered={delivery.Delivered}");
     }
 
+    /// <summary>
+    /// A note from BeagleTerm itself to one terminal (<see cref="Fleet.FleetOveruse"/>): into its mailbox,
+    /// or typed as one line, the way the user's own prompt arrives. Typed goes in only while the terminal
+    /// is <c>idle</c> — never at <c>needs-input</c>, where the Enter would answer whatever choice the
+    /// prompt has highlighted — and after the user's unfinished line (the draft wait), re-checking the
+    /// state afterwards. No ownership check: the sender is the daemon on the user's behalf, not a client
+    /// acting on a terminal another holds.
+    /// </summary>
+    internal async Task<Delivery> SendFromDaemonAsync(string processId, string senderName, string text, bool typed, CancellationToken ct)
+    {
+        var mode = typed ? "typed" : "mailbox";
+        if (Resolve(processId) is not { } peer || peer.Id != processId) return new(processId, processId, false, mode, "exited");
+        var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId);
+        var id = Mailboxes.NextId();
+        Mailboxes.Remember(id, id, sender);
+        if (!typed)
+        {
+            var body = text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text;
+            var message = new ProcessMailboxes.Message(id, id, null, sender, peer.Address, peer.Id, body, "mailbox", DateTime.UtcNow);
+            var delivery = DeliverMailbox(peer, message);
+            if (delivery.Delivered) Notify(peer, message, sender: null);
+            ServerLog.Log($"msg.daemonNote: {id} -> {peer.Address} mailbox delivered={delivery.Delivered}");
+            return delivery;
+        }
+        if (!peer.Process.HasScreen) return new(peer.Address, peer.Id, false, mode, "no-terminal");
+        if (peer.Process.CurrentActivity(DateTime.UtcNow)?.State is not { } state) return new(peer.Address, peer.Id, false, mode, "exited");
+        if (state != ActivityClassifier.Idle) return new(peer.Address, peer.Id, false, mode, "busy", state);
+        var draft = await _processes.WaitForUserDraftAsync(peer.Process, ct);
+        long? waitedMs = draft.Held ? (long)draft.Waited.TotalMilliseconds : null;
+        if (draft.Held)
+        {
+            if (peer.Process.CurrentActivity(DateTime.UtcNow)?.State is not { } now)
+                return new(peer.Address, peer.Id, false, mode, "exited", WaitedForDraftMs: waitedMs);
+            if (now != ActivityClassifier.Idle) return new(peer.Address, peer.Id, false, mode, "busy", now, WaitedForDraftMs: waitedMs);
+        }
+        var line = $"[{SanitizeTyped(senderName)} | {id}] {SanitizeTyped(text)}";
+        if (line.Length > MaxTypedChars) line = line[..MaxTypedChars];
+        try
+        {
+            peer.Process.WriteInput(Convert.ToBase64String(Encoding.UTF8.GetBytes(line + "\r")));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or ObjectDisposedException)
+        {
+            return new(peer.Address, peer.Id, false, mode, "exited", WaitedForDraftMs: waitedMs);
+        }
+        ServerLog.Log($"msg.daemonNote: {id} -> {peer.Address} typed");
+        return new(peer.Address, peer.Id, true, mode, State: state, WaitedForDraftMs: waitedMs, DraftExpired: draft.Expired ? true : null);
+    }
+
     /// <summary>The headline, then as much of the screen's END as fits: the last lines are the verdict.</summary>
     internal static string ExitReportText(ProcessRpcHandler.ExitReport report)
     {

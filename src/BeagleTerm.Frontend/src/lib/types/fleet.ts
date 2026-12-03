@@ -127,6 +127,10 @@ export interface FleetAllocation {
   slots?: number;
   peakCores?: number;
   peakMemMb?: number;
+  /** Cores the run's process tree kept busy over tman's latest sample. */
+  currentCores?: number;
+  /** Set while the daemon's over-use check finds the run well over its booking. */
+  overuse?: FleetOveruse;
   queuedAt?: FleetTime;
   admittedAt?: FleetTime;
   position?: number;
@@ -141,6 +145,19 @@ export interface FleetAllocation {
   /** What the window may do to it, when the daemon says. See `allocationActions`. */
   actions?: FleetAction[];
 }
+
+/** A run using well over what it booked (the daemon's `FleetOveruse`). */
+export interface FleetOveruse {
+  since: FleetTime;
+  booked: number;
+  measured: number;
+  /** started | told (its agent was messaged) | asked (the user) | left | cancelling */
+  stage: string;
+  owner?: string;
+}
+
+/** The owner of the over-use questions no terminal carries; the Fleet panel shows them. */
+export const FLEET_OVERUSE_OWNER = 'fleet-overuse';
 
 export interface FleetAgent {
   id: string;

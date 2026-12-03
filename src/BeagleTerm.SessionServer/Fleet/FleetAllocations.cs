@@ -71,6 +71,9 @@ internal sealed class FleetAllocations : IDisposable
     internal Func<IReadOnlyList<FleetResource>> Resources { get; set; } = () => [];
     internal Func<IReadOnlyList<FleetAgentFact>> Agents { get; set; } = () => [];
 
+    /// <summary>Marks the runs using well over their booking (<see cref="FleetOveruse.Annotate"/>); set by the server.</summary>
+    internal Func<FleetSnapshotWire, FleetSnapshotWire>? Annotate { get; set; }
+
     /// <summary>A hold changed (queued/admitted/position/ended): the bus event; set by the handler.</summary>
     internal Action<FleetHold, string>? HoldChanged { get; set; }
 
@@ -261,6 +264,7 @@ internal sealed class FleetAllocations : IDisposable
             Aggregates ? Leases() : [], Aggregates ? Resources() : [], Holds.List(), agents,
             new Dictionary<string, string>(_wrapped), _inventoryProblem, Aggregates ? Usage : null);
         var snap = FleetAggregator.Build(facts, rev);
+        if (Annotate is { } annotate) snap = annotate(snap);
         // What changed, without the clock: the poll times and the snapshot's own time move every poll.
         var content = JsonSerializer.Serialize(snap with
         {

@@ -251,7 +251,9 @@ internal sealed partial class FleetRpcHandler
 
         var mine = holder is not null && (
             target.Owner?.ProcessId is { } op && target.Owner.Host == alloc.LocalMachine && holder.Host == FleetHolder.LocalHost && op == holder.ProcessId
-            || target.AgentSession is { } s && holder.Host == FleetHolder.LocalHost && alloc.SessionOf(holder.ProcessId) == s);
+            || target.AgentSession is { } s && holder.Host == FleetHolder.LocalHost && alloc.SessionOf(holder.ProcessId) == s
+            // fleet-run stamps the starting terminal's id (btproc); only that terminal's token can claim it.
+            || target.Labels.TryGetValue("btproc", out var bp) && holder.Host == FleetHolder.LocalHost && bp == holder.ProcessId);
         if (!mine)
         {
             if (byWindow && !force) { await FailAsync(client, request, "force-required", ct); return; }

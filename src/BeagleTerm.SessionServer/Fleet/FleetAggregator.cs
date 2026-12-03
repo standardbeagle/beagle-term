@@ -31,7 +31,18 @@ internal sealed record FleetAllocationWire(
     string? AgentSession, string? AgentLabel, string? Parent, FleetOwnerWire? Owner,
     double? Cores, long? MemMb, int? Slots, double? PeakCores, long? PeakMemMb,
     long? QueuedAt, long? AdmittedAt, int? Position, bool Hold, bool Service, bool Exclusive,
-    string Source, string? TmanId = null, string? Reason = null, List<string>? Actions = null);
+    string Source, string? TmanId = null, string? Reason = null, List<string>? Actions = null,
+    double? CurrentCores = null,
+    // The over-use check's input, not the panel's: it moves every poll, and the snapshot's content (what bumps rev) must not.
+    [property: System.Text.Json.Serialization.JsonIgnore] double? CpuSeconds = null,
+    FleetOveruseWire? Overuse = null);
+
+/// <summary>
+/// A run using well over what it booked (<see cref="FleetOveruse"/>): since when, booked vs measured cores,
+/// and how far the episode has gone — <c>told</c> (its agent was messaged), <c>asked</c> (the user was asked),
+/// <c>left</c> (the user chose to leave it), <c>cancelling</c>. <c>owner</c> is the terminal told, if any.
+/// </summary>
+internal sealed record FleetOveruseWire(long Since, double Booked, double Measured, string Stage, string? Owner = null);
 
 internal sealed record FleetAgentWire(
     string Id, string Host, string? ProcessId, string Name, string? Tool, string? Activity,
@@ -111,7 +122,8 @@ internal static class FleetAggregator
                     e.AgentSession, e.Labels.GetValueOrDefault("agent"), e.Labels.GetValueOrDefault("parent"), owner,
                     e.Cores, e.MemMb, e.Slots, e.PeakCores, e.PeakMemMb,
                     e.QueuedAt?.ToUnixTimeMilliseconds(), e.AdmittedAt?.ToUnixTimeMilliseconds(), e.Position,
-                    e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: e.State == "exited" ? null : ["cancel"]));
+                    e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: e.State == "exited" ? null : ["cancel"],
+                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds));
             }
         }
 
@@ -227,6 +239,8 @@ internal static class FleetAggregator
         Name = fromQueue.Name ?? fromLs.Name,
         PeakCores = fromQueue.PeakCores ?? fromLs.PeakCores,
         PeakMemMb = fromQueue.PeakMemMb ?? fromLs.PeakMemMb,
+        CurrentCores = fromQueue.CurrentCores ?? fromLs.CurrentCores,
+        CpuSeconds = fromQueue.CpuSeconds ?? fromLs.CpuSeconds,
         QueuedAt = fromQueue.QueuedAt ?? fromLs.QueuedAt,
         AdmittedAt = fromQueue.AdmittedAt ?? fromLs.AdmittedAt,
         Labels = fromQueue.Labels.Count > 0 ? fromQueue.Labels : fromLs.Labels,
