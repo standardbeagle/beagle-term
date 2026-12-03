@@ -80,10 +80,13 @@ public class ActivityClassifierTests
     /// of the source file as checked out — CRLF under Windows Git's <c>autocrlf</c> — and a <c>'\r'</c>
     /// before each <c>'\n'</c> is not something a real screen ever hands the classifier.
     /// </remarks>
+    /// <para>The whole pipeline the daemon runs on a screen with no hook report: match, decide, hold for background.</para>
     private static ActivityClassifier.Verdict Decide(string command, string? screen, TimeSpan? quiet,
         string? cursorLine = null, ActivityClassifier.Verdict? previous = null) =>
-        ActivityClassifier.Decide(ActivityClassifier.MatchPrompt(command, screen?.Replace("\r\n", "\n"), cursorLine),
-            quiet, previous);
+        ActivityClassifier.HoldForBackground(
+            ActivityClassifier.Decide(ActivityClassifier.MatchPrompt(command, screen?.Replace("\r\n", "\n"), cursorLine),
+                quiet, previous),
+            reported: null);
 
     [Theory]
     [InlineData("claude", ClaudePrompt)]
@@ -213,13 +216,17 @@ public class ActivityClassifierTests
         var verdict = Decide("claude", ClaudeIdleWithBackgroundAgents, TimeSpan.FromMinutes(5));
 
         Assert.Equal(ActivityClassifier.Working, verdict.State);
-        Assert.Equal("2 background agents running", verdict.Evidence);
+        Assert.True(verdict.InBackground);
+        Assert.False(verdict.Busy);
+        Assert.Equal("waiting on 2 subagents, 7 shells, 2 monitors", verdict.Evidence);
     }
 
     [Fact]
-    public void BackgroundShellsAlone_DoNotKeepClaudeWorking()
+    public void BackgroundShellsAlone_KeepClaudeWorkingInBackground()
     {
-        // A backgrounded dev server runs until killed; counting it would mean the session never finishes.
+        // A background shell wakes Claude when it ends, as an agent does: the turn is paused on its own
+        // work, not finished. (A dev server that never ends keeps the row in Working, saying "1 shell" —
+        // not a "finished" ping that lies about it.)
         var screen = """
             ● The dev server is up on :5173.
 
@@ -229,7 +236,10 @@ public class ActivityClassifierTests
               ⏵⏵ bypass permissions on · 7 shells, 2 monitors · ↓ to manage
             """;
 
-        Assert.Equal(ActivityClassifier.Idle, Decide("claude", screen, TimeSpan.FromMinutes(5)).State);
+        var verdict = Decide("claude", screen, TimeSpan.FromMinutes(5));
+        Assert.Equal(ActivityClassifier.Working, verdict.State);
+        Assert.True(verdict.InBackground);
+        Assert.Equal("waiting on 7 shells, 2 monitors", verdict.Evidence);
     }
 
     [Fact]
@@ -512,7 +522,7 @@ public class ActivityClassifierTests
     }
 
     [Fact]
-    public void AFinishedTurn_StillCarriesItsShells()
+    public void ATurnLeavingAShell_IsHeldInBackground_AndCarriesIt()
     {
         var screen = """
             ● The dev server is up on :5173.
@@ -524,7 +534,8 @@ public class ActivityClassifierTests
             """;
 
         var verdict = Decide("claude", screen, TimeSpan.FromMinutes(5));
-        Assert.Equal(ActivityClassifier.Idle, verdict.State);
+        Assert.Equal(ActivityClassifier.Working, verdict.State);
+        Assert.True(verdict.InBackground);
         Assert.Equal(new ActivityClassifier.BackgroundWork(0, 1, 0), verdict.Background);
     }
 

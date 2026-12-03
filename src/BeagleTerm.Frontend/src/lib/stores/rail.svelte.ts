@@ -45,11 +45,24 @@ export function lastOutputOf(node: RailNode): number | null {
     return slot ? slot.session.lastActivityAt : null;
   }
   if (node.kind === 'process' || node.kind === 'terminal') {
-    const at = node.activityId ? processActivity.telemetryCell(node.activityId)?.lastOutputAt : undefined;
+    const cell = node.activityId ? processActivity.telemetryCell(node.activityId) : undefined;
+    // An agent waiting on its own background work is silent by design: silence is not a stall there.
+    if (cell?.phase === 'background') return null;
+    const at = cell?.lastOutputAt;
     const ms = at ? Date.parse(at) : NaN;
     return Number.isFinite(ms) ? ms : null;
   }
   return null;
+}
+
+/**
+ * The daemon holds this terminal working only for the background work its agent started
+ * (`process:activity {phase: 'background'}`): drawn as "working in background" with the calm orb, in
+ * the rail as in the Inbox, so a row reads the same in both.
+ */
+export function inBackgroundOf(node: RailNode): boolean {
+  if (node.status !== 'working' || (node.kind !== 'process' && node.kind !== 'terminal') || !node.activityId) return false;
+  return processActivity.telemetryCell(node.activityId)?.phase === 'background';
 }
 
 /** The app's stores, as the graph reads them. */

@@ -20,6 +20,7 @@
    */
   import type { RailNode } from '$lib/utils/rail-nodes';
   import {
+    IN_BACKGROUND_WORD,
     LEAF_TONE,
     STALLED_WORD,
     STATUS_WORD,
@@ -31,7 +32,7 @@
     nodeSince,
     shortAge
   } from '$lib/utils/rail-nodes';
-  import { lastOutputOf } from '$lib/stores/rail.svelte';
+  import { inBackgroundOf, lastOutputOf } from '$lib/stores/rail.svelte';
   import StateOrb from './StateOrb.svelte';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import HostTag from './HostTag.svelte';
@@ -145,7 +146,9 @@
 
   // Stalled is drawn, not stored (§2.4): the same rule and threshold as the tab ring.
   const stalled = $derived(isStalled(node.status, lastOutputOf(node), now));
-  const orb = $derived(liveLeafOrb(node.status, lastOutputOf(node), now));
+  // Its turn is over and it waits on work it started: the calm orb, as the Inbox draws it.
+  const inBackground = $derived(inBackgroundOf(node));
+  const orb = $derived(inBackground ? 'running' : liveLeafOrb(node.status, lastOutputOf(node), now));
   const glyph = $derived<RailIconName>(
     node.kind === 'agent' ? 'agent'
       : node.kind === 'task' ? 'task'
@@ -158,7 +161,7 @@
 
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
-    const word = stalled ? STALLED_WORD : STATUS_WORD[node.status];
+    const word = inBackground ? IN_BACKGROUND_WORD : stalled ? STALLED_WORD : STATUS_WORD[node.status];
     if (word) out.push({ key: 'state', text: word, tone: LEAF_TONE[node.status] });
     const why = lostReason(node);
     if (why) out.push({ key: 'why', text: why });

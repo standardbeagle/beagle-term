@@ -95,6 +95,12 @@ To report your own state from an agent hook (uses `BEAGLE_PROCESS_ID`, set in ev
 
 `--progress` takes 0-100, `clear` or `indeterminate`; `--notify` raises a desktop notification.
 
+An agent whose turn is over while background agents, shells or monitors it started still run is
+`working` with `phase: background` ("waiting on 2 subagents, 1 shell"), not idle: each of them will
+wake it. This plugin's Stop and SubagentStop hooks report that work for Claude Code
+(`beaglectl activity hook stop|subagent-stop`, reading the hook's JSON on stdin); `term wait --until
+idle` therefore waits for the background work too.
+
 `beaglectl hooks install claude|codex|gemini [--project] [--dry-run]` merges ready-made hooks
 into that CLI's settings so its state is reported automatically (it backs up the file first;
 `hooks print` shows them).

@@ -532,6 +532,12 @@ export function isStalled(status: LeafStatus, lastOutputAt: number | null | unde
 /** The state word a stalled leaf says instead of "working": the activity vocabulary's own label. */
 export const STALLED_WORD = 'no output for a while';
 
+/**
+ * The state word of an agent whose turn is over while work it started still runs (the daemon's
+ * `phase: 'background'`): still working, never stalled — silence is expected — and never finished.
+ */
+export const IN_BACKGROUND_WORD = 'working in background';
+
 /** A leaf's orb with stalled applied: the one function the row and the Inbox both draw. */
 export function liveLeafOrb(status: LeafStatus, lastOutputAt: number | null | undefined, now: number): OrbState | null {
   return isStalled(status, lastOutputAt, now) ? 'stalled' : LEAF_ORB[status];

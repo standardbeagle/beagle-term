@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildInbox, eligibleOf, isEligible, MIN_TURN_MS, nextEligible, type InboxReview, type InboxSources } from './inbox-items';
+import { backgroundPhrase, buildInbox, eligibleOf, isEligible, MIN_TURN_MS, nextEligible, type InboxReview, type InboxSources } from './inbox-items';
 import { LEAF_ORB, type LeafStatus, type RailNode } from './rail-nodes';
 import type { HostCell } from '$lib/stores/rail-cells';
 
@@ -480,7 +480,32 @@ describe('ended turns in To review', () => {
       nodes: { d1: [claude({ status: 'working', tile: true } as Partial<RailNode>)] },
       backgroundOf: () => ({ agents: 2, shells: 7, monitors: 0 })
     }));
-    expect(lists.working[0].phrases).toContain('2 agents, 7 shells');
+    expect(lists.working[0].phrases).toContain('2 subagents, 7 shells');
+  });
+
+  it('lists an agent paused on its own background work as working in background, never as finished', () => {
+    const subagents = [{ kind: 'general-purpose', doing: 'Run the suites' }];
+    const lists = buildInbox(sources({
+      nodes: { d1: [claude({ status: 'working', tile: true } as Partial<RailNode>)] },
+      // The daemon's turn-outcome is never set while it holds the turn; an old one is dropped too.
+      outcomes: [outcome()],
+      backgroundOf: () => ({ agents: 2, shells: 1, monitors: 0, subagents }),
+      inBackground: (id) => id === 'dp-1'
+    }));
+    expect(lists.review).toEqual([]);
+    expect(lists.needs).toEqual([]);
+    const row = lists.working[0];
+    expect(row.phrases).toEqual(['working in background', 'waiting on 2 subagents, 1 shell']);
+    // The calm orb: not the live turn's spinning one, and nothing for the pulse.
+    expect(row.orb).toBe('running');
+    expect(row.subagents).toEqual(subagents);
+    expect(eligibleOf(lists)).toEqual([]);
+  });
+
+  it('says the footer\'s bare task count when that is all there is', () => {
+    expect(backgroundPhrase({ agents: 0, shells: 0, monitors: 0, other: 9 })).toBe('9 background tasks');
+    expect(backgroundPhrase({ agents: 6, shells: 0, monitors: 0, other: 3 })).toBe('6 subagents, 3 other tasks');
+    expect(backgroundPhrase({ agents: 0, shells: 0, monitors: 0, subagents: [{ kind: 'a' }, { kind: 'b' }] })).toBe('2 subagents');
   });
 
   it('drops an outcome whose terminal is gone, or is working or asking again', () => {

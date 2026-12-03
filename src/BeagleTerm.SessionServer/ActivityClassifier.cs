@@ -43,6 +43,17 @@ internal static class ActivityClassifier
     /// <summary>How much of the end of the screen is inspected. A prompt sits at the cursor.</summary>
     internal const int InspectedLines = 14;
 
+    /// <summary>
+    /// How many rows the daemon hands the classifier (<see cref="InspectedLines"/> is how many of them are
+    /// the live end). An agent CLI draws its background-agent panel BELOW its footer, one row per agent, so
+    /// with a handful of agents the last 14 rows were all panel: the input box's rule, the footer and its
+    /// busy marker fell out of the window, and an agent mid-turn read as idle with nothing behind it.
+    /// </summary>
+    internal const int ScreenLinesRead = 48;
+
+    /// <summary>The character budget for <see cref="ScreenLinesRead"/> rows: panel rows are padded to the full width.</summary>
+    internal const int ScreenCharsRead = 16384;
+
     /// <param name="Generic">
     /// The match came from <see cref="GenericPrompt"/> — a program this table knows nothing about. Such a
     /// program is never called working (its output proves nothing about what it is doing), so recent
@@ -53,31 +64,138 @@ internal static class ActivityClassifier
     /// word, not a guess from silence: the marker is gone, the turn is over. Its repaints at the idle
     /// prompt (a footer clock, a resize, the user's typing) are then not a new turn.
     /// </param>
-    /// <param name="Background">What the agent's chrome says it still has running — read on every verdict.</param>
+    /// <param name="Background">What the agent still has running behind its turn — read on every verdict.</param>
+    /// <param name="Busy">
+    /// The agent's own busy marker is on screen: a turn is in progress. Distinct from <see cref="Working"/>,
+    /// which <see cref="Decide"/> also gives a just-quiet screen, and from <see cref="InBackground"/>.
+    /// </param>
+    /// <param name="InBackground">
+    /// The turn is over, but work the agent started is still running and will wake it with a new turn
+    /// (<see cref="HoldForBackground"/>). <see cref="Working"/>, never "finished": nothing is owed by the
+    /// user, and the ball is not in their court yet.
+    /// </param>
     internal sealed record Verdict(string State, string? Evidence = null, bool Generic = false,
-        bool Marked = false, BackgroundWork? Background = null)
+        bool Marked = false, BackgroundWork? Background = null, bool Busy = false, bool InBackground = false)
     {
         public static readonly Verdict UnknownVerdict = new(Unknown);
     }
 
     /// <summary>
-    /// Work an agent CLI started that outlives its turn, as its footer counts it: background agents
-    /// (which wake it with a new turn, so they keep it working), shells and monitors (a dev server or a
-    /// watch runs until killed, so they never do). Shown with the row so "finished" says what is still
-    /// running behind it.
+    /// Work an agent CLI started that outlives its turn: background agents, shells, monitors, and
+    /// <paramref name="Other"/> tasks (a workflow, a teammate, an MCP task, or what a footer counts only as
+    /// "N background tasks"). Each of them wakes the agent with a new turn when it ends — Claude Code says
+    /// so of its Stop hook's <c>background_tasks</c>, which exist to tell "done" from "paused waiting for
+    /// background work to wake it" — so any of them keeps the agent working (<see cref="HoldForBackground"/>).
     /// </summary>
-    internal sealed record BackgroundWork(int Agents, int Shells, int Monitors)
+    internal sealed record BackgroundWork(int Agents, int Shells, int Monitors, int Other = 0)
     {
-        /// <summary>The agents the panel under the footer lists, top first; it may show fewer than <see cref="Agents"/>.</summary>
+        /// <summary>The agents it lists, top first; it may list fewer than <see cref="Agents"/>.</summary>
         public IReadOnlyList<Subagent> Subagents { get; init; } = [];
 
-        public bool Any => Agents > 0 || Shells > 0 || Monitors > 0 || Subagents.Count > 0;
+        public bool Any => Agents > 0 || Shells > 0 || Monitors > 0 || Other > 0 || Subagents.Count > 0;
 
         public bool Equals(BackgroundWork? other) =>
             other is not null && Agents == other.Agents && Shells == other.Shells && Monitors == other.Monitors
-            && Subagents.SequenceEqual(other.Subagents);
+            && Other == other.Other && Subagents.SequenceEqual(other.Subagents);
 
-        public override int GetHashCode() => HashCode.Combine(Agents, Shells, Monitors, Subagents.Count);
+        public override int GetHashCode() => HashCode.Combine(Agents, Shells, Monitors, Other, Subagents.Count);
+
+        /// <summary>"2 subagents, 1 shell" — what is still running, for the evidence line.</summary>
+        public string Phrase()
+        {
+            var parts = new List<string>();
+            void Say(int n, string one) { if (n > 0) parts.Add($"{n} {one}{(n == 1 ? "" : "s")}"); }
+            Say(Agents > 0 ? Agents : Subagents.Count, "subagent");
+            Say(Shells, "shell");
+            Say(Monitors, "monitor");
+            Say(Other, parts.Count > 0 ? "other task" : "background task");
+            return string.Join(", ", parts);
+        }
+    }
+
+    /// <summary>One task as an agent's hook reports it (Claude Code's <c>background_tasks</c> entry).</summary>
+    internal sealed record ReportedTask(string? Type, string? Status, string? Description, string? AgentType);
+
+    /// <summary>The most tasks one report is read for; the rest are counted as other.</summary>
+    internal const int MaxReportedTasks = 256;
+
+    /// <summary>
+    /// Statuses that mean a task is over. Anything else — running, pending, a status this build has never
+    /// seen — is still going: wrongly holding a turn shows "working in background" until the agent's next
+    /// Stop, while wrongly releasing it is the false "finished" this exists to stop.
+    /// </summary>
+    private static readonly HashSet<string> EndedStatuses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "completed", "complete", "done", "finished", "succeeded", "success", "failed", "failure", "error", "errored",
+        "killed", "stopped", "cancelled", "canceled", "aborted", "timed_out", "timeout", "exited",
+    };
+
+    /// <summary>
+    /// The work an agent reported still running at the end of its turn, from its hook's task list. Types are
+    /// Claude Code's (<c>shell</c>, <c>subagent</c>, <c>monitor</c>, <c>workflow</c>, <c>teammate</c>,
+    /// <c>cloud session</c>, <c>MCP task</c>); a type this build does not name is other work, still counted.
+    /// Null when nothing is running.
+    /// </summary>
+    internal static BackgroundWork? FromReportedTasks(IEnumerable<ReportedTask> tasks)
+    {
+        int agents = 0, shells = 0, monitors = 0, other = 0;
+        var listed = new List<Subagent>();
+        foreach (var t in tasks)
+        {
+            if (t.Status is { Length: > 0 } status && EndedStatuses.Contains(status.Trim())) continue;
+            switch ((t.Type ?? "").Trim().ToLowerInvariant())
+            {
+                case "subagent" or "agent" or "local_agent":
+                    agents++;
+                    if (listed.Count < MaxSubagents)
+                        listed.Add(new Subagent(
+                            OscSignals.Clean(t.AgentType, 64) is { Length: > 0 } kind ? kind : "subagent",
+                            OscSignals.Clean(t.Description, OscSignals.MaxTextChars) is { Length: > 0 } d ? d : null,
+                            null));
+                    break;
+                case "shell" or "bash" or "local_bash":
+                    shells++;
+                    break;
+                case "monitor":
+                    monitors++;
+                    break;
+                default:
+                    other++;
+                    break;
+            }
+        }
+        var work = new BackgroundWork(agents, shells, monitors, other) { Subagents = listed };
+        return work.Any ? work : null;
+    }
+
+    /// <summary>
+    /// How long a turn whose background work has just ended is still held working: the agent wakes to read
+    /// what the work left it, and the moment between the last task ending and its spinner appearing is not
+    /// "finished" — reporting it as such raised the Inbox's row and retracted it a second later.
+    /// </summary>
+    internal static readonly TimeSpan BackgroundEndGrace = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// The ONE rule for a turn that ended with work still running behind it: an idle verdict becomes
+    /// <see cref="Working"/> <see cref="Verdict.InBackground"/>, saying what it is waiting on. A busy, asking or
+    /// unknown verdict is left as it is, with the background attached.
+    /// </summary>
+    /// <param name="decided">The screen's verdict (<see cref="Decide"/>), or the program's own report.</param>
+    /// <param name="reported">
+    /// What the agent itself said it has running at the end of its last turn (its Stop hook), which outranks
+    /// the screen's reading of its footer: the footer's wording is the agent's to change, and has changed.
+    /// </param>
+    /// <param name="ending">Work seen within <see cref="BackgroundEndGrace"/>, now gone: the wake is coming.</param>
+    internal static Verdict HoldForBackground(Verdict decided, BackgroundWork? reported, BackgroundWork? ending = null)
+    {
+        var work = reported ?? decided.Background;
+        if (work is { Any: false }) work = null;
+        if (decided.State != Idle) return work == decided.Background ? decided : decided with { Background = work };
+        if (work is not null)
+            return decided with { State = Working, Evidence = $"waiting on {work.Phrase()}", Background = work, InBackground = true };
+        if (ending is { Any: true })
+            return decided with { State = Working, Evidence = "background work finished", InBackground = true };
+        return decided;
     }
 
     /// <summary>
@@ -87,21 +205,33 @@ internal static class ActivityClassifier
     /// </summary>
     internal sealed record Subagent(string Kind, string? Doing, string? WaitingOn);
 
-    /// <summary>A background agent's row in Claude Code's panel: a hollow marker, its type, two spaces, its line.</summary>
-    private static readonly Regex SubagentRow = R(@"^\s*[◯○◌]\s+(\S+)(?:\s{2,}(\S.*?))?\s*$");
+    /// <summary>
+    /// A background agent's row in Claude Code's panel: a hollow marker, its type, an optional "(+N)" for N
+    /// more of the same type folded into the row, two spaces, its line — and, right-aligned after a wide
+    /// gap, its running time and tokens ("32m 19s · ↓ 291.6k tokens"), which is not what it is doing.
+    /// </summary>
+    private static readonly Regex SubagentRow = R(@"^\s*[◯○◌]\s+(\S+)(?:\s\(\+(\d+)\))?(?:\s{2,}(\S.*?))?\s*$");
+
+    /// <summary>The gap before a panel row's right-aligned columns.</summary>
+    private static readonly Regex WideGap = R(@"\s{3,}");
 
     private static readonly Regex WaitingOnPart = R(@"^waiting on (.+)$", RegexOptions.IgnoreCase);
 
     private const int MaxSubagents = 8;
 
-    private static List<Subagent> SubagentsOf(string[] chrome)
+    /// <summary>The agents the panel lists (at most <see cref="MaxSubagents"/>) and how many rows say there are, folded ones included.</summary>
+    private static (List<Subagent> Listed, int Counted) SubagentsOf(string[] chrome)
     {
         var found = new List<Subagent>();
+        var counted = 0;
         foreach (var line in chrome)
         {
             if (SubagentRow.Match(line) is not { Success: true } m) continue;
+            counted += 1 + (m.Groups[2].Success && int.TryParse(m.Groups[2].Value, out var more) ? more : 0);
+            if (found.Count == MaxSubagents) continue;
             string? doing = null, waiting = null;
-            foreach (var raw in (m.Groups[2].Success ? m.Groups[2].Value : "").Split(" · "))
+            var said = m.Groups[3].Success ? WideGap.Split(m.Groups[3].Value, 2)[0] : "";
+            foreach (var raw in said.Split(" · "))
             {
                 var part = raw.Trim();
                 if (part.Length == 0 || part.StartsWith("since ", StringComparison.OrdinalIgnoreCase)) continue;
@@ -110,9 +240,8 @@ internal static class ActivityClassifier
             }
             found.Add(new Subagent(m.Groups[1].Value,
                 OscSignals.Clean(doing, OscSignals.MaxTextChars) is { Length: > 0 } d ? d : null, waiting));
-            if (found.Count == MaxSubagents) break;
         }
-        return found;
+        return (found, counted);
     }
 
     /// <summary>
@@ -151,17 +280,14 @@ internal static class ActivityClassifier
 
     /// <summary>
     /// What an agent CLI draws in its chrome while work it started is still running in the background,
-    /// keyed like <see cref="BusyMarkers"/>. The main turn has ended — no busy marker — but the agent is
-    /// not done: each background agent wakes it with a new turn when it finishes, so the ball is not in
-    /// the user's court yet. Reporting that as idle raised "finished" for every turn that handed work to
-    /// a background agent, and then again when the agent came back.
+    /// keyed like <see cref="BusyMarkers"/>. This is the FALLBACK reading: an agent whose own hook reports its
+    /// background work (<see cref="HoldForBackground"/>'s <c>reported</c>) is believed over its footer.
     ///
     /// <para>
-    /// Only background AGENTS count, not shells or monitors: a backgrounded dev server or a watch runs
-    /// until killed, and counting it would mean the session never finishes. Matched only below the last
-    /// horizontal rule — the footer and the agent panel under the input box — so a reply that says
-    /// "2 agents" is not read as one. Claude Code's footer: "⏵⏵ bypass permissions on · 7 shells,
-    /// 2 monitors · ← 2 agents · ↓ to manage".
+    /// Matched only below the last horizontal rule — the footer and the agent panel under the input box —
+    /// so a reply that says "2 agents" is not read as one. Claude Code's footer has said "· 7 shells,
+    /// 2 monitors · ← 2 agents ·" and, since, "· 9 background tasks · /tasks to see subagents ·"; the
+    /// second wording matched nothing here, so every turn that left work running read as finished.
     /// </para>
     /// </summary>
     private static readonly IReadOnlyDictionary<string, Regex> BackgroundMarkers =
@@ -170,12 +296,16 @@ internal static class ActivityClassifier
             ["claude"] = R(@"\b(\d+) (?:background )?agents?\b", RegexOptions.IgnoreCase),
         };
 
-    /// <summary>The footer's shell and monitor counts ("7 shells, 2 monitors"), keyed like <see cref="BackgroundMarkers"/>.</summary>
-    private static readonly IReadOnlyDictionary<string, (Regex Shells, Regex Monitors)> BackgroundTasks =
-        new Dictionary<string, (Regex, Regex)>(StringComparer.OrdinalIgnoreCase)
+    /// <summary>
+    /// The footer's shell, monitor and total task counts ("7 shells, 2 monitors", "9 background tasks"),
+    /// keyed like <see cref="BackgroundMarkers"/>.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, (Regex Shells, Regex Monitors, Regex Tasks)> BackgroundTasks =
+        new Dictionary<string, (Regex, Regex, Regex)>(StringComparer.OrdinalIgnoreCase)
         {
             ["claude"] = (R(@"\b(\d+) (?:background )?shells?\b", RegexOptions.IgnoreCase),
-                          R(@"\b(\d+) monitors?\b", RegexOptions.IgnoreCase)),
+                          R(@"\b(\d+) (?:background )?monitors?\b", RegexOptions.IgnoreCase),
+                          R(@"\b(\d+) background tasks?\b", RegexOptions.IgnoreCase)),
         };
 
     /// <summary>
@@ -293,7 +423,13 @@ internal static class ActivityClassifier
         if (string.IsNullOrEmpty(screenTail)) return Verdict.UnknownVerdict;
 
         var lines = screenTail.Split('\n');
-        var live = lines.Length > InspectedLines ? lines[^InspectedLines..] : lines;
+        // The live end is the last InspectedLines rows ABOVE the agent's bottom rule plus everything
+        // below it (footer, background panel): a long panel must not push the footer out of view.
+        var bottomRule = LastIndex(lines, l => RuleLine.IsMatch(l));
+        var liveFrom = bottomRule >= 0
+            ? Math.Max(0, Math.Min(bottomRule - InspectedLines + 1, lines.Length - InspectedLines))
+            : Math.Max(0, lines.Length - InspectedLines);
+        var live = lines[liveFrom..];
         var text = string.Join('\n', live);
 
         try
@@ -315,7 +451,7 @@ internal static class ActivityClassifier
 
             var busyFrom = lastQuestion is null ? 0 : lastQuestion.Index + lastQuestion.Length;
             if (marked && busy!.IsMatch(text[busyFrom..]))
-                return new Verdict(Working, Marked: true, Background: background);
+                return new Verdict(Working, Marked: true, Background: background, Busy: true);
 
             // The question must be matched on the same live region as its OWN rule's choices. Each rule
             // is asked on its own, the latest question with its choices below it winning: a loose rule
@@ -346,10 +482,6 @@ internal static class ActivityClassifier
             if (asked is not null)
                 return new Verdict(NeedsInput, QuestionText(asked), Marked: marked, Background: background);
 
-            if (background is { Agents: > 0 and var count })
-                return new Verdict(Working, count == 1 ? "1 background agent running" : $"{count} background agents running",
-                    Marked: marked, Background: background);
-
             return new Verdict(Idle, LastReply(program, live, chromeFrom), Marked: marked, Background: background);
         }
         catch (RegexMatchTimeoutException)
@@ -367,15 +499,23 @@ internal static class ActivityClassifier
     {
         if (chromeFrom < 0) return null;
         var rows = live[(chromeFrom + 1)..];
-        var chrome = string.Join('\n', rows);
+        // The counts are the footer's; a panel row's own "waiting on 2 shells" is that agent's, not more work.
+        var chrome = string.Join('\n', rows.Where(r => !SubagentRow.IsMatch(r)));
         static int Count(Regex? r, string text) =>
             r?.Match(text) is { Success: true } m && int.TryParse(m.Groups[1].Value, out var n) ? n : 0;
-        BackgroundMarkers.TryGetValue(program, out var agents);
+        BackgroundMarkers.TryGetValue(program, out var agentsMarker);
         var tasks = BackgroundTasks.TryGetValue(program, out var t) ? t : default;
-        var work = new BackgroundWork(Count(agents, chrome), Count(tasks.Shells, chrome), Count(tasks.Monitors, chrome))
-        {
-            Subagents = agents is null ? [] : SubagentsOf(rows),
-        };
+        (List<Subagent> listed, int rowsCounted) = agentsMarker is null ? (new List<Subagent>(), 0) : SubagentsOf(rows);
+        // The older footer counts its background agents, and its panel also lists ones that are not (it
+        // drew three rows under "← 2 agents"): the footer's word wins. The newer footer gives no agent
+        // count, and then the panel's rows are it.
+        var footerAgents = Count(agentsMarker, chrome);
+        var agents = footerAgents > 0 ? footerAgents : rowsCounted;
+        var shells = Count(tasks.Shells, chrome);
+        var monitors = Count(tasks.Monitors, chrome);
+        // "9 background tasks" is everything; what the agents, shells and monitors do not account for is other.
+        var other = Math.Max(0, Count(tasks.Tasks, chrome) - agents - shells - monitors);
+        var work = new BackgroundWork(agents, shells, monitors, other) { Subagents = listed };
         return work.Any ? work : null;
     }
 

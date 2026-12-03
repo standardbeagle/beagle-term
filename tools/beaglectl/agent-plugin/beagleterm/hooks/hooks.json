@@ -8,10 +8,18 @@
         ]
       }
     ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "beaglectl activity hook stop", "timeout": 10 }
+        ]
+      }
+    ],
     "SubagentStop": [
       {
         "hooks": [
-          { "type": "command", "command": "beaglectl fleet hook subagent-stop", "timeout": 30 }
+          { "type": "command", "command": "beaglectl fleet hook subagent-stop", "timeout": 30 },
+          { "type": "command", "command": "beaglectl activity hook subagent-stop", "timeout": 10 }
         ]
       }
     ]

@@ -17,6 +17,24 @@ describe('processActivity', () => {
     expect(processActivity.get('p1')?.evidence).toBeUndefined();
   });
 
+  it('keeps the daemon\'s background phase, and its other-task count, only on a working state', () => {
+    processActivity.apply({
+      processId: 'p1', state: 'working', phase: 'background', evidence: 'waiting on 2 subagents',
+      background: { agents: 2, shells: 0, monitors: 0, other: 3 }
+    });
+    expect(processActivity.get('p1')).toMatchObject({ state: 'working', phase: 'background' });
+    expect(processActivity.telemetryCell('p1')?.phase).toBe('background');
+    expect(processActivity.telemetryCell('p1')?.background).toEqual({ agents: 2, shells: 0, monitors: 0, other: 3 });
+
+    // The agent woke: a live turn has no phase, and the telemetry cell changes with it.
+    processActivity.apply({ processId: 'p1', state: 'working' });
+    expect(processActivity.telemetryCell('p1')?.phase).toBeUndefined();
+
+    // A phase on any other state is not one this build reads.
+    processActivity.apply({ processId: 'p1', state: 'idle', phase: 'background' });
+    expect(processActivity.get('p1')?.phase).toBeUndefined();
+  });
+
   it('treats a state it does not know as no information, not as idle', () => {
     processActivity.apply({ processId: 'p1', state: 'needs-input' });
     processActivity.apply({ processId: 'p1', state: 'unknown' });

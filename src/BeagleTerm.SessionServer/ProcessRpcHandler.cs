@@ -697,6 +697,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             command = m.Command,
             name = m.Name,
             state = verdict?.State ?? ActivityClassifier.Unknown,
+            phase = ActivityPublisher.PhaseOf(verdict),
             startedAt = m.StartedAt.ToString("O"),
             evidence = verdict?.Evidence,
             background = ActivityPublisher.BackgroundPayload(verdict?.Background),
@@ -803,10 +804,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var status = request.GetStringParam("status");
         var progressState = request.GetStringParam("progressState");
         var hasNotify = request.GetParam("notify") is { ValueKind: JsonValueKind.Object };
+        var background = request.GetParam("background") is { ValueKind: JsonValueKind.Object } bg ? bg : (JsonElement?)null;
         string? error = null;
         if (string.IsNullOrEmpty(processId)) error = "Missing required 'processId' parameter";
-        else if (state is null && status is null && progressState is null && !hasNotify)
-            error = "Nothing to report: pass 'state', 'status', 'progressState' or 'notify'";
+        else if (state is null && status is null && progressState is null && !hasNotify && background is null)
+            error = "Nothing to report: pass 'state', 'status', 'progressState', 'notify' or 'background'";
+        else if (background is { } b && !(b.TryGetProperty("tasks", out var tl) && tl.ValueKind == JsonValueKind.Array))
+            error = "'background' must carry a 'tasks' array";
         else if (state is not null && state is not (ActivityClassifier.NeedsInput or ActivityClassifier.Working or ActivityClassifier.Idle))
             error = "'state' must be needs-input, working or idle";
         else if (progressState is not null && progressState is not ("clear" or "normal" or "error" or "indeterminate" or "paused"))
@@ -823,6 +827,21 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 $"Process '{processId}' not found", ProcessNotFoundData(processId!), cancellationToken);
             return;
+        }
+
+        if (background is { } reported)
+        {
+            // What runs behind a turn decides whether it is finished, so only the terminal itself may say
+            // it: a claim about another process, or with no token behind it, is refused (AGENTS.md §6).
+            if (CallerIdentity.Of(client, request).ProcessId != processId)
+            {
+                var refusal = CallerIdentity.Of(client, request).ProcessId is null ? CallerIdentity.NoIdentity : CallerIdentity.NotYou;
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refusal.Message,
+                    new { reason = refusal.Reason }, cancellationToken);
+                return;
+            }
+            managed.ReportBackground(ActivityClassifier.FromReportedTasks(ReportedTasks(reported)));
+            ActivityNudge?.Invoke();
         }
 
         if (state is not null)
@@ -848,6 +867,24 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         await client.ReplyAsync(request, new { processId, state }, cancellationToken);
+    }
+
+    /// <summary>The tasks of a <c>process.reportActivity {background}</c>, bounded; what is past the bound counts as other work.</summary>
+    private static IEnumerable<ActivityClassifier.ReportedTask> ReportedTasks(JsonElement background)
+    {
+        static string? Str(JsonElement e, string name) =>
+            e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        var n = 0;
+        foreach (var t in background.GetProperty("tasks").EnumerateArray())
+        {
+            if (++n > ActivityClassifier.MaxReportedTasks)
+            {
+                yield return new ActivityClassifier.ReportedTask("other", null, null, null);
+                continue;
+            }
+            if (t.ValueKind != JsonValueKind.Object) continue;
+            yield return new ActivityClassifier.ReportedTask(Str(t, "type"), Str(t, "status"), Str(t, "description"), Str(t, "agentType"));
+        }
     }
 
     /// <summary>Longest address <c>process.openUrl</c> carries; an OAuth URL is long, a megabyte is not one.</summary>

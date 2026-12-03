@@ -237,6 +237,62 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>When this process last wrote anything, or null if never.</summary>
     internal DateTime? LastOutputAt => _pump.LastOutputAt;
 
+    // What the agent said it has running behind its turn (its Stop / SubagentStop hook, see
+    // ReportBackground), and whether its screen has shown the turn over since: a busy marker AFTER that is
+    // a new turn, whose own Stop will say again, so the report is dropped then and not before — the Stop
+    // hook runs while the spinner of the turn it ends is still drawn.
+    private ActivityClassifier.BackgroundWork? _reportedBackground;
+    private bool _hasReportedBackground;
+    private bool _turnOverSinceReport;
+    // The last background work this process was held working for, and when: the grace after it ends.
+    private ActivityClassifier.BackgroundWork? _heldFor;
+    private DateTime _heldAt = DateTime.MinValue;
+
+    /// <summary>
+    /// The agent's own account of the work still running behind its turn — the authoritative one, which the
+    /// screen's reading of its footer only stands in for. Null work means "nothing is running"; it is still a
+    /// report, and it outranks a footer that says otherwise.
+    /// </summary>
+    internal void ReportBackground(ActivityClassifier.BackgroundWork? work)
+    {
+        lock (_activityLock)
+        {
+            _reportedBackground = work is { Any: true } ? work : null;
+            _hasReportedBackground = true;
+            _turnOverSinceReport = false;
+        }
+    }
+
+    /// <summary>Applies <see cref="ActivityClassifier.HoldForBackground"/> with this process's report and grace. Under <c>_activityLock</c>.</summary>
+    private ActivityClassifier.Verdict WithBackground(ActivityClassifier.Verdict verdict, DateTime utcNow)
+    {
+        if (_hasReportedBackground)
+        {
+            if (!verdict.Busy) _turnOverSinceReport = true;
+            else if (_turnOverSinceReport)
+            {
+                _hasReportedBackground = false;
+                _reportedBackground = null;
+            }
+        }
+        var reported = _hasReportedBackground
+            ? _reportedBackground ?? new ActivityClassifier.BackgroundWork(0, 0, 0)
+            : null;
+        var ending = utcNow - _heldAt < ActivityClassifier.BackgroundEndGrace ? _heldFor : null;
+        var held = ActivityClassifier.HoldForBackground(verdict, reported, ending);
+        if (held.InBackground && held.Background is { Any: true } work)
+        {
+            _heldFor = work;
+            _heldAt = utcNow;
+        }
+        else if (verdict.Busy)
+        {
+            // The agent woke: the grace was for exactly this, and is spent.
+            _heldFor = null;
+        }
+        return held;
+    }
+
     /// <summary>
     /// What this process is doing right now (see <see cref="ActivityClassifier"/>), or null once it
     /// has exited. A pipes process (a /claude chat) has no screen to read and reports unknown: its
@@ -253,7 +309,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (_reported is { } r)
             {
                 if (last is { } l && l > r.At + ReportGrace) _reported = null;
-                else return Handed(new ActivityClassifier.Verdict(r.State, r.Evidence));
+                else return Handed(WithBackground(new ActivityClassifier.Verdict(r.State, r.Evidence), utcNow));
             }
         }
 
@@ -271,7 +327,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         ActivityClassifier.Verdict match;
         if (stale)
         {
-            var (tail, cursorLine) = _pump.TryScreenTailAndCursor(ActivityClassifier.InspectedLines, 4096);
+            var (tail, cursorLine) = _pump.TryScreenTailAndCursor(ActivityClassifier.ScreenLinesRead, ActivityClassifier.ScreenCharsRead);
             var computed = ActivityClassifier.MatchPrompt(program, tail, cursorLine);
             lock (_activityLock)
             {
@@ -289,8 +345,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_activityLock)
         {
             var verdict = ActivityClassifier.Decide(match, last is null ? null : utcNow - last.Value, _lastClassified);
+            // The screen's own verdict is what holds a prompt or an idle through its repaints; the
+            // background hold goes on top, so an idle footer's ticking timers do not unsettle it.
             _lastClassified = verdict;
-            return Handed(verdict);
+            return Handed(WithBackground(verdict, utcNow));
         }
     }
 

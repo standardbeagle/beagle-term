@@ -15,6 +15,12 @@ export type DaemonActivity = 'needs-input' | 'working' | 'idle' | 'unknown';
 
 export interface ProcessActivity {
   state: DaemonActivity;
+  /**
+   * `background`: the daemon says the agent's turn is over but work it started still runs and will wake
+   * it (`ActivityClassifier.HoldForBackground`). The state stays `working` — nothing is owed by the user —
+   * and this says why, so a row can read "working in background" instead of spinning like a live turn.
+   */
+  phase?: 'background';
   /** The screen line that justified it (the question being asked), shown so a wrong guess is visible. */
   evidence?: string;
   lastOutputAt?: string;
@@ -50,13 +56,15 @@ export interface ActivityOutcome {
 }
 
 /**
- * Work an agent started that outlives its turn: background agents (which wake it again, so they keep
- * it working) and shells and monitors (a dev server runs until killed, so they never do).
+ * Work an agent started that outlives its turn: background agents, shells, monitors and other tasks.
+ * Each wakes the agent when it ends, so the daemon holds the agent working while any runs (`phase`).
  */
 export interface BackgroundWork {
   agents: number;
   shells: number;
   monitors: number;
+  /** Tasks of no kind above (a workflow, an MCP task), or what a footer counts only as "background tasks". */
+  other?: number;
   /** The background agents its panel lists, top first (it may show fewer than `agents`). */
   subagents?: Subagent[];
 }
@@ -73,6 +81,7 @@ interface ActivityPayload {
   agent?: string | null;
   processId?: string;
   state?: string;
+  phase?: string | null;
   evidence?: string | null;
   lastOutputAt?: string | null;
   status?: string | null;
@@ -100,8 +109,12 @@ function backgroundOf(b: Partial<BackgroundWork> | null | undefined): Background
         ...(typeof a.waitingOn === 'string' && a.waitingOn ? { waitingOn: a.waitingOn } : {})
       }))
     : [];
-  const work: BackgroundWork = { agents: n(b.agents), shells: n(b.shells), monitors: n(b.monitors), ...(subagents.length ? { subagents } : {}) };
-  return work.agents || work.shells || work.monitors || subagents.length ? work : undefined;
+  const other = n(b.other);
+  const work: BackgroundWork = {
+    agents: n(b.agents), shells: n(b.shells), monitors: n(b.monitors),
+    ...(other ? { other } : {}), ...(subagents.length ? { subagents } : {})
+  };
+  return work.agents || work.shells || work.monitors || other || subagents.length ? work : undefined;
 }
 
 function sameBackground(a: BackgroundWork | undefined, b: BackgroundWork | undefined): boolean {
@@ -137,7 +150,7 @@ export interface StatusCell {
 export type TelemetryCell = Omit<ProcessActivity, 'state'>;
 
 function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
-  return a.lastOutputAt === b.lastOutputAt && a.evidence === b.evidence && a.status === b.status
+  return a.lastOutputAt === b.lastOutputAt && a.evidence === b.evidence && a.phase === b.phase && a.status === b.status
     && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title
     && a.agent === b.agent
     && sameBackground(a.background, b.background) && a.outcome?.at === b.outcome?.at
@@ -200,6 +213,7 @@ function createProcessActivityStore() {
     }
     const next: ProcessActivity = {
       state: known ? (payload.state as DaemonActivity) : 'unknown',
+      ...(known && payload.state === 'working' && payload.phase === 'background' ? { phase: 'background' as const } : {}),
       evidence: payload.evidence ?? undefined,
       lastOutputAt: payload.lastOutputAt ?? undefined,
       status: payload.status ?? undefined,

@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -209,7 +209,7 @@ internal sealed class ActivityPublisher : IDisposable
                 _processes.ObserveLinkedActivity(process, verdict, surface, now);
                 var audience = Audience(owner);
                 var had = _sent.TryGetValue(id, out var previous);
-                var same = had && previous.State == verdict.State && previous.Surface == surface
+                var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
                     && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent;
                 if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface && agent is null) continue;
                 List<ServerClient> targets;
@@ -223,7 +223,7 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, surface, verdict.Background, outcome, agent, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
                 var notification = JsonRpcProtocol.SerializeNotification("process.activity", new
@@ -231,6 +231,9 @@ internal sealed class ActivityPublisher : IDisposable
                     processId = id,
                     sessionManagerId = process.Model.SessionManagerId,
                     state = verdict.State,
+                    // "background": the turn is over and the agent waits on work it started, which will
+                    // wake it (ActivityClassifier.HoldForBackground). Still working — never "finished".
+                    phase = PhaseOf(verdict),
                     evidence = verdict.Evidence,
                     lastOutputAt = process.LastOutputAt,
                     status = surface.Status,
@@ -309,12 +312,15 @@ internal sealed class ActivityPublisher : IDisposable
                 new { said = Events.EventTypes.Bound(outcome.Said) });
     }
 
+    /// <summary>The verdict's phase on the wire: <c>background</c>, or null for an ordinary verdict.</summary>
+    internal static string? PhaseOf(ActivityClassifier.Verdict? verdict) => verdict is { InBackground: true } ? "background" : null;
+
     /// <summary>What the agent still has running behind its turn, on the wire; null when nothing.</summary>
     internal static object? BackgroundPayload(ActivityClassifier.BackgroundWork? work) =>
         work is { Any: true } w
             ? new
             {
-                agents = w.Agents, shells = w.Shells, monitors = w.Monitors,
+                agents = w.Agents, shells = w.Shells, monitors = w.Monitors, other = w.Other,
                 subagents = w.Subagents.Select(a => new { kind = a.Kind, doing = a.Doing, waitingOn = a.WaitingOn }).ToArray(),
             }
             : null;

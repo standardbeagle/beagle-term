@@ -98,6 +98,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       };
     }),
     backgroundOf: (id) => processActivity.telemetryCell(id)?.background,
+    inBackground: (id) => processActivity.telemetryCell(id)?.phase === 'background',
     returnedAt,
     now: railClock.now
   };

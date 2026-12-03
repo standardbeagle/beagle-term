@@ -15,7 +15,7 @@
  *     is not, unless the shell itself is what asks (a prompt read at its cursor).
  */
 import type { ActivateRef, AgentProvider, LeafStatus, RailNode } from './rail-nodes';
-import { isBlockedNode, LEAF_ORB, lostReason, STATUS_WORD } from './rail-nodes';
+import { IN_BACKGROUND_WORD, isBlockedNode, LEAF_ORB, lostReason, STATUS_WORD } from './rail-nodes';
 import type { HostCell } from '$lib/stores/rail-cells';
 import type { BackgroundWork, Subagent } from '$lib/stores/process-activity.svelte';
 import { hostLabelOf, hostPhrases } from './connection-summary';
@@ -183,8 +183,13 @@ export interface InboxSources {
   outcomes?: readonly InboxOutcome[];
   /** Review panels waiting on the user (`reviews.svelte.ts`), with where each one's terminal is. */
   reviews?: readonly InboxReview[];
-  /** What an agent terminal still has running behind its turn (its footer's counts), by daemon id. */
+  /** What an agent terminal still has running behind its turn, by daemon id. */
   backgroundOf?(activityId: string): BackgroundWork | undefined;
+  /**
+   * The daemon holds this terminal working only for its background work (`phase: 'background'`): its
+   * turn is over, and the work it started will wake it. Listed under Working as such, never as finished.
+   */
+  inBackground?(activityId: string): boolean;
   /** When a review row first appeared: its order key, set once (§3.2). */
   returnedAt(key: string, fallback: number): number;
   now: number;
@@ -238,14 +243,15 @@ function isRunningPty(n: RailNode): boolean {
   return (n.kind === 'terminal' && n.pty) || (n.kind === 'process' && n.tile);
 }
 
-/** "2 agents, 7 shells, 1 monitor" — what a row adds about work running behind the turn. */
+/** "2 subagents, 7 shells, 1 monitor" — what a row adds about work running behind the turn. */
 export function backgroundPhrase(b: BackgroundWork | undefined): string | null {
   if (!b) return null;
   const parts: string[] = [];
   const say = (count: number, one: string) => { if (count > 0) parts.push(`${count} ${one}${count === 1 ? '' : 's'}`); };
-  say(b.agents, 'agent');
+  say(b.agents > 0 ? b.agents : b.subagents?.length ?? 0, 'subagent');
   say(b.shells, 'shell');
   say(b.monitors, 'monitor');
+  say(b.other ?? 0, parts.length ? 'other task' : 'background task');
   return parts.length ? parts.join(', ') : null;
 }
 
@@ -353,6 +359,23 @@ export function buildInbox(src: InboxSources): InboxLists {
         // A shell is working because a turn runs in it, and the turn is its own row.
         if (n.kind === 'process' && !n.tile) continue;
         if (n.kind === 'terminal' && (!n.pty || n.status !== 'working') && n.startedAt !== undefined && src.now - n.startedAt < MIN_TURN_MS) continue;
+        const activityId = activityIdOf(n);
+        // Its turn is over and it waits on work it started: said as such, with the calm orb, and never
+        // with the live turn's spinning one — the user can tell "paused on its own work" from "busy".
+        const waiting = n.status === 'working' && !!activityId && !!src.inBackground?.(activityId);
+        if (waiting) {
+          const what = backgroundPhrase(src.backgroundOf?.(activityId));
+          working.push({
+            ...base,
+            section: 'working',
+            orb: 'running',
+            phrases: [IN_BACKGROUND_WORD, ...(what ? [`waiting on ${what}`] : []), ...detailOf(n)],
+            since: n.startedAt,
+            act: null,
+            ...subagentsOf(activityId)
+          });
+          continue;
+        }
         working.push({
           ...base,
           section: 'working',

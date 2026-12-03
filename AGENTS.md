@@ -916,6 +916,23 @@ measured from the last OUTPUT, never from when the request began (deadlines are 
 `demandsAttention` takes `idleAwaitsUser` rather than assuming: an idle AGENT is waiting for your
 next prompt, an idle widget panel is just a panel.
 
+**A turn paused on its own background work is `working`, never finished.** An agent whose turn has
+ended while its background agents, shells or monitors still run will be woken by each of them, so
+nothing is owed by the user. The daemon decides it in one place (`ActivityClassifier.HoldForBackground`):
+an idle verdict with work behind it becomes `working` with `phase: "background"` and evidence
+"waiting on 2 subagents, 1 shell", which the Inbox lists under Working as "working in background" with
+the calm orb, the rail never calls stalled (silence is expected), and no turn outcome is recorded
+until the work ends (plus `BackgroundEndGrace`, the moment before the wake). It is a phase of
+`working`, not a sixth state, because the vocabulary answers "must I act?" and the answer is the same
+no. The work comes from the agent's own word first: the beagleterm plugin's Stop / SubagentStop
+hooks run `beaglectl activity hook`, which relays Claude Code's `background_tasks` to
+`process.reportActivity {background}` (token-checked: only the terminal itself may say it); a new turn
+retires the report. The footer is the fallback, and its wording changes (`7 shells · ← 2 agents`
+became `9 background tasks`, which matched nothing and read as finished). The process tree was rejected: Claude's
+subagents run in-process and leave nothing there, and Toolhelp on Windows has no command lines. A
+dev server left running keeps its row in Working, saying so — the price of never calling a paused
+turn finished.
+
 **The agent chats are one shell, so the state lives in the shell.** `/acp`, `/claude` and
 `/copilot` are three protocols behind `AiChat.svelte`, which owns the ring and the attention
 escalation for all three. The shared `AiChatSession` carries what the states are made of —
