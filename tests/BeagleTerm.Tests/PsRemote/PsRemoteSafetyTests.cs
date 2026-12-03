@@ -178,6 +178,36 @@ public class PsRemoteSafetyTests
         Assert.DoesNotContain(password, PsRpcHandler.DescribeExecFault("sm.exec", ex));
     }
 
+    // The SDK's text on a Windows 11 box whose user signed in with a Microsoft account + PIN.
+    private const string NoLogonSession =
+        "Connecting to remote server localhost failed with the following error message : WinRM cannot process the " +
+        "request. The following error with errorcode 0x8009030e occurred while using Negotiate authentication: A " +
+        "specified logon session does not exist. It may already have been terminated. Possible causes are: -The user " +
+        "name or password specified are invalid.";
+
+    [Fact]
+    public void DefaultCredentials_WindowsDoesNotHave_AreNotReportedAsRefused()
+    {
+        var ex = PsRemoteConnector.Classify(new PSRemotingTransportException(NoLogonSession), Wsman(), null);
+
+        Assert.Equal(PsRemoteFailure.AuthFailed, ex.Reason);
+        Assert.Contains("no credentials for the signed-in user", ex.Message);
+        Assert.Contains("credential=prompt", ex.Message);
+        Assert.DoesNotContain("refused", ex.Message);
+    }
+
+    [Fact]
+    public void AnExplicitCredential_IsNamedInTheRefusal_NotTheSignedInUser()
+    {
+        var credential = new PSCredential("bt-test", Secure("x"));
+
+        var ex = PsRemoteConnector.Classify(new PSRemotingTransportException(NoLogonSession.Replace("8009030e", "8009030d")),
+            Wsman(), credential);
+
+        Assert.Equal(PsRemoteFailure.AuthFailed, ex.Reason);
+        Assert.Contains("refused the credentials for bt-test", ex.Message);
+    }
+
     [Fact]
     public void Redact_LeavesTextWithoutACredentialAlone()
     {

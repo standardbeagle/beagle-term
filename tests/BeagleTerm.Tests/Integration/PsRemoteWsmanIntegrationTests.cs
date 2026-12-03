@@ -19,7 +19,14 @@ namespace BeagleTerm.Tests.Integration;
 /// <c>windows-latest</c> runner (<c>scripts/ci/setup-wsman-loopback.ps1</c>: Enable-PSRemoting, a
 /// JEA-style restricted endpoint, an HTTPS listener with a self-signed certificate). Opt-in with
 /// <c>BEAGLE_WSMAN_TESTS=1</c>; never on a developer's machine or a shared box, whose WinRM
-/// configuration is theirs.
+/// configuration is theirs. The standing target is a throwaway Windows Server VM on buildhost3; the
+/// hosted job is manual-only.
+/// </para>
+/// <para>
+/// The account must be able to authenticate to WinRM on loopback. A Microsoft-account / Windows
+/// Hello sign-in cannot with default credentials (Windows holds none — 0x8009030E), and a
+/// UAC-filtered admin token is refused unless the user is in Remote Management Users; set
+/// <c>BEAGLE_WSMAN_CREDENTIAL</c> (see <see cref="Cred"/>) for a password account on such a box.
 /// </para>
 /// </summary>
 [Trait("Category", "Integration")]
@@ -40,6 +47,32 @@ public sealed class PsRemoteWsmanIntegrationTests
             "set BEAGLE_WSMAN_TESTS=1 on a throwaway machine with remoting enabled (the CI wsman-remoting job)");
     }
 
+    /// <summary>
+    /// The account the tests connect as: the signed-in user (default credentials) unless
+    /// <c>BEAGLE_WSMAN_CREDENTIAL</c> names a file written by
+    /// <c>Get-Credential | Export-Clixml &lt;file&gt;</c> — DPAPI-encrypted for the user who wrote it,
+    /// so the password is never in plain text, in an environment variable or in a log. Needed on a
+    /// machine whose user signs in with a Microsoft account and Windows Hello: such a logon holds no
+    /// NTLM credentials, so a loopback Negotiate with default credentials fails (0x8009030e) — and
+    /// on a VM whose test account is not the one running the tests.
+    /// </summary>
+    private static readonly System.Management.Automation.PSCredential? Cred = LoadCredential();
+
+    private static System.Management.Automation.PSCredential? LoadCredential()
+    {
+        var file = Environment.GetEnvironmentVariable("BEAGLE_WSMAN_CREDENTIAL");
+        if (string.IsNullOrEmpty(file) || !OperatingSystem.IsWindows()) return null;
+        // Outside a runspace the deserializer hands back a Deserialized.PSCredential property bag;
+        // its Password comes back as the SecureString (DPAPI-decrypted), so rebuild the credential.
+        var o = System.Management.Automation.PSSerializer.Deserialize(File.ReadAllText(file));
+        if (o is System.Management.Automation.PSObject { BaseObject: System.Management.Automation.PSCredential c }) return c;
+        if (o is System.Management.Automation.PSObject bag
+            && bag.Properties["UserName"]?.Value is string user
+            && bag.Properties["Password"]?.Value is System.Security.SecureString password)
+            return new System.Management.Automation.PSCredential(user, password);
+        throw new InvalidOperationException("BEAGLE_WSMAN_CREDENTIAL does not hold an exported PSCredential");
+    }
+
     private static PsRemoteTransportConfig Config(string options = "") =>
         (PsRemoteTransportConfig)TransportConfig.Parse("psremote://localhost?transport=wsman" + options)!;
 
@@ -48,7 +81,7 @@ public sealed class PsRemoteWsmanIntegrationTests
     {
         RequireWsman();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-        var channel = await PsRemoteChannel.OpenAsync(Config(), null, "wsman-objects", null, cts.Token);
+        var channel = await PsRemoteChannel.OpenAsync(Config(), Cred, "wsman-objects", null, cts.Token);
         using var sm = new SessionManagerInstance(Guid.NewGuid().ToString("N"), "client-1", channel, Config().Uri!);
 
         Assert.True(channel.CanReattach);
@@ -68,7 +101,7 @@ public sealed class PsRemoteWsmanIntegrationTests
         RequireWsman();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var config = Config($"&configuration={JeaEndpoint}");
-        var channel = await PsRemoteChannel.OpenAsync(config, null, "wsman-jea", null, cts.Token);
+        var channel = await PsRemoteChannel.OpenAsync(config, Cred, "wsman-jea", null, cts.Token);
         using var sm = new SessionManagerInstance(Guid.NewGuid().ToString("N"), "client-1", channel, config.Uri!);
 
         Assert.True(channel.Endpoint.IsRestricted, $"language mode {channel.Endpoint.LanguageMode}");
@@ -107,7 +140,7 @@ public sealed class PsRemoteWsmanIntegrationTests
         RequireWsman();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var ex = await Assert.ThrowsAsync<PsRemoteException>(() =>
-            PsRemoteChannel.OpenAsync(Config("&configuration=No.Such.Endpoint"), null, "wsman-missing", null, cts.Token));
+            PsRemoteChannel.OpenAsync(Config("&configuration=No.Such.Endpoint"), Cred, "wsman-missing", null, cts.Token));
         _output.WriteLine($"{ex.Reason}: {ex.Message} | {ex.Detail}");
         Assert.Equal(PsRemoteFailure.EndpointUnavailable, ex.Reason);
         Assert.Contains("No.Such.Endpoint", ex.Message);
@@ -118,7 +151,7 @@ public sealed class PsRemoteWsmanIntegrationTests
     {
         RequireWsman();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(180));
-        var runspace = await PsRemoteConnector.OpenAsync(Config(), null, cts.Token);
+        var runspace = await PsRemoteConnector.OpenAsync(Config(), Cred, cts.Token);
         using var host = PowerShellHost.ForRemoteRunspace(runspace, BeagleServices.Converters, "wsman-resume");
 
         var lines = new List<string>();
@@ -152,7 +185,7 @@ public sealed class PsRemoteWsmanIntegrationTests
         var config = Config();
 
         // The daemon that started it lets go at exit (ReleaseForReattach), leaving it disconnected.
-        var channel = await PsRemoteChannel.OpenAsync(config, null, "wsman-restart-a", null, cts.Token);
+        var channel = await PsRemoteChannel.OpenAsync(config, Cred, "wsman-restart-a", null, cts.Token);
         var id = channel.InstanceId;
         using (var before = new SessionManagerInstance(Guid.NewGuid().ToString("N"), "client-1", channel, config.Uri!))
         {
@@ -161,11 +194,11 @@ public sealed class PsRemoteWsmanIntegrationTests
         }
 
         // It is listed among the user's sessions on the host...
-        var listed = await PsRemoteConnector.ListDisconnectedAsync(config, null, cts.Token);
+        var listed = await PsRemoteConnector.ListDisconnectedAsync(config, Cred, cts.Token);
         Assert.Contains(listed, s => s.InstanceId == id);
 
         // ...and the next daemon picks the SAME session up, state intact.
-        var again = await PsRemoteChannel.OpenAsync(config, null, "wsman-restart-b", id, cts.Token);
+        var again = await PsRemoteChannel.OpenAsync(config, Cred, "wsman-restart-b", id, cts.Token);
         using var after = new SessionManagerInstance(Guid.NewGuid().ToString("N"), "client-2", again, config.Uri!);
         Assert.True(again.Reattached);
         Assert.Equal(id, again.InstanceId);
@@ -181,13 +214,13 @@ public sealed class PsRemoteWsmanIntegrationTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
 
         var refused = await Assert.ThrowsAsync<PsRemoteException>(() =>
-            PsRemoteChannel.OpenAsync(Config("&ssl=1"), null, "wsman-https-default", null, cts.Token));
+            PsRemoteChannel.OpenAsync(Config("&ssl=1"), Cred, "wsman-https-default", null, cts.Token));
         _output.WriteLine($"{refused.Reason}: {refused.Message} | {refused.Detail}");
         Assert.Equal(PsRemoteFailure.CertificateRejected, refused.Reason);
 
         var insecure = Config("&ssl=1&skipca=1&skiprevocation=1");
         Assert.True(insecure.SkipsCertificateChecks);
-        var channel = await PsRemoteChannel.OpenAsync(insecure, null, "wsman-https-optin", null, cts.Token);
+        var channel = await PsRemoteChannel.OpenAsync(insecure, Cred, "wsman-https-optin", null, cts.Token);
         using var sm = new SessionManagerInstance(Guid.NewGuid().ToString("N"), "client-1", channel, insecure.Uri!);
         var objects = new List<ObjectData>();
         await sm.ExecuteAsync("Get-Process | Select-Object -First 1", _ => { }, objects.Add, _ => { }, cts.Token);

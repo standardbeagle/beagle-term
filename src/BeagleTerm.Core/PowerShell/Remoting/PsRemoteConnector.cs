@@ -299,9 +299,18 @@ public static class PsRemoteConnector
 
         var code = (ex as PSRemotingTransportException)?.ErrorCode
             ?? (ex.InnerException as PSRemotingTransportException)?.ErrorCode ?? 0;
+        // Default credentials that Windows does not HAVE (0x8009030E, "a specified logon session
+        // does not exist"): the signed-in user's logon keeps no password-derived secret, which is
+        // what a Microsoft-account or Windows Hello (PIN, face) sign-in leaves. Nothing was refused,
+        // so saying "refused" sends the user to check permissions that are fine. Seen on a real
+        // Windows 11 box against its own WinRM.
+        if (credential is null && Has(text, "8009030e", "logon session does not exist"))
+            return new(PsRemoteFailure.AuthFailed,
+                $"Windows has no credentials for the signed-in user that WinRM on {host} can use (a Microsoft " +
+                "account or Windows Hello sign-in keeps none). Use credential=prompt, or a stored secret.", detail, ex);
         if (code == 5 || Has(text, "access is denied", "access denied", "logon failure", "the user name or password"))
             return new(PsRemoteFailure.AuthFailed,
-                $"WinRM on {host} refused the credentials for {config.Username ?? "the signed-in user"}" +
+                $"WinRM on {host} refused the credentials for {credential?.UserName ?? config.Username ?? "the signed-in user"}" +
                 (string.IsNullOrEmpty(config.ConfigurationName) ? "" : $" (endpoint {config.ConfigurationName})") +
                 ". Check the account is allowed to use remoting there, or use credential=prompt.", detail, ex);
         if (Has(text, "certificate", "ssl", "the server certificate"))

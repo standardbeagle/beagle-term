@@ -104,12 +104,19 @@ jobs:
           path: ${{ github.workspace }}/test-results
 
   # psremote://…?transport=wsman against REAL WinRM. It needs a machine whose remoting
-  # configuration may be changed: the self-hosted runner is a developer box and the E2E boxes
-  # have no WinRM, so this one job takes a hosted windows-latest VM, which is thrown away after
-  # it. scripts/ci/setup-wsman-loopback.ps1 enables remoting, registers a JEA-style restricted
+  # configuration may be changed, and a user that can authenticate to it with default
+  # credentials: the self-hosted runner and the E2E boxes are developer machines whose
+  # Microsoft-account logons hold no NTLM credentials for a loopback Negotiate, so this job takes
+  # a hosted windows-latest VM, which is thrown away after it.
+  # scripts/ci/setup-wsman-loopback.ps1 enables remoting, registers a JEA-style restricted
   # endpoint and an HTTPS listener with a self-signed certificate; the tests are the WSMan
   # category, opted into with BEAGLE_WSMAN_TESTS=1 (they skip everywhere else).
+  #
+  # MANUAL ONLY (workflow_dispatch): a hosted VM is paid minutes, and this ran on every PR.
+  # The standing WinRM target is the throwaway Windows Server VMs on buildhost3 — run the WSMan
+  # category there; dispatch this job only to check against a stock hosted image.
   wsman-remoting:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 30
 
