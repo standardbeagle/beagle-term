@@ -201,6 +201,8 @@ export interface FleetUsageSeries {
   /** When the latest poll behind `cpuNow`/`memNow` answered (epoch ms). */
   nowAt?: number;
   bookedOnly?: boolean;
+  /** A host some of whose surfaces are bookings only: their unbooked load is missing from the figure. */
+  partial?: boolean;
 }
 
 export interface FleetUsage {

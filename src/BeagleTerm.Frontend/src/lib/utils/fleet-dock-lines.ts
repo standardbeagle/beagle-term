@@ -19,6 +19,11 @@ export interface DockHostLine {
   problems: string[];
   surfaces: string[];
   usage: FleetUsageSeries | null;
+  /**
+   * Surfaces whose figure is their bookings alone (tman cannot measure load there, today Windows):
+   * unbooked work on them — CI runners, browsers, a site's jobs — is NOT in the sparklines.
+   */
+  unmeasured: string[];
   /** The `agents` slots booked of the budget, over every surface that budgets them; null when none does. */
   agents: { used: number; budget: number } | null;
   running: number;
@@ -35,6 +40,7 @@ export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
   const usage = new Map<string, FleetUsageSeries>();
   // A host's own series; a machine standing alone (no host in the snapshot) answers under its own name.
   for (const m of snapshot.usage?.machines ?? []) usage.set(m.name, m);
+  const bookedOnly = new Set((snapshot.usage?.machines ?? []).filter((m) => m.bookedOnly).map((m) => m.name));
   for (const h of snapshot.usage?.hosts ?? []) usage.set(h.name, h);
 
   return groupHosts(snapshot).map((g) => {
@@ -61,6 +67,7 @@ export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
       problems,
       surfaces: g.surfaces.map((m) => m.name),
       usage: usage.get(g.name) ?? null,
+      unmeasured: g.surfaces.filter((m) => bookedOnly.has(m.name)).map((m) => m.name),
       agents: budget > 0 ? { used, budget } : null,
       running,
       waiting
@@ -73,6 +80,11 @@ export function percentText(v: number | null | undefined): string {
   return typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v)}%` : '–';
 }
 
+/** Whether the line's figures leave out unbooked load somewhere on the host (marked `*`). */
+export function usageIncomplete(line: DockHostLine): boolean {
+  return !!line.usage && (line.usage.bookedOnly === true || line.usage.partial === true || line.unmeasured.length > 0);
+}
+
 /** The line in words: its accessible name and tooltip. */
 export function dockHostLineLabel(line: DockHostLine): string {
   const parts = [line.name, line.state === 'ok' ? 'ok' : line.state];
@@ -82,8 +94,13 @@ export function dockHostLineLabel(line: DockHostLine): string {
   }
   if (line.agents) parts.push(`agents ${line.agents.used} of ${line.agents.budget}`);
   parts.push(`${line.running} running`, `${line.waiting} waiting`);
+  const notes = [...line.problems];
+  if (usageIncomplete(line)) {
+    const where = line.unmeasured.length > 0 ? line.unmeasured.join(', ') : line.name;
+    notes.push(`* ${where}: bookings only, tman cannot measure its load, so unbooked work there is not counted`);
+  }
   const text = parts.join(', ');
-  return line.problems.length > 0 ? `${text}. ${line.problems.join('; ')}` : text;
+  return notes.length > 0 ? `${text}. ${notes.join('; ')}` : text;
 }
 
 // --- Sparkline geometry --------------------------------------------------------------------------

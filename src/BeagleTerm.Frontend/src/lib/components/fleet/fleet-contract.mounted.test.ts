@@ -193,5 +193,8 @@ describe('the daemon\'s FleetSnapshot, as the Fleet panel draws it', () => {
     expect(desk[0].querySelectorAll('circle.lone')).toHaveLength(2); // minutes 26 and 28, a gap between
     expect(lines[0].getAttribute('aria-label')).toContain('agents 1 of 1');
     expect(lines[2].getAttribute('aria-label')).toContain('CPU 0% booked');
+    // A Windows box tman cannot measure: its figures are marked, never passed off as its whole load.
+    expect(lines[2].querySelector('[data-testid="dock-fleet-partial"]')).not.toBeNull();
+    expect(lines[0].querySelector('[data-testid="dock-fleet-partial"]')).toBeNull();
   });
 });

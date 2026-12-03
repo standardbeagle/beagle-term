@@ -36,7 +36,8 @@ internal readonly record struct FleetUsageSample(
 
 /// <summary>One machine's or host's recent use, as the snapshot carries it (see <see cref="FleetUsageWire"/>).</summary>
 internal sealed record FleetUsageSeriesWire(
-    string Name, List<int?> Cpu, List<int?> Mem, int? CpuNow = null, int? MemNow = null, long? NowAt = null, bool? BookedOnly = null);
+    string Name, List<int?> Cpu, List<int?> Mem, int? CpuNow = null, int? MemNow = null, long? NowAt = null, bool? BookedOnly = null,
+    bool? Partial = null);
 
 /// <summary>
 /// The fleet's recent use: per host and per machine, <c>cpu</c> and <c>mem</c> as whole percents of capacity
@@ -158,10 +159,14 @@ internal sealed class FleetUsageHistory
         }
         var latest = surfaces.Where(s => s.Latest is not null).Select(s => s.Latest!.Value).ToList();
         var (nc, nm) = Combine(latest.Select(l => ((double?)l.Cores, (double?)l.MemMb, l.Measured)));
+        // Bookings alone on every surface, or on some (a Windows box beside its measured WSL distro): the
+        // load nobody booked there — CI runners, browsers, a site's jobs — is not in the figure, and the
+        // window must say so rather than show such a host as idler than it is.
         var allBooked = surfaces.All(s => !s.Measured);
+        var someBooked = !allBooked && surfaces.Any(s => !s.Measured);
         return new FleetUsageSeriesWire(h.Name, cpu, mem,
             latest.Count > 0 ? Percent(nc, capCores) : null, latest.Count > 0 ? Percent(nm, capMem) : null,
-            latest.Count > 0 ? latest.Max(l => l.At).ToUnixTimeMilliseconds() : null, allBooked ? true : null);
+            latest.Count > 0 ? latest.Max(l => l.At).ToUnixTimeMilliseconds() : null, allBooked ? true : null, someBooked ? true : null);
     }
 
     private static (double? Cores, double? Mem) Combine(IEnumerable<(double? Cores, double? Mem, bool Measured)> parts)

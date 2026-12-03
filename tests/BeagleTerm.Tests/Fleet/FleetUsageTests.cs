@@ -97,8 +97,8 @@ public sealed class FleetUsageTests
         Assert.Null(m.Cpu[1]);        // nobody asked: a gap, never an interpolated value
         Assert.Equal(25, m.Cpu[5]);
         Assert.Equal(100, m.Cpu[19]);
-        Assert.All(m.Cpu.Skip(20), Assert.Null);
-        Assert.Equal((100, 100, last.ToUnixTimeMilliseconds()), (m.CpuNow, m.MemNow, m.NowAt));
+        Assert.All(m.Cpu.Skip(20), v => Assert.Null(v));
+        Assert.Equal(((int?)100, (int?)100, (long?)last.ToUnixTimeMilliseconds()), (m.CpuNow, m.MemNow, m.NowAt));
         Assert.Null(m.BookedOnly);
     }
 
@@ -118,17 +118,19 @@ public sealed class FleetUsageTests
         Assert.Equal("basebox", hw.Name);
         Assert.Equal(63, hw.Cpu[^1]);   // (6 + 4) / 16
         Assert.Equal(38, hw.Mem[^1]);   // (8 + 4) GB / 32 GB
-        Assert.Equal((63, 38), (hw.CpuNow, hw.MemNow));
+        Assert.Equal(((int?)63, (int?)38), (hw.CpuNow, hw.MemNow));
         Assert.Null(hw.BookedOnly);
+        Assert.True(hw.Partial);        // the Windows side's unbooked load is not in it, and the host says so
 
         // Per surface, each against its own capacity; the Windows side says it is bookings alone.
-        Assert.Equal([25, 38], wire.Machines.Select(m => m.Cpu[^1]).ToArray());
+        Assert.Equal(new int?[] { 25, 38 }, wire.Machines.Select(m => m.Cpu[^1]).ToArray());
         Assert.True(wire.Machines[0].BookedOnly);
 
         // Two measured surfaces of one machine see each other's load: the larger one is the host's, never the sum.
         h.Record("ab-win", Ok(T0.AddSeconds(3), Report(12, 20480, hostCores: 16, hostMem: 32768)));
         var both = h.Wire(T0.AddSeconds(10), machines, [host])!.Hosts[0];
         Assert.Equal(75, both.Cpu[^1]);
+        Assert.Null(both.Partial);
     }
 
     [Fact]
@@ -139,7 +141,7 @@ public sealed class FleetUsageTests
         h.Record("b", Ok(T0.AddMinutes(2), Report(1, 1024)));
         var wire = h.Wire(T0.AddMinutes(2), [Machine("a", "h"), Machine("b", "h")], [new FleetHostWire("h", 8, 16384, null, ["a", "b"])])!;
         var host = wire.Hosts[0].Cpu;
-        Assert.Equal([150, null, 13], host.Skip(27).ToArray());
+        Assert.Equal(new int?[] { 150, null, 13 }, host.Skip(27).ToArray());
     }
 
     [Fact]

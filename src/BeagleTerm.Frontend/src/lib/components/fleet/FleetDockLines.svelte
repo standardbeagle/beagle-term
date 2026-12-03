@@ -10,7 +10,7 @@
    * then the memory line) through container queries, and what is hidden stays in the line's name.
    */
   import type { FleetSnapshot } from '$lib/types/fleet';
-  import { dockHostLines, dockHostLineLabel, percentText, type DockHostState } from '$lib/utils/fleet-dock-lines';
+  import { dockHostLines, dockHostLineLabel, percentText, usageIncomplete, type DockHostState } from '$lib/utils/fleet-dock-lines';
   import FleetSparkline from './FleetSparkline.svelte';
 
   interface Props {
@@ -48,6 +48,7 @@
     <ul class="lines" aria-label="Fleet hosts">
       {#each lines as line (line.name)}
         {@const label = dockHostLineLabel(line)}
+        {@const partial = usageIncomplete(line)}
         <li>
           <button type="button" class="line" data-testid="dock-fleet-host" data-host={line.name} data-state={line.state}
             aria-label="{label}. Open the Fleet panel at {line.name}" title={label} onclick={() => onOpen(line.name)}>
@@ -56,12 +57,12 @@
             {#if line.state !== 'ok'}<span class="state-word state-{line.state}">{STATE_WORD[line.state]}</span>{/if}
             {#if line.usage}
               <span class="col cpu">
-                <FleetSparkline values={line.usage.cpu} label="CPU" now={line.usage.cpuNow} />
-                <span class="pct">{percentText(line.usage.cpuNow)}</span>
+                <FleetSparkline values={line.usage.cpu} label="CPU" now={line.usage.cpuNow} {partial} />
+                <span class="pct" class:partial>{percentText(line.usage.cpuNow)}{#if partial}<span class="star" data-testid="dock-fleet-partial">*</span>{/if}</span>
               </span>
               <span class="col mem">
-                <FleetSparkline values={line.usage.mem} label="Memory" now={line.usage.memNow} />
-                <span class="pct">{percentText(line.usage.memNow)}</span>
+                <FleetSparkline values={line.usage.mem} label="Memory" now={line.usage.memNow} {partial} />
+                <span class="pct" class:partial>{percentText(line.usage.memNow)}{#if partial}<span class="star">*</span>{/if}</span>
               </span>
             {:else}
               <span class="col cpu nodata"></span>
@@ -160,17 +161,19 @@
 
   /* Fixed columns, the same in the head and every line, so the figures line up. */
   .col { flex: none; display: inline-flex; align-items: center; gap: 3px; }
-  .cpu, .mem { width: 64px; }
+  .cpu, .mem { width: 67px; }
   .agents { width: 26px; justify-content: flex-end; }
   .runs { width: 28px; justify-content: flex-end; }
   .head .agents, .head .runs { justify-content: flex-end; }
   .pct {
-    width: 25px;
+    width: 28px;
     text-align: right;
     font-variant-numeric: tabular-nums;
     color: var(--fg-muted);
   }
   .agents, .runs { font-variant-numeric: tabular-nums; }
+  /* The figure leaves out unbooked load on a surface tman cannot measure: the tooltip says which. */
+  .star { color: var(--tx-warn); }
   .waiting { color: var(--tx-warn); }
 
   .none { padding: 2px 4px; color: var(--fg-muted); }

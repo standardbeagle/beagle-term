@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { dockHostLines, dockHostLineLabel, percentText, sparklineGeometry } from './fleet-dock-lines';
+import { dockHostLines, dockHostLineLabel, percentText, sparklineGeometry, usageIncomplete } from './fleet-dock-lines';
 import { fixtureSnapshot } from '$lib/components/fleet/fleet-fixtures';
 import type { FleetUsage } from '$lib/types/fleet';
 
@@ -66,6 +66,23 @@ describe('dockHostLines', () => {
     const ab = lines.find((l) => l.name === 'basebox')!;
     expect(ab.agents).toBeNull();
     expect([ab.running, ab.waiting]).toEqual([2, 0]); // r3 on the WSL side, the lease l1 on the Windows side
+  });
+
+  it('says, never hides, that a surface tman cannot measure counts its bookings only', () => {
+    // basebox: the WSL side measured, the Windows side bookings only — its CI runners and browsers
+    // are not in the figure, so the line must not read as idler than the machine is.
+    const partial: FleetUsage = {
+      ...usage,
+      hosts: [{ ...usage.hosts[0], partial: true }, usage.hosts[1]],
+      machines: [...usage.machines, { name: 'basebox-win', cpu: gaps(30), mem: gaps(30), cpuNow: 25, bookedOnly: true }]
+    };
+    const lines = dockHostLines(fixtureSnapshot({ usage: partial }));
+    const ab = lines.find((l) => l.name === 'basebox')!;
+    expect(ab.unmeasured).toEqual(['basebox-win']);
+    expect(usageIncomplete(ab)).toBe(true);
+    expect(dockHostLineLabel(ab)).toContain('* basebox-win: bookings only, tman cannot measure its load, so unbooked work there is not counted');
+    expect(usageIncomplete(lines.find((l) => l.name === 'hub')!)).toBe(false);
+    expect(usageIncomplete(lines.find((l) => l.name === 'mac')!)).toBe(true);
   });
 
   it('is empty without a snapshot', () => {

@@ -82,7 +82,9 @@ the poll already runs. The wire carries 30 one-minute buckets per series, `cpu` 
 percents of capacity (above 100 over it), each the PEAK of its minute's polls, null where no poll answered
 — remote machines are polled every 5 minutes while nobody looks, so those minutes are gaps, shown as gaps.
 A host's value is its largest measured surface (a measured Windows surface would see its WSL VM inside
-its own load) plus the bookings of the surfaces tman cannot measure. About 250 bytes a series; a host
+its own load) plus the bookings of the surfaces tman cannot measure. Such a host's series says `partial`, and the dock
+marks its figures (`*`, a dashed line, the tooltip naming the surface): unbooked work there — CI runners,
+a browser, a site's jobs — is not in them, and a saturated machine must never read as idle. About 250 bytes a series; a host
 line in the dock is one series per host.
 
 ## Enforcement
