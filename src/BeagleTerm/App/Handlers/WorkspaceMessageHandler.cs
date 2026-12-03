@@ -467,7 +467,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         var manager = _transportResolver.GetServingManager(transport);
         if (manager is null)
         {
-            SendError("workspace:error", ids, host, $"Host URI must use workspace://, wsl:// or psremote:// scheme, got: {host}");
+            SendError("workspace:error", ids, host, $"Host URI must use workspace:// or wsl:// (or psremote://) scheme, got: {host}");
             return;
         }
 

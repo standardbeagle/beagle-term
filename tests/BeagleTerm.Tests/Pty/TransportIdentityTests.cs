@@ -74,6 +74,25 @@ public sealed class TransportIdentityTests
     }
 
     [Fact]
+    public void ServingManager_IsTheLocalDaemon_ForAPsRemoteTab_AndNothingForLocalOrRawSsh()
+    {
+        var workspace = new StubManager();
+        var wsl = new StubManager();
+        var local = new StubManager();
+        var resolver = new TransportResolver(new BridgeManagerSet(workspace, wsl, local));
+
+        // psremote:// is opened and owned by the LOCAL daemon: a tab on it is served there...
+        Assert.Same(local, resolver.GetServingManager(TransportConfig.Parse("psremote://srv?transport=wsman")));
+        // ...while it is still not a REMOTE daemon (IsRemoteDaemon / GetBridgeManager).
+        Assert.Null(resolver.GetBridgeManager(TransportConfig.Parse("psremote://srv?transport=wsman")));
+        Assert.Same(workspace, resolver.GetServingManager(TransportConfig.Parse("workspace://u@h")));
+        Assert.Same(wsl, resolver.GetServingManager(TransportConfig.Parse("wsl://Ubuntu")));
+        // local:// is not a host a tab is opened on; ssh:// has no session server.
+        Assert.Null(resolver.GetServingManager(new LocalTransportConfig()));
+        Assert.Null(resolver.GetServingManager(TransportConfig.Parse("ssh://u@h")));
+    }
+
+    [Fact]
     public void RouteFor_SaysWhatItFound_AndAlwaysYieldsAUsableRoute()
     {
         var local = new StubManager();

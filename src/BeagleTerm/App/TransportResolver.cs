@@ -52,8 +52,10 @@ internal sealed class TransportResolver : ITransportResolver
 
     public bool IsRemoteDaemon(TransportConfig? config) => GetBridgeManager(config) is not null;
 
+    // local:// is served by the local daemon too, but it is not a host a tab is opened ON (a local
+    // tab is createSession): it stays refused here, as before.
     public ISessionBridgeManager? GetServingManager(TransportConfig? config)
-        => _bridges.ManagerFor(config);
+        => config is LocalTransportConfig ? null : _bridges.ManagerFor(config);
 
     public bool TriggerReconnect(string connectionKey)
     {
