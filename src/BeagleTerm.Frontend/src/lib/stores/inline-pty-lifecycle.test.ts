@@ -378,6 +378,38 @@ describe('an inline PTY spawn in flight', () => {
     unsubscribe();
   });
 
+  it('a cancelled slot wait offers Start again, which re-spawns the request the daemon kept, as a fresh block', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('claude --resume', { command: 'claude', args: ['--resume'], cwd: '/work' })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1', { command: 'claude', args: ['--resume'], cols: 80, rows: 24, cwd: '/work' });
+
+    emit('process:error', { correlationId: 'corr-1', code: 'slot-cancelled', error: 'Cancelled while waiting for an agent slot',
+      respawnId: 'rs-0123abcd', why: 'cancelled-by-user' });
+
+    const ended = desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
+    expect(ended.outputs).toContainEqual({ type: 'info', message: 'Cancelled while waiting for an agent slot; claude did not start',
+      startAgain: { respawnId: 'rs-0123abcd' } });
+
+    // The note is on the execution in the store: a remount (desktop switch) finds it, and Start again works from it.
+    expect(desktopStore.startAgainAfterSlotWait(executionId)).toEqual({ ok: true });
+    const blocks = desktopStore.executionsForDesktop('d1');
+    expect(blocks.some((e) => e.id === executionId)).toBe(false);
+    const fresh = blocks[blocks.length - 1];
+    expect(fresh.command).toBe('claude --resume');
+    expect(fresh.endTime).toBeUndefined();
+    expect(fresh.outputs).toEqual([expect.objectContaining({ type: 'pty', command: 'claude', args: ['--resume'], cwd: '/work', respawnOf: 'rs-0123abcd' })]);
+  });
+
+  it('a slot wait that ran out says so', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('codex', { args: [] })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-2', { command: 'codex', cols: 80, rows: 24 });
+    emit('process:error', { correlationId: 'corr-2', code: 'slot-cancelled', error: 'x', why: 'expired' });
+    const ended = desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
+    expect(ended.outputs).toContainEqual({ type: 'info', message: 'The wait for an agent slot ran out; codex did not start' });
+    expect(desktopStore.startAgainAfterSlotWait(executionId).ok).toBe(false);
+  });
+
   it('a Stop pressed while the spawn is out waits for it, and kills the process the moment it is bound', () => {
     // It used to call the block unreachable and offer Dismiss at once; the terminal then came up
     // and ran on, still bound to a block the user had asked to stop.

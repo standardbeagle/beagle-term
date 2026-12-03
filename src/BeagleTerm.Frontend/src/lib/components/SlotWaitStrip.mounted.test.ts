@@ -34,7 +34,7 @@ vi.mock('$lib/stores/rpc', () => ({
 
 import { mount, unmount, tick } from 'svelte';
 import SlotWaitStrip from './SlotWaitStrip.svelte';
-import { slotWaitStore, slotWaitText, slotWaitActivity, ordinal } from '$lib/stores/slot-waits.svelte';
+import { slotWaitStore, slotWaitText, slotWaitActivity, slotRetryText, ordinal } from '$lib/stores/slot-waits.svelte';
 import { STALL_AFTER_MS } from '$lib/utils/activity-state';
 
 const NOW = 1_800_000_000_000;
@@ -91,6 +91,19 @@ describe('slot wait text and state', () => {
       .toEqual(['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd', '23rd', '101st']);
   });
 
+  it('says what happened when the daemon re-took the wait, in place of the place in line', () => {
+    expect(slotWaitText({ position: 2, host: 'basebox', retaken: 'slots-added' })).toBe('Slots were added on basebox — starting');
+    expect(slotWaitText({ host: 'basebox', retaken: 'room' })).toBe('A slot is free on basebox — starting');
+    expect(slotWaitText({ retaken: 'retry' })).toBe('Retried — starting');
+  });
+
+  it('words a Retry the daemon did not act on', () => {
+    expect(slotRetryText({ retaken: true }, 'hub')).toBeNull();
+    expect(slotRetryText({ retaken: false, why: 'no-room', position: 2 }, 'hub')).toBe('No free slot yet on hub — kept its place (2nd in line)');
+    expect(slotRetryText({ retaken: false, why: 'not-waiting' })).toBe('Its slot was already granted');
+    expect(slotRetryText({ retaken: false, error: 'Refused: not-yours' })).toBe('Refused: not-yours');
+  });
+
   it('is a request in flight in the shared vocabulary: working while its place moves, stalled when it sits still, never needs-input', () => {
     expect(slotWaitActivity({ movedAt: NOW }, NOW + 1_000)).toBe('working');
     expect(slotWaitActivity({ movedAt: NOW }, NOW + STALL_AFTER_MS + 1)).toBe('stalled');
@@ -141,6 +154,49 @@ describe('the slot-wait strip', () => {
     await settle();
     expect(host!.querySelector('[role="alert"]')!.textContent).toBe('That allocation is not here');
     expect(host!.querySelector('[data-testid="pty-slot-wait"]')).not.toBeNull();
+  });
+
+  it('says so when the daemon re-takes the wait itself, until its place next moves', async () => {
+    render('c-1');
+    emit('process:slotWaiting', waiting());
+    await settle();
+    emit('process:slotWaiting', waiting({ position: null, retaken: 'slots-added' }));
+    await settle();
+    const text = () => host!.querySelector('[data-testid="pty-slot-wait-text"]')!.textContent;
+    expect(text()).toBe('Slots were added on basebox — starting');
+    expect(host!.querySelector<HTMLButtonElement>('[data-testid="pty-slot-retry"]')!.disabled).toBe(true);
+    // The same place again is not news; a moved place is.
+    emit('process:slotWaiting', waiting({ position: null }));
+    await settle();
+    expect(text()).toBe('Slots were added on basebox — starting');
+    emit('process:slotWaiting', waiting({ position: 1 }));
+    await settle();
+    expect(text()).toBe('Waiting for an agent slot · 1st in line on basebox');
+  });
+
+  it('Retry now asks the daemon that holds the wait, and says why when it keeps the place', async () => {
+    answers['fleet:retry'] = async () => ({ ok: true, value: { retaken: false, why: 'no-room', position: 2 } });
+    render('c-1');
+    emit('process:slotWaiting', waiting());
+    await settle();
+    host!.querySelector<HTMLButtonElement>('[data-testid="pty-slot-retry"]')!.click();
+    await settle();
+    expect(asked).toEqual([{ type: 'fleet:retry', payload: { allocationId: 'fa-abc', sessionManagerId: 'sm-1' } }]);
+    expect(host!.querySelector('[data-testid="pty-slot-retry-note"]')!.textContent).toBe('No free slot yet on basebox — kept its place (2nd in line)');
+  });
+
+  it('Retry now that re-took the wait shows the daemon\'s notice, no note', async () => {
+    answers['fleet:retry'] = async () => {
+      emit('process:slotWaiting', waiting({ position: null, retaken: 'retry' }));
+      return { ok: true, value: { retaken: true, why: 'retry' } };
+    };
+    render('c-1');
+    emit('process:slotWaiting', waiting());
+    await settle();
+    host!.querySelector<HTMLButtonElement>('[data-testid="pty-slot-retry"]')!.click();
+    await settle();
+    expect(host!.querySelector('[data-testid="pty-slot-retry-note"]')).toBeNull();
+    expect(host!.querySelector('[data-testid="pty-slot-wait-text"]')!.textContent).toBe('Retried on basebox — starting');
   });
 
   it('goes when the program starts', async () => {

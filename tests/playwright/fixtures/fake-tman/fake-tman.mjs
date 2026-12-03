@@ -11,10 +11,22 @@
 //                   and the agent gate fails open, exactly as on a machine without tman.
 //                   {"agentsFull": true} = an `agents` queue with a slot budget of 1, held, and
 //                   one booking already waiting: a new hold waits, 2nd in line, and is never admitted.
+//                   "agentsSlots": N = the `agents` queue's slot budget (default 1). The spec raises
+//                   it mid-wait, as a user editing tman's config does.
+//                   "admitDelayMs": M = an admission that fits lands M ms after it first fits, so the
+//                   strip's words about it can be seen.
 //   holds/<id>.json one per `tman hold` this fake is serving (removed by release/kill, and ignored
 //                   once its process is gone: the daemon ends an old-style hold by killing it).
+//   holds.log       one JSON line per thing that happened to a hold: {event: hold|admitted|ended,
+//                   id, bthold, budget?} — how the spec sees that a hold was re-taken (a second
+//                   booking under the same bthold base, `<id>.1`, after the first one ended).
 //
-// It never admits a hold: what the spec checks is the wait and its Cancel.
+// It behaves as tman up to 0.8.1 does: a waiting `tman hold` judges itself against the slot budget it
+// read when it STARTED, so raising `agentsSlots` admits no booking that was already waiting — only a
+// new one (which is what the daemon's re-take makes). Admission is in arrival order: a hold is
+// admitted when the admitted bookings, everyone ahead of it in line (h-ahead, which never moves, and
+// earlier holds), and itself fit in its budget. An admitted hold says so the way an old tman does
+// ("tman: holding …" on stderr) and lives until it is killed.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -42,6 +54,13 @@ function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
+const logFile = path.join(dir, 'holds.log');
+function log(entry) {
+  try { fs.appendFileSync(logFile, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n'); } catch { /* best effort */ }
+}
+
+const budgetNow = () => (typeof scenario.agentsSlots === 'number' && scenario.agentsSlots > 0 ? scenario.agentsSlots : 1);
+
 function liveHolds() {
   const list = [];
   for (const f of fs.readdirSync(holdsDir)) {
@@ -49,10 +68,13 @@ function liveHolds() {
     try {
       const h = JSON.parse(fs.readFileSync(path.join(holdsDir, f), 'utf8'));
       if (alive(h.pid)) list.push(h);
-      else fs.rmSync(path.join(holdsDir, f), { force: true });
+      else {
+        fs.rmSync(path.join(holdsDir, f), { force: true });
+        log({ event: 'ended', id: h.id, bthold: h.labels?.bthold, by: 'gone' });
+      }
     } catch { /* a file being written */ }
   }
-  return list.sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
+  return list.sort((a, b) => a.queuedAt.localeCompare(b.queuedAt) || a.id.localeCompare(b.id));
 }
 
 const iso = (msAgo) => new Date(Date.now() - msAgo).toISOString();
@@ -61,17 +83,21 @@ function report() {
   const busy = { id: 'h-busy', state: 'admitted', hold: true, slots: 1, labels: { kind: 'agent', agent: 'e2e-busy' }, queuedAt: iso(3_600_000), admittedAt: iso(3_599_000) };
   const ahead = { id: 'h-ahead', state: 'queued', hold: true, slots: 1, position: 1, labels: { kind: 'agent', agent: 'e2e-ahead' }, queuedAt: iso(600_000) };
   const build = { id: 'r-build', state: 'running', command: 'node build.js --token=NEVER-SHOWN', cores: 2, memMb: 2048, labels: { kind: 'build', agent: 'e2e-fake' }, queuedAt: iso(120_000), admittedAt: iso(120_000) };
-  const waiting = [ahead, ...liveHolds().map((h, i) => ({ id: h.id, state: 'queued', hold: true, slots: 1, position: 2 + i, labels: h.labels, queuedAt: h.queuedAt }))]
+  const holds = liveHolds();
+  const aheadLive = !ended.has(ahead.id);
+  const waiting = [ahead, ...holds.filter((h) => !h.admitted).map((h, i) => ({ id: h.id, state: 'queued', hold: true, slots: 1, position: (aheadLive ? 2 : 1) + i, labels: h.labels, queuedAt: h.queuedAt }))]
     .filter((e) => !ended.has(e.id));
-  const admittedAgents = [busy].filter((e) => !ended.has(e.id));
+  const admittedAgents = [busy, ...holds.filter((h) => h.admitted).map((h) => ({ id: h.id, state: 'admitted', hold: true, slots: 1, labels: h.labels, queuedAt: h.queuedAt, admittedAt: h.admittedAt }))]
+    .filter((e) => !ended.has(e.id));
+  const budget = budgetNow();
   const admittedDefault = [build].filter((e) => !ended.has(e.id));
   return {
     schema: 1,
     host: { cores: 8, memMb: 16384, userReserve: { cores: 2, memMb: 4096 } },
     queues: [
       {
-        name: 'agents', budget: { cores: 8, memMb: 16384, slots: 1 }, declaredBudget: { cores: 8, memMb: 16384, slots: 1 },
-        booked: { cores: 0, memMb: 0, slots: admittedAgents.length }, free: { cores: 6, memMb: 12288, slots: 1 - admittedAgents.length },
+        name: 'agents', budget: { cores: 8, memMb: 16384, slots: budget }, declaredBudget: { cores: 8, memMb: 16384, slots: budget },
+        booked: { cores: 0, memMb: 0, slots: admittedAgents.length }, free: { cores: 6, memMb: 12288, slots: Math.max(0, budget - admittedAgents.length) },
         unattributed: { cores: 0.5, memMb: 1024 }, exclusiveHeld: false,
         admittedCount: admittedAgents.length, waitingCount: waiting.length, admitted: admittedAgents, waiting
       },
@@ -118,12 +144,41 @@ switch (cmd) {
   case 'hold': {
     const id = 'fh-' + Math.random().toString(16).slice(2, 10);
     const file = path.join(holdsDir, id + '.json');
-    fs.writeFileSync(file, JSON.stringify({ id, pid: process.pid, labels: labelsOf(rest), queuedAt: new Date().toISOString() }));
-    const drop = () => { try { fs.rmSync(file, { force: true }); } catch { /* gone */ } process.exit(0); };
+    const labels = labelsOf(rest);
+    // The budget this waiter judges itself by, read ONCE: tman up to 0.8.1.
+    const myBudget = budgetNow();
+    // Bookings whose process is gone are reaped first, so the log says they ended before this began.
+    try { liveHolds(); } catch { /* best effort */ }
+    const record = { id, pid: process.pid, labels, queuedAt: new Date().toISOString(), admitted: false };
+    fs.writeFileSync(file, JSON.stringify(record));
+    log({ event: 'hold', id, bthold: labels.bthold, budget: myBudget });
+    const drop = () => {
+      try { fs.rmSync(file, { force: true }); } catch { /* gone */ }
+      log({ event: 'ended', id, bthold: labels.bthold, by: 'signal' });
+      process.exit(0);
+    };
     process.on('SIGTERM', drop);
     process.on('SIGINT', drop);
-    // Waits for ever: never admitted (an admitted old-style hold prints "tman: holding").
-    setInterval(() => { if (!fs.existsSync(file)) process.exit(75); }, 1000);
+    let fitsSince = 0;
+    setInterval(() => {
+      if (!fs.existsSync(file)) process.exit(75);
+      if (record.admitted) return;
+      let others;
+      try { others = liveHolds().filter((h) => h.id !== id); } catch { return; }
+      const freshEnded = new Set((() => { try { return JSON.parse(fs.readFileSync(endedFile, 'utf8')); } catch { return []; } })());
+      const admitted = (freshEnded.has('h-busy') ? 0 : 1) + others.filter((h) => h.admitted).length;
+      const ahead = (freshEnded.has('h-ahead') ? 0 : 1)
+        + others.filter((h) => !h.admitted && (h.queuedAt < record.queuedAt || (h.queuedAt === record.queuedAt && h.id < id))).length;
+      if (admitted + ahead + 1 > myBudget) { fitsSince = 0; return; }
+      const delay = typeof scenario.admitDelayMs === 'number' ? scenario.admitDelayMs : 0;
+      fitsSince ||= Date.now();
+      if (Date.now() - fitsSince < delay) return;
+      record.admitted = true;
+      record.admittedAt = new Date().toISOString();
+      fs.writeFileSync(file, JSON.stringify(record));
+      log({ event: 'admitted', id, bthold: labels.bthold });
+      process.stderr.write(`tman: holding 1 slot in agents\n`);
+    }, 500);
     break;
   }
   case 'release':
@@ -131,7 +186,12 @@ switch (cmd) {
     const id = rest[0];
     const file = path.join(holdsDir, `${id}.json`);
     if (fs.existsSync(file)) {
-      try { const h = JSON.parse(fs.readFileSync(file, 'utf8')); fs.rmSync(file, { force: true }); if (alive(h.pid)) process.kill(h.pid); } catch { /* raced */ }
+      try {
+        const h = JSON.parse(fs.readFileSync(file, 'utf8'));
+        fs.rmSync(file, { force: true });
+        log({ event: 'ended', id: h.id, bthold: h.labels?.bthold, by: cmd });
+        if (alive(h.pid)) process.kill(h.pid);
+      } catch { /* raced */ }
       process.exit(0);
     }
     if (['h-busy', 'h-ahead', 'r-build'].includes(id)) {

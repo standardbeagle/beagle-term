@@ -299,8 +299,15 @@ export type TerminalOutput =
   | { type: 'text'; block: OutputBlock }
   | { type: 'object'; data: ObjectData }
   | { type: 'error'; message: string }
-  | { type: 'info'; message: string }
+  | { type: 'info'; message: string;
+      /**
+       * On the note a block ends with when its agent-slot wait ended without starting: the id the
+       * daemon kept the spawn's request under, which "Start again" hands back (`respawnOf`).
+       */
+      startAgain?: { respawnId: string } }
   | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; cwd?: string; sessionManagerId?: string;
+      /** Spawn the request the daemon kept under this id (a "Start again"), not command/args/cwd, which only label it. */
+      respawnOf?: string;
       /** The repository `cwd` is in, as the daemon read it at the spawn (its reply's `repo`). In memory only. */
       repo?: RepoIdentity }
   | { type: 'ai-response'; content: string; done: boolean };

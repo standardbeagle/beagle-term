@@ -6,7 +6,7 @@ namespace BeagleTerm.SessionServer.Fleet;
 
 /// <summary>
 /// <c>fleet.allocation</c>, <c>fleet.subscribe</c>, <c>fleet.reserve</c>, <c>fleet.unreserve</c>,
-/// <c>fleet.cancel</c> (docs/features/fleet-allocation.md), with the identity rules of the lease
+/// <c>fleet.cancel</c>, <c>fleet.retry</c> (docs/features/fleet-allocation.md), with the identity rules of the lease
 /// methods: a caller is the process its token proves (or a remote process a window speaks for); the
 /// window acts as the user, and something that is not the caller's own is cancelled only by the
 /// window with <c>force: "user"</c>, after the window's confirm.
@@ -77,7 +77,42 @@ internal sealed partial class FleetRpcHandler
                 else await ForwardFromHereAsync(client, request, method, needsHolder: false, ct);
                 return;
             }
+
+            case "fleet.retry":
+                // A hold lives on the daemon that took it (the spawn gate's, on its terminal's host):
+                // there is nowhere to forward a retry to.
+                await RetryAsync(client, request, ct);
+                return;
         }
+    }
+
+    /// <summary>
+    /// <c>fleet.retry {allocationId}</c> → <c>{retaken, why, position?, freeSlots?, needSlots?}</c>: "Retry
+    /// now" on a waiting hold of this daemon (FleetAllocations.RetryAsync). Not re-taking is an answer,
+    /// not an error — <c>why</c> says <c>no-room</c> (the place is kept), <c>not-waiting</c>, … The
+    /// window may retry any; a terminal only its own.
+    /// </summary>
+    private async Task RetryAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var alloc = Allocations!;
+        var (holder, byWindow, refusal) = Asker(client, request);
+        if (holder is null && !byWindow) { await FailAsync(client, request, refusal!, ct); return; }
+        var id = request.GetStringParam("allocationId");
+        if (string.IsNullOrEmpty(id) || id.Length > MaxIdChars) { await FailAsync(client, request, "bad-request", ct); return; }
+        var hold = alloc.Holds.Get(id);
+        if (hold is null) { await FailAsync(client, request, "not-found", ct); return; }
+        var mine = hold.Spec.Holder is { } h && holder is not null && h.SameAs(holder)
+            || holder is { Host: FleetHolder.LocalHost } && hold.BoundProcessId == holder.ProcessId;
+        if (!mine && !byWindow) { await FailAsync(client, request, "not-yours", ct); return; }
+        var outcome = await alloc.RetryAsync(id, ct).ConfigureAwait(false);
+        await client.ReplyAsync(request, new
+        {
+            retaken = outcome.Retaken,
+            why = outcome.Why,
+            position = outcome.Room?.Position,
+            freeSlots = outcome.Room?.FreeSlots,
+            needSlots = outcome.Room?.NeedSlots,
+        }, ct);
     }
 
     /// <summary>An unreserve-all is also sent on to the owner, where a reservation on another machine lives.</summary>

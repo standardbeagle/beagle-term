@@ -8,7 +8,7 @@ namespace BeagleTerm.App.Handlers;
 /// docs/features/fleet-allocation.md), relayed to the LOCAL session server as the user's window
 /// (<c>window: true</c>). Leases: read the table, release one as the user. Allocation: read the
 /// snapshot (<c>fleet:allocation</c> answers the snapshot itself), cancel any allocation as the user,
-/// and reserve / unreserve. A reservation the window makes is owned by the window's connection to the
+/// retry a terminal's agent-slot wait (<c>fleet:retry</c>), and reserve / unreserve. A reservation the window makes is owned by the window's connection to the
 /// daemon and ends when that connection does (FleetRpcHandler.WindowHolder); the window never takes a
 /// lease — a lease is held by a terminal. The page never subscribes: the backend does, once
 /// (DaemonDesktopBackend.SubscribeFleetAllocationAsync), and pushes <c>fleet:allocationChanged</c>.
@@ -52,6 +52,11 @@ internal sealed class FleetMessageHandler : IMessageHandler
             ["allocationId"] = JsonPayload.String(payload, "allocationId") ?? JsonPayload.String(payload, "id"),
             ["machine"] = JsonPayload.String(payload, "machine"),
             ["force"] = "user",
+        }, payload, JsonPayload.String(payload, "sessionManagerId")));
+        // "Retry now" on a terminal's agent-slot wait: to the daemon that holds the hold, as the window.
+        register("fleet:retry", payload => RelayAsync("fleet:retry", "fleet.retry", new Dictionary<string, object?>
+        {
+            ["allocationId"] = JsonPayload.String(payload, "allocationId") ?? JsonPayload.String(payload, "id"),
         }, payload, JsonPayload.String(payload, "sessionManagerId")));
         register("fleet:reserve", payload => RelayAsync("fleet:reserve", "fleet.reserve", Pick(payload,
             "machine", "kind", "queue", "cores", "memMb", "slots", "reason", "ttlMs"), payload));

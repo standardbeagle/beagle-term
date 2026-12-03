@@ -299,7 +299,9 @@ function createProcessStore() {
     rows: number,
     args?: string[],
     usePty: boolean = true,
-    cwd?: string
+    cwd?: string,
+    /** "Start again" after an agent-slot wait ended: the daemon runs the request it kept under this id. */
+    respawnOf?: string
   ): string {
     const correlationId = crypto.randomUUID();
     while (pendingSpawns.size >= MAX_PENDING_SPAWNS) {
@@ -321,7 +323,8 @@ function createProcessStore() {
       pendingSpawnDeadlines.delete(correlationId);
       pendingSpawns.delete(correlationId);
     }));
-    send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd, ...cellPixelFields() });
+    send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd,
+      ...(respawnOf ? { respawnOf } : {}), ...cellPixelFields() });
     return correlationId;
   }
 

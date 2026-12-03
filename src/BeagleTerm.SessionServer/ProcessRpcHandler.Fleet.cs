@@ -17,6 +17,9 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Fleet allocation on this daemon; null when off (test daemons, <c>BEAGLE_FLEET=off</c>).</summary>
     internal FleetAllocations? Allocations { get; set; }
 
+    /// <summary>Spawns refused because their slot wait ended, kept for "Start again" (<c>respawnOf</c>).</summary>
+    internal RefusedSpawns RefusedSpawns { get; } = new();
+
     internal static readonly IReadOnlySet<string> Launchers = new HashSet<string>(StringComparer.Ordinal) { "operation", "template", "rerun" };
 
     /// <summary>What the fleet decided for one spawn.</summary>
@@ -66,7 +69,7 @@ internal sealed partial class ProcessRpcHandler
             var correlationId = request.GetStringParam("correlationId");
             var outcome = await fleet.AdmitAgentAsync(program!, EventTypes.Bound(request.GetStringParam("name"), 64) ?? program, parent,
                 holder: null,
-                onWaiting: hold => client.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.slotWaiting", new
+                onWaiting: (hold, retaken) => client.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.slotWaiting", new
                 {
                     sessionManagerId,
                     correlationId,
@@ -75,13 +78,21 @@ internal sealed partial class ProcessRpcHandler
                     queue = hold.BookedQueue,
                     position = hold.Position,
                     program, // the program name only, never its arguments
+                    // Set once, on the notice after a re-take: slots-added | room | retry.
+                    retaken,
                 }), CancellationToken.None), ct).ConfigureAwait(false);
             if (!outcome.Start)
             {
                 // The requesting client may be the one that went: the reply is best effort, never a throw.
+                // What it asked for is kept, so the window can start it again exactly (respawnOf).
                 if (!ct.IsCancellationRequested)
                     await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                        "Cancelled while waiting for an agent slot", new { reason = "slot-cancelled" }, CancellationToken.None);
+                        "Cancelled while waiting for an agent slot", new
+                        {
+                            reason = "slot-cancelled",
+                            why = outcome.Why,
+                            respawnId = RefusedSpawns.Remember(client.Id, request.Params),
+                        }, CancellationToken.None);
                 return new FleetAdmission { Command = command, Args = args, Refused = true };
             }
             return new FleetAdmission

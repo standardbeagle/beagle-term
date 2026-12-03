@@ -140,6 +140,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         Register("fleet.reserve", (c, r, ct) => RouteAllocation(c, r, "fleet.reserve", ct));
         Register("fleet.unreserve", (c, r, ct) => RouteAllocation(c, r, "fleet.unreserve", ct));
         Register("fleet.cancel", (c, r, ct) => RouteAllocation(c, r, "fleet.cancel", ct));
+        Register("fleet.retry", (c, r, ct) => RouteAllocation(c, r, "fleet.retry", ct));
     }
 
     public void Dispose()

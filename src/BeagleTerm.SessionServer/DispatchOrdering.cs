@@ -236,7 +236,9 @@ internal static class DispatchOrdering
             "fleet.addResource", "fleet.removeResource", "fleet.forwardResult",
             // Fleet allocation: a snapshot read, a subscription, and holds under FleetHolds' own lock;
             // a reserve may wait for tman's admission, so it must queue nothing behind it.
-            "fleet.allocation", "fleet.subscribe", "fleet.unsubscribe", "fleet.reserve", "fleet.unreserve", "fleet.cancel");
+            "fleet.allocation", "fleet.subscribe", "fleet.unsubscribe", "fleet.reserve", "fleet.unreserve", "fleet.cancel",
+            // A retry polls tman and may re-book a hold: unordered for the same reasons.
+            "fleet.retry");
         Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel", "operation.subscribe",
             // Stateless label on a process: must not queue behind that process's own input chain.
             "process.reportActivity", "process.listActivity", "process.preview", "process.settleOutcome",

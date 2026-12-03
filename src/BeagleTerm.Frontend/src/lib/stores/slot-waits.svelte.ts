@@ -15,11 +15,30 @@
  * Cancel is the daemon's own path: `fleet:cancel` of the hold, as the user, sent to the daemon that
  * owns the terminal's session manager (that daemon holds the hold). It ends the wait, and the daemon
  * answers the spawn with `slot-cancelled`.
+ *
+ * The daemon also re-takes a wait tman is not acting on (a tman that judges a waiter by the budget it
+ * started with never admits it when slots are added): it books the hold again under the same id and
+ * says so once, `retaken: 'slots-added' | 'room' | 'retry'`, which the strip words in place of the
+ * place in line until the place next moves. "Retry now" asks for that re-take at once (`fleet:retry`,
+ * to the same daemon); the daemon decides — with no room for it the answer is `no-room` and the place
+ * is kept.
  */
 import { flushSync } from 'svelte';
 import { on } from './messages';
 import { tryRequest } from './rpc';
 import { resolveActivityState, type ActivityState } from '$lib/utils/activity-state';
+
+/** Why the daemon re-took a wait: slots were added, a slot was free that tman did not hand over, the user's Retry. */
+export type SlotRetake = 'slots-added' | 'room' | 'retry';
+
+/** What `fleet:retry` answered: re-taken, or why not (`no-room` keeps the place). */
+export interface SlotRetryOutcome {
+  retaken: boolean;
+  why?: string;
+  position?: number;
+  /** The daemon's refusal (not-found, not-yours, the link), when there was no answer. */
+  error?: string;
+}
 
 export interface SlotWait {
   correlationId: string;
@@ -35,6 +54,8 @@ export interface SlotWait {
   /** When this wait was first seen, and when its place last moved (epoch ms). */
   since: number;
   movedAt: number;
+  /** Set from the daemon's notice that it re-took the hold, until its place next moves. */
+  retaken?: SlotRetake;
 }
 
 interface SlotWaitingPayload {
@@ -45,6 +66,28 @@ interface SlotWaitingPayload {
   queue?: string;
   position?: number | null;
   program?: string;
+  retaken?: string | null;
+}
+
+function retakeOf(v: unknown): SlotRetake | undefined {
+  return v === 'slots-added' || v === 'room' || v === 'retry' ? v : undefined;
+}
+
+/** The strip's words for a Retry the daemon did not act on. */
+export function slotRetryText(o: SlotRetryOutcome, host?: string): string | null {
+  if (o.retaken) return null;
+  if (o.error) return o.error;
+  const on = host ? ` on ${host}` : '';
+  switch (o.why) {
+    case 'no-room': {
+      const place = typeof o.position === 'number' && o.position > 0 ? ` (${ordinal(o.position)} in line)` : '';
+      return `No free slot yet${on} — kept its place${place}`;
+    }
+    case 'not-waiting': return 'Its slot was already granted';
+    case 'unreachable': return `tman${on} did not answer`;
+    case 'not-listed': return `tman${on} does not list it yet — try again in a moment`;
+    default: return 'Not retried';
+  }
 }
 
 /** Waits remembered at most; a spawn whose answer never comes must not keep one forever. */
@@ -62,8 +105,19 @@ export function ordinal(n: number): string {
   }
 }
 
-/** "Waiting for an agent slot · 2nd in line on basebox". */
-export function slotWaitText(w: Pick<SlotWait, 'position' | 'host'>): string {
+/**
+ * "Waiting for an agent slot · 2nd in line on basebox"; after a re-take, what happened instead:
+ * "Slots were added on basebox — starting".
+ */
+export function slotWaitText(w: Pick<SlotWait, 'position' | 'host' | 'retaken'>): string {
+  if (w.retaken) {
+    const on = w.host ? ` on ${w.host}` : '';
+    switch (w.retaken) {
+      case 'slots-added': return `Slots were added${on} — starting`;
+      case 'room': return `A slot is free${on} — starting`;
+      case 'retry': return `Retried${on} — starting`;
+    }
+  }
   const parts = ['Waiting for an agent slot'];
   const place = typeof w.position === 'number' && w.position > 0 ? `${ordinal(w.position)} in line` : '';
   const where = w.host ? `on ${w.host}` : '';
@@ -98,6 +152,9 @@ function createSlotWaitStore() {
     const now = Date.now();
     const held = waits.get(p.correlationId);
     const position = typeof p.position === 'number' ? p.position : undefined;
+    const fresh = retakeOf(p.retaken);
+    // A re-take is said once; it stands until the place next moves.
+    const retaken = fresh ?? (held && held.position === position ? held.retaken : undefined);
     const next = new Map(waits);
     while (!held && next.size >= MAX_SLOT_WAITS) {
       const oldest = next.keys().next().value;
@@ -113,7 +170,8 @@ function createSlotWaitStore() {
       position,
       program: p.program,
       since: held?.since ?? now,
-      movedAt: held && held.position === position ? held.movedAt : now
+      movedAt: held && held.position === position && !fresh ? held.movedAt : now,
+      retaken
     });
     waits = next;
     flushSync();
@@ -153,6 +211,27 @@ function createSlotWaitStore() {
         force: 'user'
       });
       return outcome.ok ? null : outcome.error.message;
+    },
+
+    /**
+     * "Retry now": asks the daemon that holds the wait to re-take it at once. The daemon decides — it
+     * re-takes only when tman's queue has room for it and everyone ahead of it, else answers why and
+     * the place is kept. A re-take is then told here as any is (`process:slotWaiting {retaken}`).
+     */
+    async retry(correlationId: string): Promise<SlotRetryOutcome | null> {
+      const w = waits.get(correlationId);
+      if (!w) return null;
+      const outcome = await tryRequest<{ retaken?: boolean; why?: string; position?: number | null }>('fleet:retry', {
+        allocationId: w.allocationId,
+        sessionManagerId: w.sessionManagerId
+      });
+      if (!outcome.ok) return { retaken: false, error: outcome.error.message };
+      const v = outcome.value ?? {};
+      return {
+        retaken: v.retaken === true,
+        why: typeof v.why === 'string' ? v.why : undefined,
+        position: typeof v.position === 'number' ? v.position : undefined
+      };
     },
 
     /** Test reset. */

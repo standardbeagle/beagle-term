@@ -315,6 +315,21 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        // "Start again" on a spawn whose agent-slot wait ended without starting: the request is the one
+        // this daemon kept (RefusedSpawns), with this request's own correlation id, geometry, caller and
+        // session manager (looked up first, so a refusal for a manager this daemon
+        // lost keeps the record for the resend) — and from here it is an ordinary spawn, so it waits for a slot again.
+        if (request.GetStringParam("respawnOf") is { } respawnOf)
+        {
+            if (respawnOf.Length > 64 || RefusedSpawns.Take(respawnOf, client.Id, request.Params) is not { } recorded)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    "That start is no longer remembered here; run the command again", new { reason = "respawn-gone" }, cancellationToken);
+                return;
+            }
+            request = request with { Params = recorded };
+        }
+
         // Non-positive means "not measured yet" (a terminal spawned before layout) and gets the
         // default, as a missing value does; only an oversized geometry is refused.
         var cols = GetIntParam(request, "cols") is int c and > 0 ? c : 80;

@@ -47,6 +47,19 @@ internal sealed class FleetHold
     public bool Detached { get; set; }
     internal IHoldProcess? Process { get; set; }
     internal ITimer? Expiry { get; set; }
+    /// <summary>
+    /// How many times this hold was re-taken (<see cref="FleetHolds.RetakeAsync"/>): each re-take is a
+    /// new <c>tman hold</c> under the same id, labelled <see cref="Label"/>, so the snapshot, the
+    /// spawn's wait and a Cancel keep naming one allocation while tman sees a fresh booking.
+    /// </summary>
+    public int Generation { get; set; }
+    /// <summary>Why it was last re-taken (<c>slots-added</c>, <c>room</c>, <c>retry</c>); null until it is.</summary>
+    public string? RetakenWhy { get; set; }
+    public DateTimeOffset? RetakenAt { get; set; }
+    /// <summary>A re-take is between ending the old booking and starting the new one.</summary>
+    internal bool Retaking { get; set; }
+    /// <summary>The <c>bthold</c> label of the CURRENT booking: the id, then <c>id.N</c> after the Nth re-take.</summary>
+    public string Label => FleetHolds.LabelOf(Id, Generation);
     internal TaskCompletionSource<bool> Admission { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
 
@@ -83,6 +96,9 @@ internal sealed class FleetHolds : IDisposable
 
     /// <summary>A hold changed: <c>queued</c>, <c>admitted</c>, <c>position</c>, <c>ended</c>.</summary>
     public Action<FleetHold, string>? Changed { get; set; }
+
+    /// <summary>Test seam: how a tman command that ends a booking by id runs.</summary>
+    internal Func<ITmanTransport, IReadOnlyList<string>, TimeSpan, CancellationToken, Task<TmanResult>> RunTman { get; set; } = TmanExec.RunAsync;
 
     /// <summary>The pid a local hold is tied to; the daemon's own by default.</summary>
     internal int OwnerPid { get; set; } = Environment.ProcessId;
@@ -124,7 +140,7 @@ internal sealed class FleetHolds : IDisposable
             Spec = spec,
             QueuedAt = _time.GetUtcNow(),
         };
-        var args = HoldArgs(spec, hold.Id, caps, transport.ViaSsh ? null : OwnerPid, hold);
+        var args = HoldArgs(spec, hold.Label, caps, transport.ViaSsh ? null : OwnerPid, hold);
         (string File, IReadOnlyList<string> Args) cmd;
         try { cmd = transport.CommandFor(args); }
         catch (ArgumentException) { return (null, "invalid"); }
@@ -134,22 +150,168 @@ internal sealed class FleetHolds : IDisposable
             if (_holds.Count >= MaxHolds) return (null, "busy");
             _holds[hold.Id] = hold;
         }
-        Dictionary<string, string>? env = null;
-        // tman files a hold under the agent session it reads from the environment, as it does a run.
-        if (!transport.ViaSsh && spec.AgentSession is { } session && TmanExec.IsPlainWord(session))
-            env = new() { ["CLAUDE_CODE_SESSION_ID"] = session };
-        var process = _launcher.Start(cmd.File, cmd.Args, env, line => OnLine(hold, line));
+        var process = Launch(hold, transport, cmd, generation: 0);
         if (process is null)
         {
             lock (_gate) _holds.Remove(hold.Id);
             return (null, transport.ViaSsh ? "unreachable" : "no-tman");
         }
         lock (_gate) hold.Process = process;
-        _ = process.Exited.ContinueWith(t => OnExited(hold, t.IsCompletedSuccessfully ? t.Result : -1), TaskScheduler.Default);
+        WatchExit(hold, process, generation: 0);
         if (spec.Ttl is { } ttl && ttl > TimeSpan.Zero)
             hold.Expiry = _time.CreateTimer(_ => Release(hold.Id, "expired"), null, ttl, Timeout.InfiniteTimeSpan);
         Changed?.Invoke(hold, "queued");
         return (hold, null);
+    }
+
+    private IHoldProcess? Launch(FleetHold hold, ITmanTransport transport, (string File, IReadOnlyList<string> Args) cmd, int generation)
+    {
+        Dictionary<string, string>? env = null;
+        // tman files a hold under the agent session it reads from the environment, as it does a run.
+        if (!transport.ViaSsh && hold.Spec.AgentSession is { } session && TmanExec.IsPlainWord(session))
+            env = new() { ["CLAUDE_CODE_SESSION_ID"] = session };
+        return _launcher.Start(cmd.File, cmd.Args, env, line => OnLine(hold, generation, line));
+    }
+
+    private void WatchExit(FleetHold hold, IHoldProcess process, int generation) =>
+        _ = process.Exited.ContinueWith(t => OnExited(hold, process, generation, t.IsCompletedSuccessfully ? t.Result : -1), TaskScheduler.Default);
+
+    /// <summary>
+    /// Re-takes a WAITING hold: ends its tman booking and books it again, under the same id, without
+    /// the wait ending — whoever waits on <see cref="WaitAdmittedAsync"/> goes on waiting and is
+    /// admitted by the new booking. This is how a waiter judged against a stale budget gets judged
+    /// again: tman up to 0.8.1 reads a queue's budget once, when the waiter starts, so raising the
+    /// budget never admits a booking that was already waiting; a new <c>tman hold</c> reads it fresh.
+    /// <para>
+    /// The old booking is ended FIRST, and awaited: tman keeps arrival order, so a new booking behind
+    /// our own stale one would wait behind it. It is ended by killing its process and, where tman owns
+    /// it (<c>--wait</c>) or it is remote, by id; a superseded label tman still lists is ended again at
+    /// the next report (<see cref="ApplyReport"/>), so a re-take never leaves two bookings — not even
+    /// when a tman that re-reads its budget admitted the old one in the same moment.
+    /// </para>
+    /// False when the hold is not waiting (admitted, ended, already being re-taken) or not here.
+    /// </summary>
+    public async Task<bool> RetakeAsync(string id, string why)
+    {
+        FleetHold? hold;
+        IHoldProcess? old;
+        string? oldTmanId;
+        string oldLabel;
+        bool oldDetached;
+        int generation;
+        lock (_gate)
+        {
+            if (!_holds.TryGetValue(id, out hold) || hold.State != "waiting" || hold.Retaking) return false;
+            hold.Retaking = true;
+            old = hold.Process;
+            oldTmanId = hold.TmanId;
+            oldLabel = hold.Label;
+            oldDetached = hold.Detached;
+            generation = ++hold.Generation;
+            hold.Process = null;
+            hold.TmanId = null;
+            hold.Position = null;
+            Retire(oldLabel);
+        }
+        var transport = _transportFor(hold.Spec.Machine);
+        try { old?.Stop(); } catch (Exception ex) { ServerLog.Log($"fleet: stopping hold {hold.Id} for a re-take: {ex.GetType().Name}"); }
+        old?.Dispose();
+        if (oldTmanId is not null && TmanExec.IsPlainWord(oldTmanId) && transport is not null && (oldDetached || transport.ViaSsh))
+            await EndByIdAsync(transport, oldTmanId).ConfigureAwait(false);
+
+        var caps = _capsOf(hold.Spec.Machine);
+        IHoldProcess? process = null;
+        if (transport is not null && caps.HasTman)
+        {
+            lock (_gate)
+            {
+                if (hold.State == "ended") { hold.Retaking = false; return false; }
+            }
+            try
+            {
+                var args = HoldArgs(hold.Spec, LabelOf(hold.Id, generation), caps, transport.ViaSsh ? null : OwnerPid, hold);
+                process = Launch(hold, transport, transport.CommandFor(args), generation);
+            }
+            catch (ArgumentException) { process = null; }
+        }
+        bool endedMeanwhile;
+        lock (_gate)
+        {
+            hold.Retaking = false;
+            endedMeanwhile = hold.State == "ended";
+            if (!endedMeanwhile && process is not null)
+            {
+                hold.Process = process;
+                hold.RetakenWhy = why;
+                hold.RetakenAt = _time.GetUtcNow();
+            }
+        }
+        if (endedMeanwhile)
+        {
+            // Cancelled while the new booking was being made: it goes too (its label is retired with the hold's).
+            try { process?.Stop(); } catch (Exception) { /* gone */ }
+            process?.Dispose();
+            return false;
+        }
+        if (process is null)
+        {
+            // The old booking is gone and no new one could be made: the wait ends as tman refusing it,
+            // which the gate reads as "start without a slot" — it never stops the user's work.
+            ServerLog.Log($"fleet: re-taking hold {hold.Id} on {hold.Spec.Machine} failed; ending it");
+            EndAs(hold, "refused");
+            return false;
+        }
+        WatchExit(hold, process, generation);
+        ServerLog.Log($"fleet: hold {hold.Id} on {hold.Spec.Machine} re-taken ({why}), booking {generation}");
+        Changed?.Invoke(hold, "retaken");
+        return true;
+    }
+
+    /// <summary>Ends a hold that tman (or a failed re-take) ended, telling its waiter it was not admitted.</summary>
+    private void EndAs(FleetHold hold, string why)
+    {
+        lock (_gate)
+        {
+            if (hold.State == "ended") return;
+            hold.State = "ended";
+            hold.EndedWhy = why;
+            _holds.Remove(hold.Id);
+            Retire(hold.Label);
+        }
+        hold.Expiry?.Dispose();
+        hold.Admission.TrySetResult(false);
+        Changed?.Invoke(hold, "ended");
+    }
+
+    // ---- superseded bookings ----------------------------------------------------------------------
+
+    /// <summary>How long an ended or superseded booking's label is watched for in tman's reports.</summary>
+    internal static readonly TimeSpan RetiredFor = TimeSpan.FromMinutes(10);
+    internal const int MaxRetired = 256;
+    // label → when it was retired, and the tman ids already asked to end (under _gate)
+    private readonly Dictionary<string, (DateTimeOffset At, HashSet<string> Asked)> _retired = new(StringComparer.Ordinal);
+
+    // Under _gate.
+    private void Retire(string label)
+    {
+        var now = _time.GetUtcNow();
+        foreach (var stale in _retired.Where(r => now - r.Value.At > RetiredFor).Select(r => r.Key).ToList()) _retired.Remove(stale);
+        while (_retired.Count >= MaxRetired) _retired.Remove(_retired.MinBy(r => r.Value.At).Key);
+        _retired[label] = (now, new HashSet<string>(StringComparer.Ordinal));
+    }
+
+    /// <summary>The <c>bthold</c> label of a hold's Nth booking.</summary>
+    internal static string LabelOf(string id, int generation) =>
+        generation == 0 ? id : id + "." + generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>The hold id and booking a <c>bthold</c> label names (<c>fa-x</c> → (fa-x, 0); <c>fa-x.2</c> → (fa-x, 2)).</summary>
+    internal static (string Id, int Generation) ParseLabel(string label)
+    {
+        var dot = label.LastIndexOf('.');
+        if (dot > 0 && int.TryParse(label.AsSpan(dot + 1), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var gen) && gen > 0)
+            return (label[..dot], gen);
+        return (label, 0);
     }
 
     /// <summary>True once tman admitted it; false when it ended first, or the wait ran out.</summary>
@@ -174,6 +336,7 @@ internal sealed class FleetHolds : IDisposable
             if (hold.State == "ended") return hold;
             hold.State = "ended";
             hold.EndedWhy = why;
+            Retire(hold.Label);
         }
         Finish(hold);
         return hold;
@@ -213,10 +376,25 @@ internal sealed class FleetHolds : IDisposable
         var listed = report.Queues.SelectMany(q => q.Entries)
             .Select(e => e.Labels.GetValueOrDefault("bthold")).OfType<string>().ToHashSet(StringComparer.Ordinal);
         List<string> gone;
+        List<string> strays = [];
         lock (_gate)
-            gone = _holds.Values.Where(h => h.Spec.Machine == machine && h.Detached && h.State == "held" && !listed.Contains(h.Id)
+        {
+            // A booking we ended or superseded that tman still lists is ended again, by its tman id: a
+            // re-take must never leave two, and a cancel must never leave one.
+            foreach (var e in report.Queues.SelectMany(q => q.Entries))
+                if (e.State != "exited" && e.Labels.GetValueOrDefault("bthold") is { } label && _retired.TryGetValue(label, out var r)
+                    && TmanExec.IsPlainWord(e.Id) && r.Asked.Add(e.Id))
+                    strays.Add(e.Id);
+            gone = _holds.Values.Where(h => h.Spec.Machine == machine && h.Detached && h.State == "held" && !listed.Contains(h.Label)
                     && h.AdmittedAt is { } at && _time.GetUtcNow() - at > TimeSpan.FromSeconds(10)) // not a report older than the admission
                 .Select(h => h.Id).ToList();
+        }
+        if (strays.Count > 0 && _transportFor(machine) is { } strayTransport)
+            foreach (var tmanId in strays)
+            {
+                ServerLog.Log($"fleet: ending superseded booking {tmanId} on {machine}");
+                _ = EndByIdAsync(strayTransport, tmanId);
+            }
         foreach (var id in gone)
         {
             FleetHold? hold;
@@ -225,6 +403,7 @@ internal sealed class FleetHolds : IDisposable
                 if (!_holds.Remove(id, out hold)) continue;
                 hold.State = "ended";
                 hold.EndedWhy = "tman-ended";
+                Retire(hold.Label);
             }
             hold.Expiry?.Dispose();
             Changed?.Invoke(hold, "ended");
@@ -233,12 +412,15 @@ internal sealed class FleetHolds : IDisposable
         foreach (var q in report.Queues)
             foreach (var e in q.Entries)
             {
-                if (!e.Labels.TryGetValue("bthold", out var id)) continue;
+                if (!e.Labels.TryGetValue("bthold", out var label)) continue;
+                var (id, _) = ParseLabel(label);
                 FleetHold? hold;
                 bool moved;
                 lock (_gate)
                 {
-                    if (!_holds.TryGetValue(id, out hold) || hold.Spec.Machine != machine || hold.State == "ended") continue;
+                    // Only the current booking speaks for the hold: a superseded one's place is not its place.
+                    if (!_holds.TryGetValue(id, out hold) || hold.Spec.Machine != machine || hold.State == "ended"
+                        || hold.Label != label || hold.Retaking) continue;
                     hold.TmanId ??= e.Id;
                     moved = hold.State == "waiting" && hold.Position != e.Position;
                     if (hold.State == "waiting") hold.Position = e.Position;
@@ -247,13 +429,14 @@ internal sealed class FleetHolds : IDisposable
             }
     }
 
-    private void OnLine(FleetHold hold, string line)
+    private void OnLine(FleetHold hold, int generation, string line)
     {
         var (id, position, admitted, _) = TmanJson.HoldLine(line);
         string? change = null;
         lock (_gate)
         {
-            if (hold.State == "ended") return;
+            // A superseded booking's process says nothing about the hold.
+            if (hold.State == "ended" || hold.Generation != generation) return;
             if (id is not null && TmanExec.IsPlainWord(id)) hold.TmanId ??= id;
             if (admitted && hold.State == "waiting")
             {
@@ -272,12 +455,13 @@ internal sealed class FleetHolds : IDisposable
         if (change is not null) Changed?.Invoke(hold, change);
     }
 
-    private void OnExited(FleetHold hold, int exitCode)
+    private void OnExited(FleetHold hold, IHoldProcess process, int generation, int exitCode)
     {
         bool ended = false, admittedNow = false;
         lock (_gate)
         {
-            if (hold.State == "ended") return;
+            // A re-take stopped this booking's process on purpose: the hold lives on in its next one.
+            if (hold.State == "ended" || hold.Generation != generation) return;
             if (hold.Detached && exitCode == 0)
             {
                 // tman hold --wait exits 0 once admitted; the hold lives on in tman's store.
@@ -294,10 +478,11 @@ internal sealed class FleetHolds : IDisposable
                 hold.EndedWhy = hold.State == "waiting" ? "refused" : "tman-ended";
                 hold.State = "ended";
                 _holds.Remove(hold.Id);
+                Retire(hold.Label);
                 ended = true;
             }
         }
-        hold.Process?.Dispose();
+        process.Dispose();
         if (admittedNow)
         {
             hold.Admission.TrySetResult(true);
@@ -325,13 +510,13 @@ internal sealed class FleetHolds : IDisposable
     }
 
     /// <summary><c>tman release &lt;id&gt;</c>, else (an older tman) <c>tman kill &lt;id&gt;</c>.</summary>
-    private static async Task EndByIdAsync(ITmanTransport transport, string tmanId)
+    private async Task EndByIdAsync(ITmanTransport transport, string tmanId)
     {
         try
         {
-            var r = await TmanExec.RunAsync(transport, ["release", tmanId], TimeSpan.FromSeconds(15), CancellationToken.None).ConfigureAwait(false);
+            var r = await RunTman(transport, ["release", tmanId], TimeSpan.FromSeconds(15), CancellationToken.None).ConfigureAwait(false);
             if (r.ExitCode != 0)
-                await TmanExec.RunAsync(transport, ["kill", tmanId, "--reason", "released by BeagleTerm"], TimeSpan.FromSeconds(15), CancellationToken.None).ConfigureAwait(false);
+                await RunTman(transport, ["kill", tmanId, "--reason", "released by BeagleTerm"], TimeSpan.FromSeconds(15), CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) { ServerLog.Log($"fleet: ending hold {tmanId} on {transport.Machine}: {ex.GetType().Name}"); }
     }

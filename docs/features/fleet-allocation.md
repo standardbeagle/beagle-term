@@ -13,13 +13,15 @@ one kind of allocation in the snapshot, not a parallel system.
 | Running tman (local, ssh, wsl.exe) | `Fleet/TmanExec.cs` |
 | tman JSON (queue, ls, hold lines, watch) | `Fleet/TmanJson.cs` |
 | Polling one machine | `Fleet/FleetMachinePoller.cs` |
-| Holds BeagleTerm supervises | `Fleet/FleetHolds.cs` |
+| Holds BeagleTerm supervises (and their re-take) | `Fleet/FleetHolds.cs` |
+| When a waiting slot is re-taken (room rule, policy) | `Fleet/SlotRetake.cs` |
+| Spawns kept for "Start again" | `Fleet/RefusedSpawns.cs` |
 | Snapshot (pure) | `Fleet/FleetAggregator.cs` |
 | Recent use per machine and host (the dock's sparklines) | `Fleet/FleetUsage.cs`; dock: `FleetDockLines.svelte`, `fleet-dock-lines.ts` |
 | Per-daemon owner, gate, wrap, push | `Fleet/FleetAllocations.cs` |
 | RPCs | `Fleet/FleetRpcHandler.Allocation.cs` |
 | Spawn gate and queue wrap | `ProcessRpcHandler.Fleet.cs` |
-| Window relay | `FleetMessageHandler` (`fleet:allocation`, `fleet:cancel`, `fleet:reserve`, `fleet:unreserve`), `DaemonDesktopBackend.Fleet.cs` (`fleet:allocationChanged`) |
+| Window relay | `FleetMessageHandler` (`fleet:allocation`, `fleet:cancel`, `fleet:retry`, `fleet:reserve`, `fleet:unreserve`), `DaemonDesktopBackend.Fleet.cs` (`fleet:allocationChanged`); `ProcessHandler` carries `process:slotWaiting {retaken}`, `respawnOf` and the refusal's `respawnId` |
 | CLI, MCP, hooks | `tools/beaglectl/fleet_alloc.go`, `fleet_mcp.go`, `agent-plugin/beagleterm/hooks/hooks.json` |
 
 ## Who does what
@@ -106,6 +108,45 @@ line in the dock is one series per host.
   the desktop store ends the block with a note ("… claude did not start", an info output and an
   end the user caused, not a failed start). In the snapshot that wait
   is an allocation owned by `{host: <this machine>, name: <program>}` until the terminal starts.
+- **A waiting slot is re-taken when tman will not admit it** (`SlotRetake.cs`, `FleetHolds.RetakeAsync`).
+  tman up to 0.8.1 judges a waiter by the budget it read when it STARTED waiting, so raising the
+  `agents` slots (4 → 5) never admits a terminal that was already waiting; a new `tman hold` reads the
+  budget fresh. The gate therefore reads every queue report while it waits and asks one question of it:
+  does the queue have room — free slots (cores and memory where it counts no slots) — for this booking
+  AND every waiter ahead of it, in tman's order (`SlotRoom.For`)? Free slots alone would be racy with
+  the other waiters; counting the whole line ahead keeps FIFO: only the head, or as many as fit in
+  arrival order, ever qualify, and a re-take goes to the back of tman's line, so one without room
+  would only lose its place. When that room has held for 20s (`SlotRetakePolicy.Grace`) on every report
+  and tman has still not admitted it, the hold is re-taken: its booking is ended FIRST (process killed,
+  and `tman release`/`kill` by id where tman owns it or it is remote — tman keeps arrival order, and a
+  new booking behind our own stale one would wait behind it), then booked again under the same
+  allocation id with the next label (`bthold=<id>.1`, `.2`, …). The spawn's wait is not answered: the
+  new booking admits it. Against a tman that re-reads its budget this never fires — its waiters
+  re-check at least every 10s, inside the grace — and if both happen in the same moment the
+  superseded label is ended again whenever a report still lists it (`FleetHolds.ApplyReport`, a
+  bounded set of retired labels, ten minutes), so a re-take never leaves two bookings. Bounded: at
+  most 3 automatic re-takes per wait, 60s apart, so a wait stuck behind someone else's stale booking
+  (a plain `tman hold` nobody re-takes) does not churn tman. A failed re-booking ends the wait as
+  tman refusing it, which starts the program without a slot (fail open). The daemon then sends
+  `process.slotWaiting {…, retaken: "slots-added" | "room" | "retry"}` once (`slots-added` when the
+  slot budget is above the one the wait first saw) and the strip says "Slots were added on <host> —
+  starting" ("A slot is free on …", "Retried on …") until the place next moves.
+- **Retry now** on the strip sends `fleet:retry {allocationId, sessionManagerId}`, relayed like Cancel
+  to the daemon holding the hold → `fleet.retry {allocationId}` → `{retaken, why, position?, freeSlots?,
+  needSlots?}`. It polls the machine at once and re-takes by the same rule without the grace; with no
+  room it answers `why: "no-room"` and the place is kept ("No free slot yet on <host> — kept its place
+  (2nd in line)"). The window may retry any wait; a terminal only its own.
+- **Start again.** A spawn refused `slot-cancelled` (cancelled by the user, from the window or by its
+  agent, expired, its holder gone) is kept by the daemon (`RefusedSpawns`: its request's own
+  parameters minus correlation id, geometry and caller token; 64 records, 24h, in memory) and the
+  refusal carries `{reason: "slot-cancelled", why, respawnId}`. The block's info note carries the
+  `respawnId` (`startAgain`), in the store, so a desktop switch keeps it; "Start again" opens a fresh
+  block under the same owner whose spawn sends `respawnOf: <respawnId>` and the daemon runs the request
+  IT kept — command, arguments, directory, BEAGLE_ environment, secrets by name — through the ordinary
+  `process.spawn` path, so it waits for a slot again. A record is taken once, by the client it was
+  refused to (the GUI's bridge survives a page reload); one the daemon no longer has (taken, aged out,
+  the daemon restarted) answers `respawn-gone`. A refused spawn is not part of the console history, so
+  a page reload does not bring the ended block back, and with it goes its button.
 - **Fail open.** No tman → starts at once (`no-tman`, said once in the log). tman refuses the hold
   (an older tman with no `agents` queue, a bad label) → starts at once. The gate never stops work.
 - **Queue wrap.** A spawn whose caller says `launch: operation|template|rerun` (beaglectl `op start`
@@ -117,7 +158,10 @@ line in the dock is one series per host.
 - **E2E.** `start-backend.ps1 -FakeTman` (passed by `start-backend-e2e.ps1`) sets `BEAGLE_TMAN` to
   `tests/playwright/fixtures/fake-tman/tman(.cmd)` and `FLEET_MACHINES_FILE` to the one-machine
   inventory beside it. The fake answers "no tman" until `tests/fleet-allocation.spec.ts` writes its
-  `scenario.json` (a full `agents` queue), so no other spec is gated. The wire contract is pinned by
+  `scenario.json` (a full `agents` queue), so no other spec is gated. The fake behaves as tman up to
+  0.8.1 (a waiter keeps the slot budget it started with; `agentsSlots` in the scenario is the budget,
+  `admitDelayMs` delays an admission so the strip's words can be seen) and logs every booking to
+  `holds.log`, which is how the spec sees a re-take. The wire contract is pinned by
   `tests/fixtures/fleet-snapshot.v1.json`: `FleetSnapshotContractTests` (what the daemon writes) and
   `fleet-contract.mounted.test.ts` (what the panel draws from it).
 
@@ -137,7 +181,9 @@ connection to the daemon and ends when that connection does.
 
 `fleet.allocation`, `fleet.subscribe`, `fleet.unsubscribe`, `fleet.reserve {machine?, kind, queue?,
 cores?, memMb?, slots?, reason?, wait?, waitMs?}` → `{allocation}`, `fleet.unreserve {allocationId |
-all}` → `{released}`, `fleet.cancel {allocationId, machine?, force?}` → `{cancelled}`. Identity is the
+all}` → `{released}`, `fleet.cancel {allocationId, machine?, force?}` → `{cancelled}`, `fleet.retry
+{allocationId}` → `{retaken, why, position?, freeSlots?, needSlots?}` (a hold of this daemon only; never
+forwarded). Identity is the
 token, as for leases; `force: "user"` counts only from the window. New reasons: `force-required`,
 `no-tman`, `not-here`, `refused`, `cancelled`. Bus events: `fleet.waiting`, `fleet.admitted`,
 `fleet.ended`, `fleet.cancelled` ([events.md](events.md)).

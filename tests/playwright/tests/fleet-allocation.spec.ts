@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { textarea } from '../fixtures';
+import { textarea, addDesktop, tabs } from '../fixtures';
 
 /**
  * Fleet allocation, end to end, against a FAKE tman (fixtures/fake-tman), so this runs on any
@@ -14,13 +14,55 @@ import { textarea } from '../fixtures';
  * The scenario is a full `agents` queue: one slot, held, one booking already waiting. So:
  *  - the Fleet panel (from the go-to overlay and from the dock's Fleet row) shows the host card with
  *    a slots bar and the allocation rows, and Cancel on a run asks first;
- *  - `/x claude` waits for an agent slot, 2nd in line, and Cancel ends the wait without starting it.
+ *  - `/x claude` waits for an agent slot, 2nd in line, and Cancel ends the wait without starting it;
+ *  - the fake behaves as tman up to 0.8.1: a waiter judges itself by the slot budget it STARTED with.
+ *    Raising `agentsSlots` mid-wait therefore admits nothing by itself, and the daemon re-takes the
+ *    wait (a second booking, `<id>.1`, after the first one ended — the fake's holds.log shows it);
+ *    "Retry now" does the same at once; and a cancelled wait offers "Start again".
  */
 
 const ACTIVE = '.desktop-content:not(.hidden)';
 const instance = process.env.BEAGLE_E2E_INSTANCE ?? 'e2e';
 const stateDir = path.resolve(__dirname, '..', '.fake-tman', instance);
 const scenario = path.join(stateDir, 'scenario.json');
+const holdsLog = path.join(stateDir, 'holds.log');
+
+/** The fake's scenario: a full `agents` queue with `slots` in its budget (one held, one waiting ahead). */
+function writeScenario(slots: number, admitDelayMs = 8_000): void {
+  fs.writeFileSync(scenario, JSON.stringify({ agentsFull: true, agentsSlots: slots, admitDelayMs }));
+}
+
+interface HoldEvent { event: 'hold' | 'admitted' | 'ended'; id: string; bthold?: string; budget?: number }
+
+/** What happened to the fake's holds, in order. */
+function holdEvents(): HoldEvent[] {
+  try {
+    return fs.readFileSync(holdsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as HoldEvent);
+  } catch {
+    return [];
+  }
+}
+
+/** Types an agent command and waits for its block to wait for a slot, 2nd in line; returns the strip and its allocation id. */
+async function startWaitingAgent(page: Page) {
+  await openDockRail(page);
+  await expect(page.getByTestId('dock-fleet-line')).toContainText('e2e-box 1/1 agents', { timeout: POLL_BUDGET });
+  const before = await page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`).count();
+  // --version: if the box has a real claude, what starts ends at once.
+  await textarea(page).fill('/x claude --version');
+  await textarea(page).press('Enter');
+  await expect(page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`)).toHaveCount(before + 1, { timeout: 30_000 });
+  const block = page.locator(`${ACTIVE} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('[data-testid="pty-slot-wait"]') }).last();
+  const executionId = await block.getAttribute('data-execution-id');
+  expect(executionId).toBeTruthy();
+  const pinned = page.locator(`${ACTIVE} .execution-block[data-execution-id="${executionId}"]`);
+  const wait = pinned.getByTestId('pty-slot-wait');
+  await expect(wait.getByTestId('pty-slot-wait-text'))
+    .toHaveText('Waiting for an agent slot · 2nd in line on e2e-box', { timeout: POLL_BUDGET });
+  const allocationId = (await wait.getAttribute('data-allocation-id'))!;
+  expect(allocationId).toBeTruthy();
+  return { block: pinned, wait, allocationId };
+}
 
 /** The daemon polls this host's tman every 5s while it aggregates (60s otherwise). */
 const POLL_BUDGET = 90_000;
@@ -61,6 +103,7 @@ test.describe('fleet allocation (fake tman)', () => {
     // Back to "no tman", so the next spec's claude is not gated; live holds are the daemon's to end.
     fs.rmSync(scenario, { force: true });
     fs.rmSync(path.join(stateDir, 'ended.json'), { force: true });
+    fs.rmSync(holdsLog, { force: true });
   });
 
   test('the Fleet panel opens from the go-to overlay and the dock, and shows the host and its bookings', async ({ localPage: page }) => {
@@ -154,5 +197,76 @@ test.describe('fleet allocation (fake tman)', () => {
     await openFleetFromGoto(page);
     await expect(page.locator(`[data-testid="fleet-allocation-row"][data-allocation-id="${allocationId}"]`)).toHaveCount(0, { timeout: POLL_BUDGET });
     await closePanel(page);
+  });
+  test('slots added mid-wait: the daemon re-takes the stale wait, says so, and the agent starts', async ({ localPage: page }) => {
+    test.setTimeout(POLL_BUDGET * 2 + 60_000);
+    writeScenario(1);
+    const { block, wait, allocationId } = await startWaitingAgent(page);
+
+    // The user raises the budget. The waiter judges itself by the budget it started with, so only the
+    // daemon's re-take (after the grace) can admit it.
+    writeScenario(3);
+    await expect(wait.getByTestId('pty-slot-wait-text')).toHaveText('Slots were added on e2e-box — starting', { timeout: POLL_BUDGET });
+    await expect(block.getByTestId('pty-slot-wait')).toHaveCount(0, { timeout: 30_000 });
+    await expect(block).not.toContainText('did not start');
+
+    // The first booking was ended and never admitted; a second one under the same allocation was.
+    // (That the old one is ended BEFORE the new one is booked is pinned by SlotRetakeTests.)
+    await expect.poll(() => holdEvents().some((e) => e.event === 'ended' && e.bthold === allocationId), { timeout: 15_000 }).toBe(true);
+    const events = holdEvents();
+    const second = events.findIndex((e) => e.event === 'hold' && e.bthold === `${allocationId}.1`);
+    const admitted = events.findIndex((e) => e.event === 'admitted' && e.bthold === `${allocationId}.1`);
+    expect(second, JSON.stringify(events)).toBeGreaterThanOrEqual(0);
+    expect(admitted).toBeGreaterThan(second);
+    expect(events.some((e) => e.event === 'admitted' && e.bthold === allocationId)).toBe(false);
+  });
+
+  test('Retry now keeps the place when there is no room, and re-takes the wait at once when there is', async ({ localPage: page }) => {
+    test.setTimeout(POLL_BUDGET * 2 + 60_000);
+    writeScenario(1);
+    const { block, wait, allocationId } = await startWaitingAgent(page);
+
+    await wait.getByTestId('pty-slot-retry').click();
+    await expect(wait.getByTestId('pty-slot-retry-note')).toHaveText('No free slot yet on e2e-box — kept its place (2nd in line)', { timeout: 30_000 });
+    expect(holdEvents().some((e) => e.bthold === `${allocationId}.1`)).toBe(false);
+
+    // Slots added and the user knows it: no grace, the daemon books again now.
+    writeScenario(3);
+    await wait.getByTestId('pty-slot-retry').click();
+    await expect(wait.getByTestId('pty-slot-wait-text')).toHaveText('Retried on e2e-box — starting', { timeout: 15_000 });
+    await expect(block.getByTestId('pty-slot-wait')).toHaveCount(0, { timeout: 30_000 });
+    await expect(block).not.toContainText('did not start');
+    expect(holdEvents().some((e) => e.event === 'admitted' && e.bthold === `${allocationId}.1`)).toBe(true);
+  });
+
+  test('a cancelled wait offers Start again, which waits for a slot again, after a desktop switch too', async ({ localPage: page }) => {
+    test.setTimeout(POLL_BUDGET * 2 + 60_000);
+    writeScenario(1);
+    const { block, wait, allocationId } = await startWaitingAgent(page);
+    await wait.getByTestId('pty-slot-cancel').click();
+    await expect(block).toContainText('Cancelled while waiting for an agent slot; claude did not start', { timeout: 15_000 });
+    const startAgain = block.getByTestId('pty-slot-start-again');
+    await expect(startAgain).toBeVisible();
+
+    // The note lives on the execution in the store: away and back, it is still there.
+    const activeIndex = await tabs(page).evaluateAll((els) => els.findIndex((e) => e.classList.contains('active')));
+    expect(activeIndex).toBeGreaterThanOrEqual(0);
+    await addDesktop(page);
+    await tabs(page).nth(activeIndex).click();
+    await expect(startAgain).toBeVisible({ timeout: 10_000 });
+
+    const waitsBefore = await page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`).count();
+    await startAgain.click();
+    // The cancelled block goes; a fresh one waits for a slot like any spawn, under a new allocation.
+    await expect(block).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`)).toHaveCount(waitsBefore + 1, { timeout: 30_000 });
+    const again = page.locator(`${ACTIVE} .exec-slot:not(.parked) [data-testid="pty-slot-wait"]`).last();
+    await expect(again.getByTestId('pty-slot-wait-text'))
+      .toHaveText('Waiting for an agent slot · 2nd in line on e2e-box', { timeout: POLL_BUDGET });
+    expect(await again.getAttribute('data-allocation-id')).not.toBe(allocationId);
+
+    // Clean up: give the place up again.
+    await again.getByTestId('pty-slot-cancel').click();
+    await expect(page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`)).toHaveCount(waitsBefore, { timeout: 15_000 });
   });
 });

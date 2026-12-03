@@ -112,7 +112,7 @@ internal sealed class FleetAllocations : IDisposable
         {
             Changed = (h, what) =>
             {
-                if (what is "admitted" or "ended" && _pollers.TryGetValue(h.Spec.Machine, out var p)) p.Wake();
+                if (what is "admitted" or "ended" or "retaken" && _pollers.TryGetValue(h.Spec.Machine, out var p)) p.Wake();
                 HoldChanged?.Invoke(h, what);
                 MarkDirty();
             },
@@ -306,7 +306,8 @@ internal sealed class FleetAllocations : IDisposable
     // ---- enforcement ------------------------------------------------------------------------------
 
     /// <summary>What the gate decided for an agent terminal.</summary>
-    internal sealed record GateOutcome(bool Start, FleetHold? Hold, string? Note, string? Refusal);
+    /// <param name="Why">For a refusal, how the wait ended (the hold's end: <c>cancelled-by-user</c>, <c>expired</c>, …).</param>
+    internal sealed record GateOutcome(bool Start, FleetHold? Hold, string? Note, string? Refusal, string? Why = null);
 
     /// <summary>
     /// The agent-slot gate (contract: Enforcement inside BeagleTerm). Takes a hold in this host's
@@ -316,9 +317,16 @@ internal sealed class FleetAllocations : IDisposable
     /// older tman, a bad label) also starts at once: the gate must never be what stops the user's
     /// work. Cancelled — the requesting client went, or the user cancelled the waiting allocation —
     /// → does not start.
+    /// <para>
+    /// While it waits the gate also watches for room tman is not acting on (<see cref="SlotRetakePolicy"/>):
+    /// a waiter of a tman that judges it against the budget it started with is re-taken — booked anew
+    /// under the same id — once the queue has had room for it, in arrival order, past the grace.
+    /// <paramref name="onWaiting"/> is told each re-take (its second argument: <c>slots-added</c>,
+    /// <c>room</c>, <c>retry</c>), so the window can say what happened.
+    /// </para>
     /// </summary>
     public async Task<GateOutcome> AdmitAgentAsync(string program, string? agentLabel, string? parent, FleetHolder? holder,
-        Func<FleetHold, Task>? onWaiting, CancellationToken ct)
+        Func<FleetHold, string?, Task>? onWaiting, CancellationToken ct)
     {
         if (!GateEnabled) return new GateOutcome(true, null, null, null);
         var poller = Poller(LocalMachine);
@@ -345,16 +353,36 @@ internal sealed class FleetAllocations : IDisposable
         {
             int? said = -1;
             var first = true;
+            var seenGeneration = 0;
+            var policy = new SlotRetakePolicy();
             // A moment for tman to admit at once: a free slot shows no "waiting" at all.
             try { await Task.Delay(TimeSpan.FromMilliseconds(750), _time, cts.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
             while (!cts.IsCancellationRequested && hold.State == "waiting")
             {
-                if (!first && poller.Last.Queue is { } report) Holds.ApplyReport(LocalMachine, report);
-                if (onWaiting is not null && (first || hold.Position != said))
+                if (!first && poller.Last is { Queue: { } report } last)
+                {
+                    Holds.ApplyReport(LocalMachine, report);
+                    // Only a fresh report can show room: a stale one (the machine stopped answering) is kept for its place alone.
+                    if (last.State == "ok" && hold.Generation == seenGeneration
+                        && policy.Observe(SlotRoom.For(report, QueueOf(hold), hold.Label), _time.GetUtcNow()) is { } why)
+                    {
+                        ServerLog.Log($"fleet: {LocalMachine}'s {QueueOf(hold)} queue has had room for waiting slot {hold.Id} past {SlotRetakePolicy.Grace.TotalSeconds:0}s; re-taking it ({why})");
+                        if (await Holds.RetakeAsync(hold.Id, why).ConfigureAwait(false)) policy.Retaken(_time.GetUtcNow(), auto: true);
+                    }
+                }
+                string? retaken = null;
+                if (hold.Generation != seenGeneration)
+                {
+                    // Re-taken (here, or by a Retry): said once, with the reason, and judged afresh from now.
+                    seenGeneration = hold.Generation;
+                    retaken = hold.RetakenWhy;
+                    if (retaken == "retry") policy.Retaken(_time.GetUtcNow(), auto: false);
+                }
+                if (onWaiting is not null && (first || hold.Position != said || retaken is not null))
                 {
                     said = hold.Position;
-                    try { await onWaiting(hold).ConfigureAwait(false); } catch (Exception) { /* the client went */ }
+                    try { await onWaiting(hold, retaken).ConfigureAwait(false); } catch (Exception) { /* the client went */ }
                 }
                 first = false;
                 poller.Wake();
@@ -377,9 +405,38 @@ internal sealed class FleetAllocations : IDisposable
         if (admitted) return new GateOutcome(true, hold, null, null);
         // Ended before admission: by the user's cancel (fleet.cancel), or refused by tman.
         if (hold.EndedWhy is "cancelled" or "cancelled-by-user" or "released-by-user" or "released" or "expired" or "holder-exited")
-            return new GateOutcome(false, null, null, "cancelled");
+            return new GateOutcome(false, null, null, "cancelled", hold.EndedWhy);
         ServerLog.Log($"fleet: tman did not admit the agent slot for {program} ({hold.EndedWhy}); starting without one");
         return new GateOutcome(true, null, hold.EndedWhy, null);
+    }
+
+    /// <summary>The tman queue a hold was booked in: its own, else tman's default queue.</summary>
+    internal static string QueueOf(FleetHold hold) => hold.BookedQueue ?? "default";
+
+    /// <summary>What <see cref="RetryAsync"/> did: re-took the hold, or why not (with the room it saw).</summary>
+    internal sealed record RetryOutcome(bool Retaken, string Why, SlotRoom? Room);
+
+    /// <summary>
+    /// "Retry now" on a waiting hold (<c>fleet.retry</c>): the same re-take the gate makes on its own,
+    /// without the grace. The machine is polled at once and the hold re-taken only when that report
+    /// has room for it and everyone ahead of it — a re-take goes to the back of tman's line, so one
+    /// without room would only lose its place; then the answer says so (<c>no-room</c>) and the place
+    /// is kept.
+    /// </summary>
+    public async Task<RetryOutcome> RetryAsync(string id, CancellationToken ct)
+    {
+        var hold = Holds.Get(id);
+        if (hold is null) return new RetryOutcome(false, "not-found", null);
+        if (hold.State != "waiting") return new RetryOutcome(false, "not-waiting", null);
+        var poller = Poller(hold.Spec.Machine);
+        if (poller is null) return new RetryOutcome(false, "unknown", null);
+        var poll = await poller.PollOnceAsync(ct).ConfigureAwait(false);
+        if (poll is not { State: "ok", Queue: { } report }) return new RetryOutcome(false, "unreachable", null);
+        Holds.ApplyReport(hold.Spec.Machine, report);
+        var room = SlotRoom.For(report, QueueOf(hold), hold.Label);
+        if (!room.Fits) return new RetryOutcome(false, room.State == "full" ? "no-room" : room.State, room);
+        var retaken = await Holds.RetakeAsync(id, "retry").ConfigureAwait(false);
+        return new RetryOutcome(retaken, retaken ? "retry" : "not-waiting", room);
     }
 
     /// <summary>

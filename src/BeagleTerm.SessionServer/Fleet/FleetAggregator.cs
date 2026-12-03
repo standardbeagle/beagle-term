@@ -103,7 +103,7 @@ internal static class FleetAggregator
                 byId[run.Id] = byId.TryGetValue(run.Id, out var fromQueue) ? Merge(fromQueue, run) : run;
             foreach (var e in byId.Values)
             {
-                if (e.Labels.TryGetValue("bthold", out var mine) && holdsById.ContainsKey(mine)) continue; // ours, below
+                if (e.Labels.TryGetValue("bthold", out var mine) && holdsById.ContainsKey(FleetHolds.ParseLabel(mine).Id)) continue; // ours (any booking of it), below
                 FleetOwnerWire? owner = e.Labels.TryGetValue("btop", out var op) && f.WrappedRuns.TryGetValue(op, out var pid)
                     ? new FleetOwnerWire(f.LocalMachine, pid, null) : null;
                 allocations.Add(new FleetAllocationWire(

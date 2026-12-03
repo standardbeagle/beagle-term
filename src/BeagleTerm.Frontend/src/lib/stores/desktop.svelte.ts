@@ -74,6 +74,8 @@ export interface InlineSpawnRequest {
   cols: number;
   rows: number;
   cwd?: string;
+  /** A "Start again": the daemon's kept request (see the pty output's `respawnOf`). */
+  respawnOf?: string;
 }
 
 /** The `code` the backend puts on a refusal from a daemon that no longer knows the manager. */
@@ -82,6 +84,16 @@ const SESSION_MANAGER_GONE = 'session-manager-gone';
 const SLOT_CANCELLED = 'slot-cancelled';
 
 const inlinePtyCorrelations = new Set<string>();
+
+/** The note a block ends with when its agent-slot wait ended without starting, by how it ended. */
+export function slotCancelledNote(why: string | undefined, program: string): string {
+  switch (why) {
+    case 'expired':
+      return `The wait for an agent slot ran out; ${program} did not start`;
+    default:
+      return `Cancelled while waiting for an agent slot; ${program} did not start`;
+  }
+}
 
 /**
  * Agent chats that survived a reload, keyed by the desktop that owned them, waiting for that
@@ -1100,7 +1112,7 @@ function createDesktopStore() {
    * reusing a dead request or spawning again), its Stop goes straight to Dismiss, and a mounted
    * terminal is told so it stops waiting.
    */
-  function failInlineSpawn(executionId: string, message: string, cancelled = false) {
+  function failInlineSpawn(executionId: string, message: string, cancelled = false, respawnId?: string) {
     if (!abandonInlineSpawn(executionId)) return;
 
     const processId = ctx.getExecutionProcess(executionId);
@@ -1110,7 +1122,10 @@ function createDesktopStore() {
         if (!e || e.endTime) return;
         // A spawn the user cancelled (its agent-slot wait) is not a fault: a note, and an ending
         // they caused, so nothing is filed to come back to.
-        e.outputs = [...e.outputs, cancelled ? { type: 'info', message } : { type: 'error', message }];
+        // A cancelled agent-slot wait carries the id the daemon kept its request under: "Start again".
+        e.outputs = [...e.outputs, cancelled
+          ? { type: 'info', message, ...(respawnId ? { startAgain: { respawnId } } : {}) }
+          : { type: 'error', message }];
         endExecution(e, { exit: -1, reason: cancelled ? 'stopped' : 'failed-start' });
       });
     }
@@ -1192,11 +1207,41 @@ function createDesktopStore() {
         for (const o of e.outputs) if (o.type === 'pty') o.sessionManagerId = sessionManagerId;
       });
       const correlationId = processStore.spawnProcess(
-        sessionManagerId, request.command, request.cols, request.rows, request.args, true, request.cwd);
+        sessionManagerId, request.command, request.cols, request.rows, request.args, true, request.cwd, request.respawnOf);
       registerInlineSpawn(executionId, correlationId, request);
       for (const listener of [...(inlineSpawnResendListeners.get(executionId) ?? [])]) listener(correlationId);
       flushSync();
     });
+  }
+
+  /**
+   * "Start again" on a block whose agent-slot wait ended without starting: a fresh block under the
+   * same owner, spawning the request the DAEMON kept (`respawnOf` — command, args, directory and
+   * environment as first asked, never rebuilt from this page); the block's own command line only
+   * labels it. It is an ordinary spawn, so it waits for a slot again. The ended block goes once the
+   * new one is on screen. A daemon that no longer has the request answers `respawn-gone`, which the
+   * new block shows.
+   */
+  function startAgainAfterSlotWait(executionId: string): { ok: boolean; message?: string } {
+    const owner = ctx.getExecutionProcess(executionId);
+    const block = owner ? ctx.getProcessState(owner)?.executions.find((e) => e.id === executionId) : undefined;
+    if (!owner || !block) return { ok: false, message: 'Not started: the tab this terminal belonged to is no longer open.' };
+    const note = block.outputs.find((o): o is Extract<typeof o, { type: 'info' }> => o.type === 'info' && !!o.startAgain);
+    const pty = block.outputs.find((o): o is Extract<typeof o, { type: 'pty' }> => o.type === 'pty');
+    if (!note?.startAgain) return { ok: false, message: 'Nothing to start again.' };
+    const sessionManagerId = membership.ownerOf(owner)?.process.sessionManagerId ?? pty?.sessionManagerId ?? block.sessionManagerId;
+    const id = exec.createPtyExecutionForProcess(owner, block.command, {
+      command: pty?.command,
+      args: pty?.args ?? [],
+      host: pty?.host,
+      sessionManagerId,
+      cwd: pty?.cwd,
+      respawnOf: note.startAgain.respawnId
+    });
+    if (!id) return { ok: false, message: 'Not started: the tab this terminal belonged to is no longer open.' };
+    exec.removeExecutions(owner, (e) => e.id !== executionId);
+    flushSync();
+    return { ok: true };
   }
 
   /**
@@ -1269,7 +1314,7 @@ function createDesktopStore() {
       on<ProcessInterruptedPayload>('process:interrupted', (payload) => {
         if (inlinePtyInterruption.handle(payload)) flushSync();
       }),
-      on<{ correlationId?: string; code?: string; error?: string }>('process:error', (payload) => {
+      on<{ correlationId?: string; code?: string; error?: string; respawnId?: string; why?: string }>('process:error', (payload) => {
         if (!payload.correlationId) return;
         for (const [executionId, correlationId] of [...pendingInlineSpawns]) {
           if (correlationId !== payload.correlationId) continue;
@@ -1279,7 +1324,8 @@ function createDesktopStore() {
             respawnAfterSessionManagerGone(executionId, payload.error ?? 'Session manager not found');
           } else if (payload.code === SLOT_CANCELLED) {
             // The user cancelled its wait for an agent slot (fleet-allocation.md): nothing started.
-            failInlineSpawn(executionId, `Cancelled while waiting for an agent slot; ${inlineSpawnProgram(executionId)} did not start`, true);
+            failInlineSpawn(executionId, slotCancelledNote(payload.why, inlineSpawnProgram(executionId)), true,
+              typeof payload.respawnId === 'string' && payload.respawnId ? payload.respawnId : undefined);
           } else {
             // A refusal is the spawn's outcome: the block ends with it. Merely forgetting the
             // spawn left the block open with nothing pending, so its next mount (a tab switch)
@@ -2028,6 +2074,7 @@ function createDesktopStore() {
     /** An inline PTY spawn in flight, so a remount adopts it rather than spawning twice. */
     registerInlineSpawn,
     getPendingInlineSpawn,
+    startAgainAfterSlotWait,
     onInlineSpawnFailed,
     onInlineSpawnResent,
     /** The server-side process an execution block is still running, if any — see DesktopContext. */

@@ -20,8 +20,8 @@ export type OutputGroup = { key: string } & (
   | { type: 'text'; block: TerminalOutput & { type: 'text' } }
   | { type: 'objects'; objects: ObjectData[] }
   | { type: 'error'; message: string }
-  | { type: 'info'; message: string }
-  | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
+  | { type: 'info'; message: string; startAgain?: { respawnId: string } }
+  | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string }
   | { type: 'ai-response'; output: TerminalOutput & { type: 'ai-response' } }
 );
 
@@ -77,13 +77,15 @@ export function groupOutputs(outputs: readonly TerminalOutput[]): OutputGroup[] 
         psSessionId: output.psSessionId,
         attachSessionId: output.attachSessionId,
         sessionManagerId: output.sessionManagerId,
-        cwd: output.cwd
+        cwd: output.cwd,
+        ...(output.respawnOf ? { respawnOf: output.respawnOf } : {})
       });
     } else {
       flushObjects();
       if (output.type === 'text') groups.push({ key: keyOf(output, 'text'), type: 'text', block: output });
       else if (output.type === 'error') groups.push({ key: keyOf(output, 'error'), type: 'error', message: output.message });
-      else if (output.type === 'info') groups.push({ key: keyOf(output, 'info'), type: 'info', message: output.message });
+      else if (output.type === 'info') groups.push({ key: keyOf(output, 'info'), type: 'info', message: output.message,
+        ...(output.startAgain ? { startAgain: output.startAgain } : {}) });
       else if (output.type === 'ai-response') groups.push({ key: keyOf(output, 'ai-response'), type: 'ai-response', output });
     }
   }

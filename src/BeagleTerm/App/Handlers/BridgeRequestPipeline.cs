@@ -210,6 +210,18 @@ internal static class BridgeRefusals
             && reason.GetString() == SlotCancelledCode
                 ? SlotCancelledCode : null;
 
+    /// <summary>
+    /// A short plain-word string field of a refusal's data (<c>respawnId</c>, <c>why</c>), or null —
+    /// anything longer or stranger is not passed on.
+    /// </summary>
+    public static string? DataString(JsonRpcError? error, string name)
+        => DataOf(error) is { } data
+            && data.TryGetProperty(name, out var v)
+            && v.ValueKind == JsonValueKind.String
+            && v.GetString() is { Length: > 0 and <= 64 } s
+            && s.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')
+                ? s : null;
+
     /// <summary>The client a refused attach names as the process's live holder, if any.</summary>
     public static string? HolderClientId(JsonRpcError? error)
         => DataOf(error) is { } data

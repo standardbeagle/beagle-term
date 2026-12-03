@@ -658,7 +658,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function createPtyExecutionForProcess(
     processId: string,
     command: string,
-    ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
+    ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string }
   ): string | null {
     const foregroundProcessId = processId;
     const ownerState = ctx.getProcessState(foregroundProcessId);
@@ -707,7 +707,8 @@ export function createExecutionActions(ctx: DesktopContext) {
         psSessionId: ptyInfo.psSessionId,
         attachSessionId: ptyInfo.attachSessionId,
         sessionManagerId: ptyInfo.sessionManagerId,
-        cwd: ptyInfo.cwd
+        cwd: ptyInfo.cwd,
+        ...(ptyInfo.respawnOf ? { respawnOf: ptyInfo.respawnOf } : {})
       }]
     };
 

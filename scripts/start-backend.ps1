@@ -134,7 +134,7 @@ if ($FakeTman) {
     $env:FLEET_MACHINES_FILE = Join-Path $fakeTmanDir 'fleet-machines.e2e.kdl'
     $fakeTmanState = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../tests/playwright/.fake-tman/$($env:BEAGLETERM_INSTANCE)"))
     New-Item -ItemType Directory -Force -Path $fakeTmanState | Out-Null
-    foreach ($leftover in 'scenario.json', 'holds', 'ended.json') {
+    foreach ($leftover in 'scenario.json', 'holds', 'ended.json', 'holds.log') {
         Remove-Item -LiteralPath (Join-Path $fakeTmanState $leftover) -Recurse -Force -ErrorAction SilentlyContinue
     }
     $env:BEAGLE_FAKE_TMAN_DIR = $fakeTmanState
