@@ -110,6 +110,15 @@ public class CheckLineAssemblerTests
     }
 
     [Fact]
+    public void AConPtyCursorMoveToAnotherRowEndsTheLine()
+        => Assert.Equal(["Build FAILED.", @"C:\w\Program.cs(3,1): error CS1002: ; expected"],
+            Lines("\u001b[5;1HBuild FAILED.\u001b[6;1H" + @"C:\w\Program.cs(3,1): error CS1002: ; expected" + "\r\n"));
+
+    [Fact]
+    public void ACursorMoveWithinTheSameRowDoesNotSplitTheLine()
+        => Assert.Equal(["error here"], Lines("\u001b[7;1Herror\u001b[7;6Hhere\n"));
+
+    [Fact]
     public void AnEndlessLineIsBounded()
     {
         var lines = Lines(new string('x', CheckLineAssembler.MaxLineChars * 3) + "\n");
