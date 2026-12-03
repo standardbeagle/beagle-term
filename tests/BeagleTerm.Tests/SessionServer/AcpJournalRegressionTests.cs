@@ -29,8 +29,42 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
     {
         await _handler.DisposeAsync();
         foreach (var client in _clients.Values) await client.DisposeAsync();
+        // Drain the writer BEFORE disposing the store. TranscriptStore.DisposeAsync waits at most
+        // 5s for its queue and then returns with the writer still going; the writer opens, appends
+        // to and closes the file once per line, and ConcurrentSendsToOneSession queues 1,600 lines
+        // on one transcript. On a loaded Windows runner that outlasted the 5s, and Directory.Delete
+        // met the writer's own open FileStream: "The process cannot access the file
+        // '9414886b….jsonl'" (sha256 of "chain") after every assertion had passed.
+        try { await _store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(60)); }
+        catch (Exception ex) when (ex is not TimeoutException)
+        {
+            // A test that disposed the store itself, or a control failure the flush reports: the
+            // writer has still drained everything queued before the flush, which is all we need.
+        }
         await _store.DisposeAsync();
-        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+        DeleteRoot();
+    }
+
+    /// <summary>
+    /// Removes the temp root. A Windows scanner can open a just-closed file for a moment, so a
+    /// sharing violation is retried briefly and then left behind: a stray temp directory is not a
+    /// fact about ACP delivery, and failing the test on it would say otherwise.
+    /// </summary>
+    private void DeleteRoot()
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt >= 10) return;
+                Thread.Sleep(50);
+            }
+        }
     }
 
     private ServerClient Client(out MemoryStream output)
