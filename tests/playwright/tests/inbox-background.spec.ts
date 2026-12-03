@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, runCommand, closeDockedProcesses, desktopSidebar, isWindows, addDesktop } from '../fixtures/index';
+import { resetAppState, runCommand, closeDockedProcesses, desktopSidebar, isWindows, addDesktop, tabs } from '../fixtures/index';
 
 /**
  * An agent whose turn is over while work it started still runs is "working in background" in the
@@ -63,8 +63,8 @@ function makeFake(base: string): { exe: string; release: string } {
   return { exe, release };
 }
 
-async function openInbox(page: Page): Promise<void> {
-  const tab = desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="inbox"]');
+async function openLens(page: Page, id: 'inbox' | 'sessions'): Promise<void> {
+  const tab = desktopSidebar(page).locator(`[data-testid="rail-lenses"] [data-lens="${id}"]`);
   await expect(tab).toBeVisible({ timeout: 15_000 });
   if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click();
   await expect(tab).toHaveAttribute('aria-selected', 'true');
@@ -75,9 +75,14 @@ test('an agent waiting on its own background work is working in background, and 
   const base = join(tmpdir(), `beagle-inbox-bg-${randomUUID().slice(0, 8)}`);
   const { exe, release } = makeFake(base);
 
+  // A second desktop to look away to later (made now, while the desktop tabs are on screen).
+  await addDesktop(page);
+  await tabs(page).first().click();
+  await expect(tabs(page).first()).toHaveClass(/active/, { timeout: 5_000 });
+
   // Forward slashes: a command line is read bash-style, and a backslash there is an escape.
   await runCommand(page, `/x ${exe.replace(/\\/g, '/')}`);
-  await openInbox(page);
+  await openLens(page, 'inbox');
 
   const sidebar = desktopSidebar(page);
   const working = sidebar.locator('[data-testid="inbox-working"] li.row').filter({ hasText: 'working in background' });
@@ -96,8 +101,10 @@ test('an agent waiting on its own background work is working in background, and 
 
   // A turn that ends in front of the user is read as it ends (process-attention's `watching`), so it
   // would never be listed: look away to another desktop first, as a user waiting on it would.
-  await addDesktop(page);
-  await openInbox(page);
+  await openLens(page, 'sessions');
+  await tabs(page).nth(1).click();
+  await expect(tabs(page).nth(1)).toHaveClass(/active/, { timeout: 5_000 });
+  await openLens(page, 'inbox');
 
   // The background work ends; the turn is now really over.
   writeFileSync(release, '');
