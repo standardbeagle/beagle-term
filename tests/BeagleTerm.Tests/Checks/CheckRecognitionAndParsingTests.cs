@@ -114,9 +114,18 @@ public class CheckLineAssemblerTests
         => Assert.Equal(["Build FAILED.", @"C:\w\Program.cs(3,1): error CS1002: ; expected"],
             Lines("\u001b[5;1HBuild FAILED.\u001b[6;1H" + @"C:\w\Program.cs(3,1): error CS1002: ; expected" + "\r\n"));
 
+    // ConPTY writes a run of blanks as a cursor move, not spaces: "error", one blank, "here" on row 7
+    // is either CUP to column 7 or CUF 1, and text that starts at column 3 is measured from there.
     [Fact]
-    public void ACursorMoveWithinTheSameRowDoesNotSplitTheLine()
-        => Assert.Equal(["error here"], Lines("\u001b[7;1Herror\u001b[7;6Hhere\n"));
+    public void ASameRowJumpPastTheTextStandsForBlanks()
+        => Assert.Equal(["error here", "error here", "error   here"],
+            Lines("\u001b[7;1Herror\u001b[7;7Hhere\r\n",
+                  "error\u001b[1Chere\n",
+                  "\u001b[9;3Herror\u001b[9;11Hhere\n"));
+
+    [Fact]
+    public void AnAdjacentSameRowMoveAddsNothing()
+        => Assert.Equal(["errorhere"], Lines("\u001b[7;1Herror\u001b[7;6Hhere\n"));
 
     [Fact]
     public void AnEndlessLineIsBounded()

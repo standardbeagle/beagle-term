@@ -98,6 +98,7 @@ internal sealed class CheckLineAssembler(Action<string> onLine)
             case '\n':
                 if (_row > 0) _row++;
                 Emit();
+                _lineStartCol = 1;
                 return;
             case '\r':
                 // CRLF ends the line at the LF; a bare CR (a redraw) starts it over. Decided lazily: the
@@ -117,24 +118,64 @@ internal sealed class CheckLineAssembler(Action<string> onLine)
 
     private bool _pendingCr;
 
-    /// <summary>Ends the line when a CSI sequence moves the cursor to a different row.</summary>
+    /// <summary>
+    /// A CSI cursor move. To another row it ends the line. Within the row, a jump forward past the
+    /// end of the text stands for blanks: ConPTY does not write a run of spaces, it moves the cursor
+    /// over them (<c>CSI row;col H</c> or <c>CSI n C</c>), so "error" then <c>CSI 7;7H</c> then
+    /// "here" is the screen line "error here". A backward move (an overwrite) is not modelled.
+    /// </summary>
     private void CursorMove(char final)
     {
+        var parts = _csiParams.ToString().Split(';');
+        int Param(int i) => i < parts.Length && int.TryParse(parts[i], out var v) && v > 0 ? v : 1;
         switch (final)
         {
-            case 'H' or 'f' or 'd':
-                var p = _csiParams.ToString();
-                var first = p.Split(';')[0];
-                var row = int.TryParse(first, out var r) && r > 0 ? r : 1;
+            case 'H' or 'f':
+            {
+                var row = Param(0);
+                var col = parts.Length > 1 ? Param(1) : 1;
+                if (row != _row)
+                {
+                    if (_line.Length > 0 || _pendingCr) Emit();
+                    _row = row;
+                    _lineStartCol = col;
+                }
+                else PadTo(col);
+                return;
+            }
+            case 'd':
+            {
+                var row = Param(0);
                 if (row != _row && (_line.Length > 0 || _pendingCr)) Emit();
                 _row = row;
+                return;
+            }
+            case 'G':
+                PadTo(Param(0));
+                return;
+            case 'C':
+                if (!_pendingCr) for (var n = Math.Min(Param(0), MaxLineChars); n > 0; n--) Append(' ');
                 return;
             case 'E' or 'F':
                 if (_line.Length > 0 || _pendingCr) Emit();
                 _row = 0; // relative move: the row is no longer known
+                _lineStartCol = 1;
                 return;
         }
     }
+
+    /// <summary>Fills blanks up to screen column <paramref name="col"/> when it lies past the text.</summary>
+    private void PadTo(int col)
+    {
+        if (_pendingCr) return;
+        // Nothing written on the row yet: where the text starts is not a blank inside it.
+        if (_line.Length == 0) { _lineStartCol = col; return; }
+        var target = Math.Min(col - _lineStartCol, MaxLineChars);
+        while (_line.Length < target && !_overflowed) Append(' ');
+    }
+
+    /// <summary>The screen column the current line's text started at (1 after a newline).</summary>
+    private int _lineStartCol = 1;
 
     private void Append(char c)
     {
