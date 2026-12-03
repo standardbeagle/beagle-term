@@ -28,7 +28,8 @@ const FIXTURE_KEY = path.resolve(__dirname, '..', 'fixtures', 'ssh', 'test_key')
 /** A private copy of the fixture key that the system ssh client will accept. */
 function privateKeyCopy(): string {
   fs.mkdirSync(STATE_DIR, { recursive: true });
-  const key = path.join(STATE_DIR, 'psremote_test_key');
+  // One per process: the copy is made read-only for its owner, so a later run cannot overwrite it.
+  const key = path.join(STATE_DIR, `psremote_test_key_${process.pid}`);
   fs.copyFileSync(FIXTURE_KEY, key);
   if (isWindows) {
     // Windows OpenSSH checks the ACL, not the mode: only the current user may read it.
@@ -53,6 +54,17 @@ test.describe('psremote:// — PowerShell remoting session', () => {
     if (available) {
       const key = privateKeyCopy();
       uri = `psremote://testuser@127.0.0.1:2232?transport=ssh&keyfile=${encodeURIComponent(key)}`;
+    }
+  });
+
+  test.afterAll(() => {
+    const key = path.join(STATE_DIR, `psremote_test_key_${process.pid}`);
+    if (!fs.existsSync(key)) return;
+    try {
+      if (isWindows) execFileSync('icacls', [key, '/grant:r', `${process.env.USERNAME}:F`], { stdio: 'ignore' });
+      fs.rmSync(key, { force: true });
+    } catch {
+      /* a leftover key copy in the gitignored test state is harmless */
     }
   });
 
