@@ -53,7 +53,11 @@ jobs:
     name: smoke (${{ matrix.os }})
     needs: legs
     runs-on: ${{ fromJSON(matrix.runner) }}
-    timeout-minutes: 15
+    # 25, not 15: on the self-hosted Windows runners a job spends ~7 min setting up when its tool cache is
+    # cold (.NET SDK ~3 min, Playwright ~2.5) and the smoke batches take ~10 more; 15 cut the third batch
+    # off and the job read "cancelled" (2 of win-basebox's last 4 smoke jobs, 2026-12-03), which a rerun
+    # only repeats. The batches' own per-test timeouts still catch a real hang.
+    timeout-minutes: 25
     continue-on-error: ${{ matrix.advisory }}
     strategy:
       fail-fast: false
