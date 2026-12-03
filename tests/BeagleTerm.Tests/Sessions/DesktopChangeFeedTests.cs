@@ -37,41 +37,61 @@ public class DesktopChangeFeedTests
     [Fact]
     public async Task ASlowSubscriber_IsDroppedFrom_AndSeesAGap_WhileOthersAreNotHeldUp()
     {
+        // No step of this waits on the clock or on the thread pool keeping pace with a loop. The
+        // "fast" subscriber has a bounded queue too, so a burst of more than QueuePerSubscriber
+        // publishes drops for it as well whenever its drain task is not scheduled during the burst
+        // (a pool stalled by the full suite) — that is the feed working, and it is what timed this
+        // test out on CI. So the burst is paced by the fast subscriber: each publish waits until the
+        // fast one has received it. The slow one is held on a gate the whole time, so every change
+        // the fast one receives is one it received while the slow one was stuck.
         var feed = new DesktopChangeFeed();
-        var gate = new TaskCompletionSource();
-        var slow = new List<string>();
-        var fastCount = 0;
-        var fastDone = new TaskCompletionSource();
         var total = DesktopChangeFeed.QueuePerSubscriber + 50;
-        feed.Subscribe("slow", false, async line => { await gate.Task.WaitAsync(TimeSpan.FromSeconds(30)); lock (slow) slow.Add(line); });
-        feed.Subscribe("fast", false, _ => { if (Interlocked.Increment(ref fastCount) == total) fastDone.TrySetResult(); return Task.CompletedTask; });
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slow = new List<string>();
+        var slowDrained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slowGotLast = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lastRev = total + 1L; // a fresh feed mints 1, 2, ... — the publish after the burst is total + 1
+        var fastCount = 0;
+        var fastReceived = new SemaphoreSlim(0);
 
-        for (var i = 0; i < total; i++) feed.Publish("rename", null, null, Fields("d1"));
-        await fastDone.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        feed.Subscribe("slow", false, async line =>
+        {
+            // Bounded only as a backstop: the gate is opened by the test, never by time.
+            await gate.Task.WaitAsync(TimeSpan.FromMinutes(2));
+            lock (slow)
+            {
+                slow.Add(line);
+                if (slow.Count >= DesktopChangeFeed.QueuePerSubscriber) slowDrained.TrySetResult();
+                if (RevOf(line) == lastRev) slowGotLast.TrySetResult();
+            }
+        });
+        feed.Subscribe("fast", false, _ => { Interlocked.Increment(ref fastCount); fastReceived.Release(); return Task.CompletedTask; });
 
-        // One more after the slow one catches up: its revision is not last+1 — the gap a client re-lists on.
+        for (var i = 0; i < total; i++)
+        {
+            feed.Publish("rename", null, null, Fields("d1"));
+            Assert.True(await fastReceived.WaitAsync(TimeSpan.FromSeconds(30)),
+                $"the fast subscriber never received change {i + 1} while the slow one was stuck");
+        }
+
+        // The fast subscriber got every change; the slow one, stuck on its first, got none of them.
+        Assert.Equal(total, Volatile.Read(ref fastCount));
+        lock (slow) Assert.Empty(slow);
+
+        // Release the slow one. It holds at most its first change plus a full queue; once it has
+        // taken QueuePerSubscriber of them, at most one is still queued, so the next publish fits.
         gate.SetResult();
-        // Let it drain what it queued, so the next publish has room.
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (DateTime.UtcNow < deadline)
-        {
-            int n;
-            lock (slow) n = slow.Count;
-            if (n >= DesktopChangeFeed.QueuePerSubscriber) break;
-            await Task.Delay(20);
-        }
-        await Task.Delay(100);
-        var last = feed.Publish("rename", null, null, Fields("d1"));
-        deadline = DateTime.UtcNow.AddSeconds(10);
-        while (DateTime.UtcNow < deadline)
-        {
-            lock (slow) if (slow.Count > 0 && RevOf(slow[^1]) == last) break;
-            await Task.Delay(20);
-        }
+        await slowDrained.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(lastRev, feed.Publish("rename", null, null, Fields("d1")));
+        await slowGotLast.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
         List<long> revs;
         lock (slow) revs = slow.Select(RevOf).ToList();
-        Assert.Equal(last, revs[^1]);
-        Assert.True(revs.Count < total + 1, "the slow subscriber's queue was bounded");
+        Assert.Equal(lastRev, revs[^1]);
+        Assert.True(revs.Count <= DesktopChangeFeed.QueuePerSubscriber + 2, "the slow subscriber's queue was bounded");
+        Assert.True(revs.Count < total + 1, "the slow subscriber was dropped from");
+        // Its revisions are in order, and the one after the drop is not last+1 — the gap a client re-lists on.
+        Assert.Equal(revs.Order(), revs);
         Assert.NotEqual(revs[^2] + 1, revs[^1]);
     }
 
