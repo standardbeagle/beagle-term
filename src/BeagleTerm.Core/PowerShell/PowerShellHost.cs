@@ -85,6 +85,13 @@ public sealed class PowerShellHost : IDisposable
     /// </summary>
     public bool HasRemoteRunspace => _remoteRunspace;
 
+    /// <summary>See <see cref="PowerShellExecutionEngine.CommandsOnlyFor"/>: set by whoever learned the endpoint's language.</summary>
+    public string? CommandsOnlyFor
+    {
+        get => _executionEngine.CommandsOnlyFor;
+        set => _executionEngine.CommandsOnlyFor = value;
+    }
+
     /// <summary>
     /// Whether the PsBash runtime module (Invoke-BashGrep, Invoke-BashHead, etc.)
     /// was successfully imported into this runspace.
@@ -1334,6 +1341,8 @@ public sealed class PowerShellHost : IDisposable
             if (_runspace.RunspaceStateInfo.State != RunspaceState.Opened) return;
             if (_runspace.RunspaceAvailability != RunspaceAvailability.Available) return;
             // `$!` is set the first time anything is backgrounded; most sessions never do.
+            // ps-bash never ran over there, and a remote SessionStateProxy read is itself a script.
+            if (_remoteRunspace) return;
             if (_runspace.SessionStateProxy.GetVariable("BashBgLastPid") is null) return;
 
             using var ps = System.Management.Automation.PowerShell.Create();

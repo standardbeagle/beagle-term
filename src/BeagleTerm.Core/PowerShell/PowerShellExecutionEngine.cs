@@ -48,6 +48,15 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         _remoteRunspace = remoteRunspace;
     }
 
+    /// <summary>
+    /// Set (to the host's label) for a remote endpoint that runs commands only — a JEA endpoint in
+    /// NoLanguage mode, or one that refused the identity probe's script. Nothing sent to it is then a
+    /// script: a typed line is parsed here and sent as AddCommand / AddParameter / AddArgument
+    /// (<see cref="BeagleTerm.PowerShell.Remoting.PsRemoteCommandLine"/>), and reads that need a script
+    /// answer empty instead of asking.
+    /// </summary>
+    public string? CommandsOnlyFor { get; set; }
+
     public async Task ExecuteAsync(
         string command,
         Action<OutputBlock> onOutput,
@@ -78,7 +87,15 @@ internal sealed class PowerShellExecutionEngine : IDisposable
 
         try
         {
-            if (adopt is null) _currentPipeline.AddScript(effectiveCommand);
+            if (adopt is null)
+            {
+                // A commands-only endpoint (JEA: NoLanguage) refuses every script, AddScript of a bare
+                // "Get-Date" included: the line goes over as plain invocations, or is refused here.
+                if (CommandsOnlyFor is { } hostLabel)
+                    BeagleTerm.PowerShell.Remoting.PsRemoteCommandLine.AddTo(_currentPipeline, effectiveCommand, hostLabel);
+                else
+                    _currentPipeline.AddScript(effectiveCommand);
+            }
 
             var outputCollection = new PSDataCollection<PSObject>();
 
@@ -411,6 +428,8 @@ internal sealed class PowerShellExecutionEngine : IDisposable
     public Dictionary<string, string> GetEnvironmentVariables()
     {
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // That read is a script; a commands-only endpoint would refuse it. Its environment is not ours to show.
+        if (CommandsOnlyFor is not null) return result;
 
         try
         {

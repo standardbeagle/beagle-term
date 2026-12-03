@@ -105,12 +105,27 @@ public sealed class PsRemoteWsmanIntegrationTests
         using var sm = new SessionManagerInstance(Guid.NewGuid().ToString("N"), "client-1", channel, config.Uri!);
 
         Assert.True(channel.Endpoint.IsRestricted, $"language mode {channel.Endpoint.LanguageMode}");
+        Assert.True(channel.Endpoint.CommandsOnly, $"language mode {channel.Endpoint.LanguageMode}");
 
-        // What the endpoint exposes runs (no exit-capture script is sent to a NoLanguage endpoint).
+        // What the endpoint exposes runs. NoLanguage refuses ANY script — AddScript("Get-Date") too —
+        // so the line must go over as a plain invocation (PsRemoteCommandLine), parameters included.
         var allowed = new List<ObjectData>();
         var allowedText = new List<OutputBlock>();
-        await sm.ExecuteAsync("Get-Date", allowedText.Add, allowed.Add, _ => { }, cts.Token);
+        var allowedErrors = new List<string>();
+        await sm.ExecuteAsync("Get-Date", allowedText.Add, allowed.Add, allowedErrors.Add, cts.Token);
+        Assert.Empty(allowedErrors);
         Assert.True(allowed.Count + allowedText.Count > 0);
+        var formatted = new List<string>();
+        await sm.ExecuteAsync("Get-Date -Format yyyy", o => formatted.Add(o.Content), o => formatted.Add(o.DisplayName),
+            allowedErrors.Add, cts.Token);
+        Assert.Empty(allowedErrors);
+        Assert.Contains(DateTime.Now.Year.ToString(), string.Join("\n", formatted));
+
+        // A line that needs the language is refused HERE, with the reason, before it is sent.
+        var language = await Assert.ThrowsAsync<PsRemoteException>(() =>
+            sm.ExecuteAsync("$d = Get-Date; $d", _ => { }, _ => { }, _ => { }, cts.Token));
+        Assert.Equal(PsRemoteFailure.Unsupported, language.Reason);
+        Assert.Contains("runs commands only", PsRpcHandler.DescribeExecFault("sm.exec", language));
 
         // What it does not is refused, with the endpoint's own words, as a command error — the
         // session stays usable.

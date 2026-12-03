@@ -256,6 +256,20 @@ internal sealed class PsRemoteChannel : IDisposable
     /// <summary>The remote identity, in one round trip. Best effort: a field that cannot be read is the config's.</summary>
     private static PsRemoteEndpoint ReadEndpoint(PowerShellHost host, PsRemoteTransportConfig config)
     {
+        var endpoint = ProbeEndpoint(host, config);
+        // From here on nothing sent to a commands-only endpoint is a script (PsRemoteCommandLine).
+        host.CommandsOnlyFor = endpoint.CommandsOnly ? config.HostLabel : null;
+        return endpoint;
+    }
+
+    /// <summary>
+    /// The one script a connect sends, and the way a no-language endpoint is told apart: it has no
+    /// command that reports its language mode, so the probe is a script, and NoLanguage refuses it at
+    /// parse time — before anything runs, leaving the session as it was (the SDK's own
+    /// RemoteSessionStateProxy tells NoLanguage apart the same way). Refused means commands only.
+    /// </summary>
+    private static PsRemoteEndpoint ProbeEndpoint(PowerShellHost host, PsRemoteTransportConfig config)
+    {
         try
         {
             using var ps = System.Management.Automation.PowerShell.Create();
@@ -294,6 +308,15 @@ internal sealed record PsRemoteEndpoint(
     /// <summary>A JEA or other constrained endpoint: scripts and most language features are refused there.</summary>
     public bool IsRestricted => LanguageMode is { } mode
         && !mode.Equals("FullLanguage", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// An endpoint that takes plain command invocations only: NoLanguage (JEA's RestrictedRemoteServer),
+    /// or one that refused the identity probe's script outright ("Restricted"). Constrained- and
+    /// RestrictedLanguage endpoints still parse a script, so a typed line goes to them as one.
+    /// </summary>
+    public bool CommandsOnly => LanguageMode is { } mode
+        && (mode.Equals("NoLanguage", StringComparison.OrdinalIgnoreCase)
+            || mode.Equals("Restricted", StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>How a dropped link came back.</summary>
