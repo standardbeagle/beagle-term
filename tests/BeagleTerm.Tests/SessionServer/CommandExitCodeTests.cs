@@ -174,18 +174,36 @@ public class CommandExitCodeTests
 
     // ---- Bug #2: thread-safe ManagedProcess exit-code handoff --------------
 
-    [Fact]
-    public async Task ManagedProcess_ReadLoop_HonorsRealExitCode_OverSynthesizedZero()
+    /// <summary>How the exit reaches the process, relative to the end of its output.</summary>
+    public enum ExitOrder
     {
-        // WaitForExit(0) returns true, so the read loop's synthesize-exit-0 path is always
-        // available. The real exit code delivered by ProcessExited must win every time; a
-        // non-volatile handoff could let the read loop miss the write and report 0.
+        /// <summary>EOF first, then the exit (code + event): the read loop and the event race.</summary>
+        EofThenExit,
+        /// <summary>The exit event first, then EOF.</summary>
+        ExitThenEof,
+        /// <summary>
+        /// The child has exited (its code is set and WaitForExit answers true) but the event has not
+        /// reached this holder — it fired before the subscription. The read loop must take the code
+        /// from the connection; the late event must not report a second time.
+        /// </summary>
+        ExitedButEventLate,
+    }
+
+    [Theory]
+    [InlineData(ExitOrder.EofThenExit)]
+    [InlineData(ExitOrder.ExitThenEof)]
+    [InlineData(ExitOrder.ExitedButEventLate)]
+    public async Task ManagedProcess_ReadLoop_HonorsRealExitCode_OverSynthesizedZero(ExitOrder order)
+    {
+        // The real exit code must win whichever of the read loop and ProcessExited learns it first;
+        // what must never appear is an invented 0. Iterated because EofThenExit is a genuine race
+        // between two threads — each iteration is still deterministic in what it must report.
         for (int iter = 0; iter < 25; iter++)
         {
             var pty = new ExitablePty();
             var model = new ProcessModel
             {
-                Id = $"proc-{iter}",
+                Id = $"proc-{order}-{iter}",
                 SessionManagerId = "sm",
                 Kind = ProcessKind.Pty,
                 Command = "x",
@@ -193,21 +211,41 @@ public class CommandExitCodeTests
                 StartedAt = DateTime.UtcNow
             };
 
+            var reports = 0;
             var observed = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var mp = new ManagedProcess(model, pty, (_, _, code) => observed.TrySetResult(code));
+            var mp = new ManagedProcess(model, pty, (_, _, code) =>
+            {
+                Interlocked.Increment(ref reports);
+                observed.TrySetResult(code);
+            });
 
             var client = new ServerClient(
                 new StreamReader(Stream.Null),
                 new StreamWriter(Stream.Null) { AutoFlush = true });
             mp.AttachAndStartReading(client);
 
-            // End the read loop (EOF) and deliver the real exit code, racing the synth-0 window.
-            pty.Reader.SignalEof();
-            pty.FireExited(42);
+            switch (order)
+            {
+                case ExitOrder.EofThenExit:
+                    pty.Reader.SignalEof();
+                    pty.FireExited(42);
+                    break;
+                case ExitOrder.ExitThenEof:
+                    pty.FireExited(42);
+                    pty.Reader.SignalEof();
+                    break;
+                case ExitOrder.ExitedButEventLate:
+                    pty.MarkExited(42);
+                    pty.Reader.SignalEof();
+                    break;
+            }
 
             var code = await observed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (order == ExitOrder.ExitedButEventLate) pty.RaiseExited();
+
             Assert.Equal(42, code);
             Assert.Equal(42, model.ExitCode);
+            Assert.Equal(1, Volatile.Read(ref reports));
 
             mp.Dispose();
         }
@@ -247,20 +285,36 @@ public class CommandExitCodeTests
         public Stream ReaderStream => Reader;
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => 4242;
-        // Like a real connection, the code is set BEFORE the exit is signalled, and the read loop
-        // may take it from here when it wins the race with the ProcessExited event. Both paths
-        // must therefore agree; what must never appear is an invented 0.
+        // Both real connections publish the code BEFORE they report the exit: Unix stores it, then
+        // sets the event WaitForExit waits on, then raises ProcessExited; Windows reads
+        // Process.ExitCode, which is valid once Process.WaitForExit answers true. The read loop
+        // takes the code from here when WaitForExit(0) says the child has gone, so this fake must
+        // keep that order too. It used to answer WaitForExit true from the start, so a read loop
+        // that reached EOF before FireExited wrote the code read 0 — a race of the fake's own
+        // making, which no real connection can produce.
+        private readonly ManualResetEventSlim _exited = new(false);
         private int _exitCode;
         public int ExitCode => Volatile.Read(ref _exitCode);
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
-        public bool WaitForExit(int ms) => true;
+        public bool WaitForExit(int ms) => _exited.Wait(ms);
         public void Kill() { }
         public void Resize(int cols, int rows) { }
         public void Dispose() => Reader.SignalEof();
-        public void FireExited(int code)
+
+        /// <summary>The child has exited: its code is set, then WaitForExit answers true.</summary>
+        public void MarkExited(int code)
         {
             Volatile.Write(ref _exitCode, code);
-            ProcessExited?.Invoke(this, MakeExitArgs(code));
+            _exited.Set();
+        }
+
+        /// <summary>The exit event, carrying the code MarkExited set.</summary>
+        public void RaiseExited() => ProcessExited?.Invoke(this, MakeExitArgs(ExitCode));
+
+        public void FireExited(int code)
+        {
+            MarkExited(code);
+            RaiseExited();
         }
     }
 
