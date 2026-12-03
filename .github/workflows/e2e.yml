@@ -62,11 +62,17 @@ jobs:
     # A targeted dispatch (inputs.specs) is a diagnosis of the full job; the gate adds nothing to it.
     if: ${{ !inputs.specs }}
     runs-on: ${{ fromJSON(matrix.runner) }}
-    # 25, not 15: on the self-hosted Windows runners a job spends ~7 min setting up when its tool cache is
-    # cold (.NET SDK ~3 min, Playwright ~2.5) and the smoke batches take ~10 more; 15 cut the third batch
-    # off and the job read "cancelled" (2 of win-basebox's last 4 smoke jobs, 2026-12-03), which a rerun
-    # only repeats. The batches' own per-test timeouts still catch a real hang.
-    timeout-minutes: 25
+    # Measured on win-basebox, the only successful Windows smoke before this change (job
+    # 143590581130, 10.5m): setup and installs 3.7m; the smoke step 8.5m = backend build 2.3m +
+    # linux-x64 SC/FD payload publish 2.4m (unused: these specs are local) + tests 3.0m + two
+    # stack restarts between batches 1.3m. Five more ran past the old 15m cap on a loaded runner
+    # and ended "cancelled", which reads as nobody's failure. With the payload publish and the
+    # restarts gone the step is ~5m, the job ~9m idle; a loaded runner has run 1.5-2x slower, and
+    # a cold tool cache adds ~7m of setup (.NET SDK ~3m, Playwright ~2.5m), which the 25m cap
+    # that replaced 15 was sized for. So the tests get a 16m budget of their own (playwright
+    # --global-timeout: a slow day ends as a FAILED run with a report naming what did not
+    # finish), the step 20m, and the job 30m: a cold setup plus a step at its cap still fits.
+    timeout-minutes: 30
     continue-on-error: ${{ matrix.advisory }}
     strategy:
       fail-fast: false
@@ -128,6 +134,7 @@ jobs:
 
       - name: Run smoke specs (local commands only)
         shell: pwsh
+        timeout-minutes: 20
         env:
           CI: "true"
           # Its own stack: see the env note on the playwright job's run step.
@@ -139,14 +146,13 @@ jobs:
           $specs = 'smoke','execute','pty','history','completion','cancel','keyboard',
                    'command-chaining','bash-transpile','multi-desktop','desktop-isolation' |
                    ForEach-Object { "tests/$_.spec.ts" }
-          $failed = 0
-          for ($i = 0; $i -lt $specs.Count; $i += 4) {
-              $batch = $specs[$i..([Math]::Min($i + 3, $specs.Count - 1))]
-              if ($i -gt 0) { $env:BEAGLE_SKIP_SESSION_SERVER_BUILD = 'true' }
-              pnpm --dir tests/playwright exec playwright test @batch
-              if ($LASTEXITCODE -ne 0) { $failed++ }
-          }
-          if ($failed -gt 0) { Write-Host "[smoke] $failed batch(es) failed"; exit 1 }
+          # Local specs only: global setup's linux-x64 payloads exist for the WSL/SSH specs (the
+          # backend's own build covers the local daemon), so skip them (~2.4m).
+          $env:BEAGLE_SKIP_SESSION_SERVER_BUILD = 'true'
+          # One playwright process: ~50 tests is well under where a long-lived backend used to
+          # degrade (~70, AGENTS.md), and each extra batch restarted the whole stack (~40s).
+          pnpm --dir tests/playwright exec playwright test @specs --global-timeout=960000
+          if ($LASTEXITCODE -ne 0) { Write-Host "[smoke] failed (exit $LASTEXITCODE)"; exit 1 }
 
       - name: Upload Playwright report
         if: always()
