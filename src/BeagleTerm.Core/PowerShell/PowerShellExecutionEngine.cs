@@ -612,6 +612,18 @@ internal sealed class PowerShellExecutionEngine : IDisposable
             _ => (ObjectKind.Generic, null as string, null as string, false, null as List<ObjectAction>)
         };
 
+        // A remote runspace (psremote://) hands back DESERIALIZED objects: property bags whose
+        // first type name is "Deserialized.<type>". They are the same processes and files, and
+        // render as the same tables; their row actions run in that remote session (Stop-Process
+        // -Id is the remote process). File actions are left off: they open a path through the
+        // session's file capability, which is this daemon's filesystem, not the remote host's.
+        var deserialized = kind == ObjectKind.Generic ? DeserializedKind(psObject) : null;
+        if (deserialized is { } dk)
+        {
+            kind = dk;
+            actions = dk == ObjectKind.Process ? new List<ObjectAction>(ProcessActionTemplate) : [];
+        }
+
         // The gettable members are walked ONCE. The generic path used to walk them twice — once
         // (through a LINQ chain, capped at 50) only to ask "is there at least one?", then again
         // to read them — and every walk of PSObject.Properties materializes its members.
@@ -671,7 +683,15 @@ internal sealed class PowerShellExecutionEngine : IDisposable
             displayName = "@{" + string.Join("; ", props.Select(p => $"{p.Key}={FormatSummaryValue(p.Value)}")) + "}";
         }
 
-        var (columns, columnValues) = GetTableColumns(baseObject, kind);
+        var (columns, columnValues) = deserialized is not null
+            ? GetDeserializedColumns(kind, props)
+            : GetTableColumns(baseObject, kind);
+        if (deserialized is not null)
+        {
+            displayName = kind == ObjectKind.Process
+                ? $"{FormatSummaryValue(props.GetValueOrDefault("ProcessName"))} ({FormatSummaryValue(props.GetValueOrDefault("Id"))})"
+                : FormatSummaryValue(props.GetValueOrDefault("Name"));
+        }
 
         return new ObjectData
         {
@@ -729,6 +749,47 @@ internal sealed class PowerShellExecutionEngine : IDisposable
             string.Join(", ", e.Cast<object?>().Select(v => v?.ToString() ?? "")),
         _ => value.ToString() ?? ""
     };
+
+    private const string DeserializedPrefix = "Deserialized.";
+
+    /// <summary>The built-in kind a deserialized (remote) object stands for, or null.</summary>
+    internal static ObjectKind? DeserializedKind(PSObject psObject)
+    {
+        var first = psObject.TypeNames.Count > 0 ? psObject.TypeNames[0] : null;
+        if (first is null || !first.StartsWith(DeserializedPrefix, StringComparison.Ordinal)) return null;
+        return first[DeserializedPrefix.Length..] switch
+        {
+            "System.Diagnostics.Process" => ObjectKind.Process,
+            "System.IO.FileInfo" => ObjectKind.FileInfo,
+            "System.IO.DirectoryInfo" => ObjectKind.DirectoryInfo,
+            _ => null,
+        };
+    }
+
+    /// <summary>The same columns as a live object of the kind, read from its serialized properties.</summary>
+    private static (List<ColumnDef> columns, List<string> values) GetDeserializedColumns(
+        ObjectKind kind, Dictionary<string, object?> props)
+    {
+        string Read(string name) => FormatSummaryValue(props.GetValueOrDefault(name));
+        // ReadProperties has already turned a DateTime into its round-trip string; read it back.
+        string Time(string name) => props.GetValueOrDefault(name) switch
+        {
+            DateTime t => t.ToString("M/d/yyyy h:mm tt"),
+            string s when DateTime.TryParse(s, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind, out var t) => t.ToString("M/d/yyyy h:mm tt"),
+            _ => Read(name),
+        };
+        return kind switch
+        {
+            ObjectKind.Process => (new List<ColumnDef>(ProcessColumns),
+                [Read("Id"), props.GetValueOrDefault("CPU") is double cpu ? cpu.ToString("F2") : Read("CPU"), Read("ProcessName")]),
+            ObjectKind.FileInfo => (new List<ColumnDef>(FileSystemColumns),
+                [Read("Mode"), Time("LastWriteTime"), props.GetValueOrDefault("Length") is long len ? len.ToString("N0") : Read("Length"), Read("Name")]),
+            ObjectKind.DirectoryInfo => (new List<ColumnDef>(FileSystemColumns),
+                [Read("Mode"), Time("LastWriteTime"), "", Read("Name")]),
+            _ => ([], []),
+        };
+    }
 
     private static (List<ColumnDef> columns, List<string> values) GetTableColumns(object obj, ObjectKind kind)
     {

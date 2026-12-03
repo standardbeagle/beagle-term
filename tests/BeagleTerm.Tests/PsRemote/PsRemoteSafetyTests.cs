@@ -308,4 +308,42 @@ public class PsRemoteSafetyTests
         foreach (var c in value) s.AppendChar(c);
         return s;
     }
+
+    [Fact]
+    public void DeserializedProcess_FromARemoteRunspace_RendersAsTheProcessTable()
+    {
+        var o = new PSObject();
+        o.TypeNames.Clear();
+        o.TypeNames.Add("Deserialized.System.Diagnostics.Process");
+        o.Properties.Add(new PSNoteProperty("Id", 42));
+        o.Properties.Add(new PSNoteProperty("ProcessName", "pwsh"));
+        o.Properties.Add(new PSNoteProperty("CPU", 1.5d));
+
+        var data = PowerShellExecutionEngine.ConvertToObjectData(o, [])!;
+
+        Assert.Equal(BeagleTerm.PowerShell.Types.ObjectKind.Process, data.Kind);
+        Assert.Equal("pwsh (42)", data.DisplayName);
+        Assert.Equal(["Id", "CPU", "ProcessName"], data.Columns!.Select(c => c.Name));
+        Assert.Equal(["42", "1.50", "pwsh"], data.ColumnValues);
+        Assert.Contains(data.Actions!, a => a.Value == "Stop-Process -Id");
+    }
+
+    [Fact]
+    public void DeserializedFile_HasTheFileColumns_ButNoLocalFileActions()
+    {
+        var o = new PSObject();
+        o.TypeNames.Clear();
+        o.TypeNames.Add("Deserialized.System.IO.FileInfo");
+        o.Properties.Add(new PSNoteProperty("Name", "a.txt"));
+        o.Properties.Add(new PSNoteProperty("Mode", "-a---"));
+        o.Properties.Add(new PSNoteProperty("Length", 1234L));
+        o.Properties.Add(new PSNoteProperty("LastWriteTime", new DateTime(2026, 1, 2, 15, 4, 0)));
+
+        var data = PowerShellExecutionEngine.ConvertToObjectData(o, [])!;
+
+        Assert.Equal(BeagleTerm.PowerShell.Types.ObjectKind.FileInfo, data.Kind);
+        Assert.Equal("a.txt", data.DisplayName);
+        Assert.Equal(["-a---", "1/2/2026 3:04 PM", "1,234", "a.txt"], data.ColumnValues);
+        Assert.Empty(data.Actions!);
+    }
 }
