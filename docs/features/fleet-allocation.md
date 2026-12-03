@@ -169,8 +169,13 @@ line in the dock is one series per host.
 
 Booking is voluntary: a run that booked 2 cores can start a tool that uses every core on the machine
 (measured: five `dotnet build/test` runs booked at 2 peaked at 6.7-8, load 132 on 12 cores). The
-aggregating daemon checks for it (`Fleet/FleetOveruse.cs`, wired in `SessionServer.WireFleet`;
-`BEAGLE_FLEET_OVERUSE=off` turns it off).
+aggregating daemon checks for it (`Fleet/FleetOveruse.cs`, started by `FleetAllocations.StartOveruseCheck`;
+`BEAGLE_FLEET_OVERUSE=off` turns it off). It reaches core only through generic seams, never by
+name: its questions through the surfaces' daemon-question registry
+(`SurfaceRpcHandler.RegisterDaemonQuestions`, which reserves its id prefix and routes the window's
+answers to it), its notes through `MessageRpcHandler.SendFromDaemonAsync` (the sender name is a
+parameter), its event type through `[DaemonEventType]` (`EventTypes.Catalog`), and its Inbox item
+through `review-homes.ts`, where the Fleet store registers the panel as the home of its questions.
 
 **Detection** (`OveruseRule`). Every running tman run except holds, reservations, the `agents` queue
 and agent/subagent kinds is measured on every poll of its machine. The measure is the run's MEAN

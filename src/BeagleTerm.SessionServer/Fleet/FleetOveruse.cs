@@ -140,7 +140,8 @@ internal sealed class FleetOveruse : IDisposable
     /// <summary>How often a machine with a suspect run is polled (its own interval may be the idle 5 minutes).</summary>
     internal static readonly TimeSpan SuspectPollEvery = FleetAllocations.RemoteInterval;
 
-    internal const string EventType = Events.EventTypes.FleetOveruse;
+    [Events.DaemonEventType]
+    internal const string EventType = "fleet.overuse";
     internal const string QuestionIdPrefix = "beagle-overuse-";
     /// <summary>The owner of a question no terminal of this daemon can carry: the Fleet panel shows it.</summary>
     internal const string WindowOwner = "fleet-overuse";

@@ -285,6 +285,44 @@ public class CallerIdentityTests
     }
 
     [Fact]
+    public async Task ADaemonQuestion_IsAnsweredByWhatRegisteredIt_AndItsPrefixIsReserved()
+    {
+        var rig = NewRig();
+        var answers = new List<(string Owner, string Id, string? Action)>();
+        var registration = rig.Surfaces.RegisterDaemonQuestions("test-q-", (owner, id, action) =>
+        {
+            answers.Add((owner, id, action));
+            return true;
+        });
+        Post("test-q-1");
+
+        Assert.Equal("bad-id", ErrorData(await CallAsync(rig, rig.Agent, "surface.post", new
+        {
+            id = "test-q-2", kind = "markdown", data = new { markdown = "forged" },
+        })).GetProperty("reason").GetString());
+        Assert.Equal("window-only", ErrorData(await CallAsync(rig, rig.Agent, "surface.action",
+            new { ownerProcessId = rig.Held.Model.Id, id = "test-q-1", actionId = "go" })).GetProperty("reason").GetString());
+
+        Result(await CallAsync(rig, rig.Window, "surface.action", new { ownerProcessId = rig.Held.Model.Id, id = "test-q-1", actionId = "go" }));
+        Result(await CallAsync(rig, rig.Window, "surface.close", new { ownerProcessId = rig.Held.Model.Id, id = "test-q-1", by = "user" }));
+        Assert.Equal([(rig.Held.Model.Id, "test-q-1", (string?)"go"), (rig.Held.Model.Id, "test-q-1", null)], answers);
+
+        // Unregistered: nothing answers it, and consent does not take an action it never offered.
+        registration.Dispose();
+        ErrorData(await CallAsync(rig, rig.Window, "surface.action", new { ownerProcessId = rig.Held.Model.Id, id = "test-q-1", actionId = "go" }));
+        Assert.Equal(2, answers.Count);
+
+        void Post(string id)
+        {
+            var go = new SurfaceAction("go", "Go", null, new SurfaceEffect("event", null, null), null);
+            var record = new SurfaceRecord(id, rig.Held.Model.Id, new SurfaceEmitter(UserConsent.Carrier, "test", null),
+                UserConsent.Carrier, "markdown", "Q", "panel", JsonSerializer.SerializeToElement(new { markdown = "?" }),
+                [go], "fresh", rig.Surfaces.Store.NextSeq(), DateTime.UtcNow, 600);
+            Assert.Equal(SurfaceStore.PutResult.Ok, rig.Surfaces.Store.Put(record, byUser: true));
+        }
+    }
+
+    [Fact]
     public async Task TheQuestion_CannotBeAnsweredClosedOrForged_ByAnyoneButTheWindow()
     {
         var rig = NewRig();

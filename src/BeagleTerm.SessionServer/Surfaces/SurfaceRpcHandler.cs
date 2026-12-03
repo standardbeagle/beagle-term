@@ -64,11 +64,43 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     internal ReviewArchive Archive { get; }
 
     /// <summary>
-    /// The daemon's other questions (<see cref="Fleet.FleetOveruse"/>): posted with the consent carrier, so no
-    /// emitter can update or close them, and answered here — (owner, id, action id, or null for the
-    /// window's dismiss) → whether it was one. Consent is asked first only when this says no.
+    /// Questions a part of the daemon asks the user on a surface, besides consent's own: posted with the consent
+    /// carrier, so no emitter can update or close them, and registered here by an id PREFIX with the code that
+    /// answers them — (owner, id, action id, or null for the window's dismiss) → whether it was one of its
+    /// questions. The prefix is reserved: no client may post under it. Consent answers only what none of these
+    /// claimed. A component registers itself here; this handler never names one (the in-process form of a
+    /// plugin's own surface questions, docs/design/plugin-architecture.md §4.7). Disposing the result
+    /// unregisters it.
     /// </summary>
-    internal Func<string, string, string?, bool>? DaemonQuestionAnswer { get; set; }
+    internal IDisposable RegisterDaemonQuestions(string idPrefix, Func<string, string, string?, bool> answer)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(idPrefix);
+        ArgumentNullException.ThrowIfNull(answer);
+        var entry = new DaemonQuestions(idPrefix, answer);
+        lock (_daemonQuestionsLock) _daemonQuestions = [.. _daemonQuestions, entry];
+        return new Unregister(() => { lock (_daemonQuestionsLock) _daemonQuestions = [.. _daemonQuestions.Where(q => q != entry)]; });
+    }
+
+    private sealed record DaemonQuestions(string Prefix, Func<string, string, string?, bool> Answer);
+
+    private sealed class Unregister(Action undo) : IDisposable
+    {
+        private Action? _undo = undo;
+        public void Dispose() => Interlocked.Exchange(ref _undo, null)?.Invoke();
+    }
+
+    private readonly object _daemonQuestionsLock = new();
+    /// <summary>Replaced whole under the lock, read without it.</summary>
+    private volatile DaemonQuestions[] _daemonQuestions = [];
+
+    private bool IsDaemonQuestionId(string id) => _daemonQuestions.Any(q => id.StartsWith(q.Prefix, StringComparison.Ordinal));
+
+    private bool TryAnswerDaemonQuestion(string ownerId, string id, string? actionId)
+    {
+        foreach (var q in _daemonQuestions)
+            if (id.StartsWith(q.Prefix, StringComparison.Ordinal) && q.Answer(ownerId, id, actionId)) return true;
+        return false;
+    }
 
     /// <summary>The repository a directory is in (the daemon's shared cache when wired). Never throws.</summary>
     internal Func<string?, BeagleTerm.Capabilities.RepoIdentity> ResolveRepo { get; set; } = SafeResolve;
@@ -397,7 +429,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         }
         if (request.GetStringParam("id") is { } postId
             && (postId.StartsWith(UserConsent.IdPrefix, StringComparison.Ordinal)
-                || postId.StartsWith(Fleet.FleetOveruse.QuestionIdPrefix, StringComparison.Ordinal)
+                || IsDaemonQuestionId(postId)
                 || Store.Get(owner.Id, postId) is { } existing && UserConsent.IsConsent(existing)))
         {
             await RefuseAsync(client, request, new("That id is reserved", new { reason = "bad-id" }), ct);
@@ -539,7 +571,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         if (ownerId is null) return;
         if (IsCleanId(id) && Store.Get(ownerId, id!) is { } record && UserConsent.IsConsent(record))
         {
-            if (!byUser || (DaemonQuestionAnswer?.Invoke(ownerId, id!, null) != true && !Consent.TryAnswer(ownerId, id!, allow: false)))
+            if (!byUser || (!TryAnswerDaemonQuestion(ownerId, id!, null) && !Consent.TryAnswer(ownerId, id!, allow: false)))
             { await NoSurfaceAsync(client, request, ct); return; }
             await client.ReplyAsync(request, new { closed = true, id, ownerProcessId = ownerId }, ct);
             return;
@@ -602,7 +634,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         }
         if (UserConsent.IsConsent(surface))
         {
-            if (DaemonQuestionAnswer?.Invoke(ownerId, id!, actionId) != true
+            if (!TryAnswerDaemonQuestion(ownerId, id!, actionId)
                 && (actionId is not (UserConsent.AllowAction or UserConsent.DenyAction)
                     || !Consent.TryAnswer(ownerId, id!, actionId == UserConsent.AllowAction)))
             {

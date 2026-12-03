@@ -129,8 +129,6 @@ public sealed class SessionServer : IAsyncDisposable
     private Checks.CheckRpcHandler _checkHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
-    /// <summary>The over-use check, on the aggregating daemon only (<c>BEAGLE_FLEET_OVERUSE=off</c>).</summary>
-    private Fleet.FleetOveruse? _fleetOveruse;
     private readonly DesktopRpcHandler _desktopHandler;
     /// <summary>
     /// The desktops database's store: one connection held open for the daemon's life, closed in
@@ -554,15 +552,7 @@ public sealed class SessionServer : IAsyncDisposable
             HolderOf = _processHandler.HolderClientIdOf,
         };
         _processHandler.Allocations = allocations;
-        // The over-use check (docs/features/fleet-allocation.md, "Over-use"): only the aggregator sees every machine.
-        if (allocations is { Aggregates: true } && Fleet.FleetOveruse.EnabledByEnvironment)
-        {
-            var overuse = new Fleet.FleetOveruse(new Fleet.FleetOveruseHost(allocations, _processHandler, _messageHandler,
-                _surfaceHandler.Store, _events));
-            allocations.Annotate = overuse.Annotate;
-            _surfaceHandler.DaemonQuestionAnswer = overuse.TryAnswer;
-            _fleetOveruse = overuse;
-        }
+        allocations?.StartOveruseCheck(_processHandler, _messageHandler, _surfaceHandler, _events);
     }
 
     /// <summary>
@@ -1690,7 +1680,6 @@ public sealed class SessionServer : IAsyncDisposable
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
         _activityPublisher?.Dispose();
-        _fleetOveruse?.Dispose();
         _fleetHandler?.Dispose();
         _idleTimer?.Dispose();
         _idleTrim?.Dispose();

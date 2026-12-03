@@ -17,7 +17,8 @@ import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
 import { on } from './messages';
 import { fleetLeaseStore } from './fleet-leases.svelte';
-import type { FleetAllocation, FleetAllocationChanged, FleetReserveParams, FleetSnapshot } from '$lib/types/fleet';
+import { FLEET_OVERUSE_OWNER, type FleetAllocation, type FleetAllocationChanged, type FleetReserveParams, type FleetSnapshot } from '$lib/types/fleet';
+import { registerReviewHome } from '$lib/utils/review-homes';
 
 /** A safety net under the pushes, while the window is visible. */
 export const FLEET_ALLOCATION_POLL_MS = 30_000;
@@ -184,3 +185,6 @@ export const fleetPanel = {
   close() { panelOpen = false; panelHost = null; },
   toggle() { panelOpen = !panelOpen; if (!panelOpen) panelHost = null; }
 };
+
+// The over-use question for a run no terminal here started is owned by the Fleet panel: the Inbox opens it there.
+registerReviewHome(FLEET_OVERUSE_OWNER, () => fleetPanel.open());

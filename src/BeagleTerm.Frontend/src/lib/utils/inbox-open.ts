@@ -13,8 +13,7 @@ import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svel
 import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
 import { interviewPopup, isInterview } from '$lib/stores/interview-popup.svelte';
-import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
-import { FLEET_OVERUSE_OWNER } from '$lib/types/fleet';
+import { openReviewHome } from './review-homes';
 import type { InboxAct } from './inbox-items';
 import { openNode, type ChatSelector } from './rail-open';
 import { hostReconnect } from './connection-summary';
@@ -51,11 +50,8 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       // Its terminal first (its desktop comes forward), then its card: expanded, scrolled to, flashed.
       // An interview has no card in its pane, only a button: its questions open in the popup.
       const interview = surfaces.all.some((s) => s.ownerProcessId === act.ownerProcessId && s.id === act.surfaceId && isInterview(s));
-      // The fleet's over-use question for a run no terminal here started lives in the Fleet panel.
-      if (act.ownerProcessId === FLEET_OVERUSE_OWNER) {
-        fleetPanel.open();
-        return;
-      }
+      // A question no terminal carries opens where the component that asks it registered (review-homes).
+      if (openReviewHome(act.ownerProcessId)) return;
       if (act.ref) openNode(act.ref, ctx.chats);
       else if (!interview) ctx.say?.('Its terminal is not on an open desktop.');
       if (interview) {

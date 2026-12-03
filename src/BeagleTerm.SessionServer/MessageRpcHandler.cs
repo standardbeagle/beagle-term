@@ -503,7 +503,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// A note from BeagleTerm itself to one terminal (<see cref="Fleet.FleetOveruse"/>): into its mailbox,
+    /// A note from BeagleTerm itself to one terminal, signed <paramref name="senderName"/>: into its mailbox,
     /// or typed as one line, the way the user's own prompt arrives. Typed goes in only while the terminal
     /// is <c>idle</c> — never at <c>needs-input</c>, where the Enter would answer whatever choice the
     /// prompt has highlighted — and after the user's unfinished line (the draft wait), re-checking the

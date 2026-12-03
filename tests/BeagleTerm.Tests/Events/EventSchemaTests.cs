@@ -100,8 +100,8 @@ public sealed class EventSchemaTests
     {
         var schema = Schema();
         var listed = schema.GetProperty("properties").GetProperty("type").GetProperty("enum").EnumerateArray().Select(x => x.GetString()!);
-        Assert.Equal(EventTypes.All.Order(), listed.Order());
-        Assert.Equal(EventTypes.All.Order(), schema.GetProperty("dataByType").EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(EventTypes.Catalog.Order(), listed.Order());
+        Assert.Equal(EventTypes.Catalog.Order(), schema.GetProperty("dataByType").EnumerateObject().Select(p => p.Name).Order());
     }
 
     [Fact]

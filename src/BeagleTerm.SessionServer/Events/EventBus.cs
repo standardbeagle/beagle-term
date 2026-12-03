@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using BeagleTerm.Terminal;
@@ -39,6 +40,14 @@ internal sealed record BeagleEvent(string Id, long Seq, long At, string Type, Ev
     };
 }
 
+/// <summary>
+/// Marks a const that names an event type a component of the daemon emits besides the core's own
+/// (<see cref="EventTypes.All"/>); <see cref="EventTypes.Catalog"/> lists it. The core never names a component's
+/// types: this is the in-process form of a plugin declaring its events (docs/design/plugin-architecture.md).
+/// </summary>
+[AttributeUsage(AttributeTargets.Field)]
+internal sealed class DaemonEventTypeAttribute : Attribute;
+
 /// <summary>The closed set of v1 types. A new type is a schema version bump.</summary>
 internal static class EventTypes
 {
@@ -73,16 +82,27 @@ internal static class EventTypes
     public const string FleetEnded = "fleet.ended";
     /// <summary>A tman run or hold on some machine was cancelled through <c>fleet.cancel</c>.</summary>
     public const string FleetCancelled = "fleet.cancelled";
-    /// <summary>A tman run kept well over the cores it booked, or a machine's unbooked load stayed large (<c>Fleet/FleetOveruse</c>): started, told, asked, ended …</summary>
-    public const string FleetOveruse = "fleet.overuse";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         ProcessStarted, ProcessState, ProcessExited, ProcessTurnEnded, ProcessNotify, MessageReceived,
         OperationFinished, DesktopChanged, PaneOpened, PaneClosed, Custom, FleetLeased, FleetReleased, FleetQueued,
         CheckStarted, CheckUpdated, CheckFinished,
-        FleetWaiting, FleetAdmitted, FleetEnded, FleetCancelled, FleetOveruse,
+        FleetWaiting, FleetAdmitted, FleetEnded, FleetCancelled,
     };
+
+    /// <summary>
+    /// Every type this daemon can emit: <see cref="All"/> and each type a component declares with
+    /// <see cref="DaemonEventTypeAttribute"/>. The schema lists exactly these.
+    /// </summary>
+    public static IReadOnlySet<string> Catalog => s_catalog.Value;
+
+    private static readonly Lazy<IReadOnlySet<string>> s_catalog = new(() => new HashSet<string>(
+        All.Concat(typeof(EventTypes).Assembly.GetTypes()
+            .SelectMany(t => t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            .Where(f => f.IsLiteral && f.FieldType == typeof(string) && f.IsDefined(typeof(DaemonEventTypeAttribute), inherit: false))
+            .Select(f => (string)f.GetRawConstantValue()!)),
+        StringComparer.Ordinal));
 
     /// <summary>A text field bounded for the event stream and log: one line, at most <paramref name="max"/> chars.</summary>
     public static string? Bound(string? text, int max = 512)

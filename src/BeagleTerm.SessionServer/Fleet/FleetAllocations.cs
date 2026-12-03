@@ -74,6 +74,25 @@ internal sealed class FleetAllocations : IDisposable
     /// <summary>Marks the runs using well over their booking (<see cref="FleetOveruse.Annotate"/>); set by the server.</summary>
     internal Func<FleetSnapshotWire, FleetSnapshotWire>? Annotate { get; set; }
 
+    private FleetOveruse? _overuse;
+    private IDisposable? _overuseQuestions;
+
+    /// <summary>
+    /// Starts the over-use check (docs/features/fleet-allocation.md, "Over-use") on the aggregating daemon — only
+    /// it sees every machine — unless <c>BEAGLE_FLEET_OVERUSE=off</c>. It marks the snapshot's runs
+    /// (<see cref="Annotate"/>) and answers its own questions through the surfaces' generic daemon-question
+    /// registry; this, not the server, is what knows the check exists. Ended by <see cref="Dispose"/>.
+    /// </summary>
+    internal void StartOveruseCheck(ProcessRpcHandler processes, MessageRpcHandler messages,
+        Surfaces.SurfaceRpcHandler surfaces, Events.EventBus? bus)
+    {
+        if (!Aggregates || !FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
+        var overuse = new FleetOveruse(new FleetOveruseHost(this, processes, messages, surfaces.Store, bus));
+        Annotate = overuse.Annotate;
+        _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
+        _overuse = overuse;
+    }
+
     /// <summary>A hold changed (queued/admitted/position/ended): the bus event; set by the handler.</summary>
     internal Action<FleetHold, string>? HoldChanged { get; set; }
 
@@ -479,6 +498,8 @@ internal sealed class FleetAllocations : IDisposable
 
     public void Dispose()
     {
+        _overuseQuestions?.Dispose();
+        _overuse?.Dispose();
         _push?.Dispose();
         Holds.Dispose();
         foreach (var p in _pollers.Values.Distinct()) p.Dispose();
