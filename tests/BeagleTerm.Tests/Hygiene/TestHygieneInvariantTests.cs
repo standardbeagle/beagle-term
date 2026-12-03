@@ -434,8 +434,8 @@ public class TestHygieneInvariantTests
                 var rel = Path.GetRelativePath(RepoRoot, path).Replace('\\', '/');
                 if (rel.Contains("/obj/", StringComparison.Ordinal) || rel.Contains("/bin/", StringComparison.Ordinal))
                     continue;
-                var (code, skeleton) = CSharpStripper.Strip(File.ReadAllText(path));
-                var file = new SourceFile { RelPath = rel, Code = code, Skeleton = skeleton };
+                var stripped = SourceStrippers.CSharp(File.ReadAllText(path));
+                var file = new SourceFile { RelPath = rel, Code = stripped.Code, Skeleton = stripped.Skeleton };
                 Files.Add(file);
                 ParseFile(file);
             }
@@ -623,138 +623,6 @@ public class TestHygieneInvariantTests
                 dir = dir.Parent;
             Assert.NotNull(dir);
             return dir!.FullName;
-        }
-    }
-
-    /// <summary>
-    /// Produces two same-length views of a C# file: comments blanked (strings kept, for attribute
-    /// arguments and allowlist keys), and comments plus string/char literal contents blanked (for
-    /// matching code and counting braces — a `{` in a string must not open a scope). Newlines are
-    /// preserved so offsets map to lines. Handles regular, verbatim, interpolated (with nested
-    /// holes) and raw string literals — enough for a lint, and erring toward keeping code visible.
-    /// </summary>
-    private static class CSharpStripper
-    {
-        public static (string Code, string Skeleton) Strip(string src)
-        {
-            var code = src.ToCharArray();
-            var sk = src.ToCharArray();
-            var i = 0;
-            while (i < src.Length)
-            {
-                var c = src[i];
-                if (c == '/' && i + 1 < src.Length && src[i + 1] == '/')
-                {
-                    var end = src.IndexOf('\n', i);
-                    if (end < 0) end = src.Length;
-                    Blank(code, i, end); Blank(sk, i, end);
-                    i = end;
-                }
-                else if (c == '/' && i + 1 < src.Length && src[i + 1] == '*')
-                {
-                    var end = src.IndexOf("*/", i + 2, StringComparison.Ordinal);
-                    end = end < 0 ? src.Length : end + 2;
-                    Blank(code, i, end); Blank(sk, i, end);
-                    i = end;
-                }
-                else if (IsStringStart(src, i, out var prefixLen))
-                {
-                    var end = SkipString(src, i, prefixLen);
-                    Blank(sk, i + prefixLen, end - 1 > i + prefixLen ? end - 1 : end);
-                    i = end;
-                }
-                else if (c == '\'')
-                {
-                    var j = i + 1;
-                    while (j < src.Length && src[j] != '\'' && src[j] != '\n')
-                        j += src[j] == '\\' ? 2 : 1;
-                    var end = Math.Min(j + 1, src.Length);
-                    Blank(sk, i + 1, Math.Max(i + 1, end - 1));
-                    i = end;
-                }
-                else i++;
-            }
-            return (new string(code), new string(sk));
-        }
-
-        private static void Blank(char[] a, int from, int to)
-        {
-            for (var k = from; k < to && k < a.Length; k++)
-                if (a[k] != '\n' && a[k] != '\r') a[k] = ' ';
-        }
-
-        /// <summary>True at the start of a string literal; prefixLen covers `$`/`@` prefixes (not the quote).</summary>
-        private static bool IsStringStart(string s, int i, out int prefixLen)
-        {
-            prefixLen = 0;
-            var j = i;
-            while (j < s.Length && (s[j] == '$' || s[j] == '@')) j++;
-            if (j < s.Length && s[j] == '"' && (j == i || !(i > 0 && (char.IsLetterOrDigit(s[i - 1]) || s[i - 1] == '_'))))
-            {
-                prefixLen = j - i;
-                return true;
-            }
-            return false;
-        }
-
-        /// <summary>Returns the index just past the literal starting at <paramref name="i"/>.</summary>
-        private static int SkipString(string s, int i, int prefixLen)
-        {
-            var prefix = s.Substring(i, prefixLen);
-            var interpolated = prefix.Contains('$');
-            var verbatim = prefix.Contains('@');
-            var q = i + prefixLen;
-
-            // Raw string: three or more quotes, ends at the same run of quotes.
-            var run = 0;
-            while (q + run < s.Length && s[q + run] == '"') run++;
-            if (run >= 3)
-            {
-                var closer = new string('"', run);
-                var end = s.IndexOf(closer, q + run, StringComparison.Ordinal);
-                return end < 0 ? s.Length : end + run;
-            }
-
-            var k = q + 1;
-            while (k < s.Length)
-            {
-                var ch = s[k];
-                if (!verbatim && ch == '\\') { k += 2; continue; }
-                if (ch == '"')
-                {
-                    if (verbatim && k + 1 < s.Length && s[k + 1] == '"') { k += 2; continue; }
-                    return k + 1;
-                }
-                if (!verbatim && ch == '\n') return k; // unterminated; don't swallow the file
-                if (interpolated && ch == '{')
-                {
-                    if (k + 1 < s.Length && s[k + 1] == '{') { k += 2; continue; }
-                    k = SkipHole(s, k + 1);
-                    continue;
-                }
-                k++;
-            }
-            return s.Length;
-        }
-
-        private static int SkipHole(string s, int k)
-        {
-            var depth = 1;
-            while (k < s.Length)
-            {
-                if (IsStringStart(s, k, out var p)) { k = SkipString(s, k, p); continue; }
-                if (s[k] == '\'')
-                {
-                    k++;
-                    while (k < s.Length && s[k] != '\'') k += s[k] == '\\' ? 2 : 1;
-                    k++;
-                    continue;
-                }
-                if (s[k] == '{') depth++;
-                else if (s[k] == '}' && --depth == 0) return k + 1;
-                k++;
-            }
-            return s.Length;
         }
     }
 }

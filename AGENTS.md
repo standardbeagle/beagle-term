@@ -1166,6 +1166,10 @@ Non-obvious invariants live in `.claude/rules/`. Read the one that matches befor
 `test-multi-desktop`, `port-configuration`, `god-objects`, `cleanup-on-destroy`,
 `svelte-component-patterns`, `test-hygiene` (env vars / timing upper bounds / unbounded waits /
 connection singletons need a serial collection or a bound — gated, with a shrink-only allowlist).
+`fleet-is-a-plugin`: fleet is moving out of core into a plugin, so core must not grow it. The
+design and plan are in `docs/design/plugin-architecture.md`. `CoreFleetBoundaryInvariantTests` (fast
+gate) enforces it with a shrink-only allowlist, `tools/lint/core-fleet-allowlist.txt`. When core
+needs a fleet hook, build the generic extension point instead.
 
 ## Gotchas
 

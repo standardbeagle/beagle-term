@@ -1,0 +1,133 @@
+# Core fleet allowlist (debt, not exemption)
+#
+# Read by tests/BeagleTerm.Tests/Hygiene/CoreFleetBoundaryInvariantTests.cs (fast gate).
+# Why: fleet is moving out of core into a plugin (docs/design/plugin-architecture.md,
+# .claude/rules/fleet-is-a-plugin.md). Core must not grow it.
+#
+# One entry per line: <relpath>::<normalized line>  # <the phase that moves it out>
+# <dir>::** is a directory whose name says fleet: everything in it, new files too, is fleet code until it moves.
+# <relpath>::* is a fleet-named file elsewhere: the whole file. A new one outside a fleet directory is a new key.
+# An entry that no longer matches anything fails the test, so this list only shrinks.
+# Never a line number. The failing test prints the exact keys to paste.
+
+# --- generated against origin/main d6d797d8 (after #32, #33; before #35) ---
+src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Fleet.cs::*  # phase 3/4: generic extension point replaces it
+src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::_ = PerformFleetForwardAsync(host, bridge, p.Clone());  # phase 3/4: generic extension point replaces it
+src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::case "fleet.allocationChanged" when (host is null || host == LocalKey) && e.Params is { ValueKind: JsonValueKind.Object } p:  # phase 3/4: generic extension point replaces it
+src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::case "fleet.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:  # phase 3/4: generic extension point replaces it
+src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::if (host is null || host == LocalKey) await SubscribeFleetAsync(bridge).ConfigureAwait(false);  # phase 3/4: generic extension point replaces it
+src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::OnFleetAllocationChanged(p.Clone());  # phase 3/4: generic extension point replaces it
+src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::OnFleetEvent();  # phase 3/4: generic extension point replaces it
+src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::&& p.TryGetProperty("subscriptionId", out var fsub) && fsub.GetString() == FleetSubscriptionId:  # phase 3/4: generic extension point replaces it
+src/BeagleTerm/App/Handlers/FleetMessageHandler.cs::*  # phase 1: generic plugin:rpc relay
+src/BeagleTerm/App/MessageRouter.cs::new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),  # phase 1: generic plugin:rpc relay
+src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::Environment.GetEnvironmentVariable("FLEET_MACHINES_FILE") is { Length: > 0 } file  # phase 3/4: generic extension point replaces it
+src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::: Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "fleet", "machines.kdl");  # phase 3/4: generic extension point replaces it
+src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::public static string FleetMachinesPath =>  # phase 3/4: generic extension point replaces it
+src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::public static string FleetResourcesPath => Path.Combine(DataDirectory, "fleet-resources.json");  # phase 3/4: generic extension point replaces it
+src/BeagleTerm.Frontend/src/App.svelte::<FleetPanel onClose={() => fleetPanel.close()} onFocusAgent={focusFleetAgent} />  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/App.svelte::fleetPanel.close();  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/App.svelte::function focusFleetAgent(agent: FleetAgent): boolean {  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/App.svelte::{#if fleetPanel.isOpen}  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/App.svelte::import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/App.svelte::import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/App.svelte::import type { FleetAgent } from '$lib/types/fleet';  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::<div class="unplaced-row" data-testid="fleet-lease-row" data-lease-id={l.id}>  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::<div class="unplaced-title" title="Shared machines agents are holding or waiting for (beaglectl fleet)">Leases</div>  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::<FleetDockLines snapshot={fleetAllocationStore.snapshot} onOpen={(host) => fleetPanel.open(host)} />  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::<section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Fleet leases"  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::<section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Fleet"  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::<span class="unplaced-host">{fleetHolderLabel(l)} · {fleetAge(l, fleetNow)}</span>  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::$effect(() => fleetAllocationStore.start());  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::$effect(() => fleetLeaseStore.start());  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::async function releaseLease(l: FleetLease) {  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::const contentCount = $derived(dockedProcesses.length + taskCount + backgroundCount + unplacedCount + fleetLeases.length);  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::const fleetLeases = $derived(fleetLeaseStore.leases);  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::const refused = await fleetLeaseStore.release(l.id);  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::const t = setInterval(() => { fleetNow = Date.now(); }, 15_000);  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::data-testid="dock-fleet">  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::data-testid="dock-fleet-summary">  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::.dock-unplaced.folded :global(.fleet-lines) {  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::{#each fleetLeases as l (l.id)}  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::{#if fleetAllocationStore.available}  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::if (fleetLeases.length === 0) return;  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::{#if fleetLeases.length > 0}  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::import { fleetAllocationStore, fleetPanel } from '$lib/stores/fleet-allocation.svelte';  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::import FleetDockLines from './fleet/FleetDockLines.svelte';  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::import { fleetLeaseStore, fleetHolderLabel, fleetAge, leaseReleaseQuestion, type FleetLease } from '$lib/stores/fleet-leases.svelte';  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::let fleetNow = $state(Date.now());  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/fleet::**  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/SlotWaitStrip.mounted.test.ts::answers['fleet:cancel'] = async () => ({ ok: false, error: { message: 'That allocation is not here' } });  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/lib/components/SlotWaitStrip.mounted.test.ts::expect(asked).toEqual([{ type: 'fleet:cancel', payload: { allocationId: 'fa-abc', machine: 'basebox', sessionManagerId: 'sm-1', force: 'user' } }]);  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/lib/components/SlotWaitStrip.mounted.test.ts::it('Cancel gives the place up through fleet:cancel on the owning session manager, as the user', async () => {  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/lib/stores/fleet-allocation.svelte.ts::*  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/stores/fleet-allocation.test.ts::*  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/stores/fleet-leases.svelte.ts::*  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/stores/fleet-leases.test.ts::*  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/stores/slot-waits.svelte.ts::const outcome = await tryRequest('fleet:cancel', {  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/lib/types/fleet.ts::*  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/utils/code-search-source.ts::import { createFleetCommandSource } from './fleet-search-source';  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/utils/code-search-source.ts::registerSearchSource(createFleetCommandSource());  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/utils/fleet-dock-lines.test.ts::*  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/utils/fleet-dock-lines.ts::*  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/utils/fleet-search-source.ts::*  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/utils/fleet-view.test.ts::*  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/utils/fleet-view.ts::*  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.SessionServer/DispatchOrdering.cs::Add(Unordered, "fleet.lease", "fleet.renew", "fleet.release", "fleet.status", "fleet.resources",  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/DispatchOrdering.cs::"fleet.addResource", "fleet.removeResource", "fleet.forwardResult",  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/Events/EventBus.cs::FleetWaiting, FleetAdmitted, FleetEnded, FleetCancelled,  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/Events/EventBus.cs::OperationFinished, DesktopChanged, PaneOpened, PaneClosed, Custom, FleetLeased, FleetReleased, FleetQueued,  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/Events/EventBus.cs::public const string FleetAdmitted = "fleet.admitted";  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/Events/EventBus.cs::public const string FleetCancelled = "fleet.cancelled";  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/Events/EventBus.cs::public const string FleetEnded = "fleet.ended";  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/Events/EventBus.cs::public const string FleetLeased = "fleet.leased";  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/Events/EventBus.cs::public const string FleetQueued = "fleet.queued";  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/Events/EventBus.cs::public const string FleetReleased = "fleet.released";  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/Events/EventBus.cs::public const string FleetWaiting = "fleet.waiting";  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/Fleet::**  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/ProcessRpcHandler.cs::fleet = admission.Wire,  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/ProcessRpcHandler.cs::var admission = await AdmitThroughFleetAsync(client, request, sessionManagerId, command, args, extraEnv, cancellationToken);  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/ProcessRpcHandler.Fleet.cs::*  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::Agents = _processHandler.FleetAgentFacts,  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::allocations = new Fleet.FleetAllocations(aggregates: table is not null, BeagleTermPaths.FleetMachinesPath)  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::await _fleetHandler.HandleAsync(m, client, request, cancellationToken);  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::? BeagleTermPaths.FleetResourcesPath  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::case var m when m.StartsWith("fleet."):  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::file = new Fleet.FleetResourceFile(_isolatedStateRoot is null  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::Fleet.FleetAllocations? allocations = null;  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::Fleet.FleetLeaseTable? table = null;  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::Fleet.FleetResourceFile? file = null;  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::_fleetHandler = new Fleet.FleetRpcHandler(table, file, _desktopHandler.Feed,  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::_fleetHandler?.Dispose();  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::_fleetHandler?.OnProcessGone(pid);  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::if (_isolatedStateRoot is null && !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_FLEET"), "off", StringComparison.OrdinalIgnoreCase))  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::: Path.Combine(_isolatedStateRoot, "fleet-resources.json"));  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::private Fleet.FleetRpcHandler _fleetHandler = null!;  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::private void WireFleet()  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::_processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiH  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::table = new Fleet.FleetLeaseTable(resources: file.Load());  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::table.AddResource(new Fleet.FleetResource(m.Name, m.Kind!));  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::WireFleet();  # phase 4: fleet daemon code becomes the plugin process
+tools/beaglectl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "beaglectl fleet hook pre-agent", "timeout": 900 }  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "beaglectl fleet hook subagent-stop", "timeout": 30 }  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/agent-plugin/beagleterm/skills/beagleterm-fleet::**  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/client.go::var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window.", "events.", "fleet.", "http.request", "check."}  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/fleet_alloc.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/fleet_alloc_test.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/fleet.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/fleet_mcp.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/fleet_test.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/main.go::beaglectl fleet lease|renew|release|status|resources Take turns on shared machines (E2E boxes): wait for one,  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/main.go::beaglectl fleet top|reserve|unreserve|cancel What every machine's tman runs; book capacity before heavy work  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/main.go::case "fleet":  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/main.go::cmdFleet(args)  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/main.go::hold it while this terminal lives, release it (beaglectl fleet --help)  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/mcp.go::surfaceMCPTools()...), append(desktopMCPTools(), interviewMCPTools()...)...), append(append(append(eventsMCPTools(), fleetMCPTools()...), checkMCPTools()...), u  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/secret.go::"secret": true, "paths": true, "surface": true, "docs": true, "top": true, "interview": true, "desktop": true, "fleet": true, "version": true,  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+src/BeagleTerm.Frontend/src/lib/components/SlotWaitStrip.mounted.test.ts::answers['fleet:retry'] = async () => ({ ok: true, value: { retaken: false, why: 'no-room', position: 2 } });  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/lib/components/SlotWaitStrip.mounted.test.ts::answers['fleet:retry'] = async () => {  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/lib/components/SlotWaitStrip.mounted.test.ts::expect(asked).toEqual([{ type: 'fleet:retry', payload: { allocationId: 'fa-abc', sessionManagerId: 'sm-1' } }]);  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/lib/stores/slot-waits.svelte.ts::const outcome = await tryRequest<{ retaken?: boolean; why?: string; position?: number | null }>('fleet:retry', {  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.SessionServer/DispatchOrdering.cs::"fleet.allocation", "fleet.subscribe", "fleet.unsubscribe", "fleet.reserve", "fleet.unreserve", "fleet.cancel",  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/DispatchOrdering.cs::"fleet.retry");  # phase 4: fleet daemon code becomes the plugin process
