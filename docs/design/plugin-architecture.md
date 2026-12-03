@@ -1,6 +1,6 @@
 # Plugin architecture, and fleet as the first plugin
 
-Status: proposal. Docs only; nothing here is built yet.
+Status: accepted 2026-12-03 (§6). Phase 0 is in progress; nothing else is built yet.
 
 The user's brief: *"none of the fleet setup should be built in, this is a general purpose terminal
 that is going to need to support other setups. ideally the entire fleet management setup should be
@@ -15,7 +15,7 @@ This document has five parts:
 5. A phased plan that ends with fleet built and shipped separately. Every phase ships with every
    fleet feature still working.
 
-The open decisions are at the end.
+The decisions, accepted 2026-12-03, are at the end.
 
 The design follows rules this repository already enforces:
 
@@ -307,7 +307,7 @@ Rules:
 - **Namespaces are reserved.** The core reserves every namespace it serves (`process`, `sm`,
   `desktop`, `events`, and so on) and the `plugin.` prefix. A plugin's namespace is granted at install
   (`rpc:serve fleet`) and two plugins cannot hold one. Fleet keeps `fleet.*`, so every existing
-  client — beaglectl, MCP tools, hooks, open PRs — keeps working through the move (open decision 3).
+  client — beaglectl, MCP tools, hooks, open PRs — keeps working through the move (decision 3).
 - **Ordering is the daemon's decision, from the declaration.** The rule that "a method with no
   policy fails `DispatchOrderingPolicyTests`" becomes "a manifest method with no `ordering` is
   refused at install". A plugin cannot declare an ordering key outside its own scope, so it cannot
@@ -410,7 +410,7 @@ hooks {
 - **Failure policy.** If the plugin is not running, crashes mid-wait, or misses `first-answer-ms`
   before its first answer, the core applies `on-unavailable`. The recommendation is `start`
   (fail-open) with a note on the block, because a broken plugin must not stop a user's terminals
-  (open decision 8). Long waits are fine: the heartbeat keeps the client's deadline alive, and the
+  (decision 8). Long waits are fine: the heartbeat keeps the client's deadline alive, and the
   deadline is on silence, not duration.
 - **Ownership is not lifetime.** The core records `(processId → plugin, admissionId)`. When a
   plugin process restarts it receives `plugin.resync {bound:[{admissionId, processId, alive}]}`, so
@@ -585,7 +585,7 @@ client is the threat model.
    `{id, version, sha256 of the package, permissions}` in `plugins.kdl`. A plugin whose package hash
    or permission set changed is not started until the user consents again. An update that only
    changes version, with the same permissions and a new hash, still asks; the user can choose "trust
-   updates from this source" (open decision 5).
+   updates from this source" (decision 5).
 2. **Permissions** (granular, in the spirit of Zellij's):
 
    | Permission | Grants | Risk shown to user |
@@ -698,7 +698,7 @@ already are, by C#, Go and TS.
   their next connect (hash change), not the session server.
 - **CLI name.** `beaglectl plugin install` already exists and installs the *agent* plugin into
   Claude Code. BeagleTerm plugins therefore get `beaglectl plugins …` (plural, matching the GUI's
-  `plugins:*` domain) — open decision 9.
+  `plugins:*` domain) — decision 9.
 
 ### 4.14 What core keeps, stated once
 
@@ -796,7 +796,7 @@ points and the generic GUI relay.
 - **Core keeps for now:** the daemon's fleet code, the slot-wait strip (it becomes the generic
   admission strip in phase 4), and `fleet.forwardRequested`.
 - **Shipping.** The fleet plugin is built by the repo's build as a separate artifact and installed
-  pre-granted in dev builds. Whether the installed app bundles it is open decision 6.
+  pre-granted in dev builds. The installed app does not bundle it (decision 6).
 - **Tests:**
   - the existing `FleetPanel.mounted.test.ts`, `fleet-contract.mounted.test.ts`,
     `fleet-view.test.ts` and `fleet-dock-lines.test.ts`, run in the plugin's package;
@@ -884,7 +884,7 @@ Independent of the daemon, because beaglectl talks to RPC names that do not chan
 ### Phase 4: the fleet daemon code is a plugin
 
 - **Moves to `plugins/fleet/daemon/`** (a .NET console app over `BeagleTerm.Plugin.Sdk`, published
-  per RID; see open decision 2): every file in `SessionServer/Fleet/`, the lease and allocation RPC
+  per RID; see decision 2): every file in `SessionServer/Fleet/`, the lease and allocation RPC
   bodies, `FleetAgentFacts` as a call to `process.listActivity`, `AdmitThroughFleetAsync`'s
   *decision* as an `admitSpawn` handler, #35's over-use check on the generic message and surface
   primitives, and the 5 event-subscription allowlist entries.
@@ -914,7 +914,7 @@ Independent of the daemon, because beaglectl talks to RPC names that do not chan
 ### Phase 5: built separately
 
 - `plugins/fleet/` leaves the core solution and workspace. Either it moves to its own repository,
-  or it stays in-tree with its own build, CI and version (open decision 7). It builds against a
+  or it stays in-tree with its own build, CI and version (decision 7). It builds against a
   *published* `BeagleTerm.Plugin.Sdk` (NuGet), `@beagleterm/plugin-api` (npm) and the beaglectl Go
   SDK, pinned to a plugin-API range.
 - The core CI runs the plugin API contract tests (`plugin-api.v1.json`) and the sample plugin, but
@@ -945,52 +945,45 @@ features against an API that does not exist yet would hold valuable behavior hos
 
 ---
 
-## 6. Open decisions (the user's to make)
+## 6. Decisions (accepted 2026-12-03)
 
-1. **Daemon-side plugins: out-of-process only, or also allow in-process .NET plugins?**
-   *Recommend out-of-process only.* The daemon holds every live session. A plugin crash, stall or
-   OOM must not be able to take them all, and in-process code sees every secret and token.
+The user accepted every recommendation as proposed. Each item gives the decision, then the reason.
 
-2. **Language for fleet's daemon plugin.** C# reuses about 3,900 lines and 1,666 lines of tests
-   almost unchanged, but needs per-RID publishing (self-contained and trimmed, since there is no
-   PowerShell, so single-file is allowed). Go would be one static binary next to beaglectl, but is
-   a rewrite.
-   *Recommend C# for phase 4.* Revisit if remote deploy size hurts.
+1. **Daemon-side plugins run out of process only.** No in-process .NET plugins. The daemon holds
+   every live session: a plugin crash, stall or OOM must not be able to take them all, and
+   in-process code sees every secret and token.
 
-3. **RPC namespace: keep bare `fleet.*` (reserved per plugin), or force `plugin.<id>.*`?**
-   *Recommend bare, reserved namespaces.* Every existing client, hook, skill and open PR keeps
-   working across the move. The reservation registry prevents collisions.
+2. **Fleet's daemon plugin is written in C#** (phase 4), published per RID, self-contained and
+   trimmed (single-file is allowed, since there is no PowerShell). It reuses about 3,900 lines and
+   1,666 lines of tests almost unchanged. Revisit Go only if remote deploy size hurts.
 
-4. **Frontend trust for v1: trusted same-origin code behind an explicit `ui` grant, or
-   sandboxed iframes from the start?**
-   *Recommend trusted plus consent for v1.* Fleet's panel is first-party and needs dock and overlay
-   integration that iframes make costly. Sandboxed UI, the `SurfaceFrame` model, can come later as
-   a second UI tier for third-party plugins.
+3. **Plugins keep bare, reserved RPC namespaces** (`fleet.*`, not `plugin.<id>.*`). Every existing
+   client, hook, skill and open PR keeps working across the move. The reservation registry
+   prevents collisions.
 
-5. **Integrity and updates: require signatures, or a sha256-pinned consent per package?**
-   *Recommend sha256-pinned consent now, re-asked on any change, with opt-in "trust updates from
-   this source".* Add signing when there is a third-party distribution channel.
+4. **v1 frontend plugins are trusted same-origin code behind an explicit `ui` grant.** Fleet's
+   panel is first-party and needs dock and overlay integration that iframes make costly. Sandboxed
+   UI (the `SurfaceFrame` model) comes later as a second UI tier for third-party plugins.
 
-6. **Does the installed BeagleTerm ship the fleet plugin?**
-   *Recommend no.* It is installed by dev-setup (`beaglectl plugins install`), which already owns
-   `machines.kdl`, fleet-run and tman. That makes "general purpose" literally true of the
-   installer. Dev builds install it pre-granted for the dev and e2e instances.
+5. **Integrity is a sha256-pinned consent per package**, asked again on any change, with opt-in
+   "trust updates from this source". Signing is added when there is a third-party distribution
+   channel.
 
-7. **Where fleet lives after phase 5: its own repository, or `plugins/fleet/` in this repo with an
-   independent build?**
-   *Recommend its own repository* (beside dev-setup and tman, which it is really part of). The
-   in-tree directory is the transition home through phase 4.
+6. **The installed BeagleTerm does not ship the fleet plugin.** dev-setup installs it
+   (`beaglectl plugins install`), since dev-setup already owns `machines.kdl`, fleet-run and tman.
+   That makes "general purpose" literally true of the installer. Dev builds install it pre-granted
+   for the dev and e2e instances.
 
-8. **What happens when an admission plugin is unavailable: fail-open (start the program, with a
-   note on the block), or fail-closed (the spawn waits or is refused)?**
-   *Recommend fail-open by default, overridable per hook.* A broken plugin must never stop a
-   user's terminals. Fleet can turn on `on-unavailable="wait"` for hosts where over-subscribing is
-   costly.
+7. **After phase 5, fleet lives in its own repository**, beside dev-setup and tman, which it is
+   really part of. `plugins/fleet/` in this repo is the transition home through phase 4.
 
-9. **The CLI name for managing BeagleTerm plugins.** `beaglectl plugin install` already means
-   "install the agent plugin into Claude Code".
-   *Recommend `beaglectl plugins …` (plural).* Leave `plugin install` alone, and later alias it to
-   `agents setup` to retire the ambiguity.
+8. **An unavailable admission plugin fails open by default, overridable per hook.** The program
+   starts, with a note on the block. A broken plugin must never stop a user's terminals. Fleet can
+   set `on-unavailable="wait"` for hosts where over-subscribing is costly.
 
-10. **Open PRs: merge-then-move, or rework against the plugin API?**
-    *Recommend merge-then-move for #32 and #33. Merge #35 after making its two core hooks fleet-free.*
+9. **BeagleTerm plugins are managed with `beaglectl plugins …` (plural).** `beaglectl plugin
+   install` already means "install the agent plugin into Claude Code". It stays as it is, and is
+   later aliased to `agents setup` to retire the ambiguity.
+
+10. **The open PRs merge first, then move.** #32 and #33 merge as they are. #35 merges after its
+    two core hooks are made fleet-free.
