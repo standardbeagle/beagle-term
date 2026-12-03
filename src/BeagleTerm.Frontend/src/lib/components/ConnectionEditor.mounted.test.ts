@@ -284,7 +284,7 @@ describe('ConnectionEditor checks', () => {
     button(/\+ Add/)!.click();
     await settle();
     const options = [...host!.querySelectorAll<HTMLOptionElement>('#ce-kind option')].map((o) => o.value);
-    expect(options).toEqual(['ssh', 'wsl']);
+    expect(options).toEqual(['ssh', 'wsl', 'psremote']);
   });
 
   it('an existing Docker profile says why it cannot connect', async () => {

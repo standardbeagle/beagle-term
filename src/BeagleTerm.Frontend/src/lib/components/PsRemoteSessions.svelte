@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
-  import { desktopStore } from '$lib/stores/desktop.svelte';
 
   /**
    * The PowerShell sessions the user has on a computer that nobody is connected to — including
@@ -57,7 +56,10 @@
     }
   }
 
-  function attach(s: RemoteSession) {
+  async function attach(s: RemoteSession) {
+    // Loaded on use: the editor is a settings dialog and must not drag the desktop store (and
+    // everything it imports) into its own module graph.
+    const { desktopStore } = await import('$lib/stores/desktop.svelte');
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
     desktopStore.createAndConnectProcess(desktopId, 'psremote', s.uri, `${s.name} (${hostLabel})`);
@@ -93,7 +95,7 @@
 <style>
   .ps-sessions {
     margin-top: 12px;
-    border-top: 1px solid var(--color-border, #333);
+    border-top: 1px solid var(--border);
     padding-top: 8px;
     font-size: 12px;
   }
@@ -128,8 +130,23 @@
   }
 
   .ps-sessions-error {
-    color: var(--color-error, #f44747);
+    color: var(--intent-error);
     margin-top: 6px;
+  }
+
+  .action-btn {
+    padding: 2px 10px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    cursor: pointer;
+    font-size: 12px;
+  }
+
+  .action-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
   }
 
   .ps-sessions-empty {

@@ -52,6 +52,9 @@ internal sealed class TransportResolver : ITransportResolver
 
     public bool IsRemoteDaemon(TransportConfig? config) => GetBridgeManager(config) is not null;
 
+    public ISessionBridgeManager? GetServingManager(TransportConfig? config)
+        => _bridges.ManagerFor(config);
+
     public bool TriggerReconnect(string connectionKey)
     {
         // The first manager to say it restarted the connection owns the key, and the caller must

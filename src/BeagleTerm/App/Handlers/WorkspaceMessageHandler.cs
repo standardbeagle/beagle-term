@@ -463,10 +463,11 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         if (!TryParseTransport(host, ids, out var transport))
             return;
 
-        var manager = _transportResolver.GetBridgeManager(transport);
+        // The daemon that serves the tab: a psremote:// runspace is the LOCAL daemon's.
+        var manager = _transportResolver.GetServingManager(transport);
         if (manager is null)
         {
-            SendError("workspace:error", ids, host, $"Host URI must use workspace:// or wsl:// scheme, got: {host}");
+            SendError("workspace:error", ids, host, $"Host URI must use workspace://, wsl:// or psremote:// scheme, got: {host}");
             return;
         }
 
@@ -529,6 +530,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         {
             WslTransportConfig wsl => $"WSL{(wsl.Distro != null ? $": {wsl.Distro}" : "")}",
             WorkspaceTransportConfig ws => $"WS: {ws.Username ?? ""}@{ws.Hostname}",
+            PsRemoteTransportConfig ps => $"PS: {ps.HostLabel}",
             _ => host
         };
 

@@ -21,6 +21,15 @@ internal interface ITransportResolver
     ISessionBridgeManager? GetBridgeManager(TransportConfig? config);
 
     /// <summary>
+    /// The manager whose daemon SERVES this config — including the local one for a config the
+    /// local daemon serves itself (<see cref="TransportConfig.ServedByLocalDaemon"/>: a
+    /// <c>psremote://</c> runspace is opened and owned by the local daemon). Null for a transport
+    /// with no session server. Use it where a tab is opened on a config; keep
+    /// <see cref="GetBridgeManager"/> where "is this a REMOTE daemon" is the question.
+    /// </summary>
+    ISessionBridgeManager? GetServingManager(TransportConfig? config) => GetBridgeManager(config);
+
+    /// <summary>
     /// Returns true when the transport config represents a remote daemon
     /// (workspace or WSL session server).
     /// </summary>

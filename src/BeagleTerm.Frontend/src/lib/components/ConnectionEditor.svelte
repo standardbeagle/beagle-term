@@ -1112,7 +1112,7 @@
   }
 
   .form-check.insecure {
-    color: var(--color-error, #f44747);
+    color: var(--intent-error);
   }
 
   .ps-insecure-group {
@@ -1122,7 +1122,7 @@
   }
 
   .insecure-notice {
-    border-color: var(--color-error, #f44747);
-    color: var(--color-error, #f44747);
+    border-color: var(--intent-error);
+    color: var(--intent-error);
   }
 </style>
