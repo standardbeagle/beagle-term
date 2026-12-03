@@ -367,5 +367,47 @@
         "lease-1"
       ]
     }
-  ]
+  ],
+  "usage": {
+    "start": 1796117460000,
+    "step": 60000,
+    "hosts": [
+      {
+        "name": "desk",
+        "cpu": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 31, null, 31, null],
+        "mem": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 19, null, 19, null],
+        "cpuNow": 31,
+        "memNow": 19,
+        "nowAt": 1796119198000
+      },
+      {
+        "name": "basebox",
+        "cpu": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0, null],
+        "mem": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0, null],
+        "cpuNow": 0,
+        "memNow": 0,
+        "nowAt": 1796119195000,
+        "bookedOnly": true
+      }
+    ],
+    "machines": [
+      {
+        "name": "e2e-hub",
+        "cpu": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 31, null, 31, null],
+        "mem": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 19, null, 19, null],
+        "cpuNow": 31,
+        "memNow": 19,
+        "nowAt": 1796119198000
+      },
+      {
+        "name": "basebox-win",
+        "cpu": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0, null],
+        "mem": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0, null],
+        "cpuNow": 0,
+        "memNow": 0,
+        "nowAt": 1796119195000,
+        "bookedOnly": true
+      }
+    ]
+  }
 }

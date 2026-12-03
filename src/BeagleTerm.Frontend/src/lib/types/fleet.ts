@@ -165,6 +165,8 @@ export interface FleetSnapshot {
   agents: FleetAgent[];
   /** Why the daemon could not read the machine inventory (it then shows only itself). */
   inventoryProblem?: string;
+  /** Recent use per host and machine, for the dock's sparklines; absent from an older daemon. */
+  usage?: FleetUsage;
 }
 
 export interface FleetAllocationChanged {
@@ -182,4 +184,30 @@ export interface FleetReserveParams {
   reason: string;
   ttlMs?: number;
   wait?: boolean;
+}
+
+/**
+ * One host's or machine's recent use: whole percents of its capacity (above 100 when over it), one per
+ * minute from `FleetUsage.start`, the peak of the polls in that minute; null where no poll answered
+ * (a gap: nobody was looking, or the machine was down). What is "in use" is what tman's queues booked
+ * plus the load it did not start; `bookedOnly` says tman could not measure that load there (Windows).
+ */
+export interface FleetUsageSeries {
+  name: string;
+  cpu: Array<number | null>;
+  mem: Array<number | null>;
+  cpuNow?: number;
+  memNow?: number;
+  /** When the latest poll behind `cpuNow`/`memNow` answered (epoch ms). */
+  nowAt?: number;
+  bookedOnly?: boolean;
+}
+
+export interface FleetUsage {
+  /** Epoch ms of the first bucket. */
+  start: number;
+  /** Bucket width in ms. */
+  step: number;
+  hosts: FleetUsageSeries[];
+  machines: FleetUsageSeries[];
 }

@@ -103,8 +103,15 @@ public sealed class FleetSnapshotContractTests
         };
         var agents = new List<FleetAgentFact> { new("p-lead", "lead", "claude", "working", null, null, "s-lead") };
 
+        // Recent use (the dock's sparklines): the hub polled three minutes ago and now, with nothing
+        // between (a gap); the E2E box once, its Windows tman measuring nothing but bookings.
+        var usage = new FleetUsageHistory();
+        usage.Record("e2e-hub", machines[0].Item2 with { PolledAt = Now.AddMinutes(-3) });
+        foreach (var (spec, poll) in machines) usage.Record(spec.Name, poll);
+
         return FleetAggregator.Build(new FleetFacts("inst-contract", Now, "e2e-hub", machines, [lease],
-            [new FleetResource("basebox-win", "win-e2e")], [gate, window], agents, new Dictionary<string, string>()), 12);
+            [new FleetResource("basebox-win", "win-e2e")], [gate, window], agents, new Dictionary<string, string>(),
+            Usage: usage), 12);
     }
 
     [Fact]

@@ -174,10 +174,13 @@ export const fleetAllocationStore = createFleetAllocationStore();
  * and the go-to overlay's "Fleet" command open the same panel.
  */
 let panelOpen = $state(false);
+/** The host the panel was opened at (a dock line), for it to bring into view; null for the whole fleet. */
+let panelHost = $state<string | null>(null);
 
 export const fleetPanel = {
   get isOpen() { return panelOpen; },
-  open() { panelOpen = true; },
-  close() { panelOpen = false; },
-  toggle() { panelOpen = !panelOpen; }
+  get host() { return panelHost; },
+  open(host?: string) { panelHost = host ?? null; panelOpen = true; },
+  close() { panelOpen = false; panelHost = null; },
+  toggle() { panelOpen = !panelOpen; if (!panelOpen) panelHost = null; }
 };

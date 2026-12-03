@@ -10,7 +10,7 @@
    * dialog over the window: Esc or the backdrop closes it, focus starts on the close button.
    */
   import { onMount } from 'svelte';
-  import { fleetAllocationStore } from '$lib/stores/fleet-allocation.svelte';
+  import { fleetAllocationStore, fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { fleetLeaseStore, fleetHolderLabel, fleetAge, leaseReleaseQuestion, type FleetLease } from '$lib/stores/fleet-leases.svelte';
   import type { FleetAgent, FleetAllocation, FleetReserveParams } from '$lib/types/fleet';
   import {
@@ -26,9 +26,12 @@
     onFocusAgent?: (agent: FleetAgent) => boolean;
     /** Asks the user; window.confirm by default (tests pass their own). */
     confirmAction?: (question: string) => boolean;
+    /** A host to bring into view and focus (the dock line it was opened from); the whole fleet when null. */
+    focusHost?: string | null;
   }
 
-  let { onClose, onFocusAgent, confirmAction = (q) => confirm(q) }: Props = $props();
+  let { onClose, onFocusAgent, confirmAction = (q) => confirm(q), focusHost = fleetPanel.host }: Props = $props();
+  let panelEl: HTMLDivElement | undefined = $state();
 
   let closeBtn: HTMLButtonElement | undefined = $state();
   let now = $state(Date.now());
@@ -44,7 +47,14 @@
     const stopAlloc = fleetAllocationStore.start();
     const stopLeases = fleetLeaseStore.start();
     const tick = setInterval(() => { now = Date.now(); }, 5_000);
-    closeBtn?.focus();
+    // Opened at a host: its card, scrolled into view, takes the focus; else the close button does.
+    const card = focusHost
+      ? [...(panelEl?.querySelectorAll<HTMLElement>('[data-testid="fleet-host"]') ?? [])].find((el) => el.dataset.host === focusHost)
+      : undefined;
+    if (card) {
+      card.scrollIntoView?.({ block: 'nearest' });
+      card.focus();
+    } else closeBtn?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -118,7 +128,7 @@
 </script>
 
 <div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-  <div class="fleet-panel" role="dialog" aria-modal="true" aria-labelledby="fleet-title" data-testid="fleet-panel">
+  <div class="fleet-panel" role="dialog" aria-modal="true" aria-labelledby="fleet-title" data-testid="fleet-panel" bind:this={panelEl}>
     <header class="panel-head">
       <h2 id="fleet-title">Fleet</h2>
       {#if summary}<span class="summary" data-testid="fleet-panel-summary">{summary}</span>{/if}
@@ -156,7 +166,7 @@
           {:else}
             <div class="hosts">
               {#each groups as group (group.name)}
-                <FleetHostCard {group} {now} {counts} onReserve={reserve} />
+                <FleetHostCard {group} {now} {counts} onReserve={reserve} focused={group.name === focusHost} />
               {/each}
             </div>
           {/if}

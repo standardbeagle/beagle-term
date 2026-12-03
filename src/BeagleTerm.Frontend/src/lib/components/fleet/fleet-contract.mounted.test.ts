@@ -43,6 +43,7 @@ vi.mock('$lib/stores/rpc', () => ({
 
 import { mount, unmount, tick } from 'svelte';
 import FleetPanel from './FleetPanel.svelte';
+import FleetDockLines from './FleetDockLines.svelte';
 import { fleetAllocationStore } from '$lib/stores/fleet-allocation.svelte';
 import { fleetLeaseStore } from '$lib/stores/fleet-leases.svelte';
 import type { FleetSnapshot } from '$lib/types/fleet';
@@ -178,5 +179,19 @@ describe('the daemon\'s FleetSnapshot, as the Fleet panel draws it', () => {
     const lead = q('[data-agent-id="e2e-hub/p-lead"]');
     expect(lead.querySelector('.state-ring')!.getAttribute('data-state')).toBe('working');
     expect(lead.querySelectorAll('[data-testid="fleet-agent-allocation"]').length).toBe(3);
+  });
+
+  it('draws the dock\'s line per host from usage[], with the gap the daemon left and Windows read as bookings', async () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(FleetDockLines as never, { target: host, props: { snapshot: daemonSnapshot(), onOpen: vi.fn() } }) as Record<string, unknown>;
+    await settle();
+    const lines = [...host.querySelectorAll<HTMLElement>('[data-testid="dock-fleet-host"]')];
+    expect(lines.map((l) => [l.dataset.host, l.dataset.state])).toEqual([['desk', 'no-tman'], ['buildhost3', 'unreachable'], ['basebox', 'ok']]);
+    const desk = lines[0].querySelectorAll('[data-testid="fleet-sparkline"]');
+    expect([...desk].map((s) => s.getAttribute('aria-label'))).toEqual(['CPU 31% now; last 30 min', 'Memory 19% now; last 30 min']);
+    expect(desk[0].querySelectorAll('circle.lone')).toHaveLength(2); // minutes 26 and 28, a gap between
+    expect(lines[0].getAttribute('aria-label')).toContain('agents 1 of 1');
+    expect(lines[2].getAttribute('aria-label')).toContain('CPU 0% booked');
   });
 });

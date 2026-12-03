@@ -44,7 +44,7 @@
   import { fleetLeaseStore, fleetHolderLabel, fleetAge, leaseReleaseQuestion, type FleetLease } from '$lib/stores/fleet-leases.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { fleetAllocationStore, fleetPanel } from '$lib/stores/fleet-allocation.svelte';
-  import { fleetSummary } from '$lib/utils/fleet-view';
+  import FleetDockLines from './fleet/FleetDockLines.svelte';
   import { send } from '$lib/stores/messages';
   import { processActivityState } from '$lib/utils/process-activity-state';
   import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
@@ -111,10 +111,9 @@
     return () => clearInterval(t);
   });
 
-  // The fleet's allocation in one line, and the way into the Fleet panel. Shown once the daemon has
-  // answered: an older one has no `fleet.allocation`, and an entry that opens an empty panel is noise.
+  // The fleet, one line per host (FleetDockLines), and the way into the Fleet panel. Shown once the
+  // daemon has answered: an older one has no `fleet.allocation`, and an entry that opens an empty panel is noise.
   $effect(() => fleetAllocationStore.start());
-  const fleetLine = $derived(fleetSummary(fleetAllocationStore.snapshot));
 
   async function releaseLease(l: FleetLease) {
     if (!confirm(leaseReleaseQuestion(l))) return;
@@ -350,14 +349,7 @@
       {#if fleetAllocationStore.available}
         <section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Fleet"
           data-testid="dock-fleet-summary">
-          <div class="unplaced-row">
-            <div class="unplaced-text">
-              <span class="unplaced-title fleet-title">Fleet</span>
-              <span class="unplaced-host" data-testid="dock-fleet-line" title={fleetLine ?? ''}>{fleetLine}</span>
-            </div>
-            <button type="button" class="dock-action" onclick={() => fleetPanel.open()}
-              data-testid="dock-fleet-open" title="Machines, bookings, agents and leases across the fleet">Open</button>
-          </div>
+          <FleetDockLines snapshot={fleetAllocationStore.snapshot} onOpen={(host) => fleetPanel.open(host)} />
         </section>
       {/if}
 
@@ -525,8 +517,8 @@
     padding: 0 4px 4px;
   }
 
-  .fleet-title {
-    padding: 0 0 2px;
+  .dock-unplaced.folded :global(.fleet-lines) {
+    display: none;
   }
 
   .unplaced-row {

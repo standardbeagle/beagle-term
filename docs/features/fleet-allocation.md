@@ -15,6 +15,7 @@ one kind of allocation in the snapshot, not a parallel system.
 | Polling one machine | `Fleet/FleetMachinePoller.cs` |
 | Holds BeagleTerm supervises | `Fleet/FleetHolds.cs` |
 | Snapshot (pure) | `Fleet/FleetAggregator.cs` |
+| Recent use per machine and host (the dock's sparklines) | `Fleet/FleetUsage.cs`; dock: `FleetDockLines.svelte`, `fleet-dock-lines.ts` |
 | Per-daemon owner, gate, wrap, push | `Fleet/FleetAllocations.cs` |
 | RPCs | `Fleet/FleetRpcHandler.Allocation.cs` |
 | Spawn gate and queue wrap | `ProcessRpcHandler.Fleet.cs` |
@@ -70,6 +71,19 @@ against capacity). `program` is a program NAME, never its arguments (they can ca
 `actions` (`cancel`, `unreserve`) is what the asker may do, from the daemon's rules: the window may
 cancel anything; a terminal may act on what it owns (owner process, or its Claude session). A lease's
 id is its lease id and it is cancelled with `fleet:release`.
+
+**Recent use** (`usage {start, step, hosts, machines}`, absent from an older daemon and before the first
+poll answers). The aggregating daemon samples every poll that answered — a window reload must not empty
+the sparklines — into a ring per machine (`FleetUsageHistory`: 360 samples, 30 minutes). In use is what
+tman's queues booked plus the load tman did not start (`unattributed`; booked + unattributed of any one
+queue is the host's whole load, the fullest is taken); where tman cannot measure that load (Windows) it is
+the bookings alone and the series says `bookedOnly`. No extra call is made: it is the `tman queue --json`
+the poll already runs. The wire carries 30 one-minute buckets per series, `cpu` and `mem` as whole
+percents of capacity (above 100 over it), each the PEAK of its minute's polls, null where no poll answered
+— remote machines are polled every 5 minutes while nobody looks, so those minutes are gaps, shown as gaps.
+A host's value is its largest measured surface (a measured Windows surface would see its WSL VM inside
+its own load) plus the bookings of the surfaces tman cannot measure. About 250 bytes a series; a host
+line in the dock is one series per host.
 
 ## Enforcement
 

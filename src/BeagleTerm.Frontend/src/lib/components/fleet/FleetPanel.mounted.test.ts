@@ -35,6 +35,7 @@ vi.mock('$lib/stores/rpc', () => ({
 import { mount, unmount, tick, flushSync } from 'svelte';
 import FleetPanel from './FleetPanel.svelte';
 import FleetHostCard from './FleetHostCard.svelte';
+import FleetDockLines from './FleetDockLines.svelte';
 import { fixtureSnapshot, NOW } from './fleet-fixtures';
 import { fleetAllocationStore } from '$lib/stores/fleet-allocation.svelte';
 import { fleetLeaseStore } from '$lib/stores/fleet-leases.svelte';
@@ -295,5 +296,83 @@ describe('Fleet command', () => {
     const activate = hits[0].activate!;
     if (activate.to === 'call') activate.run();
     expect(open).toHaveBeenCalled();
+  });
+});
+
+describe('FleetDockLines (the dock\'s fleet section)', () => {
+  const gaps = (n: number) => Array<number | null>(n).fill(null);
+  const usage = {
+    start: NOW - 29 * 60_000, step: 60_000,
+    hosts: [
+      { name: 'hub', cpu: [...gaps(26), 20, null, 35, 40], mem: [...gaps(28), 55, 50], cpuNow: 40, memNow: 50, nowAt: NOW - 1_000 },
+      { name: 'basebox', cpu: [...gaps(29), 130], mem: [...gaps(29), 70], cpuNow: 130, memNow: 70, nowAt: NOW - 4_000 }
+    ],
+    machines: []
+  };
+
+  it('draws ONE line per physical host with its state, cpu and memory sparklines, agents and runs', async () => {
+    const onOpen = vi.fn();
+    render(FleetDockLines, { snapshot: fixtureSnapshot({ usage }), onOpen });
+    await settle();
+    const lines = [...host!.querySelectorAll<HTMLElement>('[data-testid="dock-fleet-host"]')];
+    expect(lines.map((l) => [l.dataset.host, l.dataset.state])).toEqual([
+      ['hub', 'ok'], ['basebox', 'ok'], ['buildhost3', 'unreachable'], ['basebox2-win', 'no-tman'], ['mac', 'stale']
+    ]);
+
+    const hub = lines[0];
+    const sparks = [...hub.querySelectorAll('[data-testid="fleet-sparkline"]')].map((s) => s.getAttribute('aria-label'));
+    expect(sparks).toEqual(['CPU 40% now; last 30 min', 'Memory 50% now; last 30 min']);
+    // The gap at minute 27 breaks the line: two runs, never one bridging it.
+    const path = hub.querySelector('[data-testid="fleet-sparkline"] path')!.getAttribute('d')!;
+    expect(path.split('M').filter(Boolean)).toHaveLength(1);
+    expect(hub.querySelectorAll('[data-testid="fleet-sparkline"]')[0].querySelectorAll('circle.lone')).toHaveLength(1);
+    expect(hub.querySelector('[data-testid="dock-fleet-agents"]')!.textContent).toBe('3/4');
+    expect(hub.querySelector('[data-testid="dock-fleet-runs"]')!.textContent).toBe('2·1');
+    expect(hub.getAttribute('aria-label')).toBe('hub, ok, CPU 40%, memory 50%, agents 3 of 4, 2 running, 1 waiting. Open the Fleet panel at hub');
+
+    // Over capacity: the scale widens, a dashed 100% line is drawn and the name says so.
+    const ab = lines[1].querySelector('[data-testid="fleet-sparkline"]')!;
+    expect(ab.getAttribute('aria-label')).toBe('CPU 130% now, over capacity; last 30 min');
+    expect(ab.querySelector('line.cap')).not.toBeNull();
+
+    // A host that cannot be reached says so in words, and why on hover; it has no sparklines yet.
+    const buildhost3 = lines[2];
+    expect(buildhost3.textContent).toContain('unreachable');
+    expect(buildhost3.title).toContain('buildhost3: ssh: connect to host buildhost3 port 22: timed out');
+    expect(buildhost3.querySelector('[data-testid="fleet-sparkline"]')).toBeNull();
+  });
+
+  it('opens the Fleet panel at a host from its line, by click or keyboard, and at the whole fleet from Open', async () => {
+    const onOpen = vi.fn();
+    render(FleetDockLines, { snapshot: fixtureSnapshot({ usage }), onOpen });
+    await settle();
+    const ab = q<HTMLButtonElement>('[data-testid="dock-fleet-host"][data-host="basebox"]');
+    expect(ab.tagName).toBe('BUTTON'); // Enter and Space activate it, and Tab reaches it
+    ab.click();
+    expect(onOpen).toHaveBeenLastCalledWith('basebox');
+    q<HTMLButtonElement>('[data-testid="dock-fleet-open"]').click();
+    expect(onOpen).toHaveBeenLastCalledWith();
+  });
+
+  it('says so when the snapshot has no machines', async () => {
+    render(FleetDockLines, { snapshot: fixtureSnapshot({ machines: [], hosts: [] }), onOpen: vi.fn() });
+    await settle();
+    expect(q('[data-testid="dock-fleet-line"]').textContent).toBe('No machines yet');
+  });
+});
+
+describe('FleetPanel opened at a host', () => {
+  it('brings that host\'s card forward and gives it the focus', async () => {
+    render(FleetPanel, { onClose: vi.fn(), focusHost: 'mac' });
+    await settle();
+    // The card exists only once the snapshot arrives; reopen now that the store holds it.
+    if (mounted) unmount(mounted);
+    host!.remove();
+    render(FleetPanel, { onClose: vi.fn(), focusHost: 'mac' });
+    await settle();
+    const card = q('[data-testid="fleet-host"][data-host="mac"]');
+    expect(card.dataset.focused).toBe('true');
+    expect(document.activeElement).toBe(card);
+    expect(host!.querySelectorAll('[data-focused]')).toHaveLength(1);
   });
 });

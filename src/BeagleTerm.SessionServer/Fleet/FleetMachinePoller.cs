@@ -47,6 +47,9 @@ internal sealed class FleetMachinePoller : IDisposable
     /// <summary>Raised after every poll that changed what this machine reports.</summary>
     public Action? Changed { get; set; }
 
+    /// <summary>Raised after EVERY poll, changed or not (the usage history samples each one).</summary>
+    public Action<MachinePoll>? Polled { get; set; }
+
     /// <summary>Test seam: how a tman command runs.</summary>
     internal Func<ITmanTransport, IReadOnlyList<string>, TimeSpan, CancellationToken, Task<TmanResult>> Run { get; set; } = TmanExec.RunAsync;
 
@@ -141,6 +144,7 @@ internal sealed class FleetMachinePoller : IDisposable
             changed = !SameContent(_last, next);
             _last = next;
         }
+        Polled?.Invoke(next);
         if (changed) Changed?.Invoke();
         return next;
     }

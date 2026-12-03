@@ -41,7 +41,7 @@ internal sealed record FleetSnapshotWire(
     long Rev, long At, string InstanceId,
     List<FleetHostWire> Hosts, List<FleetMachineWire> Machines,
     List<FleetAllocationWire> Allocations, List<FleetAgentWire> Agents,
-    string? InventoryProblem = null);
+    string? InventoryProblem = null, FleetUsageWire? Usage = null);
 
 /// <summary>A terminal of this daemon running an agent, as the process index knows it.</summary>
 internal sealed record FleetAgentFact(
@@ -58,7 +58,8 @@ internal sealed record FleetFacts(
     IReadOnlyList<FleetHold> Holds,
     IReadOnlyList<FleetAgentFact> Agents,
     IReadOnlyDictionary<string, string> WrappedRuns,  // btop label → this daemon's process id
-    string? InventoryProblem = null);
+    string? InventoryProblem = null,
+    FleetUsageHistory? Usage = null);    // recent use per machine (FleetUsage.cs); the snapshot buckets it per minute
 
 /// <summary>
 /// Builds the <c>FleetSnapshot</c> from facts — a pure function, so the merge rules are tested
@@ -139,7 +140,8 @@ internal static class FleetAggregator
                 g.Select(m => m.Name).ToList()))
             .ToList();
 
-        return new FleetSnapshotWire(rev, f.At.ToUnixTimeMilliseconds(), f.InstanceId, hosts, machines, allocations, agents, f.InventoryProblem);
+        return new FleetSnapshotWire(rev, f.At.ToUnixTimeMilliseconds(), f.InstanceId, hosts, machines, allocations, agents, f.InventoryProblem,
+            f.Usage?.Wire(f.At, machines, hosts));
     }
 
     private static List<FleetAgentWire> BuildAgents(FleetFacts f, List<FleetAllocationWire> allocations)

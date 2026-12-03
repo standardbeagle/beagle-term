@@ -66,10 +66,15 @@ test.describe('fleet allocation (fake tman)', () => {
   test('the Fleet panel opens from the go-to overlay and the dock, and shows the host and its bookings', async ({ localPage: page }) => {
     test.setTimeout(POLL_BUDGET + 60_000);
 
-    // The dock's Fleet row appears once the daemon answers fleet.allocation; its line says the
-    // agents queue is full once the daemon has polled the fake.
+    // The dock's Fleet section appears once the daemon answers fleet.allocation: one line per host,
+    // whose agents column says the queue is full once the daemon has polled the fake, and whose
+    // sparklines draw what the fake reports in use (booked 2 + 0.5 unattributed of 8 cores).
     await openDockRail(page);
-    await expect(page.getByTestId('dock-fleet-line')).toContainText('e2e-box 1/1 agents', { timeout: POLL_BUDGET });
+    const line = page.locator('[data-testid="dock-fleet-host"][data-host="e2e-box"]');
+    await expect(line.getByTestId('dock-fleet-agents')).toHaveText('1/1', { timeout: POLL_BUDGET });
+    await expect(line).toHaveAttribute('data-state', 'ok');
+    await expect(line.getByTestId('fleet-sparkline').first()).toHaveAttribute('aria-label', /^CPU \d+% now; last 30 min$/, { timeout: POLL_BUDGET });
+    await page.getByTestId('dock-fleet-lines').screenshot({ path: test.info().outputPath('dock-fleet-lines.png') });
 
     // From the go-to overlay ("palette").
     await openFleetFromGoto(page);
@@ -100,13 +105,23 @@ test.describe('fleet allocation (fake tman)', () => {
     await expect(panel).toBeVisible({ timeout: 5_000 });
     await expect(card).toBeVisible();
     await closePanel(page);
+
+    // From the host's own line, by keyboard: the panel opens at that host, its card focused.
+    await openDockRail(page);
+    await line.focus();
+    await page.keyboard.press('Enter');
+    await expect(panel).toBeVisible({ timeout: 5_000 });
+    await expect(card).toHaveAttribute('data-focused', 'true');
+    await expect(card).toBeFocused();
+    await closePanel(page);
   });
 
   test('an agent waits for its slot, and Cancel ends the wait without starting it', async ({ localPage: page }) => {
     test.setTimeout(POLL_BUDGET + 60_000);
     // The gate reads the last poll: wait until the daemon has seen the full queue.
     await openDockRail(page);
-    await expect(page.getByTestId('dock-fleet-line')).toContainText('e2e-box 1/1 agents', { timeout: POLL_BUDGET });
+    await expect(page.locator('[data-testid="dock-fleet-host"][data-host="e2e-box"] [data-testid="dock-fleet-agents"]'))
+      .toHaveText('1/1', { timeout: POLL_BUDGET });
 
     const before = await page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`).count();
     await textarea(page).fill('/x claude');

@@ -20,9 +20,11 @@
     /** Live and waiting runs per machine, from the snapshot's allocations. */
     counts: (machine: string) => { running: number; waiting: number };
     onReserve?: (params: FleetReserveParams) => Promise<string | null>;
+    /** The host the panel was opened at (a dock line): drawn as the one asked about. */
+    focused?: boolean;
   }
 
-  let { group, now, counts, onReserve }: Props = $props();
+  let { group, now, counts, onReserve, focused = false }: Props = $props();
 
   const RESOURCES: BarResource[] = ['cores', 'memMb', 'slots'];
   const bars = $derived(RESOURCES.map((r) => hostBar(group, r)).filter((b) => b !== null));
@@ -81,7 +83,8 @@
   }
 </script>
 
-<article class="host-card" data-testid="fleet-host" data-host={group.name} aria-labelledby="fleet-host-{group.name}">
+<article class="host-card" class:focused data-testid="fleet-host" data-host={group.name} data-focused={focused || undefined}
+  aria-labelledby="fleet-host-{group.name}" tabindex="-1">
   <header class="host-head">
     <h3 id="fleet-host-{group.name}" class="host-name">{group.name}</h3>
     <span class="host-meta">
@@ -173,6 +176,15 @@
 </article>
 
 <style>
+  .host-card.focused {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+
+  .host-card:focus {
+    outline: none;
+  }
+
   .host-card {
     display: flex;
     flex-direction: column;

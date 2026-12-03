@@ -53,6 +53,9 @@ internal sealed class FleetAllocations : IDisposable
 
     public FleetHolds Holds { get; }
 
+    /// <summary>What each polled machine had in use, recently (only the aggregator records it).</summary>
+    internal FleetUsageHistory Usage { get; } = new();
+
     /// <summary>The name of this daemon's own machine in the snapshot (its inventory name once the inventory is read).</summary>
     public string LocalMachine => _localMachine;
     private volatile string _localMachine;
@@ -183,6 +186,7 @@ internal sealed class FleetAllocations : IDisposable
         poller = new FleetMachinePoller(transport, interval, _time)
         {
             Active = () => spec.Reach == "local" || Interested,
+            Polled = p => { if (Aggregates && Usage.Record(spec.Name, p)) MarkDirty(); },
             Changed = () =>
             {
                 if (poller!.Last.Queue is { } report) Holds?.ApplyReport(spec.Name, report);
@@ -255,7 +259,7 @@ internal sealed class FleetAllocations : IDisposable
         var agents = Agents().Select(a => a.AgentSession is null && _sessions.TryGetValue(a.ProcessId, out var s) ? a with { AgentSession = s } : a).ToList();
         var facts = new FleetFacts(SessionServer.InstanceId, _time.GetUtcNow(), LocalMachine, machines,
             Aggregates ? Leases() : [], Aggregates ? Resources() : [], Holds.List(), agents,
-            new Dictionary<string, string>(_wrapped), _inventoryProblem);
+            new Dictionary<string, string>(_wrapped), _inventoryProblem, Aggregates ? Usage : null);
         var snap = FleetAggregator.Build(facts, rev);
         // What changed, without the clock: the poll times and the snapshot's own time move every poll.
         var content = JsonSerializer.Serialize(snap with
