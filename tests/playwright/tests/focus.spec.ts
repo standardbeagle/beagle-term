@@ -26,7 +26,9 @@ import {
   waitForSession,
 } from '../fixtures';
 
-test.describe.configure({ mode: 'serial' });
+// Not serial: each rule reports on its own, so a before/after run shows every rule's verdict
+// rather than the first failure and eleven skips.
+test.describe.configure({ mode: 'default' });
 
 const MOCK_TUI = resolve(__dirname, '../fixtures/mock-tui.js').replace(/\\/g, '/');
 const CLI_DIR = path.resolve(__dirname, '../../../tools/beaglectl');
@@ -74,7 +76,9 @@ async function focusedWhere(page: Page): Promise<string> {
     const a = document.activeElement as HTMLElement | null;
     if (!a || a === document.body) return 'body';
     const content = a.closest('.desktop-content') as HTMLElement | null;
-    const desk = content?.getAttribute('data-desktop-id') ?? '?';
+    // By position among the mounted desktops, not by an attribute: the spec must also run
+    // against a build that predates the focus owner (the before/after comparison).
+    const desk = content ? String(Array.from(document.querySelectorAll('.desktop-content')).indexOf(content)) : '?';
     const hidden = content?.classList.contains('hidden') ? ' hidden' : '';
     if (a.closest('.command-input')) return `input:${desk}${hidden}`;
     if (a.closest('.xterm')) return `xterm:${desk}${hidden}`;
@@ -85,19 +89,21 @@ async function focusedWhere(page: Page): Promise<string> {
 }
 
 async function activeDesktopId(page: Page): Promise<string> {
-  return page.evaluate(
-    () => document.querySelector('.desktop-content:not(.hidden)')?.getAttribute('data-desktop-id') ?? '?'
-  );
+  return page.evaluate(() => {
+    const all = Array.from(document.querySelectorAll('.desktop-content'));
+    const i = all.findIndex((c) => !c.classList.contains('hidden'));
+    return i < 0 ? '?' : String(i);
+  });
 }
 
 /** Every desktop's command-input value, by desktop id. */
 async function inputValues(page: Page): Promise<Record<string, string>> {
   return page.evaluate(() => {
     const out: Record<string, string> = {};
-    for (const c of document.querySelectorAll('.desktop-content')) {
+    document.querySelectorAll('.desktop-content').forEach((c, i) => {
       const ta = c.querySelector('.command-input textarea') as HTMLTextAreaElement | null;
-      out[c.getAttribute('data-desktop-id') ?? '?'] = ta?.value ?? '';
-    }
+      out[String(i)] = ta?.value ?? '';
+    });
     return out;
   });
 }
