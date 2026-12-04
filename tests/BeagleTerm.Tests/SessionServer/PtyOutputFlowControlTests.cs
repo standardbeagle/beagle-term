@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
@@ -189,7 +190,12 @@ public class PtyOutputFlowControlTests
     [Fact]
     public async Task EveryAck_RestartsTheStallClock()
     {
+        // On a fake clock: this ran on real 200 ms delays against a 300 ms limit, and a delay that
+        // overran by 100 ms under full-suite load turned flow control off — the very stall it
+        // asserts does not happen. Here the only time that passes is the time the test advances.
+        var clock = new FakeTimeProvider();
         var pump = NewPump();
+        pump.StallClock = clock;
         pump.OutputAckStallLimit = TimeSpan.FromMilliseconds(300);
         await using var client = NewClient();
         pump.BindInitial(client);
@@ -199,14 +205,22 @@ public class PtyOutputFlowControlTests
         var wait = ReaderWindow(pump);
         for (var i = 0; i < 4; i++) // 800 ms of small acks, each well inside the limit
         {
-            await Task.Delay(200);
+            // Advance only once the reader has re-armed its timer for this wait, so each step
+            // measures from the previous ack rather than from whenever the reader resumed.
+            Assert.True(SpinWait.SpinUntil(() => pump.ReaderAwaitingAck, Bound), "the reader never waited");
+            clock.Advance(TimeSpan.FromMilliseconds(200));
+            Assert.False(wait.IsCompleted, $"released after ack {i}");
             pump.AckOutput(client, 10);
         }
 
+        Assert.True(SpinWait.SpinUntil(() => pump.ReaderAwaitingAck, Bound), "the reader never waited");
         Assert.False(wait.IsCompleted);
         Assert.True(pump.OutputAcksEnabled);
-        pump.AckOutput(client, 2000);
+
+        // The clock is live: a full limit with no ack does turn flow control off.
+        clock.Advance(TimeSpan.FromMilliseconds(300));
         await wait.WaitAsync(Bound);
+        Assert.False(pump.OutputAcksEnabled);
     }
 
     [Fact]

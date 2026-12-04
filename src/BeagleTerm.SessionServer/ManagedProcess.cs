@@ -1172,11 +1172,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
         if (known is { } exitCode)
         {
+            // The code before the state, here and in OnProcessExited: a model seen Exited carries
+            // its code. The event used to transition first, so this loop could see Exited, skip
+            // the write, and report the exit while Model.ExitCode was still null.
+            Model.ExitCode ??= exitCode;
             if (Model.State != ProcessModelState.Exited)
-            {
                 ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
-                Model.ExitCode = exitCode;
-            }
             ReportExitOnce(exitCode);
         }
     }
@@ -1188,8 +1189,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         Secrets.SecretUsage.Process.Forget(Model.Id);
         var readEnded = _exit.OnExitEvent(e.ExitCode);
-        ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
         Model.ExitCode = e.ExitCode;
+        ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
         _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
 
         // The read loop already ended without a code, so it reported nothing and never will.

@@ -1089,6 +1089,17 @@ export async function resetAppState(page: Page): Promise<void> {
   // Dismiss any open completion dropdown
   await ta.press("Escape", { timeout: 5_000 }).catch(() => {});
 
+  // A split an earlier spec left on (Ctrl+Alt+S). Ctrl+L below clears the FOREGROUND process only,
+  // so the other pane's blocks stay on screen — mounted, not parked — and the next spec's "this
+  // desktop has no executions" counted them (ssh-output-routing after split-panes). Toggle it off.
+  const split = page.locator(`${active}[data-testid="split-panes"]`);
+  if (await split.isVisible().catch(() => false)) {
+    await ta.press("Control+Alt+s", { timeout: 5_000 }).catch(() => {});
+    await expect(split).toHaveCount(0, { timeout: 3_000 }).catch(() => {
+      console.log("[resetAppState] a split survived Ctrl+Alt+S");
+    });
+  }
+
   // Clear all executions via Ctrl+L (frontend-only — PS history is unaffected).
   //
   // While a terminal has focus, Ctrl+L is THAT terminal's key, not the app's
@@ -1133,6 +1144,13 @@ export async function resetAppState(page: Page): Promise<void> {
   await expect(ta).toHaveAttribute("placeholder", /Enter command/, {
     timeout: 5_000,
   });
+
+  // Empty the input. Nothing above touches its text, and a test may leave some there on purpose
+  // ('Escape … preserves textarea content' leaves 'Get-ChildItem -'). The next test that TYPES
+  // rather than fills then appends to it: completion's phantom test typed 'Get-ChildIt' into
+  // 'Get-ChildItem -Get-ChildIt', which has no ghost, and failed every smoke run that reached it
+  // until its own spec cleared the input. An empty input also drops any completion and help popup.
+  await ta.fill("");
 }
 
 /**

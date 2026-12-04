@@ -30,38 +30,23 @@ on:
         required: false
         default: ""
 
+permissions:
+  contents: read
+
 jobs:
   # The gate. Basic local-command specs only (no WSL, no SSH, no Docker fixtures), on Windows AND
   # macOS, so macOS gets real coverage and a broken core fails in minutes instead of after the
   # full suite. It is the only E2E that runs on a pull request. Both legs block.
   #
-  # The macOS leg is off until 2026-12-01 (UTC): the account's hosted minutes are blocked on billing
-  # until then. It comes back by itself on that date; delete MACOS_FROM and this job once it has.
-  legs:
-    runs-on: [self-hosted, Linux, X64]
-    outputs:
-      matrix: ${{ steps.legs.outputs.matrix }}
-    steps:
-      - id: legs
-        env:
-          MACOS_FROM: '2026-12-01'
-        run: |
-          # Windows runs on basebox's own runner (win-basebox); only macOS uses hosted minutes.
-          # `os` stays the leg's name (the job title and the report artifact are named by it).
-          legs='{"os":"windows-latest","runner":"[\"self-hosted\", \"Windows\", \"X64\"]","advisory":false}'
-          if [[ "$(date -u +%F)" > "$MACOS_FROM" || "$(date -u +%F)" == "$MACOS_FROM" ]]; then
-            legs="$legs"',{"os":"macos-latest","runner":"\"macos-latest\"","advisory":false}'
-          else
-            echo "::notice::macOS smoke leg is off until $MACOS_FROM (hosted-minutes billing)"
-          fi
-          echo "matrix={\"include\":[$legs]}" >> "$GITHUB_OUTPUT"
-
+  # Runners: macOS is always GitHub-hosted (free for a public repository). Windows runs on
+  # the self-hosted runner, except for a pull request from a fork, which gets GitHub-hosted Windows: no fork
+  # ever reaches a self-hosted runner (see "Runners" in CONTRIBUTING.md). The smoke specs need
+  # nothing a hosted runner lacks.
   smoke:
     name: smoke (${{ matrix.os }})
-    needs: legs
     # A targeted dispatch (inputs.specs) is a diagnosis of the full job; the gate adds nothing to it.
     if: ${{ !inputs.specs }}
-    runs-on: ${{ fromJSON(matrix.runner) }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && matrix.os || fromJSON(matrix.self_hosted) }}
     # Measured on win-basebox, the only successful Windows smoke before this change (job
     # 143590581130, 10.5m): setup and installs 3.7m; the smoke step 8.5m = backend build 2.3m +
     # linux-x64 SC/FD payload publish 2.4m (unused: these specs are local) + tests 3.0m + two
@@ -73,10 +58,14 @@ jobs:
     # --global-timeout: a slow day ends as a FAILED run with a report naming what did not
     # finish), the step 20m, and the job 30m: a cold setup plus a step at its cap still fits.
     timeout-minutes: 30
-    continue-on-error: ${{ matrix.advisory }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}
+      matrix:
+        include:
+          - os: windows-latest
+            self_hosted: '["self-hosted", "Windows", "X64"]'
+          - os: macos-latest
+            self_hosted: '"macos-latest"'
 
     steps:
       - uses: actions/checkout@v4
@@ -191,6 +180,7 @@ jobs:
 
   # The full suite is NOT a pull-request check: it needs WSL and Docker fixtures a hosted runner
   # lacks and takes over an hour. Run it from the Actions tab, or locally with `tman e2e`.
+  # workflow_dispatch needs write access, so this self-hosted job is never reachable from a fork.
   playwright:
     if: ${{ github.event_name == 'workflow_dispatch' && !cancelled() && (needs.smoke.result == 'success' || inputs.specs) }}
     needs: smoke

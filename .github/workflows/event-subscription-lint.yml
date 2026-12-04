@@ -15,10 +15,14 @@ on:
       - 'tools/lint/event-subscription-allowlist.txt'
       - '.github/workflows/event-subscription-lint.yml'
 
+permissions:
+  contents: read
+
 jobs:
   event-subscription-lint:
     name: Bare += on singleton events
-    runs-on: [self-hosted, Linux, X64]
+    # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

@@ -71,6 +71,7 @@
   import { isInlinePtyExitWatched, publishInlinePtyExited } from '$lib/stores/inline-pty-exits';
   import { centerFocus, SPAWN_SETTLE_MS, type SpawnClaim } from '$lib/stores/center-focus.svelte';
   import { desktopOf, focusIsLost } from '$lib/utils/center-focus';
+  import { createPtyTypeahead } from '$lib/utils/pty-typeahead';
 
   interface Props {
     command?: string;
@@ -939,20 +940,21 @@
        * Keys typed into the terminal before its process is bound — the spawn is still in flight,
        * which on a WSL or SSH host is a round trip or more. They used to be dropped (onData had no
        * process to send them to), so the first characters typed into a fresh `vim` vanished.
-       * Held here and sent, in order, the moment it binds.
+       * Held here and sent, in order, the moment it binds. Bounded (pty-typeahead.ts): past the cap
+       * the rest is not kept, and the block says so when it binds instead of dropping it silently.
        */
-      let pendingInput = '';
       const PENDING_INPUT_MAX = 64 * 1024;
-      heldInput = () => (processId ? '' : pendingInput);
+      const pendingInput = createPtyTypeahead(PENDING_INPUT_MAX);
+      heldInput = () => (processId ? '' : pendingInput.peek());
 
       function handleSessionReady() {
         const newIgnoreUntil = Date.now() + 1500;
         if (newIgnoreUntil > ignoreResizeUntil) ignoreResizeUntil = newIgnoreUntil;
         setupResizeObserver();
-        if (pendingInput && processId && !exited) {
-          const held = pendingInput;
-          pendingInput = '';
-          processStore.sendInput(processId, held, answeringManager ?? sessionManagerId);
+        if (processId && !exited) {
+          const held = pendingInput.take();
+          if (held.data) processStore.sendInput(processId, held.data, answeringManager ?? sessionManagerId);
+          if (held.dropped) writeNotice('\x1b[90m[some input typed before the terminal started was not kept]\x1b[0m');
         }
       }
 
@@ -1327,19 +1329,19 @@
 
       pty.terminal.onData((data: string) => {
         if (exited) return;
+        // The block is up before its process is: hold what is typed until the spawn names it,
+        // rather than dropping it (a command typed straight after `/x bash` never ran).
         if (!processId) {
-          if (pendingInput.length + data.length <= PENDING_INPUT_MAX) pendingInput += data;
+          pendingInput.hold(data);
           return;
         }
-        if (processId) {
-          // Stamp before the send so "fe.pty.echo" covers the whole round trip the user
-          // feels: serialize → socket → backend → transport → shell → echo back → paint.
-          perfInputSent(processId);
-          // onData also carries xterm's own replies to terminal queries (DA, CPR), which a hidden
-          // terminal's batch can provoke: only input from a focused terminal under a key counts.
-          if (focused && isUserTyping()) inputLatency.inputSent(processId);
-          processStore.sendInput(processId, data, answeringManager ?? sessionManagerId);
-        }
+        // Stamp before the send so "fe.pty.echo" covers the whole round trip the user
+        // feels: serialize → socket → backend → transport → shell → echo back → paint.
+        perfInputSent(processId);
+        // onData also carries xterm's own replies to terminal queries (DA, CPR), which a hidden
+        // terminal's batch can provoke: only input from a focused terminal under a key counts.
+        if (focused && isUserTyping()) inputLatency.inputSent(processId);
+        processStore.sendInput(processId, data, answeringManager ?? sessionManagerId);
       });
 
       // Typed-ahead keys the focus owner held for this terminal go to its program.
@@ -1357,9 +1359,7 @@
       // its claim and held keys to this one.
       const adopted = containerRef ? centerFocus.adoptSpawn(desktopOf(containerRef), attachSessionId ?? null) : null;
       if (adopted && containerRef) {
-        if (adopted.pending && pendingInput.length + adopted.pending.length <= PENDING_INPUT_MAX) {
-          pendingInput = adopted.pending + pendingInput;
-        }
+        if (adopted.pending) pendingInput.prepend(adopted.pending);
         ownClaim = adopted.claim;
         ownClaimAt = Date.now();
         ownClaimHost = containerRef;
