@@ -229,6 +229,15 @@ public static class BeagleTermPaths
            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".beagleterm", "plugins");
 
     /// <summary>
+    /// The user's own tool config (docs/features/project-config.md): <c>*.kdl</c> in <c>~/.beagleterm/config</c>,
+    /// beside <c>~/.beagleterm/plugins</c> — the same schema as a repository's <c>.beagleterm/</c>, and trusted
+    /// because it is the user's. Not per instance (the user's configuration, like templates), and read by the
+    /// daemon of the host the terminal runs on: a WSL/SSH host's config is that host's files.
+    /// </summary>
+    public static string UserToolConfigDirectory()
+        => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".beagleterm", "config");
+
+    /// <summary>
     /// Agent templates (<c>docs/guides/agent-templates.md</c>), one <c>&lt;name&gt;.kdl</c> each: the
     /// <c>templates</c> folder under the data ROOT — the <c>data</c> setting, else <c>~/.config/beagleterm</c>.
     /// Not per instance, on purpose: a template is the user's configuration, like <c>paths.conf</c>, so
@@ -276,6 +285,7 @@ public static class BeagleTermPaths
             ("history", HistoryFile(settings) ?? "(PSReadLine default)", Src(PathSetting.History)),
             ("plugins", PluginsDirectory(settings), Src(PathSetting.Plugins)),
             ("templates", TemplatesDirectory(settings), Src(PathSetting.Data)),
+            ("tool config", UserToolConfigDirectory(), "default"),
             ("temp", Path.GetTempPath(), "TEMP/TMPDIR"),
         ];
     }

@@ -31,30 +31,44 @@ Every command takes --host. docs/features/project-config.md has the schema.`
 
 // projectConfigReply is project.config's reply.
 type projectConfigReply struct {
-	Path     string `json:"path"`
-	RepoRoot string `json:"repoRoot"`
-	Trust    string `json:"trust"`
-	Reason   string `json:"reason"`
-	Config   *struct {
-		ConfigDir string `json:"configDir"`
-		Exists    bool   `json:"exists"`
-		Files     []struct {
-			Name  string `json:"name"`
-			Bytes int    `json:"bytes"`
-		} `json:"files"`
-		Hash    string `json:"hash"`
-		Applies bool   `json:"applies"`
-		Errors  []struct {
-			Text string `json:"text"`
-		} `json:"errors"`
-		Recognizers []projectRecognizer `json:"recognizers"`
-		Reserved    []struct {
-			Section string `json:"section"`
-			Name    string `json:"name"`
-			File    string `json:"file"`
-			Line    int    `json:"line"`
-		} `json:"reserved"`
-	} `json:"config"`
+	Path      string              `json:"path"`
+	RepoRoot  string              `json:"repoRoot"`
+	Trust     string              `json:"trust"`
+	Reason    string              `json:"reason"`
+	Config    *projectConfigFiles `json:"config"`
+	User      *projectConfigFiles `json:"user"`
+	Effective []projectRecognizer `json:"effective"`
+}
+
+// projectConfigFiles is one config directory as the daemon read it: a repository's, or the user's own.
+type projectConfigFiles struct {
+	ConfigDir string `json:"configDir"`
+	Exists    bool   `json:"exists"`
+	Files     []struct {
+		Name  string `json:"name"`
+		Bytes int    `json:"bytes"`
+	} `json:"files"`
+	Hash    string `json:"hash"`
+	Trust   string `json:"trust"`
+	Applies bool   `json:"applies"`
+	Errors  []struct {
+		Text string `json:"text"`
+	} `json:"errors"`
+	Recognizers []projectRecognizer `json:"recognizers"`
+	Reserved    []struct {
+		Section string `json:"section"`
+		Name    string `json:"name"`
+		File    string `json:"file"`
+		Line    int    `json:"line"`
+	} `json:"reserved"`
+}
+
+func (c *projectConfigFiles) fileNames() string {
+	names := make([]string, 0, len(c.Files))
+	for _, f := range c.Files {
+		names = append(names, f.Name)
+	}
+	return strings.Join(names, ", ")
 }
 
 type projectRecognizer struct {
@@ -180,47 +194,60 @@ func printProjectConfig(out io.Writer, r projectConfigReply) {
 		default:
 			fmt.Fprintf(out, "%s: this host's daemon has no project config support (%s)\n", r.Path, r.Reason)
 		}
-		return
-	}
-	cfg := r.Config
-	fmt.Fprintf(out, "Repository  %s\n", r.RepoRoot)
-	if !cfg.Exists || (len(cfg.Files) == 0 && len(cfg.Errors) == 0) {
-		fmt.Fprintf(out, "Config      none (%s does not exist or holds no .kdl files)\n", cfg.ConfigDir)
-		return
-	}
-	names := make([]string, 0, len(cfg.Files))
-	for _, f := range cfg.Files {
-		names = append(names, f.Name)
-	}
-	hash := cfg.Hash
-	if len(hash) > 16 {
-		hash = hash[:16]
-	}
-	fmt.Fprintf(out, "Config      %s (%d files: %s)\n", cfg.ConfigDir, len(cfg.Files), strings.Join(names, ", "))
-	fmt.Fprintf(out, "Hash        %s\n", hash)
-	fmt.Fprintf(out, "Trust       %s\n", trustText(r.Trust))
-	if len(cfg.Errors) > 0 {
-		fmt.Fprintln(out, "Errors (a file with errors is not used)")
-		for _, e := range cfg.Errors {
-			fmt.Fprintf(out, "  %s\n", e.Text)
-		}
-	}
-	if len(cfg.Recognizers) > 0 {
-		fmt.Fprintln(out, "Recognizers (first match wins, in this order, before the built-in table)")
-		w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-		for _, rc := range cfg.Recognizers {
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", rc.Name, strings.Join(rc.Matches, " | "), rc.Kind, rc.Tool, rc.parserText(), rc.where())
-		}
-		_ = w.Flush()
-	}
-	if len(cfg.Reserved) > 0 {
-		fmt.Fprintln(out, "Stored for later, not used yet")
-		for _, s := range cfg.Reserved {
-			name := s.Name
-			if name != "" {
-				name = " " + name
+	} else {
+		cfg := r.Config
+		fmt.Fprintf(out, "Repository  %s\n", r.RepoRoot)
+		if !cfg.Exists || (len(cfg.Files) == 0 && len(cfg.Errors) == 0) {
+			fmt.Fprintf(out, "Config      none (%s does not exist or holds no .kdl files)\n", cfg.ConfigDir)
+		} else {
+			hash := cfg.Hash
+			if len(hash) > 16 {
+				hash = hash[:16]
 			}
-			fmt.Fprintf(out, "  %s%s  %s:%d\n", s.Section, name, s.File, s.Line)
+			fmt.Fprintf(out, "Config      %s (%d files: %s)\n", cfg.ConfigDir, len(cfg.Files), cfg.fileNames())
+			fmt.Fprintf(out, "Hash        %s\n", hash)
+			fmt.Fprintf(out, "Trust       %s\n", trustText(r.Trust))
+			printConfigErrors(out, cfg)
+			if !cfg.Applies && len(cfg.Recognizers) > 0 {
+				fmt.Fprintf(out, "Project recognizers (not applied: %s)\n", r.Trust)
+				printRecognizers(out, cfg.Recognizers)
+			}
+			if len(cfg.Reserved) > 0 {
+				fmt.Fprintln(out, "Stored for later, not used yet")
+				for _, s := range cfg.Reserved {
+					name := s.Name
+					if name != "" {
+						name = " " + name
+					}
+					fmt.Fprintf(out, "  %s%s  %s:%d\n", s.Section, name, s.File, s.Line)
+				}
+			}
 		}
 	}
+	if u := r.User; u != nil && (len(u.Files) > 0 || len(u.Errors) > 0) {
+		fmt.Fprintf(out, "User config %s (%d files: %s)\n", u.ConfigDir, len(u.Files), u.fileNames())
+		printConfigErrors(out, u)
+	}
+	if len(r.Effective) > 0 {
+		fmt.Fprintln(out, "Recognizers in effect (first match wins, in this order, before the built-in table)")
+		printRecognizers(out, r.Effective)
+	}
+}
+
+func printConfigErrors(out io.Writer, c *projectConfigFiles) {
+	if len(c.Errors) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "Errors (a file with errors is not used)")
+	for _, e := range c.Errors {
+		fmt.Fprintf(out, "  %s\n", e.Text)
+	}
+}
+
+func printRecognizers(out io.Writer, list []projectRecognizer) {
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	for _, rc := range list {
+		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", rc.Name, strings.Join(rc.Matches, " | "), rc.Kind, rc.Tool, rc.parserText(), rc.where())
+	}
+	_ = w.Flush()
 }

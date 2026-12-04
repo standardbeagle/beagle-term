@@ -107,3 +107,33 @@ func TestProjectConfig_NoWorkingDirectoryFails(t *testing.T) {
 		t.Errorf("%d %q", code, errOut.String())
 	}
 }
+
+func TestProjectConfig_PrintsTheUsersConfigAndTheOrderRecognizersApplyIn(t *testing.T) {
+	reply := `{"path":"/work/kw","repoRoot":"/work/kw","trust":"trusted",
+ "config":{"configDir":"/work/kw/.beagleterm","exists":true,"files":[{"name":"kw.kdl","bytes":90}],"hash":"ab","trust":"trusted","applies":true,
+   "errors":[],"recognizers":[],"reserved":[]},
+ "user":{"configDir":"/home/me/.beagleterm/config","exists":true,"files":[{"name":"tools.kdl","bytes":60}],"trust":"user","applies":true,
+   "errors":[{"text":"tools.kdl:9: unknown entry \"shel\" in recognizer \"x\""}],"recognizers":[],"reserved":[]},
+ "effective":[
+   {"name":"kw","source":"project","file":"kw.kdl","line":1,"matches":["kw check"],"kind":"test","tool":"kw","parser":{"type":"exec","argv":["kw","beagle-check"]}},
+   {"name":"mk","source":"user","file":"tools.kdl","line":2,"matches":["make * check"],"kind":"build","tool":"mk","parser":{"type":"builtin","families":["generic"]}}]}`
+	c := &fakeCaller{answers: map[string][]string{"project.config": {reply}}}
+	code, out, errOut := runProjectTest(t, c, false, "config")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	for _, want := range []string{
+		"User config /home/me/.beagleterm/config (1 files: tools.kdl)",
+		"tools.kdl:9: unknown entry",
+		"Recognizers in effect (first match wins",
+		"project:kw.kdl:1",
+		"user:tools.kdl:2",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Index(out, "project:kw.kdl:1") > strings.Index(out, "user:tools.kdl:2") {
+		t.Errorf("project recognizers print before the user's:\n%s", out)
+	}
+}

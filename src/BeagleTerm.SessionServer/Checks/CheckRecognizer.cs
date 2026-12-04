@@ -7,18 +7,34 @@ namespace BeagleTerm.SessionServer.Checks;
 ///
 /// <para>
 /// Only the command is read: never the environment, never a file. A wrapper the table does not know
-/// (<c>./build.sh</c>) is not a check; a tool or agent that knows better says so with <c>check.report</c>.
+/// (<c>./build.sh</c>) is not a check; a tool or agent that knows better says so with <c>check.report</c>,
+/// or ships a <c>recognizer</c> in config (docs/features/project-config.md).
+/// </para>
+/// <para>
+/// Precedence, fixed: the CONFIGURED recognizers the caller passes — a trusted project config's, then the
+/// user's, each in file-name then file order (<see cref="Projects.ProjectConfigService.RecognizersFor"/>) —
+/// and the first whose pattern matches wins; only when none does is the built-in table asked.
 /// </para>
 /// </summary>
 internal static class CheckRecognizer
 {
-    /// <summary>What a recognised command is: its kind, the tool named for it, and the output families to parse.</summary>
-    internal sealed record Recognition(string Kind, string Tool, CheckParserFamilies Families);
+    /// <summary>
+    /// What a recognised command is: its kind, the tool named for it, and the output families to parse.
+    /// <see cref="From"/> is the config recognizer that matched (null for the built-in table); its parser
+    /// says whether the output is read as JSON lines or handed to an exec adapter.
+    /// </summary>
+    internal sealed record Recognition(string Kind, string Tool, CheckParserFamilies Families, ConfiguredRecognizer? From = null)
+    {
+        public Projects.RecognizerParser? Parser => From?.Spec.Parser;
+    }
 
     private const int MaxWords = 64;
 
-    /// <summary>A recognition for <paramref name="program"/> + <paramref name="args"/>, or null when it is not a check.</summary>
-    public static Recognition? Recognize(string? program, IReadOnlyList<string>? args)
+    /// <summary>
+    /// A recognition for <paramref name="program"/> + <paramref name="args"/>, or null when it is not a check.
+    /// <paramref name="configured"/> are asked first, in order.
+    /// </summary>
+    public static Recognition? Recognize(string? program, IReadOnlyList<string>? args, IReadOnlyList<ConfiguredRecognizer>? configured = null)
     {
         if (string.IsNullOrWhiteSpace(program)) return null;
         var words = new List<string>(1 + (args?.Count ?? 0));
@@ -30,12 +46,62 @@ internal static class CheckRecognizer
             words.Add(program);
             if (args is not null) words.AddRange(args.Take(MaxWords));
         }
-        return RecognizeWords(words, depth: 0);
+        return (configured is { Count: > 0 } ? MatchConfigured(words, configured) : null) ?? RecognizeWords(words, depth: 0);
     }
 
     /// <summary>A command line as one string (a PowerShell line, a shell line).</summary>
-    public static Recognition? RecognizeLine(string? line)
-        => string.IsNullOrWhiteSpace(line) ? null : RecognizeWords(SplitCommandLine(line), depth: 0);
+    public static Recognition? RecognizeLine(string? line, IReadOnlyList<ConfiguredRecognizer>? configured = null)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return null;
+        var words = SplitCommandLine(line);
+        return (configured is { Count: > 0 } ? MatchConfigured(words, configured) : null) ?? RecognizeWords(words, depth: 0);
+    }
+
+    /// <summary>
+    /// The first configured recognizer one of whose <c>match</c> patterns fits: after leading assignments and
+    /// <c>env</c>/<c>time</c>/<c>nice</c>/<c>sudo</c> (as the table skips them), the program's bare name must be
+    /// one of the first word's alternatives (case ignored), and each further pattern word must equal the next
+    /// non-flag argument in order (<c>*</c>: any). Arguments past the pattern are allowed.
+    /// </summary>
+    internal static Recognition? MatchConfigured(List<string> words, IReadOnlyList<ConfiguredRecognizer> configured)
+    {
+        var i = 0;
+        while (i < words.Count && (IsAssignment(words[i]) || ProgramName(words[i]) is "env" or "time" or "nice" or "sudo"))
+            i++;
+        if (i >= words.Count) return null;
+        var prog = ProgramName(words[i]);
+        var positional = words.Skip(i + 1).Where(w => !w.StartsWith('-')).ToList();
+        foreach (var c in configured)
+            foreach (var pattern in c.Spec.Matches)
+                if (Fits(pattern, prog, positional))
+                    return new Recognition(c.Spec.Kind, c.Spec.Tool, FamiliesOf(c.Spec.Parser), c);
+        return null;
+    }
+
+    private static bool Fits(IReadOnlyList<string> pattern, string prog, List<string> positional)
+    {
+        if (!pattern[0].Split('|').Any(alt => string.Equals(alt, prog, StringComparison.OrdinalIgnoreCase))) return false;
+        if (positional.Count < pattern.Count - 1) return false;
+        for (var k = 1; k < pattern.Count; k++)
+        {
+            var word = positional[k - 1];
+            if (pattern[k] != "*" && !pattern[k].Split('|').Contains(word, StringComparer.Ordinal)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// The output families a config parser reads while the command runs: a built-in parser's own; none for
+    /// json-lines (its field map reads the lines); the generic file:line shapes for an exec adapter, so the chip
+    /// has something before the adapter's record replaces it at the end.
+    /// </summary>
+    private static CheckParserFamilies FamiliesOf(Projects.RecognizerParser parser) => parser.Type switch
+    {
+        Projects.RecognizerParser.Builtin => parser.Families.Aggregate(CheckParserFamilies.None,
+            (acc, name) => acc | (Projects.ProjectConfigParser.FamilyNames.TryGetValue(name, out var f) ? f : CheckParserFamilies.None)),
+        Projects.RecognizerParser.Exec => CheckParserFamilies.Generic,
+        _ => CheckParserFamilies.None,
+    };
 
     private static Recognition? RecognizeWords(List<string> words, int depth)
     {
@@ -226,3 +292,11 @@ internal static class CheckRecognizer
         return words;
     }
 }
+
+/// <summary>
+/// A recognizer from config and where it came from: <see cref="Source"/> is <c>project</c> (a trusted
+/// <c>&lt;repo&gt;/.beagleterm</c>) or <c>user</c>; <see cref="BaseDirectory"/> is what a relative exec adapter
+/// path is taken against (the repository root, or the user's config directory).
+/// </summary>
+internal sealed record ConfiguredRecognizer(Projects.RecognizerSpec Spec, string Source, string BaseDirectory);
+
