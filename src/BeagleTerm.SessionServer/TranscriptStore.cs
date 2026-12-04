@@ -202,7 +202,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         _maxFileBytes = maxFileBytes ?? MaxFileBytes;
         _maxQueuedAppendBytes = maxQueuedAppendBytes ?? MaxQueuedAppendBytes;
         _maxQueuedControlBytes = maxQueuedControlBytes ?? MaxQueuedControlBytes;
-        _openRead = openRead ?? (path => File.OpenRead(path));
+        _openRead = openRead ?? SharedFile.OpenRead;
         _maxTrackedSizes = Math.Max(1, maxTrackedSizes);
         _queue = Channel.CreateBounded<Op>(new BoundedChannelOptions(queueCapacity)
         {
@@ -825,7 +825,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
                     size = SizeOf(append.Path);
                     if (size < 0) return;
                 }
-                using (var fs = new FileStream(append.Path, FileMode.Append, FileAccess.Write, FileShare.Read))
+                using (var fs = SharedFile.OpenAppend(append.Path))
                     fs.Write(bytes);
                 TrackSize(append.Path, size + bytes.Length);
                 break;
@@ -952,7 +952,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
             if (archived) fs.Flush(flushToDisk: true);
             written = fs.Length;
         }
-        File.Move(temp, path, overwrite: true);
+        SharedFile.Replace(temp, path);
         RestrictMode(path);
         TrackSize(path, written);
     }
@@ -967,7 +967,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private static void AppendToArchive(string archivePath, string header, IReadOnlyList<string> escapedLines)
     {
         var created = !File.Exists(archivePath);
-        using var fs = new FileStream(archivePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+        using var fs = SharedFile.Retry(() => new FileStream(archivePath, FileMode.OpenOrCreate, FileAccess.ReadWrite,
+            FileShare.Read | FileShare.Delete));
         if (created) RestrictMode(archivePath);
         var original = fs.Length;
         try
@@ -1043,7 +1044,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     private static void DeleteIfPresent(string path)
     {
-        try { File.Delete(path); }
+        try { SharedFile.Delete(path); }
         catch (DirectoryNotFoundException) { }
         catch (FileNotFoundException) { }
     }
