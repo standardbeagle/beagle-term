@@ -31,6 +31,7 @@ Producers emit where the fact is already known; none of them polls for it:
 | `process.notify` | the activity tick; `RetireExited` for a program's last words | `title`, `body` |
 | `process.exited` | `ProcessRpcHandler.OnProcessExited` | `exitCode`, `endedWithParent` (only when the daemon ended it with its parent) |
 | `message.received` | `MessageRpcHandler.HandleSend`, about the recipient | `messageId`, `thread`, `from`, `mode`, never the text |
+| `message.typed` | `MessageRpcHandler`, once for every `--when-ready` typed message, when its outcome is known; about the recipient | `messageId`, `from`, `outcome` (`typed`, `not-submitted`, `timed-out`, `exited`, `draft-present`, `held`, `user-held`, `user-declined`, `user-no-answer`, `no-terminal`, `queue-full`, `failed`), `state`, `queued` (the sender was answered "queued" first), `waitedMs`, `enterPresses`, `submitted` — never the text |
 | `operation.finished` | `OperationRpcHandler.PushFinished` | `operationId`, `state`, `exitCode` |
 | `desktop.changed` | `DesktopChangeFeed.Publish` | `op`, `rev` |
 | `pane.opened` / `pane.closed` | `PaneRegistry.Changed` | `window`, `title` |

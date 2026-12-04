@@ -141,3 +141,20 @@ func TestMessageSendToolPassesNoPing(t *testing.T) {
 		t.Fatalf("params %v", p)
 	}
 }
+
+// when_ready makes it a typed message the daemon holds until the target is ready; timeout_seconds bounds it.
+func TestMessageSendToolPassesWhenReady(t *testing.T) {
+	sock, seen := msgDaemon(t)
+	runMCP(t, sock, call(1, "message_send", `{"to":"%3","text":"next","when_ready":true,"timeout_seconds":120}`))
+	if p := seen("msg.send"); p["mode"] != "typed" || p["whenReady"] != true || p["timeoutMs"] != float64(120000) {
+		t.Fatalf("params %v", p)
+	}
+	r := runMCP(t, sock, call(2, "message_send", `{"to":"%3","text":"x","when_ready":true,"interrupt":true}`))
+	if _, isErr := toolText(t, r["2"]); !isErr {
+		t.Fatal("when_ready with interrupt must be refused")
+	}
+	r = runMCP(t, sock, call(3, "message_send", `{"to":"%3","text":"x","timeout_seconds":5}`))
+	if _, isErr := toolText(t, r["3"]); !isErr {
+		t.Fatal("timeout_seconds without when_ready must be refused")
+	}
+}

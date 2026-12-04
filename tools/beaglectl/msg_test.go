@@ -382,3 +382,72 @@ func TestMsgSendNoPingAsksTheDaemonNotToAnnounceIt(t *testing.T) {
 		t.Fatalf("params %v", p)
 	}
 }
+
+// --when-ready asks the daemon to hold a typed line until the target is ready; it implies --typed and
+// carries --timeout as milliseconds. A queued answer is success, not a refusal.
+func TestMsgSendWhenReadyIsTypedWithATimeout_AndQueuedIsSuccess(t *testing.T) {
+	f := newMsgFake()
+	f.send = func(int, map[string]any) (any, error) {
+		return msgSendReply{MessageID: "m4", Results: []msgDelivery{
+			{Address: "%2", Mode: "typed", Reason: "queued", State: "working", Queued: true, TimeoutMs: 600000},
+		}}, nil
+	}
+	code, out, errOut := runMsgT(t, f, "send", "%2", "next", "task", "--when-ready", "--timeout", "10m")
+	if code != 0 || !strings.Contains(out, "m4 -> %2 queued: typed when it is idle or waiting on input (up to 10m0s)") {
+		t.Fatalf("code %d out %q err %q", code, out, errOut)
+	}
+	if p := f.sends[0]; p["mode"] != "typed" || p["whenReady"] != true || p["timeoutMs"] != float64(600000) || p["text"] != "next task" {
+		t.Fatalf("params %v", p)
+	}
+	if code, _, _ := runMsgT(t, f, "send", "%2", "x", "--when-ready", "--json"); code != 0 {
+		t.Fatalf("json: a queued delivery must exit 0, got %d", code)
+	}
+	if p := f.sends[1]; p["timeoutMs"] != nil {
+		t.Fatalf("no --timeout: the daemon's default, got %v", p)
+	}
+	if code, _, _ := runMsgT(t, f, "send", "%2", "x", "--when-ready", "--timeout", "90"); code != 0 || f.sends[2]["timeoutMs"] != float64(90000) {
+		t.Fatalf("plain seconds: %v", f.sends[2])
+	}
+}
+
+func TestMsgSendWhenReadyRefusesInterruptAndAStrayTimeout(t *testing.T) {
+	f := newMsgFake()
+	for _, args := range [][]string{
+		{"%2", "x", "--when-ready", "--interrupt"},
+		{"%2", "x", "--typed", "--timeout", "5m"},
+		{"%2", "x", "--when-ready", "--timeout", "soon"},
+		{"%2", "x", "--when-ready", "--timeout", "0"},
+	} {
+		if code, _, errOut := runMsgT(t, f, "send", args...); code != 1 || errOut == "" {
+			t.Errorf("%v: code %d err %q", args, code, errOut)
+		}
+	}
+	if len(f.sends) != 0 {
+		t.Fatalf("nothing should have been sent: %v", f.sends)
+	}
+}
+
+func TestMsgSendWordsEachWhenReadyOutcome(t *testing.T) {
+	yes := true
+	var out, errOut bytes.Buffer
+	ok := printDeliveries(&out, &errOut, &msgSendReply{MessageID: "m5", Results: []msgDelivery{
+		{Address: "%1", Delivered: true, Mode: "typed", EnterPresses: 2, Submitted: &yes},
+		{Address: "%2", Delivered: true, Mode: "typed", EnterPresses: 1},
+		{Address: "%3", Mode: "typed", Reason: "not-submitted", EnterPresses: 4},
+		{Address: "%4", Mode: "typed", Reason: "timed-out", State: "working"},
+		{Address: "%5", Mode: "typed", Reason: "queue-full"},
+	}})
+	if ok {
+		t.Fatal("refused recipients must fail the send")
+	}
+	for _, want := range []string{"m5 -> %1 (typed) [submitted after 2 Enter presses]", "m5 -> %2 (typed) [submitted unconfirmed"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out.String())
+		}
+	}
+	for _, want := range []string{"still in its input box after 4 Enter presses", "not idle or waiting on input in time (last working)", "too many messages already waiting"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, errOut.String())
+		}
+	}
+}

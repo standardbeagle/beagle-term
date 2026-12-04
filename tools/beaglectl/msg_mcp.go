@@ -54,18 +54,26 @@ func messagingMCPTools() []mcpTool {
 				"unique name. Reply with reply_to (to may then be omitted: it goes to the original sender). " +
 				"Each recipient's result says delivered or why not. A mailbox message to an agent that is idle at its prompt " +
 				"(or becomes idle) makes the daemon type one line `[beagleterm] 1 unread message from … : read it with message_read` " +
-				"into its terminal, once per batch; no_ping=true leaves the message unannounced.",
+				"into its terminal, once per batch; no_ping=true leaves the message unannounced. " +
+				"when_ready=true (typed) has the session server hold the line until the target is next idle or needs-input " +
+				"with no unsent text of the user's, then type it and confirm its Enter (pressed again while the agent's input " +
+				"box still holds it): the result is delivered when that happened at once, or queued=true (reason \"queued\") " +
+				"when it has to wait — it survives you disconnecting, and its outcome comes later as a message.typed event " +
+				"and, unless it was typed, a note in your mailbox (timed-out, exited, draft-present, not-submitted, held, " +
+				"user-held, ...). Every typed rule applies again at the moment it is typed.",
 			InputSchema: schema(map[string]map[string]any{
-				"to":        str("%N | processId | @N | * | a unique name. Omit only with reply_to."),
-				"text":      str("The message. Typed messages are made single-line, control characters removed."),
-				"mode":      map[string]any{"type": "string", "enum": []string{"mailbox", "typed"}, "description": "mailbox (default) or typed."},
-				"reply_to":  str("The messageId you are answering; joins its thread."),
-				"thread":    str("An explicit thread id."),
-				"interrupt": flag("typed only: type even while the target is working."),
-				"force":     str("typed only: the holder id a refusal named, to type into a terminal another agent holds; or \"user\" to ask the user in the window."),
-				"submit":    flag("typed only: press Enter after the text (default true)."),
-				"no_ping":   flag("mailbox only: do not have the daemon tell an idle recipient agent it has mail."),
-				"as":        asProp,
+				"to":              str("%N | processId | @N | * | a unique name. Omit only with reply_to."),
+				"text":            str("The message. Typed messages are made single-line, control characters removed."),
+				"mode":            map[string]any{"type": "string", "enum": []string{"mailbox", "typed"}, "description": "mailbox (default) or typed."},
+				"reply_to":        str("The messageId you are answering; joins its thread."),
+				"thread":          str("An explicit thread id."),
+				"interrupt":       flag("typed only: type even while the target is working."),
+				"force":           str("typed only: the holder id a refusal named, to type into a terminal another agent holds; or \"user\" to ask the user in the window."),
+				"submit":          flag("typed only: press Enter after the text (default true)."),
+				"when_ready":      flag("typed: hold it until the target is idle or needs-input, then type it, its Enter confirmed (cannot be combined with interrupt)."),
+				"timeout_seconds": map[string]any{"type": "number", "description": "when_ready only: how long it may be held (default 1800, at most 86400)."},
+				"no_ping":         flag("mailbox only: do not have the daemon tell an idle recipient agent it has mail."),
+				"as":              asProp,
 			}, "text"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				text, err := requireStr(a, "text")
@@ -91,6 +99,20 @@ func messagingMCPTools() []mcpTool {
 				}
 				if boolArg(a, "no_ping") {
 					params["noPing"] = true
+				}
+				if boolArg(a, "when_ready") {
+					if boolArg(a, "interrupt") {
+						return "", errors.New("when_ready waits for the target to be ready; interrupt types now: pick one")
+					}
+					params["mode"] = "typed"
+					params["whenReady"] = true
+					if secs := numArg(a, "timeout_seconds", 0); secs < 0 {
+						return "", errors.New("timeout_seconds must be positive")
+					} else if secs > 0 {
+						params["timeoutMs"] = int64(secs * 1000)
+					}
+				} else if _, ok := a["timeout_seconds"]; ok {
+					return "", errors.New("timeout_seconds is for when_ready")
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
 					reply, err := sendMessage(c, params)

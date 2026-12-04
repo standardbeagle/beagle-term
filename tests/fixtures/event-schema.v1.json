@@ -18,7 +18,7 @@
     },
     "type": {
       "enum": ["process.started", "process.state", "process.exited", "process.turnEnded", "process.notify",
-               "message.received", "operation.finished", "desktop.changed", "pane.opened", "pane.closed",
+               "message.received", "message.typed", "operation.finished", "desktop.changed", "pane.opened", "pane.closed",
                "fleet.queued", "fleet.leased", "fleet.released", "check.started", "check.updated", "check.finished",
                "fleet.waiting", "fleet.admitted", "fleet.ended", "fleet.cancelled", "fleet.overuse", "custom"]
     },
@@ -58,6 +58,13 @@
     "message.received": { "type": "object", "required": ["messageId"], "properties": {
       "messageId": { "type": "string" }, "thread": { "type": ["string", "null"] },
       "from": { "type": ["string", "null"] }, "mode": { "type": ["string", "null"] } } },
+    "message.typed": { "type": "object", "required": ["messageId", "outcome", "queued", "waitedMs"], "properties": {
+      "messageId": { "type": "string" }, "from": { "type": ["string", "null"] },
+      "outcome": { "enum": ["typed", "not-submitted", "timed-out", "exited", "draft-present", "held", "user-held",
+                            "user-declined", "user-no-answer", "no-terminal", "busy", "queue-full", "failed"] },
+      "state": { "type": ["string", "null"] }, "queued": { "type": "boolean" },
+      "waitedMs": { "type": "integer", "minimum": 0 }, "enterPresses": { "type": ["integer", "null"] },
+      "submitted": { "type": ["boolean", "null"] } } },
     "operation.finished": { "type": "object", "required": ["operationId", "state"], "properties": {
       "operationId": { "type": "string" }, "state": { "type": "string" }, "exitCode": { "type": ["integer", "null"] } } },
     "desktop.changed": { "type": "object", "required": ["op", "rev"], "properties": {
