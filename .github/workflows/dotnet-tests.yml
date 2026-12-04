@@ -45,11 +45,18 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A newer push to the same pull request or branch makes this run's result moot: cancel it rather
+  # than spend a Windows runner on it (merging five PRs used to queue fifteen Windows jobs, of which
+  # only the last three meant anything). A manual dispatch is its own group and is never cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
-    # A hang ceiling, not a speed limit: the suite takes ~10 minutes on an idle runner.
+    # A hang ceiling, not a speed limit: gate plus suite take ~10 minutes on an idle runner.
     timeout-minutes: 60
 
     steps:
@@ -101,12 +108,30 @@ jobs:
           New-Item -ItemType Directory -Force test-results/runs | Out-Null
           Start-Process pwsh -ArgumentList '-NoProfile','-File','scripts/test-resources.ps1','-RunId',$id,'-RootAncestorName','Runner.Worker','-StopFile',"$env:RUNNER_TEMP/stop-sampler" -WindowStyle Hidden
 
-      - name: Run tests
+      # ONE Windows job runs the whole suite, gate first. The gate used to be its own job in
+      # fast-checks.yml: every push then built the solution twice, ran the gate's tests twice, and
+      # paid setup twice, and the full suite ran on even when the gate had failed (54 times in 11
+      # days, 14 runner-hours). Windows runners are the CI bottleneck, so the fast tier now costs
+      # one step here and the rest of the suite runs only after the gate passes.
+      # The gate filter is the `tman gate` alias's (.tman.kdl): change both together. The second
+      # step's filter is exactly the rest of `tman test` (its complement within Category!=Live&Perf).
+      - name: Run fast gate
         run: >
           dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
           -c Debug
           -p:SkipFrontend=true
-          --filter "Category!=Live&Category!=Perf"
+          --filter "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Copilot.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
+          --blame-hang-timeout 4m --blame-hang-dump-type none
+          --logger "trx;LogFileName=gate-results.trx"
+          --results-directory ${{ github.workspace }}/test-results
+
+      - name: Run the rest of the suite
+        run: >
+          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
+          -c Debug
+          --no-build
+          -p:SkipFrontend=true
+          --filter "(Category!=Live&Category!=Perf)&(Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Copilot.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory)"
           --blame-hang-timeout 4m --blame-hang-dump-type none
           --logger "trx;LogFileName=test-results.trx"
           --results-directory ${{ github.workspace }}/test-results

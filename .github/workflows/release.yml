@@ -83,7 +83,7 @@ jobs:
           "channel=$channel"  >> $env:GITHUB_OUTPUT
           "prerelease=$($version -match '-')".ToLower() >> $env:GITHUB_OUTPUT
 
-      # Tag a commit whose Fast Checks are green: this job packages and ships, it does not re-run the gate.
+      # Tag a commit whose .NET Tests (gate + suite) and Fast Checks are green: this job packages and ships, it does not re-run them.
       - name: Refuse a tag whose commit is not on main
         shell: pwsh
         run: |
