@@ -1,5 +1,6 @@
 using Xunit;
 using BeagleTerm.PowerShell.Data;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.PowerShell.Data;
 
@@ -9,7 +10,7 @@ namespace BeagleTerm.Tests.PowerShell.Data;
 [Trait("Category", "Data")]
 public class DbServiceBoundsTests
 {
-    private static readonly TimeSpan TestBound = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan TestBound = TestTimeouts.Hang;
 
     private const string EndlessRows =
         "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c";

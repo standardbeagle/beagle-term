@@ -244,6 +244,14 @@ still write the record. Every run, green included, also appends to `test-results
 its commit and dirty flag: a flake is a test that failed and passed on the same clean commit, and
 the passing half used to leave no trace.
 
+**A time limit decides nothing.** A test waits for an outcome bounded by `TestTimeouts.Hang` (2m, so
+a missed message fails instead of hanging), drives a fake clock when it is about time, and reports a
+duration it cares about through `PerfBudget` (vitest: `perfBudget`), which records an overrun in
+`test-results/perf-budgets.jsonl` and a CI `::warning::` and never fails the test. `tman budgets`
+ranks overruns by how many runs and machines saw them: repeated across machines is slow code, once is
+load. Hygiene rule R8 refuses a short literal limit in a wait or assertion
+(`.claude/rules/test-hygiene.md`).
+
 **The fast gate excludes whole namespaces** (`.Integration.`, `.SessionServer.`, `.Copilot.`,
 `.Acp.`, `.PowerShell.Git.`) and the `Integration` category. Note that the daemon tests under
 `tests/BeagleTerm.Tests/SessionServer/` are in namespace `BeagleTerm.Tests.Sessions`, so the

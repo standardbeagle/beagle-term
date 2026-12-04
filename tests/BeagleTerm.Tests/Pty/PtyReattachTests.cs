@@ -6,6 +6,7 @@ using BeagleTerm.Pty;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -171,7 +172,7 @@ public sealed class PtyReattachTests : IDisposable
         // into permanent silence.
         bridge.RaiseOutput("s1", "hello");
         var buffer = new byte[16];
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts = TestTimeouts.HangToken();
         var read = await transport.ReaderStream.ReadAsync(buffer, cts.Token);
         Assert.Equal("hello", Encoding.UTF8.GetString(buffer, 0, read));
 

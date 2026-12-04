@@ -5,6 +5,8 @@
 #   pwsh scripts/test-timings.ps1                 # latest gate + latest vitest + E2E by spec
 #   pwsh scripts/test-timings.ps1 -Label testf    # latest run with that label
 #   pwsh scripts/test-timings.ps1 -Top 25
+#
+# It ends with the perf budgets that were exceeded (scripts/perf-budgets.ps1).
 param(
     [string]$Label,
     [int]$Top = 15
@@ -66,3 +68,7 @@ if (-not $Label -and (Test-Path $e2e)) {
         Write-Host ("    {0,8:n1}s  {1} > {2} [{3}]" -f ($_.durationMs / 1000), $_.file, $_.title, $_.status)
     }
 }
+
+# Budgets the tests report instead of failing on (scripts/perf-budgets.ps1): which ones keep being
+# exceeded, on how many runs and machines.
+if (-not $Label) { & (Join-Path $PSScriptRoot 'perf-budgets.ps1') -Top $Top }

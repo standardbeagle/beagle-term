@@ -1,6 +1,7 @@
 using System.Net;
 using BeagleTerm.PowerShell.Network;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.PowerShell.Network;
 
@@ -25,12 +26,12 @@ public sealed class TraceRouteNameResolutionTests
         async Task<IPHostEntry> Resolve(IPAddress address)
         {
             if (Interlocked.Increment(ref started) == 3) allStarted.TrySetResult();
-            await allStarted.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await allStarted.Task.WaitAsync(TestTimeouts.Hang);
             return new IPHostEntry { HostName = $"host-{address}" };
         }
 
-        var names = await NetworkService.ResolveHopNamesAsync([A, B, C], TimeSpan.FromSeconds(20), Resolve,
-            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(60));
+        var names = await NetworkService.ResolveHopNamesAsync([A, B, C], TestTimeouts.Hang, Resolve,
+            CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(["host-10.0.0.1", "host-10.0.0.2", "host-10.0.0.3"], names);
     }
@@ -44,7 +45,7 @@ public sealed class TraceRouteNameResolutionTests
             : Task.FromResult(new IPHostEntry { HostName = $"host-{address}" });
 
         var names = await NetworkService.ResolveHopNamesAsync([A, B, C], TimeSpan.FromMilliseconds(200), Resolve,
-            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+            CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(["host-10.0.0.1", null, "host-10.0.0.3"], names);
     }
@@ -61,8 +62,8 @@ public sealed class TraceRouteNameResolutionTests
             return Task.FromResult(new IPHostEntry { HostName = address.Equals(B) ? address.ToString() : "gw" });
         }
 
-        var names = await NetworkService.ResolveHopNamesAsync([A, null, B, A, C], TimeSpan.FromSeconds(5), Resolve,
-            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+        var names = await NetworkService.ResolveHopNamesAsync([A, null, B, A, C], TestTimeouts.Hang, Resolve,
+            CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(["gw", null, null, "gw", null], names);
         Assert.Equal(3, calls);
@@ -77,6 +78,6 @@ public sealed class TraceRouteNameResolutionTests
 
         cts.Cancel();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => resolving.WaitAsync(TimeSpan.FromSeconds(30)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => resolving.WaitAsync(TestTimeouts.Hang));
     }
 }

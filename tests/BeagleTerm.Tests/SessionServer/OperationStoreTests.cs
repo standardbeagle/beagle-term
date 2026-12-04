@@ -1,6 +1,7 @@
 using BeagleTerm.SessionServer;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Operations;
 
@@ -11,7 +12,7 @@ namespace BeagleTerm.Tests.Operations;
 /// </summary>
 public class OperationStoreTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 10, 22, 12, 0, 0, TimeSpan.Zero));
 

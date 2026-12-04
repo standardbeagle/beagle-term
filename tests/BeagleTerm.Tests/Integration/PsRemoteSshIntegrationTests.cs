@@ -7,6 +7,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.PsRemote;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -63,7 +64,7 @@ public sealed class PsRemoteSshIntegrationTests : IDisposable
     {
         Skip.IfNot(SshFixture.IsReachable(FixturePort), "SSH fixture not reachable — run tests/playwright/fixtures/ssh/setup.sh");
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var cts = TestTimeouts.HangToken();
         var channel = await PsRemoteChannel.OpenAsync(Config(), null, "it-objects", null, cts.Token);
         using var sm = new SessionManagerInstance(Guid.NewGuid().ToString("N"), "client-1", channel, Config().Uri!);
 

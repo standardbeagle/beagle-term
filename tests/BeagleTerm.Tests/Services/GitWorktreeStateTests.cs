@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using BeagleTerm.PowerShell.Git;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Services;
 
@@ -148,7 +149,7 @@ public sealed class GitWorktreeStateTests : IDisposable
         // Read both streams concurrently: an unread redirected pipe can fill and stall git.
         var stdout = process!.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
-        if (!process.WaitForExit(60_000))
+        if (!process.WaitForExit(TestTimeouts.Hang))
         {
             try { process.Kill(entireProcessTree: true); } catch { /* already gone */ }
             throw new TimeoutException("git did not exit within 60s");

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -43,9 +44,9 @@ public class WslProcessCancellationTests
         return Process.Start(psi)!;
     }
 
-    private static async Task<bool> WaitForExitAsync(Process process, int ms)
+    private static async Task<bool> WaitForExitAsync(Process process)
     {
-        using var cts = new CancellationTokenSource(ms);
+        using var cts = TestTimeouts.HangToken();
         try
         {
             await process.WaitForExitAsync(cts.Token);
@@ -76,7 +77,7 @@ public class WslProcessCancellationTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
 
         // The point of the fix: the child is gone, not merely un-awaited.
-        Assert.True(await WaitForExitAsync(process, 5_000), "the wsl.exe child was orphaned");
+        Assert.True(await WaitForExitAsync(process), "the wsl.exe child was orphaned");
     }
 
     [Fact]
@@ -96,6 +97,6 @@ public class WslProcessCancellationTests
                 }));
 
         Assert.Contains("probe", ex.Message);
-        Assert.True(await WaitForExitAsync(process, 5_000), "the wsl.exe child was orphaned");
+        Assert.True(await WaitForExitAsync(process), "the wsl.exe child was orphaned");
     }
 }

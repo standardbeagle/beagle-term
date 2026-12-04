@@ -1,6 +1,7 @@
 using System.Reflection;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -364,7 +365,7 @@ public class RemoteConnectionManagerLifetimeTests
         var cts = manager.NewLoopCts("host");
         var loop = manager.RunLoopAsync("host", cts);
         cts.Cancel();
-        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+        await loop.WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(0, Volatile.Read(ref failed));
     }
@@ -386,7 +387,7 @@ public class RemoteConnectionManagerLifetimeTests
         var cts = manager.NewLoopCts("host");
         var loop = manager.RunLoopAsync("host", cts);
         cts.Cancel();
-        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+        await loop.WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(1, Volatile.Read(ref failed));
         // A plain cancel IS reported as a failure, in full: state, transport extra, bridge event.
@@ -414,7 +415,7 @@ public class RemoteConnectionManagerLifetimeTests
         var cts = manager.NewLoopCts("host");
         var loop = manager.RunLoopAsync("host", cts);
         cts.Cancel();
-        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+        await loop.WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(1, Volatile.Read(ref released));
         Assert.IsType<ReconnectAbandonedException>(cause);
@@ -432,7 +433,7 @@ public class RemoteConnectionManagerLifetimeTests
 
         var loop = manager.RunLoopAsync("host", manager.NewLoopCts("host"));
         manager.Dispose();
-        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+        await loop.WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(0, Volatile.Read(ref failed));
         Assert.False(manager.Raised(ConnectionStateKind.Failed));
@@ -456,7 +457,7 @@ public class RemoteConnectionManagerLifetimeTests
         var loop = manager.LoopFor("distro");
         Assert.NotNull(loop);
         manager.Disconnect("distro");
-        await loop!.WaitAsync(TimeSpan.FromSeconds(10));
+        await loop!.WaitAsync(TestTimeouts.Hang);
 
         var states = manager.StatesSoFar();
         Assert.DoesNotContain(ConnectionStateKind.Connected, states);
@@ -483,11 +484,11 @@ public class RemoteConnectionManagerLifetimeTests
         Assert.NotNull(first);
         Assert.NotNull(second);
         Assert.NotSame(first, second);
-        await first!.WaitAsync(TimeSpan.FromSeconds(10)); // superseded: ends, silently
+        await first!.WaitAsync(TestTimeouts.Hang); // superseded: ends, silently
         Assert.Equal(0, Volatile.Read(ref failed));
 
         manager.CancelReconnect("distro");
-        await second!.WaitAsync(TimeSpan.FromSeconds(10));
+        await second!.WaitAsync(TestTimeouts.Hang);
         Assert.Equal(1, Volatile.Read(ref failed));
         Assert.Null(manager.LoopFor("distro"));
     }
@@ -514,7 +515,7 @@ public class RemoteConnectionManagerLifetimeTests
         manager.ClearStates();
 
         connection.DeclareDeadByWatchdog();
-        await manager.LoopFor("distro")!.WaitAsync(TimeSpan.FromSeconds(10));
+        await manager.LoopFor("distro")!.WaitAsync(TestTimeouts.Hang);
 
         var states = manager.StatesSoFar();
         Assert.DoesNotContain(ConnectionStateKind.Connected, states);
@@ -538,7 +539,7 @@ public class RemoteConnectionManagerLifetimeTests
         ISessionBridge? announced = null;
         manager.BridgeReconnected += (_, e) => announced = e.NewBridge;
 
-        var fresh = await ((ISessionBridgeManager)manager).ReplaceBridgeAsync(config).WaitAsync(TimeSpan.FromSeconds(10));
+        var fresh = await ((ISessionBridgeManager)manager).ReplaceBridgeAsync(config).WaitAsync(TestTimeouts.Hang);
 
         Assert.NotSame(old, fresh);
         Assert.Equal(1, Volatile.Read(ref told));
@@ -561,7 +562,7 @@ public class RemoteConnectionManagerLifetimeTests
         manager.Bootstrap = _ => Task.FromException(new IOException("daemon would not start"));
 
         await Assert.ThrowsAnyAsync<Exception>(() =>
-            ((ISessionBridgeManager)manager).ReplaceBridgeAsync(config).WaitAsync(TimeSpan.FromSeconds(10)));
+            ((ISessionBridgeManager)manager).ReplaceBridgeAsync(config).WaitAsync(TestTimeouts.Hang));
 
         Assert.NotNull(manager.LoopFor("distro"));
     }
@@ -570,7 +571,7 @@ public class RemoteConnectionManagerLifetimeTests
 
     private static async Task<bool> EventuallyAsync(Func<bool> condition)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (!condition())
         {
             if (DateTime.UtcNow > deadline) return false;
@@ -640,17 +641,17 @@ public class RemoteConnectionManagerLifetimeTests
             Bootstrap = async _ =>
             {
                 bootstrapStarted.TrySetResult();
-                await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await release.Task.WaitAsync(TestTimeouts.Hang);
             }
         };
         using var _ = manager;
 
         var connect = manager.GetOrCreateAsync(new FakeConfig("distro"));
-        await bootstrapStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await bootstrapStarted.Task.WaitAsync(TestTimeouts.Hang);
         manager.Disconnect("distro");
         release.TrySetResult(); // the bootstrap itself ignores the token: only the publish step can stop it
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connect.WaitAsync(TimeSpan.FromSeconds(10)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connect.WaitAsync(TestTimeouts.Hang));
         Assert.False(manager.Holds("distro", Assert.Single(manager.Built)));
     }
 
@@ -668,7 +669,7 @@ public class RemoteConnectionManagerLifetimeTests
         };
 
         var result = await manager.RunOneReconnectAttemptForTestAsync(
-            "distro", new FakeConfig("distro"), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+            "distro", new FakeConfig("distro"), CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
         Assert.Null(result); // the loop tries again rather than announcing a dead connection
         Assert.False(manager.Holds("distro", Assert.Single(manager.Built)));
@@ -686,7 +687,7 @@ public class RemoteConnectionManagerLifetimeTests
         var reconnected = new List<ISessionBridge>();
         manager.BridgeReconnected += (_, e) => { lock (reconnected) reconnected.Add(e.NewBridge); };
 
-        await manager.RunLoopAsync("host", manager.NewLoopCts("host")).WaitAsync(TimeSpan.FromSeconds(30));
+        await manager.RunLoopAsync("host", manager.NewLoopCts("host")).WaitAsync(TestTimeouts.Hang);
 
         lock (reconnected) Assert.Same(live, Assert.Single(reconnected));
     }
@@ -706,7 +707,7 @@ public class RemoteConnectionManagerLifetimeTests
 
         ((ISessionBridgeManager)manager).CancelReconnect("distro");
 
-        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+        await loop.WaitAsync(TestTimeouts.Hang);
         // A user's "cancel reconnect" has no successor: the failure is reported in full.
         Assert.True(manager.Raised(ConnectionStateKind.Failed));
         Assert.NotNull(cause);
@@ -723,7 +724,7 @@ public class RemoteConnectionManagerLifetimeTests
 
         ((ISessionBridgeManager)manager).Disconnect("distro");
 
-        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+        await loop.WaitAsync(TestTimeouts.Hang);
         Assert.IsType<ReconnectAbandonedException>(cause);
         Assert.False(manager.Raised(ConnectionStateKind.Failed));
         Assert.True(manager.Raised(ConnectionStateKind.Disconnected));
@@ -754,22 +755,22 @@ public class RemoteConnectionManagerLifetimeTests
             Bootstrap = async _ =>
             {
                 started.TrySetResult();
-                await release.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                await release.Task.WaitAsync(TestTimeouts.Hang);
             }
         };
 
         var first = manager.GetOrCreateAsync(new FakeConfig("distro"));
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await started.Task.WaitAsync(TestTimeouts.Hang);
         var queued = manager.GetOrCreateAsync(new FakeConfig("distro"));
 
         Assert.True(manager.CancelConnect("distro"));
 
         // The queued one ends while the first is still holding the lock.
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued.WaitAsync(TimeSpan.FromSeconds(10)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued.WaitAsync(TestTimeouts.Hang));
         Assert.False(first.IsCompleted);
 
         release.TrySetResult();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(TimeSpan.FromSeconds(10)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(TestTimeouts.Hang));
         Assert.Single(manager.Built); // the queued connect never built anything
     }
 
@@ -792,7 +793,7 @@ public class RemoteConnectionManagerLifetimeTests
 
     private static async Task UntilAsync(Func<bool> condition)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cts = TestTimeouts.HangToken();
         while (!condition()) await Task.Delay(5, cts.Token);
     }
 
@@ -818,11 +819,11 @@ public class RemoteConnectionManagerLifetimeTests
         await UntilAsync(() => manager.Raised(ConnectionStateKind.Reconnecting));
         var loop = manager.LoopFor("host")!;   // the loop unpublishes itself when it ends
 
-        var joined = await manager.GetOrCreateAsync(new FakeConfig("host")).WaitAsync(TimeSpan.FromSeconds(10));
+        var joined = await manager.GetOrCreateAsync(new FakeConfig("host")).WaitAsync(TestTimeouts.Hang);
 
         Assert.Same(published, joined);
         Assert.Equal(0, boots);
-        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+        await loop.WaitAsync(TestTimeouts.Hang);
         Assert.True(manager.Raised(ConnectionStateKind.Connected));
     }
 
@@ -840,7 +841,7 @@ public class RemoteConnectionManagerLifetimeTests
         await UntilAsync(() => manager.Raised(ConnectionStateKind.Reconnecting));
 
         var ex = await Assert.ThrowsAsync<IOException>(
-            () => manager.GetOrCreateAsync(new FakeConfig("host")).WaitAsync(TimeSpan.FromSeconds(10)));
+            () => manager.GetOrCreateAsync(new FakeConfig("host")).WaitAsync(TestTimeouts.Hang));
 
         Assert.Contains("reconnecting", ex.Message);
         Assert.Equal(0, boots);
@@ -855,7 +856,7 @@ public class RemoteConnectionManagerLifetimeTests
         var boots = 0;
         manager.Bootstrap = _ => { Interlocked.Increment(ref boots); return Task.CompletedTask; };
 
-        await manager.GetOrCreateAsync(new FakeConfig("host")).WaitAsync(TimeSpan.FromSeconds(10));
+        await manager.GetOrCreateAsync(new FakeConfig("host")).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(1, boots);
     }
@@ -880,11 +881,11 @@ public class RemoteConnectionManagerLifetimeTests
             {
                 case 1: // loop A's success handlers: the new bridge drops
                     startedDuringA = manager.Start("host");
-                    bFinishing.Wait(TimeSpan.FromSeconds(10));
+                    bFinishing.Wait(TestTimeouts.Hang);
                     break;
                 case 2: // loop B's success handlers, held open until the test has looked
                     bFinishing.Set();
-                    releaseB.Wait(TimeSpan.FromSeconds(10));
+                    releaseB.Wait(TestTimeouts.Hang);
                     break;
             }
         };
@@ -892,10 +893,10 @@ public class RemoteConnectionManagerLifetimeTests
         try
         {
             Assert.True(manager.Start("host"));
-            Assert.True(bFinishing.Wait(TimeSpan.FromSeconds(10)), "loop B never reached its success handlers");
+            Assert.True(bFinishing.Wait(TestTimeouts.Hang), "loop B never reached its success handlers");
             Assert.True(startedDuringA);
             // Loop A has now exited (its finally ran) while B is still in its handlers.
-            Assert.True(await manager.LoopsEnded.WaitAsync(TimeSpan.FromSeconds(10)), "loop A never ended");
+            Assert.True(await manager.LoopsEnded.WaitAsync(TestTimeouts.Hang), "loop A never ended");
 
             // A drop now must start a new loop, not defer to the finishing B.
             Assert.True(manager.Start("host"));
@@ -915,7 +916,7 @@ public class RemoteConnectionManagerLifetimeTests
     {
         var manager = new FakeManager();
         var connectLock = manager.GetConnectLockForTest("host");
-        await connectLock.WaitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await connectLock.WaitAsync().WaitAsync(TestTimeouts.Hang);
 
         manager.Dispose();
 

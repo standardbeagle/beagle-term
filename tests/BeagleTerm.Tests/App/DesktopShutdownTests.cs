@@ -6,6 +6,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.PowerShell;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -37,7 +38,7 @@ public class DesktopShutdownTests
         };
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            shutdown.StopAsync(Desktop(Process("owner"))).WaitAsync(TimeSpan.FromSeconds(30)));
+            shutdown.StopAsync(Desktop(Process("owner"))).WaitAsync(TestTimeouts.Hang));
     }
 
     /// <summary>A host that accepts every request and answers none.</summary>

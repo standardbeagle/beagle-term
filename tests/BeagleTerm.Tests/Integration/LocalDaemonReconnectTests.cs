@@ -2,6 +2,7 @@ using System.Text;
 using BeagleTerm.Pty.Transport;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -142,7 +143,7 @@ public class LocalDaemonReconnectTests : IAsyncLifetime
         {
             var response = await bridge.SendRequestAsync("ps.execute", new { sessionId, command });
             Assert.False(response.IsError, $"ps.execute failed: {response.Error?.Message}");
-            await completeTcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await completeTcs.Task.WaitAsync(TestTimeouts.Hang);
         }
         finally
         {

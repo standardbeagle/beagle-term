@@ -23,6 +23,7 @@ import {
   modalOpen,
   type CenterFocusSpec
 } from '$lib/utils/center-focus';
+import { HANG_MS } from '../../test-setup/test-timeouts';
 
 // --- A desktop's center, shaped as Terminal.svelte renders it --------------------------------
 
@@ -62,7 +63,7 @@ function hideInput(root: HTMLElement) {
   root.querySelector('.command-input-slot')!.classList.add('input-hidden');
 }
 
-async function until(cond: () => boolean, ms = 1500): Promise<void> {
+async function until(cond: () => boolean, ms = HANG_MS): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error('timed out waiting');
@@ -164,7 +165,9 @@ describe('centerFocus requests', () => {
   });
 
   it('waits for a target that is not mounted yet (a terminal block arriving after re-attach)', async () => {
-    const store = createCenterFocus();
+    // A stopped clock: the store gives up after CENTER_FOCUS_WAIT_MS on its own clock, and a runner
+    // that stalls past it while this test sleeps would read as "stopped waiting" rather than "slow".
+    const store = createCenterFocus({ now: () => 0, doc: () => document });
     const root = center('d1');
     hideInput(root);
     serve(store, 'd1', () => ({ kind: 'xterm', executionId: 'e1' }));

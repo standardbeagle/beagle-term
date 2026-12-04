@@ -1,6 +1,7 @@
 using BeagleTerm.Pty.Transport;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -62,7 +63,7 @@ public class LocalSessionBridgeStartupTests : IAsyncLifetime
         var serverDll = FindServerBinaryOrSkip();
         _output.WriteLine($"Server DLL: {serverDll}");
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = TestTimeouts.HangToken();
 
         LocalSessionBridge? bridge = null;
         try
@@ -88,7 +89,7 @@ public class LocalSessionBridgeStartupTests : IAsyncLifetime
     {
         FindServerBinaryOrSkip();
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = TestTimeouts.HangToken();
 
         LocalSessionBridge? bridge = null;
         try
@@ -96,7 +97,7 @@ public class LocalSessionBridgeStartupTests : IAsyncLifetime
             bridge = await LocalSessionBridge.TryCreateAsync(cts.Token);
             Assert.NotNull(bridge);
 
-            using var rpcCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var rpcCts = TestTimeouts.HangToken();
             var response = await bridge!.SendRequestAsync("health", null, rpcCts.Token);
 
             Assert.Null(response.Error);
@@ -129,7 +130,7 @@ public class LocalSessionBridgeStartupTests : IAsyncLifetime
     {
         FindServerBinaryOrSkip();
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = TestTimeouts.HangToken();
 
         LocalSessionBridge? first = null;
         LocalSessionBridge? second = null;
@@ -146,7 +147,7 @@ public class LocalSessionBridgeStartupTests : IAsyncLifetime
             // Brief settle to let the OS reclaim the endpoint.
             await Task.Delay(200, cts.Token);
 
-            using var cts2 = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var cts2 = TestTimeouts.HangToken();
             second = await LocalSessionBridge.TryCreateAsync(cts2.Token);
             Assert.NotNull(second);
             _output.WriteLine("Second bridge created after dispose");

@@ -1,5 +1,6 @@
 using BeagleTerm.Utilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -37,20 +38,20 @@ public sealed class UserShellEnvironmentTests
         var prober = new UserShellEnvironment.Prober(
             _ => ++calls == 1 ? TimedOut() : Ok(), () => now, applicable: true);
 
-        Assert.Null(prober.WaitFor(TimeSpan.FromSeconds(5), null));          // probe 1: fails
+        Assert.Null(prober.WaitFor(TestTimeouts.Hang, null));          // probe 1: fails
         Assert.Equal(UserShellEnvironment.Status.Failed, prober.CurrentStatus);
         Assert.Contains("did not answer", prober.LastFailure);
 
-        Assert.Null(prober.WaitFor(TimeSpan.FromSeconds(5), null));          // within backoff: not asked
+        Assert.Null(prober.WaitFor(TestTimeouts.Hang, null));          // within backoff: not asked
         Assert.Equal(1, calls);
 
         now += UserShellEnvironment.FailedProbeBackoff;                       // backoff elapsed
-        var snapshot = prober.WaitFor(TimeSpan.FromSeconds(5), null);         // probe 2: succeeds
+        var snapshot = prober.WaitFor(TestTimeouts.Hang, null);         // probe 2: succeeds
         Assert.Equal("/home/u/.local/bin:/usr/bin", snapshot?.Path);
         Assert.Equal(UserShellEnvironment.Status.Ready, prober.CurrentStatus);
         Assert.Null(prober.LastFailure);
 
-        Assert.Same(snapshot, prober.WaitFor(TimeSpan.FromSeconds(5), null)); // kept, never asked again
+        Assert.Same(snapshot, prober.WaitFor(TestTimeouts.Hang, null)); // kept, never asked again
         Assert.Equal(2, calls);
     }
 
@@ -62,7 +63,7 @@ public sealed class UserShellEnvironmentTests
         using var release = new ManualResetEventSlim();
         var prober = new UserShellEnvironment.Prober(_ =>
         {
-            release.Wait(TimeSpan.FromSeconds(30));
+            release.Wait(TestTimeouts.Hang);
             return Ok();
         }, applicable: true);
 
@@ -71,7 +72,7 @@ public sealed class UserShellEnvironmentTests
 
         release.Set();
         Assert.Equal("/home/u/.local/bin:/usr/bin",
-            prober.StartProbe(null).WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()?.Path);
+            prober.StartProbe(null).WaitAsync(TestTimeouts.Hang).GetAwaiter().GetResult()?.Path);
         Assert.Equal(UserShellEnvironment.Status.Ready, prober.CurrentStatus);
     }
 
@@ -83,7 +84,7 @@ public sealed class UserShellEnvironmentTests
         var prober = new UserShellEnvironment.Prober(_ =>
         {
             Interlocked.Increment(ref calls);
-            release.Wait(TimeSpan.FromSeconds(30));
+            release.Wait(TestTimeouts.Hang);
             return Ok();
         }, applicable: true);
 
@@ -91,7 +92,7 @@ public sealed class UserShellEnvironmentTests
         var second = prober.StartProbe(null);
         Assert.Same(first, second);
         release.Set();
-        first.Wait(TimeSpan.FromSeconds(10));
+        Assert.True(first.Wait(TestTimeouts.Hang));
         Assert.Equal(1, calls);
     }
 
@@ -103,7 +104,7 @@ public sealed class UserShellEnvironmentTests
         prober.OnReady(s => applied.Add(s.Path));
         Assert.Empty(applied);                                   // nothing reported yet
 
-        prober.StartProbe(null).Wait(TimeSpan.FromSeconds(10));
+        Assert.True(prober.StartProbe(null).Wait(TestTimeouts.Hang));
         Assert.Single(applied);                                  // applied when it landed
 
         var late = new List<string?>();
@@ -258,7 +259,7 @@ public sealed class UserShellEnvironmentTests
             File.WriteAllText(shell, $"#!/bin/sh\nHOME='{home}' exec /bin/bash \"$@\"\n");
             File.SetUnixFileMode(shell, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
-            var result = UserShellEnvironment.RunProbe(shell, TimeSpan.FromSeconds(10));
+            var result = UserShellEnvironment.RunProbe(shell, TestTimeouts.Hang);
 
             Assert.NotNull(result.Variables);
             Assert.Equal("claude --dangerously-skip-permissions", result.Aliases?["cdsp"]);
@@ -288,7 +289,7 @@ public sealed class UserShellEnvironmentTests
                 if (!OperatingSystem.IsWindows())
                     File.SetUnixFileMode(f, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
-            var ok = UserShellEnvironment.RunProbe(chatty, TimeSpan.FromSeconds(10));
+            var ok = UserShellEnvironment.RunProbe(chatty, TestTimeouts.Hang);
             Assert.Equal("/from/rc:/usr/bin", ok.Variables?["PATH"]);
             Assert.Equal("bar", ok.Variables?["FOO"]);
 

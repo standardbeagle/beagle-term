@@ -7,6 +7,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.PowerShell;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -33,11 +34,12 @@ namespace BeagleTerm.Tests.App;
 public sealed class HandlerDispatchBlockingTests : IDisposable
 {
     /// <summary>
-    /// How long the caller may spend inside the route before we call it blocked. The gate
-    /// below never completes on its own, so a blocking handler would hang indefinitely —
-    /// any small value distinguishes the two. Generous enough to absorb CI scheduling jitter.
+    /// How long the caller should spend inside the route: a BUDGET, reported when exceeded
+    /// (<see cref="PerfBudget"/>), never a verdict. The verdict is whether the caller got back
+    /// out at all: the gate below never completes during the measurement, so a blocking handler
+    /// never returns, and the hang bound is what turns that into a failure.
     /// </summary>
-    private const int MaxSynchronousMs = 2_000;
+    private static readonly TimeSpan SynchronousBudget = TimeSpan.FromSeconds(2);
 
     private readonly RecordingTransport _transport;
     private readonly MessageDispatcher _dispatcher;
@@ -109,8 +111,9 @@ public sealed class HandlerDispatchBlockingTests : IDisposable
         { IsBackground = true, Name = $"dispatch-probe-{route}" };
         thread.Start();
 
-        var completed = returned.Wait(MaxSynchronousMs);
+        var completed = returned.Wait(TestTimeouts.Hang);
         sw.Stop();
+        PerfBudget.Check($"{route} returned to its caller", sw.Elapsed, SynchronousBudget);
 
         return (completed, sw.Elapsed, routeTask);
     }
@@ -118,15 +121,13 @@ public sealed class HandlerDispatchBlockingTests : IDisposable
     [Fact]
     public async Task GetEnvironment_DoesNotBlockCallerWhileBridgeRpcIsOutstanding()
     {
-        var (returned, callerTime, route) = InvokeAndWaitForReturn("getEnvironment", new { sessionId = "default" });
+        var (returned, _, route) = InvokeAndWaitForReturn("getEnvironment", new { sessionId = "default" });
 
         Assert.True(returned,
-            $"getEnvironment did not return within {MaxSynchronousMs}ms while its bridge RPC " +
+            $"getEnvironment did not return within {TestTimeouts.Hang} while its bridge RPC " +
             "was outstanding — it is running inline. Dispatched from MessageDispatcher that " +
             "is the transport READ thread, so every queued keystroke waits behind it. " +
             "Offload to the pool (or make the path genuinely async).");
-
-        Assert.True(callerTime.TotalMilliseconds < MaxSynchronousMs);
 
         // The work must still be outstanding — deferred, not silently skipped.
         Assert.NotNull(route);
@@ -139,13 +140,11 @@ public sealed class HandlerDispatchBlockingTests : IDisposable
     [Fact]
     public async Task GetHistory_DoesNotBlockCallerWhileBridgeRpcIsOutstanding()
     {
-        var (returned, callerTime, route) = InvokeAndWaitForReturn("getHistory", new { sessionId = "default" });
+        var (returned, _, route) = InvokeAndWaitForReturn("getHistory", new { sessionId = "default" });
 
         Assert.True(returned,
-            $"getHistory did not return within {MaxSynchronousMs}ms while its bridge RPC was " +
+            $"getHistory did not return within {TestTimeouts.Hang} while its bridge RPC was " +
             "outstanding — it is running inline on the transport read thread.");
-
-        Assert.True(callerTime.TotalMilliseconds < MaxSynchronousMs);
         Assert.NotNull(route);
         Assert.False(route!.IsCompleted);
 
@@ -166,19 +165,17 @@ public sealed class HandlerDispatchBlockingTests : IDisposable
             JsonDocument.Parse("""{"recommendPty": true, "resolvedCommand": "git status"}""").RootElement, null));
 
         // `git status` is not on the static fast path, so it must cross the bridge.
-        var (returned, callerTime, route) = InvokeAndWaitForReturn("pty:resolveCommand",
+        var (returned, _, route) = InvokeAndWaitForReturn("pty:resolveCommand",
             new { command = "git status", sessionId = "default", correlationId = "corr-resolve" });
 
         Assert.True(returned,
-            $"pty:resolveCommand did not return within {MaxSynchronousMs}ms while its bridge RPC " +
+            $"pty:resolveCommand did not return within {TestTimeouts.Hang} while its bridge RPC " +
             "was outstanding — it is blocking its caller on the bridge.");
-
-        Assert.True(callerTime.TotalMilliseconds < MaxSynchronousMs);
         Assert.NotNull(route);
         Assert.False(route!.IsCompleted);
 
         _bridgeManager.Bridge.RequestGate!.TrySetResult();
-        await route.WaitAsync(TimeSpan.FromSeconds(10));
+        await route.WaitAsync(TestTimeouts.Hang);
 
         string[] messages;
         lock (_transport.Messages) messages = [.. _transport.Messages];

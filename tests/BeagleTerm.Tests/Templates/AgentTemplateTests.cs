@@ -3,6 +3,7 @@ using System.Text;
 using BeagleTerm.SessionServer.Templates;
 using BeagleTerm.Utilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Templates;
 
@@ -175,14 +176,14 @@ public sealed class AgentTemplateTests : IDisposable
         Assert.Equal(0, mkfifo(Path.Combine(_dir, "pipe.kdl"), Convert.ToUInt32("600", 8)));
         var store = Store();
 
-        var listing = await Task.Run(store.List).WaitAsync(TimeSpan.FromSeconds(10));
+        var listing = await Task.Run(store.List).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(["good"], listing.Templates.Select(t => t.Name));
         var problem = Assert.Single(listing.Problems);
         Assert.Equal("pipe", problem.Name);
         Assert.Contains(AgentTemplateStore.NotRegular, problem.Reason);
 
-        var (lookup, reason) = await Task.Run(() => (store.TryGet("pipe", out _, out var r), r)).WaitAsync(TimeSpan.FromSeconds(10));
+        var (lookup, reason) = await Task.Run(() => (store.TryGet("pipe", out _, out var r), r)).WaitAsync(TestTimeouts.Hang);
         Assert.Equal(AgentTemplateStore.Lookup.Invalid, lookup);
         Assert.Contains(AgentTemplateStore.NotRegular, reason);
     }
@@ -199,7 +200,7 @@ public sealed class AgentTemplateTests : IDisposable
         File.CreateSymbolicLink(Path.Combine(_dir, "zero.kdl"), "/dev/zero");
         Directory.CreateDirectory(Path.Combine(_dir, "folder.kdl"));
 
-        var listing = await Task.Run(Store().List).WaitAsync(TimeSpan.FromSeconds(10));
+        var listing = await Task.Run(Store().List).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(["good"], listing.Templates.Select(t => t.Name));
         Assert.Equal(["dirlink", "folder", "zero"], listing.Problems.Select(p => p.Name));

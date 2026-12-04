@@ -1,5 +1,6 @@
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -18,14 +19,14 @@ public class HostReattachGateTests
         var key = Key();
         var held = new List<IDisposable>();
         for (var i = 0; i < HostReattachGate.PerHost; i++)
-            held.Add(await HostReattachGate.EnterAsync(key).WaitAsync(TimeSpan.FromSeconds(5)));
+            held.Add(await HostReattachGate.EnterAsync(key).WaitAsync(TestTimeouts.Hang));
 
         var waiting = HostReattachGate.EnterAsync(key);
         await Task.Delay(50);
         Assert.False(waiting.IsCompleted);
 
         held[0].Dispose();
-        using var admitted = await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        using var admitted = await waiting.WaitAsync(TestTimeouts.Hang);
         foreach (var t in held.Skip(1)) t.Dispose();
     }
 
@@ -33,7 +34,7 @@ public class HostReattachGateTests
     public async Task GivingATurnBackTwice_ReleasesOnce()
     {
         var key = Key();
-        var turn = await HostReattachGate.EnterAsync(key).WaitAsync(TimeSpan.FromSeconds(5));
+        var turn = await HostReattachGate.EnterAsync(key).WaitAsync(TestTimeouts.Hang);
         turn.Dispose();
         turn.Dispose();
 
@@ -41,12 +42,12 @@ public class HostReattachGateTests
         // and PerHost turns are still exactly what is on offer.
         var held = new List<IDisposable>();
         for (var i = 0; i < HostReattachGate.PerHost; i++)
-            held.Add(await HostReattachGate.EnterAsync(key).WaitAsync(TimeSpan.FromSeconds(5)));
+            held.Add(await HostReattachGate.EnterAsync(key).WaitAsync(TestTimeouts.Hang));
         var extra = HostReattachGate.EnterAsync(key);
         await Task.Delay(50);
         Assert.False(extra.IsCompleted);
         foreach (var t in held) t.Dispose();
-        (await extra.WaitAsync(TimeSpan.FromSeconds(5))).Dispose();
+        (await extra.WaitAsync(TestTimeouts.Hang)).Dispose();
     }
 
     [Fact]
@@ -55,10 +56,10 @@ public class HostReattachGateTests
         var busy = Key();
         var held = new List<IDisposable>();
         for (var i = 0; i < HostReattachGate.PerHost; i++)
-            held.Add(await HostReattachGate.EnterAsync(busy).WaitAsync(TimeSpan.FromSeconds(5)));
+            held.Add(await HostReattachGate.EnterAsync(busy).WaitAsync(TestTimeouts.Hang));
 
-        using (await HostReattachGate.EnterAsync(Key()).WaitAsync(TimeSpan.FromSeconds(5))) { }
-        using (await HostReattachGate.EnterAsync(null).WaitAsync(TimeSpan.FromSeconds(5))) { }
+        using (await HostReattachGate.EnterAsync(Key()).WaitAsync(TestTimeouts.Hang)) { }
+        using (await HostReattachGate.EnterAsync(null).WaitAsync(TestTimeouts.Hang)) { }
         foreach (var t in held) t.Dispose();
     }
 }

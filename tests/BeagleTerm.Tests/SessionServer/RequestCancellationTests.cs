@@ -5,6 +5,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -87,37 +88,37 @@ public class RequestCancellationTests
             if (request.Method == "sm.status")
             {
                 blockerEntered.TrySetResult();
-                await release.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                await release.Task.WaitAsync(TestTimeouts.Hang);
             }
         };
 
         // Something ahead of the completion on the same session's chain (a slow read, a connect).
         var blocker = h.Bridge.SendRequestAsync("sm.status", new { sessionId = sm });
-        await blockerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await blockerEntered.Task.WaitAsync(TestTimeouts.Hang);
 
         using var abandon = new CancellationTokenSource();
         var completion = h.Bridge.SendRequestAsync("sm.getCompletions",
             new { sessionManagerId = sm, input = "Get-Chi", cursorPosition = 7 }, abandon.Token);
         // Bridge writes are serialized in order, so once an unordered request sent after it has
         // been answered, the completion is on the daemon's queue (not merely in our writer).
-        Assert.False((await h.Bridge.SendRequestAsync("health").WaitAsync(TimeSpan.FromSeconds(10))).IsError);
+        Assert.False((await h.Bridge.SendRequestAsync("health").WaitAsync(TestTimeouts.Hang)).IsError);
         // The user typed on: the completion is abandoned while still queued.
         abandon.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion.WaitAsync(TimeSpan.FromSeconds(10)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion.WaitAsync(TestTimeouts.Hang));
         // The bridge sends $/cancelRequest fire-and-forget, after the caller has already seen its
         // cancellation; released now, the blocker could finish before the daemon had read the
         // cancel, and the completion would run (harmless in the product, a failure here — once in
         // a gate run). The cancel took the write lock before the caller saw the throw, and the
         // daemon handles it inline on its read loop, so an answer to a request written after it
         // proves it was processed.
-        Assert.False((await h.Bridge.SendRequestAsync("health").WaitAsync(TimeSpan.FromSeconds(10))).IsError);
+        Assert.False((await h.Bridge.SendRequestAsync("health").WaitAsync(TestTimeouts.Hang)).IsError);
 
         // The request the user actually wants, on the same chain.
         var next = h.Bridge.SendRequestAsync("sm.listProcesses", new { sessionId = sm });
 
         release.SetResult();
-        await blocker.WaitAsync(TimeSpan.FromSeconds(10));
-        await next.WaitAsync(TimeSpan.FromSeconds(10));
+        await blocker.WaitAsync(TestTimeouts.Hang);
+        await next.WaitAsync(TestTimeouts.Hang);
 
         Assert.DoesNotContain("sm.getCompletions", dispatched);
         // Skipped, not dropped from the chain: the request behind it still ran after the blocker.
@@ -139,23 +140,23 @@ public class RequestCancellationTests
             if (request.Method == "sm.status")
             {
                 blockerEntered.TrySetResult();
-                await release.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                await release.Task.WaitAsync(TestTimeouts.Hang);
             }
         };
 
         var blocker = h.Bridge.SendRequestAsync("sm.status", new { sessionId = sm });
-        await blockerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await blockerEntered.Task.WaitAsync(TestTimeouts.Hang);
 
         // A state change the client stops waiting for still happens: only reads are abandonable.
         using var abandon = new CancellationTokenSource();
         var clear = h.Bridge.SendRequestAsync("sm.clearHistory", new { sessionId = sm }, abandon.Token);
-        Assert.False((await h.Bridge.SendRequestAsync("health").WaitAsync(TimeSpan.FromSeconds(10))).IsError);
+        Assert.False((await h.Bridge.SendRequestAsync("health").WaitAsync(TestTimeouts.Hang)).IsError);
         abandon.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => clear.WaitAsync(TimeSpan.FromSeconds(10)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => clear.WaitAsync(TestTimeouts.Hang));
 
         var next = h.Bridge.SendRequestAsync("sm.listProcesses", new { sessionId = sm });
         release.SetResult();
-        await next.WaitAsync(TimeSpan.FromSeconds(10));
+        await next.WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(["sm.status", "sm.clearHistory", "sm.listProcesses"], dispatched.Where(m => m != "health").ToArray());
     }

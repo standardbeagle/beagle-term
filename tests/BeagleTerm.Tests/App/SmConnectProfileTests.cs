@@ -6,6 +6,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Store;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -39,7 +40,7 @@ public sealed class SmConnectProfileTests : IDisposable
     }
 
     private Task Connect(string payloadJson)
-        => _routes["sm:connect"](JsonDocument.Parse(payloadJson).RootElement).WaitAsync(TimeSpan.FromSeconds(20));
+        => _routes["sm:connect"](JsonDocument.Parse(payloadJson).RootElement).WaitAsync(TestTimeouts.Hang);
 
     private List<(string Type, JsonElement Payload)> Messages() => _transport.Snapshot().Select(raw =>
     {
@@ -228,7 +229,7 @@ public sealed class SmConnectProfileTests : IDisposable
 
         await routes["sm:connect"](JsonDocument.Parse(
             """{ "connectionKind": "ssh", "profileId": "p1", "correlationId": "c1" }""").RootElement)
-            .WaitAsync(TimeSpan.FromSeconds(20));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Empty(_workspaceManager.Configs);
         Assert.Equal("c1", Single("sm:error").GetProperty("correlationId").GetString());

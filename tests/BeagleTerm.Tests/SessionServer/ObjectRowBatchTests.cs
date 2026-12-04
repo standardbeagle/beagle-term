@@ -2,6 +2,7 @@ using System.Text.Json;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -13,7 +14,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class ObjectRowBatchTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private sealed class Sink
     {

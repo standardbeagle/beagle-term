@@ -19,6 +19,7 @@ vi.mock('$lib/stores/messages', () => ({
 
 import { mount, unmount, tick } from 'svelte';
 import Widget from './ServiceStatusWidget.svelte';
+import { HANG_MS } from '../../../test-setup/test-timeouts';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -41,7 +42,7 @@ function text(el: HTMLElement = host!): string {
 }
 
 /** Bounded poll: textContent is empty right after mount, and a missed render must fail, not hang. */
-async function until(pred: () => boolean, what: string, ms = 2000): Promise<void> {
+async function until(pred: () => boolean, what: string, ms = HANG_MS): Promise<void> {
   const deadline = Date.now() + ms;
   while (!pred()) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}; rendered: "${host ? text(host) : ''}"`);

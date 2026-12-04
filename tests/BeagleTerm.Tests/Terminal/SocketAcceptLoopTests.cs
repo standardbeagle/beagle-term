@@ -1,6 +1,7 @@
 using System.Net.Sockets;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Terminal;
 
@@ -27,7 +28,7 @@ public class SocketAcceptLoopTests
             },
             _ => ValueTask.CompletedTask, "test socket", cts.Token,
             delay: (d, _) => { delays.Add(d); return Task.CompletedTask; },
-            log: logs.Add).WaitAsync(TimeSpan.FromSeconds(10));
+            log: logs.Add).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(
             new[] { 50, 100, 200, 400, 800, 1600, 2000, 2000 }.Select(ms => TimeSpan.FromMilliseconds(ms)),
@@ -54,7 +55,7 @@ public class SocketAcceptLoopTests
             },
             s => { s.Dispose(); return ValueTask.CompletedTask; }, "test socket", cts.Token,
             delay: (d, _) => { delays.Add(d); return Task.CompletedTask; },
-            log: logs.Add).WaitAsync(TimeSpan.FromSeconds(10));
+            log: logs.Add).WaitAsync(TestTimeouts.Hang);
 
         // Two failures, a success, then the next failure starts over at the first step.
         Assert.Equal(TimeSpan.FromMilliseconds(50), delays[0]);

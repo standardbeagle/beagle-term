@@ -1,5 +1,6 @@
 using BeagleTerm.Sessions;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -48,7 +49,7 @@ public class SessionRegistrySaveRetryTests : IDisposable
         [
             new SessionInfo { Id = "after-the-race", Name = "s", Command = "sh", Cwd = "/", Host = "local" },
         ]));
-        await released.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await released.Task.WaitAsync(TestTimeouts.Hang);
 
         Assert.Null(fault);
         Assert.Equal("after-the-race", Assert.Single(registry.Load()).Id);

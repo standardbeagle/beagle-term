@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -13,7 +14,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class NetWatchTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     [Fact]
     public async Task ConcurrentWatches_ForOneClient_StartExactlyOnePoller_AndUnwatchRemovesIt()
@@ -28,7 +29,7 @@ public class NetWatchTests
             var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var calls = Enumerable.Range(0, 64).Select(i => Task.Run(async () =>
             {
-                await start.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                await start.Task.WaitAsync(TestTimeouts.Hang);
                 await handler.HandleAsync("net.watch", client,
                     new JsonRpcRequest((long)i + 1, "net.watch", JsonSerializer.SerializeToElement(new { })),
                     CancellationToken.None);

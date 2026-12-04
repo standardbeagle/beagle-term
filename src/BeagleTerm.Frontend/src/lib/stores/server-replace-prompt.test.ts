@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const { mockSend } = vi.hoisted(() => ({ mockSend: vi.fn() }));
 
@@ -205,11 +205,15 @@ describe('serverReplacePromptStore', () => {
   });
 
   describe('several hosts asking at once (a restart with sessions on each)', () => {
+    // A stopped Date: each deadline is stamped at request time and compared with "now" later, so a
+    // runner stalled past the 60s timeout in between would fail the comparison, not the store.
     beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
       serverReplacePromptStore.request(basePrompt);
       serverReplacePromptStore.request({ ...basePrompt, requestId: 'req-2', connectionKey: 'testuser@host:22' });
       serverReplacePromptStore.request({ ...basePrompt, requestId: 'req-3', connectionKey: 'wsl://other' });
     });
+    afterEach(() => { vi.useRealTimers(); });
 
     it('exposes every question, oldest first, each with the backend deadline', () => {
       const before = Date.now();

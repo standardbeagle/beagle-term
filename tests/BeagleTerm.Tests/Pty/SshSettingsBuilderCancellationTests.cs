@@ -1,5 +1,6 @@
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -263,15 +264,18 @@ public sealed class SshSettingsBuilderCancellationTests
         await Assert.ThrowsAsync<CredentialPromptTimeoutException>(
             () => prompter.PromptAsync("Password for x:", CancellationToken.None));
 
-        Assert.True(await tokenFired.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await tokenFired.Task.WaitAsync(TestTimeouts.Hang));
     }
 
     [Fact]
     public async Task CredentialPrompter_SuspendsTheMachineDeadlineWhileThePersonAnswers()
     {
-        using var machine = new ConnectDeadline(TimeSpan.FromMilliseconds(100));
+        // The person's 400ms passes on the deadline's own clock: the verdict is the suspension's,
+        // not whether a loaded machine reached the prompt inside a 100ms real-time budget.
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        using var machine = new ConnectDeadline(TimeSpan.FromMilliseconds(100), clock);
         var prompter = new CredentialPrompter(
-            async (_, _) => { await Task.Delay(400); return "secret"; },
+            async (_, _) => { clock.Advance(TimeSpan.FromMilliseconds(400)); await Task.Yield(); return "secret"; },
             promptTimeoutMs: 60_000,
             machineDeadline: machine);
 
@@ -305,13 +309,13 @@ public sealed class SshSettingsBuilderCancellationTests
             outerDeadline: connect);
 
         var pending = prompter!.PromptAsync("Password for x:", CancellationToken.None);
-        await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await asked.Task.WaitAsync(TestTimeouts.Hang);
         clock.Advance(TimeSpan.FromSeconds(30));
         Assert.True(stage.IsSuspended);
         Assert.True(connect.IsSuspended);
         answerGate.SetResult("secret");
 
-        var answer = await pending.WaitAsync(TimeSpan.FromSeconds(10));
+        var answer = await pending.WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal("secret", answer);
         Assert.False(stage.IsExpired);

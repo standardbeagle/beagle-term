@@ -2,6 +2,7 @@ using System.Diagnostics;
 using BeagleTerm.Pty.Transport;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -37,7 +38,7 @@ public class ConnectionTimeoutTests
     /// <see cref="Timeout.InfiniteTimeSpan"/>, the caller's token is never cancelled, so the ONLY
     /// thing that can end it is the deadline's token, and <see cref="ConnectionTimeoutException"/>
     /// is thrown only when the deadline has expired. The lower bound shows it did not end early.
-    /// The 60s <c>WaitAsync</c> is a hang guard, not a budget: if the deadline stops reaching the
+    /// The <c>WaitAsync</c> (<c>TestTimeouts.Hang</c>) is a hang guard, not a budget: if the deadline stops reaching the
     /// bootstrap (e.g. its token is no longer linked), the test fails with a TimeoutException
     /// instead of hanging the run.
     /// </summary>
@@ -58,7 +59,7 @@ public class ConnectionTimeoutTests
                     bootstrap: (ct) => Task.Delay(Timeout.InfiniteTimeSpan, ct),
                     onState: e => transitions.Add(e),
                     ct: CancellationToken.None)
-                .WaitAsync(TimeSpan.FromSeconds(60)));
+                .WaitAsync(TestTimeouts.Hang));
 
         stopwatch.Stop();
 
@@ -81,7 +82,9 @@ public class ConnectionTimeoutTests
     {
         var transitions = new List<ConnectionStateChangedEventArgs>();
         var connectionKey = "fast@example.test:22";
-        var deadline = TimeSpan.FromSeconds(5);
+        // Generous: the outcome is that a completing bootstrap connects, so the deadline must not
+        // be one a loaded runner could reach before a 10ms bootstrap is scheduled.
+        var deadline = TestTimeouts.Hang;
 
         var sentinel = new object();
 
@@ -116,7 +119,7 @@ public class ConnectionTimeoutTests
         var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() =>
             ConnectionTimeout.RunWithDeadlineAsync<object>(
                 connectionKey: connectionKey,
-                deadline: TimeSpan.FromSeconds(5),
+                deadline: TestTimeouts.Hang,
                 bootstrap: (ct) => throw original,
                 onState: e => transitions.Add(e),
                 ct: default));

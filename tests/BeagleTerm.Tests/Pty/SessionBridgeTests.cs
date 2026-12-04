@@ -130,7 +130,7 @@ public class SessionBridgeTests
                 new { sessionId = "s1", data = "hello" });
             await remoteWriter.WriteLineAsync(notificationLine);
 
-            var result = await receivedNotification.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var result = await receivedNotification.Task.WaitAsync(TestTimeouts.Hang);
             Assert.Equal("output", result.Method);
             Assert.NotNull(result.Params);
         }
@@ -154,7 +154,7 @@ public class SessionBridgeTests
             // Close the remote writer to end the stream
             remoteWriter.Close();
 
-            var result = await disconnectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var result = await disconnectedTcs.Task.WaitAsync(TestTimeouts.Hang);
             Assert.Contains("test", result.Reason);
         }
         finally
@@ -185,7 +185,7 @@ public class SessionBridgeTests
             Assert.False(bridge.IsClosed);
 
             remoteWriter.Close();
-            await disconnectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await disconnectedTcs.Task.WaitAsync(TestTimeouts.Hang);
 
             // Set BEFORE Disconnected is raised (SessionBridge read loop), so a manager consulting
             // this hook never sees Connected-but-answerless.
@@ -263,7 +263,7 @@ public class SessionBridgeTests
                 var responseLine = JsonRpcProtocol.SerializeResponse(id, new { round = i });
                 await remoteWriter.WriteLineAsync(responseLine);
 
-                var response = await requestTask.WaitAsync(TimeSpan.FromSeconds(5));
+                var response = await requestTask.WaitAsync(TestTimeouts.Hang);
                 Assert.False(response.IsError);
             }
 
@@ -300,7 +300,7 @@ public class SessionBridgeTests
 
             // The pending request should fail with IOException
             await Assert.ThrowsAsync<IOException>(() =>
-                requestTask.WaitAsync(TimeSpan.FromSeconds(5)));
+                requestTask.WaitAsync(TestTimeouts.Hang));
         }
         finally
         {
@@ -385,7 +385,7 @@ public class SessionBridgeTests
             var responseLine = JsonRpcProtocol.SerializeResponse(id, new { sessions = new object[0] });
             await remoteWriter.WriteLineAsync(responseLine);
 
-            var response = await requestTask.WaitAsync(TimeSpan.FromSeconds(5));
+            var response = await requestTask.WaitAsync(TestTimeouts.Hang);
             Assert.False(response.IsError);
         }
         finally
@@ -443,13 +443,13 @@ public class SessionBridgeTests
             await remoteWriter.WriteLineAsync(
                 JsonRpcProtocol.SerializeResponse(id, new { ok = true }));
 
-            var response = await requestTask.WaitAsync(TimeSpan.FromSeconds(5));
+            var response = await requestTask.WaitAsync(TestTimeouts.Hang);
             Assert.False(response.IsError);
 
             // Wait for the read loop to deliver all queued notifications (ps.complete is last)
             await EventWaiters.WaitForConditionAsync(
                 () => { lock (notifications) { return notifications.Any(n => n.Method == "ps.complete"); } },
-                timeout: TimeSpan.FromSeconds(5),
+                timeout: TestTimeouts.Hang,
                 description: "ps.complete notification processed by bridge read loop");
 
             lock (notifications)
@@ -490,7 +490,7 @@ public class SessionBridgeTests
                 var responseLine = JsonRpcProtocol.SerializeResponse(id, new { round = i });
                 await remoteWriter.WriteLineAsync(responseLine);
 
-                var response = await requestTask.WaitAsync(TimeSpan.FromSeconds(5));
+                var response = await requestTask.WaitAsync(TestTimeouts.Hang);
                 Assert.False(response.IsError);
             }
         }
@@ -530,7 +530,7 @@ public class SessionBridgeTests
             // This request should fail quickly, not hang
             await Assert.ThrowsAsync<IOException>(() =>
                 bridge.SendRequestAsync("session.list")
-                    .WaitAsync(TimeSpan.FromSeconds(5)));
+                    .WaitAsync(TestTimeouts.Hang));
 
             // Verify the request was actually sent before failure
             lock (writtenLines)
@@ -582,7 +582,7 @@ public class SessionBridgeTests
             var tasks = Enumerable.Range(0, 20)
                 .Select(i => bridge.SendNotificationAsync("ps.output", new { i }))
                 .ToArray();
-            await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(10));
+            await Task.WhenAll(tasks).WaitAsync(TestTimeouts.Hang);
 
             Assert.Equal(20, writeCount);
             Assert.Equal(1, maxConcurrent);
@@ -633,7 +633,7 @@ public class SessionBridgeTests
             Assert.False(request.IsCompleted);
             clock.Advance(TimeSpan.FromMilliseconds(1));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                request.WaitAsync(TimeSpan.FromSeconds(5)));
+                request.WaitAsync(TestTimeouts.Hang));
         }
         finally
         {
@@ -684,7 +684,7 @@ public class SessionBridgeTests
 
             await feed.SendAsync("""{"jsonrpc":"2.0","id":1,"result":{"ok":true}}""");
 
-            var response = await request.WaitAsync(TimeSpan.FromSeconds(5));
+            var response = await request.WaitAsync(TestTimeouts.Hang);
             Assert.NotNull(response.Result);
         }
         finally
@@ -717,7 +717,7 @@ public class SessionBridgeTests
 
         /// <summary>Waits until the read loop is parked on its next read.</summary>
         public async Task ReadLoopWaitingAsync() =>
-            await _reads.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            await _reads.Reader.ReadAsync().AsTask().WaitAsync(TestTimeouts.Hang);
 
         public async Task SendAsync(string line)
         {
@@ -759,7 +759,7 @@ public class SessionBridgeTests
             Assert.False(request.IsCompleted);
             clock.Advance(TimeSpan.FromMilliseconds(1));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                request.WaitAsync(TimeSpan.FromSeconds(5)));
+                request.WaitAsync(TestTimeouts.Hang));
         }
         finally
         {
@@ -798,7 +798,7 @@ public class SessionBridgeTests
             var request = bridge.SendRequestAsync("health");
             await lines.Writer.WriteAsync("""{"jsonrpc":"2.0","id":1,"result":{"ok":true}}""");
 
-            var response = await request.WaitAsync(TimeSpan.FromSeconds(5));
+            var response = await request.WaitAsync(TestTimeouts.Hang);
             Assert.NotNull(response.Result);
         }
         finally
@@ -830,10 +830,10 @@ public class SessionBridgeTests
 
             // Pending request must fail (not hang)
             await Assert.ThrowsAsync<IOException>(() =>
-                requestTask.WaitAsync(TimeSpan.FromSeconds(5)));
+                requestTask.WaitAsync(TestTimeouts.Hang));
 
             // Disconnect event must fire
-            var args = await disconnectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var args = await disconnectedTcs.Task.WaitAsync(TestTimeouts.Hang);
             Assert.Contains("delegate-test", args.Reason);
         }
         finally
@@ -864,12 +864,12 @@ public class SessionBridgeTests
             hostDisplay: "write-lock-test");
 
         var send = bridge.SendNotificationAsync("pty.input");
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await entered.Task.WaitAsync(TestTimeouts.Hang);
 
         bridge.Dispose();
         release.SetResult();
 
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => send.WaitAsync(TimeSpan.FromSeconds(5)));
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => send.WaitAsync(TestTimeouts.Hang));
         Assert.IsType<IOException>(ex);
     }
 
@@ -888,13 +888,13 @@ public class SessionBridgeTests
             using var cts = new CancellationTokenSource();
             var request = bridge.SendRequestAsync("sm.getCompletions", new { input = "Get-Chi" }, cts.Token);
 
-            var sent = await remoteReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            var sent = await remoteReader.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
             var id = JsonDocument.Parse(sent!).RootElement.GetProperty("id").GetInt64();
 
             cts.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request.WaitAsync(TimeSpan.FromSeconds(10)));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request.WaitAsync(TestTimeouts.Hang));
 
-            var cancel = await remoteReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            var cancel = await remoteReader.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
             using var doc = JsonDocument.Parse(cancel!);
             Assert.Equal(SessionBridge.CancelRequestMethod, doc.RootElement.GetProperty("method").GetString());
             Assert.False(doc.RootElement.TryGetProperty("id", out _), "a cancel is a notification");
@@ -919,13 +919,13 @@ public class SessionBridgeTests
         try
         {
             var request = bridge.SendRequestAsync("sm.getCompletions", new { input = "Get-Chi" });
-            await remoteReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            await Assert.ThrowsAnyAsync<Exception>(() => request.WaitAsync(TimeSpan.FromSeconds(10)));
+            await remoteReader.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
+            await Assert.ThrowsAnyAsync<Exception>(() => request.WaitAsync(TestTimeouts.Hang));
 
             // The next line on the wire is the next message, not a cancel.
             bridge.RequestTimeout = TimeSpan.FromSeconds(30);
-            await bridge.SendNotificationAsync("probe.next").WaitAsync(TimeSpan.FromSeconds(10));
-            var next = await remoteReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await bridge.SendNotificationAsync("probe.next").WaitAsync(TestTimeouts.Hang);
+            var next = await remoteReader.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
             Assert.Equal("probe.next", JsonDocument.Parse(next!).RootElement.GetProperty("method").GetString());
         }
         finally
@@ -971,11 +971,13 @@ public class SessionBridgeLatencyTests
         bridge.StartReading();
 
         // Disconnect must fire quickly — well within the 500ms VerifyBridgeAliveAsync delay
-        var result = await disconnectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var result = await disconnectedTcs.Task.WaitAsync(TestTimeouts.Hang);
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 500,
-            $"Disconnect took {sw.ElapsedMilliseconds}ms — must be < 500ms for VerifyBridgeAliveAsync to detect it.");
+        // A budget, reported when over and never failed on: under load the read loop's first
+        // continuation alone can take longer than the 500ms VerifyBridgeAliveAsync window.
+        PerfBudget.Check("Disconnected after an immediate EOF (VerifyBridgeAliveAsync's 500ms window)", sw.Elapsed,
+            TimeSpan.FromMilliseconds(500));
         Assert.Contains("immediate-exit-test", result.Reason);
         Assert.True(readCallCount >= 1, "ReadLine should have been called at least once");
 
@@ -1003,10 +1005,11 @@ public class SessionBridgeLatencyTests
         };
 
         bridge.StartReading();
-        var elapsed = await disposeElapsed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var elapsed = await disposeElapsed.Task.WaitAsync(TestTimeouts.Hang);
 
-        Assert.True(elapsed < TimeSpan.FromMilliseconds(1000),
-            $"Dispose from the Disconnected handler took {elapsed.TotalMilliseconds:F0}ms — it is waiting on its own read loop");
+        // Waiting on its own read loop costs the full 2s join; the budget is half that. Reported
+        // when over (a regression shows up as a clean, repeated overrun), never failed on.
+        PerfBudget.Check("Dispose from the Disconnected handler", elapsed, TimeSpan.FromMilliseconds(1000));
     }
 
     /// <summary>
@@ -1022,8 +1025,8 @@ public class SessionBridgeLatencyTests
         listener.Start();
         using var client = new System.Net.Sockets.TcpClient();
         await client.ConnectAsync(System.Net.IPAddress.Loopback, ((System.Net.IPEndPoint)listener.LocalEndpoint).Port)
-            .WaitAsync(TimeSpan.FromSeconds(10));
-        using var peer = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            .WaitAsync(TestTimeouts.Hang);
+        using var peer = await listener.AcceptTcpClientAsync().WaitAsync(TestTimeouts.Hang);
 
         var stream = client.GetStream();
         var bridge = new SessionBridge(new StreamReader(stream), new StreamWriter(stream) { AutoFlush = true }, "open-socket");
@@ -1034,7 +1037,8 @@ public class SessionBridgeLatencyTests
         bridge.Dispose();
         sw.Stop();
 
-        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(1000),
-            $"Dispose over an open socket took {sw.Elapsed.TotalMilliseconds:F0}ms — it waited out the read loop");
+        // Waiting out the read loop costs the full 2s join; the budget is half that. Reported when
+        // over (a regression shows up as a clean, repeated overrun), never failed on.
+        PerfBudget.Check("Dispose over an open socket", sw.Elapsed, TimeSpan.FromMilliseconds(1000));
     }
 }

@@ -1,6 +1,7 @@
 import { defineConfig } from 'vitest/config';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { resolve } from 'path';
+import { TEST_TIMEOUT_MS } from './src/test-setup/test-timeouts';
 
 const backendPort = process.env.BACKEND_PORT ?? '5280';
 const backendHttpTarget = `http://127.0.0.1:${backendPort}`;
@@ -74,7 +75,15 @@ export default defineConfig({
     environment: 'node',
     include: ['src/**/*.test.ts'],
     // Each file waits for the lazy imports it started (lazyModule): see the file for the ~55s it took off every run.
-    setupFiles: ['src/test-setup/settle-lazy-loads.ts'],
+    // hang-bound-waits: vi.waitFor / vi.waitUntil wait for an OUTCOME, so they default to the shared
+    // hang bound (src/test-setup/test-timeouts.ts) instead of vitest's 1s.
+    setupFiles: ['src/test-setup/settle-lazy-loads.ts', 'src/test-setup/hang-bound-waits.ts'],
+    // vitest's defaults (5s per test, 10s per hook) are wall-clock limits that failed tests on a
+    // loaded runner for being slow, not wrong. A test fails on its outcome; these only stop a test
+    // that will never finish, and sit above HANG_MS so the wait inside names the failure first.
+    // Durations worth watching are budgets that report (src/test-setup/perf-budget.ts).
+    testTimeout: TEST_TIMEOUT_MS,
+    hookTimeout: TEST_TIMEOUT_MS,
     // vmThreads, not threads: each file still gets its own module graph and globals (a VM
     // context per file — no shared store singletons, which is why `isolate: false` is not an
     // option here), but the worker and its environment are reused instead of rebuilt per file.

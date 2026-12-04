@@ -4,6 +4,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -22,7 +23,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class PsSessionNotFoundTests : IAsyncLifetime
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private readonly ConcurrentDictionary<string, SessionManagerInstance> _managers = new();
     private readonly ConcurrentDictionary<string, HashSet<string>> _clients = new();
@@ -99,7 +100,7 @@ public sealed class PsResolveLaunchCwdTests : IAsyncLifetime
         using var parameters = JsonDocument.Parse(JsonSerializer.Serialize(new { command = "vim *.md", cwd }));
         await _handler.HandleAsync("ps.resolveLaunch", _client,
                 new JsonRpcRequest(1L, "ps.resolveLaunch", parameters.RootElement.Clone()), CancellationToken.None)
-            .WaitAsync(TimeSpan.FromSeconds(30));
+            .WaitAsync(TestTimeouts.Hang);
 
         var reply = JsonDocument.Parse(Encoding.UTF8.GetString(_output.ToArray())
             .Split('\n', StringSplitOptions.RemoveEmptyEntries)[0]).RootElement;
@@ -152,7 +153,7 @@ public sealed class SessionManagerNotFoundReplyTests
             $$"""{"sessionManagerId":"{{Stale}}","sessionId":"{{Stale}}","command":"echo","cols":80,"rows":24}""");
         await handler.HandleAsync(method, client,
                 new JsonRpcRequest(1L, method, parameters.RootElement.Clone()), CancellationToken.None)
-            .WaitAsync(TimeSpan.FromSeconds(30));
+            .WaitAsync(TestTimeouts.Hang);
 
         var error = JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray())
             .Split('\n', StringSplitOptions.RemoveEmptyEntries)[0]).RootElement.GetProperty("error");
@@ -172,7 +173,7 @@ public sealed class SessionManagerNotFoundReplyTests
 [Trait("Category", "Integration")]
 public sealed class PsOwnershipTests : IAsyncLifetime
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private const string HeldId = "ps-held-elsewhere";
 
     private readonly ConcurrentDictionary<string, SessionManagerInstance> _managers = new();

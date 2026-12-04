@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using BeagleTerm.Agents;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.AgentTurns;
 
@@ -323,27 +324,27 @@ public class AgentTurnStateTests
             var heldHere = t.IsHeldByCurrentThread;
             // Another thread reads the state while this sink runs: it can only if the lock is free.
             var read = Task.Run(() => t.Snapshot());
-            var otherCouldRead = read.Wait(TimeSpan.FromSeconds(5));
+            var otherCouldRead = read.Wait(TestTimeouts.Hang);
             seen.Enqueue((a.State.StateVersion, heldHere, otherCouldRead));
             if (Interlocked.Increment(ref calls) == 1)
             {
                 firstEntered.Set();
-                Assert.True(releaseFirst.Wait(TimeSpan.FromSeconds(10)));
+                Assert.True(releaseFirst.Wait(TestTimeouts.Hang));
             }
         }
 
         // First notification: its sink blocks, holding the drainer.
         var producer = Task.Run(() => t.Begin(sink: Sink));
-        Assert.True(firstEntered.Wait(TimeSpan.FromSeconds(10)));
+        Assert.True(firstEntered.Wait(TestTimeouts.Hang));
 
         // While that link is in flight, a second producer changes state. It must neither run its
         // sink (the drainer is claimed) nor wait for the first sink to finish.
         var second = Task.Run(() => t.End(AgentTurnOutcomes.Done, sink: Sink));
-        await second.WaitAsync(TimeSpan.FromSeconds(10));
+        await second.WaitAsync(TestTimeouts.Hang);
         Assert.Single(seen);
 
         releaseFirst.Set();
-        await producer.WaitAsync(TimeSpan.FromSeconds(10));
+        await producer.WaitAsync(TestTimeouts.Hang);
 
         // A third, after the chain has completed: delivered on the producer's own thread, outside the lock.
         t.Begin(sink: Sink);

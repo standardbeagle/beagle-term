@@ -1,6 +1,7 @@
 using BeagleTerm.Pty.Transport;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -109,7 +110,7 @@ public class ConnectDeadlineTests
     public void AnExpiredDeadline_StaysExpired_ThroughSuspendAndResume()
     {
         using var deadline = new ConnectDeadline(TimeSpan.Zero, _clock);
-        Assert.True(deadline.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(10)));
+        Assert.True(deadline.Token.WaitHandle.WaitOne(TestTimeouts.Hang));
 
         using (deadline.Suspend())
         {
@@ -125,7 +126,7 @@ public class ConnectDeadlineTests
     {
         using var deadline = new ConnectDeadline(TimeSpan.FromMilliseconds(20));
 
-        Assert.True(deadline.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(10)));
+        Assert.True(deadline.Token.WaitHandle.WaitOne(TestTimeouts.Hang));
         Assert.True(deadline.IsExpired);
     }
 }

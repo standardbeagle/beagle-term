@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Terminal;
 
@@ -16,7 +17,7 @@ public class TerminalSocketClientBoundsTests
         var peer = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         var accept = listener.AcceptAsync();
         await peer.ConnectAsync(listener.LocalEndPoint!);
-        return (await accept.WaitAsync(TimeSpan.FromSeconds(10)), peer);
+        return (await accept.WaitAsync(TestTimeouts.Hang), peer);
     }
 
     [Fact]
@@ -29,7 +30,7 @@ public class TerminalSocketClientBoundsTests
         var junk = Encoding.UTF8.GetBytes(new string('x', TerminalSocketClient.MaxUnauthenticatedLineChars + 100));
         await peer.SendAsync(junk);
 
-        var request = await client.ReadRequestAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        var request = await client.ReadRequestAsync().WaitAsync(TestTimeouts.Hang);
         Assert.Null(request);
     }
 
@@ -40,7 +41,7 @@ public class TerminalSocketClientBoundsTests
         using var _ = peer;
         await using var client = new TerminalSocketClient(server, unauthenticatedSilence: TimeSpan.FromMilliseconds(50));
 
-        var request = await client.ReadRequestAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        var request = await client.ReadRequestAsync().WaitAsync(TestTimeouts.Hang);
         Assert.Null(request);
     }
 
@@ -53,7 +54,7 @@ public class TerminalSocketClientBoundsTests
 
         await peer.SendAsync(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"auth\",\"id\":1}\r\n"));
 
-        var request = await client.ReadRequestAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        var request = await client.ReadRequestAsync().WaitAsync(TestTimeouts.Hang);
         Assert.Equal("auth", request?.Method);
     }
 
@@ -68,7 +69,7 @@ public class TerminalSocketClientBoundsTests
         // Writes to a reset peer fault within a few attempts; bounded so a miss fails, not hangs.
         for (var i = 0; i < 100 && !IsDisposedOrDead(server); i++)
         {
-            await client.WriteNotificationAsync("n", new { i }).WaitAsync(TimeSpan.FromSeconds(10));
+            await client.WriteNotificationAsync("n", new { i }).WaitAsync(TestTimeouts.Hang);
             await Task.Delay(10);
         }
 

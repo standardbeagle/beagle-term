@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -92,7 +93,7 @@ public class WorkspacePtyTransportEarlyOutputTests
         var (transport, _) = await StartAsync();
 
         var buffer = new byte[256];
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        using var cts = TestTimeouts.HangToken();
         var read = await transport.ReaderStream.ReadAsync(buffer, cts.Token);
         var output = Encoding.UTF8.GetString(buffer, 0, read);
         transport.Dispose();

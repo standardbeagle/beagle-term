@@ -1,5 +1,6 @@
 using BeagleTerm.App;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -40,6 +41,6 @@ public class AppControlEventNameTests
         Assert.True(EventWaitHandle.TryOpenExisting(AppControl.SessionEventName(AppCommand.Exit, instance, session), out var opened));
         using (opened) opened!.Set();
 
-        Assert.True(listening.WaitOne(TimeSpan.FromSeconds(5)), "a Set through Session\\<id>\\ did not reach the Local\\ event");
+        Assert.True(listening.WaitOne(TestTimeouts.Hang), "a Set through Session\\<id>\\ did not reach the Local\\ event");
     }
 }

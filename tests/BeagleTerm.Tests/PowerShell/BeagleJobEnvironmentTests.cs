@@ -1,6 +1,7 @@
 using BeagleTerm.PowerShell;
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.PowerShell;
 
@@ -12,7 +13,7 @@ namespace BeagleTerm.Tests.PowerShell;
 /// </summary>
 public class BeagleJobEnvironmentTests
 {
-    private static readonly TimeSpan JobTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan JobTimeout = TestTimeouts.Hang;
 
     private static string NativeEcho(string name) => OperatingSystem.IsWindows()
         ? $"((cmd /c \"echo [%{name}%]\") | Out-String).Trim()"

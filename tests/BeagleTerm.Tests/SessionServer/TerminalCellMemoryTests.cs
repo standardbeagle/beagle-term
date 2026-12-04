@@ -6,6 +6,7 @@ using XTerm.Events.Parser;
 using XTerm.Options;
 using XTerm.Parser;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 using XTermTerminal = XTerm.Terminal;
 
 namespace BeagleTerm.Tests.Sessions;
@@ -362,7 +363,7 @@ public class TerminalCellMemoryTests
             seen[n] = mine;
         })).ToList();
         workers.ForEach(w => w.Start());
-        workers.ForEach(w => Assert.True(w.Join(TimeSpan.FromSeconds(60)), "worker did not finish"));
+        workers.ForEach(w => Assert.True(w.Join(TestTimeouts.Hang), "worker did not finish"));
 
         for (var i = 0; i < 0x900; i++)
         {

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using BeagleTerm.PowerShell.Git;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Capabilities;
 
@@ -43,7 +44,7 @@ public sealed class GitStageHunkTests : IDisposable
         using var p = Process.Start(psi)!;
         var o = p.StandardOutput.ReadToEnd();
         p.StandardError.ReadToEnd();
-        Assert.True(p.WaitForExit(60_000), "git did not finish");
+        Assert.True(p.WaitForExit(TestTimeouts.Hang), "git did not finish");
         return o;
     }
 
@@ -54,7 +55,7 @@ public sealed class GitStageHunkTests : IDisposable
         var patch = Git("diff");
         Assert.Empty(Git("diff", "--cached"));
 
-        var result = await new GitStatusService().StageHunk(_repo, patch).WaitAsync(TimeSpan.FromSeconds(60));
+        var result = await new GitStatusService().StageHunk(_repo, patch).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("+TWO", Git("diff", "--cached"));
@@ -65,7 +66,7 @@ public sealed class GitStageHunkTests : IDisposable
     {
         var patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-nope\n+yes\n two\n";
 
-        var result = await new GitStatusService().StageHunk(_repo, patch).WaitAsync(TimeSpan.FromSeconds(60));
+        var result = await new GitStatusService().StageHunk(_repo, patch).WaitAsync(TestTimeouts.Hang);
 
         Assert.NotEqual(0, result.ExitCode);
         Assert.Contains("patch", result.Stderr, StringComparison.OrdinalIgnoreCase);

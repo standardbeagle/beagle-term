@@ -1,6 +1,7 @@
 using BeagleTerm.Store;
 using Microsoft.Data.Sqlite;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Store;
 
@@ -111,7 +112,7 @@ public sealed class SessionStoreForwardVersionTests : IDisposable
         await Task.Delay(TimeSpan.FromMilliseconds(750));
         Exec(other, "COMMIT");
 
-        Assert.Equal(latest, await opening.WaitAsync(TimeSpan.FromSeconds(60)));
+        Assert.Equal(latest, await opening.WaitAsync(TestTimeouts.Hang));
     }
 
     /// <summary>

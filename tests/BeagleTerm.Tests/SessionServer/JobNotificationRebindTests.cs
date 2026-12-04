@@ -1,6 +1,7 @@
 using System.Text;
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -34,7 +35,7 @@ public sealed class JobNotificationRebindTests
 
         sm.JobManager.StartJob("'job-rebind'");
 
-        var deadline = Environment.TickCount64 + 5000;
+        var deadline = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
         while (Count(secondSink, "job.discovered") == 0 && Environment.TickCount64 < deadline)
             await Task.Delay(10);
         await Task.Delay(100); // room for a duplicate to arrive

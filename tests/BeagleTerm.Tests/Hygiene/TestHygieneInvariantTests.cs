@@ -264,6 +264,128 @@ public class TestHygieneInvariantTests
             "BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests() for an in-process remote-mode daemon.");
     }
 
+    // A literal TimeSpan, or a bare millisecond count, shorter than the hang bound.
+    private static readonly Regex LiteralSpan = new(
+        @"^\s*TimeSpan\s*\.\s*From(?<unit>Milliseconds|Seconds|Minutes)\s*\(\s*(?<n>[0-9][0-9_]*(?:\.[0-9]+)?)\s*\)\s*$");
+    private static readonly Regex LiteralMs = new(@"^\s*(?<n>[0-9][0-9_]*)\s*$");
+    // The wait primitives, and which argument is their timeout. Only that argument counts: a timeout
+    // handed to the code under test (`hub.CallAsync(..., 100ms).WaitAsync(Bound)`, a production API
+    // that happens to be called WaitAsync(name, timeout)) is the mechanism's input, not a limit on
+    // the test.
+    private static readonly (Regex Call, int Arg)[] WaitPrimitives =
+    [
+        (new Regex(@"\.\s*WaitAsync\s*\("), 0),
+        (new Regex(@"\.\s*(?:Wait|WaitOne|WaitForExit|Join)\s*\("), 0),
+        (new Regex(@"\bSpinUntil\s*\("), 1),
+        (new Regex(@"\.\s*CancelAfter\s*\("), 0),
+        (new Regex(@"\bnew\s+CancellationTokenSource\s*\("), 0),
+    ];
+    // `static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);` — a per-class bound under another name.
+    private static readonly Regex BoundField = new(
+        @"\bTimeSpan\s+\w*(?:Bound|Timeout|Wait)\w*\s*=\s*(?<v>TimeSpan\s*\.[^;]*)$");
+    // Short waits that cannot fail because a machine is slow: a slow machine makes them pass.
+    private static readonly Regex NegativeWait = new(
+        @"\bAssert\s*\.\s*Throws(?:Any)?Async\s*<\s*(?:System\s*\.\s*)?(?:TimeoutException|OperationCanceledException|TaskCanceledException)\s*>" +
+        @"|\bAssert\s*\.\s*False\s*\(|\bAssert\s*\.\s*Null\s*\(|\bTask\s*\.\s*WhenAny\s*\(");
+    private static readonly Regex TryOpen = new(@"\btry\s*\{\s*$");
+    private static readonly Regex CatchNext = new(@"^\s*\}\s*catch\b");
+    private static readonly Regex AnyLiteralSpan = new(
+        @"\bTimeSpan\s*\.\s*From(?<unit>Milliseconds|Seconds|Minutes)\s*\(\s*(?<n>[0-9][0-9_]*(?:\.[0-9]+)?)\s*\)");
+
+    private static double? LiteralSeconds(string unit, string n)
+    {
+        if (!double.TryParse(n.Replace("_", ""), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var v)) return null;
+        return unit switch { "Milliseconds" => v / 1000, "Seconds" => v, "Minutes" => v * 60, _ => null };
+    }
+
+    private static double? ArgSeconds(string arg)
+    {
+        var span = LiteralSpan.Match(arg);
+        if (span.Success) return LiteralSeconds(span.Groups["unit"].Value, span.Groups["n"].Value);
+        var ms = LiteralMs.Match(arg);
+        return ms.Success ? LiteralSeconds("Milliseconds", ms.Groups["n"].Value) : null;
+    }
+
+    /// <summary>The top-level arguments of the call whose `(` is at <paramref name="open"/>.</summary>
+    private static List<string> CallArgs(string text, int open)
+    {
+        var args = new List<string>();
+        var depth = 0;
+        var start = open + 1;
+        for (var i = open; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c is '(' or '[' or '{') depth++;
+            else if (c is ')' or ']' or '}')
+            {
+                if (--depth == 0) { args.Add(text[start..i]); return args; }
+            }
+            else if (c == ',' && depth == 1) { args.Add(text[start..i]); start = i + 1; }
+        }
+        return args;
+    }
+
+    // A wait for an outcome is bounded by TestTimeouts.Hang (it fails only when the outcome is never
+    // coming), and a duration someone cares about is a PerfBudget (it reports and never fails). A
+    // short literal as the timeout of a wait, an elapsed-time upper bound, or a short per-class
+    // Bound/Timeout field is neither: it is a limit the machine's load decides.
+    [Fact]
+    public void R8_ShortLiteralTimeout_InAWaitOrAssertion()
+    {
+        var hangSeconds = TimeSpan.FromMinutes(2).TotalSeconds;
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            if (file.RelPath.EndsWith("/Helpers/TestTimeouts.cs", StringComparison.Ordinal)) continue;
+            foreach (var st in file.Statements)
+            {
+                var text = file.Skeleton.Substring(st.Start, st.End - st.Start);
+                if (text.Contains("PerfBudget", StringComparison.Ordinal)) continue;
+
+                double? shortest = null;
+                void Consider(double? secs)
+                {
+                    if (secs is { } v && v < hangSeconds) shortest = Math.Min(shortest ?? double.MaxValue, v);
+                }
+
+                var field = BoundField.Match(text);
+                if (field.Success) Consider(ArgSeconds(field.Groups["v"].Value));
+
+                if (!NegativeWait.IsMatch(text))
+                {
+                    // `try { await x.WaitAsync(5s); } catch { }` — a best-effort cleanup wait, never a verdict.
+                    var before = file.Skeleton.Substring(Math.Max(0, st.Start - 40), Math.Min(40, st.Start));
+                    var after = file.Skeleton.Substring(st.End + 1, Math.Min(40, file.Skeleton.Length - st.End - 1));
+                    var cleanup = TryOpen.IsMatch(before) && CatchNext.IsMatch(after);
+                    if (!cleanup)
+                        foreach (var (call, arg) in WaitPrimitives)
+                            foreach (Match m in call.Matches(text))
+                            {
+                                var args = CallArgs(text, m.Index + m.Length - 1);
+                                if (arg < args.Count) Consider(ArgSeconds(args[arg]));
+                            }
+
+                    // An elapsed-time upper bound against a literal (R3's pattern): a budget, not a verdict.
+                    if (Regex.IsMatch(text, @"\bAssert\s*\.") && ElapsedUpperBound.IsMatch(text))
+                        foreach (Match m in AnyLiteralSpan.Matches(text))
+                            Consider(LiteralSeconds(m.Groups["unit"].Value, m.Groups["n"].Value));
+                }
+
+                if (shortest is null) continue;
+                violations.Add(new Violation("R8", file, st.Start, file.KeyText(st),
+                    $"a {shortest:0.###}s literal limit on a wait or an elapsed time: the machine's load decides this test"));
+            }
+        }
+
+        AssertClean("R8", violations,
+            "A wait for an outcome takes TestTimeouts.Hang (fails only if the outcome never comes). A duration worth " +
+            "watching is PerfBudget.Check(name, elapsed, budget) (reports, never fails). A test ABOUT time drives a " +
+            "FakeTimeProvider / CompressedTimeProvider. A short wait that proves something did NOT happen is fine — " +
+            "write it as Assert.False(...), Assert.Null(...), Assert.ThrowsAsync<TimeoutException>, or Task.WhenAny.");
+    }
+
     // ------------------------------------------------------------------ reporting
 
     private sealed record Violation(string Rule, SourceFile File, int Offset, string KeyText, string Message)

@@ -7,6 +7,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Capabilities;
 
@@ -628,11 +629,11 @@ public sealed class GitRpcHandlerTests
         try
         {
             using (var mk = System.Diagnostics.Process.Start("mkfifo", fifo))
-                Assert.True(mk.WaitForExit(10_000));
+                Assert.True(mk.WaitForExit(TestTimeouts.Hang));
             Assert.True(File.Exists(fifo));
 
             var read = Task.Run(() => GitRpcHandler.ReadContainedFile(root, "pipe.txt", CancellationToken.None));
-            var finished = await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(10)));
+            var finished = await Task.WhenAny(read, Task.Delay(TestTimeouts.Hang));
             if (finished != read)
             {
                 // Release the blocked open so the test host is not left with a stuck thread.
@@ -642,7 +643,7 @@ public sealed class GitRpcHandlerTests
             await Assert.ThrowsAsync<GitRpcHandler.GitRequestValidationException>(() => read);
 
             var write = Task.Run(() => GitRpcHandler.WriteContainedFile("pipe.txt", root, "x", CancellationToken.None));
-            finished = await Task.WhenAny(write, Task.Delay(TimeSpan.FromSeconds(10)));
+            finished = await Task.WhenAny(write, Task.Delay(TestTimeouts.Hang));
             if (finished != write)
             {
                 using var r = new FileStream(fifo, FileMode.Open, FileAccess.Read);

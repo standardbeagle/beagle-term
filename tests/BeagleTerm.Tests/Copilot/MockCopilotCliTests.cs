@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using GitHub.Copilot.SDK;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Copilot;
 
@@ -74,7 +75,7 @@ public class MockCopilotCliTests
 
         await session.SendAsync(new MessageOptions { Prompt = "wire-proof" });
 
-        var finished = await Task.WhenAny(idle.Task, Task.Delay(TimeSpan.FromSeconds(15)));
+        var finished = await Task.WhenAny(idle.Task, Task.Delay(TestTimeouts.Hang));
         Assert.True(finished == idle.Task, "session.idle never arrived — the event routing is broken");
         Assert.Contains(deltas, d => d.Contains("Echo: wire-proof", StringComparison.Ordinal));
     }

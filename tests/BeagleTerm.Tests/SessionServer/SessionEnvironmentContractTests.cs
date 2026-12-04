@@ -5,6 +5,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -73,7 +74,7 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
     {
         var errors = new List<string>();
         await sm.ExecuteAsync($"& {{ $global:b10Result = $({expression}) }}", _ => { }, _ => { }, errors.Add)
-            .WaitAsync(TimeSpan.FromSeconds(60));
+            .WaitAsync(TestTimeouts.Hang);
         Assert.True(errors.Count == 0, string.Join("\n", errors));
         return sm.GetVariableValue("b10Result") switch
         {
@@ -84,7 +85,7 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
     }
 
     private static Task RunAsync(SessionManagerInstance sm, string command)
-        => sm.ExecuteAsync($"& {{ {command} }}", _ => { }, _ => { }, _ => { }).WaitAsync(TimeSpan.FromSeconds(60));
+        => sm.ExecuteAsync($"& {{ {command} }}", _ => { }, _ => { }, _ => { }).WaitAsync(TestTimeouts.Hang);
 
     // By path on Unix: a bare `sh` / `cat` is ps-bash's own command (an alias), not a native child, and the session's
     // environment reaches a native child through the program lookup that an alias never takes.
@@ -268,7 +269,7 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
         // A bare name only the session's PATH has, started the way process.spawn starts a pipes child.
         var process = await sm.SpawnProcessAsync("b10spawned", null, 80, 24, null, usePty: false);
         var output = Path.Combine(_dir, "spawned.txt");
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         string? text = null;
         while (DateTime.UtcNow < deadline)
         {
@@ -290,12 +291,25 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
         var (id, sm) = await ConnectAsync("b10-busy");
         await RunAsync(sm, "$env:BEAGLE_B10_BUSY = 'readable'");
 
-        var running = sm.ExecuteAsync("& { Start-Sleep -Seconds 4 }", _ => { }, _ => { }, _ => { });
-        await Task.Delay(500);
-        Assert.False(running.IsCompleted);
-        var variables = await PanelVariablesAsync(id).WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.Equal("readable", variables.GetProperty("BEAGLE_B10_BUSY").GetString());
-        await running.WaitAsync(TimeSpan.FromSeconds(30));
+        // The command runs until the test lets it go, so the proof is the outcome — the panel answered
+        // while it was still running — never how fast the answer came.
+        var gate = Path.Combine(Path.GetTempPath(), $"b10-busy-{Guid.NewGuid():N}");
+        try
+        {
+            var running = sm.ExecuteAsync(
+                $"& {{ while (-not (Test-Path '{gate}')) {{ Start-Sleep -Milliseconds 50 }} }}", _ => { }, _ => { }, _ => { });
+            await Task.Delay(500);
+            Assert.False(running.IsCompleted);
+            var variables = await PanelVariablesAsync(id).WaitAsync(TestTimeouts.Hang);
+            Assert.False(running.IsCompleted, "the panel answered only once the command had ended");
+            Assert.Equal("readable", variables.GetProperty("BEAGLE_B10_BUSY").GetString());
+            File.WriteAllText(gate, "");
+            await running.WaitAsync(TestTimeouts.Hang);
+        }
+        finally
+        {
+            File.Delete(gate);
+        }
     }
 
     [Fact]

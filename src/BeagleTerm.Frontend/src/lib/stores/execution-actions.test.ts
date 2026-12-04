@@ -2373,6 +2373,9 @@ describe('sm:exec with PTY routing', () => {
     const { actions, routeFor } = setup();
     setPerfEnabled(true);
     perfReset();
+    // A frozen clock: the verdict is WHICH mark the start is timed from (htop's, 10s back, or its
+    // own), never how long the real calls took — so the duration is exact, not "under 10s".
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1_000_000);
     try {
       actions.executeOn(target, 'htop', false, performance.now() - 10_000, routeFor('htop'));
       actions.executeOn(target, 'Get-Date', false, performance.now(), routeFor('Get-Date'));
@@ -2383,8 +2386,9 @@ describe('sm:exec with PTY routing', () => {
 
       expect(perfEvents('fe.cmd.routed')).toHaveLength(1);
       const [started] = perfEvents('fe.cmd.started');
-      expect(started.durationMs).toBeLessThan(10_000);
+      expect(started.durationMs).toBe(0);
     } finally {
+      now.mockRestore();
       perfReset();
       setPerfEnabled(false);
     }

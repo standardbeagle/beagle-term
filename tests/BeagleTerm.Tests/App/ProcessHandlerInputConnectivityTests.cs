@@ -5,6 +5,7 @@ using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -46,7 +47,7 @@ public sealed class ProcessHandlerInputConnectivityTests
         var wsl = new ProbeManager(live: null);
         var routes = Routes(new ProbeManager(live: null), wsl);
 
-        await routes[route](Json(payload)).WaitAsync(TimeSpan.FromSeconds(5));
+        await routes[route](Json(payload)).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(0, wsl.ConnectCalls);
         var error = Assert.Single(Messages(), m => m.Type == "process:error");
@@ -78,7 +79,7 @@ public sealed class ProcessHandlerInputConnectivityTests
         var local = new ProbeManager(live: new RecordingBridge());
         var routes = Routes(local, new ProbeManager(live: null));
 
-        await routes[route](Json(payload)).WaitAsync(TimeSpan.FromSeconds(5));
+        await routes[route](Json(payload)).WaitAsync(TestTimeouts.Hang);
 
         var error = Assert.Single(Messages(), m => m.Type == "process:error");
         Assert.Equal("unknown-session-manager", error.Payload.GetProperty("code").GetString());
@@ -99,7 +100,7 @@ public sealed class ProcessHandlerInputConnectivityTests
         var wsl = new ProbeManager(live: bridge);
         var routes = Routes(new ProbeManager(live: null), wsl);
 
-        await routes["process:ack-output"](Json(payload)).WaitAsync(TimeSpan.FromSeconds(5));
+        await routes["process:ack-output"](Json(payload)).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(new[] { "process.ackOutput" }, bridge.Notified);
         Assert.Equal(new[] { forwarded }, bridge.NotifiedParams);
@@ -119,7 +120,7 @@ public sealed class ProcessHandlerInputConnectivityTests
         var wsl = new ProbeManager(live: null);
         var routes = Routes(local, wsl);
 
-        await routes["process:ack-output"](Json(payload)).WaitAsync(TimeSpan.FromSeconds(5));
+        await routes["process:ack-output"](Json(payload)).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(0, wsl.ConnectCalls);
         Assert.Equal(0, local.ConnectCalls);
@@ -140,7 +141,7 @@ public sealed class ProcessHandlerInputConnectivityTests
         var routes = Routes(local, new ProbeManager(live: null));
 
         await routes["process:spawn"](Json("""{ "sessionManagerId": "sm-unknown", "command": "htop", "correlationId": "c1" }"""))
-            .WaitAsync(TimeSpan.FromSeconds(5));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(0, local.ConnectCalls);
         var error = Assert.Single(Messages(), m => m.Type == "process:error");
@@ -162,7 +163,7 @@ public sealed class ProcessHandlerInputConnectivityTests
         var routes = Routes(new ConnectingManager(bridge), new ProbeManager(live: null));
 
         await routes["process:spawn"](Json("""{ "sessionManagerId": null, "command": "htop", "correlationId": "c1" }"""))
-            .WaitAsync(TimeSpan.FromSeconds(5));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(new[] { "process.spawn" }, bridge.Sent);
         Assert.Contains("\"sessionManagerId\":\"sm-local\"", bridge.Params[0]);
@@ -196,7 +197,7 @@ public sealed class ProcessHandlerInputConnectivityTests
         var bridge = new RecordingBridge();
         var routes = Routes(new ProbeManager(live: null), new ProbeManager(live: bridge));
 
-        await routes["process:input"](Json(payload)).WaitAsync(TimeSpan.FromSeconds(5));
+        await routes["process:input"](Json(payload)).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(new[] { forwarded }, bridge.Params);
     }
@@ -220,7 +221,7 @@ public sealed class ProcessHandlerInputConnectivityTests
         var routes = Routes(new ProbeManager(live: null), new ProbeManager(live: bridge));
 
         await routes["process:input"](Json("""{ "sessionManagerId": "sm-w", "processId": "p1", "data": "eA==", "turnStart": true }"""))
-            .WaitAsync(TimeSpan.FromSeconds(5));
+            .WaitAsync(TestTimeouts.Hang);
 
         var error = Assert.Single(Messages(), m => m.Type == "process:error");
         Assert.Equal("p1", error.Payload.GetProperty("processId").GetString());

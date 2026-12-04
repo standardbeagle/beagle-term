@@ -1,6 +1,7 @@
 using System.Text;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -38,7 +39,7 @@ public class PtyLongLineProbeTests
 
             var sb = new StringBuilder();
             var buffer = new byte[8192];
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var cts = TestTimeouts.HangToken();
             try
             {
                 while (!cts.IsCancellationRequested)

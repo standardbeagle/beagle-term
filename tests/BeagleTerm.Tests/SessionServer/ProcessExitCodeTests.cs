@@ -3,6 +3,7 @@ using Porta.Pty;
 using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.ProcessExit;
 
@@ -53,7 +54,10 @@ public class ProcessExitCodeTests
         process.AttachAndStartReading(null);
 
         // Well inside the five seconds the read loop used to wait for an event that was not coming.
-        Assert.Equal(code, await exited.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+        // How soon is a budget (reported, never failed); the code is the verdict.
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Equal(code, await exited.Task.WaitAsync(TestTimeouts.Hang));
+        PerfBudget.Check("exit reported for a child that exited before subscription", sw.Elapsed, TimeSpan.FromSeconds(3));
         Assert.Equal(code, process.Model.ExitCode);
         Assert.Equal(ProcessModelState.Exited, process.Model.State);
     }

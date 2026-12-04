@@ -4,6 +4,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 // BeagleTerm.Tests.AiSession is a namespace, and it wins the lookup from inside BeagleTerm.Tests.
 using AiCliSession = BeagleTerm.SessionServer.AiSession;
 
@@ -59,7 +60,7 @@ public class AiOwnershipAndBoundsTests
         var input = "short\n" + new string('x', 5000) + "\nafter\n";
 
         await AiCliSession.PumpLinesAsync(new StringReader(input), 100, lines.Add)
-            .WaitAsync(TimeSpan.FromSeconds(5));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(new[] { "short", new string('x', 100), "after" }, lines);
     }
@@ -71,7 +72,7 @@ public class AiOwnershipAndBoundsTests
         var lines = new List<string>();
 
         await AiCliSession.PumpLinesAsync(new StringReader(new string('y', 200_000)), 64, lines.Add)
-            .WaitAsync(TimeSpan.FromSeconds(5));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(new string('y', 64), Assert.Single(lines));
     }

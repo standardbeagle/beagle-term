@@ -2,6 +2,7 @@ using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -58,7 +59,7 @@ public class SshClaudePathIntegrationTests : IAsyncLifetime
         // Smoke test: wait for ps.complete so readiness is event-driven rather than guessed.
         // Outside the catch on purpose: a connected daemon that errors or never completes a
         // command must fail every test with the probe's diagnostic, not report Skipped.
-        await ExecuteAsync("'beagle-ssh-path-probe'", TimeSpan.FromSeconds(10));
+        await ExecuteAsync("'beagle-ssh-path-probe'");
         _available = true;
         _output.WriteLine("SSH connection to basebox established");
     }
@@ -78,7 +79,7 @@ public class SshClaudePathIntegrationTests : IAsyncLifetime
     private async Task<(List<string> Output, List<string> Errors, JsonElement Complete)>
         ExecuteAsync(string command, TimeSpan? timeout = null)
     {
-        timeout ??= TimeSpan.FromSeconds(30);
+        timeout ??= TestTimeouts.Hang;
         var output = new List<string>();
         var errors = new List<string>();
         var completeTcs = new TaskCompletionSource<JsonElement>(
@@ -179,7 +180,7 @@ public class SshClaudePathIntegrationTests : IAsyncLifetime
 
         // Run claude --version — if PATH is wrong, pwsh will throw CommandNotFoundException
         var (output, errors, complete) = await ExecuteAsync(
-            "claude --version 2>&1", timeout: TimeSpan.FromSeconds(15));
+            "claude --version 2>&1");
 
         _output.WriteLine($"claude --version output: {string.Join("; ", output)}");
         _output.WriteLine($"Errors: {string.Join("; ", errors)}");

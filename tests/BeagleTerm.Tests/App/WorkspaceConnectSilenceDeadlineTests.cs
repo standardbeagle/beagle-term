@@ -1,6 +1,7 @@
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -28,7 +29,7 @@ public class WorkspaceConnectSilenceDeadlineTests
                 // Four silence budgets of "the dialog is up".
                 await Task.Delay(TimeSpan.FromMilliseconds(800), token);
                 return "connected";
-            }).WaitAsync(TimeSpan.FromSeconds(10));
+            }).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal("connected", result);
         Assert.False(cts.IsCancellationRequested);
@@ -52,7 +53,7 @@ public class WorkspaceConnectSilenceDeadlineTests
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(400), token);
                 return "connected";
-            }).WaitAsync(TimeSpan.FromSeconds(10));
+            }).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal("connected", result);
         Assert.False(cts.IsCancellationRequested);
@@ -71,7 +72,7 @@ public class WorkspaceConnectSilenceDeadlineTests
                 {
                     await Task.Delay(Timeout.Infinite, token);
                     return "unreachable";
-                }).WaitAsync(TimeSpan.FromSeconds(10)));
+                }).WaitAsync(TestTimeouts.Hang));
 
         Assert.True(cts.IsCancellationRequested);
     }
@@ -94,7 +95,7 @@ public class WorkspaceConnectSilenceDeadlineTests
         Assert.False(cts.IsCancellationRequested);
 
         manager.AwaitingUser = false; // answered; the host then goes quiet
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connect.WaitAsync(TimeSpan.FromSeconds(10)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connect.WaitAsync(TestTimeouts.Hang));
     }
 
     [Fact]

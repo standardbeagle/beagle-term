@@ -4,6 +4,7 @@ using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -144,7 +145,7 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         {
             await fixture.Bridge.SendRequestAsync("ps.execute",
                 new { command = $"Set-Location '{repoRoot}'" });
-            await completeTcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await completeTcs.Task.WaitAsync(TestTimeouts.Hang);
         }
         finally { fixture.Bridge.NotificationReceived -= OnNotif; }
 
@@ -309,7 +310,7 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
                 new { command = "(Get-Location).Path", cwd = tempDir });
             Assert.False(response.IsError);
 
-            var complete = await completeTcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            var complete = await completeTcs.Task.WaitAsync(TestTimeouts.Hang);
 
             // The output should be the temp directory
             Assert.Contains(outputs, o => o.Contains(tempDir, StringComparison.OrdinalIgnoreCase));
@@ -397,7 +398,7 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         try
         {
             await fixture.Bridge.SendRequestAsync("ps.execute", new { command });
-            await completeTcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await completeTcs.Task.WaitAsync(TestTimeouts.Hang);
         }
         finally
         {

@@ -3,6 +3,7 @@ using BeagleTerm.Pty.Transport;
 using Tmds.Ssh;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -127,10 +128,10 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
         // Wait for ps.complete
         var completed = await Task.WhenAny(
             completeTcs.Task,
-            Task.Delay(TimeSpan.FromSeconds(15)));
+            Task.Delay(TestTimeouts.Hang));
 
         Assert.True(completed == completeTcs.Task,
-            "ps.complete did not arrive within 15s — bridge read loop is likely dead. " +
+            "ps.complete did not arrive within the hang bound — bridge read loop is likely dead. " +
             "This is the exact symptom of the Tmds.Ssh 0.19 bidirectional I/O bug.");
 
         var completeParams = await completeTcs.Task;
@@ -187,9 +188,9 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
 
         var completed = await Task.WhenAny(
             completeTcs.Task,
-            Task.Delay(TimeSpan.FromSeconds(10)));
+            Task.Delay(TestTimeouts.Hang));
         Assert.True(completed == completeTcs.Task,
-            "ps.complete did not arrive within 30s");
+            "ps.complete did not arrive within the hang bound");
 
         var exitCode = (await completeTcs.Task).GetProperty("exitCode").GetInt32();
         Assert.Equal(0, exitCode);
@@ -306,7 +307,7 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
         var probe =
             $"if [ -d /proc/{daemonPid} ] && ! grep -q '^State:[[:space:]]*Z' /proc/{daemonPid}/status 2>/dev/null; " +
             "then echo ALIVE; else echo GONE; fi";
-        var goneDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+        var goneDeadline = DateTime.UtcNow + TestTimeouts.Hang;
         string liveness;
         while (true)
         {
@@ -324,12 +325,12 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
         // assertion message promises (the old 10s wait under-cut its own contract).
         var completed = await Task.WhenAny(
             disconnectedTcs.Task,
-            Task.Delay(TimeSpan.FromSeconds(30)));
+            Task.Delay(TestTimeouts.Hang));
 
         Assert.True(completed == disconnectedTcs.Task,
-            "Disconnect event did not fire within 30s after the daemon was confirmed dead.");
+            "Disconnect event did not fire within the hang bound after the daemon was confirmed dead.");
 
-        var args = await disconnectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        var args = await disconnectedTcs.Task.WaitAsync(TestTimeouts.Hang);
         Assert.NotNull(args.Reason);
         Assert.Equal(WorkspaceConnectionState.Disconnected, connection.State);
         _output.WriteLine($"Disconnect detected: {args.Reason}");
@@ -340,7 +341,7 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
         var client = new SshClient(SshDestinationBuilder.Build(config), SshSettingsBuilder.Build(config, null));
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var cts = TestTimeouts.HangToken();
             await client.ConnectAsync(cts.Token);
             return client;
         }
@@ -354,7 +355,7 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
     /// <summary>Runs <paramref name="command"/> under the fixture's login shell; bounded.</summary>
     private static async Task<string> RunShAsync(SshClient client, string command)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var cts = TestTimeouts.HangToken();
         using var process = await client.ExecuteAsync(command, cts.Token);
         var (stdout, stderr) = await process.ReadToEndAsStringAsync(
             readStdout: true, readStderr: true, cts.Token);
@@ -386,11 +387,11 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
         {
             var response = await connection.SendRequestAsync("ps.execute", new { command });
             if (response.IsError) return $"<ps.execute error: {response.Error?.Message}>";
-            await Task.WhenAny(done.Task, Task.Delay(TimeSpan.FromSeconds(15)));
+            await Task.WhenAny(done.Task, Task.Delay(TestTimeouts.Hang));
             lock (outputs)
                 return done.Task.IsCompleted
                     ? string.Join(" ", outputs).Trim()
-                    : $"<no ps.complete in 15s; partial: {string.Join(" ", outputs).Trim()}>";
+                    : $"<no ps.complete within the hang bound; partial: {string.Join(" ", outputs).Trim()}>";
         }
         finally
         {
@@ -471,7 +472,7 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
         });
 
         using var retryConnection = new WorkspaceConnection(_config!);
-        using var retryCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var retryCts = TestTimeouts.HangToken();
         await retryConnection.ConnectAsync(retryCts.Token, progress);
 
         Assert.Equal(WorkspaceConnectionState.Connected, retryConnection.State);
@@ -490,7 +491,7 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
             new { command = "'recovery-test-ok'" });
         Assert.False(echoResponse.IsError);
 
-        var echoCompleted = await Task.WhenAny(echoTcs.Task, Task.Delay(TimeSpan.FromSeconds(15)));
+        var echoCompleted = await Task.WhenAny(echoTcs.Task, Task.Delay(TestTimeouts.Hang));
         Assert.True(echoCompleted == echoTcs.Task, "Echo command did not complete after recovery");
 
         var exitCode = (await echoTcs.Task).GetProperty("exitCode").GetInt32();

@@ -1,5 +1,6 @@
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -11,7 +12,7 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public sealed class DockerTransportBoundsTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     /// <summary>A call that never completes and ignores its token — the worst a daemon can do.</summary>
     private static Task<T> Never<T>() => new TaskCompletionSource<T>().Task;
@@ -30,7 +31,7 @@ public sealed class DockerTransportBoundsTests
     {
         var calls = 0;
         var exited = await Task.Run(() => DockerPtyTransport.WaitForExecExit(
-            _ => Task.FromResult(Interlocked.Increment(ref calls) < 3), timeoutMs: 5_000)).WaitAsync(Bound);
+            _ => Task.FromResult(Interlocked.Increment(ref calls) < 3), timeoutMs: (int)Bound.TotalMilliseconds)).WaitAsync(Bound);
 
         Assert.True(exited);
         Assert.Equal(3, calls);

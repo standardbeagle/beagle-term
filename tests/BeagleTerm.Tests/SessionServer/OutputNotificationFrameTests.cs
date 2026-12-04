@@ -5,6 +5,7 @@ using BeagleTerm.Terminal;
 using BeagleTerm.SessionServer;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -202,7 +203,7 @@ public class OutputPathAllocationTests(ITestOutputHelper output)
         for (var i = 0; i < 50; i++)
         {
             pump.Append(chunk, chunk.Length);
-            await pump.DeliverAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
         }
 
         Assert.Equal(0, pump.BufferedChunkCount);
@@ -254,7 +255,7 @@ public class PipesPumpReplayTests
     private static async Task Claim(PtyOutputPump pump, ServerClient client)
     {
         Assert.True(pump.TryClaim(client, takeover: null, holdForPaint: true, admit: null, out _));
-        await pump.ResumeAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await pump.ResumeAsync().WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]
@@ -290,7 +291,7 @@ public class PipesPumpReplayTests
             await Claim(pump, second.Client);
             var tail = Encoding.UTF8.GetBytes("{\"n\":\"live\"}\n");
             pump.Append(tail, tail.Length);
-            await pump.DeliverAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
 
             var (_, text) = second.Read();
             Assert.Equal(expected + "{\"n\":\"live\"}\n", text);

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -16,7 +17,7 @@ public class RunModeIntegrationTests
         AppContext.BaseDirectory, "BeagleTerm.SessionServer.dll");
     private static readonly string FixturesDir = Path.Combine(
         ProjectRoot, "tests", "BeagleTerm.Tests", "Fixtures", "WslScripts");
-    private static readonly TimeSpan RunTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan RunTimeout = TestTimeouts.Hang;
 
     private static string FindProjectRoot()
     {

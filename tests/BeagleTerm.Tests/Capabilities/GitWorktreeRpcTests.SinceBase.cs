@@ -5,6 +5,7 @@ using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell.Git;
 using BeagleTerm.SessionServer.Capabilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Capabilities;
 
@@ -50,7 +51,7 @@ public sealed partial class GitWorktreeRpcTests
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync(ct);
         var stderr = p.StandardError.ReadToEndAsync(ct);
-        await p.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        await p.WaitForExitAsync(ct).WaitAsync(TestTimeouts.Hang, ct);
         var result = (await stdout, await stderr, p.ExitCode);
         after?.Invoke(args);
         return result;

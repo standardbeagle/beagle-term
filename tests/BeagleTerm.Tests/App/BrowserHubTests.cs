@@ -5,6 +5,7 @@ using BeagleTerm.App.Browser;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -15,7 +16,7 @@ namespace BeagleTerm.Tests.App;
 /// </summary>
 public sealed class BrowserHubTests : IDisposable
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private readonly Transport _transport = new();
     private readonly BrowserHub _hub;

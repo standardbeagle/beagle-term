@@ -3,6 +3,7 @@ using System.Reflection;
 using BeagleTerm.Acp;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Acp;
 
@@ -22,7 +23,7 @@ public class AcpServiceLifecycleTests
     // Every await is bounded: the ACP handshake (initialize/session/new) and
     // prompt use no internal timeout, so a stalled agent must surface as a test
     // TimeoutException rather than hanging the whole test run.
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan Timeout = TestTimeouts.Hang;
 
     /// <summary>
     /// Every one of these used to pass <c>cwd: null</c> and let the service substitute the test
@@ -219,8 +220,8 @@ public class AcpServiceLifecycleTests
         if (failure == "eof" && OperatingSystem.IsWindows())
         {
             // pwsh cold start plus Add-Type's in-process C# compile runs before the fixture reads
-            // its first line; on a loaded CI runner that exceeds the 15s the node mock needs.
-            startupBudget = TimeSpan.FromSeconds(90);
+            // its first line; the hang bound covers it on a loaded CI runner too.
+            startupBudget = TestTimeouts.Hang;
             var fixture = Path.Combine(Path.GetDirectoryName(MockAcpScript)!, "mock-acp-eof.ps1");
             command = $"pwsh -NoProfile -File \"{fixture}\"";
         }

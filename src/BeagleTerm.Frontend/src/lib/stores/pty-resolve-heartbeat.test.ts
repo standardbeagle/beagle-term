@@ -25,9 +25,8 @@ vi.mock('svelte', async () => {
 
 // Importing pty.svelte.ts costs ~6.3s on its own — measured, and it is the Svelte compiler
 // processing a large runes module, not anything this file does (every step after the import
-// measures 0ms). The default 5s budget therefore fails this file whenever the machine is busy,
-// which is exactly how it failed under full-suite load while passing in isolation.
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+// measures 0ms). vitest's old 5s default failed this file whenever the machine was busy; the
+// suite-wide test/hook timeout is now only a hang bound (vite.config.ts), so no override here.
 
 function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));

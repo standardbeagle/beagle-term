@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -158,7 +159,7 @@ public class PsFeatureIntegrationTests(SharedSessionServerFixture fixture)
 
             // ps.complete should arrive with a non-zero exit code (cancelled = -1)
             var completed = await Task.WhenAny(
-                completeTcs.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+                completeTcs.Task, Task.Delay(TestTimeouts.Hang));
 
             Assert.True(completed == completeTcs.Task,
                 "Expected ps.complete after cancellation within timeout");

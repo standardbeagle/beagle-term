@@ -4,6 +4,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Checks;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Checks;
 
@@ -20,7 +21,7 @@ public class CheckRpcTests
     {
         using var doc = JsonDocument.Parse(json);
         await h.HandleAsync(method, c, new JsonRpcRequest(1, method, doc.RootElement.Clone()), CancellationToken.None)
-            .WaitAsync(TimeSpan.FromSeconds(30));
+            .WaitAsync(TestTimeouts.Hang);
     }
 
     private static string Text(MemoryStream s) => Encoding.UTF8.GetString(s.ToArray());

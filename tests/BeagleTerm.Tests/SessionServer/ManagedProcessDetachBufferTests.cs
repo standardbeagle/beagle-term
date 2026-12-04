@@ -6,6 +6,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -128,9 +129,9 @@ public class ManagedProcessDetachBufferTests
         Encoding.UTF8.GetBytes($"[{index:D4}]".PadRight(ChunkBytes, '.'));
 
     /// <summary>Polls until <paramref name="sample"/> stops changing across two consecutive reads.</summary>
-    private static async Task WaitForStableAsync(Func<int> sample, int timeoutMs = 5000)
+    private static async Task WaitForStableAsync(Func<int> sample)
     {
-        var deadline = Environment.TickCount64 + timeoutMs;
+        var deadline = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
         var previous = -1;
         while (Environment.TickCount64 < deadline)
         {
@@ -218,9 +219,9 @@ public class ManagedProcessDetachBufferTests
         }
 
         /// <summary>Waits until every emitted chunk has been picked up by the read loop.</summary>
-        public async Task WaitDrainedAsync(int timeoutMs = 5000)
+        public async Task WaitDrainedAsync()
         {
-            var deadline = Environment.TickCount64 + timeoutMs;
+            var deadline = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
             while (!_pending.IsEmpty && Environment.TickCount64 < deadline)
                 await Task.Delay(10);
         }

@@ -5,6 +5,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -69,7 +70,7 @@ public class CommandTerminalTimelineTests
         var screens = new List<string?>();
         handler.WhenExitedReadLastScreen("term-1", screens.Add);
         pty.Feed("step 1\r\nstep 2\r\nbuild ok\r\n");
-        for (var i = 0; i < 500 && !(proc.Pump.TryScreenTail(10, 1000) ?? "").Contains("build ok"); i++)
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until && !(proc.Pump.TryScreenTail(10, 1000) ?? "").Contains("build ok");)
             await Task.Delay(10);
 
         handler.OnProcessExited("sm", "term-1", 0);

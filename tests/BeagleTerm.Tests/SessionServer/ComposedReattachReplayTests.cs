@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -76,12 +77,12 @@ public class ComposedReattachReplayTests
         try { await conn.handler.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
     }
 
-    private static async Task PollAsync(Func<bool> cond, string what, int timeoutMs = 10_000)
+    private static async Task PollAsync(Func<bool> cond, string what)
     {
         var sw = Stopwatch.StartNew();
         while (!cond())
         {
-            if (sw.ElapsedMilliseconds > timeoutMs)
+            if (sw.Elapsed > TestTimeouts.Hang)
                 throw new TimeoutException($"timed out waiting for: {what}");
             await Task.Delay(20);
         }
@@ -153,7 +154,7 @@ public class ComposedReattachReplayTests
                 Assert.False(attach.IsError, $"process.attach failed: {attach.Error?.Message}");
 
                 // Poll (no fixed sleep) until the buffered marker arrives on the new bridge.
-                var done = await Task.WhenAny(gotMarker.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+                var done = await Task.WhenAny(gotMarker.Task, Task.Delay(TestTimeouts.Hang));
                 Assert.True(done == gotMarker.Task,
                     $"buffered output '{marker}' did not replay to the reattached bridge; got: {replayed}");
             }

@@ -4,6 +4,7 @@ using System.Net.WebSockets;
 using System.Text;
 using BeagleTerm.App.Browser;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -13,7 +14,7 @@ namespace BeagleTerm.Tests.App;
 /// </summary>
 public sealed class BrowserProxyTests : IAsyncLifetime
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private readonly HttpListener _target = new();
     private readonly CancellationTokenSource _stop = new();

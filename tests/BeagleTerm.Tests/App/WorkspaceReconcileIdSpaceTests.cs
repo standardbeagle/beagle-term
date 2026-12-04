@@ -6,6 +6,7 @@ using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -46,7 +47,7 @@ public sealed class WorkspaceReconcileIdSpaceTests
         contexts.RegisterBridgeSession("local-pty-2", Host, daemonListedId: "remote-pty-2");
         registry.Daemons.Note(key, "d1"); // the same daemon answers: an unlisted id would be an exit
 
-        await handler.ReconcileSessionsAsync(key, new ListBridge(SessionList)).WaitAsync(TimeSpan.FromSeconds(10));
+        await handler.ReconcileSessionsAsync(key, new ListBridge(SessionList)).WaitAsync(TestTimeouts.Hang);
 
         var reconciled = Assert.Single(transport.Payloads("session:reconciled"));
         var alive = reconciled.GetProperty("alive").EnumerateArray()

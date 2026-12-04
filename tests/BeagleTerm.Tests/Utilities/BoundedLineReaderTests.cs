@@ -1,5 +1,6 @@
 using BeagleTerm.Utilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.BoundedLines;
 
@@ -9,7 +10,7 @@ public class BoundedLineReaderTests
     {
         var r = new BoundedLineReader(new StringReader(input), max);
         var list = new List<BoundedLine>();
-        while (await r.ReadLineAsync(keep).WaitAsync(TimeSpan.FromSeconds(10)) is { } l) list.Add(l);
+        while (await r.ReadLineAsync(keep).WaitAsync(TestTimeouts.Hang) is { } l) list.Add(l);
         return list;
     }
 

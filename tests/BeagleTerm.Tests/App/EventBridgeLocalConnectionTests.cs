@@ -5,6 +5,7 @@ using BeagleTerm.App.Handlers;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -56,7 +57,7 @@ public class EventBridgeLocalConnectionTests
             .Select(p => p.GetProperty("state").GetString())
             .ToList();
 
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (DateTime.UtcNow < deadline && !Read().Contains(until))
             await Task.Delay(20);
         return Read();

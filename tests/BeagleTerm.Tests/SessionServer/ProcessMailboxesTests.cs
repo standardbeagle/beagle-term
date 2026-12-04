@@ -1,12 +1,13 @@
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Messaging;
 
 /// <summary>The bounded per-recipient queues behind <c>msg.recv</c>.</summary>
 public class ProcessMailboxesTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private static readonly ProcessMailboxes.Sender Lead = new("%1", "p1", "%1", "lead", "c1");
 
     private static ProcessMailboxes.Message Msg(ProcessMailboxes box, string to, string text) =>

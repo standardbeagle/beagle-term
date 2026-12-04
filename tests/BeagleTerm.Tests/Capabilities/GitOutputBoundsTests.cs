@@ -7,6 +7,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Capabilities;
 
@@ -75,7 +76,7 @@ public sealed class GitOutputBoundsTests
             ["-NoProfile", "-Command", "[Console]::In.ReadToEnd() | Out-Null"], CancellationToken.None,
             new ProcessRunner.Options
             {
-                Timeout = TimeSpan.FromSeconds(30),
+                Timeout = TestTimeouts.Hang,
                 NullStandardInput = true,
             });
 
@@ -91,7 +92,7 @@ public sealed class GitOutputBoundsTests
             ["-NoProfile", "-Command", "[Console]::Out.Write('x' * 100000)"], CancellationToken.None,
             new ProcessRunner.Options
             {
-                Timeout = TimeSpan.FromSeconds(30),
+                Timeout = TestTimeouts.Hang,
                 MaxOutputBytes = cap,
             });
 

@@ -1,5 +1,6 @@
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -17,7 +18,7 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public sealed class DeployLockOwnershipTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private const string ThisMachine = "devbox.0123456789ab";
 
     private static DeployLockOwner Owner(string token = "aaaa", string machine = ThisMachine, int pid = 4242, long start = 1_000_000_000) =>
@@ -193,7 +194,7 @@ public sealed class DeployLockOwnershipTests
             + Environment.GetEnvironmentVariable("PATH");
         using var process = System.Diagnostics.Process.Start(start)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
-        Assert.True(process.WaitForExit(30_000), "the lock script did not finish");
+        Assert.True(process.WaitForExit(Bound), "the lock script did not finish");
         return stdout.GetAwaiter().GetResult();
     }
 
@@ -223,14 +224,14 @@ public sealed class DeployLockOwnershipTests
             start.Environment["HOME"] = home;
             deployer = System.Diagnostics.Process.Start(start)!;
             var groupFile = Path.Combine(home, ".beagle-term.deploy.lock", RemoteConnectionBase.DeployerGroupFile);
-            var until = DateTime.UtcNow.AddSeconds(10);
+            var until = DateTime.UtcNow + Bound;
             while (!(File.Exists(groupFile) && File.ReadAllText(groupFile).Trim().Length > 0) && DateTime.UtcNow < until)
                 Thread.Sleep(50);
             Assert.True(File.Exists(groupFile), "the deploy did not record its group");
 
             RunSh("/bin/sh", home, RemoteConnectionBase.RemoveDeployLockScript(owner.Token));
 
-            Assert.True(deployer.WaitForExit(10_000), "releasing the lock left the cancelled deploy running");
+            Assert.True(deployer.WaitForExit(Bound), "releasing the lock left the cancelled deploy running");
             Assert.False(Directory.Exists(Path.Combine(home, ".beagle-term.deploy.lock")));
         }
         finally

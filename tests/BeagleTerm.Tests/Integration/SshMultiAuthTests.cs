@@ -2,6 +2,7 @@ using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -110,10 +111,10 @@ public class SshMultiAuthTests : IAsyncLifetime
 
         var completed = await Task.WhenAny(
             completeTcs.Task,
-            Task.Delay(TimeSpan.FromSeconds(15)));
+            Task.Delay(TestTimeouts.Hang));
 
         Assert.True(completed == completeTcs.Task,
-            "ps.complete did not arrive within 15s -- bridge read loop is likely dead.");
+            "ps.complete did not arrive within the hang bound -- bridge read loop is likely dead.");
 
         var completeParams = await completeTcs.Task;
         var exitCode = completeParams.GetProperty("exitCode").GetInt32();
@@ -231,10 +232,10 @@ public class SshEcdsaAuthTests : IAsyncLifetime
 
         var completed = await Task.WhenAny(
             completeTcs.Task,
-            Task.Delay(TimeSpan.FromSeconds(15)));
+            Task.Delay(TestTimeouts.Hang));
 
         Assert.True(completed == completeTcs.Task,
-            "ps.complete did not arrive within 15s -- bridge read loop is likely dead.");
+            "ps.complete did not arrive within the hang bound -- bridge read loop is likely dead.");
 
         var completeParams = await completeTcs.Task;
         var exitCode = completeParams.GetProperty("exitCode").GetInt32();

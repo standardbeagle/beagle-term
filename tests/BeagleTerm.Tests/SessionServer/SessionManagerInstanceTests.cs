@@ -5,6 +5,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Integration;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -35,7 +36,7 @@ public class SessionManagerInstanceTests : IAsyncLifetime
     private async Task<(List<string> Errors, JsonElement Complete)> ExecuteAndWait(
         string command, string? sessionId = null, TimeSpan? timeout = null)
     {
-        timeout ??= TimeSpan.FromSeconds(15);
+        timeout ??= TestTimeouts.Hang;
         var errors = new List<string>();
         var completeTcs = new TaskCompletionSource<JsonElement>(
             TaskCreationOptions.RunContinuationsAsynchronously);

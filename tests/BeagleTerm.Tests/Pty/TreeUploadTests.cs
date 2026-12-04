@@ -2,6 +2,7 @@ using System.Formats.Tar;
 using System.IO.Compression;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -368,7 +369,7 @@ public sealed class TreeUploadTests : IDisposable
         using (deadline.Token.Register(static c => ((Stream)c!).Dispose(), channel))
         {
             var ex = await Record.ExceptionAsync(() => TarTreeStreamer.WriteAsync([src], channel, null,
-                deadline.Token, onBytesWritten: deadline.Touch).WaitAsync(TimeSpan.FromSeconds(30)));
+                deadline.Token, onBytesWritten: deadline.Touch).WaitAsync(TestTimeouts.Hang));
 
             Assert.NotNull(ex);
             Assert.IsNotType<TimeoutException>(ex); // WaitAsync's own bound: the upload hung
@@ -381,17 +382,21 @@ public sealed class TreeUploadTests : IDisposable
     [Fact]
     public async Task SilenceDeadline_ActivityRestartsIt_AndACallerCancelIsNotExpiry()
     {
-        using (var touched = new SilenceDeadline(TimeSpan.FromMilliseconds(500), CancellationToken.None))
+        // On a fake clock: the verdict is the deadline's, not whether a loaded machine got from the
+        // constructor to Rearm inside 500ms of real time.
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        using (var touched = new SilenceDeadline(TimeSpan.FromMilliseconds(500), CancellationToken.None, clock))
         {
             touched.Rearm(TimeSpan.FromHours(1));
-            await Task.Delay(1000);
+            clock.Advance(TimeSpan.FromSeconds(1));
             Assert.False(touched.Token.IsCancellationRequested, "a restarted deadline fired on its old budget");
         }
 
-        using (var silent = new SilenceDeadline(TimeSpan.FromMilliseconds(50), CancellationToken.None))
+        using (var silent = new SilenceDeadline(TimeSpan.FromMilliseconds(50), CancellationToken.None, clock))
         {
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                Task.Delay(Timeout.Infinite, silent.Token).WaitAsync(TimeSpan.FromSeconds(30)));
+            var waiting = Task.Delay(Timeout.Infinite, silent.Token);
+            clock.Advance(TimeSpan.FromMilliseconds(50));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(TestTimeouts.Hang));
             Assert.True(silent.Expired);
         }
 
@@ -436,7 +441,7 @@ public sealed class TreeUploadTests : IDisposable
             }
             // Flow control: the peer stopped reading. The token is ignored, as a parked channel
             // write may; only closing the channel releases it.
-            await _closed.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            await _closed.Task.WaitAsync(TestTimeouts.Hang);
             throw new ObjectDisposedException(nameof(StallingStream));
         }
 
@@ -720,8 +725,8 @@ public sealed class TreeUploadTests : IDisposable
         }
         catch (IOException) { /* the script gave up on a cut stream before reading all of it */ }
         process.StandardInput.Close();
-        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
-        await stderr.WaitAsync(TimeSpan.FromSeconds(60));
+        await process.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+        await stderr.WaitAsync(TestTimeouts.Hang);
         return process.ExitCode;
     }
 

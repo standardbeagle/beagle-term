@@ -2,6 +2,7 @@ using System.Text;
 using BeagleTerm.SessionServer;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -49,7 +50,7 @@ public sealed class ShelllessSuspendTests
             "stty raw -echo; echo READY; head -c1 >/dev/null; stty sane; " +
             "trap 'stty raw -echo; echo RESUMED; exit 0' CONT; kill -TSTP 0; echo WAITING; " +
             Wait + "; echo NEVER-RESUMED",
-            until: "RESUMED", within: TimeSpan.FromSeconds(8));
+            until: "RESUMED", within: TestTimeouts.Hang);
 
         Assert.Contains("RESUMED", output);
     }
@@ -104,7 +105,7 @@ public sealed class ShelllessSuspendTests
 
         try
         {
-            Assert.True(await Saw("READY", TimeSpan.FromSeconds(10)), "script never started");
+            Assert.True(await Saw("READY", TestTimeouts.Hang), "script never started");
 
             byte[] ctrlZ = [0x1A];
             ShelllessSuspend.WatchIfSuspendKey(pty.Pid, ctrlZ, "test");

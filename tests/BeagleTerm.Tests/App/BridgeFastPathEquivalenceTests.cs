@@ -9,6 +9,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -283,8 +284,8 @@ public sealed class BridgeFastPathEquivalenceTests
             + "{\"jsonrpc\":\"2.0\",\"method\":\"process.exited\",\"params\":{\"processId\":\"p-1\"}}\n";
         await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(text));
 
-        var response = await pending.WaitAsync(TimeSpan.FromSeconds(10));
-        await gotTwo.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var response = await pending.WaitAsync(TestTimeouts.Hang);
+        await gotTwo.Task.WaitAsync(TestTimeouts.Hang);
         await pipe.Writer.CompleteAsync();
 
         Assert.Equal("client-ü", bridge.ClientId);

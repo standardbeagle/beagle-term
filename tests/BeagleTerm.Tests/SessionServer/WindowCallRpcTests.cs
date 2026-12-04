@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.WindowCalls;
 
@@ -16,7 +17,7 @@ namespace BeagleTerm.Tests.WindowCalls;
 /// </summary>
 public class WindowCallRpcTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private sealed record Peer(ServerClient Client, MemoryStream Sink)
     {

@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -51,9 +52,9 @@ public sealed class SpareHostPoolTests : IDisposable
 
     private static async Task WaitUntil(Func<bool> condition)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (!condition() && DateTime.UtcNow < deadline) await Task.Delay(10);
-        Assert.True(condition(), "condition not reached within 10s");
+        Assert.True(condition(), "condition never reached");
     }
 
     [Fact]
@@ -66,7 +67,7 @@ public sealed class SpareHostPoolTests : IDisposable
         Assert.True(pool.Snapshot().Ready);
 
         var demand = pool.BeginDemand();
-        var taken = await pool.TryTakeAsync(Spec(), TimeSpan.FromSeconds(5), CancellationToken.None);
+        var taken = await pool.TryTakeAsync(Spec(), TestTimeouts.Hang, CancellationToken.None);
         Assert.Same(_built[0], taken);
         Assert.False(pool.Snapshot().Ready);
         Assert.Empty(_queued); // not while this connect is still getting its host
@@ -110,7 +111,7 @@ public sealed class SpareHostPoolTests : IDisposable
         Connect(pool, Spec("rc-a"));
         RunQueued();
 
-        var taken = await pool.TryTakeAsync(Spec("rc-b"), TimeSpan.FromSeconds(5), CancellationToken.None);
+        var taken = await pool.TryTakeAsync(Spec("rc-b"), TestTimeouts.Hang, CancellationToken.None);
 
         Assert.Null(taken);
         await WaitUntil(() => _built[0].Disposed);
@@ -151,7 +152,7 @@ public sealed class SpareHostPoolTests : IDisposable
         Connect(pool, Spec());
         RunQueued();
 
-        Assert.Same(_built[0], await pool.TryTakeAsync(Spec(), TimeSpan.FromSeconds(5), CancellationToken.None));
+        Assert.Same(_built[0], await pool.TryTakeAsync(Spec(), TestTimeouts.Hang, CancellationToken.None));
     }
 
     [Fact]
@@ -173,7 +174,7 @@ public sealed class SpareHostPoolTests : IDisposable
         FakeSpare? built = null;
         var pool = new SpareHostPool<FakeSpare>(spec =>
         {
-            release.Wait(TimeSpan.FromSeconds(10));
+            release.Wait(TestTimeouts.Hang * 2);
             return built = new FakeSpare(spec);
         }, startBuild: action => Task.Run(action));
         Connect(pool, Spec());
@@ -192,19 +193,19 @@ public sealed class SpareHostPoolTests : IDisposable
         using var release = new ManualResetEventSlim();
         using var pool = new SpareHostPool<FakeSpare>(spec =>
         {
-            release.Wait(TimeSpan.FromSeconds(10));
+            release.Wait(TestTimeouts.Hang * 2);
             return new FakeSpare(spec);
         }, startBuild: action => Task.Run(action));
         Connect(pool, Spec());
         await WaitUntil(() => pool.Snapshot().Building);
 
-        var first = pool.TryTakeAsync(Spec(), TimeSpan.FromSeconds(10), CancellationToken.None);
+        var first = pool.TryTakeAsync(Spec(), TestTimeouts.Hang, CancellationToken.None);
         var second = await pool.TryTakeAsync(Spec(), TimeSpan.FromSeconds(10), CancellationToken.None);
         Assert.Null(second);
         Assert.False(first.IsCompleted);
 
         release.Set();
-        var claimed = await first.WaitAsync(TimeSpan.FromSeconds(10));
+        var claimed = await first.WaitAsync(TestTimeouts.Hang);
         Assert.NotNull(claimed);
         Assert.False(claimed.Disposed);
         Assert.False(pool.Snapshot().Ready); // handed over, not parked
@@ -216,7 +217,7 @@ public sealed class SpareHostPoolTests : IDisposable
         using var release = new ManualResetEventSlim();
         using var pool = new SpareHostPool<FakeSpare>(spec =>
         {
-            release.Wait(TimeSpan.FromSeconds(10));
+            release.Wait(TestTimeouts.Hang * 2);
             return new FakeSpare(spec);
         }, startBuild: action => Task.Run(action));
         Connect(pool, Spec("rc-a"));
@@ -232,7 +233,7 @@ public sealed class SpareHostPoolTests : IDisposable
         using var release = new ManualResetEventSlim();
         using var pool = new SpareHostPool<FakeSpare>(spec =>
         {
-            release.Wait(TimeSpan.FromSeconds(10));
+            release.Wait(TestTimeouts.Hang * 2);
             return new FakeSpare(spec);
         }, startBuild: action => Task.Run(action));
         Connect(pool, Spec());

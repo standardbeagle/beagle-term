@@ -4,6 +4,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Secrets;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Secrets;
 
@@ -14,7 +15,7 @@ namespace BeagleTerm.Tests.Secrets;
 public sealed class SecretRpcHandlerTests : IAsyncDisposable
 {
     private const string Canary = "canary-value-55aa77bb99cc";
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-secret-rpc-tests", Guid.NewGuid().ToString("N"));
     private readonly MemoryStream _output = new();

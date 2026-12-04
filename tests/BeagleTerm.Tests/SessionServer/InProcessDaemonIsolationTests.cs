@@ -145,7 +145,7 @@ public class InProcessDaemonIsolationTests
             var ack = await client.RequestAsync("server.shutdown", new { reason = "save-fails" });
             Assert.True(ack.GetProperty("result").GetProperty("stopping").GetBoolean());
 
-            Assert.Equal("save-fails", await hook.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal("save-fails", await hook.Task.WaitAsync(TestTimeouts.Hang));
         }
         finally
         {

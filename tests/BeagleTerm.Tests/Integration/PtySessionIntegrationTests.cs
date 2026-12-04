@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -85,7 +86,7 @@ public class PtySessionIntegrationTests : IAsyncLifetime
             sessionId = created.sessionId;
             try
             {
-                await firstOutput.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                await firstOutput.Task.WaitAsync(TestTimeouts.Hang);
             }
             catch (TimeoutException)
             {
@@ -170,7 +171,7 @@ public class PtySessionIntegrationTests : IAsyncLifetime
 
             try
             {
-                await outputReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await outputReceived.Task.WaitAsync(TestTimeouts.Hang);
             }
             catch (TimeoutException)
             {
@@ -264,7 +265,7 @@ public class PtySessionIntegrationTests : IAsyncLifetime
             // strip) is present, so fast cases stay fast.
             try
             {
-                await echoReceived.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                await echoReceived.Task.WaitAsync(TestTimeouts.Hang);
             }
             catch (TimeoutException)
             {
@@ -452,7 +453,7 @@ public class PtySessionIntegrationTests : IAsyncLifetime
             // The old fixed 200ms raced that paint under load and could send the echo before the
             // client was wired; the echo was then lost and the test waited out its timeout.
             var ready = await WaitUntilAsync(
-                () => HasShellPrompt(Stripped()), TimeSpan.FromSeconds(20));
+                () => HasShellPrompt(Stripped()), TestTimeouts.Hang);
             Assert.True(ready,
                 $"No prompt after re-attach. Collected ({collectedData.Length} chars): {Preview()}");
 
@@ -466,7 +467,7 @@ public class PtySessionIntegrationTests : IAsyncLifetime
             // mid-token, so a raw substring scan can miss the marker (the sibling SessionInput test
             // strips for the same reason).
             var echoed = await WaitUntilAsync(
-                () => Stripped().Contains("reattach-verify"), TimeSpan.FromSeconds(20));
+                () => Stripped().Contains("reattach-verify"), TestTimeouts.Hang);
             Assert.True(echoed,
                 $"Output did not resume after re-attach. Collected ({collectedData.Length} chars): {Preview()}");
         }
@@ -538,8 +539,7 @@ public class PtySessionIntegrationTests : IAsyncLifetime
             // So: re-send "exit" on an interval to defeat (1), but treat a rejected send as
             // proof the process already exited and keep waiting for the notification, never
             // failing on it. Capped at a generous total budget.
-            const int totalBudgetSeconds = 60;
-            var deadline = DateTime.UtcNow.AddSeconds(totalBudgetSeconds);
+            var deadline = DateTime.UtcNow + TestTimeouts.Hang;
 
             // Best-effort input send that does NOT assert: returns false (with the process
             // already gone) instead of throwing, so re-sends after exit don't fail the test.
@@ -571,13 +571,13 @@ public class PtySessionIntegrationTests : IAsyncLifetime
             // give the notification a final bounded window to arrive.
             if (!exitedTcs.Task.IsCompleted)
             {
-                await Task.WhenAny(exitedTcs.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+                await Task.WhenAny(exitedTcs.Task, Task.Delay(TestTimeouts.Hang));
             }
 
             if (!exitedTcs.Task.IsCompleted)
             {
                 Assert.Fail(
-                    $"Did not receive session.exited notification within {totalBudgetSeconds}s");
+                    $"Did not receive session.exited notification within {TestTimeouts.Hang}");
             }
 
             var exitParams = await exitedTcs.Task;
@@ -661,7 +661,7 @@ public class PtySessionIntegrationTests : IAsyncLifetime
 
             try
             {
-                await exitedTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await exitedTcs.Task.WaitAsync(TestTimeouts.Hang);
             }
             catch (TimeoutException)
             {

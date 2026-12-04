@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using BeagleTerm.App;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -14,7 +15,7 @@ public class WebSocketTransportShutdownTests
         using var socket = new HangingCloseWebSocket();
 
         await WebSocketTransport.CloseBoundedAsync(socket, TimeSpan.FromMilliseconds(50))
-            .WaitAsync(TimeSpan.FromSeconds(10));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(WebSocketState.Aborted, socket.State);
     }
@@ -28,7 +29,7 @@ public class WebSocketTransportShutdownTests
     public async Task Dispose_AfterStop_WhileThePortIsTakenByAnother_DoesNotThrow()
     {
         var (transport, port) = await StartOnFreePortAsync((_, _) => Task.FromResult(false));
-        await transport.StopAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        await transport.StopAsync().WaitAsync(TestTimeouts.Hang);
         using var squatter = new TcpListener(IPAddress.Loopback, port);
         try { squatter.Start(); }
         catch (SocketException) { /* still held by the listener on this platform: nothing to race */ }
@@ -53,15 +54,15 @@ public class WebSocketTransportShutdownTests
         var (transport, port) = await StartOnFreePortAsync(handler);
         using var started = transport;
 
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        using var http = new HttpClient { Timeout = TestTimeouts.Hang };
         var slow = http.GetAsync($"http://127.0.0.1:{port}/slow");
-        using var fast = await http.GetAsync($"http://127.0.0.1:{port}/fast").WaitAsync(TimeSpan.FromSeconds(20));
+        using var fast = await http.GetAsync($"http://127.0.0.1:{port}/fast").WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(HttpStatusCode.OK, fast.StatusCode);
         Assert.False(slow.IsCompleted);
 
         release.SetResult();
-        using var slowResponse = await slow.WaitAsync(TimeSpan.FromSeconds(20));
+        using var slowResponse = await slow.WaitAsync(TestTimeouts.Hang);
         Assert.Equal(HttpStatusCode.OK, slowResponse.StatusCode);
     }
 
@@ -78,14 +79,14 @@ public class WebSocketTransportShutdownTests
             writerJoinTimeout: TimeSpan.FromMilliseconds(50));
         Assert.True(state.TryEnqueue("first"));
         Assert.True(state.TryEnqueue("second"));
-        await socket.SendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await socket.SendEntered.Task.WaitAsync(TestTimeouts.Hang);
 
         state.Dispose();
         Assert.False(state.WriterTask.IsCompleted);
         socket.Release.SetResult();
 
         // Faulted would throw here.
-        await state.WriterTask.WaitAsync(TimeSpan.FromSeconds(10));
+        await state.WriterTask.WaitAsync(TestTimeouts.Hang);
     }
 
     /// <summary>
@@ -100,7 +101,7 @@ public class WebSocketTransportShutdownTests
         var state = new WebSocketTransport.ClientState(socket, CancellationToken.None,
             writerJoinTimeout: TimeSpan.FromMilliseconds(50), maxOutboundBytes: 100);
         Assert.True(state.TryEnqueue("first"));
-        await socket.SendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await socket.SendEntered.Task.WaitAsync(TestTimeouts.Hang);
 
         Assert.True(state.TryEnqueue(new string('a', 40)));
         Assert.True(state.TryEnqueue(new string('b', 500)));
@@ -110,7 +111,7 @@ public class WebSocketTransportShutdownTests
 
         state.Dispose();
         socket.Release.SetResult();
-        await state.WriterTask.WaitAsync(TimeSpan.FromSeconds(10));
+        await state.WriterTask.WaitAsync(TestTimeouts.Hang);
     }
 
     /// <summary>The first send blocks — ignoring its token — until released; later ones succeed.</summary>
@@ -132,7 +133,7 @@ public class WebSocketTransportShutdownTests
         public override async Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType type, bool end, CancellationToken ct)
         {
             if (SendEntered.TrySetResult())
-                await Release.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                await Release.Task.WaitAsync(TestTimeouts.Hang);
         }
         public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken ct)
             => throw new NotSupportedException();

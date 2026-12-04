@@ -5,6 +5,7 @@ using BeagleTerm.App.Handlers;
 using BeagleTerm.Layout;
 using BeagleTerm.Store;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -243,7 +244,7 @@ public class LayoutHandlerTests : IDisposable
         // could not have finished yet.
         Assert.False(pending.IsCompleted);
 
-        await pending.WaitAsync(TimeSpan.FromSeconds(60));
+        await pending.WaitAsync(TestTimeouts.Hang);
         using (var rollback = holder.CreateCommand())
         {
             rollback.CommandText = "ROLLBACK";
@@ -264,7 +265,7 @@ public class LayoutHandlerTests : IDisposable
             """).RootElement);
         var update = _handlers["desktop:updateProcess"](JsonDocument.Parse(
             """{ "processId": "p1", "cwd": "/srv" }""").RootElement);
-        await Task.WhenAll(add, update).WaitAsync(TimeSpan.FromSeconds(30));
+        await Task.WhenAll(add, update).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal("/srv", _layout.GetLayout().Desktops.Single(d => d.Id == "d1").Processes.Single().Cwd);
     }
@@ -548,7 +549,7 @@ public class LayoutHandlerTests : IDisposable
                 Assert.Equal("owner", Assert.Single(desktop.Processes).Id);
                 Assert.NotNull(desktop.DetachedAt);
                 Assert.Empty(bindings);
-                await stopped.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                await stopped.Task.WaitAsync(TestTimeouts.Hang);
                 return DesktopStopOutcome.None;
             });
         handler.Register((type, h) => _handlers[type] = h);
@@ -777,7 +778,7 @@ public class LayoutHandlerTests : IDisposable
         /// <summary>The first message matching <paramref name="match"/>, waiting a bounded time for it.</summary>
         public async Task<string> WaitFor(Func<string, bool> match)
         {
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            var deadline = DateTime.UtcNow + TestTimeouts.Hang;
             while (true)
             {
                 var found = Messages.FirstOrDefault(match);

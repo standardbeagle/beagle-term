@@ -1,6 +1,7 @@
 using BeagleTerm.Utilities;
 using BeagleTerm.PowerShell.Git;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Services;
 
@@ -23,7 +24,7 @@ public sealed class ProcessRunnerSecurityTests
         var run = ProcessRunner.RunCappedAsync(command, arguments, CancellationToken.None,
             new ProcessRunner.Options { Timeout = Deadline });
 
-        var completed = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10)));
+        var completed = await Task.WhenAny(run, Task.Delay(TestTimeouts.Hang));
 
         Assert.True(completed == run,
             "RunCappedAsync never returned: the readers awaited EOF on a pipe an orphan still holds");
@@ -38,7 +39,7 @@ public sealed class ProcessRunnerSecurityTests
         var run = ProcessRunner.RunAsync(command, arguments, CancellationToken.None,
             timeout: Deadline);
 
-        var completed = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10)));
+        var completed = await Task.WhenAny(run, Task.Delay(TestTimeouts.Hang));
 
         Assert.True(completed == run,
             "RunAsync never returned: the legacy readers awaited EOF on a pipe an orphan still holds");
@@ -84,7 +85,7 @@ public sealed class ProcessRunnerSecurityTests
             run = new GitService().StageHunk(root,
                 "diff --git a/file.txt b/file.txt\n" + new string('x', 256 * 1024), cts.Token);
 
-            await WaitForFileAsync(stdinConsumed, TimeSpan.FromSeconds(5));
+            await WaitForFileAsync(stdinConsumed, TestTimeouts.Hang);
             cts.Cancel();
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);

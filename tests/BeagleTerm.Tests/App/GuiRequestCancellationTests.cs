@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using BeagleTerm.App;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -58,7 +59,7 @@ public sealed class GuiRequestCancellationTests : IDisposable
         _dispatcher.HandleMessage("""{"type":"demo:slow","payload":{"correlationId":"c-1"}}""");
         _dispatcher.HandleMessage("""{"type":"rpc:cancel","payload":{"correlationId":"c-1"}}""");
 
-        Assert.True(await observed.Task.WaitAsync(TimeSpan.FromSeconds(10)),
+        Assert.True(await observed.Task.WaitAsync(TestTimeouts.Hang),
             "the handler's ambient token was not cancelled by rpc:cancel");
 
         // Neither an unknown_type error for rpc:cancel nor a handler_error for the cancelled
@@ -80,7 +81,7 @@ public sealed class GuiRequestCancellationTests : IDisposable
         Assert.Equal(1, _dispatcher.InFlightRequestCount);
 
         _dispatcher.HandleMessage("""{"type":"rpc:cancel","payload":{"correlationId":"c-keep"}}""");
-        Assert.True(await observed.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.True(await observed.Task.WaitAsync(TestTimeouts.Hang));
     }
 
     [Fact]
@@ -89,7 +90,7 @@ public sealed class GuiRequestCancellationTests : IDisposable
 
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (!condition())
         {
             Assert.True(DateTime.UtcNow < deadline, "condition not reached");

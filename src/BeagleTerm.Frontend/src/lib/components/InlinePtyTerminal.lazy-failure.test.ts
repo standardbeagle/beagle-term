@@ -83,12 +83,16 @@ describe('InlinePtyTerminal when the emulator fails to load', () => {
     const block = mountBlock({ executionId: 'exec-spawn', onSessionExited });
 
     await vi.waitFor(() => expect(block.querySelector('[role="alert"]')).not.toBeNull());
+    // What the failure DOES is waited for (bounded only by the hang bound); the pause below is only
+    // in front of what it must NOT do, where a slow machine can make the check weaker, never fail it.
+    await vi.waitFor(() => {
+      expect(block.querySelector('.inline-pty')!.classList.contains('exited')).toBe(true);
+      expect(onSessionExited).toHaveBeenCalledWith('', -1);
+    });
     await new Promise((resolve) => setTimeout(resolve, 200));
     await tick();
 
     expect(block.querySelector('[role="alert"]')!.textContent).toMatch(/^Terminal failed to load: \S/);
-    expect(block.querySelector('.inline-pty')!.classList.contains('exited')).toBe(true);
-    expect(onSessionExited).toHaveBeenCalledWith('', -1);
     expect(sent('process:spawn')).toHaveLength(0);
     expect(logged).toHaveBeenCalledWith(expect.stringContaining('[pty]'), expect.anything());
   });

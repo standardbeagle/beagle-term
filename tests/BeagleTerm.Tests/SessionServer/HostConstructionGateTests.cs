@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -12,7 +13,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class HostConstructionGateTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private sealed class LowPriorityHolder : IDisposable
     {

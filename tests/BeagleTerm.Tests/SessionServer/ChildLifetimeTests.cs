@@ -5,6 +5,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Lineage;
 
@@ -16,7 +17,7 @@ namespace BeagleTerm.Tests.Lineage;
 /// </summary>
 public class ChildLifetimeTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     /// <summary>A terminal that stays quiet until killed, then reports exit code 0.</summary>
     private sealed class QuietPty : IPtyConnection

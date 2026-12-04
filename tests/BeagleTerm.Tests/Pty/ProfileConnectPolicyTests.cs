@@ -175,7 +175,7 @@ public sealed class ProfileConnectPolicyTests : IDisposable
         using var client = new SshClient(SshDestinationBuilder.Build(config), settings);
 
         var ex = await Assert.ThrowsAnyAsync<Exception>(
-            () => client.ConnectAsync().WaitAsync(TimeSpan.FromSeconds(30)));
+            () => client.ConnectAsync().WaitAsync(TestTimeouts.Hang));
 
         Assert.Null(WorkspaceConnection.DescribeUnsupportedConfig(ex));
         Assert.Equal(expectAliasRoute ? aliasPort : hostPort, AttemptedPort(ex));

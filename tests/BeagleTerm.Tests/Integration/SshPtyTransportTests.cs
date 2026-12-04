@@ -1,6 +1,7 @@
 using BeagleTerm.Pty.Transport;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -59,7 +60,7 @@ public class SshPtyTransportTests : IDisposable
         var exitedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         transport.ProcessExited += (_, code) => exitedTcs.TrySetResult(code);
 
-        using var startCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var startCts = TestTimeouts.HangToken();
         await transport.StartAsync(new TransportStartOptions { Command = "bash" }, startCts.Token);
 
         // Drain stdout until EOF — this is what fires OnStdoutEof -> ProcessExited.
@@ -75,11 +76,11 @@ public class SshPtyTransportTests : IDisposable
         await transport.WriterStream.WriteAsync(bytes);
         await transport.WriterStream.FlushAsync();
 
-        var exitCode = await exitedTcs.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        var exitCode = await exitedTcs.Task.WaitAsync(TestTimeouts.Hang);
         _output.WriteLine($"ProcessExited fired with code {exitCode}");
         Assert.Equal(0, exitCode);
 
-        await drain.WaitAsync(TimeSpan.FromSeconds(5));
+        await drain.WaitAsync(TestTimeouts.Hang);
     }
 
     [SkippableFact]
@@ -92,7 +93,7 @@ public class SshPtyTransportTests : IDisposable
         Assert.NotNull(config);
 
         var transport = new SshPtyTransport(config!);
-        using var startCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var startCts = TestTimeouts.HangToken();
         await transport.StartAsync(new TransportStartOptions { Command = "bash" }, startCts.Token);
 
         // Dispose while the shell is still alive — must not throw or hang.

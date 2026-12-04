@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Utilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -47,16 +48,16 @@ public class TunnelRelayTests
 
         // Remote sees the request and EOF, and only THEN answers.
         using var remoteReader = new StreamReader(remoteOut.Reader.AsStream());
-        Assert.Equal("request", await remoteReader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(10)));
-        await remoteWriteShutdown.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("request", await remoteReader.ReadToEndAsync().WaitAsync(TestTimeouts.Hang));
+        await remoteWriteShutdown.Task.WaitAsync(TestTimeouts.Hang);
         Assert.False(relay.IsCompleted, "relay must stay up for the response direction");
 
         await remoteIn.Writer.WriteAsync("response"u8.ToArray());
         await remoteIn.Writer.CompleteAsync();
 
         using var clientReader = new StreamReader(localOut.Reader.AsStream());
-        Assert.Equal("response", await clientReader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(10)));
-        await relay.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("response", await clientReader.ReadToEndAsync().WaitAsync(TestTimeouts.Hang));
+        await relay.WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]

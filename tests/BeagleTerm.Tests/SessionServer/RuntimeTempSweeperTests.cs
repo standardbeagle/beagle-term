@@ -5,6 +5,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Utilities;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -417,7 +418,7 @@ public class RuntimeTempSweeperLinuxTests : IDisposable
 
             var deadPid = dead.Id;
             dead.Kill();
-            Assert.True(dead.WaitForExit(10_000));
+            Assert.True(dead.WaitForExit((int)TestTimeouts.Hang.TotalMilliseconds));
             dead.Dispose();
             Assert.False(host.ReadProcessStart(deadPid).Exists);
 

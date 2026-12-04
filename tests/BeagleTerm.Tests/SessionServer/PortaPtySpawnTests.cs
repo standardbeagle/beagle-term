@@ -2,6 +2,7 @@ using System.Text;
 using BeagleTerm.SessionServer;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -12,7 +13,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class PortaPtySpawnTests
 {
-    private static readonly TimeSpan Budget = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan Budget = TestTimeouts.Hang;
 
     [SkippableFact]
     public async Task ALineFeed_ReachesTheScreenAsCarriageReturnLineFeed_FromTheFirstWrite()

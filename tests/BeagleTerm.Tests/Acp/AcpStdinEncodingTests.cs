@@ -1,5 +1,6 @@
 using BeagleTerm.Acp;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 // Deliberately NOT BeagleTerm.Tests.Acp: the fast gate excludes `.Acp.` namespaces wholesale,
 // and this is a pure check that must run there (see AGENTS.md, "The fast gate excludes...").
@@ -37,7 +38,7 @@ public class AcpStdinEncodingTests
             catch (OperationCanceledException) { /* the stand-in agent never answers */ }
 
             string? hex = null;
-            for (var deadline = DateTime.UtcNow.AddSeconds(10); hex is null && DateTime.UtcNow < deadline;)
+            for (var deadline = DateTime.UtcNow + TestTimeouts.Hang; hex is null && DateTime.UtcNow < deadline;)
             {
                 hex = lines.FirstOrDefault(l => l.Contains("agent stderr:"));
                 if (hex is null) await Task.Delay(50);

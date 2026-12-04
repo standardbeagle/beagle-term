@@ -4,6 +4,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -39,7 +40,7 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
 
     // AGENTS.md § Transports: WSL's connect timeout is 180s on purpose (cold WSL2 + first dotnet).
     private static readonly TimeSpan WslConnectBudget = TimeSpan.FromSeconds(180);
-    private static readonly TimeSpan RpcBudget = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan RpcBudget = TestTimeouts.Hang;
 
     private sealed record WslProbeResult(string? SkipReason, Exception? BootstrapFailure);
 
@@ -248,7 +249,7 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
 
         void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
         {
-            notifications.Add((e.Method, e.Params?.GetRawText() ?? "null"));
+            lock (notifications) notifications.Add((e.Method, e.Params?.GetRawText() ?? "null"));
 
             if (e.Method == "ps.complete")
                 completeTcs.TrySetResult();
@@ -263,7 +264,7 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
 
             Assert.False(response.IsError, $"ps.execute failed: {response.Error?.Message}");
 
-            var completed = await Task.WhenAny(completeTcs.Task, Task.Delay(TimeSpan.FromSeconds(15)));
+            var completed = await Task.WhenAny(completeTcs.Task, Task.Delay(TestTimeouts.Hang));
             if (completed != completeTcs.Task)
             {
                 var diag = string.Join("\n", notifications.Select(
@@ -276,11 +277,9 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
             // handler records notifications as they are dispatched: give a just-arrived output
             // a bounded moment to land before asserting on the set. Without this a fast
             // completion could be observed before the output notification it followed.
-            if (!notifications.Any(n => n.method is "ps.output" or "ps.object"))
-                await Task.Delay(250);
-
-            Assert.True(notifications.Any(n => n.method is "ps.output" or "ps.object"),
-                "Expected ps.output or ps.object notification with command output");
+            await EventWaiters.WaitForConditionAsync(
+                () => { lock (notifications) return notifications.Any(n => n.method is "ps.output" or "ps.object"); },
+                TestTimeouts.Hang, "ps.output or ps.object to land after ps.complete");
 
             _output.WriteLine($"Received {notifications.Count} notifications");
         }

@@ -6,6 +6,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.AgentTurns;
 
@@ -29,7 +30,7 @@ public class ManagedProcessTurnTests
         h.Pty.Emit("{\"type\":\"assistant\"}\n{\"type\":\"res");
         h.Pty.Emit("ult\",\"is_error\":false}\n");
         await WaitUntilAsync(() => h.Turns().Count == 2);
-        await h.Process.TurnChainForTest.WaitAsync(TimeSpan.FromSeconds(5));
+        await h.Process.TurnChainForTest.WaitAsync(TestTimeouts.Hang);
 
         var turns = h.Turns();
         Assert.Equal("began", turns[0].GetProperty("kind").GetString());
@@ -104,9 +105,9 @@ public class ManagedProcessTurnTests
 
     private static string B64(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s));
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000)
+    private static async Task WaitUntilAsync(Func<bool> condition)
     {
-        var deadline = Environment.TickCount64 + timeoutMs;
+        var deadline = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
         while (!condition())
         {
             if (Environment.TickCount64 > deadline) Assert.Fail("condition not met in time");

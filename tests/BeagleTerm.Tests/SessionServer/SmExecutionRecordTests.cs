@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
@@ -16,7 +17,9 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class SmExecutionRecordTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    // A hang bound, not a speed limit: the threads below block, and under full-suite load the pool
+    // stalls for 8-20s before it runs them.
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     [Fact]
     public async Task Settle_WaitsForAReportInProgress_AndNothingIsReportedAfterIt()
@@ -28,15 +31,17 @@ public sealed class SmExecutionRecordTests
         using var release = new ManualResetEventSlim();
 
         // A report that has passed the "not settled" check and is mid-append.
-        var reporter = Task.Run(() => record.TryReport(() =>
+        // Dedicated threads: both block, and a blocked pool thread waits on pool growth to be replaced.
+        var reporter = Task.Factory.StartNew(() => record.TryReport(() =>
         {
             inReport.Set();
             release.Wait(Bound);
             lock (order) order.Add("output");
-        }));
+        }), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         Assert.True(inReport.Wait(Bound));
 
-        var settler = Task.Run(() => record.TrySettle(() => { lock (order) order.Add("complete"); }));
+        var settler = Task.Factory.StartNew(() => record.TrySettle(() => { lock (order) order.Add("complete"); }),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
         release.Set();
         Assert.True(await reporter.WaitAsync(Bound));

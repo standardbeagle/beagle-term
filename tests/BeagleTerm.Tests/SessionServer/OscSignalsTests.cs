@@ -5,6 +5,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.ActivityPush;
 
@@ -308,7 +309,8 @@ public class OscSignalsTests
     private static async Task<List<JsonElement>> PollUntil(ActivityPublisher pub, MemoryStream sink, string method, int count,
         Func<JsonElement, bool>? last = null)
     {
-        for (var i = 0; i < 300; i++)
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (DateTime.UtcNow < deadline)
         {
             pub.Poll(DateTime.UtcNow);
             var s = Sent(sink, method);
@@ -361,13 +363,13 @@ public class OscSignalsTests
         handler.SeedOwnerForTest("p-last", client.Id);
 
         pty.Feed(Osc("777;notify;Build;finished"));
-        for (var i = 0; i < 500 && proc.PendingNotificationCount == 0; i++) await Task.Delay(10);
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until && proc.PendingNotificationCount == 0;) await Task.Delay(10);
         Assert.Equal(1, proc.PendingNotificationCount);
 
         handler.OnProcessExited("sm", "p-last", 0);
 
-        for (var i = 0; i < 200 && Sent(sink, "process.exited").Count == 0; i++) await Task.Delay(10);
-        for (var i = 0; i < 200 && Sent(sink, "process.notify").Count == 0; i++) await Task.Delay(10);
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until && Sent(sink, "process.exited").Count == 0;) await Task.Delay(10);
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until && Sent(sink, "process.notify").Count == 0;) await Task.Delay(10);
         var note = Assert.Single(Sent(sink, "process.notify"));
         Assert.Equal("finished", note.GetProperty("params").GetProperty("body").GetString());
         Assert.Single(Sent(sink, "process.exited"));
@@ -382,7 +384,7 @@ public class OscSignalsTests
         // The bound is on what is QUEUED between two publisher ticks. Let the whole flood be parsed first,
         // or a tick landing mid-flood drains the queue and the rest refills it (16 under load, not 8).
         DateTime? last = null;
-        for (var i = 0; i < 200; i++)
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until;)
         {
             await Task.Delay(50);
             var seen = proc.LastOutputAt;
@@ -445,7 +447,7 @@ public class OscSignalsTests
 
         // An empty value unsets; the change is pushed again.
         pty.Feed(Osc("1337;SetUserVar=git_branch="));
-        for (var i = 0; i < 200 && proc.UserVars()?.ContainsKey("git_branch") == true; i++) await Task.Delay(10);
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until && proc.UserVars()?.ContainsKey("git_branch") == true;) await Task.Delay(10);
         Assert.False(proc.UserVars()!.ContainsKey("git_branch"));
     }
 
@@ -466,7 +468,7 @@ public class OscSignalsTests
     {
         var (pub, pty, sink, proc) = Rig("bash");
         pty.Feed("user@host:~$ ls\r\nfile.txt\r\n");
-        for (var i = 0; i < 200 && proc.LastOutputAt is null; i++) await Task.Delay(10);
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until && proc.LastOutputAt is null;) await Task.Delay(10);
 
         for (var i = 0; i < 5; i++) pub.Poll(DateTime.UtcNow + TimeSpan.FromSeconds(10));
         Assert.Empty(Sent(sink, "process.activity"));
@@ -480,7 +482,7 @@ public class OscSignalsTests
         pty.Feed("one\r\ntwo\r\n\u001b[31mthree\u001b[0m\r\nfour\r\nfive\r\n");
 
         string? preview = null;
-        for (var i = 0; i < 300 && !(preview?.Contains("five") ?? false); i++)
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until && !(preview?.Contains("five") ?? false);)
         {
             preview = proc.Preview();
             await Task.Delay(10);

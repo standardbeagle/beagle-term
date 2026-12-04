@@ -441,7 +441,7 @@ public class BridgeSessionContextTests : IDisposable
         // dispatch the RPC without blocking the thread.
         await EventWaiters.WaitForConditionAsync(
             () => _manager.Bridge.SentRequests.Any(r => r.Method == "ps.cancel"),
-            timeout: TimeSpan.FromSeconds(5),
+            timeout: TestTimeouts.Hang,
             description: "ps.cancel RPC dispatched after Cancel()");
 
         Assert.Contains(_manager.Bridge.SentRequests, r => r.Method == "ps.cancel");
@@ -575,7 +575,7 @@ public class BridgeSessionContextTests : IDisposable
             // Neither command is on the static fast path, so both must cross the bridge.
             var (first, second) = await Task.Run(() =>
                     (_context.ResolvePtyAsync("git status"), _context.ResolvePtyAsync("some-function")))
-                .WaitAsync(TimeSpan.FromSeconds(10));
+                .WaitAsync(TestTimeouts.Hang);
 
             Assert.False(first.IsCompleted);
             Assert.False(second.IsCompleted);
@@ -583,7 +583,7 @@ public class BridgeSessionContextTests : IDisposable
 
             gate.SetResult();
 
-            var results = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
+            var results = await Task.WhenAll(first, second).WaitAsync(TestTimeouts.Hang);
             // Both answered. Not WHICH answer each got: the fake bridge hands its queued replies out
             // in the order the released requests resume, and under load that is not the order they
             // were sent (seen once in a loaded run: [False, True]).

@@ -5,6 +5,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -242,9 +243,9 @@ public sealed class PtyOutputContractTests
 
     private static byte[] Bytes(string s) => Encoding.UTF8.GetBytes(s);
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000)
+    private static async Task WaitUntilAsync(Func<bool> condition)
     {
-        var deadline = Environment.TickCount64 + timeoutMs;
+        var deadline = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
         while (Environment.TickCount64 < deadline)
         {
             if (condition()) return;
@@ -272,9 +273,9 @@ public sealed class PtyOutputContractTests
             _available.Release();
         }
 
-        public async Task WaitDrainedAsync(int timeoutMs = 5000)
+        public async Task WaitDrainedAsync()
         {
-            var deadline = Environment.TickCount64 + timeoutMs;
+            var deadline = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
             while (!_pending.IsEmpty && Environment.TickCount64 < deadline)
                 await Task.Delay(10);
         }

@@ -50,7 +50,7 @@ public class BeagleJobManagerTests : IDisposable
         // Wait for the background stop task to propagate — JobStateChanged fires via polling task
         await EventWaiters.WaitForConditionAsync(
             () => job.State != BeagleJobState.Running,
-            timeout: TimeSpan.FromSeconds(5),
+            timeout: TestTimeouts.Hang,
             description: "job state change from Running after ClearAllJobs");
 
         Assert.NotEqual(BeagleJobState.Running, job.State);
@@ -144,10 +144,10 @@ public class BeagleJobManagerTests : IDisposable
         try
         {
             var job = _manager.StartJob("Write-Output 'done'");
-            await job.Finished.WaitAsync(TimeSpan.FromSeconds(30));
+            await job.Finished.WaitAsync(TestTimeouts.Hang);
 
             await EventWaiters.WaitForConditionAsync(
-                () => !states.IsEmpty, TimeSpan.FromSeconds(5), "job state notification");
+                () => !states.IsEmpty, TestTimeouts.Hang, "job state notification");
             Assert.Equal(BeagleJobState.Completed, job.State);
             Assert.NotNull(job.EndTime);
 
@@ -175,7 +175,7 @@ public class BeagleJobManagerTests : IDisposable
 
             _manager.StopJob(job.Id);
 
-            var waited = await wait.WaitAsync(TimeSpan.FromSeconds(10));
+            var waited = await wait.WaitAsync(TestTimeouts.Hang);
             Assert.Equal(BeagleJobState.Stopped, waited!.State);
             // The pipeline's own completion lands after Stop and must not rewrite the state.
             await Task.Delay(200);
@@ -193,7 +193,7 @@ public class BeagleJobManagerTests : IDisposable
     {
         var job = _manager.StartJob("Start-Sleep 60");
 
-        var waited = await _manager.WaitJob(job.Id, timeoutMs: 100).WaitAsync(TimeSpan.FromSeconds(10));
+        var waited = await _manager.WaitJob(job.Id, timeoutMs: 100).WaitAsync(TestTimeouts.Hang);
 
         Assert.Same(job, waited);
         Assert.Equal(BeagleJobState.Running, waited!.State);
@@ -223,7 +223,7 @@ public class BeagleJobManagerTests : IDisposable
         {
             var job = _manager.StartJob("Write-Output 'first'; Start-Sleep 60");
             await EventWaiters.WaitForConditionAsync(
-                () => Volatile.Read(ref count) > 0, TimeSpan.FromSeconds(30), "output-available notification");
+                () => Volatile.Read(ref count) > 0, TestTimeouts.Hang, "output-available notification");
             Assert.True(job.HasMoreData);
 
             // The old poll would have re-announced at least once in this window.
@@ -244,7 +244,7 @@ public class BeagleJobManagerTests : IDisposable
 
         manager.Dispose();
 
-        await job.Finished.WaitAsync(TimeSpan.FromSeconds(10));
+        await job.Finished.WaitAsync(TestTimeouts.Hang);
         Assert.Equal(BeagleJobState.Stopped, job.State);
     }
 
@@ -272,7 +272,7 @@ public class BeagleJobManagerTests : IDisposable
         {
             using var manager = new BeagleJobManager(getWorkingDirectory: () => bracketed);
             var job = manager.StartJob("(Get-Location).ProviderPath");
-            await job.Finished.WaitAsync(TimeSpan.FromSeconds(60));
+            await job.Finished.WaitAsync(TestTimeouts.Hang);
 
             Assert.Equal(bracketed.TrimEnd(Path.DirectorySeparatorChar),
                 job.Receive().Output.Single().ToString()?.TrimEnd(Path.DirectorySeparatorChar));
@@ -287,7 +287,7 @@ public class BeagleJobManagerTests : IDisposable
     public async Task CompletedJob_ReleasesItsRunspace_AndItsOutputStaysReceivable()
     {
         var job = _manager.StartJob("1..3");
-        await job.Finished.WaitAsync(TimeSpan.FromSeconds(60));
+        await job.Finished.WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(BeagleJobState.Completed, job.State);
         Assert.True(job.ExecutionReleased);
@@ -318,13 +318,13 @@ public class BeagleJobManagerTests : IDisposable
         for (var i = 0; i < 4; i++)
         {
             var job = _manager.StartJob($"'job{i}'");
-            await job.Finished.WaitAsync(TimeSpan.FromSeconds(60));
+            await job.Finished.WaitAsync(TestTimeouts.Hang);
             finished.Add(job);
         }
 
         await EventWaiters.WaitForConditionAsync(
             () => _manager.GetJobs().Count == 3,
-            timeout: TimeSpan.FromSeconds(10),
+            timeout: TestTimeouts.Hang,
             description: "finished jobs evicted down to the cap");
 
         var kept = _manager.GetJobs().Select(j => j.Id).OrderBy(id => id).ToArray();
@@ -338,13 +338,13 @@ public class BeagleJobManagerTests : IDisposable
     {
         _manager.FinishedBytesLimit = 1; // any finished job holding output is over it
         var first = _manager.StartJob("'a'");
-        await first.Finished.WaitAsync(TimeSpan.FromSeconds(60));
+        await first.Finished.WaitAsync(TestTimeouts.Hang);
         var second = _manager.StartJob("'b'");
-        await second.Finished.WaitAsync(TimeSpan.FromSeconds(60));
+        await second.Finished.WaitAsync(TestTimeouts.Hang);
 
         await EventWaiters.WaitForConditionAsync(
             () => _manager.GetJob(first.Id) is null && _manager.GetJob(second.Id) is null,
-            timeout: TimeSpan.FromSeconds(10),
+            timeout: TestTimeouts.Hang,
             description: "finished jobs over the byte budget evicted");
     }
 }

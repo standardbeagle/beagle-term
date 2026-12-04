@@ -6,6 +6,7 @@ using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Utilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -316,7 +317,7 @@ public class TransferMessageHandlerTests
 
             var written = await Task.WhenAll(payloads
                 .Select(p => Task.Run(() => TransferMessageHandler.WriteUniqueLocalFileAsync(target, p, CancellationToken.None)))
-                .ToArray()).WaitAsync(TimeSpan.FromSeconds(30));
+                .ToArray()).WaitAsync(TestTimeouts.Hang);
 
             Assert.Equal(payloads.Length, written.Distinct(StringComparer.OrdinalIgnoreCase).Count());
             Assert.Equal(payloads.Length, Directory.GetFiles(dir).Length);
@@ -670,7 +671,7 @@ public class TransferMessageHandlerTests
             };
 
             await Dispatch("transfer:uploadTree", new { localPaths = new[] { src }, targetDir = dst })
-                .WaitAsync(TimeSpan.FromSeconds(30));
+                .WaitAsync(TestTimeouts.Hang);
 
             var msgs = GetMessages();
             Assert.Equal("transfer:started", msgs[0].Type);

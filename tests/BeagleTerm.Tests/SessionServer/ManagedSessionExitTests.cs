@@ -2,6 +2,7 @@ using System.Reflection;
 using BeagleTerm.SessionServer;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -27,7 +28,7 @@ public class ManagedSessionExitTests
 
         session.StartReading();
 
-        Assert.Equal(4, await reported.Task.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Equal(4, await reported.Task.WaitAsync(TestTimeouts.Hang));
         Assert.Equal(4, session.ExitCode);
         Assert.NotNull(session.ExitedAt);
     }
@@ -52,7 +53,7 @@ public class ManagedSessionExitTests
 
         session.StartReading();
         // The read loop hits EOF, polls once, and ends knowing nothing.
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (!session.ReadEnded)
         {
             Assert.True(DateTime.UtcNow < deadline, "the read loop never ended");
@@ -63,7 +64,7 @@ public class ManagedSessionExitTests
 
         pty.ExitNow(9);
 
-        Assert.Equal(9, await reported.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(9, await reported.Task.WaitAsync(TestTimeouts.Hang));
         Assert.NotNull(session.ExitedAt);
         Assert.False(session.IsRunning);
         pty.ExitNow(9); // a duplicate event changes nothing

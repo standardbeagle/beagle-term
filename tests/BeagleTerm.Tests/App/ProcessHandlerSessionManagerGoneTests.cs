@@ -5,6 +5,7 @@ using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -38,7 +39,7 @@ public sealed class ProcessHandlerSessionManagerGoneTests
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((t, h) => routes[t] = h);
 
-        await routes["process:spawn"](JsonDocument.Parse(Spawn).RootElement).WaitAsync(TimeSpan.FromSeconds(5));
+        await routes["process:spawn"](JsonDocument.Parse(Spawn).RootElement).WaitAsync(TestTimeouts.Hang);
 
         using var doc = JsonDocument.Parse(Assert.Single(transport.Snapshot()));
         Assert.Equal("process:error", doc.RootElement.GetProperty("type").GetString());

@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Utilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -123,7 +124,7 @@ public class ModuleInstallDependencyTests
 
         var outcome = await ModuleMessageHandler.InstallWithDependenciesAsync(
             "A", null, new(StringComparer.OrdinalIgnoreCase), fixture.Download, fixture.Install)
-            .WaitAsync(TimeSpan.FromSeconds(10));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Null(outcome.Error);
         Assert.Equal(["B 1.0.0", "A 1.0.0"], fixture.Installed);
@@ -211,7 +212,7 @@ public class ModuleInstallDependencyTests
 
         var outcome = await ModuleMessageHandler.InstallWithDependenciesAsync(
             "A", null, new(StringComparer.OrdinalIgnoreCase), fixture.Download, fixture.Install)
-            .WaitAsync(TimeSpan.FromSeconds(10));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Contains("'B' requires 'A' [2.0.0]", outcome.Error);
         Assert.Empty(fixture.Installed);

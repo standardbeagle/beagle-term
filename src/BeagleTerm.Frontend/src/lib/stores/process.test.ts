@@ -351,16 +351,24 @@ describe('processStore', () => {
       expect(seen).toEqual([['a', 3], ['b', 5], ['c', undefined]]);
     });
 
+    // whenRendered gives up after WHEN_RENDERED_BOUND_MS on the real clock, so a stall that long
+    // on a loaded runner resolved it false and failed these. Its timer runs on a fake clock here:
+    // the verdict is the seq logic, and the bound passes only when the test advances it.
     it('resolves once a frame at or past the seq is consumed', async () => {
-      processStore.onOutput('p-r', () => {});
-      emit('process:output', { processId: 'p-r', data: b64('x'), seq: 1 });
-      let rendered: boolean | undefined;
-      void processStore.whenRendered('p-r', 4).then((r) => { rendered = r; });
-      emit('process:output', { processId: 'p-r', data: b64('y'), seq: 3 });
-      await new Promise((r) => setTimeout(r, 30));
-      expect(rendered).toBeUndefined();
-      emit('process:output', { processId: 'p-r', data: b64('z'), seq: 6 });
-      await vi.waitFor(() => expect(rendered).toBe(true));
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        processStore.onOutput('p-r', () => {});
+        emit('process:output', { processId: 'p-r', data: b64('x'), seq: 1 });
+        let rendered: boolean | undefined;
+        void processStore.whenRendered('p-r', 4).then((r) => { rendered = r; });
+        emit('process:output', { processId: 'p-r', data: b64('y'), seq: 3 });
+        await vi.advanceTimersByTimeAsync(30);
+        expect(rendered).toBeUndefined();
+        emit('process:output', { processId: 'p-r', data: b64('z'), seq: 6 });
+        await vi.waitFor(() => expect(rendered).toBe(true));
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('resolves at once when the seq was already consumed', async () => {
@@ -374,12 +382,17 @@ describe('processStore', () => {
       emit('process:output', { processId: 'p-rep', data: b64('live'), seq: 10 });
       // Reattach: the ring replays from its first chunk with its own numbers.
       emit('process:output', { processId: 'p-rep', data: b64('old'), seq: 2 });
-      let rendered: boolean | undefined;
-      void processStore.whenRendered('p-rep', 8).then((r) => { rendered = r; });
-      await new Promise((r) => setTimeout(r, 30));
-      expect(rendered).toBeUndefined();
-      emit('process:output', { processId: 'p-rep', data: b64('more'), seq: 8 });
-      await vi.waitFor(() => expect(rendered).toBe(true));
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); // the bound, as above
+      try {
+        let rendered: boolean | undefined;
+        void processStore.whenRendered('p-rep', 8).then((r) => { rendered = r; });
+        await vi.advanceTimersByTimeAsync(30);
+        expect(rendered).toBeUndefined();
+        emit('process:output', { processId: 'p-rep', data: b64('more'), seq: 8 });
+        await vi.waitFor(() => expect(rendered).toBe(true));
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('is not watched when nothing is subscribed, or when the subscriber goes', async () => {

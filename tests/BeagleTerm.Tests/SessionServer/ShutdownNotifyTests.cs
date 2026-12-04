@@ -1,6 +1,7 @@
 using System.Text;
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -25,7 +26,7 @@ public sealed class ShutdownNotifyTests
         // The wedged client comes FIRST, as it would have in the old sequential loop.
         await BeagleTerm.SessionServer.SessionServer.NotifyAllBoundedAsync(
                 [stuck, healthy], """{"method":"server.shuttingDown"}""", TimeSpan.FromMilliseconds(200))
-            .WaitAsync(TimeSpan.FromSeconds(10));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.True(wedged.WriteStarted, "the wedged client was never even tried");
         Assert.Contains("server.shuttingDown", Encoding.UTF8.GetString(healthySink.ToArray()));
@@ -52,7 +53,7 @@ public sealed class ShutdownNotifyTests
             WriteAsync(b.AsMemory(o, c), ct).AsTask();
 
         public override void Write(byte[] b, int o, int c) => WriteAsync(b, o, c, CancellationToken.None)
-            .WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+            .WaitAsync(TestTimeouts.Hang).GetAwaiter().GetResult();
 
         public override Task FlushAsync(CancellationToken ct) => Task.CompletedTask;
         public override bool CanRead => false;

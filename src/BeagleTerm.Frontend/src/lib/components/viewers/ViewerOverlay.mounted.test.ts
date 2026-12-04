@@ -39,6 +39,7 @@ vi.mock('$lib/stores/desktop.svelte', () => ({
 
 import ViewerOverlay from './ViewerOverlay.svelte';
 import TreeViewer from './TreeViewer.svelte';
+import { HANG_MS } from '../../../test-setup/test-timeouts';
 
 let host: HTMLElement;
 let mounted: Record<string, unknown> | null = null;
@@ -265,7 +266,7 @@ describe('ViewerOverlay (mounted)', () => {
     await settle();
 
     // The text is read by the resolved path, not the typed one.
-    await vi.waitFor(() => expect(mockSend.mock.calls.some((c) => c[0] === 'view:readFile')).toBe(true), { timeout: 5000 });
+    await vi.waitFor(() => expect(mockSend.mock.calls.some((c) => c[0] === 'view:readFile')).toBe(true), { timeout: HANG_MS });
     expect(sentRequest('view:readFile').path).toBe('/home/me/work/docs/notes.txt');
     expect(el.querySelector('[data-testid="text-viewer"]')).not.toBeNull();
     // The cache is handed back first, so the remount the parent's pin causes renders from it.
@@ -329,7 +330,7 @@ describe('ViewerOverlay (mounted)', () => {
     expect(cache.resolvedViewer).toBe('markdown');
     expect(cache.fileUrl).toContain('/m/tok/session-file');
 
-    await vi.waitFor(() => expect(mockSend.mock.calls.some((c) => c[0] === 'view:readFile')).toBe(true), { timeout: 5000 });
+    await vi.waitFor(() => expect(mockSend.mock.calls.some((c) => c[0] === 'view:readFile')).toBe(true), { timeout: HANG_MS });
     const read = sentRequest('view:readFile');
     expect(read.path).toBe('/srv/docs/README.md');
     expect(read.sessionId).toBe('owner-sm');
@@ -382,7 +383,7 @@ describe('ViewerOverlay content (mounted)', () => {
   it('draws a source file as numbered lines read through its owner session', async () => {
     const el = await open('/srv/c.cs', { viewerType: 'text', mimeType: 'text/x-csharp', size: 30 });
     expect(el.querySelector('iframe')).toBeNull();
-    await vi.waitFor(() => expect(mockSend.mock.calls.some((c) => c[0] === 'view:readFile')).toBe(true), { timeout: 5000 });
+    await vi.waitFor(() => expect(mockSend.mock.calls.some((c) => c[0] === 'view:readFile')).toBe(true), { timeout: HANG_MS });
     const read = sentRequest('view:readFile');
     expect(read.sessionId).toBe('owner-sm');
     deliver('view:fileContent', { path: '/srv/c.cs', content: 'class A {}\nclass B {}', correlationId: read.correlationId });
@@ -394,7 +395,7 @@ describe('ViewerOverlay content (mounted)', () => {
 
   it('says when a file was cut short', async () => {
     const el = await open('/srv/big.log', { viewerType: 'text', mimeType: 'text/plain' });
-    await vi.waitFor(() => expect(mockSend.mock.calls.some((c) => c[0] === 'view:readFile')).toBe(true), { timeout: 5000 });
+    await vi.waitFor(() => expect(mockSend.mock.calls.some((c) => c[0] === 'view:readFile')).toBe(true), { timeout: HANG_MS });
     const read = sentRequest('view:readFile');
     deliver('view:fileContent', { path: '/srv/big.log', content: 'x', truncated: true, totalSize: 9_000_000, correlationId: read.correlationId });
     await settle();
@@ -434,7 +435,7 @@ describe('ViewerOverlay content (mounted)', () => {
     [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Show as text')!.click();
     await settle();
     expect(el.querySelector('[data-testid="text-viewer"]')).not.toBeNull();
-    await vi.waitFor(() => expect(sentRequest('view:readFile').path).toBe('/srv/blob.dat'), { timeout: 5000 });
+    await vi.waitFor(() => expect(sentRequest('view:readFile').path).toBe('/srv/blob.dat'), { timeout: HANG_MS });
   });
 
   it('an image is drawn by the app, fitted to the pane, from the file server', async () => {

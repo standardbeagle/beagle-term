@@ -1,6 +1,7 @@
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.PowerShell;
 
@@ -10,7 +11,7 @@ namespace BeagleTerm.Tests.PowerShell;
 /// </summary>
 public class SessionContextManagerWaitTests : IDisposable
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private readonly SessionManager _sessionManager = new();
     private readonly SessionContextManager _manager;
@@ -43,7 +44,7 @@ public class SessionContextManagerWaitTests : IDisposable
     [Fact]
     public async Task RegistrationAfterWaitBegins_WakesTheWaiter()
     {
-        // A 30s budget that must not be spent: only the registration can finish this inside Bound.
+        // A 30s budget that must not be spent: a waiter that ran it out answers null, which fails Assert.Same.
         var wait = _manager.WaitForContextAsync("s1", TimeSpan.FromSeconds(30));
         Assert.False(wait.IsCompleted);
         Assert.Equal(1, _manager.PendingContextWaiters);

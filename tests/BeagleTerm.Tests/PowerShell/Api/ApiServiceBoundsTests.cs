@@ -1,6 +1,7 @@
 using System.Net;
 using Xunit;
 using BeagleTerm.PowerShell.Api;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.PowerShell.Api;
 
@@ -10,7 +11,7 @@ namespace BeagleTerm.Tests.PowerShell.Api;
 [Trait("Category", "Api")]
 public class ApiServiceBoundsTests
 {
-    private static readonly TimeSpan TestBound = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan TestBound = TestTimeouts.Hang;
 
     private static ApiRequest Get(string uri = "https://api.example.com/x", Dictionary<string, string>? headers = null) =>
         new() { Method = "GET", Uri = uri, Headers = headers ?? new() };

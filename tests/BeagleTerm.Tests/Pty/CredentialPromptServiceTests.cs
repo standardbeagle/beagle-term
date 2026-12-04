@@ -5,6 +5,7 @@ using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Utilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -54,7 +55,7 @@ public class CredentialPromptServiceTests
 
     private static async Task<string> WaitForRequestIdAsync(RecordingTransport transport, int index)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (DateTime.UtcNow < deadline)
         {
             var payloads = transport.PayloadsOfType("auth:confirm-required");
@@ -68,7 +69,7 @@ public class CredentialPromptServiceTests
 
     private static async Task<JsonElement> WaitForConfirmAsync(RecordingTransport transport, int index)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (DateTime.UtcNow < deadline)
         {
             var payloads = transport.PayloadsOfType("auth:confirm-required");
@@ -291,7 +292,7 @@ public class CredentialPromptServiceTests
         Assert.Equal("Password for u@host:", asked[1].GetProperty("prompt").GetString());
 
         service.HandleResponse(requestId, "hunter2");
-        Assert.Equal("hunter2", await pending.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal("hunter2", await pending.WaitAsync(TestTimeouts.Hang));
 
         // Answered: nothing left to put back.
         service.ResendPending();
@@ -321,7 +322,7 @@ public class CredentialPromptServiceTests
         Assert.Equal("devbox", reasked.GetProperty("hostLabel").GetString());
 
         service.HandleResponse(asked.GetProperty("requestId").GetString()!, "hunter2");
-        Assert.Equal("hunter2", await pending.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal("hunter2", await pending.WaitAsync(TestTimeouts.Hang));
     }
 
     [Fact]
@@ -339,7 +340,7 @@ public class CredentialPromptServiceTests
         Assert.Equal("devbox", asked.GetProperty("hostLabel").GetString());
 
         service.HandleCancel(asked.GetProperty("requestId").GetString()!);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(10)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TestTimeouts.Hang));
     }
 
     [Fact]
@@ -478,11 +479,14 @@ public class CredentialPromptServiceTests
         var (service, _) = Create();
         service.PromptBackstop = TimeSpan.FromMilliseconds(150);
 
+        // The outcome is the bound: an unbounded prompt would reach the hang bound, whose
+        // TimeoutException is not the cancellation the backstop produces. How soon it gave up is
+        // a budget — reported when over, never failed on.
         var started = Stopwatch.StartNew();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => service.PromptAsync("Password:"));
+            () => service.PromptAsync("Password:").WaitAsync(TestTimeouts.Hang));
 
-        Assert.True(started.Elapsed < TimeSpan.FromSeconds(10), "the prompt was never bounded");
+        PerfBudget.Check("credential prompt backstop (150ms) giving up", started.Elapsed, TimeSpan.FromSeconds(10));
     }
 
     [Fact]
@@ -491,12 +495,14 @@ public class CredentialPromptServiceTests
         // Time-scaled stand-in for the real complaint: the answer arrives LATER than the old
         // hardcoded cap, and must still reach the caller. With the 60s CancelAfter in place, the
         // equivalent (an answer past the cap) was discarded.
+        // The backstop is generous (the hang bound): only the answer's lateness relative to the
+        // request is under test, and a 5s backstop on the real clock fired on a loaded runner first.
         var (service, transport) = Create();
-        service.PromptBackstop = TimeSpan.FromSeconds(5);
+        service.PromptBackstop = TestTimeouts.Hang;
 
         var prompt = service.PromptAsync("Password:");
 
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         string? requestId = null;
         while (requestId is null && DateTime.UtcNow < deadline)
         {
@@ -509,6 +515,6 @@ public class CredentialPromptServiceTests
         await Task.Delay(300);
         service.HandleResponse(requestId!, "hunter2");
 
-        Assert.Equal("hunter2", await prompt);
+        Assert.Equal("hunter2", await prompt.WaitAsync(TestTimeouts.Hang));
     }
 }

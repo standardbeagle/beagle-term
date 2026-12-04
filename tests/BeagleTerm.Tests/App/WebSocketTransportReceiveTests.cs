@@ -4,6 +4,7 @@ using System.Net.WebSockets;
 using System.Text;
 using BeagleTerm.App;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -85,7 +86,7 @@ public class WebSocketTransportReceiveTests
         transport.MessageReceived += messages.Add;
 
         await transport.ReceiveMessagesAsync(socket, CancellationToken.None,
-            silenceTimeout: TimeSpan.FromMilliseconds(20)).WaitAsync(TimeSpan.FromSeconds(5));
+            silenceTimeout: TimeSpan.FromMilliseconds(20)).WaitAsync(TestTimeouts.Hang);
 
         Assert.Empty(messages);
         Assert.Equal(WebSocketState.Aborted, socket.State);

@@ -5,6 +5,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -227,7 +228,7 @@ public class ManagedProcessReattachTests
         process.AttachAndStartReading(holder);
 
         pty.Reader.Emit(Bytes("{\"line\":1}\n"));
-        await gate.Started.WaitAsync(TimeSpan.FromSeconds(5));
+        await gate.Started.WaitAsync(TestTimeouts.Hang);
 
         // A new reader claims while that send is still awaiting the old holder's socket.
         var (newClient, newSink) = Harness.NewClient();
@@ -359,7 +360,7 @@ public class ManagedProcessReattachTests
             new StreamWriter(sink, leaveOpen: true) { AutoFlush = true });
 
         var attach = h.Process.AttachAsync(client, cols: null, rows: null);
-        await sink.Started.WaitAsync(TimeSpan.FromSeconds(5));
+        await sink.Started.WaitAsync(TestTimeouts.Hang);
 
         h.Pty.Reader.Emit(Bytes("during-paint"));
         await h.Pty.Reader.WaitDrainedAsync();
@@ -477,7 +478,7 @@ public class ManagedProcessReattachTests
         var gate = h.Process.Pump.DeliverGateForTest;
 
         // Stand in for a drain that is mid-send when the process is torn down.
-        Assert.True(await gate.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await gate.WaitAsync(TestTimeouts.Hang));
         var (client, _) = Harness.NewClient();
         var parked = h.Process.ResumeAfterAttachAsync();
         Assert.False(parked.IsCompleted);
@@ -485,14 +486,14 @@ public class ManagedProcessReattachTests
         h.Process.Dispose();
         gate.Release(); // the drain's finally
 
-        await parked.WaitAsync(TimeSpan.FromSeconds(10));
+        await parked.WaitAsync(TestTimeouts.Hang);
     }
 
     private static byte[] Bytes(string s) => Encoding.UTF8.GetBytes(s);
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000)
+    private static async Task WaitUntilAsync(Func<bool> condition)
     {
-        var deadline = Environment.TickCount64 + timeoutMs;
+        var deadline = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
         while (Environment.TickCount64 < deadline)
         {
             if (condition()) return;
@@ -645,9 +646,9 @@ public class ManagedProcessReattachTests
             _available.Release();
         }
 
-        public async Task WaitDrainedAsync(int timeoutMs = 5000)
+        public async Task WaitDrainedAsync()
         {
-            var deadline = Environment.TickCount64 + timeoutMs;
+            var deadline = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
             while (!_pending.IsEmpty && Environment.TickCount64 < deadline)
                 await Task.Delay(10);
         }

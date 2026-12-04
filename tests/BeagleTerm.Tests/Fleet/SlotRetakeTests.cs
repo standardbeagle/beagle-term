@@ -6,6 +6,7 @@ using BeagleTerm.Terminal;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 using static BeagleTerm.Tests.Fleet.FleetAllocationRpcTests;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Fleet;
 
@@ -18,7 +19,7 @@ namespace BeagleTerm.Tests.Fleet;
 /// </summary>
 public sealed class SlotRetakeTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private static readonly DateTimeOffset T0 = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
 
     /// <summary>An <c>agents</c> queue: <paramref name="booked"/> admitted holds, then the given waiters in line.</summary>

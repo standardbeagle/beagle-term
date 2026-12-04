@@ -5,6 +5,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.ActivityPush;
 
@@ -83,7 +84,8 @@ public class ActivityPublisherTests
 
     private static async Task<bool> EventuallyAsync(Func<bool> condition)
     {
-        for (var i = 0; i < 500; i++)
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (DateTime.UtcNow < deadline)
         {
             if (condition()) return true;
             await Task.Delay(10);
@@ -188,13 +190,15 @@ public class ActivityPublisherTests
 
     private static async Task<DateTime> WaitForOutputAsync(ManagedProcess p)
     {
-        for (var i = 0; i < 200 && p.LastOutputAt is null; i++) await Task.Delay(10);
-        return p.LastOutputAt ?? throw new TimeoutException("no output seen");
+        await EventWaiters.WaitForConditionAsync(() => p.LastOutputAt is not null, TestTimeouts.Hang,
+            "output", TimeSpan.FromMilliseconds(10));
+        return p.LastOutputAt!.Value;
     }
 
     private static async Task<List<JsonElement>> SentEventually(MemoryStream sink, int count)
     {
-        for (var i = 0; i < 200; i++)
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (DateTime.UtcNow < deadline)
         {
             var s = Sent(sink);
             if (s.Count >= count) return s;
@@ -222,8 +226,9 @@ public class ActivityPublisherTests
 
     private static async Task<DateTime> WaitForOutputAfterAsync(ManagedProcess p, DateTime after)
     {
-        for (var i = 0; i < 200 && !(p.LastOutputAt > after); i++) await Task.Delay(10);
-        return p.LastOutputAt is { } at && at > after ? at : throw new TimeoutException("no new output seen");
+        await EventWaiters.WaitForConditionAsync(() => p.LastOutputAt > after, TestTimeouts.Hang,
+            "new output", TimeSpan.FromMilliseconds(10));
+        return p.LastOutputAt!.Value;
     }
 
     private static List<string?> States(MemoryStream sink) =>
@@ -463,9 +468,9 @@ public class ActivityPublisherTests
         proc.ProcessTable = () =>
         {
             entered.Set();
-            // Held until the test lets go (the 2 min is only a hang guard): while it is held, a
+            // Held until the test lets go (twice the hang bound, only a guard): while it is held, a
             // report can finish only if the scan does not hold the activity lock.
-            release.Wait(TimeSpan.FromMinutes(2));
+            release.Wait(TestTimeouts.Hang * 2);
             return [];
         };
         pty.Feed("PS> ");
@@ -478,18 +483,18 @@ public class ActivityPublisherTests
             CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(60)), "the scan never started");
+            Assert.True(entered.Wait(TestTimeouts.Hang), "the scan never started");
             // Anything else that takes the activity lock — here a hook's report — must not wait on it.
             // The scan is still held, so the report finishing at all is the proof; the bound only stops
             // a regression from hanging the run, and is shorter than the scan's own guard.
             var report = Task.Factory.StartNew(() => proc.ReportActivity("working", null, at),
                 CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            await report.WaitAsync(TimeSpan.FromSeconds(60));
+            await report.WaitAsync(TestTimeouts.Hang);
         }
         finally
         {
             release.Set();
-            await poll.WaitAsync(TimeSpan.FromSeconds(60));
+            await poll.WaitAsync(TestTimeouts.Hang);
         }
     }
 

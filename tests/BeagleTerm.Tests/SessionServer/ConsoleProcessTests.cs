@@ -4,6 +4,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using BeagleTerm.Tests.Integration;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -453,7 +454,7 @@ public class SmExecIntegrationTests : IClassFixture<InProcessServerClassFixture>
     private async Task<SmExecResult> SmExecAndWait(
         string command, string? sessionId = null, TimeSpan? timeout = null)
     {
-        timeout ??= TimeSpan.FromSeconds(15);
+        timeout ??= TestTimeouts.Hang;
         var result = new SmExecResult();
         var completeTcs = new TaskCompletionSource<JsonElement>(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -672,7 +673,7 @@ public class SmExecIntegrationTests : IClassFixture<InProcessServerClassFixture>
             Assert.False(cancelResponse.IsError, $"sm.cancel failed: {cancelResponse.Error?.Message}");
 
             // Should receive sm.complete with non-zero exit code
-            var completed = await Task.WhenAny(completeTcs.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+            var completed = await Task.WhenAny(completeTcs.Task, Task.Delay(TestTimeouts.Hang));
             Assert.True(completed == completeTcs.Task, "Timed out waiting for sm.complete after cancel");
 
             var complete = await completeTcs.Task;

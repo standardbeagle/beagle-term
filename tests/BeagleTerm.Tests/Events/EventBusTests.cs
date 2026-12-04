@@ -5,6 +5,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Events;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Events;
 
@@ -62,7 +63,7 @@ public class EventBusTests
 
     private static async Task<List<JsonElement>> PushedEventually(MemoryStream sink, string method, int expected)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (DateTime.UtcNow < deadline)
         {
             var found = Pushed(sink, method);

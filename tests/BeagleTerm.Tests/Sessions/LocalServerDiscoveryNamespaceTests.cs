@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using BeagleTerm.Utilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -386,7 +387,7 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
             Assert.Equal(victim.Id, entry.Pid);
             // It speaks no JSON-RPC, so the graceful attempt fails and the kill fallback runs.
             Assert.False(entry.Graceful);
-            Assert.True(victim.WaitForExit(10_000));
+            Assert.True(victim.WaitForExit(TestTimeouts.Hang));
         }
         finally
         {

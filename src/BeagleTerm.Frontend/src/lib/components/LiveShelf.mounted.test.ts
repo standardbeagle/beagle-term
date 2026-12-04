@@ -105,6 +105,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const release of h.releases.splice(0)) release();
   observed.clear();
   vi.unstubAllGlobals();
@@ -122,6 +123,10 @@ describe('LiveShelf', () => {
   });
 
   it('shows a stub with name, last line and elapsed time, named for a screen reader', async () => {
+    // Only Date is frozen (timers stay real for settle): the stub's start is 65s back, and on the
+    // real clock a one-second stall between building it and rendering read "1m 06s".
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-30T10:00:00Z'));
     h.hidden.add('a');
     render({
       rendered: [{

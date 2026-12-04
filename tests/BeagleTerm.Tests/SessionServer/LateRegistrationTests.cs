@@ -7,6 +7,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Surfaces;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -33,7 +34,7 @@ public class LateRegistrationTests
         handler.CleanupClient(client.Id); // the step already walked this client
 
         await handler.HandleAsync("net.watch", client, Request("net.watch", new { }), CancellationToken.None)
-            .WaitAsync(TimeSpan.FromSeconds(30));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(0, handler.PollerCountForTest);
         handler.CleanupClient(client.Id);
@@ -49,7 +50,7 @@ public class LateRegistrationTests
         handler.CleanupClient(client.Id);
 
         await handler.HandleAsync("desktop.subscribe", client, Request("desktop.subscribe", new { }), CancellationToken.None)
-            .WaitAsync(TimeSpan.FromSeconds(30));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(0, handler.Feed.SubscriberCount);
     }
@@ -65,7 +66,7 @@ public class LateRegistrationTests
         handler.CleanupClient(client.Id);
 
         await handler.HandleAsync("surface.list", client, Request("surface.list", new { subscribe = true }), CancellationToken.None)
-            .WaitAsync(TimeSpan.FromSeconds(30));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(0, handler.SubscriberCountForTest);
     }
@@ -78,7 +79,7 @@ public class LateRegistrationTests
         try
         {
             await handler.HandleAsync("net.watch", client, Request("net.watch", new { }), CancellationToken.None)
-                .WaitAsync(TimeSpan.FromSeconds(30));
+                .WaitAsync(TestTimeouts.Hang);
             Assert.Equal(1, handler.PollerCountForTest);
         }
         finally { handler.CleanupClient(client.Id); }

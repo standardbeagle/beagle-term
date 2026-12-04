@@ -2,6 +2,7 @@ using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -126,10 +127,10 @@ public class SshFilesystemTests : IAsyncLifetime
 
         var completed = await Task.WhenAny(
             completeTcs.Task,
-            Task.Delay(TimeSpan.FromSeconds(10)));
+            Task.Delay(TestTimeouts.Hang));
 
         Assert.True(completed == completeTcs.Task,
-            $"ps.complete did not arrive within 30s for command: {command}");
+            $"ps.complete did not arrive within the hang bound for command: {command}");
 
         var completeParams = await completeTcs.Task;
         var exitCode = completeParams.GetProperty("exitCode").GetInt32();

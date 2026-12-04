@@ -1,6 +1,7 @@
 using BeagleTerm.SessionServer.Fleet;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Fleet;
 
@@ -160,10 +161,10 @@ public class FleetLeaseTableTests
         var t = Windows();
         var h = t.Request(A, "basebox-win", null).Lease!;
         var w = t.Request(B, "basebox-win", null).Lease!;
-        var waiting = t.WaitForGrantAsync(w.Id, TimeSpan.FromSeconds(30), CancellationToken.None);
+        var waiting = t.WaitForGrantAsync(w.Id, TestTimeouts.Hang, CancellationToken.None);
         Assert.False(waiting.IsCompleted);
         t.Release(h.Id, A, byUser: false);
-        await waiting.WaitAsync(TimeSpan.FromSeconds(10));
+        await waiting.WaitAsync(TestTimeouts.Hang);
         Assert.Equal("held", t.Get(w.Id)!.State);
     }
 

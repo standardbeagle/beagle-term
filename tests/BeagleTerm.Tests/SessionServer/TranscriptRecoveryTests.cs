@@ -2,6 +2,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -207,10 +208,10 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         store.UpdateHeader("console", "k", header =>
         {
             entered.Set();
-            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
             return header;
         });
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+        Assert.True(entered.Wait(TestTimeouts.Hang));
         store.Append("console", "k", "occupant"); // running op + one queued op: the queue is full
 
         try
@@ -241,10 +242,10 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         store.UpdateHeader("console", "k", header =>
         {
             entered.Set();
-            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
             return header;
         });
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+        Assert.True(entered.Wait(TestTimeouts.Hang));
         // Fill the one queue slot so the bind's LoadAsync is REJECTED, not queued behind the
         // blocked header update (the SaturatedQueue recipe: running op + one queued op).
         store.Append("console", "k", "occupant");
@@ -324,11 +325,11 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
 
         var slow = new SlowToSerialize();
         var first = Task.Run(() => console.AppendObject(slow, "x1"));
-        Assert.True(slow.Entered.Wait(TimeSpan.FromSeconds(5)), "the slow payload never began serializing");
+        Assert.True(slow.Entered.Wait(TestTimeouts.Hang), "the slow payload never began serializing");
 
         console.AppendOutput("overtaker", "x1"); // lands while the first is mid-serialize
         slow.Release.Set();
-        await first.WaitAsync(TimeSpan.FromSeconds(10));
+        await first.WaitAsync(TestTimeouts.Hang);
         await _store.FlushAsync();
 
         var loaded = await _store.LoadAsync("console", "order");
@@ -379,7 +380,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
                 if (Interlocked.Increment(ref _reads) == 1)
                 {
                     Entered.Set();
-                    Release.Wait(TimeSpan.FromSeconds(10));
+                    Release.Wait(TestTimeouts.Hang * 2);
                 }
                 return "slow";
             }
@@ -755,7 +756,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         {
             // Every read blocks until released, so the bounded recovery read finds nothing in
             // time — deterministically, however loaded the machine is.
-            if (Volatile.Read(ref armed)) release.Wait(TimeSpan.FromSeconds(10));
+            if (Volatile.Read(ref armed)) release.Wait(TestTimeouts.Hang * 2);
             return File.OpenRead(path);
         });
         await store.FlushAsync(); // the writer is running, so the read below is not done inline
@@ -783,13 +784,13 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
             .SerializeRequest(1, "acp.attach", new { sessionId = unread, correlationId = "c" }))!;
         await surface.AttachAsync(client, request, unread,
             response: v => new { v.SessionId }, attached: v => new { v.SessionId }, CancellationToken.None)
-            .WaitAsync(TimeSpan.FromSeconds(10));
+            .WaitAsync(TestTimeouts.Hang);
         var lines = System.Text.Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.True(JsonDocument.Parse(lines[0]).RootElement.TryGetProperty("result", out _), lines[0]);
         Assert.Contains(lines, l => l.Contains($"said-{unread}", StringComparison.Ordinal));
 
         // Once the read completes, an id it never found is proof again.
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (!journal.RecoveryComplete)
         {
             Assert.True(DateTime.UtcNow < deadline, "recovery never completed");
@@ -832,12 +833,12 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
                 if (Interlocked.Increment(ref reads) <= 2)
                 {
                     // The startup read of "a" and "b": held until the attach is under way.
-                    releaseStartupRead.Wait(TimeSpan.FromSeconds(10));
+                    releaseStartupRead.Wait(TestTimeouts.Hang * 2);
                 }
                 else
                 {
                     // The attach's own read of "b": held until the late recovery has added it.
-                    var until = DateTime.UtcNow.AddSeconds(10);
+                    var until = DateTime.UtcNow + TestTimeouts.Hang;
                     while (Volatile.Read(ref journalRef)!.Count < 2 && DateTime.UtcNow < until)
                         Thread.Sleep(5);
                 }
@@ -868,7 +869,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
             // read. Releasing it now lets the late recovery add "b" while that read is held.
             await Task.Delay(300);
             releaseStartupRead.Set();
-            await attach.WaitAsync(TimeSpan.FromSeconds(15));
+            await attach.WaitAsync(TestTimeouts.Hang);
 
             var lines = System.Text.Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
             Assert.True(JsonDocument.Parse(lines[0]).RootElement.TryGetProperty("result", out _), lines[0]);
@@ -897,7 +898,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
 
         await journal.StartLateRecoveryForTest(
             Task.FromException<IReadOnlyList<RecoveredTranscript>>(new IOException("disk")))
-            .WaitAsync(TimeSpan.FromSeconds(10));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(1, Volatile.Read(ref rereads));
         Assert.True(journal.RecoveryAbandoned);
@@ -916,7 +917,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
 
         await journal.StartLateRecoveryForTest(
             Task.FromException<IReadOnlyList<RecoveredTranscript>>(new IOException("disk")))
-            .WaitAsync(TimeSpan.FromSeconds(10));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.True(journal.RecoveryComplete);
         Assert.Equal(BeagleTerm.Terminal.JsonRpcProtocol.SessionGone, journal.MissingCode("unknown"));
@@ -936,8 +937,8 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         _ = journal.StartLateRecoveryForTest(hung.Task);
 
         for (var i = 0; i < 40; i++)
-            Assert.False(await journal.TryRecoverAsync($"absent-{i}").WaitAsync(TimeSpan.FromSeconds(10)));
-        for (var i = 0; i < 40; i++) await journal.ForgetAsync($"closed-{i}").WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(await journal.TryRecoverAsync($"absent-{i}").WaitAsync(TestTimeouts.Hang));
+        for (var i = 0; i < 40; i++) await journal.ForgetAsync($"closed-{i}").WaitAsync(TestTimeouts.Hang);
 
         var (settled, provenAbsent) = journal.RecoverySetCounts;
         Assert.InRange(settled, 0, cap);

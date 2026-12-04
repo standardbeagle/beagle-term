@@ -247,7 +247,7 @@ public sealed class SshConfigMatchExecConnectTests : IDisposable
         using var client = new SshClient("nobody@exec-fixture", settings);
 
         var ex = await Assert.ThrowsAnyAsync<Exception>(
-            () => client.ConnectAsync().WaitAsync(TimeSpan.FromSeconds(30)));
+            () => client.ConnectAsync().WaitAsync(TestTimeouts.Hang));
 
         // Not the config parser's refusal: the connect got as far as the network, on the port the
         // config chose — ssh's first-value-wins puts a matching Match block's Port first.

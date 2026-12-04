@@ -83,23 +83,29 @@ public class DaemonRestoreContractTests
                 if (request.Method != "sm.getHistory") return;
                 if (Interlocked.Increment(ref blockedCount) != 1) return;
                 blockedEntered.TrySetResult();
-                await blocking.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                // Held until the test lets go (the hang bound only stops a broken test hanging the run),
+                // so the queued request cannot be answered — and its tick cannot be mistaken for one
+                // sent after it reached the head of the chain.
+                await blocking.Task.WaitAsync(TestTimeouts.Hang);
             };
 
             var firstId = client.Send("sm.getHistory", new { sessionId = "chain-key" });
-            await blockedEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await blockedEntered.Task.WaitAsync(TestTimeouts.Hang);
 
             var queuedId = client.Send("sm.getHistory", new { sessionId = "chain-key" });
+            var queuedAt = System.Diagnostics.Stopwatch.StartNew();
 
-            // First tick is at 1s, then every 2s. Well inside the client's 30s silence budget,
-            // which is the whole point.
-            var deadline = Environment.TickCount64 + 10000;
+            // The verdict is whether the queued request ticks at all while it waits. How soon is a
+            // budget: the first tick is at 1s, well inside the client's 30s silence budget, which is
+            // the whole point — so a tick later than 10s is reported (it would be an optimization
+            // lead, or a loaded machine), never failed.
             var sawQueued = false;
-            while (Environment.TickCount64 < deadline && !sawQueued)
+            while (queuedAt.Elapsed < TestTimeouts.Hang && !sawQueued)
             {
                 sawQueued = client.ProgressIds().Contains(queuedId);
                 if (!sawQueued) await Task.Delay(50);
             }
+            PerfBudget.Check("first $/progress for a queued request", queuedAt.Elapsed, TimeSpan.FromSeconds(10));
 
             Assert.Null(client.TryFindReply(queuedId)); // still queued, so this proves it ticked while waiting
             Assert.True(sawQueued,
@@ -437,7 +443,7 @@ public class DaemonRestoreContractTests
                 new StreamWriter(new FaultingStream()) { AutoFlush = true });
 
             using var cts = new CancellationTokenSource();
-            await server.HandleStreamClientAsync(doomed, cts.Token).WaitAsync(TimeSpan.FromSeconds(30));
+            await server.HandleStreamClientAsync(doomed, cts.Token).WaitAsync(TestTimeouts.Hang);
 
             var sessions = Result(await observer.RequestAsync("session.list"))
                 .GetProperty("sessions").EnumerateArray()

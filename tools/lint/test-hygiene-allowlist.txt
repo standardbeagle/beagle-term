@@ -7,7 +7,7 @@
 # `<rule>::<repo-relative-path>::<normalized-text>` — never a line number, so an unrelated edit
 # cannot shift a key. <normalized-text> is `class <Name>` for class-level rules (R1, R2, R5) and
 # the offending statement (comments stripped, whitespace collapsed, capped at 160 chars) for
-# statement-level rules (R3, R4). Everything before the first `  #` (two spaces + hash) is the key.
+# statement-level rules (R3, R4, R8). Everything before the first `  #` (two spaces + hash) is the key.
 #
 # There is no -Keys mode: a failing rule prints the exact lines to paste. An entry that no longer
 # matches anything FAILS its rule, so this list only shrinks — delete the entry when you fix it.
@@ -16,13 +16,6 @@
 # reconcile them on merge (delete if the violation is gone).
 
 # R3 — elapsed-time upper bound outside a serial collection
-R3::tests/BeagleTerm.Tests/App/SmHandlerNoResultTests.cs::Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"connect waited {sw.Elapsed} for an event that had already fired")  # debt: 10s margin; the regression waits the full connect budget, and this has never been recorded failing
-R3::tests/BeagleTerm.Tests/App/WorkspaceMessageHandlerTests.cs::Assert.True(sw.ElapsedMilliseconds < 5000, $"Handler took {sw.ElapsedMilliseconds}ms — expected < 5000ms")  # debt: 5s margin over an in-memory handler call; never recorded failing on this assert
-R3::tests/BeagleTerm.Tests/Pty/CredentialPromptServiceTests.cs::Assert.True(started.Elapsed < TimeSpan.FromSeconds(10), "the prompt was never bounded")  # debt: 10s margin; the regression is an unbounded prompt, and this has never been recorded failing
-R3::tests/BeagleTerm.Tests/Pty/LocalSessionBridgeSpawnLockTests.cs::Assert.True(sw.ElapsedMilliseconds < 2_000, $"a non-retryable open failure must not consume the wait budget (took {sw.ElapsedMilliseconds}ms)")  # debt: 2s vs the 10s wait budget it guards; the failure mode consumes the whole budget
-R3::tests/BeagleTerm.Tests/Pty/PtySessionDisposeFromExitTests.cs::Assert.True(elapsed < TimeSpan.FromMilliseconds(500), $"Dispose from the Exited handler took {elapsed.TotalMilliseconds:F0}ms — it is waiting on its own read ta  # debt: 500ms vs the 1s self-wait regression; times a synchronous Dispose on one stack, not a pool hop (PtyTransportOverride collection is serial only with itself)
-R3::tests/BeagleTerm.Tests/SessionServer/ClientDispatchSchedulerTests.cs::Assert.True(elapsed < TimeSpan.FromSeconds(3), $"drain should give up promptly, took {elapsed}")  # debt: 3s margin on a drain that gives up in ms; never recorded failing on this assert
-R3::tests/BeagleTerm.Tests/SessionServer/PtyScreenRobustnessTests.cs::Assert.True(sw.ElapsedMilliseconds < 15_000, $"feeding {mb:F1} MB took {sw.ElapsedMilliseconds} ms — too slow to sit in the read loop")  # debt: 15s budget for a CPU-bound feed that takes well under 1s; never recorded failing on this assert
 
 # R4 — unbounded wait (awaited ReadLineAsync(), WaitForExit(), bare `await x.Task;`)
 R4::tests/BeagleTerm.Tests/Capabilities/GitRpcHandlerTests.cs::process!.WaitForExit()  # debt: short-lived child process that exits on its own; a hang would be named by blame-hang (4m)
@@ -66,3 +59,44 @@ R5::tests/BeagleTerm.Tests/App/WorkspaceMessageHandlerSubscriptionTests.cs::clas
 R5::tests/BeagleTerm.Tests/Pty/ConnectionStateChangedTests.cs::class RemoteConnectionManagerAsymmetryTests  # debt: reads WslConnectionManager.Default.ConnectTimeout only; BEAGLE_CONNECT_TIMEOUT_SECONDS writers are now serial
 R5::tests/BeagleTerm.Tests/Pty/WorkspaceConnectionTests.cs::class WorkspaceConnectionTests  # debt: read-only TryGetConnection on a key no test ever connects
 R5::tests/BeagleTerm.Tests/Pty/WslConnectionTests.cs::class WslConnectionTests  # debt: reads ConnectTimeout only; BEAGLE_CONNECT_TIMEOUT_SECONDS writers are now serial
+
+# R8 — a short literal limit on a wait or an elapsed time (see .claude/rules/test-hygiene.md)
+R8::tests/BeagleTerm.Tests/Acp/AcpServiceLifecycleTests.cs::p.WaitForExit(5000)  # debt: tool-availability probe; an unfinished probe skips the test, never fails it
+R8::tests/BeagleTerm.Tests/Acp/AcpStdinEncodingTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
+R8::tests/BeagleTerm.Tests/Copilot/CopilotOneShotLifetimeTests.cs::if (!p.WaitForExit(5000) || p.ExitCode != 0) return null  # debt: tool-availability probe; an unfinished probe skips the test, never fails it
+R8::tests/BeagleTerm.Tests/Copilot/MockCopilotCliTests.cs::p.WaitForExit(5000)  # debt: tool-availability probe; an unfinished probe skips the test, never fails it
+R8::tests/BeagleTerm.Tests/Integration/ConnectionTimeoutTests.cs::cts.CancelAfter(50)  # debt: the timeout is the input under test (a caller token the test expects to cancel)
+R8::tests/BeagleTerm.Tests/Integration/ConnectionTimeoutTests.cs::using var stage = new CancellationTokenSource(50)  # debt: the timeout is the input under test (a caller token the test expects to cancel)
+R8::tests/BeagleTerm.Tests/Integration/SshBridgeDisconnectTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10))  # debt: SSH fixture reachability probe; a timeout skips the test, never fails it
+R8::tests/BeagleTerm.Tests/Integration/SshEd25519AuthTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30))  # debt: SSH fixture reachability probe; a timeout skips the test, never fails it
+R8::tests/BeagleTerm.Tests/Integration/SshFilesystemTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10))  # debt: SSH fixture reachability probe; a timeout skips the test, never fails it
+R8::tests/BeagleTerm.Tests/Integration/SshMultiAuthTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10))  # debt: SSH fixture reachability probe; a timeout skips the test, never fails it
+R8::tests/BeagleTerm.Tests/Integration/SshPasswordAuthTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10))  # debt: SSH fixture reachability probe; a timeout skips the test, never fails it
+R8::tests/BeagleTerm.Tests/PowerShell/Api/ApiServiceBoundsTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
+R8::tests/BeagleTerm.Tests/PowerShell/Data/DbServiceBoundsTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
+R8::tests/BeagleTerm.Tests/Pty/DaemonStartScriptShellTests.cs::other.WaitForExit(5_000)  # debt: best-effort wait in cleanup or after ReadToEnd; its result decides nothing
+R8::tests/BeagleTerm.Tests/Pty/DaemonStartScriptShellTests.cs::p.WaitForExit(5_000)  # debt: best-effort wait in cleanup or after ReadToEnd; its result decides nothing
+R8::tests/BeagleTerm.Tests/Pty/SshSettingsBuilderCancellationTests.cs::using var caller = new CancellationTokenSource(TimeSpan.FromMilliseconds(100))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
+R8::tests/BeagleTerm.Tests/Pty/SshSettingsBuilderCancellationTests.cs::using var caller = new CancellationTokenSource(TimeSpan.FromMilliseconds(50))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
+R8::tests/BeagleTerm.Tests/Pty/SshSettingsBuilderCancellationTests.cs::using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(100))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
+R8::tests/BeagleTerm.Tests/Pty/WslProcessCancellationTests.cs::caller.CancelAfter(100)  # debt: the timeout is the input under test (a caller token the test expects to cancel)
+R8::tests/BeagleTerm.Tests/Pty/WslProcessCancellationTests.cs::using var stage = new CancellationTokenSource(100)  # debt: the timeout is the input under test (a caller token the test expects to cancel)
+R8::tests/BeagleTerm.Tests/Services/ProcessRunnerSecurityTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
+R8::tests/BeagleTerm.Tests/SessionServer/AcpReconnectSurvivalTests.cs::p.WaitForExit(5000)  # debt: tool-availability probe; an unfinished probe skips the test, never fails it
+R8::tests/BeagleTerm.Tests/SessionServer/AcpRpcHandlerTests.cs::p.WaitForExit(5000)  # debt: tool-availability probe; an unfinished probe skips the test, never fails it
+R8::tests/BeagleTerm.Tests/SessionServer/ClientDisconnectSurvivalTests.cs::p.WaitForExit(5000)  # debt: best-effort wait in cleanup or after ReadToEnd; its result decides nothing
+R8::tests/BeagleTerm.Tests/SessionServer/CommandExitCodeTests.cs::var code = await observed.Task.WaitAsync(TimeSpan.FromSeconds(10))  # owned-by-parallel-fix: fix/daemon-timing-flakes (#6) edits this file; convert after it merges
+R8::tests/BeagleTerm.Tests/SessionServer/CommandExitCodeTests.cs::var exitCode = await completeTcs.Task.WaitAsync(TimeSpan.FromSeconds(30))  # owned-by-parallel-fix: fix/daemon-timing-flakes (#6) edits this file; convert after it merges
+R8::tests/BeagleTerm.Tests/SessionServer/PipeProcessConnectionTests.cs::Assert.Equal(4, await first.Task.WaitAsync(TimeSpan.FromSeconds(20)))  # owned-by-parallel-fix: fix/daemon-timing-flakes (#6) edits this file; convert after it merges
+R8::tests/BeagleTerm.Tests/SessionServer/PipeProcessConnectionTests.cs::Assert.Equal(4, await late.Task.WaitAsync(TimeSpan.FromSeconds(20)))  # owned-by-parallel-fix: fix/daemon-timing-flakes (#6) edits this file; convert after it merges
+R8::tests/BeagleTerm.Tests/SessionServer/PipeProcessConnectionTests.cs::await PipeProcessConnection.DrainLinesAsync( new StringReader("short\r\n" + flood + "\nlast"), cap, lines.Add) .WaitAsync(TimeSpan.FromSeconds(30))  # owned-by-parallel-fix: fix/daemon-timing-flakes (#6) edits this file; convert after it merges
+R8::tests/BeagleTerm.Tests/SessionServer/PtyOutputFlowControlTests.cs::private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10)  # owned-by-parallel-fix: fix/daemon-timing-flakes (#6) edits this file; convert after it merges
+R8::tests/BeagleTerm.Tests/SessionServer/PtyTerminationTests.cs::own.WaitForExit(5_000)  # debt: best-effort wait in cleanup or after ReadToEnd; its result decides nothing
+R8::tests/BeagleTerm.Tests/SessionServer/RuntimeTempSweeperTests.cs::alive.WaitForExit(10_000)  # debt: best-effort wait in cleanup or after ReadToEnd; its result decides nothing
+R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::Assert.True(await fastReceived.WaitAsync(TimeSpan.FromSeconds(30)), $"the fast subscriber never received change {i + 1} while the slow one was stuck")  # owned-by-parallel-fix: another open branch edits this file; convert after it merges
+R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::await aDone.Task.WaitAsync(TimeSpan.FromSeconds(10))  # owned-by-parallel-fix: another open branch edits this file; convert after it merges
+R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::await got.Task.WaitAsync(TimeSpan.FromSeconds(10))  # owned-by-parallel-fix: another open branch edits this file; convert after it merges
+R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::await slowDrained.Task.WaitAsync(TimeSpan.FromSeconds(30))  # owned-by-parallel-fix: another open branch edits this file; convert after it merges
+R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::await slowGotLast.Task.WaitAsync(TimeSpan.FromSeconds(30))  # owned-by-parallel-fix: another open branch edits this file; convert after it merges
+R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::var answer = await pending.WaitAsync(TimeSpan.FromSeconds(10))  # owned-by-parallel-fix: another open branch edits this file; convert after it merges
+R8::tests/BeagleTerm.Tests/Utilities/InstallWindowsScriptTests.cs::p.WaitForExit(5000)  # debt: best-effort wait in cleanup or after ReadToEnd; its result decides nothing

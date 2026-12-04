@@ -4,6 +4,7 @@ using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Utilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -47,7 +48,7 @@ public class OlderServerNoticeTests
 
     private static async Task<string> RequestIdAsync(RecordingTransport transport)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (DateTime.UtcNow < deadline)
         {
             if (transport.OfType("auth:confirm-required") is { Count: > 0 } asked)
@@ -65,7 +66,7 @@ public class OlderServerNoticeTests
         var (service, transport) = Create(TimeSpan.FromMilliseconds(100));
 
         var answer = await service.AskReplaceAsync("Ubuntu-24.04",
-            new ServerReplacementContext(Local, Remote), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+            new ServerReplacementContext(Local, Remote), CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(ServerReplacementAnswer.Unanswered, answer);
         Assert.Single(transport.OfType("auth:confirm-expired")); // the dialog is taken down
@@ -81,7 +82,7 @@ public class OlderServerNoticeTests
         await RequestIdAsync(transport);
         cts.Cancel();
 
-        Assert.Equal(ServerReplacementAnswer.Unanswered, await asking.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(ServerReplacementAnswer.Unanswered, await asking.WaitAsync(TestTimeouts.Hang));
     }
 
     [Theory]
@@ -94,7 +95,7 @@ public class OlderServerNoticeTests
         var asking = service.AskReplaceAsync("k", new ServerReplacementContext(Local, Remote), CancellationToken.None);
         service.HandleResponse(await RequestIdAsync(transport), credential);
 
-        Assert.Equal(expected, await asking.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(expected, await asking.WaitAsync(TestTimeouts.Hang));
         Assert.Empty(transport.OfType("auth:confirm-expired"));
     }
 
@@ -106,7 +107,7 @@ public class OlderServerNoticeTests
         var asking = service.AskReplaceAsync("k", new ServerReplacementContext(Local, Remote), CancellationToken.None);
         service.HandleCancel(await RequestIdAsync(transport));
 
-        Assert.Equal(ServerReplacementAnswer.Declined, await asking.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(ServerReplacementAnswer.Declined, await asking.WaitAsync(TestTimeouts.Hang));
     }
 
     [Fact]
@@ -114,7 +115,7 @@ public class OlderServerNoticeTests
     {
         var (service, _) = Create(TimeSpan.FromMilliseconds(50));
         Assert.False(await service.ConfirmReplaceAsync("k", new ServerReplacementContext(Local, Remote), CancellationToken.None)
-            .WaitAsync(TimeSpan.FromSeconds(10)));
+            .WaitAsync(TestTimeouts.Hang));
     }
 
     [Fact]

@@ -7,6 +7,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -17,7 +18,7 @@ namespace BeagleTerm.Tests.App;
 /// </summary>
 public sealed class ProcessWatchHandlerTests : IDisposable
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private readonly RecordingTransport _transport = new();
     private readonly ConcurrentDictionary<string, FakeHost> _hosts = new();

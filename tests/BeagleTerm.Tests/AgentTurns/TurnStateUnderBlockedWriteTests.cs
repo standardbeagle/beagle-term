@@ -8,6 +8,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.AgentTurns;
 
@@ -41,7 +42,7 @@ public class TurnStateUnderBlockedWriteTests
         try
         {
             var connected = await bridge.SendRequestAsync("sm.connect",
-                new { connectionKind = "local", sessionKey = "b11-blocked-write" }).WaitAsync(TimeSpan.FromSeconds(60));
+                new { connectionKind = "local", sessionKey = "b11-blocked-write" }).WaitAsync(TestTimeouts.Hang);
             Assert.False(connected.IsError, connected.Error?.Message);
             var smId = connected.Result!.Value.GetProperty("sessionManagerId").GetString()!;
 
@@ -63,21 +64,21 @@ public class TurnStateUnderBlockedWriteTests
                 data = Convert.ToBase64String(Encoding.UTF8.GetBytes("{\"type\":\"user\"}\n")),
                 turnStart = true,
             });
-            await writer.Started.WaitAsync(TimeSpan.FromSeconds(10));
+            await writer.Started.WaitAsync(TestTimeouts.Hang);
 
             var list = bridge.SendRequestAsync("sm.listProcesses", new { sessionId = smId });
-            var first = await Task.WhenAny(list, Task.Delay(TimeSpan.FromSeconds(10)));
+            var first = await Task.WhenAny(list, Task.Delay(TestTimeouts.Hang));
             Assert.True(first == list, "sm.listProcesses waited behind a blocked stdin write");
             var pending = Row(await list, model.Id).GetProperty("turnState");
             Assert.Equal(0, pending.GetProperty("turnOrdinal").GetInt64()); // a pending start is not a turn yet
             Assert.False(input.IsCompleted);
 
             writer.Release();
-            var reply = await input.WaitAsync(TimeSpan.FromSeconds(10));
+            var reply = await input.WaitAsync(TestTimeouts.Hang);
             Assert.False(reply.IsError, reply.Error?.Message);
 
             var after = Row(await bridge.SendRequestAsync("sm.listProcesses", new { sessionId = smId })
-                .WaitAsync(TimeSpan.FromSeconds(10)), model.Id).GetProperty("turnState");
+                .WaitAsync(TestTimeouts.Hang), model.Id).GetProperty("turnState");
             Assert.Equal(1, after.GetProperty("turnOrdinal").GetInt64());
             Assert.Equal(0, after.GetProperty("completedOrdinal").GetInt64());
             Assert.False(after.GetProperty("uncertain").GetBoolean());
@@ -114,7 +115,7 @@ public class TurnStateUnderBlockedWriteTests
         private void Block()
         {
             _started.TrySetResult();
-            if (!_release.Wait(TimeSpan.FromSeconds(30))) throw new IOException("test writer never released");
+            if (!_release.Wait(TestTimeouts.Hang)) throw new IOException("test writer never released");
         }
         public override bool CanRead => false;
         public override bool CanSeek => false;

@@ -1,5 +1,6 @@
 using Xunit;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.AiSession;
 
@@ -162,7 +163,7 @@ public class AiSessionManagerTests
         manager.Create("auto-remove", MockAiPath, Array.Empty<string>(), null);
         manager.Input("auto-remove", "exit\n");
 
-        await exited.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await exited.Task.WaitAsync(TestTimeouts.Hang);
         Assert.False(manager.HasSession("auto-remove"));
     }
 

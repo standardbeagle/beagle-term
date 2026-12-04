@@ -19,6 +19,7 @@ vi.mock('$lib/stores/messages', () => ({
 
 import { mount, unmount, tick } from 'svelte';
 import WidgetRenderer from './WidgetRenderer.svelte';
+import { HANG_MS } from '../../../test-setup/test-timeouts';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -34,7 +35,7 @@ afterEach(async () => {
  * takes hundreds of ms: wait for the pending branch to go (bounded), then a few turns more.
  */
 async function settle(el: HTMLElement) {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + HANG_MS;
   while ((!el.textContent?.trim() || el.textContent.includes('Loading widget...')) && Date.now() < deadline) {
     await tick();
     await new Promise((r) => setTimeout(r, 20));

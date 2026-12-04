@@ -20,7 +20,7 @@ namespace BeagleTerm.Tests.Sessions;
 [Trait("Category", "Integration")]
 public sealed class SmExecRecoveryTests : IAsyncLifetime
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private readonly ConcurrentDictionary<string, SessionManagerInstance> _managers = new();
     private readonly ConcurrentDictionary<string, HashSet<string>> _clients = new();
@@ -134,8 +134,11 @@ public sealed class SmExecRecoveryTests : IAsyncLifetime
         Assert.True(reply.GetProperty("cancelled").GetBoolean());
         Assert.Equal("queued", reply.GetProperty("state").GetString());
 
-        // Settled now — not when the 30s command ahead of it ends.
-        var complete = await wire.NotificationAsync("sm.complete", queued, TimeSpan.FromSeconds(10));
+        // Settled now — not when the 30s command ahead of it ends: the command ahead must still be
+        // running when the queued one's completion arrives (the hang bound only stops a hang).
+        var complete = await wire.NotificationAsync("sm.complete", queued, TestTimeouts.Hang);
+        Assert.DoesNotContain(wire.Notifications("sm.complete"),
+            n => n.TryGetProperty("executionId", out var e) && e.GetString() == running);
         Assert.Equal(-1, complete.GetProperty("exitCode").GetInt32());
         Assert.True(complete.GetProperty("cancelled").GetBoolean());
         Assert.Equal(0, _managers[id].ExecQueue.Waiting);
@@ -184,7 +187,7 @@ public sealed class SmExecRecoveryTests : IAsyncLifetime
 
         await Call(client, wire, "sm.cancel", new { sessionId = id, executionId = stuck });
 
-        var complete = await wire.NotificationAsync("sm.complete", stuck, TimeSpan.FromSeconds(9));
+        var complete = await wire.NotificationAsync("sm.complete", stuck, TestTimeouts.Hang);
         Assert.True(complete.GetProperty("abandoned").GetBoolean(),
             "the completion came from the command ending, not from the cancel's backstop");
         var error = await wire.NotificationAsync("sm.error", stuck, Bound);
@@ -299,11 +302,11 @@ public sealed class SmExecRecoveryTests : IAsyncLifetime
         Assert.True(stopped.GetProperty("result").GetProperty("stopped").GetBoolean(), stopped.ToString());
         Assert.False(_managers.ContainsKey(id));
 
-        var runningComplete = await wire.NotificationAsync("sm.complete", running, TimeSpan.FromSeconds(15));
+        var runningComplete = await wire.NotificationAsync("sm.complete", running, TestTimeouts.Hang);
         Assert.True(runningComplete.GetProperty("cancelled").GetBoolean());
         foreach (var executionId in queued)
         {
-            var complete = await wire.NotificationAsync("sm.complete", executionId, TimeSpan.FromSeconds(15));
+            var complete = await wire.NotificationAsync("sm.complete", executionId, TestTimeouts.Hang);
             Assert.NotEqual(0, complete.GetProperty("exitCode").GetInt32());
             Assert.DoesNotContain(wire.Notifications("sm.output").Concat(wire.Notifications("sm.object")),
                 n => n.GetProperty("executionId").GetString() == executionId);

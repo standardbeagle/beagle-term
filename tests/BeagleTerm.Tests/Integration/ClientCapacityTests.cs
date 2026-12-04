@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -36,7 +37,7 @@ public class ClientCapacityTests : IAsyncLifetime
         using var reader = new StreamReader(stream, leaveOpen: true);
         await using var writer = new StreamWriter(stream, leaveOpen: true) { AutoFlush = true };
         await writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(1, "health"));
-        var line = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var line = await reader.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
         Assert.NotNull(line);
         Assert.Equal("ok", JsonDocument.Parse(line!).RootElement.GetProperty("result").GetProperty("status").GetString());
     }
@@ -55,14 +56,14 @@ public class ClientCapacityTests : IAsyncLifetime
         await using var third = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
         using var thirdReader = new StreamReader(third, leaveOpen: true);
 
-        var rejection = await thirdReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var rejection = await thirdReader.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
         Assert.NotNull(rejection);
         var notification = JsonDocument.Parse(rejection!).RootElement;
         Assert.Equal("server.clientLimitReached", notification.GetProperty("method").GetString());
         Assert.Equal(2, notification.GetProperty("params").GetProperty("maxClients").GetInt32());
 
         // The socket is then closed -- the next read is a clean EOF, not a hang.
-        var next = await thirdReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var next = await thirdReader.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
         Assert.Null(next);
 
         // The two accepted clients are unaffected by the refusal of the third.

@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Utilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -49,7 +50,7 @@ public sealed class RemoteHostLayoutShellTests
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync();
         var stderr = p.StandardError.ReadToEndAsync();
-        Assert.True(p.WaitForExit(10_000), "prologue did not finish");
+        Assert.True(p.WaitForExit(TestTimeouts.Hang), "prologue did not finish");
         Assert.True(p.ExitCode == 0, stderr.Result);
         return stdout.Result;
     }
@@ -110,7 +111,7 @@ public sealed class RemoteHostLayoutShellTests
         psi.Environment["HOME"] = "/home/vec";
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync();
-        Assert.True(p.WaitForExit(10_000), "script did not finish");
+        Assert.True(p.WaitForExit(TestTimeouts.Hang), "script did not finish");
         Assert.Equal($"/home/vec/{dir}.deploy.lock", stdout.Result);
     }
 

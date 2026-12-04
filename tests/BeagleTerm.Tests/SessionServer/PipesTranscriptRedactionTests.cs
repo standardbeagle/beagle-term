@@ -4,6 +4,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Secrets;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -47,7 +48,7 @@ public class PipesTranscriptRedactionTests
             process.AttachAndStartReading(null);
 
             RecoveredTranscript? loaded = null;
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            var deadline = DateTime.UtcNow + TestTimeouts.Hang;
             while (DateTime.UtcNow < deadline)
             {
                 await store.FlushAsync();

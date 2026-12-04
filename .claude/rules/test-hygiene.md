@@ -43,7 +43,37 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   opens `desktops.db`). Use `TempStore.Create()`, a path overload, or
   `SessionServer.CreateIsolatedForTests()`. Do not allowlist it.
 
+- **R8** No short literal limit in a wait or an assertion. A literal `TimeSpan` under the hang bound
+  (or a bare millisecond count passed to `Wait`/`WaitForExit`/`SpinUntil`), in a statement that waits
+  or asserts, or in a `TimeSpan …Bound/Timeout/Deadline/Wait… = TimeSpan.From…` field, fails the rule.
+  Exempt: a statement that also calls `PerfBudget`, and short waits that prove something did NOT
+  happen (`Assert.False(...)`, `Assert.ThrowsAsync<TimeoutException/OperationCanceledException>`,
+  `Task.WhenAny`) or a best-effort cleanup wait (`try { await x.WaitAsync(…); } catch { }`): a slow
+  machine makes those pass, never fail.
+
 xUnit allows one `[Collection]` per class; any serial collection satisfies R1/R3/R5/R6.
+
+## Time limits: one hang bound, budgets that report, clocks the test controls
+
+A test fails because the mechanism is wrong, never because the machine was slow. Three tools:
+
+- **Waiting for an outcome** — `TestTimeouts.Hang` (2 minutes, `Helpers/TestTimeouts.cs`;
+  `TestTimeouts.HangToken()` for token APIs). It is there so a missed message fails instead of hanging
+  the run (R4), and it is far above anything a healthy run takes on the most loaded runner. Never a
+  tight per-test number.
+- **A duration worth watching** — `PerfBudget.Check(name, elapsed, budget)` (`Helpers/PerfBudget.cs`;
+  vitest: `perfBudget(...)` in `src/BeagleTerm.Frontend/src/test-setup/perf-budget.ts`). The number
+  a test used to assert is kept as its budget; the test passes on its outcome alone. An overrun is
+  appended to `test-results/perf-budgets.jsonl` (test, budget, measured, commit, run id, machine, CPU
+  count, load) and shown as a GitHub `::warning::` in CI. One overrun is usually a loaded machine;
+  the same budget exceeded on several runs and machines is an optimization target. `tman budgets`
+  (also the last section of `tman timings`) ranks them that way.
+- **A test about time** — drive the clock: `FakeTimeProvider`, `Helpers/CompressedTimeProvider`, or
+  the production code's test override (`BackoffTime`, `OverrideBusyTimeoutForTests`, …). A production
+  deadline the test can only reach on the real clock gets an internal, test-settable `TimeProvider`.
+
+R3 (an upper bound outside a serial collection) predates this; prefer `PerfBudget` to a serial
+collection for any new elapsed-time check.
 
 ## Allowlist
 

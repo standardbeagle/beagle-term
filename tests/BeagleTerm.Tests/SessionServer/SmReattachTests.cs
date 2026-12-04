@@ -4,6 +4,7 @@ using System.Reflection;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
+using BeagleTerm.Tests.Helpers;
 using Porta.Pty;
 using Xunit;
 
@@ -126,15 +127,15 @@ public class SmReattachTests
             });
             Assert.False(exec.IsError);
             var executionId = exec.Result!.Value.GetProperty("executionId").GetString();
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await started.Task.WaitAsync(TestTimeouts.Hang);
             if (disconnectOld)
             {
                 first.bridge.Dispose();
                 await first.cts.CancelAsync();
-                await first.handler.WaitAsync(TimeSpan.FromSeconds(5));
+                await first.handler.WaitAsync(TestTimeouts.Hang);
             }
             detachedGate.Set();
-            await detached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await detached.Task.WaitAsync(TestTimeouts.Hang);
 
             var second = await ConnectAsync(server);
             try
@@ -159,8 +160,8 @@ public class SmReattachTests
                 sm.BindNotificationClient(oldClient);
                 Assert.False(sm.MarkDisconnectedIf(oldClient.Id));
                 laterGate.Set();
-                await later.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                Assert.Equal(0, await complete.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+                await later.Task.WaitAsync(TestTimeouts.Hang);
+                Assert.Equal(0, await complete.Task.WaitAsync(TestTimeouts.Hang));
                 Assert.DoesNotContain(oldEvents, e => e.Contains("later-marker"));
                 Assert.DoesNotContain(oldEvents, e => e.Contains("\"exitCode\"") && e.Contains(executionId!));
                 if (disconnectOld) Assert.DoesNotContain(oldEvents, e => e.Contains("detached-marker"));
@@ -176,7 +177,7 @@ public class SmReattachTests
             {
                 second.bridge.Dispose();
                 await second.cts.CancelAsync();
-                await second.handler.WaitAsync(TimeSpan.FromSeconds(5));
+                await second.handler.WaitAsync(TestTimeouts.Hang);
                 second.cts.Dispose();
             }
         }
@@ -186,7 +187,7 @@ public class SmReattachTests
             laterGate.Set();
             first.bridge.Dispose();
             await first.cts.CancelAsync();
-            await first.handler.WaitAsync(TimeSpan.FromSeconds(5));
+            await first.handler.WaitAsync(TestTimeouts.Hang);
             first.cts.Dispose();
         }
     }
@@ -586,7 +587,10 @@ public class SmReattachTests
 
             SetDisconnectedAt(sm, DateTime.UtcNow - TimeSpan.FromMinutes(30));
 
-            Assert.True(gate.Wait(0), "nothing else should hold the connect gate here");
+            // sm.connect answers before its handler leaves the key's gate, so the gate can still be
+            // held for a moment after the reply: wait for it (bounded only by the hang bound) rather
+            // than demand it at once — this test is about what the sweep does WHILE we hold it.
+            Assert.True(await gate.WaitAsync(TestTimeouts.Hang), "the connect never released the key's gate");
             try
             {
                 server.SweepAbandonedSessionManagers();

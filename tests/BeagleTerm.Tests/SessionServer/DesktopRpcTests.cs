@@ -2,6 +2,7 @@ using System.Net.Sockets;
 using System.Text.Json;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.DesktopRpc;
 
@@ -43,7 +44,7 @@ public class DesktopRpcTests : IAsyncLifetime
         await _writer.WriteLineAsync(parameters is null
             ? JsonRpcProtocol.SerializeRequest(id, method)
             : JsonRpcProtocol.SerializeRequest(id, method, parameters));
-        var line = await _reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
+        var line = await _reader.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
         Assert.NotNull(line);
         return JsonDocument.Parse(line!).RootElement;
     }

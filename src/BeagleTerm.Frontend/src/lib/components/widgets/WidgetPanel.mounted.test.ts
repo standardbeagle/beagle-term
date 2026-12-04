@@ -32,6 +32,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
 
 import { mount, unmount, tick } from 'svelte';
 import WidgetPanel from './WidgetPanel.svelte';
+import { HANG_MS } from '../../../test-setup/test-timeouts';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -49,7 +50,7 @@ function text(el: HTMLElement = host!): string {
 }
 
 /** Bounded poll: a missed render must fail, not hang. */
-async function until(pred: () => boolean, what: string, ms = 2000): Promise<void> {
+async function until(pred: () => boolean, what: string, ms = HANG_MS): Promise<void> {
   const deadline = Date.now() + ms;
   while (!pred()) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}; rendered: "${host ? text(host) : ''}"`);

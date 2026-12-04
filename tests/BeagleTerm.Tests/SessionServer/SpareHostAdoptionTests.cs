@@ -4,6 +4,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Integration;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -20,14 +21,14 @@ public class SpareHostAdoptionTests
     {
         var r = await bridge.SendRequestAsync("sm.connect",
                 new { connectionKind = "local", sessionKey = key, requestedCwd = cwd })
-            .WaitAsync(TimeSpan.FromSeconds(120));
+            .WaitAsync(TestTimeouts.Hang);
         Assert.False(r.IsError, r.Error?.Message);
         return r.Result!.Value;
     }
 
     private static async Task WaitForSpare(SpareHostPool<SpareHost> pool)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(90);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (!pool.Snapshot().Ready && DateTime.UtcNow < deadline) await Task.Delay(50);
         Assert.True(pool.Snapshot().Ready, "the spare was never built");
     }
@@ -59,7 +60,7 @@ public class SpareHostAdoptionTests
             Path.GetFullPath(adopted.GetProperty("cwd").GetString()!).TrimEnd(Path.DirectorySeparatorChar));
 
         // The host carries the manager's own id, as a built one does.
-        var list = await bridge.SendRequestAsync("session.list").WaitAsync(TimeSpan.FromSeconds(30));
+        var list = await bridge.SendRequestAsync("session.list").WaitAsync(TestTimeouts.Hang);
         var entry = list.Result!.Value.GetProperty("sessions").EnumerateArray()
             .Single(s => s.GetProperty("sessionId").GetString() == smId);
         Assert.Equal($"remote-{smId[..8]}", entry.GetProperty("name").GetString());
@@ -78,9 +79,9 @@ public class SpareHostAdoptionTests
         {
             var exec = await bridge.SendRequestAsync("sm.exec",
                     new { command = "(Get-Location).Path", sessionId = smId, bashMode = false })
-                .WaitAsync(TimeSpan.FromSeconds(30));
+                .WaitAsync(TestTimeouts.Hang);
             Assert.False(exec.IsError, exec.Error?.Message);
-            var text = await done.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            var text = await done.Task.WaitAsync(TestTimeouts.Hang);
             Assert.Contains(Path.GetFileName(cwd), text, StringComparison.OrdinalIgnoreCase);
         }
         finally
@@ -118,7 +119,7 @@ public class SpareHostAdoptionTests
         Assert.Same(spare.Environment, sm.Env);
 
         Task RunAsync(SessionManagerInstance target, string command)
-            => target.ExecuteAsync(command, _ => { }, _ => { }, _ => { }).WaitAsync(TimeSpan.FromSeconds(60));
+            => target.ExecuteAsync(command, _ => { }, _ => { }, _ => { }).WaitAsync(TestTimeouts.Hang);
 
         // Panel → runspace.
         Assert.True(sm.SetEnvironmentVariable("BEAGLE_SPARE_ENV_PANEL", "from-panel"));
@@ -145,11 +146,11 @@ public class SpareHostAdoptionTests
 
         var r = await bridge.SendRequestAsync("sm.connect",
                 new { connectionKind = "local", sessionKey = "spare-other-rc", defaultPsBashRc = "alias zz='echo zz'" })
-            .WaitAsync(TimeSpan.FromSeconds(120));
+            .WaitAsync(TestTimeouts.Hang);
         Assert.False(r.IsError, r.Error?.Message);
 
         // The mismatched spare was discarded and a new one is built for the new spec.
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(90);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (!pool.Snapshot().Ready && DateTime.UtcNow < deadline) await Task.Delay(50);
         Assert.True(pool.Snapshot().Ready);
     }

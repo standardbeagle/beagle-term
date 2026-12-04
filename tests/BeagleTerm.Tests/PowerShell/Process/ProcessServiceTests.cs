@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Xunit;
 using BeagleTerm.PowerShell.Process;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.PowerShell.ProcessTests;
 
@@ -385,13 +386,13 @@ public class ProcessServiceTests
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add("trap 'exit 7' TERM; echo ready; while :; do sleep 0.1; done");
         using var proc = Process.Start(psi)!;
-        Assert.Equal("ready", await proc.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal("ready", await proc.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang));
 
         var stopped = await _sut.StopProcessAsync(proc.Id, graceful: true, timeoutSeconds: 10)
-            .WaitAsync(TimeSpan.FromSeconds(30));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.True(stopped);
-        await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await proc.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
         Assert.Equal(7, proc.ExitCode);
     }
 }

@@ -4,6 +4,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -20,7 +21,7 @@ namespace BeagleTerm.Tests.Sessions;
 [Trait("Category", "Integration")]
 public sealed class SmAttachTests : IAsyncLifetime
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private readonly ConcurrentDictionary<string, SessionManagerInstance> _managers = new();
     private readonly ConcurrentDictionary<string, HashSet<string>> _clients = new();

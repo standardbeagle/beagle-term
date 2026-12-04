@@ -1,5 +1,6 @@
 using Xunit;
 using BeagleTerm.Store;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Store;
 
@@ -432,14 +433,14 @@ public class SessionStoreTests : IDisposable
         {
             try
             {
-                Assert.True(readerRunning.Wait(TimeSpan.FromSeconds(30)), "the reader never started");
+                Assert.True(readerRunning.Wait(TestTimeouts.Hang), "the reader never started");
                 for (var i = 0; i < writes; i++)
                     _store.UpsertDesktopProcess(MakeProcess($"{prefix}-{i}", "d1"));
             }
             finally { Volatile.Write(ref writing, 0); }
         });
 
-        await Task.WhenAll(writeTask, readTask).WaitAsync(TimeSpan.FromSeconds(60));
+        await Task.WhenAll(writeTask, readTask).WaitAsync(TestTimeouts.Hang);
         Assert.Equal(writes, _store.GetProcessesForDesktop("d1").Count);
         Assert.True(reads > 0);
     }

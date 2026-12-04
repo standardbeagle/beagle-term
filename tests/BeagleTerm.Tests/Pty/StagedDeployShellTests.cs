@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Text;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -419,7 +420,7 @@ public sealed class StagedDeployShellTests : IDisposable
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync();
         var stderr = p.StandardError.ReadToEndAsync();
-        Assert.True(p.WaitForExit(60_000), "the deploy script did not finish");
+        Assert.True(p.WaitForExit(TestTimeouts.Hang), "the deploy script did not finish");
         return stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult();
     }
 }

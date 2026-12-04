@@ -6,6 +6,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Capabilities;
 
@@ -50,7 +51,7 @@ public sealed partial class GitWorktreeRpcTests : IDisposable
         using var p = Process.Start(psi)!;
         var o = p.StandardOutput.ReadToEnd();
         p.StandardError.ReadToEnd();
-        Assert.True(p.WaitForExit(60_000), "git did not finish");
+        Assert.True(p.WaitForExit(TestTimeouts.Hang), "git did not finish");
         return o;
     }
 

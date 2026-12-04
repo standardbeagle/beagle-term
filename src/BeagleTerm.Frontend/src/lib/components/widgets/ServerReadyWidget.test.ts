@@ -22,6 +22,7 @@ vi.mock('$lib/stores/browser-open', () => ({ openPage }));
 
 import { mount, unmount, tick } from 'svelte';
 import ServerReadyWidget from './ServerReadyWidget.svelte';
+import { HANG_MS } from '../../../test-setup/test-timeouts';
 
 /**
  * ServerReadyWidget accepts a `data: Record<string, unknown>` prop and derives:
@@ -147,7 +148,7 @@ function text(el: HTMLElement = host!): string {
 }
 
 /** Bounded poll: textContent is empty right after mount, and a missed render must fail, not hang. */
-async function until(pred: () => boolean, what: string, ms = 2000): Promise<void> {
+async function until(pred: () => boolean, what: string, ms = HANG_MS): Promise<void> {
   const deadline = Date.now() + ms;
   while (!pred()) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}; rendered: "${host ? text(host) : ''}"`);

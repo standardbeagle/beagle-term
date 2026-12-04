@@ -4,6 +4,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 // Namespace follows the folder's convention (BlockingRequestIsolationTests et al):
 // BeagleTerm.Tests.SessionServer would shadow the real BeagleTerm.SessionServer namespace.
@@ -95,19 +96,19 @@ public class DispatchAdmissionTests
         var queued = Enumerable.Range(0, 41)
             .Select(_ => h.Bridge.SendRequestAsync("acp.input", new { sessionId = "stuck", text = "x" }))
             .ToArray();
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await entered.Task.WaitAsync(TestTimeouts.Hang);
 
         // More unrelated requests than the client has execution slots: none may be starved by
         // the queued ones, and the connection must survive.
         var health = Enumerable.Range(0, ClientDispatchScheduler.MaxOutstanding + 8)
             .Select(_ => h.Bridge.SendRequestAsync("health"))
             .ToArray();
-        var replies = await Task.WhenAll(health).WaitAsync(TimeSpan.FromSeconds(20));
+        var replies = await Task.WhenAll(health).WaitAsync(TestTimeouts.Hang);
         Assert.All(replies, r => Assert.False(r.IsError, r.Error?.Message));
         Assert.False(h.ServerSide.IsFaulted, "a backed-up stream must not drop the client");
 
         blocking.SetResult();
-        var answered = await Task.WhenAll(queued).WaitAsync(TimeSpan.FromSeconds(20));
+        var answered = await Task.WhenAll(queued).WaitAsync(TestTimeouts.Hang);
         Assert.Equal(41, answered.Length); // every one answered (the handler's own error is fine)
         Assert.False(h.ServerSide.IsFaulted);
     }
@@ -131,13 +132,13 @@ public class DispatchAdmissionTests
         var sent = Enumerable.Range(0, ClientDispatchScheduler.MaxPendingPerKey + extra)
             .Select(_ => h.Bridge.SendRequestAsync("acp.input", new { sessionId = "stuck", text = "x" }))
             .ToArray();
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await entered.Task.WaitAsync(TestTimeouts.Hang);
 
         // The refused ones are answered at once, while the stream is still wedged; the admitted
         // ones (the stuck head included) stay pending. Which requests are refused depends on the
         // order they reached the daemon, so count rather than index. The bridge matches replies by
         // id, so a busy reply that did not echo its id would never arrive at all.
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (sent.Count(t => t.IsCompleted) < extra && DateTime.UtcNow < deadline)
             await Task.Delay(25);
         await Task.Delay(100); // nothing further may complete while the stream is wedged
@@ -150,12 +151,12 @@ public class DispatchAdmissionTests
             Assert.Equal(ClientDispatchScheduler.BusyMessage, r.Error!.Message);
         }
 
-        var health = await h.Bridge.SendRequestAsync("health").WaitAsync(TimeSpan.FromSeconds(10));
+        var health = await h.Bridge.SendRequestAsync("health").WaitAsync(TestTimeouts.Hang);
         Assert.False(health.IsError);
         Assert.False(h.ServerSide.IsFaulted);
 
         blocking.SetResult();
-        await Task.WhenAll(sent).WaitAsync(TimeSpan.FromSeconds(30));
+        await Task.WhenAll(sent).WaitAsync(TestTimeouts.Hang);
     }
 
     /**
@@ -189,11 +190,11 @@ public class DispatchAdmissionTests
         // One wedged turn, then a full stream-queue of notifications behind it; the extras push
         // past the bound so at least one is refused. Which one refuses is a race — immaterial.
         await h.Bridge.SendNotificationAsync("acp.input", new { sessionId = "stuck", text = "x" });
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await entered.Task.WaitAsync(TestTimeouts.Hang);
         for (var i = 0; i < ClientDispatchScheduler.MaxPendingPerKey + 4; i++)
             await h.Bridge.SendNotificationAsync("acp.input", new { sessionId = "stuck", text = "x" });
 
-        var dropped = await busy.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        var dropped = await busy.Task.WaitAsync(TestTimeouts.Hang);
         Assert.Equal("acp.input", dropped);
         Assert.False(h.ServerSide.IsFaulted);
 
@@ -231,15 +232,15 @@ public class DispatchAdmissionTests
         var slow = Enumerable.Range(0, ClientDispatchScheduler.MaxOutstanding)
             .Select(i => h.Bridge.SendRequestAsync("file.read", new { path = $"/nope/{i}" }))
             .ToArray();
-        await slotsHeld.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await slotsHeld.Task.WaitAsync(TestTimeouts.Hang);
 
         await h.Bridge.SendNotificationAsync("process.input", new { processId = "p1", data = "bHM=" });
 
-        await typed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await typed.Task.WaitAsync(TestTimeouts.Hang);
         Assert.False(h.ServerSide.IsFaulted);
 
         release.SetResult();
-        await Task.WhenAll(slow).WaitAsync(TimeSpan.FromSeconds(20));
+        await Task.WhenAll(slow).WaitAsync(TestTimeouts.Hang);
     }
 
     /**
@@ -257,7 +258,7 @@ public class DispatchAdmissionTests
         {
             var watch = h.Bridge.SendRequestAsync("filetree.watch", new { sessionId = "s1", path = dir.FullName });
             var unwatch = h.Bridge.SendRequestAsync("filetree.unwatch", new { sessionId = "s1", path = dir.FullName });
-            var replies = await Task.WhenAll(watch, unwatch).WaitAsync(TimeSpan.FromSeconds(15));
+            var replies = await Task.WhenAll(watch, unwatch).WaitAsync(TestTimeouts.Hang);
             Assert.All(replies, r => Assert.False(r.IsError, r.Error?.Message));
 
             var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
