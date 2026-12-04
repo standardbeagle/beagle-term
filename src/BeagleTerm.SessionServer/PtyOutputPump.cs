@@ -502,12 +502,13 @@ internal sealed class PtyOutputPump
         long seq;
         lock (_lock)
         {
-            // Secrets this daemon holds are replaced before the ring, the screen and any transcript
-            // see the bytes (docs/design/secrets/SPEC.md §7.1). With nothing held this is one
-            // reference read and the chunk passes through untouched.
+            // Secrets this daemon holds, and live process tokens, are replaced before the ring, the
+            // screen and any transcript see the bytes (docs/design/secrets/SPEC.md §7.1,
+            // ProcessTokens.Redaction.cs). With neither this is two reads and the chunk passes through
+            // untouched; with only tokens live, a chunk without one is returned as it came, unallocated.
             ReadOnlySpan<byte> bytes = buffer.AsSpan(0, count);
             var redaction = Secrets.SecretLeaseCache.Process.Redaction;
-            if (!redaction.IsEmpty || _redactor.HasHeld)
+            if (!redaction.IsEmpty || _redactor.HasHeld || ProcessTokens.AnyLive)
             {
                 bytes = _redactor.Process(redaction, bytes);
                 if (_redactor.HasHeld) ScheduleRedactorFlushLocked();

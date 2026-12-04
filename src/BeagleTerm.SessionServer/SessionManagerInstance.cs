@@ -459,7 +459,7 @@ internal sealed class SessionManagerInstance : IDisposable
             catch (Exception ex)
             {
                 code = 1;
-                _console.AppendError(ex is System.Management.Automation.RuntimeException ? ex.Message
+                _console.AppendError(ex is System.Management.Automation.RuntimeException ? Secrets.SecretText.Redact(ex.Message)
                     : "The resumed command ended with an error", executionId);
             }
             _console.AppendComplete(code, executionId);

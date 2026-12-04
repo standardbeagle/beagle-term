@@ -70,6 +70,51 @@ public class PipesTranscriptRedactionTests
         }
     }
 
+    /// <summary>
+    /// A live process token (<see cref="ProcessTokens"/>) a pipes process prints never reaches its persisted
+    /// transcript, which <c>process.transcript</c> serves to any client.
+    /// </summary>
+    [Fact]
+    public async Task ALiveProcessToken_NeverReachesThePersistedTranscript()
+    {
+        var model = new ProcessModel
+        {
+            Id = "p-token-" + Guid.NewGuid().ToString("N"), SessionManagerId = "sm", Kind = ProcessKind.Pty,
+            Command = "claude", Name = "claude", StartedAt = DateTime.UtcNow,
+        };
+        var token = ProcessTokens.Issue(model.Id);
+        var root = Path.Combine(Path.GetTempPath(), $"beagle-pipes-token-{Guid.NewGuid():N}");
+        var pty = new OnceThenOpenPty(Encoding.UTF8.GetBytes($"{{\"type\":\"x\",\"env\":\"BEAGLE_PROCESS_TOKEN={token}\"}}\n"));
+        var process = new ManagedProcess(model, pty, onExited: null, hasScreen: false);
+        try
+        {
+            await using var store = new TranscriptStore(root);
+            process.BindTranscriptPersistence(store, new TranscriptHeader());
+            process.AttachAndStartReading(null);
+
+            RecoveredTranscript? loaded = null;
+            var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+            while (DateTime.UtcNow < deadline)
+            {
+                await store.FlushAsync();
+                loaded = await store.LoadAsync(ManagedProcess.TranscriptKind, model.Id);
+                if (loaded is { Lines.Count: > 0 }) break;
+                await Task.Delay(20);
+            }
+
+            Assert.NotNull(loaded);
+            var text = string.Concat(loaded!.Lines.Select(l => Encoding.UTF8.GetString(Convert.FromBase64String(l))));
+            Assert.Contains($"BEAGLE_PROCESS_TOKEN={ProcessTokens.Placeholder}", text);
+            Assert.DoesNotContain(token, text);
+        }
+        finally
+        {
+            process.Dispose();
+            ProcessTokens.Revoke(model.Id);
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
+        }
+    }
+
     /// <summary>Emits one chunk, then reads block until disposed — a live process that printed once.</summary>
     private sealed class OnceThenOpenPty(byte[] first) : IPtyConnection
     {

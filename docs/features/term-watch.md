@@ -45,9 +45,12 @@ watch any live terminal. Refusals, each with `data.reason`:
 | `bad-params`| no `processId` |
 
 A screen can show a process token (a program that prints its environment). Every live token is
-replaced with `[beagle-process-token]` in what a watch sends (`ProcessTokens.Redact`); a row that
-held one loses its styles, since a token can span runs. Secrets the daemon leases are replaced
-before the screen ever sees them, as for every reader.
+replaced with `[beagle-process-token]` by the daemon's one token redaction
+(`ProcessTokens.Redaction.cs`): where output enters the daemon, as for leased secrets, and again
+where `PtyScreen` reads rows out, which catches a token drawn in pieces or wrapped across rows. On
+the screen the placeholder is padded to the token's width, and a row that held one loses its styles,
+since a token can span runs. `term read` (`process.preview`) and an operation's tail read the same
+rows.
 
 ## Wire
 

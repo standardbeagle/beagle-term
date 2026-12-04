@@ -81,29 +81,6 @@ internal static class ScreenWatchDiff
         a.CursorRow == b.CursorRow && a.CursorCol == b.CursorCol && a.CursorVisible == b.CursorVisible;
 
     public static WatchCursor CursorOf(WatchFrame f) => new(f.CursorRow, f.CursorCol, f.CursorVisible);
-
-    /// <summary>
-    /// The frame with every live process token replaced (<see cref="ProcessTokens.Redact"/>). A row that
-    /// held one loses its styles: a token can span runs, and a run that kept half of it would leak that half.
-    /// </summary>
-    public static WatchFrame Redacted(WatchFrame f)
-    {
-        string[]? lines = null;
-        PreviewRun[][]? runs = f.Runs;
-        for (var i = 0; i < f.Lines.Length; i++)
-        {
-            var clean = ProcessTokens.Redact(f.Lines[i]);
-            if (ReferenceEquals(clean, f.Lines[i])) continue;
-            lines ??= (string[])f.Lines.Clone();
-            lines[i] = clean;
-            if (f.Runs is not null)
-            {
-                if (ReferenceEquals(runs, f.Runs)) runs = (PreviewRun[][])f.Runs.Clone();
-                runs![i] = [new PreviewRun(clean, null, null, 0)];
-            }
-        }
-        return lines is null ? f : f with { Lines = lines, Runs = runs };
-    }
 }
 
 /// <summary>
@@ -316,7 +293,8 @@ internal sealed class ScreenWatchHub
     {
         var styles = _watchers.Any(w => w.Styles);
         if (_capture(styles) is not { } captured) return;
-        var frame = ScreenWatchDiff.Redacted(captured.Frame);
+        // Process tokens are already masked: PtyScreen reads every row out through ProcessTokens.
+        var frame = captured.Frame;
         var rev = captured.Revision;
         var state = _state();
         var stateMoved = _stateKnown && !string.Equals(state, _lastState, StringComparison.Ordinal);
