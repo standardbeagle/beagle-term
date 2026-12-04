@@ -64,18 +64,27 @@ internal sealed class SecretRedactor
 
     private byte[] _held = [];
 
+    // The trailing token characters of what was last released (at most 42), so a process token whose
+    // first few characters went out in one read is still caught in the next (ProcessTokens.ContinuationLength).
+    private readonly byte[] _released = new byte[ProcessTokens.TokenChars - 1];
+    private int _releasedLength;
+
     /// <summary>Whether bytes are being held for the next chunk.</summary>
     public bool HasHeld => _held.Length > 0;
 
     /// <summary>
     /// The bytes of <paramref name="chunk"/> (after anything held) to pass on, redacted; may hold a
     /// tail back. Returns <paramref name="chunk"/> itself, allocation-free, when there is nothing to
-    /// redact and nothing held.
+    /// redact and nothing held. Live process tokens (<see cref="ProcessTokens"/>) are replaced here too,
+    /// in the same pass: this is where a terminal's output enters the daemon, so it is the one place
+    /// that covers the ring, the screen, a pipe's transcript and every observer at once.
     /// </summary>
     public ReadOnlySpan<byte> Process(RedactionSet set, ReadOnlySpan<byte> chunk)
     {
-        if (set.IsEmpty)
+        var tokens = ProcessTokens.AnyLive;
+        if (set.IsEmpty && !tokens)
         {
+            _releasedLength = 0;
             if (_held.Length == 0) return chunk;
             var joined = Concat(_held, chunk);
             _held = [];
@@ -84,15 +93,22 @@ internal sealed class SecretRedactor
 
         var data = _held.Length == 0 ? chunk : Concat(_held, chunk);
         _held = [];
-        var output = Replace(set, data, out var changed);
-        ReadOnlySpan<byte> result = changed ? output : data;
+        ReadOnlySpan<byte> result = data;
+        if (!set.IsEmpty)
+        {
+            var output = Replace(set, data, out var changed);
+            if (changed) result = output;
+        }
 
+        if (tokens) result = RedactTokens(result);
         var hold = HeldTailLength(set, result);
+        if (tokens) hold = Math.Max(hold, ProcessTokens.HeldTailLength(result, MinHeldPrefix));
         if (hold > 0)
         {
             _held = result[^hold..].ToArray();
             result = result[..^hold];
         }
+        Remember(result);
         return result;
     }
 
@@ -103,7 +119,41 @@ internal sealed class SecretRedactor
         var held = _held;
         _held = [];
         var output = Replace(set, held, out var changed);
-        return changed ? output : held;
+        var result = RedactTokens(changed ? output : held).ToArray();
+        Remember(result);
+        return result;
+    }
+
+    /// <summary>Live process tokens replaced, including the rest of one the previous release began.</summary>
+    private ReadOnlySpan<byte> RedactTokens(ReadOnlySpan<byte> data)
+    {
+        var continued = ProcessTokens.ContinuationLength(_released.AsSpan(0, _releasedLength), data);
+        if (continued > 0) data = Concat(Encoding.UTF8.GetBytes(ProcessTokens.Placeholder), data[continued..]);
+        return ProcessTokens.RedactBytes(data) is { } redacted ? redacted : data;
+    }
+
+    private void Remember(ReadOnlySpan<byte> released)
+    {
+        if (released.IsEmpty) return;
+        var run = ProcessTokens.TrailingRun(released);
+        if (run.Length == released.Length && _releasedLength + run.Length <= _released.Length)
+        {
+            // The whole release continues the previous run (a token arriving a few bytes at a time).
+            run.CopyTo(_released.AsSpan(_releasedLength));
+            _releasedLength += run.Length;
+            return;
+        }
+        if (run.Length == released.Length)
+        {
+            // Still one run, now longer than a token's head can be: keep its last 42 bytes.
+            var keep = _released.Length;
+            var combined = Concat(_released.AsSpan(0, _releasedLength).ToArray(), run);
+            combined.AsSpan(combined.Length - keep).CopyTo(_released);
+            _releasedLength = keep;
+            return;
+        }
+        run.CopyTo(_released);
+        _releasedLength = run.Length;
     }
 
     private static byte[] Replace(RedactionSet set, ReadOnlySpan<byte> data, out bool changed)
@@ -134,6 +184,7 @@ internal sealed class SecretRedactor
     /// <summary>The longest suffix (≥ <see cref="MinHeldPrefix"/>) of <paramref name="data"/> that begins some value.</summary>
     private static int HeldTailLength(RedactionSet set, ReadOnlySpan<byte> data)
     {
+        if (set.IsEmpty) return 0;
         var max = Math.Min(data.Length, set.LongestNeedle - 1);
         for (var len = max; len >= MinHeldPrefix; len--)
         {

@@ -277,31 +277,6 @@ public class ScreenWatchTests
     }
 
     [Fact]
-    public async Task AProcessToken_OnScreen_IsNeverSent()
-    {
-        var processId = "watch-token-" + Guid.NewGuid().ToString("N");
-        var token = ProcessTokens.Issue(processId);
-        try
-        {
-            var rig = new Rig();
-            rig.Lines[1] = $"BEAGLE_PROCESS_TOKEN={token}";
-            var sink = rig.Watch();
-            rig.Hub.Tick();
-            rig.Draw(2, $"again {token}");
-            rig.Hub.Tick();
-
-            var e = await sink.WaitForAsync(2);
-            var all = string.Join("\n", e.Select(x => x.GetRawText()));
-            Assert.DoesNotContain(token, all, StringComparison.Ordinal);
-            Assert.Contains(ProcessTokens.Placeholder, e[0].GetProperty("lines")[1].GetString(), StringComparison.Ordinal);
-        }
-        finally
-        {
-            ProcessTokens.Revoke(processId);
-        }
-    }
-
-    [Fact]
     public void TheDiff_SeesTextAndStyleChangesSeparately()
     {
         PreviewRun[] Plain(string t) => [new PreviewRun(t, null, null, 0)];
@@ -569,5 +544,42 @@ public class ScreenWatchTests
         var (pc, pcLines) = pipe.Connect();
         await pipe.CallAsync(pc, "process.watch", new { processId = pipe.Process.Id });
         Assert.Equal("no-screen", Reply(pcLines()).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+    }
+
+    /// <summary>
+    /// A token a terminal prints never leaves the daemon through a watch or <c>process.preview</c>
+    /// (<c>term read</c>, MCP <c>terminal_read</c>): not split across two reads (caught where the bytes
+    /// enter), not split by a colour change (caught where the screen is read out).
+    /// </summary>
+    [Fact]
+    public async Task AProcessToken_OnScreen_IsNeverSent_ByWatchOrPreview()
+    {
+        using var d = Daemon.Create();
+        var token = ProcessTokens.Issue(d.Process.Id);
+        try
+        {
+            var (client, lines) = d.Connect();
+            await d.CallAsync(client, "process.watch", new { processId = d.Process.Id });
+
+            d.Pty.Reader.Emit($"BEAGLE_PROCESS_TOKEN={token[..20]}");
+            d.Pty.Reader.Emit($"{token[20..]}\r\n");
+            d.Pty.Reader.Emit($"\u001b[1m{token[..10]}\u001b[0m{token[10..]} end\r\n");
+            var e = await UntilAsync(lines, ev => ev.Any(x => Shows(x, " end")));
+            // 40 columns: the line wraps inside the placeholder.
+            Assert.Contains(e, x => Shows(x, "BEAGLE_PROCESS_TOKEN=[beagle-process"));
+            Assert.DoesNotContain(token[..12], string.Join("\n", lines()), StringComparison.Ordinal);
+
+            var (reader, readerLines) = d.Connect();
+            await d.CallAsync(reader, "process.preview", new { processIds = new[] { d.Process.Id } });
+            var preview = string.Join("\n", readerLines());
+            Assert.Contains(ProcessTokens.Placeholder, preview, StringComparison.Ordinal);
+            Assert.Contains(" end", preview, StringComparison.Ordinal);
+            Assert.DoesNotContain(token[..12], preview, StringComparison.Ordinal);
+            Assert.DoesNotContain(token[^12..], preview, StringComparison.Ordinal);
+        }
+        finally
+        {
+            ProcessTokens.Revoke(d.Process.Id);
+        }
     }
 }

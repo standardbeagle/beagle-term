@@ -36,13 +36,18 @@ internal static class SecretText
 
     internal static string Redact(RedactionSet set, string text)
     {
-        if (set.IsEmpty || string.IsNullOrEmpty(text)) return text;
-        foreach (var (needle, replacement) in PatternsFor(set))
+        if (string.IsNullOrEmpty(text)) return text;
+        if (!set.IsEmpty)
         {
-            if (text.Contains(needle, StringComparison.Ordinal))
-                text = text.Replace(needle, replacement, StringComparison.Ordinal);
+            foreach (var (needle, replacement) in PatternsFor(set))
+            {
+                if (text.Contains(needle, StringComparison.Ordinal))
+                    text = text.Replace(needle, replacement, StringComparison.Ordinal);
+            }
         }
-        return text;
+        // Live process tokens too (ProcessTokens.Redaction.cs): the one redaction, at the point a
+        // runspace's output enters the daemon.
+        return ProcessTokens.Redact(text);
     }
 
     /// <summary>Whether <paramref name="text"/> carries a held value (a history line that must not be kept).</summary>
@@ -50,10 +55,11 @@ internal static class SecretText
 
     internal static bool ContainsHeldValue(RedactionSet set, string text)
     {
-        if (set.IsEmpty || string.IsNullOrEmpty(text)) return false;
-        foreach (var (needle, _) in PatternsFor(set))
-            if (text.Contains(needle, StringComparison.Ordinal)) return true;
-        return false;
+        if (string.IsNullOrEmpty(text)) return false;
+        if (!set.IsEmpty)
+            foreach (var (needle, _) in PatternsFor(set))
+                if (text.Contains(needle, StringComparison.Ordinal)) return true;
+        return ProcessTokens.ContainsLive(text);
     }
 
     public static OutputBlock Redact(OutputBlock block)
@@ -88,7 +94,10 @@ internal static class SecretText
     /// </summary>
     internal static ObjectData Redact(RedactionSet set, ObjectData data)
     {
-        if (set.IsEmpty) return data;
+        if (set.IsEmpty && !ProcessTokens.AnyLive) return data;
+        // Looked for before anything is copied: with a terminal open a token is almost always live, and
+        // copying every row of every listing to find nothing would be the whole cost of this method.
+        if (!Carries(set, data)) return data;
         var changed = false;
 
         string R(string s)
@@ -133,5 +142,22 @@ internal static class SecretText
         return changed
             ? data with { DisplayName = displayName, ColumnValues = cells, Properties = properties, Children = children }
             : data;
+    }
+
+    /// <summary>Whether any string in <paramref name="data"/>, at any depth, carries a held value or a live token.</summary>
+    private static bool Carries(RedactionSet set, ObjectData data)
+    {
+        bool Value(object? v) => v switch
+        {
+            string s => ContainsHeldValue(set, s),
+            IDictionary<string, object?> map => map.Values.Any(Value),
+            System.Collections.IList list when v is not byte[] => list.Cast<object?>().Any(Value),
+            _ => false,
+        };
+
+        return ContainsHeldValue(set, data.DisplayName)
+            || data.ColumnValues.Any(c => ContainsHeldValue(set, c))
+            || Value(data.Properties)
+            || (data.Children?.Any(c => Carries(set, c)) ?? false);
     }
 }

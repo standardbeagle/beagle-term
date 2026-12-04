@@ -156,17 +156,12 @@ internal sealed class PtyScreen
         try
         {
             var buffer = _terminal.Buffer;
-            var lines = new List<string>(Math.Min(maxLines, buffer.Length));
-            for (var i = buffer.Length - 1; i >= 0 && lines.Count < maxLines; i--)
-            {
-                var text = buffer.GetLine(i)?.TranslateToString(trimRight: true) ?? string.Empty;
-                // Blank rows below the cursor are the empty remainder of the screen, not output.
-                if (lines.Count == 0 && text.Length == 0) continue;
-                lines.Add(text);
-            }
-
-            lines.Reverse();
-            var joined = string.Join('\n', lines);
+            // Blank rows below the cursor are the empty remainder of the screen, not output.
+            var last = buffer.Length - 1;
+            while (last >= 0 && (buffer.GetLine(last)?.TranslateToString(trimRight: true) ?? string.Empty).Length == 0) last--;
+            if (last < 0 || maxLines <= 0) return string.Empty;
+            var first = Math.Max(0, last - maxLines + 1);
+            var joined = string.Join('\n', ReadRows(first, last - first + 1, out _));
             return joined.Length <= maxChars ? joined : joined[^maxChars..];
         }
         catch (Exception ex)
@@ -187,7 +182,7 @@ internal sealed class PtyScreen
         {
             if (_terminal.IsAlternateBufferActive) return null;
             var buffer = _terminal.Buffer;
-            return buffer.GetLine(buffer.YBase + buffer.Y)?.TranslateToString(trimRight: true) ?? string.Empty;
+            return ReadRows(buffer.YBase + buffer.Y, 1, out _)[0];
         }
         catch (Exception ex)
         {
@@ -202,19 +197,19 @@ internal sealed class PtyScreen
     /// Rows keep their position (blank ones too): that is what makes the copy proportional.
     /// Null when it cannot be produced.
     /// </summary>
-    public (int Cols, int Rows, string[] Lines)? TryViewportText()
+    public (int Cols, int Rows, string[] Lines)? TryViewportText() =>
+        TryViewportRows() is { } v ? (v.Cols, v.Rows, v.Lines) : null;
+
+    /// <summary><see cref="TryViewportText"/>, saying which rows had a process token masked (null for none).</summary>
+    private (int Cols, int Rows, string[] Lines, bool[]? Masked)? TryViewportRows()
     {
         try
         {
             var buffer = _terminal.Buffer;
-            var cols = _terminal.Cols;
-            var rows = _terminal.Rows;
-            var lines = new string[rows];
             // YBase is the buffer index of the active screen's first row; the rows above it are
             // scrollback, which a miniature of the visible panel does not show.
-            for (var i = 0; i < rows; i++)
-                lines[i] = buffer.GetLine(buffer.YBase + i)?.TranslateToString(trimRight: true) ?? string.Empty;
-            return (cols, rows, lines);
+            var lines = ReadRows(buffer.YBase, _terminal.Rows, out var masked);
+            return (_terminal.Cols, _terminal.Rows, lines, masked);
         }
         catch (Exception ex)
         {
@@ -231,11 +226,11 @@ internal sealed class PtyScreen
     {
         try
         {
-            if (TryViewportText() is not { } text) return null;
+            if (TryViewportRows() is not { } text) return null;
             var buffer = _terminal.Buffer;
             var runs = new PreviewRun[text.Rows][];
             for (var i = 0; i < text.Rows; i++)
-                runs[i] = RunsOf(buffer.GetLine(buffer.YBase + i), text.Cols);
+                runs[i] = RunsFor(text, i, buffer.GetLine(buffer.YBase + i));
 
             return new ScreenViewport(
                 text.Cols, text.Rows, text.Lines, runs,
@@ -258,14 +253,14 @@ internal sealed class PtyScreen
     {
         try
         {
-            if (TryViewportText() is not { } text) return null;
+            if (TryViewportRows() is not { } text) return null;
             var buffer = _terminal.Buffer;
             PreviewRun[][]? runs = null;
             if (styles)
             {
                 runs = new PreviewRun[text.Rows][];
                 for (var i = 0; i < text.Rows; i++)
-                    runs[i] = RunsOf(buffer.GetLine(buffer.YBase + i), text.Cols);
+                    runs[i] = RunsFor(text, i, buffer.GetLine(buffer.YBase + i));
             }
             // X reaches Cols while a wrap is pending (the next character goes to the next row): the
             // cursor is drawn on the last column, as a terminal shows it.
@@ -282,6 +277,90 @@ internal sealed class PtyScreen
     }
 
     private static string Hex(int rgb) => $"#{rgb & 0xFFFFFF:x6}";
+
+    /// <summary>
+    /// Row <paramref name="i"/>'s styled runs; a row that had a process token masked is one unstyled run
+    /// of its masked text, since a token can span runs and a run that kept half of it would leak that half.
+    /// </summary>
+    private PreviewRun[] RunsFor((int Cols, int Rows, string[] Lines, bool[]? Masked) text, int i, BufferLine? line) =>
+        text.Masked?[i] == true ? [new PreviewRun(text.Lines[i], null, null, 0)] : RunsOf(line, text.Cols);
+
+    /// <summary>
+    /// Rows <paramref name="first"/> .. +<paramref name="count"/> as right-trimmed text, with every live
+    /// process token masked (<see cref="ProcessTokens.MaskInPlace"/>) — the one way screen text leaves
+    /// here. A token is looked for in the whole logical line, a row and the rows wrapped onto it, so one
+    /// that wraps at the right edge (a narrow pane) is caught; rows outside the range are read only when
+    /// a logical line crosses its edge. <paramref name="masked"/> marks the rows that changed (null: none).
+    /// The holder's attach snapshot (<see cref="TrySerializeUtf8"/>) does not come through here: it goes
+    /// only to the client that can type into the terminal, and the stream it shows was already redacted
+    /// where it entered (<see cref="Secrets.SecretRedactor"/>).
+    /// </summary>
+    private string[] ReadRows(int first, int count, out bool[]? masked)
+    {
+        masked = null;
+        var buffer = _terminal.Buffer;
+        var lines = new string[count];
+        for (var i = 0; i < count; i++)
+            lines[i] = buffer.GetLine(first + i)?.TranslateToString(trimRight: true) ?? string.Empty;
+        if (!ProcessTokens.AnyLive) return lines;
+
+        bool Wrapped(int row) => row >= 0 && row < buffer.Length && buffer.GetLine(row)?.IsWrapped == true;
+
+        // A token is 43 characters, so it reaches at most that many rows past either edge.
+        var lo = first;
+        while (Wrapped(lo) && lo > 0 && first - lo < ProcessTokens.TokenChars) lo--;
+        var hi = first + count;
+        while (Wrapped(hi) && hi - (first + count) < ProcessTokens.TokenChars) hi++;
+
+        for (var row = lo; row < hi;)
+        {
+            var end = row + 1;
+            while (end < hi && Wrapped(end)) end++;
+            if (end - row == 1)
+            {
+                // One row on its own: the common case, scanned in place and copied only on a hit.
+                var i = row - first;
+                if (ProcessTokens.ContainsLive(lines[i]))
+                {
+                    var chars = lines[i].ToCharArray();
+                    ProcessTokens.MaskInPlace(chars);
+                    lines[i] = new string(chars).TrimEnd();
+                    (masked ??= new bool[count])[i] = true;
+                }
+            }
+            else MaskLogicalLine(row, end, first, lines, ref masked);
+            row = end;
+        }
+        return lines;
+    }
+
+    /// <summary>Masks a token anywhere in rows <paramref name="row"/>..<paramref name="end"/>, read as one line.</summary>
+    private void MaskLogicalLine(int row, int end, int first, string[] lines, ref bool[]? masked)
+    {
+        var buffer = _terminal.Buffer;
+        // Every row but the last at its full width, so a row's text starts where the previous one's ended.
+        var parts = new string[end - row];
+        for (var r = row; r < end; r++)
+            parts[r - row] = buffer.GetLine(r)?.TranslateToString(trimRight: r == end - 1) ?? string.Empty;
+        var joined = string.Concat(parts).ToCharArray();
+        if (!ProcessTokens.MaskInPlace(joined)) return;
+        var offset = 0;
+        for (var r = row; r < end; r++)
+        {
+            var length = parts[r - row].Length;
+            var i = r - first;
+            if (i >= 0 && i < lines.Length)
+            {
+                var text = new string(joined, offset, length).TrimEnd();
+                if (!string.Equals(text, lines[i], StringComparison.Ordinal))
+                {
+                    lines[i] = text;
+                    (masked ??= new bool[lines.Length])[i] = true;
+                }
+            }
+            offset += length;
+        }
+    }
 
     private PreviewRun[] RunsOf(BufferLine? line, int cols)
     {

@@ -1176,7 +1176,11 @@ reachable over SSH-forwarded sockets, so an authenticated client is the threat m
    daemon its terminal runs under. The daemon maps it to a process id (`CallerIdentity.Self`): a
    claimed `as` / `from` / `caller` naming another process is `not-you`, a claim with no token is
    `no-identity` — an old client acts as no process, never the one it names. Tokens are secrets
-   like the socket key: never log, print or echo them. The GUI declares itself the user's window
+   like the socket key: never log, print or echo them. A program may still print its own, so every live
+   token is redacted out of output by ONE redaction (`ProcessTokens.Redaction.cs`), applied where output enters the
+   daemon (`SecretRedactor` for a PTY/pipe stream, `SecretText` for a runspace's) and where `PtyScreen`
+   reads screen rows out. A new path that sends output or screen text out of the daemon reads it from
+   one of those, never from raw bytes. The GUI declares itself the user's window
    (`window: true` on `surface.list` / `desktop.subscribe`; refused once a connection presented a
    token); only a window may act for any terminal, press a surface's actions, or close `by:"user"`.
    **Force is not a bypass of the user.** A process the window holds is user-held: a non-window
