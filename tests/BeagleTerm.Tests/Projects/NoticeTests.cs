@@ -1,0 +1,312 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Projects;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Projects;
+
+/// <summary>
+/// Each project's notice queue (<c>notice.*</c>): an agent posts what the user must not lose in its
+/// scrollback; the window reads, dismisses and presses its actions; it all survives a restart.
+/// Every store lives in a temp directory, never the developer's real notices.db.
+/// </summary>
+public sealed class NoticeTests : IDisposable
+{
+    private readonly string _root;
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
+    private const string Agent = "p-agent";
+
+    public NoticeTests()
+    {
+        _root = Path.Combine(Path.GetTempPath(), "bt-notices-" + Guid.NewGuid().ToString("N")[..12]);
+        Directory.CreateDirectory(_root);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    private string Repo(string name, string? origin = null)
+    {
+        var repo = Path.Combine(_root, "work", name);
+        var git = Path.Combine(repo, ".git");
+        Directory.CreateDirectory(git);
+        File.WriteAllText(Path.Combine(git, "HEAD"), "ref: refs/heads/main\n");
+        File.WriteAllText(Path.Combine(git, "config"), origin is null ? "[core]\n" : $"[remote \"origin\"]\n\turl = {origin}\n");
+        return repo;
+    }
+
+    private sealed record Peer(ServerClient Client, MemoryStream Sink, string? Token);
+
+    private sealed class Rig(NoticeRpcHandler h, ProjectRpcHandler projects, Peer window, Peer agent, Peer stranger)
+    {
+        public NoticeRpcHandler Handler { get; } = h;
+        public ProjectRpcHandler Projects { get; } = projects;
+        public Peer Window { get; } = window;
+        public Peer Agent { get; } = agent;
+        public Peer Stranger { get; } = stranger;
+    }
+
+    private static Peer NewPeer(bool window = false, string? token = null)
+    {
+        var sink = new MemoryStream();
+        var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+        if (window) Assert.True(client.TryDeclareWindow());
+        return new Peer(client, sink, token);
+    }
+
+    private Rig NewRig(string? launchCwd = null, string? dataDir = null)
+    {
+        var projects = new ProjectRpcHandler(new ProjectRegistry(dataDir is null ? null : Path.Combine(dataDir, "projects.db"), _time, home: Path.Combine(_root, "home")));
+        var store = new NoticeStore(dataDir is null ? null : Path.Combine(dataDir, "notices.db"), _time);
+        var h = new NoticeRpcHandler(store, projects)
+        {
+            DescribeProcess = pid => pid == Agent ? ("claude · beagle-term", "claude", launchCwd) : null,
+        };
+        return new Rig(h, projects, NewPeer(window: true), NewPeer(token: ProcessTokens.Issue(Agent)), NewPeer());
+    }
+
+    private static async Task<JsonElement> CallAsync(Rig rig, Peer peer, string method, object args)
+    {
+        peer.Sink.SetLength(0);
+        var node = JsonSerializer.SerializeToNode(args)!.AsObject();
+        if (peer.Token is not null) node[ProcessTokens.Param] = peer.Token;
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, node))!;
+        await rig.Handler.HandleAsync(method, peer.Client, request, CancellationToken.None);
+        var text = Encoding.UTF8.GetString(peer.Sink.ToArray());
+        return JsonDocument.Parse(text.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .First(l => l.Contains("\"id\":7"))).RootElement.Clone();
+    }
+
+    private static JsonElement Result(JsonElement reply) =>
+        reply.TryGetProperty("result", out var r) ? r : throw new Xunit.Sdk.XunitException("error reply: " + reply);
+
+    /// <summary>The wire omits nulls.</summary>
+    private static bool IsAbsent(JsonElement e, string name) =>
+        !e.TryGetProperty(name, out var v) || v.ValueKind == JsonValueKind.Null;
+
+    private static string Reason(JsonElement reply) =>
+        reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString()!;
+
+    [Fact]
+    public async Task A_post_lands_in_the_callers_project_and_records_who_posted_it()
+    {
+        var bt = Repo("beagle-term", "git@github.com:standardbeagle/beagle-term.git");
+        Directory.CreateDirectory(Path.Combine(bt, "src"));
+        var rig = NewRig();
+        await CallAsync(rig, rig.Window, "notice.list", new { subscribe = true, window = true });
+        rig.Window.Sink.SetLength(0);
+
+        var reply = await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Path.Combine(bt, "src"), kind = "answer", title = "Why the build failed", body = "It was **the lockfile**.",
+            category = "kw.verify", severity = "warning",
+            actions = new[] { new { id = "trace", label = "Open trace", effect = "open-file:/tmp/t.md:12" } },
+        });
+
+        var n = Result(reply).GetProperty("notice");
+        Assert.Equal("origin:github.com/standardbeagle/beagle-term", n.GetProperty("projectKey").GetString());
+        Assert.Equal("beagle-term", n.GetProperty("projectName").GetString());
+        Assert.Equal("answer", n.GetProperty("kind").GetString());
+        Assert.Equal("kw.verify", n.GetProperty("category").GetString());
+        Assert.Equal("claude · beagle-term", n.GetProperty("from").GetProperty("name").GetString());
+        Assert.Equal("claude", n.GetProperty("from").GetProperty("agent").GetString());
+        Assert.Equal(Agent, n.GetProperty("from").GetProperty("processId").GetString());
+        Assert.True(IsAbsent(n, "readAt"));
+        // The window heard it, and the project is in the registry now.
+        Assert.Contains("notice.changed", Encoding.UTF8.GetString(rig.Window.Sink.ToArray()));
+        Assert.NotNull(rig.Projects.Registry.Get("origin:github.com/standardbeagle/beagle-term"));
+    }
+
+    [Fact]
+    public async Task Without_a_token_a_post_is_refused_and_without_a_cwd_the_terminals_launch_directory_is_used()
+    {
+        var track = Repo("track");
+        var rig = NewRig(launchCwd: track);
+        Assert.Equal("no-identity", Reason(await CallAsync(rig, rig.Stranger, "notice.post", new { title = "x" })));
+        Assert.Equal("no-identity", Reason(await CallAsync(rig, rig.Window, "notice.post", new { title = "x" })));
+
+        var n = Result(await CallAsync(rig, rig.Agent, "notice.post", new { title = "done" })).GetProperty("notice");
+        Assert.Equal("track", n.GetProperty("projectName").GetString());
+    }
+
+    [Fact]
+    public async Task A_project_is_named_by_key_name_or_path_and_an_ambiguous_name_lists_the_candidates()
+    {
+        var one = Repo("one/app", "https://github.com/acme/app");
+        var two = Repo("two/app", "https://github.com/jdoe/app");
+        var rig = NewRig();
+        rig.Projects.Registry.Record(one, RepoIdentityResolverOf(one), false);
+        rig.Projects.Registry.Record(two, RepoIdentityResolverOf(two), false);
+
+        var amb = await CallAsync(rig, rig.Agent, "notice.post", new { project = "app", title = "x" });
+        Assert.Equal("ambiguous", Reason(amb));
+        Assert.Equal(2, amb.GetProperty("error").GetProperty("data").GetProperty("candidates").GetArrayLength());
+
+        var byKey = Result(await CallAsync(rig, rig.Agent, "notice.post", new { project = "origin:github.com/jdoe/app", title = "x" }));
+        Assert.Equal("origin:github.com/jdoe/app", byKey.GetProperty("notice").GetProperty("projectKey").GetString());
+        Directory.CreateDirectory(Path.Combine(one, "lib"));
+        var byPath = Result(await CallAsync(rig, rig.Agent, "notice.post", new { project = Path.Combine(one, "lib"), title = "x" }));
+        Assert.Equal("origin:github.com/acme/app", byPath.GetProperty("notice").GetProperty("projectKey").GetString());
+        Assert.Equal("not-found", Reason(await CallAsync(rig, rig.Agent, "notice.post", new { project = "nope", title = "x" })));
+    }
+
+    private static RepoIdentity RepoIdentityResolverOf(string path) => BeagleTerm.SessionServer.Capabilities.RepoIdentityResolver.Resolve(path);
+
+    [Fact]
+    public async Task A_post_with_the_same_key_replaces_the_earlier_one_in_place_and_is_unread_again()
+    {
+        var repo = Repo("compiler");
+        var rig = NewRig();
+        var first = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, key = "build", title = "building 1/3" })).GetProperty("notice");
+        var id = first.GetProperty("id").GetString()!;
+        Result(await CallAsync(rig, rig.Window, "notice.read", new { ids = new[] { id } }));
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        var second = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, key = "build", title = "building 3/3" }));
+        Assert.True(second.GetProperty("replaced").GetBoolean());
+        Assert.Equal(id, second.GetProperty("notice").GetProperty("id").GetString());
+        Assert.True(IsAbsent(second.GetProperty("notice"), "readAt"));
+        var list = Result(await CallAsync(rig, rig.Window, "notice.list", new { })).GetProperty("notices");
+        Assert.Equal("building 3/3", Assert.Single(list.EnumerateArray()).GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task Bad_posts_are_refused_before_anything_is_stored()
+    {
+        var repo = Repo("r");
+        var rig = NewRig();
+        object[] bad =
+        [
+            new { cwd = repo },
+            new { cwd = repo, title = "x", kind = "shout" },
+            new { cwd = repo, title = "x", severity = "fatal" },
+            new { cwd = repo, title = "x", category = "Has Spaces" },
+            new { cwd = repo, title = "x", body = "a", html = "<p>b</p>" },
+            new { cwd = repo, title = "x", actions = new[] { new { id = "a b", label = "x", effect = "event" } } },
+            new { cwd = repo, title = "x", actions = new[] { new { id = "a", label = "x", effect = "rm:-rf" } } },
+            new { cwd = repo, title = "x", actions = Enumerable.Range(0, 9).Select(i => new { id = $"a{i}", label = "x", effect = "event" }).ToArray() },
+        ];
+        foreach (var args in bad) Assert.Equal("bad-request", Reason(await CallAsync(rig, rig.Agent, "notice.post", args)));
+        Assert.Equal("too-large", Reason(await CallAsync(rig, rig.Agent, "notice.post",
+            new { cwd = repo, body = new string('x', NoticeRpcHandler.MaxBodyBytes + 1) })));
+        Assert.Equal(0, rig.Handler.Store.Count);
+    }
+
+    [Fact]
+    public async Task Only_the_window_reads_dismisses_or_presses_and_a_press_reaches_the_waiting_poster()
+    {
+        var repo = Repo("haam");
+        var rig = NewRig();
+        var n = Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = repo, kind = "action", title = "Approve the deploy?",
+            actions = new[] { new { id = "go", label = "Deploy", effect = "event" }, new { id = "no", label = "Hold", effect = "event" } },
+        })).GetProperty("notice");
+        var id = n.GetProperty("id").GetString()!;
+
+        Assert.Equal("window-only", Reason(await CallAsync(rig, rig.Agent, "notice.read", new { ids = new[] { id } })));
+        Assert.Equal("window-only", Reason(await CallAsync(rig, rig.Agent, "notice.dismiss", new { ids = new[] { id } })));
+        Assert.Equal("window-only", Reason(await CallAsync(rig, rig.Agent, "notice.action", new { id, actionId = "go" })));
+
+        // The poster waits; the user presses Deploy.
+        var waiter = NewPeer(token: rig.Agent.Token);
+        var wait = CallAsync(rig, waiter, "notice.waitAction", new { id, timeoutMs = 60_000 });
+        Assert.Equal("not-found", Reason(await CallAsync(rig, rig.Window, "notice.action", new { id, actionId = "nope" })));
+        await WaitForWaiterAsync(rig, id);
+        Result(await CallAsync(rig, rig.Window, "notice.action", new { id, actionId = "go" }));
+        var pressed = Result(await wait.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal("go", pressed.GetProperty("actionId").GetString());
+        Assert.NotNull(rig.Handler.Store.Get(id)!.ReadAt);
+
+        Result(await CallAsync(rig, rig.Window, "notice.dismiss", new { project = n.GetProperty("projectKey").GetString() }));
+        Assert.Equal(0, rig.Handler.Store.Count);
+    }
+
+    private static async Task WaitForWaiterAsync(Rig rig, string id)
+    {
+        using var cts = TestTimeouts.HangToken();
+        var field = typeof(NoticeRpcHandler).GetField("_waiters", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var waiters = (ConcurrentDictionary<string, List<TaskCompletionSource<NoticePressed>>>)field.GetValue(rig.Handler)!;
+        while (!(waiters.TryGetValue(id, out var l) && l.Count > 0)) await Task.Delay(10, cts.Token);
+    }
+
+    [Fact]
+    public async Task A_poster_withdraws_its_own_notices_by_key_never_anothers()
+    {
+        var repo = Repo("dev-setup");
+        var rig = NewRig();
+        Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, key = "status", title = "working" }));
+        var other = new Notice("", rig.Handler.Store.List().Single().ProjectKey, "dev-setup", "update", "info", null, "status2", "theirs",
+            null, null, [], new NoticeFrom("p-other", "other", null), default, default, null, null);
+        rig.Handler.Store.Post(other);
+
+        Assert.Equal(1, Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { cwd = repo, key = "status" })).GetProperty("withdrawn").GetInt32());
+        var theirs = rig.Handler.Store.List().Single();
+        Assert.Equal(0, Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { id = theirs.Id })).GetProperty("withdrawn").GetInt32());
+        Assert.Equal(1, rig.Handler.Store.Count);
+    }
+
+    [Fact]
+    public async Task Unread_notices_survive_a_restart_and_an_html_page_is_written_for_the_viewer()
+    {
+        var repo = Repo("reports");
+        var data = Path.Combine(_root, "data");
+        var rig = NewRig(dataDir: data);
+        var posted = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, title = "Report", html = "<h1>Done</h1>" })).GetProperty("notice");
+        var page = posted.GetProperty("htmlPath").GetString()!;
+        Assert.Equal("<h1>Done</h1>", File.ReadAllText(page));
+        Assert.True(IsAbsent(posted, "html"));
+
+        var again = NewRig(dataDir: data);
+        var n = Assert.Single(again.Handler.Store.List());
+        Assert.Null(n.ReadAt);
+        Assert.Equal("<h1>Done</h1>", n.Html);
+        var got = Result(await CallAsync(again, again.Window, "notice.get", new { id = n.Id })).GetProperty("notice");
+        Assert.Equal("<h1>Done</h1>", got.GetProperty("html").GetString());
+        // And the project with unread notices is kept in the registry over the cap.
+        Assert.True(again.Projects.Registry.Keep!(n.ProjectKey));
+
+        Result(await CallAsync(again, again.Window, "notice.dismiss", new { ids = new[] { n.Id } }));
+        Assert.False(File.Exists(page));
+    }
+
+    [Fact]
+    public void Over_a_projects_bound_the_oldest_read_notice_goes_first_then_the_oldest_unread()
+    {
+        var store = new NoticeStore(null, _time, maxPerProject: 3);
+        var removed = new List<string>();
+        store.Removed = (ids, _) => removed.AddRange(ids);
+        Notice N(string title) => new("", "repo:/w/a", "a", "update", "info", null, null, title, null, null, [],
+            new NoticeFrom("p", "p", null), default, default, null, null);
+        var a = store.Post(N("a")).Notice; _time.Advance(TimeSpan.FromSeconds(1));
+        var b = store.Post(N("b")).Notice; _time.Advance(TimeSpan.FromSeconds(1));
+        var c = store.Post(N("c")).Notice; _time.Advance(TimeSpan.FromSeconds(1));
+        store.MarkRead([b.Id], null);
+
+        store.Post(N("d")); _time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal([b.Id], removed);
+        store.Post(N("e"));
+        Assert.Equal([b.Id, a.Id], removed);
+        Assert.Equal(["e", "d", "c"], store.List().Select(n => n.Title));
+    }
+
+    [Fact]
+    public void Forgetting_a_project_takes_its_notices()
+    {
+        var rig = NewRig();
+        var repo = Repo("gone");
+        var key = rig.Projects.Registry.Record(repo, RepoIdentityResolverOf(repo), true)!;
+        rig.Handler.Store.Post(new Notice("", key, "gone", "update", "info", null, null, "x", null, null, [],
+            new NoticeFrom("p", "p", null), default, default, null, null));
+        Assert.True(rig.Projects.Registry.Forget(key));
+        Assert.Equal(0, rig.Handler.Store.Count);
+    }
+}

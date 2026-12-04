@@ -78,6 +78,8 @@
   import HostTag from './HostTag.svelte';
   import RailIcon from './rail-icons.svelte';
   import ReviewsSection from './ReviewsSection.svelte';
+  import ProjectNotices from './ProjectNotices.svelte';
+  import { notices } from '$lib/stores/notices.svelte';
 
   interface Props {
     onFocusWork?: () => void;
@@ -217,9 +219,39 @@
     projects.setFolded(key, fold);
   }
 
+  /** A project's notice queue: its row's key is the window's project key, as each notice's is. */
+  function noticeKeyOf(row: ProjectRow): string | null {
+    return row.kind === 'project' ? row.group.key : row.kind === 'recent' ? row.recent.key : null;
+  }
+
+  function noticesItem(key: string): ContextMenuItem | null {
+    const all = notices.forProject(key).length;
+    if (all === 0) return null;
+    const unread = notices.unreadCount(key);
+    return { label: unread ? `Show notices (${unread} unread)` : 'Show notices', action: () => notices.openPanel(key) };
+  }
+
+  /** The notice queue shown at the top of the lens, and the name to head it with. */
+  const panel = $derived(notices.panel);
+  const panelName = $derived.by(() => {
+    if (!panel) return '';
+    const g = view.projects.find((p) => p.key === panel.windowKey);
+    if (g) return g.name;
+    const r = view.recent.find((p) => p.key === panel.windowKey);
+    return r?.name ?? notices.forProject(panel.windowKey)[0]?.projectName ?? 'Project';
+  });
+
+  function unreadPhrase(key: string): string | null {
+    const n = notices.unreadCount(key);
+    return n ? `${n} unread ${n === 1 ? 'notice' : 'notices'}` : null;
+  }
+
   function menuFor(row: ProjectRow): ContextMenuItem[] {
     const items: ContextMenuItem[] = [];
     const copy = (text: string) => void navigator.clipboard?.writeText(text);
+    const nk = noticeKeyOf(row);
+    const ni = nk ? noticesItem(nk) : null;
+    if (ni) items.push(ni);
     if (row.kind === 'project') {
       const g = row.group;
       if (isEmptyPinned(g)) items.push({ label: 'New session here', action: () => void newSessionHere(g) });
@@ -320,14 +352,14 @@
     if (isEmptyPinned(g)) {
       const pinnedAt = g.pin ? [`on ${pinHost(g.pin.hostKey, g.pin.hostLabel)}`, g.pin.path] : [];
       const tail = state === 'connecting' ? 'connecting.' : state ? `${state.failed}. Enter retries.` : 'no sessions. Enter starts a session here.';
-      return [g.name, 'pinned project', ...pinnedAt, tail].join(', ');
+      return [g.name, 'pinned project', ...pinnedAt, unreadPhrase(g.key), tail].filter(Boolean).join(', ');
     }
     const count = g.checkouts.reduce((n, c) => n + c.members.length, 0);
     const what = g.kind === 'folder' ? 'folder' : 'project';
     const where = g.kind === 'folder' && g.checkouts[0]
       ? `on ${pinHost(g.checkouts[0].hostKey, g.checkouts[0].hostLabel)}, ${g.checkouts[0].root}`
       : g.checkouts.map((c) => c.branch).filter(Boolean)[0];
-    return [g.name, g.owner, g.pinned ? `pinned ${what}` : what, where, `${count} ${count === 1 ? 'item' : 'items'}`]
+    return [g.name, g.owner, g.pinned ? `pinned ${what}` : what, where, `${count} ${count === 1 ? 'item' : 'items'}`, unreadPhrase(g.key)]
       .filter(Boolean).join(', ');
   }
 
@@ -339,7 +371,7 @@
     const state = starting[r.key];
     const tail = state === 'connecting' ? 'connecting.' : state ? `${state.failed}. Enter retries.` : 'Enter starts a session here.';
     return [r.name, r.kind === 'folder' ? 'recent folder' : 'recent project', `on ${recentHosts(r)}`,
-      `last active ${agoText(r.lastActive)}`, tail].join(', ');
+      `last active ${agoText(r.lastActive)}`, unreadPhrase(r.key), tail].filter(Boolean).join(', ');
   }
 
   function agoText(iso: string): string {
@@ -371,6 +403,12 @@
         ><RailIcon name="pin" /> Pin the current folder</button>
       {/if}
     </div>
+  {/if}
+
+  {#if panel}
+    {#key panel.seq}
+      <ProjectNotices windowKey={panel.windowKey} name={panelName} focusId={panel.noticeId} />
+    {/key}
   {/if}
 
   {#each [['projects', 'Projects', null], ['unknown', 'Unknown repository', 'Unknown repository'], ['recent', 'Recent projects', 'Recent']] as const as [tree, label, heading] (tree)}
@@ -426,7 +464,7 @@
               <span class="chev none" aria-hidden="true"><RailIcon name="chev" /></span>
               <span class="tile" aria-hidden="true"><RailIcon name="folder" /></span>
               <span class="tx">
-                <span class="l1"><span class="t">{row.recent.name}</span></span>
+                <span class="l1"><span class="t">{row.recent.name}</span>{@render unreadBadge(row.recent.key)}</span>
                 <span class="m">
                   {#if st === 'connecting'}connecting…{:else if st}<span class="err">{st.failed}</span>{:else}{recentHosts(row.recent)} · {agoText(row.recent.lastActive)}{/if}
                 </span>
@@ -466,6 +504,7 @@
                   <span class="l1">
                     <span class="t">{row.group.name}</span>
                     {#if row.group.pinned}<span class="pinned" title="Pinned"><RailIcon name="pin" size={10} /></span>{/if}
+                    {@render unreadBadge(row.group.key)}
                   </span>
                   <span class="m">
                     {#if emptyPin}
@@ -511,6 +550,22 @@
       {/if}
     {/if}
   {/each}
+
+  {#snippet unreadBadge(key: string)}
+    {@const n = notices.unreadCount(key)}
+    {#if n > 0}
+      <!-- Mouse access to the queue; the row's menu and the Inbox are the keyboard's (the count is in its label). -->
+      <button
+        type="button"
+        class="notice-badge"
+        tabindex={-1}
+        aria-hidden="true"
+        title={`${n} unread ${n === 1 ? 'notice' : 'notices'}`}
+        data-testid="project-notice-count"
+        onclick={(e) => { e.stopPropagation(); notices.openPanel(key); }}
+      >{n}</button>
+    {/if}
+  {/snippet}
 
   <!-- Review panels waiting on the user, and each project's archive of the ones closed. -->
   <ReviewsSection />
@@ -624,6 +679,21 @@
   .pinned {
     display: grid;
     color: var(--text-muted);
+  }
+
+  .notice-badge {
+    flex: none;
+    min-width: 16px;
+    padding: 0 4px;
+    border: none;
+    border-radius: 8px;
+    background: var(--accent-blue);
+    color: var(--bg-primary);
+    font: inherit;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 14px;
+    cursor: pointer;
   }
 
   .m {

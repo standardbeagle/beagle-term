@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { backgroundPhrase, buildInbox, eligibleOf, isEligible, MIN_TURN_MS, nextEligible, type InboxReview, type InboxSources } from './inbox-items';
+import { backgroundPhrase, buildInbox, eligibleOf, isEligible, MIN_TURN_MS, nextEligible, type InboxProjectNotice, type InboxReview, type InboxSources } from './inbox-items';
 import { LEAF_ORB, type LeafStatus, type RailNode } from './rail-nodes';
 import type { HostCell } from '$lib/stores/rail-cells';
 
@@ -304,6 +304,30 @@ describe('review panels in the Inbox', () => {
     expect(row.where).toEqual([]);
     expect(row.phrases).toEqual(['waiting for your answer']);
     expect(row.act).toMatchObject({ act: 'open-review', ref: null });
+  });
+});
+
+describe('project notices', () => {
+  const notice = (over: Partial<InboxProjectNotice> = {}): InboxProjectNotice => ({
+    id: 'n1', windowKey: 'origin:github.com/acme/app', projectName: 'app', kind: 'update',
+    title: 'Build is green', from: 'claude · app', since: NOW - 30_000, ...over
+  });
+
+  it('lists an update or an answer under To review, filed under its project; opening reads the queue', () => {
+    const lists = buildInbox(sources({ projectNotices: [notice(), notice({ id: 'n2', kind: 'answer', title: 'Why it failed' })] }));
+    expect(lists.needs).toEqual([]);
+    expect(lists.review.map((r) => r.key)).toEqual(['project-notice:n1', 'project-notice:n2']);
+    expect(lists.review[0]).toMatchObject({ title: 'Build is green', phrases: ['update', 'claude · app'], where: ['app'] });
+    expect(lists.review[0].act).toEqual({ act: 'open-notices', windowKey: 'origin:github.com/acme/app', noticeId: 'n1' });
+    expect(eligibleOf(lists)).toEqual([]);
+  });
+
+  it('lists an action notice under Needs you, and counts it', () => {
+    const lists = buildInbox(sources({ projectNotices: [notice({ kind: 'action', title: 'Approve the deploy?' })] }));
+    const [row] = lists.needs;
+    expect(row).toMatchObject({ section: 'needs', orb: 'needs', phrases: ['needs you', 'claude · app'] });
+    expect(isEligible(row)).toBe(true);
+    expect(nextEligible(lists, null)?.key).toBe('project-notice:n1');
   });
 });
 

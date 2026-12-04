@@ -1441,6 +1441,53 @@ of §6.3. Pins a window kept in `rail.projectPins` are handed to their host by p
 the preference once the host holds them; a host with no registry (an older daemon) keeps the window's
 pin as before.
 
+### 6.5 Each project's notice queue
+
+Agents post things the user must not lose in a terminal's scrollback — a status update, a finished
+report, a direct answer to a question, "your action is needed" — to the project they are working in.
+**The queue is the daemon's** (`NoticeStore`, `notices.db` beside `projects.db`, `notice.*`), on the
+host whose terminal posted, keyed by that host's project key; unread notices survive reloads and
+daemon restarts.
+
+**Posting.** `beaglectl notice post` / the `notice_post` MCP tool → `notice.post`. The caller is
+proven by its token (`callerToken`; no token is `no-identity`, a window cannot post), and the notice
+records the terminal's name and the agent running in it. The project is `project` (a key, a name, or
+a path — an ambiguous name answers `ambiguous` with the candidates), else the caller's `cwd`, else
+its terminal's launch directory; resolving it records it in the registry. A record carries:
+
+- `kind` — `update` | `answer` | `action`; `severity` — `info` | `warning` | `error`;
+- `title` (200), and one of `body` (markdown, 64 KB) or `html` (a page, 1 MB);
+- `category` — `<tool>.<kind>`, for routing;
+- `key` — de-duplication: a post with the same project and key replaces that notice in place (same
+  id, unread again, its press cleared);
+- `actions[]` — up to 8 `{id, label, effect}`; `effect` is `event`, `open-file:<path>[:<line>]`,
+  `open-panel:<id>` or `command:<line>`;
+- `routing` — **reserved**: a per-category route (OS notification, toast, badge, silent) that
+  configuration will decide. A field on the record and the wire, null until that exists; nothing sets
+  or reads it yet.
+
+**The user's acts** are a window's only (`window-only` otherwise): `notice.read`, `notice.dismiss`
+(by ids, or a whole project), and `notice.action` — a press, recorded on the notice and reported to
+the poster, which may be waiting on it (`notice.waitAction`, `beaglectl notice wait`). Of the
+effects the window performs only `open-file` (in the viewer, through the posting terminal's host);
+`command:` is **never run by the window** — the poster hears the press and runs it — and
+`open-panel:` is reported only. A poster may `notice.withdraw` its own notices, by id or key.
+
+**The window.** `notices.svelte.ts` lists each host on `sm:connected` (subscribing to
+`notice.changed` / `notice.removed`) and merges hosts by the window's project key (`windowKeyOf`).
+A project row and a Recent row carry an unread count; the row's menu ("Show notices") or the count
+opens the project's queue at the top of the Projects lens — newest first, markdown body (sanitized
+as a surface's), an HTML page opened in the viewer (or, with no terminal of that host on screen,
+inline in a sandboxed frame), the actions, Mark read / Dismiss, and Mark all read / Dismiss all.
+Unread notices are Inbox rows: `update` and `answer` under To review; **`action` under Needs you**,
+counted by the pulse and Ctrl+Alt+J, and it raises attention on the desktop that shows the posting
+terminal, like needs-input, until it is read.
+
+**Bounds.** 200 per project, 2,000 and 128 MB in all; over a bound the oldest read notice goes first,
+then the oldest unread — logged and announced (`notice.removed {reason:"over-cap"}`); nothing leaves
+by age. A project with unread notices is never evicted from the registry; forgetting a project
+dismisses its notices.
+
 ## 7. Visual design
 
 See `mockup-lenses-*`, `mockup-states-*`, `mockup-widths-*`, `mockup-legend-*`, `mockup-app-*`.

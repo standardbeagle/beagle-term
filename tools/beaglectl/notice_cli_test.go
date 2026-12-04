@@ -1,0 +1,278 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func noticeTestEnv(stdin string, files map[string]string) noticeEnv {
+	return noticeEnv{
+		stdin: func() (string, error) { return stdin, nil },
+		readFile: func(p string) ([]byte, error) {
+			if s, ok := files[p]; ok {
+				return []byte(s), nil
+			}
+			return nil, errors.New("no such file " + p)
+		},
+		getwd: func() (string, error) { return "/work/proj", nil },
+		now:   func() time.Time { return time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC) },
+	}
+}
+
+func runNoticeTest(t *testing.T, c *fakeCaller, env noticeEnv, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	asJSON := false
+	var rest []string
+	for _, a := range args[1:] {
+		if a == "--json" {
+			asJSON = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	code := runNotice(c, args[0], rest, asJSON, env, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func TestParseNoticeAction_SplitsAtTheFirstEqualsThenTheFirstColon(t *testing.T) {
+	cases := []struct {
+		in   string
+		want noticeAction
+	}{
+		{"done=Done", noticeAction{"done", "Done", "event"}},
+		{"ok=Looks good:event", noticeAction{"ok", "Looks good", "event"}},
+		{"log=Show log:open-file:build/push.log:120", noticeAction{"log", "Show log", "open-file:build/push.log:120"}},
+		{"p=Status:open-panel:gitStatus", noticeAction{"p", "Status", "open-panel:gitStatus"}},
+		{"run=Retry:command:make test ARGS=a=b", noticeAction{"run", "Retry", "command:make test ARGS=a=b"}},
+	}
+	for _, c := range cases {
+		got, err := parseNoticeAction(c.in)
+		if err != nil || got != c.want {
+			t.Errorf("%q: got %+v %v, want %+v", c.in, got, err, c.want)
+		}
+	}
+	for _, bad := range []string{"noequals", "=Label", "bad id=Label", "x=", "x=L:open", "x=L:open-file:", "x=L:command: ",
+		strings.Repeat("a", 65) + "=L", "x=" + strings.Repeat("l", 81)} {
+		if _, err := parseNoticeAction(bad); err == nil {
+			t.Errorf("%q must be refused", bad)
+		}
+	}
+}
+
+func TestNoticePostSendsTheParamsAndPrintsTheID(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"notice.post": {`{"notice":{"id":"n-1"},"replaced":false}`}}}
+	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--kind", "action", "--severity", "warning",
+		"--category", "kw.verify", "--key", "build", "--title", "Sign in", "--body", "**now**", "--project", "beagle",
+		"--action", "done=Done", "--action", "log=Log:open-file:a.log:3")
+	if code != 0 || out != "n-1\n" {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+	p := c.last("notice.post")
+	if p["cwd"] != "/work/proj" || p["kind"] != "action" || p["severity"] != "warning" || p["category"] != "kw.verify" ||
+		p["key"] != "build" || p["title"] != "Sign in" || p["body"] != "**now**" || p["project"] != "beagle" || p["html"] != nil {
+		t.Fatalf("params %v", p)
+	}
+	acts, _ := p["actions"].([]any)
+	if len(acts) != 2 {
+		t.Fatalf("actions %v", p["actions"])
+	}
+	second, _ := acts[1].(map[string]any)
+	if second["id"] != "log" || second["label"] != "Log" || second["effect"] != "open-file:a.log:3" {
+		t.Fatalf("action %v", second)
+	}
+}
+
+func TestNoticePostOmitsWhatWasNotGiven_AndAlwaysSendsCwd(t *testing.T) {
+	c := &fakeCaller{}
+	code, _, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "hi")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	p := c.last("notice.post")
+	if len(p) != 2 || p["cwd"] != "/work/proj" || p["title"] != "hi" {
+		t.Fatalf("params %v", p)
+	}
+}
+
+func TestNoticePostReadsMarkdownFromStdinAndHTMLFromAFile(t *testing.T) {
+	c := &fakeCaller{}
+	env := noticeTestEnv("# report\n", map[string]string{"r.html": "<!DOCTYPE html><p>x</p>", "r.md": "from file"})
+	if code, _, e := runNoticeTest(t, c, env, "post", "--file", "-"); code != 0 || c.last("notice.post")["body"] != "# report\n" {
+		t.Fatalf("stdin: %d %s %v", code, e, c.last("notice.post"))
+	}
+	if code, _, e := runNoticeTest(t, c, env, "post", "--file", "r.md"); code != 0 || c.last("notice.post")["body"] != "from file" {
+		t.Fatalf("file: %d %s", code, e)
+	}
+	if code, _, e := runNoticeTest(t, c, env, "post", "--html", "r.html", "--title", "R"); code != 0 ||
+		c.last("notice.post")["html"] != "<!DOCTYPE html><p>x</p>" || c.last("notice.post")["body"] != nil {
+		t.Fatalf("html: %d %s %v", code, e, c.last("notice.post"))
+	}
+}
+
+func TestNoticePostRefusesBeforeSending(t *testing.T) {
+	big := strings.Repeat("x", noticeMaxBody+1)
+	env := noticeTestEnv("", map[string]string{"r.html": "<p/>"})
+	cases := [][]string{
+		{"post", "--body", "a", "--html", "r.html"},
+		{"post", "--body", "a", "--file", "-"},
+		{"post", "--body", "a", "--body", "b"},
+		{"post"},
+		{"post", "--title", "t", "--kind", "urgent"},
+		{"post", "--title", "t", "--severity", "fatal"},
+		{"post", "--title", "t", "--category", "KW.Verify"},
+		{"post", "--title", "t", "--category", strings.Repeat("a", 65)},
+		{"post", "--title", "t", "--key", strings.Repeat("k", 129)},
+		{"post", "--title", strings.Repeat("t", 201)},
+		{"post", "--body", big},
+		{"post", "--title", "t", "--action", "a=A", "--action", "a=B"},
+		{"post", "--title", "t", "--action", "nolabel"},
+		{"post", "--title", "t", "stray"},
+		{"post", "--html", "missing.html"},
+	}
+	var nine []string
+	for i := 0; i < 9; i++ {
+		nine = append(nine, "--action", "a"+string(rune('0'+i))+"=L")
+	}
+	cases = append(cases, append([]string{"post", "--title", "t"}, nine...))
+	for _, args := range cases {
+		c := &fakeCaller{}
+		code, _, errOut := runNoticeTest(t, c, env, args...)
+		if code != 1 || len(c.calls) != 0 || errOut == "" {
+			t.Errorf("%v: exit %d calls %d err %q", args, code, len(c.calls), errOut)
+		}
+	}
+}
+
+func TestNoticeParamsBoundsHTMLSize(t *testing.T) {
+	p := noticePost{HTML: strings.Repeat("h", noticeMaxHTML+1)}
+	if _, err := p.params("/"); err == nil {
+		t.Fatal("an HTML page over 1 MB must be refused")
+	}
+	p.HTML = strings.Repeat("h", noticeMaxHTML)
+	if _, err := p.params("/"); err != nil {
+		t.Fatalf("exactly 1 MB is allowed: %v", err)
+	}
+}
+
+func TestNoticeRefusalNamesTheReasonAndTheCandidates(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"notice.post": {
+		`ERR:project is ambiguous|{"reason":"ambiguous","candidates":[{"key":"k1","name":"web"},{"key":"k2","name":"web"}]}`}}}
+	code, _, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "t", "--project", "web")
+	if code != 1 || !strings.Contains(errOut, "web (k1), web (k2)") {
+		t.Fatalf("exit %d %q", code, errOut)
+	}
+}
+
+func TestNoticeListSendsTheFiltersAndPrintsATable(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"notice.list": {`{"notices":[
+		{"id":"n1","projectName":"beagle","kind":"action","severity":"warning","title":"Sign in","from":{"processId":"p1","name":"claude"},"createdAt":"2026-12-04T11:50:00Z"},
+		{"id":"n2","projectKey":"pk","kind":"update","body":"line one\nline two","from":{"processId":"p2"},"updatedAt":"2026-12-04T09:00:00Z","readAt":"2026-12-04T09:01:00Z"}]}`}}}
+	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "list", "--unread", "--limit", "20")
+	if code != 0 {
+		t.Fatalf("exit %d %s", code, errOut)
+	}
+	p := c.last("notice.list")
+	if p["unread"] != true || p["limit"] != float64(20) || p["all"] != nil || p["cwd"] != "/work/proj" {
+		t.Fatalf("params %v", p)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "WHEN") {
+		t.Fatalf("table %q", out)
+	}
+	for _, want := range []string{"10m ago", "action/warning", "beagle", "Sign in", "claude", "unread", "n1"} {
+		if !strings.Contains(lines[1], want) {
+			t.Errorf("row 1 lacks %q: %q", want, lines[1])
+		}
+	}
+	for _, want := range []string{"3h ago", "pk", "line one line two", "p2", "read", "n2"} {
+		if !strings.Contains(lines[2], want) {
+			t.Errorf("row 2 lacks %q: %q", want, lines[2])
+		}
+	}
+	if code, _, _ := runNoticeTest(t, &fakeCaller{}, noticeTestEnv("", nil), "list", "--all", "--project", "x"); code != 1 {
+		t.Fatal("--all with --project must be refused")
+	}
+	c2 := &fakeCaller{}
+	runNoticeTest(t, c2, noticeTestEnv("", nil), "list", "--all")
+	if c2.last("notice.list")["all"] != true {
+		t.Fatalf("%v", c2.last("notice.list"))
+	}
+}
+
+func TestNoticeWithdrawNeedsExactlyOneOfIDOrKey(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"notice.withdraw": {`{"withdrawn":1}`}}}
+	code, out, _ := runNoticeTest(t, c, noticeTestEnv("", nil), "withdraw", "--key", "build", "--project", "beagle")
+	if code != 0 || out != "withdrew 1\n" {
+		t.Fatalf("exit %d %q", code, out)
+	}
+	if p := c.last("notice.withdraw"); p["key"] != "build" || p["project"] != "beagle" || p["id"] != nil {
+		t.Fatalf("params %v", p)
+	}
+	for _, args := range [][]string{{"withdraw"}, {"withdraw", "--id", "a", "--key", "b"}} {
+		c := &fakeCaller{}
+		if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), args...); code != 1 || len(c.calls) != 0 {
+			t.Errorf("%v: exit %d", args, code)
+		}
+	}
+}
+
+func TestNoticeWaitPrintsThePressedActionOrTimesOut(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {`{"actionId":"done","at":"2026-12-04T12:00:00Z"}`, `{"timedOut":true}`}}}
+	code, out, _ := runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n-1", "--timeout", "90s")
+	if code != 0 || out != "done\n" {
+		t.Fatalf("exit %d %q", code, out)
+	}
+	if p := c.last("notice.waitAction"); p["id"] != "n-1" || p["timeoutMs"] != float64(90000) {
+		t.Fatalf("params %v", p)
+	}
+	code, out, _ = runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n-1")
+	if code != exitTimedOut || out != "" || c.last("notice.waitAction")["timeoutMs"] != float64(600000) {
+		t.Fatalf("exit %d %q %v", code, out, c.last("notice.waitAction"))
+	}
+	for _, bad := range []string{"11m", "0", "soon"} {
+		c := &fakeCaller{}
+		if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n", "--timeout", bad); code != 1 || len(c.calls) != 0 {
+			t.Errorf("--timeout %s: exit %d", bad, code)
+		}
+	}
+	if d, err := parseNoticeTimeout("120"); err != nil || d != 2*time.Minute {
+		t.Fatalf("bare seconds: %v %v", d, err)
+	}
+}
+
+// notice.* carries the terminal's token: the daemon refuses a post with no-identity without it.
+func TestNoticeMethodsCarryTheCallerToken(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[string]any{}
+	sock := serveMany(t, func(req map[string]any) []string {
+		p, _ := req["params"].(map[string]any)
+		mu.Lock()
+		seen[req["method"].(string)] = p["callerToken"]
+		mu.Unlock()
+		return reply(req, `{}`)
+	})
+	c, err := Connect(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.token = "tok"
+	methods := []string{"notice.post", "notice.list", "notice.withdraw", "notice.waitAction"}
+	for _, m := range methods {
+		if _, err := c.Call(m, map[string]any{"x": 1}); err != nil {
+			t.Fatalf("%s: %v", m, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, m := range methods {
+		if seen[m] != "tok" {
+			t.Errorf("%s must carry the token, got %v", m, seen[m])
+		}
+	}
+}

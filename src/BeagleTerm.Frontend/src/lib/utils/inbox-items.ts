@@ -32,7 +32,9 @@ export type InboxItem =
   | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere' }
   | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null; hostKeys?: string[]; interruptionIds?: string[] }
   | { kind: 'outcome'; key: string; daemonProcessId: string; outcome: 'finished' | 'asked'; node: RailNode }
-  | { kind: 'surface'; key: string; ownerProcessId: string; surfaceId: string };
+  | { kind: 'surface'; key: string; ownerProcessId: string; surfaceId: string }
+  /** An unread notice an agent posted to a project's queue (`notices.svelte.ts`). */
+  | { kind: 'project-notice'; key: string; noticeId: string; windowKey: string; action: boolean };
 
 export type InboxSection = 'needs' | 'review' | 'working';
 
@@ -50,6 +52,8 @@ export type InboxAct =
   | { act: 'replace-now'; hostKey: string }
   | { act: 'replace-all'; hostKeys: string[] }
   | { act: 'retry'; interruptionId: string }
+  /** A project's notice queue: the Projects lens opens it, scrolled to the notice. */
+  | { act: 'open-notices'; windowKey: string; noticeId: string }
   | { act: 'restart'; interruptionId: string };
 
 export type InboxOrb = 'needs' | 'working' | 'running' | 'off' | 'unv' | 'fail' | 'exit' | 'done';
@@ -163,6 +167,19 @@ export interface InboxReview {
   interview?: boolean;
 }
 
+/** An unread notice in a project's queue, as the Inbox lists it. */
+export interface InboxProjectNotice {
+  id: string;
+  windowKey: string;
+  projectName: string;
+  /** `action` asks the user to do something: listed under Needs you, and counted. */
+  kind: 'update' | 'answer' | 'action';
+  title: string;
+  /** Who posted it: the terminal's name, else the agent's. */
+  from: string | null;
+  since: number;
+}
+
 /** The longest reply line a review row carries; the rest is in the terminal. */
 const OUTCOME_SAID_MAX = 140;
 
@@ -183,6 +200,8 @@ export interface InboxSources {
   outcomes?: readonly InboxOutcome[];
   /** Review panels waiting on the user (`reviews.svelte.ts`), with where each one's terminal is. */
   reviews?: readonly InboxReview[];
+  /** Unread notices in the projects' queues (`notices.svelte.ts`). */
+  projectNotices?: readonly InboxProjectNotice[];
   /** What an agent terminal still has running behind its turn, by daemon id. */
   backgroundOf?(activityId: string): BackgroundWork | undefined;
   /**
@@ -437,6 +456,25 @@ export function buildInbox(src: InboxSources): InboxLists {
       where: [...(r.desktopName ? [r.desktopName] : []), ...(r.project ? [r.project] : [])],
       since: r.since,
       act: r.interview ? { act: 'answer-interview', ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId } : open,
+      open
+    });
+  }
+
+  // --- Project notices: what an agent posted for the user, unread --------------------------------
+
+  for (const n of src.projectNotices ?? []) {
+    const key = `project-notice:${n.id}`;
+    const open: InboxAct = { act: 'open-notices', windowKey: n.windowKey, noticeId: n.id };
+    (n.kind === 'action' ? needs : review).push({
+      key,
+      item: { kind: 'project-notice', key, noticeId: n.id, windowKey: n.windowKey, action: n.kind === 'action' },
+      section: n.kind === 'action' ? 'needs' : 'review',
+      title: n.title,
+      orb: n.kind === 'action' ? 'needs' : 'done',
+      phrases: [n.kind === 'action' ? 'needs you' : n.kind === 'answer' ? 'answer' : 'update', ...(n.from ? [n.from] : [])],
+      where: [n.projectName],
+      since: n.since,
+      act: open,
       open
     });
   }
@@ -715,6 +753,8 @@ export function isBlocked(item: InboxItem): boolean {
       return true;
     case 'return':
       return item.reason === 'held-elsewhere';
+    case 'project-notice':
+      return item.action;
     default:
       return false;
   }

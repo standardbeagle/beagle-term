@@ -1,0 +1,70 @@
+---
+name: beagleterm-notices
+description: Post status updates, finished reports, direct answers and "your action needed" to the project's notice queue in the BeagleTerm window, where the user sees them per project instead of losing them in a terminal's scrollback - with the notice_post and notice_list MCP tools or beaglectl notice post|list|withdraw|wait. Use when you finish or make progress on long work, answer something the user asked, produce a report, or need the user to do something (approve, sign in, decide, look at a failure).
+---
+
+# Notices
+
+Your terminal's output scrolls away, and the user is often looking at another terminal or another
+desktop. A notice is posted to the project's notice queue in the BeagleTerm window, listed per
+project with who posted it and whether the user has read it. Post there whatever the user must not
+miss; keep writing your normal output too.
+
+You are the terminal you run in (the daemon knows it from `BEAGLE_PROCESS_TOKEN`; outside a
+BeagleTerm terminal you cannot post). The project is the one your working directory is in, unless
+you name one (a project key, name or path).
+
+## What to post
+
+- **update** (the default): progress and results of long work, a build or test verdict.
+- **answer**: a direct reply to a question the user asked you.
+- **action**: the user must do something - approve, sign in, choose, fix a credential. Add buttons.
+
+Severity is `info` (default), `warning` or `error`. A category names the source, `<tool>.<kind>`
+lowercase (`ci.build`, `kw.verify`).
+
+    notice_post {kind: "answer", title: "Why the deploy failed", body: "The lock on the host was ..."}
+    notice_post {kind: "update", key: "e2e", title: "E2E 3/8 batches green", category: "ci.e2e"}
+
+## A status that updates in place
+
+Give a stable `key`. Posting the same key again replaces your earlier notice instead of adding one,
+so a running status stays one line in the queue:
+
+    beaglectl notice post --key build --title "Build: compiling (2/5)"
+    beaglectl notice post --key build --title "Build: green" --body "All 4012 tests passed."
+
+## A full report
+
+`body` is markdown, up to 64 KB. For a report page - tables, charts, a diff - write a whole HTML
+page and pass it as `html` (or `html_file`, or `--html report.html`); it opens in the viewer.
+
+    beaglectl notice post --title "Coverage report" --html out/coverage.html
+
+## Ask the user to act
+
+Kind `action` with up to 8 buttons. In the CLI a button is `--action id=label:effect`: split at the
+first `=`, then at the first `:` after it, so the label cannot contain `:` and the effect may.
+Every press comes back to you (`notice wait`, or `pressed` in `notice_list`). The effect says what
+else happens: `event` (the default) nothing more; `open-file:<path>[:<line>]` the window also opens
+that file in its viewer, through your terminal's host. `open-panel:<id>` and `command:<command line>`
+are carried for you to act on: the window never runs a command for you - run it yourself when you
+hear the press.
+
+    id=$(beaglectl notice post --kind action --severity warning --title "Sign in to the registry" \
+         --action done=Done --action logs=Show log:open-file:build/push.log:120)
+    beaglectl notice wait "$id" --timeout 10m   # prints the pressed action's id; exit 124 on timeout
+
+## Read and take back
+
+    beaglectl notice list                      # this project: when, kind, title, from, read/unread
+    beaglectl notice list --all --unread --json
+    beaglectl notice withdraw --key build      # or --id; only your own notices
+
+`notice_list` returns the same as JSON, including which action the user pressed.
+
+## Limits
+
+Title 200 characters, body 64 KB, html 1 MB, one of body or html, key 128, category 64, 8 actions.
+A refusal names its reason (`too-large`, `bad-request`, `no-project`, `ambiguous` with the candidate
+projects, `no-identity`): fix the request rather than retrying it unchanged.

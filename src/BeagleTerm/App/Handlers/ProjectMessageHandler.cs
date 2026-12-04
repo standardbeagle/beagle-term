@@ -14,6 +14,9 @@ namespace BeagleTerm.App.Handlers;
 /// <item><c>project:list</c> → <c>project.list {subscribe, window}</c>: the host's projects now, then every change.</item>
 /// <item><c>project:identify</c> → <c>project.identify {paths}</c>: the repository each path is in.</item>
 /// <item><c>project:pin</c> → <c>project.pin {key | path, pinned}</c>; <c>project:forget</c> → <c>project.forget {key}</c>.</item>
+/// <item><c>notice:list</c> → <c>notice.list {subscribe, window}</c>: the host's notices (§6.5), then every change.</item>
+/// <item><c>notice:get</c>, <c>notice:read</c>, <c>notice:dismiss</c>, <c>notice:action</c> → the same <c>notice.*</c>:
+/// the user's acts, which the daemon accepts from a window only.</item>
 /// </list>
 /// Every reply carries the request's ids; a daemon refusal passes on its allowlisted message and reason only.
 /// </summary>
@@ -41,6 +44,34 @@ internal sealed class ProjectMessageHandler : IMessageHandler
         register("project:identify", p => RelayAsync("project:identify", "project.identify", p, IdentifyArgs));
         register("project:pin", p => RelayAsync("project:pin", "project.pin", p, PinArgs));
         register("project:forget", p => RelayAsync("project:forget", "project.forget", p, ForgetArgs));
+        register("notice:list", p => RelayAsync("notice:list", "notice.list", p,
+            _ => new Dictionary<string, object?> { ["subscribe"] = true, ["window"] = true }));
+        register("notice:get", p => RelayAsync("notice:get", "notice.get", p,
+            q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null));
+        register("notice:read", p => RelayAsync("notice:read", "notice.read", p, NoticeSetArgs));
+        register("notice:dismiss", p => RelayAsync("notice:dismiss", "notice.dismiss", p, NoticeSetArgs));
+        register("notice:action", p => RelayAsync("notice:action", "notice.action", p,
+            q => Str(q, "id", MaxIdChars) is { } id && Str(q, "actionId", MaxIdChars) is { } action
+                ? new() { ["id"] = id, ["actionId"] = action } : null));
+    }
+
+    private const int MaxIdChars = 64;
+    private const int MaxNoticeIds = 500;
+
+    /// <summary>Notices by id, or every one in a project (its daemon key).</summary>
+    private static Dictionary<string, object?>? NoticeSetArgs(JsonElement p)
+    {
+        if (p.TryGetProperty("ids", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            var ids = new List<string>();
+            foreach (var el in arr.EnumerateArray())
+            {
+                if (el.ValueKind != JsonValueKind.String || el.GetString() is not { Length: > 0 and <= MaxIdChars } s) return null;
+                ids.Add(s);
+            }
+            return ids.Count is 0 or > MaxNoticeIds ? null : new() { ["ids"] = ids };
+        }
+        return Str(p, "project", MaxKeyChars) is { } project ? new() { ["project"] = project } : null;
     }
 
     private static string? Str(JsonElement p, string name, int max) =>
@@ -93,7 +124,8 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             var refusal = reply.Refusal!;
             if (refusal.Code == JsonRpcProtocol.MethodNotFound)
             {
-                scope.Error("This host does not keep projects yet", "unsupported");
+                scope.Error(rpcMethod.StartsWith("notice.", StringComparison.Ordinal)
+                    ? "This host does not keep notices yet" : "This host does not keep projects yet", "unsupported");
                 return;
             }
             scope.Error(refusal.Message ?? $"{rpcMethod} failed", ReasonOf(refusal));
