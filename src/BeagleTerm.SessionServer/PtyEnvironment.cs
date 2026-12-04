@@ -1,3 +1,5 @@
+using BeagleTerm.Utilities;
+
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
@@ -28,7 +30,8 @@ internal static class PtyEnvironment
         System.Collections.IDictionary? parent = null,
         string? toolDir = null,
         Secrets.SecretLeaseCache? secrets = null,
-        bool autoSecrets = true)
+        bool autoSecrets = true,
+        IEnvironmentRefresh? refresh = null)
     {
         var env = new Dictionary<string, string>();
         foreach (System.Collections.DictionaryEntry entry in parent ?? Environment.GetEnvironmentVariables())
@@ -36,6 +39,12 @@ internal static class PtyEnvironment
             if (entry.Key is string key && entry.Value is string value)
                 env[key] = value;
         }
+
+        // What the user's environment says NOW, where it moved on from the daemon's (Windows: an install
+        // that added to the registry PATH after the daemon started — EnvironmentRefresh). Laid over the
+        // inherited block and under everything after it, so a session's own value and the daemon's
+        // per-terminal variables still win.
+        ApplyRefresh(env, (refresh ?? EnvironmentRefresh.Current).Changes());
 
         // The `auto` secrets this daemon holds for its host (docs/design/secrets/SPEC.md §5.3), from
         // its in-memory lease cache — never from the spawn request and never from this process's own
@@ -103,6 +112,23 @@ internal static class PtyEnvironment
         AgentPluginEnvironment.Apply(env, overlay, toolDir ?? AppContext.BaseDirectory);
 
         return env;
+    }
+
+    /// <summary>
+    /// Lays <paramref name="changes"/> over <paramref name="env"/>: a null value removes the variable.
+    /// Names match case-insensitively on Windows, so a refreshed <c>Path</c> replaces an inherited
+    /// <c>PATH</c> rather than becoming its twin.
+    /// </summary>
+    internal static void ApplyRefresh(Dictionary<string, string> env, IReadOnlyDictionary<string, string?> changes)
+    {
+        foreach (var (name, value) in changes)
+        {
+            var key = OperatingSystem.IsWindows()
+                ? env.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)) ?? name
+                : name;
+            if (value is null) env.Remove(key);
+            else env[key] = value;
+        }
     }
 
     /// <summary>
