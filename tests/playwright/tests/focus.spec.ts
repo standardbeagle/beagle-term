@@ -96,31 +96,42 @@ async function activeDesktopId(page: Page): Promise<string> {
   });
 }
 
-/** Every desktop's command-input value, by desktop id. */
-async function inputValues(page: Page): Promise<Record<string, string>> {
-  return page.evaluate(() => {
-    const out: Record<string, string> = {};
-    document.querySelectorAll('.desktop-content').forEach((c, i) => {
-      const ta = c.querySelector('.command-input textarea') as HTMLTextAreaElement | null;
-      out[String(i)] = ta?.value ?? '';
-    });
-    return out;
-  });
+/**
+ * Each desktop's OWN command-input text, by desktop position. Every desktop's textarea renders the
+ * ACTIVE desktop's buffer (desktopStore.inputBuffer), so a hidden one's DOM value mirrors what is
+ * being typed elsewhere and proves nothing; a desktop's own text is what its input shows when it
+ * is in front. So this visits each tab — call it only after the focus assertions are done.
+ */
+async function ownInputValues(page: Page): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const n = await tabs(page).count();
+  for (let i = 0; i < n; i++) {
+    await tabs(page).nth(i).click();
+    await expect(tabs(page).nth(i)).toHaveClass(/active/, { timeout: 5_000 });
+    out[await activeDesktopId(page)] = await textarea(page).inputValue();
+  }
+  return out;
 }
 
-/** The sentinel is in `desktopId`'s input, and in no other desktop's. */
+/** The sentinel is in `desktopId`'s input, which is in front; checked elsewhere by expectOnlyIn. */
 async function expectSentinelOnlyIn(page: Page, desktopId: string, sentinel: string) {
-  await expect.poll(async () => (await inputValues(page))[desktopId], { timeout: 5_000 }).toBe(sentinel);
-  const values = await inputValues(page);
-  for (const [id, v] of Object.entries(values)) {
-    if (id !== desktopId) expect(v, `sentinel leaked into desktop ${id}`).not.toContain(sentinel);
+  expect(await activeDesktopId(page)).toBe(desktopId);
+  await expect.poll(() => textarea(page).inputValue(), { timeout: 5_000 }).toBe(sentinel);
+}
+
+/** Every sentinel is in exactly its owner's input (`null` owner: in none) — by visiting each tab. */
+async function expectOnlyIn(page: Page, owners: Record<string, string | null>) {
+  const values = await ownInputValues(page);
+  for (const [sentinel, owner] of Object.entries(owners)) {
+    for (const [id, v] of Object.entries(values)) {
+      if (id === owner) expect(v, `desktop ${id} lost "${sentinel}"`).toContain(sentinel);
+      else expect(v, `"${sentinel}" landed in desktop ${id}'s input`).not.toContain(sentinel);
+    }
   }
 }
 
 async function expectNoSentinelInInputs(page: Page, sentinel: string) {
-  for (const [id, v] of Object.entries(await inputValues(page))) {
-    expect(v, `sentinel landed in desktop ${id}'s input`).not.toContain(sentinel);
-  }
+  await expectOnlyIn(page, { [sentinel]: null });
 }
 
 async function clearInputs(page: Page) {
@@ -169,7 +180,7 @@ test.describe('a. switching desktops', () => {
     await page.keyboard.type('s2-sentinel');
     expect(await focusedWhere(page)).toBe(`input:${d2}`);
     await expectSentinelOnlyIn(page, d2, 's2-sentinel');
-    await expect.poll(async () => (await inputValues(page))[d1]).toBe('s1-sentinel');
+    await expectOnlyIn(page, { 's1-sentinel': d1, 's2-sentinel': d2 });
   });
 
   test('returns to the terminal it was in, not the input', async ({ localPage: page }) => {
@@ -198,6 +209,7 @@ test.describe('a. switching desktops', () => {
     await expect.poll(() => focusedWhere(page)).toBe(`input:${d1}`);
     await page.keyboard.type('after-close');
     await expectSentinelOnlyIn(page, d1, 'after-close');
+    await expectOnlyIn(page, { 'after-close': d1 });
   });
 });
 
@@ -213,6 +225,7 @@ test.describe('b. processes the user starts', () => {
     await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`input:${d1}`);
     await page.keyboard.type('after-exit');
     await expectSentinelOnlyIn(page, d1, 'after-exit');
+    await expectOnlyIn(page, { 'after-exit': d1 });
   });
 
   test('a command that opens no terminal leaves the keyboard in the input', async ({ localPage: page }) => {
@@ -221,6 +234,7 @@ test.describe('b. processes the user starts', () => {
     expect(await focusedWhere(page)).toBe(`input:${d1}`);
     await page.keyboard.type('still-here');
     await expectSentinelOnlyIn(page, d1, 'still-here');
+    await expectOnlyIn(page, { 'still-here': d1 });
   });
 
   test('a PTY the user started, then left for another desktop, does not pull them back', async ({ localPage: page }) => {
@@ -236,6 +250,7 @@ test.describe('b. processes the user starts', () => {
     await page.waitForTimeout(3_000);
     expect(await focusedWhere(page)).toBe(`input:${d2}`);
     await expectSentinelOnlyIn(page, d2, 'elsewhere');
+    await expectOnlyIn(page, { 'elsewhere': d2 });
     void d1;
   });
 });
@@ -282,6 +297,8 @@ test.describe('c. nothing the user did not start takes the keyboard', () => {
     await expect(page.locator('.desktop-content:not(.hidden) .file-editor')).toBeVisible({ timeout: 10_000 });
     expect(await focusedWhere(page)).toBe(`input:${d1}`);
     await expectSentinelOnlyIn(page, d1, typed);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
   });
 
   test('an agent splits the window while the user types', async ({ localPage: page }) => {
@@ -304,8 +321,7 @@ test.describe('c. nothing the user did not start takes the keyboard', () => {
     await Promise.all([page.keyboard.type(typed, { delay: 60 }), ctlAsync('term', 'split', ids[0])]);
     await expect(page.locator('.desktop-content:not(.hidden) [data-testid="pane-split"]')).toBeVisible({ timeout: 10_000 });
     expect(await focusedWhere(page)).toMatch(new RegExp(`^input:${d1}$`));
-    const values = Object.values(await inputValues(page)).join('|');
-    expect(values).toContain(typed);
+    await expect.poll(() => textarea(page).inputValue()).toBe(typed);
     await ctlAsync('term', 'split', '--off');
   });
 });
@@ -324,6 +340,7 @@ test.describe('d. overlays the user opens', () => {
     await expect.poll(() => focusedWhere(page)).toBe(`input:${d1}`);
     await page.keyboard.type('after-viewer');
     await expectSentinelOnlyIn(page, d1, 'after-viewer');
+    await expectOnlyIn(page, { 'after-viewer': d1 });
   });
 });
 
@@ -358,5 +375,6 @@ test.describe('f/g. reload and window refocus', () => {
     await expect.poll(() => focusedWhere(page)).toBe(`input:${d}`);
     await page.keyboard.type('refocus');
     await expectSentinelOnlyIn(page, d, 'refocus');
+    await expectOnlyIn(page, { 'refocus': d });
   });
 });
