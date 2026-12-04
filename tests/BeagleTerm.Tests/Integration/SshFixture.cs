@@ -35,7 +35,7 @@ internal static class SshFixture
     /// connect with (null when the alias did not parse to a <typeparamref name="TConfig"/>).
     /// </summary>
     public static string? Unavailable<TConfig>(string scheme, string alias, int fixturePort,
-        out TConfig? config, int timeoutMs = 2_000) where TConfig : TransportConfig
+        out TConfig? config, int timeoutMs = 500) where TConfig : TransportConfig
     {
         config = null;
         var uri = $"{scheme}://{alias}";

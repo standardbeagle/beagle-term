@@ -46,7 +46,7 @@ internal static class NoServerHost
 
     /// <summary>Null when the fixture is usable; otherwise why not, for <c>Skip.If</c>.</summary>
     public static string? Unavailable(out WorkspaceTransportConfig? config) =>
-        SshFixture.Unavailable("workspace", Alias, Port, out config);
+        SshFixture.Unavailable("workspace", Alias, Port, out config, timeoutMs: 2_000);
 
     /// <summary>
     /// The test binary carries no session-server payload (it is published into the app's output,
