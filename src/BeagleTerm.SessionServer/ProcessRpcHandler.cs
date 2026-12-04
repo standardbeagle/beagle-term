@@ -288,9 +288,17 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>The daemon's repository identities, as <see cref="SmRpcHandler.Repos"/>; shared when wired.</summary>
     internal RepoIdentityCache Repos { get; set; } = new();
 
+    /// <summary>A program was started in a directory: its project is recorded as opened there (ProjectRegistry).</summary>
+    internal Action<string?, RepoIdentity>? Opened { get; set; }
+
     private RepoIdentity ReadRepo(string? cwd)
     {
-        try { return Repos.Get(cwd); }
+        try
+        {
+            var identity = Repos.Get(cwd);
+            Opened?.Invoke(cwd, identity);
+            return identity;
+        }
         catch (Exception ex)
         {
             ServerLog.Log($"repo identity read for a spawn cwd failed: {ex.GetType().Name}");

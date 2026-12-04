@@ -51,6 +51,7 @@ import { railStore } from '$lib/stores/rail.svelte';
 import { projectsStore } from '$lib/stores/projects.svelte';
 import { buildProjects } from '$lib/utils/rail-projects';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import { projectRegistry } from '$lib/stores/project-registry.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -91,6 +92,7 @@ beforeEach(() => {
   desktopStore.initialize();
   railStore.reset();
   projectsStore().reset();
+  projectRegistry.reset();
   startSessionRunning.mockClear();
   mockSend.mockClear();
 });
@@ -128,7 +130,7 @@ describe('the Projects lens (spec v11 §6)', () => {
     restore([]);
     await render();
     expect(host!.querySelector('[data-testid="projects-empty"]')?.textContent).toContain(
-      'Projects appear when a session is inside a git repository.'
+      'Projects appear when a session is open in a repository or folder.'
     );
   });
 
@@ -214,5 +216,121 @@ describe('the Projects lens (spec v11 §6)', () => {
       rules: { 'color-contrast': { enabled: false }, region: { enabled: false } }
     });
     expect(result.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(' ')}`)).toEqual([]);
+  });
+});
+
+/** The `project:identify` requests sent so far: their manager, their paths and their correlation id. */
+function identifyRequests(): Array<{ sessionManagerId: string; paths: string[]; correlationId: string }> {
+  return mockSend.mock.calls.filter((c) => c[0] === 'project:identify').map((c) => c[1] as never);
+}
+
+function adopt(id: string, connectionKey?: string) {
+  sessionManagerStore.adoptSessionManager({
+    id, connectionKind: connectionKey ? 'ssh' : 'local', connectionUri: connectionKey ? `workspace://${connectionKey}` : null,
+    connectionKey, cwd: '/home/u', env: {}, shellPath: 'bash', state: 'connected'
+  } as never);
+}
+
+describe('identities a launch path is asked for (the Unknown repository bug)', () => {
+  afterEach(() => sessionManagerStore.cleanup());
+
+  /**
+   * A tile restored from the layout carries its launch cwd and no `startRepo` (that lives only in the
+   * page that spawned it), and a tile spawned by an older build never had one. Nothing vouched for its
+   * path unless a shell on that host had stood there, so it sat under "Unknown repository" forever.
+   * Now its host is asked, and it joins its project; a folder in no repository becomes its own.
+   */
+  it('a restored tile with no startRepo is asked of its host and lands in its project; a plain folder is its own project', async () => {
+    adopt('sm1');
+    restore([
+      { id: 't1', name: 'claude', type: 'pty', state: 'running', isForeground: true, sourceKind: 'local', cwd: '/w/beagle-term' },
+      { id: 't2', name: 'bash', type: 'pty', state: 'running', isForeground: false, sourceKind: 'local', cwd: '/w/notes' }
+    ]);
+    await render();
+    expect(host!.querySelector('[role="tree"][aria-label="Unknown repository"]')).not.toBeNull();
+
+    const [req] = identifyRequests();
+    expect(req.sessionManagerId).toBe('sm1');
+    expect([...req.paths].sort()).toEqual(['/w/beagle-term', '/w/notes']);
+    emit('project:identify:result', {
+      correlationId: req.correlationId,
+      identities: [
+        { path: '/w/beagle-term', repo: { state: 'repo', root: '/w/beagle-term', mainRoot: '/w/beagle-term', branch: 'main', originUrl: 'github.com/standardbeagle/beagle-term' } },
+        { path: '/w/notes', repo: { state: 'none' } }
+      ]
+    });
+    await settle();
+
+    expect(host!.querySelector('[role="tree"][aria-label="Unknown repository"]')).toBeNull();
+    const names = [...host!.querySelectorAll<HTMLElement>('[role="tree"][aria-label="Projects"] [data-kind="project"]')]
+      .map((r) => r.getAttribute('aria-label'));
+    expect(names).toEqual(['beagle-term, project, main, 1 item', 'notes, folder, on This PC, /w/notes, 1 item']);
+    // Asked once: the answer is kept, not re-asked on every render.
+    await settle();
+    expect(identifyRequests()).toHaveLength(1);
+  });
+
+  it('a read that failed stays Unknown repository, and is never guessed', async () => {
+    adopt('sm1');
+    restore([{ id: 't1', name: 'claude', type: 'pty', state: 'running', isForeground: true, sourceKind: 'local', cwd: '/w/x' }]);
+    await render();
+    const [req] = identifyRequests();
+    emit('project:identify:result', { correlationId: req.correlationId, identities: [{ path: '/w/x', repo: { state: 'error' } }] });
+    await settle();
+    expect(host!.querySelector('[role="tree"][aria-label="Unknown repository"]')).not.toBeNull();
+    expect(host!.querySelector('[role="tree"][aria-label="Projects"]')).toBeNull();
+  });
+
+  it("an agent's launch cwd on a remote host is asked of THAT host's daemon", async () => {
+    adopt('sm-local');
+    adopt('sm-haam', 'u@haam:22');
+    expect(projectsStore().identityOf('u@haam:22', '/home/u/work/client/haam/src')).toBeUndefined();
+    await settle();
+    const [req] = identifyRequests();
+    expect(req.sessionManagerId).toBe('sm-haam');
+    expect(req.paths).toEqual(['/home/u/work/client/haam/src']);
+    emit('project:identify:result', {
+      correlationId: req.correlationId,
+      identities: [{ path: '/home/u/work/client/haam/src', repo: { state: 'repo', root: '/home/u/work/client/haam', mainRoot: '/home/u/work/client/haam', originUrl: 'example.com/client/haam' } }]
+    });
+    await settle();
+    expect(projectsStore().identityOf('u@haam:22', '/home/u/work/client/haam/src')?.originUrl).toBe('example.com/client/haam');
+    // And anything else under that root on that host resolves from the same answer.
+    expect(projectsStore().identityOf('u@haam:22', '/home/u/work/client/haam/docs')?.root).toBe('/home/u/work/client/haam');
+  });
+});
+
+describe('Recent projects (the registry)', () => {
+  afterEach(() => sessionManagerStore.cleanup());
+
+  it('lists what a host recorded and nothing open is in, most recent first; Enter starts a session there', async () => {
+    adopt('sm1');
+    restore([]);
+    projectRegistry.changed({ sessionManagerId: 'sm1', project: {
+      key: 'repo:/w/old', kind: 'git', name: 'old', checkouts: [{ root: '/w/old', lastActive: '2026-11-01T00:00:00Z' }],
+      firstSeen: '2026-10-01T00:00:00Z', lastActive: '2026-11-01T00:00:00Z', pinned: false } });
+    projectRegistry.changed({ sessionManagerId: 'sm1', project: {
+      key: 'folder:/w/scratch', kind: 'folder', name: 'scratch', folder: '/w/scratch', checkouts: [{ root: '/w/scratch', lastActive: '2026-11-20T00:00:00Z' }],
+      firstSeen: '2026-11-20T00:00:00Z', lastActive: '2026-11-20T00:00:00Z', pinned: false } });
+    await render();
+
+    const rows = [...host!.querySelectorAll<HTMLElement>('[role="tree"][aria-label="Recent projects"] [data-kind="recent"]')];
+    expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining('scratch'), expect.stringContaining('old')]);
+    rows[1].focus();
+    rows[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await settle();
+    expect(startSessionRunning).toHaveBeenCalledWith(null, expect.stringContaining('/w/old'), { bashMode: false });
+  });
+
+  it('a pinned registry project with nothing open is an empty pinned project, not Recent', async () => {
+    adopt('sm1');
+    restore([]);
+    projectRegistry.changed({ sessionManagerId: 'sm1', project: {
+      key: 'origin:github.com/acme/docs', kind: 'git', name: 'docs', originUrl: 'github.com/acme/docs',
+      checkouts: [{ root: '/w/docs', lastActive: '2026-11-01T00:00:00Z' }], firstSeen: '', lastActive: '2026-11-01T00:00:00Z', pinned: true } });
+    await render();
+    expect(host!.querySelector('[role="tree"][aria-label="Recent projects"]')).toBeNull();
+    const row = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Projects"] [data-kind="project"]')!;
+    expect(row.getAttribute('aria-label')).toContain('docs, pinned project');
   });
 });

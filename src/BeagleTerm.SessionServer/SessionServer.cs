@@ -93,6 +93,7 @@ public sealed class SessionServer : IAsyncDisposable
         [
             _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
             _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
+            _projectHandler,
             _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
             _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         ];
@@ -138,6 +139,7 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly SessionStore _desktopStore;
     private readonly MessageRpcHandler _messageHandler;
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
+    private readonly Projects.ProjectRpcHandler _projectHandler;
     private readonly SmRpcHandler _smHandler;
     // The daemon's one ready-built PowerShell host (SpareHostPool). Only Program enables it.
     private SpareHostPool<SpareHost>? _spareHosts;
@@ -217,6 +219,24 @@ public sealed class SessionServer : IAsyncDisposable
         return new Surfaces.ReviewArchive(path, new DiskSpaceGuard(path, DiskSpaceGuard.FloorFromEnvironment(), "review archive writes"));
     }
 
+    /// <summary>
+    /// This host's project registry (<c>projects.db</c>) beside its other data — a test daemon's in its
+    /// temp root, or in memory for a seeded local test daemon with no root — fed by every repository
+    /// identity the daemon reads and every program it starts.
+    /// </summary>
+    private static Projects.ProjectRpcHandler OpenProjects(string? isolatedStateRoot,
+        Capabilities.RepoIdentityCache repos, ProcessRpcHandler processes)
+    {
+        var path = Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "projects.db");
+        var handler = new Projects.ProjectRpcHandler(new Projects.ProjectRegistry(path))
+        {
+            ResolveRepo = cwd => repos.Get(cwd),
+        };
+        repos.Observed = (cwd, identity) => handler.Observe(cwd, identity, opened: false);
+        processes.Opened = (cwd, identity) => handler.Observe(cwd, identity, opened: true);
+        return handler;
+    }
+
     internal static SessionServer CreateIsolatedForTests() =>
         new(Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
             $"remote-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}"));
@@ -269,6 +289,7 @@ public sealed class SessionServer : IAsyncDisposable
         };
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
+        _projectHandler = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
@@ -357,6 +378,7 @@ public sealed class SessionServer : IAsyncDisposable
         };
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
+        _projectHandler = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
@@ -1314,6 +1336,7 @@ public sealed class SessionServer : IAsyncDisposable
         RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
+        RunCleanupStep("project", () => _projectHandler.CleanupClient(client.Id));
         RunCleanupStep("secret", () => _secretHandler.CleanupClient(client.Id));
 
         // Ownership is not the whole of it: the PTY itself is still bound to this (now dead)
@@ -1521,6 +1544,9 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case var m when m.StartsWith("surface."):
                     await _surfaceHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
+                case var m when m.StartsWith("project."):
+                    await _projectHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
                 case var m when m.StartsWith("operation."):
                     await _operationHandler.HandleAsync(m, client, request, cancellationToken);

@@ -5,12 +5,19 @@
  *
  * - Key (§6.3): normalised `originUrl`, else host + `mainRoot`. One repository on two hosts is ONE
  *   project; it gets a checkout level only when it has more than one checkout.
- * - No identity yet (or a read that failed) is "Unknown repository" — never a guess. `state: 'none'`
- *   is "No repository". Both are grouped by host + path.
+ * - A folder that is in no repository (`state: 'none'`) is its own project, keyed host + path and
+ *   single-system: it never merges across hosts (§6.4). It replaced the "No repository" bucket.
+ * - No identity yet (or a read that failed) is "Unknown repository" — never a guess. Grouped by
+ *   host + path. The store asks the host for every path it can (`project.identify`), so this holds
+ *   only what is in flight or could not be read.
+ * - The registry (§6.4): what each host's daemon has seen. A registry project with something open is
+ *   the open project (pinned if the registry says so); a pinned one with nothing open is an empty
+ *   pinned project; the rest are Recent, most recently active first.
  * - Order: pinned, then alphabetical. Never by attention (the Inbox is for that).
  */
 import type { RailNode } from './rail-nodes';
 import type { RepoIdentity } from '$lib/types';
+import type { RegistryProject } from '$lib/stores/project-registry.svelte';
 
 /** One node with where it is bound (§6.2): a shell by its current identity, the rest by launch. */
 export interface ProjectMember {
@@ -52,6 +59,8 @@ export interface CheckoutGroup {
 
 export interface ProjectGroup {
   key: string;
+  /** A git repository, or a folder in none (single-system). */
+  kind: 'git' | 'folder';
   name: string;
   /** The owner/namespace, shown only when another project has the same name (§6.3). */
   owner?: string;
@@ -59,9 +68,23 @@ export interface ProjectGroup {
   pinned: boolean;
   pin?: ProjectPin;
   checkouts: CheckoutGroup[];
+  /** Each host's registry entry for it, when its daemon has recorded it. */
+  registry: RegistryProject[];
 }
 
-/** A folder: Unknown repository or No repository, grouped by host + path. */
+/** A project in some host's registry with nothing open in it now. */
+export interface RecentProject {
+  key: string;
+  kind: 'git' | 'folder';
+  name: string;
+  originUrl?: string;
+  /** Most recent activity on any host (ISO). */
+  lastActive: string;
+  /** Each host's entry, most recently active first. */
+  registry: RegistryProject[];
+}
+
+/** A folder whose repository is not known: Unknown repository, grouped by host + path. */
 export interface FolderGroup {
   key: string;
   hostKey: string | null;
@@ -73,7 +96,7 @@ export interface FolderGroup {
 export interface ProjectsView {
   projects: ProjectGroup[];
   unknown: FolderGroup[];
-  noRepo: FolderGroup[];
+  recent: RecentProject[];
 }
 
 /** A project's grouping key (§6.3). Null when the identity is not a repository. */
@@ -85,11 +108,27 @@ export function projectKeyOf(repo: RepoIdentity | undefined, hostKey: string | n
   return `local:${hostKey ?? 'local'}|${main}`;
 }
 
+/**
+ * The window's key for a host's registry key (§6.4): the daemon spells `repo:<mainRoot>` and
+ * `folder:<path>`, and only the window knows the host's name to qualify them with. An origin key is
+ * the same on every host.
+ */
+export function windowKeyOf(daemonKey: string, hostKey: string): string {
+  if (daemonKey.startsWith('repo:')) return `local:${hostKey}|${daemonKey.slice(5)}`;
+  if (daemonKey.startsWith('folder:')) return `folder:${hostKey}|${daemonKey.slice(7)}`;
+  return daemonKey;
+}
+
+/** A folder project's key (§6.4): host + path, never merged across hosts. */
+export function folderKeyOf(hostKey: string | null, path: string): string {
+  return `folder:${hostKey ?? 'local'}|${path.length > 1 ? path.replace(/[\\/]+$/, '') : path}`;
+}
+
 function segments(originUrl: string): string[] {
   return originUrl.split(/[/:]/).filter(Boolean);
 }
 
-function basename(path: string): string {
+export function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? path;
 }
@@ -111,11 +150,14 @@ function ownerOf(originUrl: string | undefined): string | undefined {
 
 const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
 
-export function buildProjects(members: readonly ProjectMember[], pins: readonly ProjectPin[] = []): ProjectsView {
+export function buildProjects(
+  members: readonly ProjectMember[],
+  pins: readonly ProjectPin[] = [],
+  registry: readonly RegistryProject[] = []
+): ProjectsView {
   const projects = new Map<string, ProjectGroup>();
   const checkouts = new Map<string, CheckoutGroup>();
   const unknown = new Map<string, FolderGroup>();
-  const noRepo = new Map<string, FolderGroup>();
 
   const folder = (into: Map<string, FolderGroup>, m: ProjectMember) => {
     const key = `${m.hostKey ?? 'local'}|${m.path ?? ''}`;
@@ -135,12 +177,30 @@ export function buildProjects(members: readonly ProjectMember[], pins: readonly 
       continue;
     }
     if (repo.state === 'none' || !key) {
-      folder(noRepo, m);
+      if (!m.path) {
+        folder(unknown, m);
+        continue;
+      }
+      // A folder in no repository is its own project on its own host (§6.4).
+      const fKey = folderKeyOf(m.hostKey, m.path);
+      let fp = projects.get(fKey);
+      if (!fp) {
+        fp = { key: fKey, kind: 'folder', name: basename(m.path) || m.path, pinned: false, checkouts: [], registry: [] };
+        projects.set(fKey, fp);
+      }
+      const fcKey = `${fKey}#`;
+      let fc = checkouts.get(fcKey);
+      if (!fc) {
+        fc = { key: fcKey, hostKey: m.hostKey, hostLabel: m.hostLabel, root: m.path, isLinkedWorktree: false, showPath: false, members: [] };
+        checkouts.set(fcKey, fc);
+        fp.checkouts.push(fc);
+      }
+      fc.members.push(m);
       continue;
     }
     let p = projects.get(key);
     if (!p) {
-      p = { key, name: projectNameOf(repo), originUrl: repo.originUrl, pinned: false, checkouts: [] };
+      p = { key, kind: 'git', name: projectNameOf(repo), originUrl: repo.originUrl, pinned: false, checkouts: [], registry: [] };
       projects.set(key, p);
     }
     const root = repo.root ?? repo.mainRoot ?? m.path ?? '';
@@ -170,9 +230,50 @@ export function buildProjects(members: readonly ProjectMember[], pins: readonly 
       p.pinned = true;
       p.pin = pin;
     } else {
-      projects.set(pin.projectKey, { key: pin.projectKey, name: pin.name, pinned: true, pin, checkouts: [] });
+      projects.set(pin.projectKey, {
+        key: pin.projectKey, kind: pin.projectKey.startsWith('folder:') ? 'folder' : 'git', name: pin.name,
+        pinned: true, pin, checkouts: [], registry: []
+      });
     }
   }
+
+  // The registry: an open project learns it is recorded (and pinned); a pinned one with nothing
+  // open is an empty pinned project; anything else is Recent.
+  const recent = new Map<string, RecentProject>();
+  for (const entry of registry) {
+    const open = projects.get(entry.key);
+    if (open) {
+      open.registry.push(entry);
+      if (entry.pinned) {
+        open.pinned = true;
+        open.pin ??= pinOf(entry);
+      }
+      continue;
+    }
+    if (entry.pinned) {
+      projects.set(entry.key, {
+        key: entry.key, kind: entry.kind, name: entry.name, originUrl: entry.originUrl ?? undefined,
+        pinned: true, pin: pinOf(entry), checkouts: [], registry: [entry]
+      });
+      continue;
+    }
+    const r = recent.get(entry.key);
+    if (r) {
+      r.registry.push(entry);
+      if (entry.lastActive > r.lastActive) r.lastActive = entry.lastActive;
+    } else {
+      recent.set(entry.key, {
+        key: entry.key, kind: entry.kind, name: entry.name, originUrl: entry.originUrl ?? undefined,
+        lastActive: entry.lastActive, registry: [entry]
+      });
+    }
+  }
+  for (const p of projects.values()) if (p.registry.length > 1 && p.pin && p.registry.some((e) => e.pinned)) {
+    // Several hosts recorded it: the pin's New session goes where it was most recently active.
+    const best = [...p.registry].filter((e) => e.pinned).sort((a, b) => b.lastActive.localeCompare(a.lastActive))[0];
+    if (best && !pins.some((x) => x.projectKey === p.key)) p.pin = pinOf(best);
+  }
+  for (const r of recent.values()) r.registry.sort((a, b) => b.lastActive.localeCompare(a.lastActive));
 
   // Same name, different repository: the owner tells them apart (§6.3).
   const names = new Map<string, number>();
@@ -198,7 +299,21 @@ export function buildProjects(members: readonly ProjectMember[], pins: readonly 
   const folders = (m: Map<string, FolderGroup>) =>
     [...m.values()].sort((a, b) => byName(a.hostLabel ?? '', b.hostLabel ?? '') || byName(a.path ?? '', b.path ?? ''));
 
-  return { projects: ordered, unknown: folders(unknown), noRepo: folders(noRepo) };
+  const recents = [...recent.values()].sort((a, b) => b.lastActive.localeCompare(a.lastActive) || byName(a.name, b.name));
+  return { projects: ordered, unknown: folders(unknown), recent: recents };
+}
+
+/** A registry entry's pin: its most recently active checkout on its host. */
+export function pinOf(entry: RegistryProject): ProjectPin {
+  const latest = [...entry.checkouts].sort((a, b) => b.lastActive.localeCompare(a.lastActive))[0];
+  return {
+    projectKey: entry.key,
+    name: entry.name,
+    hostKey: entry.hostKey === 'local' ? null : entry.hostKey,
+    hostLabel: null,
+    path: latest?.root ?? entry.folder ?? entry.mainRoot ?? '',
+    verified: true
+  };
 }
 
 /** A pinned project with nothing in it: Enter starts "New session here" (§6, row contract). */
