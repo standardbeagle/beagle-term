@@ -143,9 +143,39 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>Completes at this process's next change of activity state (or report, or exit).</summary>
     internal Task NextActivityChange() => Volatile.Read(ref _activityChanged).Task;
 
-    private void SignalActivityChange() =>
+    private void SignalActivityChange()
+    {
         Interlocked.Exchange(ref _activityChanged, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
             .TrySetResult();
+        if (WatchSignal is { } signal)
+        {
+            try { signal(); }
+            catch (Exception ex) { ServerLog.Log($"Process {Model.Id} watch signal failed: {ex.GetType().Name}"); }
+        }
+    }
+
+    /// <summary>The activity state last handed out (needs-input, working, idle, unknown), or null before the first.</summary>
+    internal string? HandedState => Volatile.Read(ref _handedState);
+
+    /// <summary>
+    /// Told that this terminal's screen or activity state may have changed: its <see cref="ScreenWatchHub"/>
+    /// sets a flag and arms a timer. Must only signal — it runs on the read loop under the output lock, and
+    /// on whatever thread handed out a verdict. Null while nobody watches.
+    /// </summary>
+    internal Action? WatchSignal
+    {
+        get => _watchSignal;
+        set
+        {
+            _watchSignal = value;
+            _pump.ScreenChanged = value;
+        }
+    }
+
+    private volatile Action? _watchSignal;
+
+    /// <summary>The screen as a watcher sees it, with the revision it reflects; null for a pipe.</summary>
+    internal (WatchFrame Frame, long Revision)? WatchFrame(bool styles) => _pump.TryWatchFrame(styles);
 
     /// <summary>
     /// The text in this agent's input box — the rows between the last two horizontal rules, prompt glyph

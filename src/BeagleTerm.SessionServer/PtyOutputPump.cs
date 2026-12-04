@@ -590,8 +590,47 @@ internal sealed class PtyOutputPump
             // emulator's bulk ASCII path, ~40-90 MB/s after). If live throughput is ever capped here
             // again, measure the delivery path beside it before decoupling — the snapshot contract
             // is the cost of doing so.
-            if (_hasScreen) _screen.Feed(bytes);
+            if (_hasScreen)
+            {
+                _screen.Feed(bytes);
+                ScreenChangedLocked();
+            }
         }
+    }
+
+    // Bumped (under _lock) whenever the screen may have changed: a feed or a resize. Watchers
+    // (ScreenWatchHub) compare it to the frame they last read; nothing on the read path reads it.
+    private long _screenRevision;
+
+    /// <summary>How many times the screen may have changed: each feed and each resize. Screen mode only.</summary>
+    internal long ScreenRevision => Interlocked.Read(ref _screenRevision);
+
+    /// <summary>
+    /// Told that the screen may have changed (<see cref="ScreenRevision"/> moved). Runs on the read loop
+    /// under the lock, so it must only signal — <see cref="ScreenWatchHub"/> sets a flag and arms a timer.
+    /// It is not a second reader of the bytes: a watcher reads the SCREEN, later, on its own thread.
+    /// </summary>
+    internal Action? ScreenChanged { get; set; }
+
+    private void ScreenChangedLocked()
+    {
+        Interlocked.Increment(ref _screenRevision);
+        if (ScreenChanged is { } changed)
+        {
+            try { changed(); }
+            catch (Exception ex) { ScreenChanged = null; ServerLog.Log($"{_label} screen watcher signal failed and was removed: {ex.GetType().Name}"); }
+        }
+    }
+
+    /// <summary>
+    /// The screen as a watcher sees it, with the revision it reflects, read under the feed's lock so
+    /// the two agree. Null for a pipe or when it cannot be produced.
+    /// </summary>
+    internal (WatchFrame Frame, long Revision)? TryWatchFrame(bool styles)
+    {
+        if (!_hasScreen) return null;
+        lock (_lock)
+            return _screen.TryWatchFrame(styles) is { } frame ? (frame, Interlocked.Read(ref _screenRevision)) : null;
     }
 
     /// <summary>
@@ -629,6 +668,7 @@ internal sealed class PtyOutputPump
         {
             if (cell is { } size) _screen.SetCellSize(size);
             _screen.Resize(cols, rows);
+            if (_hasScreen) ScreenChangedLocked();
         }
     }
 

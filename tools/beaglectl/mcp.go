@@ -277,7 +277,7 @@ func mcpTools() []mcpTool {
 }
 
 func baseMCPTools() []mcpTool {
-	return append(append(append(append(append(terminalMCPTools(), guiMCPTools()...), messagingMCPTools()...),
+	return append(append(append(append(append(append(terminalMCPTools(), termWatchMCPTool()), guiMCPTools()...), messagingMCPTools()...),
 		surfaceMCPTools()...), append(desktopMCPTools(), interviewMCPTools()...)...), append(append(append(eventsMCPTools(), fleetMCPTools()...), checkMCPTools()...), uiMCPTool(), httpMCPTool())...)
 }
 

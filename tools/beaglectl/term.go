@@ -19,6 +19,8 @@ import (
 //	                                           after `--` every word is text, flags included
 //	key  <id> <key…>                           press keys: enter esc tab up down ctrl-c …
 //	wait <id> --until <state> [--timeout S]    block until needs-input | working | idle | exited
+//	watch <id> [--json] [--styles]             stream the screen: a snapshot, then deltas, state changes
+//	                                           and the exit, one JSON line each with --json (term_watch.go)
 //	kill <id> [--force <clientId>]             end it
 //	rename <id> <name…>                        name the tab (the window's own label; needs the GUI running)
 //	split [<id>] [--off]                       show <id> beside the foreground terminal (--off closes the split; needs the GUI)
@@ -28,7 +30,7 @@ import (
 // the exit status carries the outcome (see the exit* constants), so a script need not parse anything.
 func cmdTerm(args []string) {
 	if len(args) == 0 {
-		fatal("term requires a subcommand\nUsage: beaglectl term list|read|send|key|wait|kill [<id>] [--host URI]")
+		fatal("term requires a subcommand\nUsage: beaglectl term list|read|send|key|wait|watch|kill [<id>] [--host URI]")
 	}
 	sub, rest := args[0], args[1:]
 	if sub == "split" && hasTemplateFlag(rest) {
@@ -40,6 +42,17 @@ func cmdTerm(args []string) {
 		return
 	}
 	host, remaining, literal, pretty := termArgs(rest)
+	if sub == "watch" {
+		client, err := connectForOp(host)
+		if err != nil {
+			fatal(err.Error())
+		}
+		// A watch waits as long as the terminal lives: it is not a request, and no heartbeat covers it.
+		client.silence = 0
+		code := runTermWatch(client, remaining, os.Stdout, os.Stderr)
+		client.Close()
+		os.Exit(code)
+	}
 	asJSON := hasFlag(remaining, "--json")
 	remaining = dropFlag(remaining, "--json")
 

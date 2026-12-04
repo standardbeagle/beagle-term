@@ -206,6 +206,7 @@ Usage:
   beaglectl term key <id> <key>...          Press keys: enter esc tab up down ctrl-c ...
   beaglectl term wait <id> --until <needs-input|working|idle|exited> [--timeout <s>] [--after-change]
                                 (0 reached, 124 timed out, 125 no such terminal)
+  beaglectl term watch <id> [--json] [--styles] [--count N] [--timeout <s>]   Stream a terminal's screen: snapshot, deltas, state, exit
   beaglectl term kill <id> [--force <clientId>|user]   End a terminal ("user": ask the user in the window)
   beaglectl term rename <id> <name…>       Rename a terminal's tab (needs the GUI running)
   beaglectl term split <id> | --off        Show a terminal beside the foreground one (needs the GUI running)

@@ -60,6 +60,23 @@ internal static class ProcessTokens
         if (s_tokenByProcess.TryRemove(processId, out var token)) s_processByToken.TryRemove(token, out _);
     }
 
+    /// <summary>What an issued token is shown as where a screen is streamed out (<see cref="Redact"/>).</summary>
+    public const string Placeholder = "[beagle-process-token]";
+
+    /// <summary>
+    /// <paramref name="text"/> with every live token replaced by <see cref="Placeholder"/>. A screen can
+    /// hold one — a program that prints its environment shows <see cref="EnvVar"/> — and a watcher
+    /// (<c>process.watch</c>) streams screens to another client: that must not hand one terminal's
+    /// identity to another. A token is a 43-character run, so a shorter line cannot hold one.
+    /// </summary>
+    public static string Redact(string text)
+    {
+        if (text.Length < 43 || s_processByToken.IsEmpty) return text;
+        foreach (var token in s_processByToken.Keys)
+            if (text.Contains(token, StringComparison.Ordinal)) text = text.Replace(token, Placeholder, StringComparison.Ordinal);
+        return text;
+    }
+
     /// <summary>Test seam: how many tokens are live.</summary>
     internal static int Count => s_tokenByProcess.Count;
 

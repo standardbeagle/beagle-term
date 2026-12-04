@@ -249,6 +249,38 @@ internal sealed class PtyScreen
         }
     }
 
+    /// <summary>
+    /// What a <c>process.watch</c> subscriber is shown (<see cref="ScreenWatchHub"/>): the visible rows,
+    /// the cursor, the geometry and which buffer is up, read in one pass so they describe one frame.
+    /// Styled runs only when <paramref name="styles"/> asks for them. Null when it cannot be produced.
+    /// </summary>
+    public WatchFrame? TryWatchFrame(bool styles)
+    {
+        try
+        {
+            if (TryViewportText() is not { } text) return null;
+            var buffer = _terminal.Buffer;
+            PreviewRun[][]? runs = null;
+            if (styles)
+            {
+                runs = new PreviewRun[text.Rows][];
+                for (var i = 0; i < text.Rows; i++)
+                    runs[i] = RunsOf(buffer.GetLine(buffer.YBase + i), text.Cols);
+            }
+            // X reaches Cols while a wrap is pending (the next character goes to the next row): the
+            // cursor is drawn on the last column, as a terminal shows it.
+            var col = Math.Clamp(buffer.X, 0, Math.Max(0, text.Cols - 1));
+            var row = Math.Clamp(buffer.Y, 0, Math.Max(0, text.Rows - 1));
+            return new WatchFrame(text.Cols, text.Rows, text.Lines, runs, row, col,
+                _terminal.CursorVisible, _terminal.IsAlternateBufferActive);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"{_ownerId} screen watch frame failed: {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
     private static string Hex(int rgb) => $"#{rgb & 0xFFFFFF:x6}";
 
     private PreviewRun[] RunsOf(BufferLine? line, int cols)

@@ -1,6 +1,6 @@
 ---
 name: beagleterm-terminals
-description: List, read, type into, wait on, rename, split and kill BeagleTerm terminals with beaglectl term or the terminal_* MCP tools. Use when you need to see what another terminal or agent is doing, answer a prompt in it, wait until it needs input or goes idle, or show it beside yours, locally or on a WSL/SSH host.
+description: List, read, watch, type into, wait on, rename, split and kill BeagleTerm terminals with beaglectl term or the terminal_* MCP tools. Use when you need to see what another terminal or agent is doing, follow its screen as it changes, answer a prompt in it, wait until it needs input or goes idle, or show it beside yours, locally or on a WSL/SSH host.
 ---
 
 # BeagleTerm terminals
@@ -43,6 +43,29 @@ the reply then says `waitedForDraftMs`. Just let the call finish.
 To answer an interactive program: `send` or `key`, then `wait --after-change`, then `read`.
 Never poll `read` in a tight loop; `wait` blocks on the daemon.
 
+## Follow it as it changes
+
+    beaglectl term watch <id>                    # the screen, then each changed row, state change and the exit
+    beaglectl term watch <id> --json             # the same as JSON lines, for a program to read
+    beaglectl term watch <id> --json --styles    # rows also carry styled runs (colours, bold ...)
+    beaglectl term watch <id> --count 5 --timeout 30
+
+`term watch` is read-only: it never takes the terminal from whoever holds it, and the program never
+waits for it. Every `--json` line has `type` and `seq`:
+
+- `snapshot` - the whole screen: `cols`, `rows`, `lines` (one string per row), `cursor`
+  (`row`, `col`, `visible`, 0-based), `alt` (alternate screen), `state`, `rev`, and `reason`:
+  `start`, `resize`, or `gap` (you read too slowly; `lost` lines were dropped and this replaces them).
+- `delta` - what changed since the line before: `changes` (`row`, `text`), plus `cursor` and `alt`
+  only when they changed. Changes inside one 50 ms window arrive as one delta, latest text per row.
+- `state` - the activity state moved: `from` -> `state` (`needs-input`, `working`, `idle`, `unknown`).
+- `exit` - the terminal ended (`exitCode`). It is the last line; the command exits 0.
+
+Rebuild the screen from the last `snapshot` plus the deltas after it. A jump in `seq` is always
+followed by a `snapshot` with `reason` `gap`. Exits 124 on `--timeout`, 125 when there is no such
+live terminal. A terminal cannot watch itself (`reason: self`): each line it printed would redraw
+the screen it watches. A pipes process (a `/claude` chat's stream) has no screen to watch.
+
 ## Arrange it in the window
 
     beaglectl term rename <id> "build"   # the tab's label (needs the window open)
@@ -83,3 +106,8 @@ not from any id you name. Never print, log or pass it on.
 The `beagleterm` MCP server (`beaglectl mcp`) has the same verbs: `terminal_list`, `terminal_read`,
 `terminal_send`, `terminal_key`, `terminal_wait` (`after_change`), `terminal_kill`,
 `terminal_rename`, `terminal_split`. Each takes an optional `host`.
+
+`terminal_watch` is `term watch` as a long-poll: call it with no `since` to get the screen at once,
+then pass back the `since` it returned; the next call waits up to `wait_seconds` for the screen or
+state to change (or the exit) and returns the whole screen with `changedRows`, `cursor`, `state`
+and `exited`. It returns screens, not deltas: a tool call has no stream to carry them.
