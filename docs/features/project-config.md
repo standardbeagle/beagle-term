@@ -1,0 +1,220 @@
+# Project config: `.beagleterm/*.kdl` in a repository
+
+A repository can ship BeagleTerm configuration for the tools it uses, so that whoever opens it in
+BeagleTerm gets the integration without installing anything. A tool such as kw ships its recognizer
+in its own repository and in every project it scaffolds.
+
+The config lives in `<repo>/.beagleterm/`, at the root of the git working tree. It holds:
+
+- **recognizers**: which commands are builds, tests or lints, and how to read their output
+  (the Checks chip; see [checks.md](checks.md));
+- **panels** (reserved): process-fed tool panels;
+- **notification rules** (reserved): how a tool's notices are routed.
+
+Reserved sections are parsed and stored today. Nothing acts on them yet.
+
+A repository's config is **never applied until the user trusts it**. It can name programs to run, so
+the user is asked once, and asked again whenever a file changes.
+
+## Who decides: the daemon on the repository's host
+
+The daemon on the host that owns the repository finds, reads, validates and trusts the config
+(`SessionServer/Projects/`). A WSL or SSH repository's config is read on that host, from that host's
+files. The window and `beaglectl` only show what the daemon decided and pass on the user's answer.
+
+| Piece | File |
+| --- | --- |
+| Reading the directory, bounds, hash | `ProjectConfigFiles` |
+| The schema and its errors | `ProjectConfigParser` (`ProjectConfig.cs`) |
+| The user's answers | `ProjectTrustStore` (`project-trust.json`) |
+| Cache, trust state, the question, the answer | `ProjectConfigService` |
+| `project.config` | `ProjectRpcHandler` |
+| The KDL reader (shared with the fleet inventory) | `Kdl/KdlTree.cs` |
+
+## Finding it
+
+The repository root is the git working-tree root the daemon already identifies for every terminal
+(`project.identify`, `RepoIdentity.Root`). A linked worktree is its own root: it has its own checkout
+of `.beagleterm/`. A folder that is not in a git repository has no project config.
+
+Every `*.kdl` file directly in `.beagleterm/` is read, in ordinal name order. Subdirectories are not
+read. Bounds:
+
+- at most 32 files; a directory with more is refused whole;
+- at most 64 KB per file;
+- UTF-8 text;
+- a symbolic link is refused (the bytes trusted are the bytes in the repository);
+- a read that does not finish in 2 seconds (a FIFO named `x.kdl`) is refused.
+
+Each refusal is an error on that file.
+
+The daemon caches each root's config and looks at the directory again at most every 2 seconds. It
+reads the files again only when a name, size or modification time changed.
+
+## The schema
+
+```kdl
+version 1                                   // optional; a newer version is an error
+
+recognizer "kw" {
+    match "kw" "check|build|diff|verify"    // an argv pattern; repeat match for more
+    kind "test"                             // build | test | lint
+    tool "kw"                               // the name on the Checks chip (default: the recognizer's name)
+    parser "exec" "kw" "beagle-check"       // see "Parsers"
+}
+
+panel "kw-model" {                          // reserved: stored, not used yet
+    command "kw" "serve" "--beagle-feed"
+}
+
+notify "kw.verify" {                        // reserved: stored, not used yet
+    route "toast"
+}
+```
+
+KDL here is the subset the daemon's reader takes: node names, quoted strings, numbers, `true` /
+`false` / `null`, `key=value` properties, `{ }` blocks, `//` and `/* */` comments.
+
+### Recognizers
+
+| Entry | Meaning |
+| --- | --- |
+| `recognizer "<name>" { … }` | One entry. The name is letters, digits, `-`, `_` and `.`, at most 64. A name defined twice is an error, and the first definition applies. At most 64 recognizers. |
+| `match "<program>" "<word>"…` | An argv pattern, 1 to 8 words, at most 16 `match` lines. The first word is the program's bare name: the path and `.exe`/`.cmd`/`.sh` are dropped and case is ignored. Each further word must equal the next **non-flag** argument, in order. `a\|b` gives alternatives, and `*` is any one word. Arguments after the pattern are allowed. The program cannot be `*`. |
+| `kind "<kind>"` | `build`, `test` or `lint`. Required. |
+| `tool "<name>"` | The tool name the run is filed under. Defaults to the recognizer's name. |
+| `parser …` | Required. One of the three forms below. |
+
+`match "kw" "check|verify"` matches `kw check`, `kw check --json src/` and `kw --quiet verify`. It
+does not match `kw build` or `kwc check`.
+
+### Parsers
+
+- **A built-in family**: `parser "dotnet"`, `"js"`, `"cargo"`, `"go"`, `"python"`, `"generic"` or
+  `"all"`. Several are allowed (`parser "go" "generic"`). These are the output parsers the built-in
+  table uses.
+- **`json-lines`**: each output line that is a JSON object is read through a field map. The keys are
+  `file`, `line`, `col`, `severity`, `code`, `message`, `test` and `outcome`. Each value is a JSON
+  field name or a dotted path (`"loc.file"`). The map needs at least `message` or `test`.
+  ```kdl
+  parser "json-lines" {
+      file "loc.file"; line "loc.line"; severity "level"; message "msg"
+  }
+  ```
+- **`exec`**: `parser "exec" "<program>" "<arg>"…` is an adapter, given as an argv array and never run
+  through a shell. It reads the captured output and writes a check record.
+
+### Reserved sections
+
+`panel` and `notify` take at most one name and any body. They are checked for well-formed KDL and kept
+as JSON (`{args, props, children: [{name, line, node}]}`). `beaglectl project config` lists them. A
+later version will act on them, so a repository can ship them now.
+
+### Errors
+
+The parser is strict on purpose. A misspelt section in a file a repository ships must say so, not be
+skipped. Every error names its file and line:
+
+```
+kw.kdl:3: unknown section "recogniser" (expected version, recognizer, panel, notify)
+kw.kdl:7: unknown entry "shell" in recognizer "kw" (expected match, kind, tool, parser)
+kw.kdl:12: not valid KDL: unclosed '{'
+```
+
+**A file with any error contributes nothing.** A config is never half-applied. The other files still
+apply. Errors are shown by `beaglectl project config` and in the trust notice.
+
+## Trust on first use
+
+A config is applied only when the user trusted **its exact bytes**. The trust key is the repository
+root plus a SHA-256 over every file's name, length and bytes, in name order, together with any
+unreadable file's error. Any byte changed, or any file added, removed or renamed, gives a new hash.
+The new hash is untrusted and is asked about again.
+
+| State | Meaning | Applied |
+| --- | --- | --- |
+| `none` | No `.beagleterm/` or no `.kdl` files | - |
+| `untrusted` | Never answered for these bytes | no |
+| `trusted` | The user pressed **Trust** for these bytes | yes |
+| `declined` | The user pressed **Ignore** for these bytes | no |
+
+**The question.** The first time the daemon sees a config it has no answer for, it posts **one
+notice** to that project's queue ([SPEC §6.5](../design/left-rail/SPEC.md)). The daemon sees a config
+when a terminal is opened in the repository, when a check runs there, or when a client asks
+(`project.config`). The notice is:
+
+- kind `action` (Needs you), severity `warning`, category `beagleterm.config`, key
+  `beagleterm.project-config`;
+- titled "Trust this project's BeagleTerm config?";
+- its body names the repository, the files, the config hash, **every program an `exec` parser would
+  run** with its arguments, the recognizers, the reserved sections and every error;
+- its buttons are **Trust** and **Ignore**.
+
+It is asked once per root and hash. Looking again does not post it again or mark it unread. A config
+still unanswered after a daemon restart, whose notice is still in the queue, is not asked again.
+
+**The answer** is `notice.action`, which only a window can send, so no agent or CLI can trust a config
+for the user. The daemon records the answer only if the files still hash to what the question named. A
+press for bytes that changed in the meantime trusts nothing, and the new bytes are asked about.
+
+- No agent can post or replace the question. `notice.post` refuses a key or category that starts with
+  `beagleterm.` (`reason: "reserved"`).
+- A notice a terminal posted is never taken as the answer.
+- Until the user answers, the config is ignored and the notice stays under Needs you. That is the
+  visible side of "ignored", never a silent pass.
+
+**Where answers live.** `project-trust.json` in the daemon's data directory (per instance, beside
+`projects.db`). There is one answer per root, at most 1,000, and the oldest is forgotten first. The
+file is staged, flushed and renamed. A file that cannot be read trusts nothing. Every config is then
+untrusted until it is answered again.
+
+**Changing your mind.** `beaglectl project config --ask-again` (`project.config {askAgain: true}`)
+forgets this host's answer for the repository and posts the question again. It never trusts anything.
+
+**What trust means.** Trusting a config trusts the programs it names. An `exec` adapter given as a path
+inside the repository (`./tools/kw-adapter`) is the repository's code, and its own bytes are not part
+of the hash. Trust a config only if you trust the repository.
+
+## Wire
+
+`project.config {path, askAgain?}`: anyone may ask. `path` is an absolute path anywhere in the
+repository. Asking raises the trust question for a config nobody has answered for.
+
+```jsonc
+{
+  "path": "/home/me/kw/src",
+  "repoRoot": "/home/me/kw",
+  "trust": "untrusted",
+  "config": {
+    "repoRoot": "/home/me/kw", "configDir": "/home/me/kw/.beagleterm", "exists": true,
+    "files": [{ "name": "kw.kdl", "bytes": 214 }],
+    "hash": "3f2a…", "trust": "untrusted", "applies": false,
+    "errors": [{ "file": "kw.kdl", "line": 7, "message": "…", "text": "kw.kdl:7: …" }],
+    "recognizers": [{ "name": "kw", "source": "project", "file": "kw.kdl", "line": 3,
+                      "matches": ["kw check|build|diff|verify"], "kind": "test", "tool": "kw",
+                      "parser": { "type": "exec", "argv": ["kw", "beagle-check"] } }],
+    "reserved": [{ "section": "panel", "name": "kw-model", "file": "kw.kdl", "line": 10, "body": { } }]
+  },
+  "daemonInstanceId": "…"
+}
+```
+
+A path outside any repository answers `{repoRoot: null, trust: "none", reason: "no-repo"}`. A
+repository that cannot be read answers `reason: "unreadable"`. A relative path is refused
+(`bad-request`).
+
+## CLI
+
+```
+beaglectl project config [--repo <dir>] [--ask-again] [--json] [--host <uri>]
+```
+
+It prints the repository, the files and the hash, the trust state, every error as `file:line`, the
+recognizers in the order they apply with where each is defined, and the sections stored for later.
+`--repo` defaults to the current directory. There is no `trust` verb: trusting is the notice's button.
+
+## Not covered
+
+- Panels and notification rules are stored, not acted on.
+- No window UI beyond the notice. The trust state is shown by `beaglectl project config`.
+- A folder that is not a git repository has no project config.

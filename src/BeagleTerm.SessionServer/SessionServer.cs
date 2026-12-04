@@ -242,6 +242,15 @@ public sealed class SessionServer : IAsyncDisposable
                 ? (processes.NameOf(pid) ?? p.Model.Name, p.DetectedAgent, p.LaunchCwd)
                 : null,
         };
+        // Project-scoped tool config (docs/features/project-config.md): read here, trusted on first use
+        // through a notice in the project's queue, the answers kept beside the registry.
+        var config = new Projects.ProjectConfigService(
+            new Projects.ProjectTrustStore(Path.Combine(dir, "project-trust.json")), notices.Store, handler.Registry)
+        {
+            ResolveRepo = cwd => repos.Get(cwd),
+        };
+        handler.Config = config;
+        notices.Pressed = config.OnPressed;
         return (handler, notices);
     }
 

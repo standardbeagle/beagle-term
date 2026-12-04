@@ -79,6 +79,20 @@ Checks panel shows it; the daemon parses TRX, JUnit XML, vitest/jest JSON and es
 
 MCP: `check_report`. `--state running` starts a run; report again with `--id` to finish it.
 
+### A repository's own config (`.beagleterm/*.kdl`)
+
+A repository can ship BeagleTerm config at its root in `.beagleterm/*.kdl`: `recognizer` entries,
+plus `panel` and `notify` sections that are stored for later. The host's daemon reads the config.
+**It applies only after the user presses Trust** on the notice it posts in the project's queue, and a
+changed byte asks again. You cannot trust a config for the user. Check what the daemon read, and any
+`file:line` errors, before you tell the user to trust it:
+
+    beaglectl project config                       # this repository: files, trust, errors, recognizers
+    beaglectl project config --repo ../kw --json
+    beaglectl project config --ask-again           # forget an Ignore so the user is asked again
+
+The schema is in docs/features/project-config.md.
+
 ## Activity states
 
 BeagleTerm shows each terminal as `needs-input` (blocked on the user), `working`, `idle` or

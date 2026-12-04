@@ -284,7 +284,7 @@ internal static class DispatchOrdering
         Add(Unordered, "check.list", "check.get", "check.report");
         Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.archiveList", "surface.archiveGet");
         // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
-        Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget");
+        Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
         // notice.*: the store locks for itself; waitAction holds its reply for a press, so it must not
         // stand in front of anything. No stream.
         Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",

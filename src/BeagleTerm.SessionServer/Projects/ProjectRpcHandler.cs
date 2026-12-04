@@ -19,6 +19,12 @@ namespace BeagleTerm.SessionServer.Projects;
 /// then hears <c>project.changed {project}</c> and <c>project.removed {key, reason}</c>.</item>
 /// <item><c>project.pin {key | path, pinned}</c> and <c>project.forget {key}</c>: the user's, so a
 /// window's only.</item>
+/// <item><c>project.config {path, askAgain?}</c> → the repository's BeagleTerm config
+/// (<see cref="ProjectConfigService"/>): files, hash, trust, errors, recognizers, reserved sections.
+/// Anyone may read it; asking raises the trust notice for a config nobody has answered for.
+/// <c>askAgain</c> forgets this host's answer for the repository first, so the question is posted
+/// again — the only way back from Ignore short of changing the files. It never trusts: that is the
+/// notice's Trust button, a window's act.</item>
 /// </list>
 /// </summary>
 internal sealed class ProjectRpcHandler : RpcHandlerBase
@@ -34,6 +40,9 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
     /// <summary>The repository a directory is in (the daemon's shared cache when wired). Never throws.</summary>
     internal Func<string?, RepoIdentity> ResolveRepo { get; set; } = SafeResolve;
 
+    /// <summary>Project-scoped tool config (<c>&lt;repo&gt;/.beagleterm</c>); null answers <c>project.config</c> with none.</summary>
+    internal ProjectConfigService? Config { get; set; }
+
     public ProjectRpcHandler(ProjectRegistry? registry = null)
     {
         Registry = registry ?? new ProjectRegistry(null);
@@ -43,6 +52,7 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
         Register("project.list", HandleList);
         Register("project.pin", HandlePin);
         Register("project.forget", HandleForget);
+        Register("project.config", HandleConfig);
     }
 
     private static RepoIdentity SafeResolve(string? cwd)
@@ -59,6 +69,8 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
     {
         try { Registry.Record(path, identity, opened); }
         catch (Exception ex) { ServerLog.Log($"project registry: record failed ({ex.GetType().Name})"); }
+        // Something opened in a repository: a config there nobody has answered for asks now.
+        if (opened) Config?.Observe(path, identity);
     }
 
     internal void CleanupClient(string clientId) => _subscribers.TryRemove(clientId, out _);
@@ -179,5 +191,40 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
             return;
         }
         await client.ReplyAsync(request, new { forgotten = true, key }, ct);
+    }
+
+    private async Task HandleConfig(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        var path = request.GetStringParam("path");
+        if (!IsCleanPath(path) || !Path.IsPathRooted(path))
+        {
+            await RefuseAsync(client, request, "An absolute path in the repository is required", "bad-request", ct);
+            return;
+        }
+        RepoIdentity id;
+        try { id = ResolveRepo(path); }
+        catch (Exception) { id = RepoIdentity.Failed; }
+        if (Config is null || id.State != RepoIdentityStates.Repo || string.IsNullOrEmpty(id.Root))
+        {
+            await client.ReplyAsync(request, new
+            {
+                path,
+                repoRoot = (string?)null,
+                trust = ProjectConfigService.TrustNone,
+                reason = Config is null ? "unavailable" : id.State == RepoIdentityStates.Error ? "unreadable" : "no-repo",
+            }, ct);
+            return;
+        }
+        if (request.GetParam("askAgain") is { ValueKind: JsonValueKind.True }) Config.ForgetAnswer(id.Root);
+        var view = Config.ForIdentity(path, id, ask: true)!;
+        await client.ReplyAsync(request, new
+        {
+            path,
+            config = view.Wire(),
+            repoRoot = view.Root,
+            trust = view.Trust,
+            daemonInstanceId = SessionServer.InstanceId,
+        }, ct);
     }
 }
