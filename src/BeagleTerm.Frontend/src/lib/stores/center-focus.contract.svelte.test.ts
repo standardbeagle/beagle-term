@@ -305,6 +305,25 @@ describe('rule b: a terminal the user started', () => {
     expect(buffer).toBe('');
   });
 
+  it('hands the text over once, though the field still shows it until the next render', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    let buffer = '';
+    d1.input.focus();
+    store.noteSubmit('d1', { read: () => buffer, clear: () => { buffer = ''; } });
+    buffer = 'once';
+    d1.input.value = 'once'; // the field mirrors the buffer, and lags its clear
+    const b = block(d1.out, 'e1');
+    const claim = store.claimSpawn(b.container, { spawned: true });
+    expect(claim.typeahead).toBe('once');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    b.helper.focus();
+    expect(claim.takeTypeahead()).toBe('');
+    expect(typed.join('')).toBe('');
+  });
+
   it('a block that remounts while starting hands its claim and held keys to its replacement, once', () => {
     const store = createCenterFocus();
     const d1 = desktop('d1');

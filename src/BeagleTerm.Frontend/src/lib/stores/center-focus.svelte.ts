@@ -117,10 +117,13 @@ interface SpawnIntent {
 
 /** The text typed since `intent`'s submit, taken (cleared where it was). */
 function takeSubmitted(intent: SpawnIntent): string {
+  // The submitting process's buffer is the source when it is known; the field only mirrors it
+  // (and lags a take by a render), so reading the field after the buffer was taken handed the
+  // same text over twice.
   if (intent.text) {
     const t = intent.text.read();
     if (t) intent.text.clear();
-    if (t) return t;
+    return t;
   }
   const origin = intent.origin;
   if (!(origin instanceof HTMLTextAreaElement || origin instanceof HTMLInputElement) || !origin.value) return '';
@@ -408,6 +411,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       return;
     }
     const text = takeSubmitted(s);
+    console.debug('[focusdbg] passSubmitted', JSON.stringify(text), !!sinkFor(target));
     if (!text) return;
     lastSubmit = null;
     replay(target, text);
@@ -538,6 +542,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
      */
     handOverSpawn(desktopId: string | null, key: string | null, state: SpawnHandOver): void {
       if (!desktopId) return;
+      console.debug('[focusdbg] handOver', key, JSON.stringify(state.pending), state.hadFocus);
       handOvers.set(desktopId, { key, at: deps.now(), state });
     },
 
@@ -550,6 +555,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
         handOvers.delete(desktopId);
         return null;
       }
+      console.debug('[focusdbg] adopt', h.key, key);
       if (h.key !== null && key !== null && h.key !== key) return null;
       handOvers.delete(desktopId);
       return h.state;
@@ -589,7 +595,9 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
         if (deps.now() - claimedAt > SPAWN_SETTLE_MS) return '';
         const now = doc.activeElement;
         if (now !== origin && !el.contains(now) && !lost(now, doc)) return '';
-        return takeSubmitted(intent);
+        const t = takeSubmitted(intent);
+        console.debug('[focusdbg] claim.takeTypeahead', JSON.stringify(t));
+        return t;
       };
       return { granted: true, typeahead: takeTypeahead(), takeTypeahead };
     },

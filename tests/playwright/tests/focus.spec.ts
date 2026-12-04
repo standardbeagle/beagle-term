@@ -158,6 +158,14 @@ async function startMockTui(page: Page, typeahead?: string) {
  * reading after the keys arrived may drop them (node does), which no terminal can prevent. What
  * the frontend owes is that the keys were sent to that process and to nothing else.
  */
+/** TEMP: the app's [focusdbg] console lines and page errors. */
+function captureDebug(page: Page): () => string {
+  const lines: string[] = [];
+  page.on('console', (m) => { if (m.text().includes('[focusdbg]')) lines.push(m.text()); });
+  page.on('pageerror', (e) => lines.push(`PAGEERROR ${e.message}`));
+  return () => lines.join(' | ');
+}
+
 function captureTerminalInput(page: Page): () => string {
   let sent = '';
   page.on('websocket', (ws) => {
@@ -282,15 +290,18 @@ test.describe('b. processes the user starts', () => {
     const d1 = await activeDesktopId(page);
     // The worker page's socket is already open: reload so the capture sees it from the start.
     const sent = captureTerminalInput(page);
+    const dbg = captureDebug(page);
     await page.reload();
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
     await installKeyLog(page);
     await startMockTui(page, 'ahead-sentinel');
     await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d1}`);
     // The keys typed between the submit and the terminal binding were sent to it...
-    await expect
-      .poll(sent, { timeout: 15_000, message: `keys: ${await keyLog(page)}` })
-      .toContain('ahead-sentinel');
+    try {
+      await expect.poll(sent, { timeout: 15_000 }).toContain('ahead-sentinel');
+    } catch (e) {
+      throw new Error(`keys: ${await keyLog(page)} DBG: ${dbg()} SENT: ${JSON.stringify(sent())}\n${(e as Error).message}`);
+    }
     // ...and the keyboard now reaches the program.
     await page.keyboard.type('live-sentinel\n');
     await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('STDIN:');
@@ -337,6 +348,7 @@ test.describe('b. over SSH', () => {
     test.skip(!(await checkWorkspaceServer()), 'Workspace server not deployed in SSH fixture');
     const context = await browser.newContext();
     const page = await context.newPage();
+    const dbg = captureDebug(page);
     try {
       await waitForSession(page, `/?auto-session=${encodeURIComponent('workspace://testuser@beagle-test-ssh-ed25519')}`);
       const d = await activeDesktopId(page);
@@ -347,7 +359,11 @@ test.describe('b. over SSH', () => {
       await page.keyboard.type('echo SSH$((40+2))');
       await expect.poll(() => focusedWhere(page), { timeout: 60_000 }).toBe(`xterm:${d}`);
       await page.keyboard.press('Enter');
-      await expect.poll(() => readXtermContent(page), { timeout: 30_000 }).toContain('SSH42');
+      try {
+        await expect.poll(() => readXtermContent(page), { timeout: 30_000 }).toContain('SSH42');
+      } catch (e) {
+        throw new Error(`DBG: ${dbg()}\n${(e as Error).message}`);
+      }
       await expectNoSentinelInInputs(page, 'SSH$((40+2))');
       await page.keyboard.type('exit\n');
       await expect.poll(() => focusedWhere(page), { timeout: 30_000 }).toBe(`input:${d}`);
