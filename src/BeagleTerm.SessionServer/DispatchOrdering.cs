@@ -244,6 +244,9 @@ internal static class DispatchOrdering
         Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel", "operation.subscribe",
             // Stateless label on a process: must not queue behind that process's own input chain.
             "process.reportActivity", "process.listActivity", "process.preview", "process.settleOutcome",
+            // A watch is a registration: its lines go out through the watcher's own writer task, so it
+            // must never sit on the process's chain (an input or attach queued there would wait on it).
+            "process.watch", "process.unwatch",
             // Reads the process index and the desktop rows; owns no stream.
             "process.unplaced",
             "process.resolvePath",

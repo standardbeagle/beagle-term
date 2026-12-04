@@ -127,6 +127,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     private void RaiseProcessGone(string processId)
     {
+        // Its watchers are told it ended (a no-op after OnProcessExited, which ends them with the code).
+        EndWatches(processId, exitCode: null);
         // Its token goes with it: a leftover tool still holding it acts as nobody.
         ProcessTokens.Revoke(processId);
         _lastScreenSinks.TryRemove(processId, out _);
@@ -280,6 +282,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.waitActivity", HandleWaitActivity);
         Register("process.settleOutcome", HandleSettleOutcome);
         Register("process.preview", HandlePreview);
+        RegisterWatchMethods();
         RegisterPaneMethods();
         RegisterUnplacedMethods();
         RegisterResolvePathMethods();
@@ -1754,6 +1757,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // Named before RetireExited forgets its pane.
         var subject = exiting is not null ? EventSubjectOf(exiting) : new Events.EventSubject(processId, null, sessionManagerId);
         var endedWithParent = RetireExited(processId, exiting, exitCode, readTail: true);
+        // Watchers get the final frame and the exit while the screen can still be read.
+        EndWatches(processId, exitCode);
         Bus?.Emit(Events.EventTypes.ProcessExited, subject,
             endedWithParent is null ? (object)new { exitCode } : new { exitCode, endedWithParent });
         DeliverLastScreen(processId, exiting);
@@ -1790,6 +1795,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// </summary>
     public void CleanupClient(string clientId)
     {
+        CleanupWatches(clientId);
         foreach (var (processId, ownerId) in _processOwners)
         {
             if (ownerId != clientId) continue;
