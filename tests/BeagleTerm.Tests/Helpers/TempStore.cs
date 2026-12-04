@@ -14,9 +14,10 @@ namespace BeagleTerm.Tests;
 /// </para>
 ///
 /// <para>
-/// Files are left in the temp directory rather than tracked and deleted: a test that fails
-/// mid-migration is worth being able to inspect, and the OS reclaims them. That trade is only
-/// acceptable because the path is disposable — which is the entire point of this helper.
+/// Files are left in place rather than tracked and deleted: a test that fails mid-migration is worth
+/// being able to inspect while the run lasts. They go under the run's temp root
+/// (<see cref="TestTemp.Root"/>), which is removed when the run ends; Windows does not empty its
+/// temp directory on its own, and these piled up there by the thousand before.
 /// </para>
 ///
 /// <para>
@@ -58,5 +59,5 @@ internal static class TempStore
         return path;
     });
 
-    private static string NewPath() => Path.Combine(Path.GetTempPath(), $"beagle-test-{Guid.NewGuid():N}.db");
+    private static string NewPath() => TestTemp.NewPath("beagle-test-", ".db");
 }

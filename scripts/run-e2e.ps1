@@ -39,6 +39,23 @@ $repo = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'docker-fixtures.ps1')
 Enable-TmanRunIdInWsl
 
+# What the specs put in temp goes under one root per run (scripts/run-temp.ps1): created just
+# before playwright starts, handed to it as BEAGLE_E2E_TEMP_ROOT (fixtures/temp.ts), and removed in
+# a `finally` however the run ends. Roots left by earlier runs that were killed are swept first,
+# once their owner is provably gone. TEMP itself is never redirected: beaglectl and the daemon find
+# each other through it.
+. (Join-Path $PSScriptRoot 'run-temp.ps1')
+function Enter-RunTemp([string]$RunId) {
+    try { [void](Clear-StaleRunTempRoots) } catch { Write-Host "[e2e] run-temp sweep failed: $($_.Exception.Message)" -ForegroundColor Yellow }
+    $script:runTemp = New-RunTempRoot $RunId 'e2e'
+    if ($script:runTemp) { $env:BEAGLE_E2E_TEMP_ROOT = $script:runTemp }
+}
+function Exit-RunTemp {
+    if ($script:runTemp) { [void](Remove-RunTempRoot $script:runTemp) }
+    $script:runTemp = $null
+    Remove-Item Env:BEAGLE_E2E_TEMP_ROOT -ErrorAction SilentlyContinue
+}
+
 # Leading bare words are this script's own; the first argument that is not one starts what
 # playwright gets. They are words rather than switches for the reason given above.
 $modes = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -616,9 +633,14 @@ if ($forward.Count -gt 0 -and $forward[0] -ne 'shard-plan') {
     Write-DistroNotice
     # Held for the run only.
     Start-DockerDistroKeepAlive
-    Set-Location $playwrightDir
-    & $pnpm exec playwright test --reporter=list @forward
-    $exit = $LASTEXITCODE
+    Enter-RunTemp ('e2e1-{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), (Get-Random -Maximum 0xFFFF).ToString('x4'))
+    try {
+        Set-Location $playwrightDir
+        & $pnpm exec playwright test --reporter=list @forward
+        $exit = $LASTEXITCODE
+    } finally {
+        Exit-RunTemp
+    }
     Stop-DockerDistroKeepAlive
     exit $exit
 }
@@ -797,9 +819,15 @@ if ($modes.Contains('detach')) {
 if ($env:BEAGLE_E2E_NO_RESTART) {
     # The unbatched experiment AGENTS.md describes (confirming the accumulation is gone).
     Write-DistroNotice
-    Set-Location $playwrightDir
-    & $pnpm test
-    exit $LASTEXITCODE
+    Enter-RunTemp ('e2e-{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), (Get-Random -Maximum 0xFFFF).ToString('x4'))
+    try {
+        Set-Location $playwrightDir
+        & $pnpm test
+        $exit = $LASTEXITCODE
+    } finally {
+        Exit-RunTemp
+    }
+    exit $exit
 }
 
 # ── Open or resume the journal ───────────────────────────────────────────────────────────
@@ -1029,6 +1057,8 @@ if (-not ((Test-Path $playwrightBin) -or (Test-Path "$playwrightBin.cmd"))) {
 # From here to the end the run owns its fixtures, and `finally` removes them on every way out:
 # done, failed, Stop-Run's exit 2, an exception, Ctrl+C. (The body is left at this indentation.)
 try {
+# A resume is a new process with a new root: what the run it resumes left is swept as its own.
+Enter-RunTemp "e2e-$($run.runId)"
 [void](Initialize-Fixtures)
 
 Set-Location $playwrightDir
@@ -1169,4 +1199,5 @@ exit 0
 } finally {
     if ($script:fixturesManaged) { Remove-RunFixtures }
     if ($lanes -gt 1) { Stop-LaneStacks }
+    Exit-RunTemp
 }

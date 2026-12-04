@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { gotoApp, textarea, tabs, newTabButton, clickNewDesktop, runCommand } from '../fixtures';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { e2eTmpdir } from '../fixtures/temp';
 
 /**
  * E2E coverage for the `/view` file viewer — the `view:open` / `view:readFile` chain.
@@ -45,7 +45,7 @@ const treeNodes = (page: Page) => treeContainer(page).locator('.tree-node');
 let fixtureDir: string;
 
 test.beforeAll(() => {
-  fixtureDir = mkdtempSync(join(tmpdir(), 'beagle-e2e-view-'));
+  fixtureDir = mkdtempSync(join(e2eTmpdir(), 'beagle-e2e-view-'));
 });
 
 test.afterAll(() => {

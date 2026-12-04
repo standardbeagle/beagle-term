@@ -232,6 +232,19 @@ afterwards: the scrollback had already been truncated and the run was gone. `Sel
 <TestName> test-results/failures.jsonl` now answers "has this ever failed, and how often" — the
 question you cannot answer from a green run.
 
+**A run's temp files live under one root, removed when the run ends.** `run-tests.ps1` and
+`run-e2e.ps1` create `<temp>/beagle-run-<runId>/` (`scripts/run-temp.ps1`) with an `owner.json`
+(pid + process start ticks + machine, judged as `DeployLockOwner` judges a deploy lock) and delete
+it in a `finally`, pass or fail; each run first sweeps roots whose owner is provably gone, skipping
+anything still open (nothing is force-closed). Test code reaches it through `TestTemp.Root`
+(`BEAGLE_TEST_TEMP_ROOT`; a host started outside the wrapper makes its own
+`beagle-run-testhost-<pid>`) and specs through `e2eTmpdir()` (`BEAGLE_E2E_TEMP_ROOT`). **TEMP itself
+is never redirected**: socket paths, daemon discovery and beaglectl are derived from it, so a
+redirected TEMP sends a spec's beaglectl looking for the daemon inside the run root. A new temp
+file or directory in a test goes through those two, never `Path.GetTempPath()` / `tmpdir()`.
+Windows does not empty %TEMP% on its own; before this the unit suite left ~500 `beagle-test-*.db`
+files a day on a Windows box.
+
 **A hang is a named failure, never a silent run.** The full suite used to hang intermittently until
 tman's cap killed it at 15m, and that left NOTHING: the record is written after `dotnet` returns,
 tman kills only the pwsh wrapper, and the orphaned testhost ran on. Three layers now, innermost

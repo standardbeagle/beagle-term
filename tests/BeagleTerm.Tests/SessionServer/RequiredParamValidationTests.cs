@@ -62,7 +62,7 @@ public class RequiredParamValidationTests : IAsyncLifetime
         // Only null (missing param) should be rejected.
         var response = await SendRequestAsync("file.write", new
         {
-            path = Path.Combine(Path.GetTempPath(), $"beagle-test-{Guid.NewGuid():N}.txt"),
+            path = Path.Combine(TestTemp.Root, $"beagle-test-{Guid.NewGuid():N}.txt"),
             content = ""
         });
 

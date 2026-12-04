@@ -15,10 +15,10 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, tabs, addDesktop, isWindows, desktopSidebar } from '../fixtures';
+import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
@@ -57,7 +57,7 @@ test.describe('review panels', () => {
   test('a waiting panel is listed, answered from the list, archived, and still archived after a reload', async ({ page }) => {
     const token = randomUUID().slice(0, 8);
     const id = `rv-${token}`;
-    const dir = mkdtempSync(join(tmpdir(), `beagle-review-e2e-${token}-`));
+    const dir = mkdtempSync(join(e2eTmpdir(), `beagle-review-e2e-${token}-`));
     const bc = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
     execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
     const out = join(dir, 'answer.txt');

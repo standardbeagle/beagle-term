@@ -21,11 +21,11 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, tabs, addDesktop, isWindows, claudeChat, chatHeader, desktopSidebar } from '../fixtures';
 import { E2E_INSTANCE } from '../fixtures/remote-layout';
+import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
@@ -79,7 +79,7 @@ function readJson(path: string): Record<string, unknown> | null {
 }
 
 function buildCli(token: string): { dir: string; bc: string } {
-  const dir = mkdtempSync(join(tmpdir(), `beagle-interview-e2e-${token}-`));
+  const dir = mkdtempSync(join(e2eTmpdir(), `beagle-interview-e2e-${token}-`));
   const bc = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
   execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
   return { dir, bc };

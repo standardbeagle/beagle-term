@@ -5,6 +5,7 @@ import { join, resolve } from 'path';
 import { test, expect } from '../fixtures/shared';
 import { isWindows } from '../fixtures';
 import { E2E_INSTANCE } from '../fixtures/remote-layout';
+import { e2eTmpdir } from '../fixtures/temp';
 
 /**
  * `beaglectl events` and `beaglectl tag` against a real daemon (docs/features/events.md).
@@ -36,7 +37,7 @@ test.describe.configure({ mode: 'serial' });
 test.describe('beaglectl events: local daemon', () => {
   test.beforeAll(async ({ localPage }) => {
     void localPage; // the fixture brings the e2e instance's local daemon up
-    const dir = mkdtempSync(join(tmpdir(), 'beaglectl-events-e2e-'));
+    const dir = mkdtempSync(join(e2eTmpdir(), 'beaglectl-events-e2e-'));
     beaglectl = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
     execFileSync('go', ['build', '-o', beaglectl, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
   });

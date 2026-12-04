@@ -53,7 +53,7 @@ public class TransferMessageHandlerTests
     [Fact]
     public void ResolveCollision_NoConflict_ReturnsSamePath()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"beagle-test-{Guid.NewGuid():N}.txt");
+        var path = Path.Combine(TestTemp.Root, $"beagle-test-{Guid.NewGuid():N}.txt");
         try
         {
             var result = TransferMessageHandler.ResolveCollision(path);
@@ -600,7 +600,7 @@ public class TransferMessageHandlerTests
     [Fact]
     public async Task UploadTree_CopiesFoldersAndFilesIntoTheTarget_AndReportsTheMethod()
     {
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-tree-{Guid.NewGuid():N}");
+        var root = Path.Combine(TestTemp.Root, $"beagle-tree-{Guid.NewGuid():N}");
         var src = Path.Combine(root, "proj");
         var dst = Path.Combine(root, "dest");
         Directory.CreateDirectory(Path.Combine(src, "sub"));
@@ -653,7 +653,7 @@ public class TransferMessageHandlerTests
     [Fact]
     public async Task UploadTree_IsCancellableFromItsStartedMessage_BeforeTheTreeIsMeasured()
     {
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-tree-cancel-{Guid.NewGuid():N}");
+        var root = Path.Combine(TestTemp.Root, $"beagle-tree-cancel-{Guid.NewGuid():N}");
         var src = Path.Combine(root, "proj");
         var dst = Path.Combine(root, "dest");
         Directory.CreateDirectory(src);
