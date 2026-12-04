@@ -44,9 +44,7 @@ internal sealed class PipeProcessConnection : IPtyConnection
             EventHandler<PtyExitedEventArgs>? handlers;
             lock (_exitLock)
             {
-                // Cache it: Process.ExitCode throws once the handle is disposed, and the exit event
-                // can be observed after teardown has begun.
-                try { _exitCode = _process.ExitCode; } catch { _exitCode = -1; }
+                CaptureExitCodeLocked();
                 _hasExited = true;
                 handlers = _processExited;
                 _processExited = null;
@@ -197,11 +195,27 @@ internal sealed class PipeProcessConnection : IPtyConnection
     public Stream WriterStream => _process.StandardInput.BaseStream;
 
     public int Pid => SafePid;
-    public int ExitCode => _exitCode;
+    public int ExitCode
+    {
+        get { lock (_exitLock) return _exitCode; }
+    }
 
     private readonly object _exitLock = new();
     private EventHandler<PtyExitedEventArgs>? _processExited;
     private bool _hasExited;
+    private bool _exitCodeCaptured;
+
+    /// <summary>
+    /// Under <see cref="_exitLock"/>: records the child's code, once. Cached because
+    /// <c>Process.ExitCode</c> throws once the handle is disposed, and the exit can be observed
+    /// after teardown has begun.
+    /// </summary>
+    private void CaptureExitCodeLocked()
+    {
+        if (_exitCodeCaptured) return;
+        try { _exitCode = _process.ExitCode; } catch { _exitCode = -1; }
+        _exitCodeCaptured = true;
+    }
 
     /// <summary>
     /// Raised once, when the process exits — also for a handler added AFTER it exited. Every subscriber
@@ -240,7 +254,19 @@ internal sealed class PipeProcessConnection : IPtyConnection
         get { try { return _process.Id; } catch { return -1; } }
     }
 
-    public bool WaitForExit(int milliseconds) => _process.WaitForExit(milliseconds);
+    /// <summary>
+    /// True once the child has exited — and then <see cref="ExitCode"/> is its real code. The OS
+    /// reports the exit (this wait) before <c>Process.Exited</c> runs on the thread pool, and the
+    /// code used to be recorded only there, so a reader that saw "exited" here could read 0 for a
+    /// child that exited 42: <see cref="PtyExitTracker"/> takes the connection's code exactly
+    /// this way when the read loop ends before the exit event arrives.
+    /// </summary>
+    public bool WaitForExit(int milliseconds)
+    {
+        if (!_process.WaitForExit(milliseconds)) return false;
+        lock (_exitLock) CaptureExitCodeLocked();
+        return true;
+    }
 
     /// <summary>No geometry to change. See the class remarks.</summary>
     public void Resize(int cols, int rows) { }

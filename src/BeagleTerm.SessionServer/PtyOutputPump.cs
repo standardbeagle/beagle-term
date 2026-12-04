@@ -116,6 +116,15 @@ internal sealed class PtyOutputPump
     /// <summary>How long a held reader waits with no ack before flow control is turned off.</summary>
     internal TimeSpan OutputAckStallLimit { get; set; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>The clock <see cref="OutputAckStallLimit"/> is measured on. Settable for tests.</summary>
+    internal TimeProvider StallClock { get; set; } = TimeProvider.System;
+
+    /// <summary>
+    /// True while a held reader is waiting on an ack, its stall timer armed (both happen under the
+    /// lock). Tests use it to advance a fake clock only once the reader is waiting again.
+    /// </summary>
+    internal bool ReaderAwaitingAck { get { lock (_lock) return _ackSignal is not null; } }
+
     /// <summary>Whether the holder is acknowledging output (diagnostics and tests).</summary>
     internal bool OutputAcksEnabled { get { lock (_lock) return _acksEnabled; } }
 
@@ -343,15 +352,18 @@ internal sealed class PtyOutputPump
         while (true)
         {
             TaskCompletionSource signal;
+            Task waiting;
             lock (_lock)
             {
                 if (!_acksEnabled || _unackedBytes <= OutputAckWindow) return;
                 signal = _ackSignal ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                // Armed under the lock, so a reader seen waiting (ReaderAwaitingAck) has its timer running.
+                waiting = signal.Task.WaitAsync(OutputAckStallLimit, StallClock, cancellationToken);
             }
             try
             {
                 // Each ack completes the signal, so the stall clock restarts with every ack.
-                await signal.Task.WaitAsync(OutputAckStallLimit, cancellationToken);
+                await waiting;
             }
             catch (TimeoutException)
             {
