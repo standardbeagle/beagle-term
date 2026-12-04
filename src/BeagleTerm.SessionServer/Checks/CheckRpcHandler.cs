@@ -120,6 +120,12 @@ internal sealed class CheckRpcHandler : RpcHandlerBase
 
     private async Task HandleReport(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        if (ValidateReport(request.Params) is { } bad)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, bad.Message,
+                new { reason = bad.Reason, field = bad.Field }, ct);
+            return;
+        }
         var id = request.GetStringParam("id");
         var state = request.GetStringParam("state") ?? CheckStates.Passed;
         if (!CheckStates.IsValid(state))
@@ -150,13 +156,16 @@ internal sealed class CheckRpcHandler : RpcHandlerBase
             Count(request, "passed") ?? counts.Passed, Count(request, "failed") ?? counts.Failed, Count(request, "skipped") ?? counts.Skipped);
         var diagnostics = ReadDiagnostics(request) ?? parsed?.Diagnostics ?? [];
         var failedTests = ReadFailedTests(request) ?? parsed?.FailedTests ?? [];
-        if (ReadDiagnostics(request) is not null && Count(request, "errors") is null && parsed is null)
+        // Counted over every diagnostic SENT, not only those kept, so a truncated run's counts include the rest.
+        if (request.GetParam("diagnostics") is { ValueKind: JsonValueKind.Array } sent && Count(request, "errors") is null && parsed is null)
             counts = counts with
             {
-                Errors = diagnostics.Count(d => d.Severity == CheckSeverities.Error),
-                Warnings = diagnostics.Count(d => d.Severity == CheckSeverities.Warning),
+                Errors = SeverityCount(sent, CheckSeverities.Error),
+                Warnings = SeverityCount(sent, CheckSeverities.Warning),
             };
-        var truncated = parsed?.Truncated ?? false;
+        var truncated = (parsed?.Truncated ?? false)
+            || ArrayLength(request.GetParam("diagnostics")) > CheckLimits.MaxDiagnostics
+            || ArrayLength(FailedTestsParam(request)) > CheckLimits.MaxFailedTests;
         var source = parsed is not null ? CheckSources.Report : CheckSources.Reported;
 
         // Continuing a run reported as running.
@@ -170,7 +179,7 @@ internal sealed class CheckRpcHandler : RpcHandlerBase
             }
             if (state == CheckStates.Running) Store.Update(id, counts, diagnostics, failedTests, truncated, source);
             else Store.Finish(id, state, Count(request, "exitCode"), counts, diagnostics, failedTests, truncated, source);
-            await client.ReplyAsync(request, new { run = Store.Get(id)?.Wire() }, ct);
+            await client.ReplyAsync(request, new { id, run = Store.Get(id)?.Wire() }, ct);
             return;
         }
 
@@ -204,7 +213,107 @@ internal sealed class CheckRpcHandler : RpcHandlerBase
         Store.Begin(run);
         if (state == CheckStates.Running) Store.Update(run.Id, counts, diagnostics, failedTests, truncated, source);
         else Store.Finish(run.Id, state, Count(request, "exitCode"), counts, diagnostics, failedTests, truncated, source);
-        await client.ReplyAsync(request, new { run = Store.Get(run.Id)?.Wire() }, ct);
+        await client.ReplyAsync(request, new { id = run.Id, run = Store.Get(run.Id)?.Wire() }, ct);
+    }
+
+    /// <summary><c>failedTests</c>, or its MCP spelling <c>failed_tests</c> when that is all there is.</summary>
+    private static JsonElement? FailedTestsParam(JsonRpcRequest request)
+        => request.GetParam("failedTests") is { ValueKind: not JsonValueKind.Null } t ? t : request.GetParam("failed_tests");
+
+    private static int SeverityCount(JsonElement diagnostics, string severity)
+        => diagnostics.EnumerateArray().Count(d =>
+            CheckSeverities.TryParse(Str(d, "severity") ?? CheckSeverities.Error, out var s) && s == severity);
+
+    private static int ArrayLength(JsonElement? e) => e is { ValueKind: JsonValueKind.Array } a ? a.GetArrayLength() : 0;
+
+    internal sealed record ReportProblem(string Field, string Reason, string Message);
+
+    private static readonly string[] CountFields = ["errors", "warnings", "passed", "failed", "skipped"];
+    private static readonly string[] StringFields = ["kind", "tool", "state", "id", "file", "cwd", "repoRoot", "command"];
+
+    /// <summary>
+    /// Everything about a <c>check.report</c> that is wrong in itself, named by field (<c>diagnostics[3].severity</c>),
+    /// before anything is recorded: a report is the reporter's word, and a word the daemon would have to
+    /// reinterpret — a negative count, an unknown severity, a list of the wrong shape — is refused, not guessed at.
+    /// The size bounds are <see cref="CheckLimits.MaxReportParamsBytes"/> and <see cref="CheckLimits.MaxReportedItems"/>;
+    /// within them, what is kept past <see cref="CheckLimits.MaxDiagnostics"/> / <see cref="CheckLimits.MaxFailedTests"/>
+    /// is dropped and the run marked truncated.
+    /// </summary>
+    internal static ReportProblem? ValidateReport(JsonElement? parameters)
+    {
+        if (parameters is not { ValueKind: JsonValueKind.Object } p)
+            return new("params", "bad-field", "check.report params must be a JSON object");
+        var bytes = System.Text.Encoding.UTF8.GetByteCount(p.GetRawText());
+        if (bytes > CheckLimits.MaxReportParamsBytes)
+            return new("params", "too-large",
+                $"check.report is {bytes} bytes; the limit is 1 MB ({CheckLimits.MaxReportParamsBytes} bytes)");
+
+        foreach (var name in StringFields)
+            if (p.TryGetProperty(name, out var v) && v.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                return new(name, "bad-field", $"{name} must be a string");
+        foreach (var name in CountFields)
+            if (p.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null
+                && !(v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) && n >= 0))
+                return new(name, "bad-count", $"{name} must be a whole number, 0 or more");
+        if (p.TryGetProperty("exitCode", out var exit) && exit.ValueKind != JsonValueKind.Null
+            && !(exit.ValueKind == JsonValueKind.Number && exit.TryGetInt32(out _)))
+            return new("exitCode", "bad-field", "exitCode must be a whole number");
+
+        if (p.TryGetProperty("diagnostics", out var diags) && diags.ValueKind != JsonValueKind.Null)
+        {
+            if (diags.ValueKind != JsonValueKind.Array)
+                return new("diagnostics", "bad-field", "diagnostics must be an array");
+            if (diags.GetArrayLength() > CheckLimits.MaxReportedItems)
+                return new("diagnostics", "too-many",
+                    $"diagnostics has {diags.GetArrayLength()} entries; the limit is {CheckLimits.MaxReportedItems} " +
+                    $"(the first {CheckLimits.MaxDiagnostics} are kept)");
+            var i = 0;
+            foreach (var d in diags.EnumerateArray())
+            {
+                var at = $"diagnostics[{i++}]";
+                if (d.ValueKind != JsonValueKind.Object)
+                    return new(at, "bad-field", $"{at} must be an object");
+                if (!d.TryGetProperty("message", out var m) || m.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(m.GetString()))
+                    return new($"{at}.message", "bad-field", $"{at}.message is required");
+                if (d.TryGetProperty("severity", out var sev) && sev.ValueKind != JsonValueKind.Null
+                    && (sev.ValueKind != JsonValueKind.String || !CheckSeverities.TryParse(sev.GetString(), out _)))
+                    return new($"{at}.severity", "bad-severity", $"{at}.severity must be error, warning or info, got {Shown(sev)}");
+                foreach (var pos in (string[])["line", "col"])
+                    if (d.TryGetProperty(pos, out var v) && v.ValueKind != JsonValueKind.Null
+                        && !(v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) && n >= 0))
+                        return new($"{at}.{pos}", "bad-field", $"{at}.{pos} must be a whole number, 0 or more");
+                foreach (var s in (string[])["file", "code"])
+                    if (d.TryGetProperty(s, out var v) && v.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                        return new($"{at}.{s}", "bad-field", $"{at}.{s} must be a string");
+            }
+        }
+
+        var failedName = p.TryGetProperty("failedTests", out var ft) && ft.ValueKind != JsonValueKind.Null ? "failedTests" : "failed_tests";
+        if (p.TryGetProperty(failedName, out var tests) && tests.ValueKind != JsonValueKind.Null)
+        {
+            if (tests.ValueKind != JsonValueKind.Array)
+                return new(failedName, "bad-field", $"{failedName} must be an array");
+            if (tests.GetArrayLength() > CheckLimits.MaxReportedItems)
+                return new(failedName, "too-many",
+                    $"{failedName} has {tests.GetArrayLength()} entries; the limit is {CheckLimits.MaxReportedItems} " +
+                    $"(the first {CheckLimits.MaxFailedTests} are kept)");
+            var i = 0;
+            foreach (var t in tests.EnumerateArray())
+            {
+                var at = $"{failedName}[{i++}]";
+                var ok = t.ValueKind == JsonValueKind.String ? !string.IsNullOrWhiteSpace(t.GetString())
+                    : t.ValueKind == JsonValueKind.Object && t.TryGetProperty("name", out var nm)
+                      && nm.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(nm.GetString());
+                if (!ok) return new($"{at}.name", "bad-field", $"{at} must be a test name or an object with a name");
+            }
+        }
+        return null;
+    }
+
+    private static string Shown(JsonElement e)
+    {
+        var raw = e.GetRawText();
+        return raw.Length <= 40 ? raw : raw[..39] + "…";
     }
 
     private static Task Refuse(ServerClient client, JsonRpcRequest request, string message, string reason, CancellationToken ct)
@@ -220,15 +329,16 @@ internal sealed class CheckRpcHandler : RpcHandlerBase
         foreach (var d in arr.EnumerateArray().Take(MaxReportedDiagnostics))
         {
             if (d.ValueKind != JsonValueKind.Object || CheckLimits.Clip(Str(d, "message"), CheckLimits.MaxMessageChars) is not { } msg) continue;
+            CheckSeverities.TryParse(Str(d, "severity") ?? CheckSeverities.Error, out var severity);
             list.Add(new CheckDiagnostic(CheckLimits.Clip(Str(d, "file"), CheckLimits.MaxPathChars), Int(d, "line"), Int(d, "col"),
-                CheckSeverities.Normalize(Str(d, "severity") ?? "error"), CheckLimits.Clip(Str(d, "code"), CheckLimits.MaxCodeChars), msg));
+                severity, CheckLimits.Clip(Str(d, "code"), CheckLimits.MaxCodeChars), msg));
         }
         return list;
     }
 
     private static List<CheckFailedTest>? ReadFailedTests(JsonRpcRequest request)
     {
-        if (request.GetParam("failedTests") is not { ValueKind: JsonValueKind.Array } arr) return null;
+        if (FailedTestsParam(request) is not { ValueKind: JsonValueKind.Array } arr) return null;
         var list = new List<CheckFailedTest>();
         foreach (var t in arr.EnumerateArray().Take(CheckLimits.MaxFailedTests))
         {

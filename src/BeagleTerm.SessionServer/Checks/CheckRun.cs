@@ -45,6 +45,23 @@ internal static class CheckSeverities
         "warning" or "warn" => Warning,
         _ => Info,
     };
+
+    /// <summary>
+    /// A severity a CLIENT sent (<c>check.report</c>): the three names and the spellings <see cref="Normalize"/>
+    /// knows, and nothing else. <see cref="Normalize"/> reads tool output, where an odd word is still a finding;
+    /// a reporter that sends one has a bug the refusal should name rather than file as info.
+    /// </summary>
+    public static bool TryParse(string? s, out string severity)
+    {
+        severity = s?.Trim().ToLowerInvariant() switch
+        {
+            "error" or "fatal error" or "fatal" or "failure" or "err" => Error,
+            "warning" or "warn" => Warning,
+            "info" or "information" or "note" or "hint" => Info,
+            _ => "",
+        };
+        return severity.Length > 0;
+    }
 }
 
 /// <summary>
@@ -73,6 +90,14 @@ internal static class CheckLimits
     public const int MaxCodeChars = 64;
     public const int MaxCommandChars = 2000;
     public const int MaxToolChars = 64;
+
+    /// <summary>
+    /// What one <c>check.report</c> may SEND, beyond what is kept (<see cref="MaxDiagnostics"/>,
+    /// <see cref="MaxFailedTests"/>): past the kept count the rest is dropped and the run marked truncated;
+    /// past these the report is refused, because a reporter sending more is broken, not thorough.
+    /// </summary>
+    public const int MaxReportedItems = 5000;
+    public const int MaxReportParamsBytes = 1024 * 1024;
 
     public static string? Clip(string? s, int max)
     {

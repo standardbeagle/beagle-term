@@ -79,6 +79,15 @@ Checks panel shows it; the daemon parses TRX, JUnit XML, vitest/jest JSON and es
 
 MCP: `check_report`. `--state running` starts a run; report again with `--id` to finish it.
 
+A tool that already knows its findings can pipe one JSON record - the `check_report` params, with
+`diagnostics` (`severity` error|warning|info) and `failedTests` (or `failed_tests`) - and read the reply,
+whose `id` finishes a running report. A missing `cwd` is the current directory; a refusal exits 1 and
+names the field:
+
+    mytool check --json | beaglectl check report --format beagle-json --file -
+    echo '{"kind":"lint","tool":"mytool","state":"failed","diagnostics":[{"file":"a.go","line":3,"severity":"error","message":"bad"}]}' \
+      | beaglectl check report --format beagle-json --file -
+
 ## Activity states
 
 BeagleTerm shows each terminal as `needs-input` (blocked on the user), `working`, `idle` or
