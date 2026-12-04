@@ -72,6 +72,21 @@ A test fails because the mechanism is wrong, never because the machine was slow.
   the production code's test override (`BackoffTime`, `OverrideBusyTimeoutForTests`, …). A production
   deadline the test can only reach on the real clock gets an internal, test-settable `TimeProvider`.
 
+**Slow code or a busy machine?** `scripts/run-tests.ps1` (and the CI test jobs) run
+`scripts/test-resources.ps1` beside every run: every 5s it writes the machine's CPU split into the
+run's own process tree and everything else (`foreignCpuPct`, the top foreign processes), memory,
+load or processor queue, and — through the optional fleet side, `scripts/test-resources-fleet.ps1` —
+what the scheduler had booked beside the run (BeagleTerm's `beaglectl fleet top`, else the host's
+`tman queue`). The samples land in `test-results/runs/<runId>.resources.jsonl` and are kept while
+an overrun or failure of that run needs them. `perf-budgets.ps1` classifies each overrun at its
+nearest sample: `overloaded` (foreign CPU >= 25%, memory under 10%, other runs admitted, or
+unattributed load >= a quarter of the cores), `clean` (none of that, and a scheduler vouched for the
+moment), or `unknown` (no samples, or no scheduler: local sampling alone never says clean). Only
+clean overruns rank as signals. `tman budget-check [-Filter x]` reruns the rest alone —
+`tman run --exclusive`, so the scheduler admits nothing beside it — with sampling, and appends
+`confirmed` / `cleared` / `inconclusive` to `test-results/perf-budget-checks.jsonl`. It is manual:
+CI never reruns anything on an overrun.
+
 R3 (an upper bound outside a serial collection) predates this; prefer `PerfBudget` to a serial
 collection for any new elapsed-time check.
 

@@ -123,6 +123,25 @@ $sentinel = Join-Path $runsDir "$runId.running.json"
     startedAt = $startedAt.ToString('o'); commit = $commit; dirty = $dirty
 } | ConvertTo-Json -Compress | Set-Content -Path $sentinel
 
+# --- resources ---------------------------------------------------------------------------
+# The machine's load for the length of the run (scripts/test-resources.ps1): CPU split into this
+# run's process tree and everything else, memory, load, and what the scheduler (BeagleTerm fleet or
+# tman) had booked beside it. scripts/perf-budgets.ps1 reads it to tell a slow test from a busy
+# machine. A side process, never in the run's way: if it cannot start, the run goes on unsampled.
+$resources = Join-Path $runsDir "$runId.resources.jsonl"
+$sampler = $null
+if ($env:BEAGLE_TEST_RESOURCES -ne 'off') {
+    try {
+        $samplerArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'test-resources.ps1'),
+            '-RunId', $runId, '-WatchPid', $PID, '-RootPid', $PID, '-Out', $resources)
+        $hidden = if ($IsWindows) { @{ WindowStyle = 'Hidden' } } else { @{} }  # -WindowStyle is Windows-only
+        $sampler = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $samplerArgs -PassThru `
+            -ErrorAction Stop @hidden
+    } catch {
+        Write-Host "run-tests: resource sampler did not start ($($_.Exception.Message)); the run is unsampled" -ForegroundColor DarkGray
+    }
+}
+
 # --- run ---------------------------------------------------------------------------------
 
 $artifacts = @()
@@ -259,6 +278,15 @@ if ($Runner -eq 'dotnet') {
 }
 
 $finishedAt = Get-Date
+
+if ($sampler -and -not $sampler.HasExited) { try { $sampler.Kill() } catch { } }
+# Kept while something needs it: a perf budget overrun of this run (perf-budgets.ps1 classifies it
+# from these samples) or a failure. A green run with no overrun has nothing to explain.
+$overranHere = $false
+$budgetFile = if ($env:BEAGLE_PERF_BUDGET_FILE -and $env:BEAGLE_PERF_BUDGET_FILE -ne 'off') { $env:BEAGLE_PERF_BUDGET_FILE }
+              else { Join-Path $resultsDir 'perf-budgets.jsonl' }
+if (Test-Path $budgetFile) { $overranHere = [bool](Select-String -Path $budgetFile -SimpleMatch "`"runId`":`"$runId`"" -Quiet) }
+if (-not $overranHere -and $Label -ne 'budget-check' -and (Test-Path $resources)) { $artifacts += $resources }
 
 # The blame collector writes Sequence_*.xml (the tests in the order they STARTED) into a GUID
 # directory under the results directory. When the host is killed for hanging, the last entries are
