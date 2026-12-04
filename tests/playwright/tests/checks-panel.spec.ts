@@ -1,9 +1,9 @@
 import type { Page } from '@playwright/test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, runCommand, textarea, fileEditor, cmEditor, cmContent, editorCloseBtn } from '../fixtures';
+import { e2eTmpdir } from '../fixtures/temp';
 
 /**
  * Checks (docs/features/checks.md): the daemon recognises a build typed in a terminal, keeps its outcome,
@@ -31,7 +31,7 @@ const BROKEN = 'class P\n{\n    static void Main() { int brokenLine = 1 }\n}\n';
 const FIXED = 'class P\n{\n    static void Main() { int brokenLine = 1; System.Console.WriteLine(brokenLine); }\n}\n';
 
 test.beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), 'beagle-checks-e2e-'));
+  root = mkdtempSync(join(e2eTmpdir(), 'beagle-checks-e2e-'));
   writeFileSync(join(root, 'checks-e2e.csproj'), PROJECT);
   writeFileSync(join(root, 'Program.cs'), BROKEN);
 });

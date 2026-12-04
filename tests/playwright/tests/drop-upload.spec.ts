@@ -29,6 +29,7 @@ import {
   checkSshFixture,
 } from '../fixtures';
 import { installDbSocketCapture } from '../fixtures/database-capability';
+import { e2eTmpdir } from '../fixtures/temp';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 const SSH_CONTAINER = 'beagleterm-ssh-fixture';
@@ -36,7 +37,7 @@ const docker = process.platform === 'win32' ? 'wsl docker' : 'docker';
 
 /** A small tree with a nested directory, an empty directory and a lone file beside it. */
 function seedLocalTree(): { root: string; folder: string; lone: string } {
-  const root = mkdtempSync(join(tmpdir(), 'beagle-drop-'));
+  const root = mkdtempSync(join(e2eTmpdir(), 'beagle-drop-'));
   const folder = join(root, 'proj');
   mkdirSync(join(folder, 'nested', 'deeper'), { recursive: true });
   mkdirSync(join(folder, 'empty'));

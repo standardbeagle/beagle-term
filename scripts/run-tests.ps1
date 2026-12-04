@@ -142,6 +142,19 @@ if ($env:BEAGLE_TEST_RESOURCES -ne 'off') {
     }
 }
 
+# --- temp root ---------------------------------------------------------------------------
+# Everything the test host puts in temp goes under one root for this run (scripts/run-temp.ps1),
+# removed in the `finally` at the end, pass or fail; roots of earlier runs that were killed are
+# swept here once their owner is gone. The test host reads BEAGLE_TEST_TEMP_ROOT (TestTemp.Root);
+# TEMP itself is left alone, because socket paths and daemon discovery are derived from it.
+. (Join-Path $PSScriptRoot 'run-temp.ps1')
+try { [void](Clear-StaleRunTempRoots) } catch { Write-Host "run-temp: sweep failed: $($_.Exception.Message)" -ForegroundColor Yellow }
+$runTemp = New-RunTempRoot $runId "tests-$Label"
+if ($runTemp) { $env:BEAGLE_TEST_TEMP_ROOT = $runTemp }
+
+# From here to the end the run owns $runTemp (the body is left at this indentation).
+try {
+
 # --- run ---------------------------------------------------------------------------------
 
 $artifacts = @()
@@ -617,3 +630,6 @@ Add-Content -Path $runsJournal -Value ($runRecord | ConvertTo-Json -Compress -De
 Remove-Item $sentinel -Force -ErrorAction SilentlyContinue
 
 exit $exit
+} finally {
+    if ($runTemp) { [void](Remove-RunTempRoot $runTemp) }
+}

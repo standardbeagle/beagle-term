@@ -1,10 +1,10 @@
 import type { Page } from '@playwright/test';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions } from '../fixtures';
 import { installGitSocketCapture } from '../fixtures/git-capability';
+import { e2eTmpdir } from '../fixtures/temp';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 
@@ -505,8 +505,8 @@ test('on an SSH host: the attach dialog, a named pipe, real downloads and silent
   // sit over the terminal this test types into.
   await closeAllSessions();
   // Everything downloaded lands in these, never in the user's Downloads folder.
-  const rowDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beagle-e2e-dl-'));
-  const trayDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beagle-e2e-dl-'));
+  const rowDir = fs.mkdtempSync(path.join(e2eTmpdir(), 'beagle-e2e-dl-'));
+  const trayDir = fs.mkdtempSync(path.join(e2eTmpdir(), 'beagle-e2e-dl-'));
   const context = await browser.newContext();
   const page = await context.newPage();
   await installGitSocketCapture(page);

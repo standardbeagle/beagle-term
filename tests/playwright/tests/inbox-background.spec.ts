@@ -1,10 +1,10 @@
 import { mkdirSync, writeFileSync, chmodSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, runCommand, closeDockedProcesses, desktopSidebar, isWindows, addDesktop, tabs } from '../fixtures/index';
+import { e2eTmpdir } from '../fixtures/temp';
 
 /**
  * An agent whose turn is over while work it started still runs is "working in background" in the
@@ -72,7 +72,7 @@ async function openLens(page: Page, id: 'inbox' | 'sessions'): Promise<void> {
 
 test('an agent waiting on its own background work is working in background, and finished only when the work ends', async ({ localPage: page }) => {
   test.setTimeout(180_000);
-  const base = join(tmpdir(), `beagle-inbox-bg-${randomUUID().slice(0, 8)}`);
+  const base = join(e2eTmpdir(), `beagle-inbox-bg-${randomUUID().slice(0, 8)}`);
   const { exe, release } = makeFake(base);
 
   // A second desktop to look away to later (made now, while the desktop tabs are on screen).

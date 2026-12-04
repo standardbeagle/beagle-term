@@ -1,6 +1,5 @@
 import type { Page } from '@playwright/test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, expect } from '../fixtures/shared';
 import {
@@ -14,6 +13,7 @@ import {
   cmEditor,
   cmContent,
 } from '../fixtures';
+import { e2eTmpdir } from '../fixtures/temp';
 
 /**
  * The editor never saves over a file it did not read (B04), and never saves to a different file
@@ -37,7 +37,7 @@ const modifiedIndicator = (page: Page) => page.locator(`${active}.file-editor .m
 let root: string;
 
 test.beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), 'beagle-editor-safety-'));
+  root = mkdtempSync(join(e2eTmpdir(), 'beagle-editor-safety-'));
 });
 
 test.afterAll(() => {

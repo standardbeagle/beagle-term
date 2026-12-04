@@ -1,6 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync, writeFileSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   gotoApp,
@@ -9,6 +8,7 @@ import {
   checkWslFixture,
   getDefaultWslDistro,
 } from "../fixtures";
+import { e2eTmpdir } from '../fixtures/temp';
 
 /**
  * PTY throughput benchmark: what a flood of terminal output costs the page.
@@ -69,7 +69,7 @@ const toWsl = (p: string) => p.replace(/^([A-Za-z]):/, (_, d: string) => `/mnt/$
  * drawing, and plain ASCII. Deterministic, so every run parses the same bytes.
  */
 function buildFixture(): Fixture {
-  const dir = join(tmpdir(), "beagle-perf-pty").replace(/\\/g, "/");
+  const dir = join(e2eTmpdir(), "beagle-perf-pty").replace(/\\/g, "/");
   mkdirSync(dir, { recursive: true });
   const target = FLOOD_MB * 1024 * 1024;
   const parts: string[] = [];

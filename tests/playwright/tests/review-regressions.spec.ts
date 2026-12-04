@@ -2,13 +2,13 @@ import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   addDesktop, checkSshFixture, cmContent, desktopSidebar, editorCloseBtn,
   editorSaveBtn, executionOutput, fileEditor, resetAppState, runCommand, tabs,
   textarea, xtermContainer,
 } from '../fixtures';
+import { e2eTmpdir } from '../fixtures/temp';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 const psQuote = (value: string) => `'${value.replace(/'/g, "''")}'`;
@@ -77,7 +77,7 @@ for (const host of ['local', 'SSH'] as const) {
 }
 
 test('local: editor saves to its original owner after a same-desktop foreground switch', async ({ localPage: page }) => {
-  const root = mkdtempSync(join(tmpdir(), 'beagle-review-editor-'));
+  const root = mkdtempSync(join(e2eTmpdir(), 'beagle-review-editor-'));
   const ownerDir = join(root, 'owner');
   const otherDir = join(root, 'other');
   mkdirSync(ownerDir);
@@ -162,7 +162,7 @@ async function transfer(page: Page, operation: 'upload' | 'download', fileName: 
 
 test('SSH: single-file upload and download preserve every binary byte', async ({ localPage: page }) => {
   test.skip(!await checkSshFixture(), 'SSH fixture beagle-test-ssh (port 2232) unavailable');
-  const root = mkdtempSync(join(tmpdir(), 'beagle-review-bytes-'));
+  const root = mkdtempSync(join(e2eTmpdir(), 'beagle-review-bytes-'));
   const fileName = `review-${randomUUID()}.bin`;
   const source = join(root, fileName);
   const remotePath = `/tmp/${fileName}`;

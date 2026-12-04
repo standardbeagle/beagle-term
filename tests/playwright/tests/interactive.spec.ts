@@ -1,6 +1,5 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import os from 'os';
 import path from 'path';
 import {
   gotoAppWithConnection, resetAppState,
@@ -8,6 +7,7 @@ import {
   getDefaultWslDistro, wslCommand, checkWslFixture, checkWorkspaceServer, focusXterm,
   isWindows, readXtermContent, localBashUnavailable,
 } from '../fixtures';
+import { e2eTmpdir } from '../fixtures/temp';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -97,7 +97,7 @@ test.describe('vim (via /x PTY)', () => {
   test('vim basic edit/save workflow', async ({ localPage: page }) => {
     test.skip(!(await isCommandAvailable('vim')), 'vim not installed');
 
-    const testFile = path.join(os.tmpdir(), `beagle-test-${Date.now()}.txt`).replace(/\\/g, '/');
+    const testFile = path.join(e2eTmpdir(), `beagle-test-${Date.now()}.txt`).replace(/\\/g, '/');
     const testContent = 'Hello from BeagleTerm E2E test';
 
     await textarea(page).fill(`/x vim ${testFile}`);
@@ -136,7 +136,7 @@ test.describe('vim (via /x PTY)', () => {
   test('nano basic edit/save workflow', async ({ localPage: page }) => {
     test.skip(!(await isCommandAvailable('nano')), 'nano not installed');
 
-    const testFile = path.join(os.tmpdir(), `beagle-nano-test-${Date.now()}.txt`).replace(/\\/g, '/');
+    const testFile = path.join(e2eTmpdir(), `beagle-nano-test-${Date.now()}.txt`).replace(/\\/g, '/');
     const testContent = 'Nano test content';
 
     await textarea(page).fill(`/x nano ${testFile}`);

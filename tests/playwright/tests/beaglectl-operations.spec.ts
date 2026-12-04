@@ -13,6 +13,7 @@ import {
   getDefaultWslDistro,
   isWindows,
 } from '../fixtures';
+import { e2eTmpdir } from '../fixtures/temp';
 
 /**
  * `beaglectl op` — operate work through the session-server daemon with the GUI out of the picture.
@@ -47,7 +48,7 @@ test.describe.configure({ mode: 'serial' });
 test.describe('beaglectl op: local daemon', () => {
   test.beforeAll(async ({ localPage }) => {
     void localPage; // the fixture brings the e2e instance's local daemon up
-    const dir = mkdtempSync(join(tmpdir(), 'beaglectl-e2e-'));
+    const dir = mkdtempSync(join(e2eTmpdir(), 'beaglectl-e2e-'));
     beaglectl = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
     try {
       execFileSync('go', ['build', '-o', beaglectl, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
@@ -110,7 +111,7 @@ test.describe('beaglectl op: local daemon', () => {
   });
 
   test('--cwd starts the command where asked', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'beaglectl-cwd-'));
+    const dir = mkdtempSync(join(e2eTmpdir(), 'beaglectl-cwd-'));
     const r = run(['op', 'start', '--wait', '--timeout', '60', '--cwd', dir, '--', 'pwsh', '-NoProfile', '-Command',
       '(Get-Location).Path']);
 

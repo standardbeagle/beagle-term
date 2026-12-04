@@ -22,7 +22,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   closeAllSessions,
@@ -35,6 +34,7 @@ import {
   desktopSidebar,
 } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
+import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
@@ -63,7 +63,7 @@ test.describe('desktop-level PTY tile', () => {
 
   test('/tile creates a live tile that survives reload and is stopped by desktop shutdown', async ({ browser }) => {
     const token = randomUUID().slice(0, 8);
-    const dir = mkdtempSync(join(tmpdir(), 'beagle-tile-'));
+    const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-tile-'));
     const pidPath = join(dir, 'tile.pid');
     const script = `[IO.File]::WriteAllText(${psQuote(pidPath)}, [string]$PID); Write-Output 'tile-ready-${token}'`;
     const encoded = Buffer.from(script, 'utf16le').toString('base64');
