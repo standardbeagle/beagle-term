@@ -115,6 +115,12 @@ export interface SpawnClaim {
   granted: boolean;
   /** What the user typed into the command input after submitting, for the program to receive. */
   typeahead: string;
+  /**
+   * Takes whatever the user has typed into the command input since the submit — call it again
+   * when the terminal actually gets the keyboard, which can be after the claim: the block can
+   * mount before its xterm accepts focus, and the keys typed meanwhile still go to the input.
+   */
+  takeTypeahead(): string;
 }
 
 export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
@@ -455,7 +461,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
      * submit is handed over: in a real terminal it would have been the program's input.
      */
     claimSpawn(el: Element, opts: { spawned?: boolean } = {}): SpawnClaim {
-      const none = { granted: false, typeahead: '' };
+      const none: SpawnClaim = { granted: false, typeahead: '', takeTypeahead: () => '' };
       const doc = deps.doc();
       if (!doc) return none;
       const intent = spawnIntent;
@@ -468,7 +474,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
         const block = el.closest('[data-execution-id]');
         const active = doc.activeElement;
         const here = (!!block && !!active && block.contains(active)) || lost(active, doc);
-        return here && !modalOf(active) ? { granted: true, typeahead: '' } : none;
+        return here && !modalOf(active) ? { granted: true, typeahead: '', takeTypeahead: () => '' } : none;
       }
       if (deps.now() - intent.at > SPAWN_INTENT_MS) {
         spawnIntent = null;
@@ -480,14 +486,19 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       if (modalOf(active)) return none;
       const stayed = active === intent.origin || el.contains(active) || lost(active, doc);
       if (!stayed) return none;
-      let text = '';
       const origin = intent.origin;
-      if (active === origin && (origin instanceof HTMLTextAreaElement || origin instanceof HTMLInputElement) && origin.value) {
-        text = origin.value;
+      // The input's text since the submit, taken only while the keyboard is still there or has
+      // just left it for this terminal — never from an input the user has gone back to type in.
+      const takeTypeahead = (): string => {
+        if (!(origin instanceof HTMLTextAreaElement || origin instanceof HTMLInputElement) || !origin.value) return '';
+        const now = doc.activeElement;
+        if (now !== origin && !el.contains(now) && !lost(now, doc)) return '';
+        const text = origin.value;
         origin.value = '';
         origin.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-      return { granted: true, typeahead: text };
+        return text;
+      };
+      return { granted: true, typeahead: takeTypeahead(), takeTypeahead };
     },
 
     /**

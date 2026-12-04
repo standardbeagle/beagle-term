@@ -240,11 +240,32 @@ describe('rule b: a terminal the user started', () => {
     d1.input.value = ':q';
     const b = block(d1.out, 'e1');
     const claim = store.claimSpawn(b.container, { spawned: true });
-    expect(claim).toEqual({ granted: true, typeahead: ':q' });
+    expect(claim).toMatchObject({ granted: true, typeahead: ':q' });
     expect(d1.input.value).toBe('');
     // Once: the next block on that desktop has no submit behind it.
     const other = block(d1.out, 'e2');
     expect(store.claimSpawn(other.container).granted).toBe(false);
+  });
+
+  it('keys typed after the claim, before the terminal took focus, follow it when it does', () => {
+    const store = createCenterFocus();
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    const b = block(d1.out, 'e1');
+    const claim = store.claimSpawn(b.container, { spawned: true });
+    expect(claim).toMatchObject({ granted: true, typeahead: '' });
+    // The xterm did not take focus yet: the user goes on typing into the input.
+    d1.input.value = 'vim-cmd';
+    b.helper.focus();
+    expect(claim.takeTypeahead()).toBe('vim-cmd');
+    expect(d1.input.value).toBe('');
+    // Never from an input the user has gone back to type in.
+    d1.input.focus();
+    d1.input.value = 'my own';
+    el('input', { type: 'text' }, document.body).focus();
+    expect(claim.takeTypeahead()).toBe('');
+    expect(d1.input.value).toBe('my own');
   });
 
   it('is refused when the user moved on since the submit, or the desktop is not on screen', () => {

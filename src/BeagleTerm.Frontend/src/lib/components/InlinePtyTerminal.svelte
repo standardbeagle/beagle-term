@@ -741,6 +741,8 @@
 
     /** Keys the focus owner held while this terminal was on its way (center-focus typeahead). */
     let unregisterTypeSink: (() => void) | null = null;
+    /** Waiting for the terminal's first focus to move the input's typed-ahead text into it. */
+    let stopTypeaheadWatch: (() => void) | null = null;
 
     const teardown = () => {
       destroyed = true;
@@ -774,6 +776,8 @@
       outputFlow = null;
       unregisterTypeSink?.();
       unregisterTypeSink = null;
+      stopTypeaheadWatch?.();
+      stopTypeaheadWatch = null;
       unsubProcessSpawned?.();
       unsubProcessExited?.();
       unsubProcessError?.();
@@ -1328,6 +1332,18 @@
           onFocus?.();
           // What the user typed into the command input after submitting was meant for this program.
           if (claim.typeahead) pty.terminal.input(claim.typeahead, true);
+          // The xterm may not take focus yet (the block mounts before it is laid out); keys typed
+          // until it does still land in the input. Move them when the terminal gets the keyboard.
+          if (containerRef && !containerRef.contains(document.activeElement)) {
+            const host = containerRef;
+            const onFirstFocus = () => {
+              host.removeEventListener('focusin', onFirstFocus);
+              const more = claim.takeTypeahead();
+              if (more && !exited) pty?.terminal.input(more, true);
+            };
+            host.addEventListener('focusin', onFirstFocus);
+            stopTypeaheadWatch = () => host.removeEventListener('focusin', onFirstFocus);
+          }
         }
       }
     }
