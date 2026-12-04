@@ -91,6 +91,16 @@ jobs:
       - name: Build session server
         run: dotnet build src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj -c Debug -o src/BeagleTerm/bin/Debug/net10.0/
 
+      # Samples the runner's load for the whole test step (scripts/test-resources.ps1), so a perf
+      # budget overrun can be told apart from a busy runner. Never in the tests' way.
+      - name: Start resource sampler
+        shell: pwsh
+        run: |
+          $id = "gh-${{ github.run_id }}-test"
+          "BEAGLE_TEST_RUN_ID=$id" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force test-results/runs | Out-Null
+          Start-Process pwsh -ArgumentList '-NoProfile','-File','scripts/test-resources.ps1','-RunId',$id,'-RootAncestorName','Runner.Worker','-StopFile',"$env:RUNNER_TEMP/stop-sampler" -WindowStyle Hidden
+
       - name: Run tests
         run: >
           dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
@@ -106,7 +116,9 @@ jobs:
       - name: Perf budget overruns
         if: always()
         shell: pwsh
-        run: pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
+        run: |
+          New-Item -ItemType File -Force "$env:RUNNER_TEMP/stop-sampler" | Out-Null
+          pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
 
       - name: Upload test results
         if: always()
