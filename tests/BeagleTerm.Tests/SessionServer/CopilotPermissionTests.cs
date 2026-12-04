@@ -6,6 +6,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using GitHub.Copilot.SDK;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 // Not BeagleTerm.Tests.Copilot / .Acp: those namespaces are excluded from the fast gate, and
 // nothing here needs the SDK's CLI — the callbacks are driven directly.
@@ -21,7 +22,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class CopilotPermissionTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private sealed class Wire : IAsyncDisposable
     {
@@ -324,15 +325,15 @@ public sealed class AgentPermissionPromptsTests
         var prompts = new AgentPermissionPrompts();
         var (_, first) = prompts.Open("write", null, null);
         Assert.Equal(1, prompts.ReleaseAll(final: false));
-        Assert.Equal(AgentPermissionDecision.Released, await first.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(AgentPermissionDecision.Released, await first.WaitAsync(TestTimeouts.Hang));
 
         var (_, afterAbort) = prompts.Open("write", null, null);
         Assert.False(afterAbort.IsCompleted, "a non-final release must let the next turn ask");
 
         prompts.ReleaseAll();
-        Assert.Equal(AgentPermissionDecision.Released, await afterAbort.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(AgentPermissionDecision.Released, await afterAbort.WaitAsync(TestTimeouts.Hang));
         var (_, late) = prompts.Open("write", null, null);
-        Assert.Equal(AgentPermissionDecision.Released, await late.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(AgentPermissionDecision.Released, await late.WaitAsync(TestTimeouts.Hang));
     }
 
     [Fact]

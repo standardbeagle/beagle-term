@@ -19,6 +19,7 @@ vi.mock('$lib/stores/messages', () => ({
 
 import { mount, unmount, tick } from 'svelte';
 import GitBlameWidget from './GitBlameWidget.svelte';
+import { HANG_MS } from '../../../test-setup/test-timeouts';
 
 if (typeof globalThis.ResizeObserver === 'undefined') {
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
@@ -34,7 +35,7 @@ afterEach(async () => {
 });
 
 /** Bounded poll: a render that never comes fails the test with what it was waiting for. */
-async function waitFor(cond: () => boolean, what: string, ms = 2000) {
+async function waitFor(cond: () => boolean, what: string, ms = HANG_MS) {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);

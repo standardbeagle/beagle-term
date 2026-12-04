@@ -269,7 +269,7 @@ public class SmProcessHandlerTests : IAsyncLifetime
         // Wait for sm:complete notification to flow through the bridge forwarding
         await EventWaiters.WaitForConditionAsync(
             () => FindMessage("sm:complete") is not null,
-            timeout: TimeSpan.FromSeconds(15),
+            timeout: TestTimeouts.Hang,
             description: "sm:complete notification after sm:exec");
 
         Assert.NotNull(FindMessage("sm:complete"));
@@ -745,7 +745,7 @@ public class SmProcessHandlerTests : IAsyncLifetime
         // via the bridge. The SmHandler's WireNotificationForwarding picks them up.
         await EventWaiters.WaitForConditionAsync(
             () => GetMessages().Any(m => m.Type == "sm:complete"),
-            timeout: TimeSpan.FromSeconds(15),
+            timeout: TestTimeouts.Hang,
             description: "sm:complete forwarded from bridge to frontend transport");
 
         var allMessages = GetMessages();
@@ -1028,7 +1028,7 @@ public class SmProcessHandlerTests : IAsyncLifetime
         // Allow the fire-and-forget Task.Run to complete
         await EventWaiters.WaitForConditionAsync(
             () => resolver.TriggerReconnectCalled,
-            timeout: TimeSpan.FromSeconds(5),
+            timeout: TestTimeouts.Hang,
             description: "TriggerReconnect to be called");
 
         Assert.True(resolver.TriggerReconnectCalled);

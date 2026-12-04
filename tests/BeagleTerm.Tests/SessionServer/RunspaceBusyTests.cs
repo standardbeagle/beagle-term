@@ -3,6 +3,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Integration;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -73,7 +74,7 @@ public class RunspaceBusyTests : IAsyncLifetime
         Assert.Contains("busy", response.Error!.Message, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("concurrently", response.Error.Message, StringComparison.OrdinalIgnoreCase);
 
-        await done.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await done.Task.WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]
@@ -103,8 +104,8 @@ public class RunspaceBusyTests : IAsyncLifetime
         Assert.False(exec.IsError, exec.Error?.Message);
         secondId = exec.Result!.Value.GetProperty("executionId").GetString();
 
-        await first.Task.WaitAsync(TimeSpan.FromSeconds(20));
-        var complete = await second.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await first.Task.WaitAsync(TestTimeouts.Hang);
+        var complete = await second.Task.WaitAsync(TestTimeouts.Hang);
 
         Assert.Empty(errors);
         Assert.Equal(0, complete.GetProperty("exitCode").GetInt32());
@@ -127,6 +128,6 @@ public class RunspaceBusyTests : IAsyncLifetime
 
         Assert.False(response.IsError, response.Error?.Message);
         Assert.True(response.Result!.Value.TryGetProperty("recommendPty", out _));
-        await done.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await done.Task.WaitAsync(TestTimeouts.Hang);
     }
 }

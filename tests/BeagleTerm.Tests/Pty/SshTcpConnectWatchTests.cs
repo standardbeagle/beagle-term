@@ -7,6 +7,7 @@ using Microsoft.Extensions.Time.Testing;
 using Tmds.Ssh;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -150,10 +151,10 @@ public sealed class SshTcpConnectWatchTests(ITestOutputHelper output)
             },
             watch, "192.0.2.1:22", "testuser@192.0.2.1", CancellationToken.None);
 
-        await dialled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await dialled.Task.WaitAsync(TestTimeouts.Hang);
         clock.Advance(TimeSpan.FromMilliseconds(WorkspaceConnection.SshTcpConnectTimeoutMs));
 
-        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => connect.WaitAsync(TimeSpan.FromSeconds(10)));
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => connect.WaitAsync(TestTimeouts.Hang));
         Assert.Equal(ConnectionFailureReason.HostUnreachable, ex.Reason);
         Assert.Equal("ssh:connect", ex.Stage);
         Assert.Contains("not responding", ex.Detail);
@@ -180,10 +181,10 @@ public sealed class SshTcpConnectWatchTests(ITestOutputHelper output)
             },
             watch, "h:22", "h", caller.Token);
 
-        await dialled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await dialled.Task.WaitAsync(TestTimeouts.Hang);
         caller.Cancel();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connect.WaitAsync(TimeSpan.FromSeconds(10)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connect.WaitAsync(TestTimeouts.Hang));
         Assert.False(watch.HasExpired);
     }
 
@@ -221,17 +222,17 @@ public sealed class SshTcpConnectWatchTests(ITestOutputHelper output)
 
         using var watch = new SshTcpConnectWatch(TimeSpan.FromMinutes(1));
         using var client = new SshClient(new SshClientSettings($"testuser@127.0.0.1:{port}"), watch);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = TestTimeouts.HangToken();
         var connect = client.ConnectAsync(cts.Token);
 
-        await watch.TcpConnectReturned.WaitAsync(TimeSpan.FromSeconds(20));
+        await watch.TcpConnectReturned.WaitAsync(TestTimeouts.Hang);
         Assert.Equal(1, watch.ConnectAttempts);
         Assert.False(watch.HasExpired);
         Assert.False(connect.IsCompleted, "the silent server never sent a banner; the handshake must still be pending");
 
         cts.Cancel();
-        await Record.ExceptionAsync(() => connect.WaitAsync(TimeSpan.FromSeconds(10)));
-        (await accepted.WaitAsync(TimeSpan.FromSeconds(5))).Dispose();
+        await Record.ExceptionAsync(() => connect.WaitAsync(TestTimeouts.Hang));
+        (await accepted.WaitAsync(TestTimeouts.Hang)).Dispose();
     }
 
     [Fact]
@@ -251,17 +252,17 @@ public sealed class SshTcpConnectWatchTests(ITestOutputHelper output)
 
         using var watch = new SshTcpConnectWatch(TimeSpan.FromMinutes(1));
         using var client = new SshClient(new SshClientSettings($"testuser@127.0.0.1:{port}"), watch);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = TestTimeouts.HangToken();
 
         var ex = await Record.ExceptionAsync(() =>
             WorkspaceConnection.ConnectWithinTcpBudgetAsync(client.ConnectAsync, watch,
-                $"127.0.0.1:{port}", "127.0.0.1", cts.Token).WaitAsync(TimeSpan.FromSeconds(20)));
+                $"127.0.0.1:{port}", "127.0.0.1", cts.Token).WaitAsync(TestTimeouts.Hang));
 
         Assert.NotNull(ex);
         Assert.IsNotType<ConnectionFailedException>(ex);
-        Assert.False(cts.IsCancellationRequested, "the reset must fail the connect, not the 30s guard");
+        Assert.False(cts.IsCancellationRequested, "the reset must fail the connect, not the hang guard");
         Assert.False(watch.HasExpired);
-        await reset.WaitAsync(TimeSpan.FromSeconds(5));
+        await reset.WaitAsync(TestTimeouts.Hang);
     }
 
     [SkippableFact]
@@ -272,12 +273,12 @@ public sealed class SshTcpConnectWatchTests(ITestOutputHelper output)
         const int budgetMs = 400;
         using var watch = new SshTcpConnectWatch(TimeSpan.FromMilliseconds(budgetMs));
         using var client = new SshClient(new SshClientSettings("testuser@192.0.2.1:22"), watch);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = TestTimeouts.HangToken();
         var sw = Stopwatch.StartNew();
 
         var ex = await Record.ExceptionAsync(() =>
             WorkspaceConnection.ConnectWithinTcpBudgetAsync(client.ConnectAsync, watch,
-                "192.0.2.1:22", "testuser@192.0.2.1", cts.Token).WaitAsync(TimeSpan.FromSeconds(40)));
+                "192.0.2.1:22", "testuser@192.0.2.1", cts.Token).WaitAsync(TestTimeouts.Hang));
         sw.Stop();
 
         // A machine with no route at all rejects TEST-NET-1 locally and at once; that host is not

@@ -1,6 +1,7 @@
 using BeagleTerm.Pty;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -79,7 +80,7 @@ public sealed class PtySessionDetachReapTests : IDisposable
         Assert.NotNull(task);
         // After Detach the read CTS is cancelled, so the drain tail returns promptly. Bound it so a
         // regression (falling through to fire Exited / awaiting the exit TCS) can't hang the suite.
-        await task!.WaitAsync(TimeSpan.FromSeconds(5));
+        await task!.WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]

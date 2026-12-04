@@ -4,6 +4,7 @@ using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 // Same namespace as FileRpcHandlerTests: in the fast gate (see the note there).
 namespace BeagleTerm.Tests.RpcValidation;
@@ -24,7 +25,7 @@ namespace BeagleTerm.Tests.RpcValidation;
 /// </summary>
 public sealed class FileEditSafetyTests : IDisposable
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"beagle-file-edit-{Guid.NewGuid():N}");
 
     public FileEditSafetyTests() => Directory.CreateDirectory(_root);

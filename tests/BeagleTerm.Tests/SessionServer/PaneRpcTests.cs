@@ -6,6 +6,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Panes;
 
@@ -136,7 +137,7 @@ public class PaneRpcTests
     /// <summary>Notifications are written without being awaited; give the write a moment to land.</summary>
     private static async Task<JsonElement> NotificationAsync(Peer p, string method)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (true)
         {
             var hit = Frames(p).FirstOrDefault(f => f.TryGetProperty("method", out var m) && m.GetString() == method);

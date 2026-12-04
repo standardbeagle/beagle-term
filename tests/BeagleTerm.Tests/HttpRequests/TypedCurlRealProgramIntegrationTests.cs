@@ -6,6 +6,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Integration;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.HttpRequests;
 
@@ -27,7 +28,7 @@ public sealed class TypedCurlRealProgramIntegrationTests
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         var userAgent = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var stop = TestTimeouts.HangToken();
         _ = Task.Run(async () =>
         {
             using var socket = await listener.AcceptTcpClientAsync(stop.Token);
@@ -64,9 +65,9 @@ public sealed class TypedCurlRealProgramIntegrationTests
             var resp = await bridge.SendRequestAsync("sm.exec", new { command = $"curl -s http://127.0.0.1:{port}/probe", bashMode = true });
             Assert.False(resp.IsError, resp.Error?.Message);
 
-            var ua = await userAgent.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            var ua = await userAgent.Task.WaitAsync(TestTimeouts.Hang);
             Assert.StartsWith("curl/", ua);
-            await complete.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            await complete.Task.WaitAsync(TestTimeouts.Hang);
             Assert.DoesNotContain(methods, m => m.Contains("httpRequest", StringComparison.Ordinal));
         }
         finally

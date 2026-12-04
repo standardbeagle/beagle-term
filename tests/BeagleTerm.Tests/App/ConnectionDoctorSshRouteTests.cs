@@ -60,7 +60,7 @@ public sealed class ConnectionDoctorSshRouteTests : IDisposable
         var target = new WorkspaceTransportConfig { Hostname = "doctor-fixture", Port = port, Username = "nobody" };
 
         var ex = await Assert.ThrowsAnyAsync<Exception>(
-            () => ConnectionDoctor.ConnectSshAsync(target, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
+            () => ConnectionDoctor.ConnectSshAsync(target, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
 
         // Reached the network at the config's host — not a DNS failure for "doctor-fixture" (what
         // the doctor's own user@host:port settings produced), and not the wrong Host-block name.
@@ -106,7 +106,7 @@ public sealed class ConnectionDoctorSshRouteTests : IDisposable
             TransportConfig.Parse(uriNamesPort ? $"workspace://nobody@port-fixture:{uriPort}" : "workspace://nobody@port-fixture"));
 
         var ex = await Assert.ThrowsAnyAsync<Exception>(
-            () => ConnectionDoctor.ConnectSshAsync(target, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
+            () => ConnectionDoctor.ConnectSshAsync(target, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
 
         var (host, attemptedPort) = Attempted(ex);
         Assert.Equal("127.0.0.1", host);

@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer.Capabilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Capabilities;
 
@@ -33,14 +34,14 @@ public class FileTreeLateResultTests
             await Assert.ThrowsAsync<OperationCanceledException>(() =>
                 handler.RunNativeAsync(CancellationToken.None, _ =>
                 {
-                    release.Wait(TimeSpan.FromSeconds(30));
+                    release.Wait(TestTimeouts.Hang);
                     Interlocked.Exchange(ref produced, 1);
                     return late;
-                }).WaitAsync(TimeSpan.FromSeconds(10)));
+                }).WaitAsync(TestTimeouts.Hang));
 
             Assert.Equal(0, late.Disposals);
             release.Set();
-            await handler.WaitForInFlightAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await handler.WaitForInFlightAsync().WaitAsync(TestTimeouts.Hang);
             if (Volatile.Read(ref produced) == 0) continue;
 
             // The continuation runs just after the work task completes; poll with a bound.
@@ -60,8 +61,8 @@ public class FileTreeLateResultTests
         var value = new Tracked();
 
         var result = await handler.RunNativeAsync(CancellationToken.None, _ => value)
-            .WaitAsync(TimeSpan.FromSeconds(10));
-        await handler.WaitForInFlightAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            .WaitAsync(TestTimeouts.Hang);
+        await handler.WaitForInFlightAsync().WaitAsync(TestTimeouts.Hang);
 
         Assert.Same(value, result);
         Assert.Equal(0, value.Disposals);

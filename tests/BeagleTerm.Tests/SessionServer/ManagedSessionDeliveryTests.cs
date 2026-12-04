@@ -5,6 +5,7 @@ using System.Threading.Channels;
 using BeagleTerm.SessionServer;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -157,12 +158,12 @@ public class ManagedSessionDeliveryTests
     private static ManagedSession NewSession(FakePtyConnection pty)
         => new("sess-1", "test", "bash", "/tmp", pty);
 
-    private static async Task PollAsync(Func<bool> cond, int timeoutMs = 5000)
+    private static async Task PollAsync(Func<bool> cond)
     {
         var sw = Stopwatch.StartNew();
         while (!cond())
         {
-            if (sw.ElapsedMilliseconds > timeoutMs)
+            if (sw.Elapsed > TestTimeouts.Hang)
                 throw new TimeoutException("condition not met in time");
             await Task.Delay(10);
         }
@@ -372,7 +373,7 @@ public class ManagedSessionDeliveryTests
             await session.ReplayBufferedOutputAsync();
 
             await feeder;
-            await PollAsync(() => string.Concat(DecodeOutputs(sink)).Count(c => c == ']') >= total, 8000);
+            await PollAsync(() => string.Concat(DecodeOutputs(sink)).Count(c => c == ']') >= total);
 
             // Reconstruct the ordered index sequence delivered and assert 0,1,2,...,total-1.
             var outputs = DecodeOutputs(sink);

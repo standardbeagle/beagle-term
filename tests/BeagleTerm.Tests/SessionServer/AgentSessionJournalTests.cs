@@ -1,6 +1,7 @@
 using System.Text;
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -341,7 +342,7 @@ public class AgentSessionJournalTests
             await using var store = new TranscriptStore(root);
             var journal = new AgentSessionJournal("acp", store);
             journal.Register("s1", "client-a", null, null);
-            await store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await store.FlushAsync().WaitAsync(TestTimeouts.Hang);
 
             // A non-empty directory where the transcript file was: File.Delete refuses it on
             // every platform, which an open handle does not (Unix unlinks an open file).
@@ -351,11 +352,11 @@ public class AgentSessionJournalTests
             File.WriteAllText(Path.Combine(file, "blocker"), "");
 
             await Assert.ThrowsAnyAsync<Exception>(
-                () => journal.ForgetAsync("s1").WaitAsync(TimeSpan.FromSeconds(10)));
+                () => journal.ForgetAsync("s1").WaitAsync(TestTimeouts.Hang));
             Assert.True(journal.TryGet("s1", out _));
 
             Directory.Delete(file, recursive: true);
-            Assert.True(await journal.ForgetAsync("s1").WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.True(await journal.ForgetAsync("s1").WaitAsync(TestTimeouts.Hang));
             Assert.False(journal.TryGet("s1", out _));
 
             // The failed delete is also remembered for the next flush; consume it so disposal is clean.

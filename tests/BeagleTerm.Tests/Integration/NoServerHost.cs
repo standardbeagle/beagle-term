@@ -3,6 +3,7 @@ using BeagleTerm.Utilities;
 using Tmds.Ssh;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -116,13 +117,13 @@ internal static class NoServerHost
 
     private static async Task<string> RunAsync(WorkspaceTransportConfig config, string command)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = TestTimeouts.HangToken();
         using var connection = new WorkspaceConnection(config);
         using var client = await connection.CreateSshClientForTestAsync(cts.Token);
         await client.ConnectAsync(cts.Token);
         using var process = await client.ExecuteAsync(command, cancellationToken: cts.Token);
         var (stdout, _) = await process.ReadToEndAsStringAsync(readStdout: true, readStderr: false, cts.Token)
-            .AsTask().WaitAsync(TimeSpan.FromSeconds(30));
+            .AsTask().WaitAsync(TestTimeouts.Hang);
         return stdout;
     }
 }

@@ -3,6 +3,7 @@ using BeagleTerm.PowerShell.Secrets;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.SessionServer.Secrets;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Secrets;
 
@@ -112,7 +113,7 @@ public sealed class GetBeagleSecretTests : IDisposable
         var objects = new List<ObjectData>();
         var errors = new List<string>();
         await _host.ExecuteAsync(command, b => text.Append(b.Content), objects.Add, errors.Add)
-            .WaitAsync(TimeSpan.FromSeconds(60));
+            .WaitAsync(TestTimeouts.Hang);
         return (text.ToString(), objects, errors);
     }
 

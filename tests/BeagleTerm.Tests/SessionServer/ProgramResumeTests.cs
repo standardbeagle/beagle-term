@@ -6,6 +6,7 @@ using BeagleTerm.Sessions;
 using Microsoft.Extensions.Time.Testing;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -532,7 +533,7 @@ public class ProgramResumeTests
 
     private static async Task<ResumeCommand?> WaitForCommand(ManagedProcess proc)
     {
-        for (var i = 0; i < 500 && proc.ResumeCommandForTest is null; i++) await Task.Delay(10);
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until && proc.ResumeCommandForTest is null;) await Task.Delay(10);
         return proc.ResumeCommandForTest;
     }
 

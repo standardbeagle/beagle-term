@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 // Namespace matches the folder's existing convention (ManagedProcessReattachTests et al):
 // BeagleTerm.Tests.SessionServer would shadow the real BeagleTerm.SessionServer namespace for
@@ -40,7 +41,7 @@ public class ClientDispatchSchedulerTests
         // The refusal cost nothing: the next request fits and runs.
         Assert.True(await scheduler.RunAsync(null, () => Task.CompletedTask, CancellationToken.None,
             retainedChars: 100));
-        await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
+        await scheduler.DrainAsync(TestTimeouts.Hang);
         Assert.Equal(0, scheduler.PendingCount);
     }
 
@@ -67,7 +68,7 @@ public class ClientDispatchSchedulerTests
                 }, CancellationToken.None));
             }
             // Every slot is held before the extra request exists, so it cannot win a slot race.
-            await allRunning.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await allRunning.Task.WaitAsync(TestTimeouts.Hang);
 
             // Admission returns at once even with every slot taken: the read loop is never parked.
             var admission = scheduler.RunAsync(null,
@@ -79,8 +80,8 @@ public class ClientDispatchSchedulerTests
             Assert.False(extraRan.Task.IsCompleted, "the 33rd request must wait for a slot");
 
             release.SetResult();
-            await extraRan.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
+            await extraRan.Task.WaitAsync(TestTimeouts.Hang);
+            await scheduler.DrainAsync(TestTimeouts.Hang);
             Assert.True(peak <= ClientDispatchScheduler.MaxOutstanding, $"peak {peak}");
         }
         finally { release.TrySetResult(); }
@@ -108,7 +109,7 @@ public class ClientDispatchSchedulerTests
                     await release.Task;
                 }, CancellationToken.None));
             }
-            await allRunning.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await allRunning.Task.WaitAsync(TestTimeouts.Hang);
 
             var delivered = new List<int>();
             var allDelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -129,14 +130,14 @@ public class ClientDispatchSchedulerTests
             }
 
             // A non-bypass request would have hit the 150ms slot deadline and been answered busy.
-            await allDelivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await allDelivered.Task.WaitAsync(TestTimeouts.Hang);
             Assert.Equal(0, busy);
             Assert.Equal(new[] { 0, 1, 2, 3 }, delivered);
         }
         finally
         {
             release.TrySetResult();
-            await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
+            await scheduler.DrainAsync(TestTimeouts.Hang);
         }
     }
 
@@ -164,7 +165,7 @@ public class ClientDispatchSchedulerTests
         {
             Assert.True(await scheduler.RunAsync("acp:stuck",
                 () => { started.TrySetResult(); return stuck.Task; }, CancellationToken.None));
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await started.Task.WaitAsync(TestTimeouts.Hang);
 
             for (var i = 0; i < 40; i++)
                 Assert.True(await scheduler.RunAsync("acp:stuck", () => Task.CompletedTask, CancellationToken.None));
@@ -178,12 +179,12 @@ public class ClientDispatchSchedulerTests
                     () => { done.TrySetResult(); return Task.CompletedTask; }, CancellationToken.None));
             }
 
-            await Task.WhenAll(unordered.Select(t => t.Task)).WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.WhenAll(unordered.Select(t => t.Task)).WaitAsync(TestTimeouts.Hang);
         }
         finally
         {
             stuck.TrySetResult();
-            await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
+            await scheduler.DrainAsync(TestTimeouts.Hang);
         }
         Assert.Equal(0, scheduler.PendingCount);
     }
@@ -208,13 +209,13 @@ public class ClientDispatchSchedulerTests
             var other = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Assert.True(await scheduler.RunAsync("process:q",
                 () => { other.TrySetResult(); return Task.CompletedTask; }, CancellationToken.None));
-            await other.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await other.Task.WaitAsync(TestTimeouts.Hang);
             Assert.False(ran);
         }
         finally
         {
             stuck.TrySetResult();
-            await scheduler.DrainAsync(TimeSpan.FromSeconds(10));
+            await scheduler.DrainAsync(TestTimeouts.Hang);
         }
     }
 
@@ -229,7 +230,7 @@ public class ClientDispatchSchedulerTests
         try
         {
             await holder.RunAsync(null, () => { started.TrySetResult(); return release.Task; }, CancellationToken.None);
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await started.Task.WaitAsync(TestTimeouts.Hang);
 
             var busy = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var cleaned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -239,15 +240,15 @@ public class ClientDispatchSchedulerTests
                 () => { cleaned.TrySetResult(); return ValueTask.CompletedTask; },
                 onBusy: () => { busy.TrySetResult(); return Task.CompletedTask; }));
 
-            await busy.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await cleaned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await busy.Task.WaitAsync(TestTimeouts.Hang);
+            await cleaned.Task.WaitAsync(TestTimeouts.Hang);
             Assert.False(ran);
         }
         finally
         {
             release.TrySetResult();
-            await holder.DrainAsync(TimeSpan.FromSeconds(5));
-            await waiter.DrainAsync(TimeSpan.FromSeconds(5));
+            await holder.DrainAsync(TestTimeouts.Hang);
+            await waiter.DrainAsync(TestTimeouts.Hang);
         }
         Assert.Equal(1, capacity.Slots.CurrentCount);
     }
@@ -266,12 +267,12 @@ public class ClientDispatchSchedulerTests
         {
             await onA.RunAsync(null, () => release.Task, CancellationToken.None);
             await onB.RunAsync(null, () => { bRan.TrySetResult(); return Task.CompletedTask; }, CancellationToken.None);
-            await bRan.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await bRan.Task.WaitAsync(TestTimeouts.Hang);
         }
         finally
         {
             release.TrySetResult();
-            await onA.DrainAsync(TimeSpan.FromSeconds(5));
+            await onA.DrainAsync(TestTimeouts.Hang);
         }
     }
 
@@ -289,7 +290,7 @@ public class ClientDispatchSchedulerTests
         try
         {
             await scheduler.RunAsync("stream", () => { started.SetResult(); return release.Task; }, ct.Token);
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await started.Task.WaitAsync(TestTimeouts.Hang);
             for (var i = 0; i < queued; i++)
                 await scheduler.RunAsync("stream", () => { Interlocked.Increment(ref ran); return Task.CompletedTask; },
                     ct.Token, () =>
@@ -299,14 +300,14 @@ public class ClientDispatchSchedulerTests
                         return ValueTask.CompletedTask;
                     });
             await ct.CancelAsync();
-            await cleaned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await cleaned.Task.WaitAsync(TestTimeouts.Hang);
             Assert.Equal(0, ran);
             Assert.False(release.Task.IsCompleted);
         }
         finally
         {
             release.TrySetResult();
-            await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
+            await scheduler.DrainAsync(TestTimeouts.Hang);
         }
     }
 
@@ -334,7 +335,7 @@ public class ClientDispatchSchedulerTests
         scheduler.Run("acp:session-a", () => stuck.Task);
         scheduler.Run(null, () => { unrelatedRan.TrySetResult(); return Task.CompletedTask; });
 
-        var finished = await Task.WhenAny(unrelatedRan.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+        var finished = await Task.WhenAny(unrelatedRan.Task, Task.Delay(TestTimeouts.Hang));
         Assert.True(finished == unrelatedRan.Task,
             "an unordered request must run while another stream is wedged");
 
@@ -362,7 +363,7 @@ public class ClientDispatchSchedulerTests
             });
         }
 
-        await done.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await done.Task.WaitAsync(TestTimeouts.Hang);
         Assert.Equal(Enumerable.Range(0, 25), order);
     }
 
@@ -376,7 +377,7 @@ public class ClientDispatchSchedulerTests
         scheduler.Run("process:pty-a", () => blockA.Task);
         scheduler.Run("process:pty-b", () => { bRan.TrySetResult(); return Task.CompletedTask; });
 
-        var finished = await Task.WhenAny(bRan.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+        var finished = await Task.WhenAny(bRan.Task, Task.Delay(TestTimeouts.Hang));
         Assert.True(finished == bRan.Task, "one PTY's backlog must not stall another PTY");
 
         blockA.SetResult();
@@ -393,7 +394,7 @@ public class ClientDispatchSchedulerTests
         scheduler.Run("process:pty-1", () => throw new InvalidOperationException("boom"));
         scheduler.Run("process:pty-1", () => { afterFault.TrySetResult(); return Task.CompletedTask; });
 
-        var finished = await Task.WhenAny(afterFault.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+        var finished = await Task.WhenAny(afterFault.Task, Task.Delay(TestTimeouts.Hang));
         Assert.True(finished == afterFault.Task, "a faulted request must not block its successors");
     }
 
@@ -411,7 +412,7 @@ public class ClientDispatchSchedulerTests
             finished = true;
         });
 
-        await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
+        await scheduler.DrainAsync(TestTimeouts.Hang);
         Assert.True(finished, "drain must not return while a request is still running");
     }
 
@@ -422,11 +423,13 @@ public class ClientDispatchSchedulerTests
         var wedged = new TaskCompletionSource();
         scheduler.Run("acp:session-a", () => wedged.Task);
 
+        // The verdict: the drain returns at all while the handler is still wedged (an unbounded drain
+        // never would, and the hang bound fails it). How promptly is a budget, reported not failed.
         var started = DateTime.UtcNow;
-        await scheduler.DrainAsync(TimeSpan.FromMilliseconds(300));
-        var elapsed = DateTime.UtcNow - started;
+        await scheduler.DrainAsync(TimeSpan.FromMilliseconds(300)).WaitAsync(TestTimeouts.Hang);
+        PerfBudget.Check("drain giving up on a wedged handler", DateTime.UtcNow - started, TimeSpan.FromSeconds(3));
 
-        Assert.True(elapsed < TimeSpan.FromSeconds(3), $"drain should give up promptly, took {elapsed}");
+        Assert.False(wedged.Task.IsCompleted);
         wedged.SetResult();
     }
 

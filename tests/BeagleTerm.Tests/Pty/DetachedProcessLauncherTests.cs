@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -28,7 +29,7 @@ public class DetachedProcessLauncherTests
     /// Bounded so a regression fails fast instead of hanging the suite — the failure mode being
     /// tested for is precisely "this read never returns".
     /// </summary>
-    private static readonly TimeSpan EofBudget = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan EofBudget = TestTimeouts.Hang;
 
     [SkippableFact]
     public void Start_LeavesAnInheritableParentHandleOutOfTheChild()

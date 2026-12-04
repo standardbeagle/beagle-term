@@ -2,6 +2,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Events;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Events;
 
@@ -31,7 +32,7 @@ public sealed class EventLogTests : IDisposable
         log.Append(Event(1, day1, pid: "p1"));
         log.Append(Event(2, day1.AddMinutes(2), pid: "p1"));     // the next UTC day
         log.Append(Event(3, day1.AddMinutes(3), pid: "p2"));
-        await log.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await log.FlushAsync().WaitAsync(TestTimeouts.Hang);
 
         Assert.True(File.Exists(Path.Combine(_dir, "2026-11-27.jsonl")));
         Assert.True(File.Exists(Path.Combine(_dir, "2026-11-28.jsonl")));
@@ -52,7 +53,7 @@ public sealed class EventLogTests : IDisposable
         await using var log = new EventLog(_dir, days: 7, time: new FakeTimeProvider(now));
 
         log.Append(Event(1, now));
-        await log.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await log.FlushAsync().WaitAsync(TestTimeouts.Hang);
 
         Assert.False(File.Exists(Path.Combine(_dir, "2026-11-01.jsonl")));
         Assert.True(File.Exists(Path.Combine(_dir, "2026-11-25.jsonl")));
@@ -70,7 +71,7 @@ public sealed class EventLogTests : IDisposable
 
         // Fill today well past the bound: yesterday is removed first, then today's overflow is dropped.
         for (var i = 0; i < 2000; i++) log.Append(Event(i, now));
-        await log.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await log.FlushAsync().WaitAsync(TestTimeouts.Hang);
 
         Assert.False(File.Exists(old));
         var today = new FileInfo(Path.Combine(_dir, "2026-11-28.jsonl"));
@@ -86,7 +87,7 @@ public sealed class EventLogTests : IDisposable
         await using var log = new EventLog(_dir, time: new FakeTimeProvider(now), disk: guard);
 
         log.Append(Event(1, now));
-        await log.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await log.FlushAsync().WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(1, log.Dropped);
         Assert.False(Directory.Exists(_dir) && Directory.EnumerateFiles(_dir).Any());

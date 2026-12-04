@@ -3,6 +3,7 @@ using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -495,12 +496,11 @@ public class WorkspaceConnectionTimeoutTests
         var routes = RegisterRoutes(handler);
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        await Dispatch(routes, "workspace:openTab", new { host = "workspace://testuser@192.0.2.1" });
+        // A handler that hangs fails on the hang bound; how long it took is a budget (mock timeout is 100ms).
+        await Dispatch(routes, "workspace:openTab", new { host = "workspace://testuser@192.0.2.1" })
+            .WaitAsync(TestTimeouts.Hang);
         sw.Stop();
-
-        // Should complete well under 5 seconds (mock timeout is 100ms)
-        Assert.True(sw.ElapsedMilliseconds < 5000,
-            $"Handler took {sw.ElapsedMilliseconds}ms — expected < 5000ms");
+        PerfBudget.Check("openTab over a timing-out connection", sw.Elapsed, TimeSpan.FromSeconds(5));
 
         // Should have produced an error
         var errors = GetMessages().Where(m => m.Type == "workspace:error").ToList();

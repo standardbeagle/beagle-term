@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -10,7 +11,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class ExecQueueTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private static TaskCompletionSource NewGate() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using BeagleTerm.Utilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Deployment;
 
@@ -76,7 +77,7 @@ public class ServerVersionHashShellParityTests : IDisposable
         using var p = Process.Start(psi);
         if (p is null) return null;
         var stdout = p.StandardOutput.ReadToEnd();
-        p.WaitForExit(30_000);
+        p.WaitForExit(TestTimeouts.Hang);
         return p.ExitCode == 0 ? stdout.Trim() : null;
     }
 

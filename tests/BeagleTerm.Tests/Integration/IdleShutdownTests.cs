@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 // 'SessionServer' is both a namespace (BeagleTerm.SessionServer) and the daemon class within it,
 // so alias the type to avoid the namespace/type ambiguity (CS0118).
@@ -26,9 +27,10 @@ public class IdleShutdownTests
             var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             server.EnableIdleShutdown(TimeSpan.FromSeconds(2), () => fired.TrySetResult());
 
-            // No client connects → the watchdog must invoke the shutdown callback within
-            // the window plus a couple of poll periods.
-            var timeout = TimeSpan.FromSeconds(12);
+            // No client connects → the watchdog must invoke the shutdown callback. It does so after
+            // the window plus a couple of poll periods; the wait is the hang bound, so a loaded
+            // machine that runs the watchdog late is not mistaken for one that never fires.
+            var timeout = TestTimeouts.Hang;
             try
             {
                 await fired.Task.WaitAsync(timeout);

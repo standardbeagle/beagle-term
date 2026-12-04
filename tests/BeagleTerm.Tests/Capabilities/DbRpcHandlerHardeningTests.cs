@@ -7,6 +7,7 @@ using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Terminal;
 using Microsoft.Data.Sqlite;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Capabilities;
 
@@ -311,7 +312,7 @@ public sealed class DbRpcHandlerHardeningTests : IDisposable
         await using var client = CreateClient(out var output);
 
         var dispatch = Dispatch(handler, client, output, DbCapabilityMethods.Connect, new { path = fifo });
-        var finished = await Task.WhenAny(dispatch, Task.Delay(TimeSpan.FromSeconds(10)));
+        var finished = await Task.WhenAny(dispatch, Task.Delay(TestTimeouts.Hang));
 
         Assert.Same(dispatch, finished);
         Assert.Equal(JsonRpcProtocol.InvalidParams, (await dispatch).GetProperty("error").GetProperty("code").GetInt32());

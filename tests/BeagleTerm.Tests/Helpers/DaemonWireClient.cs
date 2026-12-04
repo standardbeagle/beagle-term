@@ -27,7 +27,7 @@ namespace BeagleTerm.Tests.Helpers;
 /// </summary>
 internal sealed class DaemonWireClient : IAsyncDisposable
 {
-    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan DefaultTimeout = TestTimeouts.Hang;
 
     private readonly TextReader _reader;
     private readonly TextWriter _writer;

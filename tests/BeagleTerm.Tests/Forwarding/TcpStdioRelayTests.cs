@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Utilities;
 using Xunit;
 
@@ -14,7 +15,9 @@ namespace BeagleTerm.Tests.Forwarding;
 /// </summary>
 public class TcpStdioRelayTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    // A hang bound, not a speed limit: on Windows a refused loopback SYN is retried for ~2s, and a
+    // loaded runner stretches that well past any tight number.
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     [Fact]
     public async Task Relay_GreetsThenCarriesBothDirections_AndAHalfCloseKeepsTheAnswer()

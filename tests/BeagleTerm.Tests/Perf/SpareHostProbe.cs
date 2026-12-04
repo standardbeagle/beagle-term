@@ -3,6 +3,7 @@ using BeagleTerm.PowerShell;
 using BeagleTerm.SessionServer;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Perf;
 
@@ -61,7 +62,7 @@ public class SpareHostProbe
         for (var i = 0; i < 3; i++)
         {
             var deadline = Stopwatch.StartNew();
-            while (!pool.Snapshot().Ready && deadline.Elapsed < TimeSpan.FromSeconds(60))
+            while (!pool.Snapshot().Ready && deadline.Elapsed < TestTimeouts.Hang)
                 await Task.Delay(50);
             Assert.True(pool.Snapshot().Ready, "spare was never built");
             with.Add(await ConnectAsync($"probe-spare-{i}"));
@@ -171,7 +172,7 @@ public class SpareHostProbe
         var build = Stopwatch.StartNew();
         using var host = SessionManagerInstance.CreateHost(Guid.NewGuid().ToString("N"), jobs, null, null, SessionManagerInstance.NewSessionEnvironment());
         var buildMs = build.ElapsedMilliseconds;
-        Assert.True(warmer.Join(TimeSpan.FromSeconds(90)), "warm-up never finished");
+        Assert.True(warmer.Join(TestTimeouts.Hang), "warm-up never finished");
         var (firstMs, firstNative) = Complete(host, "Get-Proc");
 
         Line($"--- session build overlapping the prewarm's warm-up  {DateTime.Now:yyyy-MM-dd HH:mm:ss} ---");

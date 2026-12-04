@@ -7,6 +7,7 @@ using BeagleTerm.SessionServer.Fleet;
 using BeagleTerm.Terminal;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Fleet;
 
@@ -19,7 +20,7 @@ namespace BeagleTerm.Tests.Fleet;
 /// </summary>
 public sealed class FleetRpcHandlerTests : IDisposable
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagleterm-fleet-tests", Guid.NewGuid().ToString("N")[..8]);
     private readonly HashSet<string> _live = [];
     private readonly List<string> _issued = [];

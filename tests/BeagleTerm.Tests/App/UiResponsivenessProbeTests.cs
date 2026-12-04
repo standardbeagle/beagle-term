@@ -1,5 +1,6 @@
 using BeagleTerm.App;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -10,7 +11,7 @@ namespace BeagleTerm.Tests.App;
 /// </summary>
 public sealed class UiResponsivenessProbeTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     [Fact]
     public async Task AStall_IsReportedWhileItLasts_AndAgainWithItsLengthWhenItEnds()

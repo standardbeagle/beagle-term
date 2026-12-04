@@ -1,6 +1,7 @@
 using System.Text;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -11,7 +12,7 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public sealed class BoundedLineReaderTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private static BoundedLineReader Over(string text, int max = BoundedLineReader.MaxFrameChars) =>
         new(new StringReader(text), max);

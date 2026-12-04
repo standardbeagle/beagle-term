@@ -4,6 +4,7 @@ using BeagleTerm.App.Secrets;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App.Secrets;
 
@@ -14,7 +15,7 @@ namespace BeagleTerm.Tests.App.Secrets;
 /// </summary>
 public sealed class SecretStoreRelayTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private const string Key = "beagle@buildhost3:22";
 
     private static JsonElement Request(string id, bool replace = false, params string[] names) => JsonSerializer.SerializeToElement(new

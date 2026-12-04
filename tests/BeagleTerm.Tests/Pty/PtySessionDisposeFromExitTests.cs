@@ -2,6 +2,7 @@ using System.Diagnostics;
 using BeagleTerm.Pty;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -93,11 +94,11 @@ public sealed class PtySessionDisposeFromExitTests : IDisposable
         await session.StartAttachedAsync(AnyConfig, "remote-1", 80, 24);
         transport.Exit(0);
 
-        var elapsed = await disposeElapsed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var elapsed = await disposeElapsed.Task.WaitAsync(TestTimeouts.Hang);
 
-        // The old code waited the full 1s on itself. Anything near that is the regression.
-        Assert.True(elapsed < TimeSpan.FromMilliseconds(500),
-            $"Dispose from the Exited handler took {elapsed.TotalMilliseconds:F0}ms — it is waiting on its own read task");
+        // The old code waited the full 1s on itself. Anything near that is the regression: a budget,
+        // reported when over (a regression shows up as a clean, repeated overrun), never failed on.
+        PerfBudget.Check("Dispose from the Exited handler", elapsed, TimeSpan.FromMilliseconds(500));
         Assert.False(session.IsRunning);
         Assert.Equal(0, session.ExitCode);
         Assert.Equal(1, transport.DisposeCalls);

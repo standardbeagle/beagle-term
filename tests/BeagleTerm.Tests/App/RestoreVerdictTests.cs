@@ -5,6 +5,7 @@ using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -47,7 +48,7 @@ public sealed class RestoreVerdictTests
 
         await routes["sm:list-processes"](JsonDocument.Parse(
             $$"""{ "sessionManagerId": "sm-1", "correlationId": "c-v", "verify": {{Verify}} }""").RootElement)
-            .WaitAsync(TimeSpan.FromSeconds(10));
+            .WaitAsync(TestTimeouts.Hang);
 
         var (type, reply) = Assert.Single(transport.All());
         Assert.Equal("sm:processes", type);
@@ -93,7 +94,7 @@ public sealed class RestoreVerdictTests
         relay.Register((t, h) => routes[t] = h);
 
         await routes["sm:list-processes"](JsonDocument.Parse("""{ "sessionManagerId": "sm-1" }""").RootElement)
-            .WaitAsync(TimeSpan.FromSeconds(10));
+            .WaitAsync(TestTimeouts.Hang);
 
         var (_, reply) = Assert.Single(transport.All());
         Assert.False(reply.TryGetProperty("verdicts", out _));

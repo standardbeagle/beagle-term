@@ -113,6 +113,9 @@ $runId = '{0}-{1}' -f $startedAt.ToString('yyyyMMdd-HHmmss'), (Get-Random -Maxim
 # id to cite. Failures keep theirs, but the passing half of a flake investigation is exactly the
 # evidence that was missing.
 Write-Host "runId: $runId" -ForegroundColor DarkGray
+# Test-side records (perf budget overruns, test-results/perf-budgets.jsonl) carry it, so they join
+# this run's record.
+$env:BEAGLE_TEST_RUN_ID = $runId
 
 $sentinel = Join-Path $runsDir "$runId.running.json"
 [ordered]@{

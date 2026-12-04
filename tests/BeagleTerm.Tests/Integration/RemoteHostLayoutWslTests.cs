@@ -6,6 +6,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Utilities;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -20,7 +21,7 @@ namespace BeagleTerm.Tests.Integration;
 [Trait("Category", "Integration")]
 public sealed class RemoteHostLayoutWslTests
 {
-    private static readonly TimeSpan Budget = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan Budget = TestTimeouts.Hang;
     private readonly ITestOutputHelper _output;
 
     public RemoteHostLayoutWslTests(ITestOutputHelper output) => _output = output;

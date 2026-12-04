@@ -6,6 +6,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.PowerShell;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -51,7 +52,7 @@ public sealed class MediaServerTests : IDisposable
 
         using var req = new HttpRequestMessage(HttpMethod.Get, Url());
         req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 2);
-        using var res = await _http.SendAsync(req).WaitAsync(TimeSpan.FromSeconds(30));
+        using var res = await _http.SendAsync(req).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(HttpStatusCode.PartialContent, res.StatusCode);
         Assert.Equal("bytes 0-2/9000000000", res.Content.Headers.ContentRange!.ToString());
@@ -64,7 +65,7 @@ public sealed class MediaServerTests : IDisposable
         var good = new Uri(Url());
         var bad = good.GetLeftPart(UriPartial.Authority) + "/m/" + new string('0', 48) + "/session-file" + good.Query;
 
-        using var res = await _http.GetAsync(bad).WaitAsync(TimeSpan.FromSeconds(30));
+        using var res = await _http.GetAsync(bad).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
         Assert.Empty(_bridgeManager.Bridge.SentRequests);
@@ -75,7 +76,7 @@ public sealed class MediaServerTests : IDisposable
     {
         var good = new Uri(Url());
         using var res = await _http.GetAsync(good.GetLeftPart(UriPartial.Authority) + "/session-file" + good.Query)
-            .WaitAsync(TimeSpan.FromSeconds(30));
+            .WaitAsync(TestTimeouts.Hang);
         Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
     }
 
@@ -85,7 +86,7 @@ public sealed class MediaServerTests : IDisposable
         _contexts.RegisterBridgeSession("media-s", new WslTransportConfig { Distro = "Ubuntu" });
         using var req = new HttpRequestMessage(HttpMethod.Get, Url());
         req.Headers.Host = "evil.example";
-        using var res = await _http.SendAsync(req).WaitAsync(TimeSpan.FromSeconds(30));
+        using var res = await _http.SendAsync(req).WaitAsync(TestTimeouts.Hang);
 
         // Who refuses depends on the listener. On Windows http.sys hands the request over and
         // MediaServer's own Host check answers 421. .NET's managed HttpListener (Linux, macOS)
@@ -100,7 +101,7 @@ public sealed class MediaServerTests : IDisposable
     public async Task OnlyGetIsAnswered()
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, Url()) { Content = new StringContent("x") };
-        using var res = await _http.SendAsync(req).WaitAsync(TimeSpan.FromSeconds(30));
+        using var res = await _http.SendAsync(req).WaitAsync(TestTimeouts.Hang);
         Assert.Equal(HttpStatusCode.MethodNotAllowed, res.StatusCode);
     }
 

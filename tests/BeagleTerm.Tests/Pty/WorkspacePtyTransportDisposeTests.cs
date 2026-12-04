@@ -2,6 +2,7 @@ using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -293,7 +294,7 @@ public class WorkspacePtyTransportDisposeTests
         // The reattach continuation runs on the completing thread's continuation scheduler, and
         // it unsubscribes BEFORE it sends the detach — so wait for both, or this thread can wake
         // between the two statements and assert on a notification list that is one step behind.
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         bool Settled()
         {
             lock (next.Notifications)
@@ -323,7 +324,7 @@ public class WorkspacePtyTransportDisposeTests
         var next = new FakeBridge(DetachBehaviour.Succeeds) { AttachError = "session is held elsewhere" };
         manager.RaiseReconnected(ConnectionKey, next);
 
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (unverified is null && DateTime.UtcNow < deadline)
             await Task.Delay(10);
 
@@ -352,7 +353,7 @@ public class WorkspacePtyTransportDisposeTests
         flapping.AttachGate.SetException(new IOException("channel closed"));
 
         // The failed attach has run its course once it has let go of the bridge it rode on.
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (flapping.SubscriberCount != 0 && DateTime.UtcNow < deadline)
             await Task.Delay(10);
         await Task.Delay(100);
@@ -364,7 +365,7 @@ public class WorkspacePtyTransportDisposeTests
         var good = new FakeBridge(DetachBehaviour.Succeeds);
         manager.RaiseReconnected(ConnectionKey, good);
 
-        deadline = DateTime.UtcNow.AddSeconds(5);
+        deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (good.SubscriberCount == 0 && DateTime.UtcNow < deadline)
             await Task.Delay(10);
 
@@ -392,7 +393,7 @@ public class WorkspacePtyTransportDisposeTests
         manager.RaiseReconnected(ConnectionKey, next);
         next.AttachGate.SetException(new TimeoutException("no reply"));
 
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (unverified is null && DateTime.UtcNow < deadline)
             await Task.Delay(10);
 
@@ -460,7 +461,7 @@ public class WorkspacePtyTransportDisposeTests
         var next = new DeadSessionBridge();
         manager.RaiseReconnected(ConnectionKey, next);
 
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (exitCode == int.MinValue && DateTime.UtcNow < deadline)
             await Task.Delay(10);
 

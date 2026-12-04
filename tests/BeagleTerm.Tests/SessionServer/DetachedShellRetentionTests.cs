@@ -6,6 +6,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -53,7 +54,7 @@ public class DetachedShellRetentionTests
     }
 
     private static Task RunAsync(SessionManagerInstance sm, string command)
-        => sm.ExecuteAsync(command, _ => { }, _ => { }, _ => { }).WaitAsync(TimeSpan.FromSeconds(60));
+        => sm.ExecuteAsync(command, _ => { }, _ => { }, _ => { }).WaitAsync(TestTimeouts.Hang);
 
     [Fact]
     public async Task AnAgedIdleUserShellSurvivesTheSweepWithItsVariablesFunctionsCwdAndEnv()

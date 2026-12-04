@@ -6,6 +6,7 @@ using BeagleTerm.SessionServer;
 using Porta.Pty;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -200,7 +201,7 @@ public class ScreenSnapshotReattachTests
     private static async Task Settle(Harness h)
     {
         var last = -1;
-        for (var i = 0; i < 100 && last != h.Delivered.Count; i++)
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until && last != h.Delivered.Count;)
         {
             last = h.Delivered.Count;
             await Task.Delay(20);
@@ -289,9 +290,9 @@ public class ScreenSnapshotReattachTests
             _available.Release();
         }
 
-        public async Task WaitDrainedAsync(int timeoutMs = 10000)
+        public async Task WaitDrainedAsync()
         {
-            var deadline = Environment.TickCount64 + timeoutMs;
+            var deadline = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
             while (!_pending.IsEmpty && Environment.TickCount64 < deadline)
                 await Task.Delay(5);
         }

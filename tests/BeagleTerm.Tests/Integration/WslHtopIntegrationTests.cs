@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using BeagleTerm.Pty.Transport;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -147,7 +148,7 @@ public class WslHtopIntegrationTests : IAsyncLifetime
     private async Task<string> ReadOutputUntilAsync(WorkspacePtyTransport transport,
         Func<string, bool> stopWhen, TimeSpan? timeout = null)
     {
-        timeout ??= TimeSpan.FromSeconds(10);
+        timeout ??= TestTimeouts.Hang;
         using var cts = new CancellationTokenSource(timeout.Value);
 
         var accumulated = new StringBuilder();
@@ -293,7 +294,7 @@ public class WslHtopIntegrationTests : IAsyncLifetime
             if (!exitFired)
                 outputBytesBeforeExit = text.Length;
             return text.Length > 500;
-        }, TimeSpan.FromSeconds(15));
+        }, TestTimeouts.Hang);
 
         _output.WriteLine($"Output collected: {output.Length} chars");
         _output.WriteLine($"Exit fired before output threshold: {exitFired}");
@@ -316,7 +317,7 @@ public class WslHtopIntegrationTests : IAsyncLifetime
 
         await SendInputAsync(transport, "q");
 
-        var completed = await Task.WhenAny(exitTcs.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+        var completed = await Task.WhenAny(exitTcs.Task, Task.Delay(TestTimeouts.Hang));
         Assert.True(completed == exitTcs.Task, "htop did not exit after 'q'");
         Assert.Equal(0, await exitTcs.Task);
     }
@@ -341,7 +342,7 @@ public class WslHtopIntegrationTests : IAsyncLifetime
 
         await SendInputAsync(transport, "q");
 
-        var completed = await Task.WhenAny(exitTcs.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+        var completed = await Task.WhenAny(exitTcs.Task, Task.Delay(TestTimeouts.Hang));
         Assert.True(completed == exitTcs.Task,
             "Did not receive ProcessExited within timeout after sending 'q'");
         Assert.Equal(0, await exitTcs.Task);
@@ -378,7 +379,7 @@ public class WslHtopIntegrationTests : IAsyncLifetime
 
         var output = await ReadOutputUntilAsync(transport,
             text => text.TrimEnd().Length > 0 && text.Contains('\n'),
-            TimeSpan.FromSeconds(5));
+            TestTimeouts.Hang);
 
         await Task.WhenAny(exitTcs.Task, Task.Delay(TimeSpan.FromSeconds(5)));
         transport.Dispose();

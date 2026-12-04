@@ -1,6 +1,7 @@
 using System.Text;
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -126,8 +127,8 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
     [Fact]
     public async Task DeleteAsync_NeverBegun_SucceedsAndLeavesFlushGreen()
     {
-        await _store.DeleteAsync("never-a-kind", "never").WaitAsync(TimeSpan.FromSeconds(5));
-        await _store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await _store.DeleteAsync("never-a-kind", "never").WaitAsync(TestTimeouts.Hang);
+        await _store.FlushAsync().WaitAsync(TestTimeouts.Hang);
     }
 
     /// <summary>
@@ -149,7 +150,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         try
         {
             await Assert.ThrowsAnyAsync<Exception>(
-                () => _store.DeleteAsync("pipes", "hidden").WaitAsync(TimeSpan.FromSeconds(5)));
+                () => _store.DeleteAsync("pipes", "hidden").WaitAsync(TestTimeouts.Hang));
         }
         finally
         {
@@ -157,8 +158,8 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         }
 
         Assert.True(File.Exists(path));
-        await Assert.ThrowsAnyAsync<Exception>(() => _store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(5)));
-        await _store.DeleteAsync("pipes", "hidden").WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAnyAsync<Exception>(() => _store.FlushAsync().WaitAsync(TestTimeouts.Hang));
+        await _store.DeleteAsync("pipes", "hidden").WaitAsync(TestTimeouts.Hang);
         Assert.False(File.Exists(path));
     }
 
@@ -195,16 +196,16 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         store.UpdateHeader("console", "k", header =>
         {
             entered.Set();
-            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
             return header;
         });
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(entered.Wait(TestTimeouts.Hang));
             store.Append("console", "k", "accepted");
             store.Append("console", "k", "dropped");
             Assert.Equal(1, store.DroppedWrites);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(2)));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => store.FlushAsync().WaitAsync(TestTimeouts.Hang));
             await Assert.ThrowsAsync<InvalidOperationException>(() => store.LoadAsync("console", "k"));
             Assert.Throws<InvalidOperationException>(() => store.LoadAll("console"));
             Assert.Throws<InvalidOperationException>(() => store.Delete("console", "k"));
@@ -233,7 +234,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         _store.UpdateHeader("console", "k", header =>
         {
             entered.Set();
-            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
             return header;
         });
         Task<RecoveredTranscript?> before;
@@ -241,7 +242,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         Task<RecoveredTranscript?> deleted;
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(entered.Wait(TestTimeouts.Hang));
             before = _store.LoadAsync("console", "k");
             _store.Append("console", "k", "after");
             after = _store.LoadAsync("console", "k");
@@ -250,9 +251,9 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         }
         finally { release.Set(); }
 
-        Assert.Equal(new[] { "before" }, (await before.WaitAsync(TimeSpan.FromSeconds(5)))!.Lines);
-        Assert.Equal(new[] { "before", "after" }, (await after.WaitAsync(TimeSpan.FromSeconds(5)))!.Lines);
-        Assert.Null(await deleted.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new[] { "before" }, (await before.WaitAsync(TestTimeouts.Hang))!.Lines);
+        Assert.Equal(new[] { "before", "after" }, (await after.WaitAsync(TestTimeouts.Hang))!.Lines);
+        Assert.Null(await deleted.WaitAsync(TestTimeouts.Hang));
     }
 
     [Theory]
@@ -272,13 +273,13 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         if (loadAll)
             Assert.Empty(store.LoadAll("acp")); // skipped and logged, never thrown: daemon start
         else
-            await Assert.ThrowsAsync<IOException>(() => store.LoadAsync("acp", "k").WaitAsync(TimeSpan.FromSeconds(5)));
+            await Assert.ThrowsAsync<IOException>(() => store.LoadAsync("acp", "k").WaitAsync(TestTimeouts.Hang));
 
         fail = false;
         store.Append("acp", "k", "after");
         var recovered = loadAll
             ? Assert.Single(store.LoadAll("acp"))
-            : await store.LoadAsync("acp", "k").WaitAsync(TimeSpan.FromSeconds(5));
+            : await store.LoadAsync("acp", "k").WaitAsync(TestTimeouts.Hang);
         Assert.Equal(new[] { "before", "after" }, recovered!.Lines);
     }
 
@@ -318,7 +319,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         {
             // The SECOND file opened blocks, whichever it is, so exactly one is read in time.
             if (Volatile.Read(ref armed) && Interlocked.Increment(ref opens) == 2)
-                release.Wait(TimeSpan.FromSeconds(10));
+                release.Wait(TestTimeouts.Hang * 2);
             return File.OpenRead(path);
         });
         store.Begin("acp", "a", new TranscriptHeader());
@@ -333,7 +334,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         }
         finally { release.Set(); }
 
-        await store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await store.FlushAsync().WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]
@@ -373,7 +374,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         await using var store = new TranscriptStore(Path.Combine(_root, "read-all"), openRead: path =>
         {
             entered.Set();
-            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
             return File.OpenRead(path);
         });
         store.Begin("acp", "k", new TranscriptHeader());
@@ -382,7 +383,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         Task flushed;
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(entered.Wait(TestTimeouts.Hang));
             store.Append("acp", "k", "after");
             flushed = store.FlushAsync();
             Assert.False(flushed.IsCompleted);
@@ -390,7 +391,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         finally { release.Set(); }
 
         Assert.Equal(new[] { "before" }, Assert.Single(await snapshot).Lines);
-        await flushed.WaitAsync(TimeSpan.FromSeconds(5));
+        await flushed.WaitAsync(TestTimeouts.Hang);
         Assert.Equal(new[] { "before", "after" }, Assert.Single(store.LoadAll("acp")).Lines);
     }
 
@@ -418,12 +419,12 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         store.UpdateHeader("acp", "s", header =>
         {
             entered.Set();
-            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
             return header;
         });
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(entered.Wait(TestTimeouts.Hang));
             store.Append("acp", "s", "one");
             store.Append("acp", "s", "two");
             await Assert.ThrowsAsync<InvalidOperationException>(() => journal.ForgetAsync("s"));

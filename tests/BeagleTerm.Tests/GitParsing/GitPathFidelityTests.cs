@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using BeagleTerm.PowerShell.Git;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.GitParsing;
 
@@ -48,7 +49,7 @@ public sealed class GitPathFidelityTests : IDisposable
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync();
         var stderr = p.StandardError.ReadToEndAsync();
-        Assert.True(p.WaitForExit(30_000), "git hung");
+        Assert.True(p.WaitForExit(TestTimeouts.Hang), "git hung");
         Assert.True(p.ExitCode == 0, $"git {string.Join(' ', args)}: {stderr.Result}");
         return stdout.Result;
     }

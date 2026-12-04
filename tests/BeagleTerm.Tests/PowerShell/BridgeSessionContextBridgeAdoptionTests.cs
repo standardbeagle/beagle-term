@@ -3,6 +3,7 @@ using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.PowerShell;
 
@@ -15,7 +16,7 @@ namespace BeagleTerm.Tests.PowerShell;
 /// </summary>
 public class BridgeSessionContextBridgeAdoptionTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private static readonly WslTransportConfig Config = new() { Distro = "Ubuntu" };
     private const string Key = "Ubuntu";
 

@@ -7,6 +7,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -465,12 +466,12 @@ public class AttachTakeoverTests
         return result;
     }
 
-    private static async Task PollAsync(Func<bool> cond, int timeoutMs = 5000)
+    private static async Task PollAsync(Func<bool> cond)
     {
         var sw = Stopwatch.StartNew();
         while (!cond())
         {
-            if (sw.ElapsedMilliseconds > timeoutMs)
+            if (sw.Elapsed > TestTimeouts.Hang)
                 throw new TimeoutException("condition not met in time");
             await Task.Delay(10);
         }

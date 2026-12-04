@@ -3,6 +3,7 @@ using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -47,9 +48,9 @@ public sealed class BackgroundDoctorGateTests
             await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => handler.RunBackgroundDoctorAsync(key, cfg)));
         };
 
-        await handler.RunBackgroundDoctorAsync("beagle@100.64.0.10:22", config).WaitAsync(TimeSpan.FromSeconds(10));
+        await handler.RunBackgroundDoctorAsync("beagle@100.64.0.10:22", config).WaitAsync(TestTimeouts.Hang);
         // And the next failure right after the run ends is inside the cooldown.
-        await handler.RunBackgroundDoctorAsync("beagle@100.64.0.10:22", config).WaitAsync(TimeSpan.FromSeconds(10));
+        await handler.RunBackgroundDoctorAsync("beagle@100.64.0.10:22", config).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(1, runs);
     }

@@ -5,6 +5,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -60,15 +61,15 @@ public sealed class SessionManagerDisposeTests : IAsyncLifetime
         var spawn = manager.SpawnProcessAsync("/stubbed/x", null, 80, 24, null);
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
 
             // Hung forever before the fix: the spawn holds the gate until the provider answers.
-            await Task.Run(manager.Dispose).WaitAsync(TimeSpan.FromSeconds(30));
+            await Task.Run(manager.Dispose).WaitAsync(TestTimeouts.Hang);
 
             // The provider answers late. The spawn must refuse to publish into a disposed manager
             // and kill what it was handed, rather than leak a child nobody will ever reap.
             provider.SetResult(pty);
-            await Assert.ThrowsAnyAsync<Exception>(() => spawn.WaitAsync(TimeSpan.FromSeconds(30)));
+            await Assert.ThrowsAnyAsync<Exception>(() => spawn.WaitAsync(TestTimeouts.Hang));
             Assert.True(pty.Killed, "the late child of a disposed manager was never killed");
             Assert.True(pty.Disposed);
             Assert.Empty(manager.GetAllProcesses());

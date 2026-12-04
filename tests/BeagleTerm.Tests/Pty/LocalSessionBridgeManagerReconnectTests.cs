@@ -1,6 +1,7 @@
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -53,9 +54,9 @@ public sealed class LocalSessionBridgeManagerReconnectTests
             BridgeFactory = factory
         };
 
-    private static async Task<bool> WaitFor(Func<bool> condition, int timeoutMs = 5000)
+    private static async Task<bool> WaitFor(Func<bool> condition)
     {
-        var deadline = Environment.TickCount64 + timeoutMs;
+        var deadline = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
         while (Environment.TickCount64 < deadline)
         {
             if (condition()) return true;
@@ -192,7 +193,7 @@ public sealed class LocalSessionBridgeManagerReconnectTests
 
         // A second loss for the same key while a loop owns it must not start another.
         first.RaiseDisconnected();
-        await Task.Delay(50);
+        Assert.True(await WaitFor(() => Volatile.Read(ref built) == 2)); // the loop is inside the factory, gated
         Assert.Equal(2, Volatile.Read(ref built));
 
         gate.SetResult();

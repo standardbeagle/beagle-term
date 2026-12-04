@@ -3,6 +3,7 @@ using BeagleTerm.Pty.Transport;
 using Tmds.Ssh;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -95,7 +96,7 @@ public class SshConnectionReproTest
         // Real remote bootstrap (daemon deploy + start + runspace warm-up) over the VPN
         // needs well past 10s cold; keep a generous budget so a reachable host gets a fair
         // chance to complete rather than tripping the stage timeout mid-bootstrap.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        using var cts = TestTimeouts.HangToken();
 
         var progress = new Progress<ConnectionProgress>(p =>
             _output.WriteLine($"[{p.Stage}] {p.Message}"));

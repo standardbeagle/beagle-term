@@ -1,6 +1,7 @@
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Utilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -12,7 +13,7 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public sealed class RemoteBootstrapSequenceTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private const string Rid = "linux-x64";
     private const string Local = "aaaa1111";
 

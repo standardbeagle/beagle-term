@@ -1,11 +1,12 @@
 using BeagleTerm.App;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
 public sealed class SerialMessagePumpTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     [Fact]
     public async Task DeliversEverythingInOrder_OffThePostingThread()

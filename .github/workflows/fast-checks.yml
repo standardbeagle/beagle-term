@@ -43,7 +43,8 @@ jobs:
   gate:
     # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
-    timeout-minutes: 15
+    # A hang ceiling, not a speed limit: the gate takes a few minutes, a loaded runner several more.
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4
@@ -97,6 +98,13 @@ jobs:
           --logger "trx;LogFileName=gate-results.trx"
           --results-directory ${{ github.workspace }}/test-results
 
+      # Budgets report and never fail (tests/BeagleTerm.Tests/Helpers/PerfBudget.cs): each overrun
+      # becomes a warning annotation on the run, never a red check.
+      - name: Perf budget overruns
+        if: always()
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
+
       - name: Upload test results
         if: failure()
         uses: actions/upload-artifact@v4
@@ -107,7 +115,9 @@ jobs:
   frontend:
     # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
-    timeout-minutes: 10
+    # A hang ceiling: svelte-check + vitest take a few minutes, but a stalled runner cancelled the
+    # old 10 while healthy.
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4
@@ -130,3 +140,9 @@ jobs:
 
       - name: vitest
         run: pnpm --dir src/BeagleTerm.Frontend test
+
+      - name: Perf budget overruns
+        if: always()
+        run: |
+          if command -v pwsh >/dev/null; then pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
+          else echo "pwsh not on this runner; overruns are in test-results/perf-budgets.jsonl"; fi

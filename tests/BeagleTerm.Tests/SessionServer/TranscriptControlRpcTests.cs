@@ -4,6 +4,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -43,12 +44,12 @@ public sealed class TranscriptControlRpcTests : IAsyncLifetime
         store.UpdateHeader("console", "block", header =>
         {
             entered.Set();
-            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
             return header;
         });
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(entered.Wait(TestTimeouts.Hang));
             store.Append("console", "block", "one");
             store.Append("console", "block", "two");
             var method = scenario == "load" ? "process.transcript" : "acp.close";
@@ -105,12 +106,12 @@ public sealed class TranscriptControlRpcTests : IAsyncLifetime
         store.UpdateHeader("console", "block", header =>
         {
             entered.Set();
-            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
             return header;
         });
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(entered.Wait(TestTimeouts.Hang));
             store.Append("console", "block", "one");
             store.Append("console", "block", "two");
             Assert.Throws<InvalidOperationException>(() => store.Begin("console", "capacity-probe", new TranscriptHeader()));

@@ -12,6 +12,7 @@ using BeagleTerm.Store;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.PowerShell;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -59,7 +60,7 @@ public sealed class GuiBackendGrowthTests
         bridge.ResponseQueue.Enqueue(Ok("""{"known":false}"""));
 
         Assert.True(await SessionManagerRetirement.RetireIfGoneAsync(registry, bridge, "sm-gone")
-            .WaitAsync(TimeSpan.FromSeconds(10)));
+            .WaitAsync(TestTimeouts.Hang));
 
         Assert.False(registry.TryGet("sm-gone", out _));
         Assert.Equal("sm.reconcile", Assert.Single(bridge.SentRequests).Method);
@@ -74,7 +75,7 @@ public sealed class GuiBackendGrowthTests
         bridge.ResponseQueue.Enqueue(Ok("""{"known":true}"""));
 
         Assert.False(await SessionManagerRetirement.RetireIfGoneAsync(registry, bridge, "sm-shared")
-            .WaitAsync(TimeSpan.FromSeconds(10)));
+            .WaitAsync(TestTimeouts.Hang));
 
         Assert.True(registry.TryGet("sm-shared", out _));
     }
@@ -89,7 +90,7 @@ public sealed class GuiBackendGrowthTests
         var bridge = new FakeBridge { RequestGate = gate };
 
         Assert.False(await SessionManagerRetirement.RetireIfGoneAsync(registry, bridge, "sm-unknown")
-            .WaitAsync(TimeSpan.FromSeconds(10)));
+            .WaitAsync(TestTimeouts.Hang));
 
         Assert.True(registry.TryGet("sm-unknown", out _));
     }
@@ -141,9 +142,9 @@ public sealed class GuiBackendGrowthTests
 
         var outcome = await new DesktopShutdown(manager, new TransportResolver(manager, manager), registry)
             .StopAsync(DetachedDesktop("durable-owner"), [new("durable-owner", null, "stale-manager")])
-            .WaitAsync(TimeSpan.FromSeconds(30));
+            .WaitAsync(TestTimeouts.Hang);
         // Retirement waits for the owner's daemon to have answered the shutdown (LayoutHandler).
-        await outcome.RetireAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        await outcome.RetireAsync().WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal("sm.reconcile", manager.Bridge.SentRequests[^1].Method);
         Assert.Equal(expectRegistered, registry.TryGet("stale-manager", out _));

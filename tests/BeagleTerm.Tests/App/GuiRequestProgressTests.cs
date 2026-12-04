@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.App;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -28,7 +29,7 @@ public sealed class GuiRequestProgressTests
     /// <summary>The ticker's continuation can land on another thread; wait (bounded) for it.</summary>
     private async Task WaitForTicksAsync(int count)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (_sent.Count < count && DateTime.UtcNow < deadline) await Task.Delay(5);
         Assert.True(_sent.Count >= count, $"expected {count} tick(s), saw {_sent.Count}");
     }
@@ -109,7 +110,7 @@ public sealed class GuiRequestProgressTests
             (_, _) => { Interlocked.Increment(ref attempts); throw new InvalidOperationException("transport is gone"); },
             "c-1", "demo:thing", _clock)!;
         _clock.Advance(TimeSpan.FromSeconds(1));
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (Volatile.Read(ref attempts) == 0 && DateTime.UtcNow < deadline) await Task.Delay(5);
         Assert.Equal(1, Volatile.Read(ref attempts)); // the throwing send really ran
 

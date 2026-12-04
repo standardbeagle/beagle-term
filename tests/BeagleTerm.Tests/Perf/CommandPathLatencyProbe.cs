@@ -2,6 +2,7 @@ using System.Diagnostics;
 using BeagleTerm.PowerShell;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Perf;
 
@@ -139,7 +140,7 @@ public class CommandPathLatencyProbe
         {
             var exec = await bridge.SendRequestAsync("sm.exec", new { command, sessionId = smId, bashMode = false });
             Assert.False(exec.IsError, exec.Error?.Message);
-            await Done(exec.Result!.Value.GetProperty("executionId").GetString()!).Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await Done(exec.Result!.Value.GetProperty("executionId").GetString()!).Task.WaitAsync(TestTimeouts.Hang);
         }
 
         for (var i = 0; i < 3; i++) await ExecAsync("$null");
@@ -212,7 +213,7 @@ public class CommandPathLatencyProbe
         }
         async Task CompleteAsync(string? executionId)
         {
-            if (executionId is not null) await Done(executionId).Task.WaitAsync(TimeSpan.FromSeconds(30));
+            if (executionId is not null) await Done(executionId).Task.WaitAsync(TestTimeouts.Hang);
         }
 
         // A user function: not a cmdlet, so only Get-Command in this runspace can classify it.

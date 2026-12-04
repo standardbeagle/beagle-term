@@ -5,6 +5,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App.Secrets;
 
@@ -14,7 +15,7 @@ namespace BeagleTerm.Tests.App.Secrets;
 /// </summary>
 public sealed class SecretConsentTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private const string Host = "buildhost3";
 
     private static WslTransportConfig Config(string distro = Host) => new() { Distro = distro };

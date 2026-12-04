@@ -1,4 +1,5 @@
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Store;
 
@@ -19,10 +20,10 @@ public sealed class SessionStoreDisposeTests
         var transaction = Task.Run(() => store.InTransaction(() =>
         {
             entered.Set();
-            release.Wait(TimeSpan.FromSeconds(10));
+            release.Wait(TestTimeouts.Hang);
             store.SetUiPreference("probe", "written");
         }));
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+        Assert.True(entered.Wait(TestTimeouts.Hang));
 
         var dispose = Task.Run(store.Dispose);
         // Not a timing claim: whatever the scheduler does, Dispose may not finish while the
@@ -30,7 +31,7 @@ public sealed class SessionStoreDisposeTests
         Assert.False(dispose.Wait(TimeSpan.FromMilliseconds(200)));
 
         release.Set();
-        await transaction.WaitAsync(TimeSpan.FromSeconds(10));
-        await dispose.WaitAsync(TimeSpan.FromSeconds(10));
+        await transaction.WaitAsync(TestTimeouts.Hang);
+        await dispose.WaitAsync(TestTimeouts.Hang);
     }
 }

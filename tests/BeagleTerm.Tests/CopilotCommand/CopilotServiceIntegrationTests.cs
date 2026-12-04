@@ -1,6 +1,7 @@
 using Xunit;
 using Xunit.Abstractions;
 using BeagleTerm.Copilot;
+using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Tests.Copilot; // FakeCopilotClient stays in its own directory/namespace
 
 // Deliberately NOT BeagleTerm.Tests.Copilot: the fast gate excludes that namespace (it holds the
@@ -142,7 +143,7 @@ public class CopilotServiceIntegrationTests
 
         Assert.False(service.RespondPermission(sessionId, "perm-unknown", decision));
         Assert.True(service.RespondPermission(sessionId, prompt.RequestId, decision));
-        var result = await pending.WaitAsync(TimeSpan.FromSeconds(10));
+        var result = await pending.WaitAsync(TestTimeouts.Hang);
         Assert.Equal(expected, result.Kind.Value);
         Assert.Equal(BeagleTerm.Acp.AgentPermissionPrompts.WireName(decision), Assert.Single(resolved));
         Assert.False(service.RespondPermission(sessionId, prompt.RequestId, decision), "answered twice");
@@ -158,7 +159,7 @@ public class CopilotServiceIntegrationTests
         var pending = client.LastSession!.RaisePermissionRequest("write", "fileName", "/etc/hosts");
         await service.CloseSessionAsync(sessionId);
 
-        var result = await pending.WaitAsync(TimeSpan.FromSeconds(10));
+        var result = await pending.WaitAsync(TestTimeouts.Hang);
         Assert.Equal("denied-no-approval-rule-and-could-not-request-from-user", result.Kind.Value);
     }
 
@@ -171,7 +172,7 @@ public class CopilotServiceIntegrationTests
         service.PermissionRequested += (_, _) => asked++;
 
         await service.CreateSessionAsync(permissionMode: BeagleTerm.Acp.AgentPermissionMode.ApproveAll);
-        var result = await client.LastSession!.RaisePermissionRequest("shell").WaitAsync(TimeSpan.FromSeconds(10));
+        var result = await client.LastSession!.RaisePermissionRequest("shell").WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal("approved", result.Kind.Value);
         Assert.Equal(0, asked);
@@ -278,7 +279,7 @@ public class CopilotServiceIntegrationTests
         var sessionId = await service.CreateSessionAsync(initialPrompt: "Say exactly: HELLO_TEST_OK");
         _output.WriteLine($"Real session: {sessionId}");
 
-        var done = await Task.WhenAny(idle.Task, Task.Delay(TimeSpan.FromSeconds(30)));
+        var done = await Task.WhenAny(idle.Task, Task.Delay(TestTimeouts.Hang));
         Assert.True(done == idle.Task, "Timed out waiting for SessionIdle from real Copilot");
         await idle.Task;
         Assert.NotEmpty(deltas);

@@ -8,6 +8,7 @@ using BeagleTerm.Terminal;
 using BeagleTerm.Tests.PowerShell;
 using Microsoft.Data.Sqlite;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Capabilities;
 
@@ -158,13 +159,13 @@ public sealed class DbRpcHandlerReviewTests : IDisposable
         using var handler = new DbRpcHandler(p =>
         {
             entered.Release();
-            release.Wait(TimeSpan.FromSeconds(10));
+            release.Wait(TestTimeouts.Hang);
             return opened = OpenReadOnly(p);
         });
         await using var client = CreateClient(out var output);
 
         var connect = Task.Run(() => Dispatch(handler, client, output, DbCapabilityMethods.Connect, new { path }));
-        Assert.True(await entered.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.True(await entered.WaitAsync(TestTimeouts.Hang));
         handler.CleanupClient(client.Id);           // the client disconnects while the file opens
         release.Release();
         var response = await connect;

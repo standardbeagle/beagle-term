@@ -5,6 +5,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Capabilities;
 
@@ -220,7 +221,7 @@ public sealed class FileTreeWatchTests : IDisposable
         using var bothAtCas = new Barrier(2);
         _handler.BeforeWatchTryUpdateForTest = () =>
         {
-            Assert.True(bothAtCas.SignalAndWait(TimeSpan.FromSeconds(3)));
+            Assert.True(bothAtCas.SignalAndWait(TestTimeouts.Hang));
             _handler.BeforeWatchTryUpdateForTest = null;
         };
 
@@ -256,10 +257,10 @@ public sealed class FileTreeWatchTests : IDisposable
         var releaseDispose = new ManualResetEventSlim();
         var installNumber = 0;
 
-        // Cross-thread handshakes, not assertions about speed: generous so a busy scheduler
+        // Cross-thread handshakes, not assertions about speed: the hang bound, so a busy scheduler
         // delays the signal rather than failing the test. The ordering, not the latency, is
         // what these tests pin.
-        var signalBudget = TimeSpan.FromSeconds(20);
+        var signalBudget = TestTimeouts.Hang;
 
         _handler.WatchInstalledForTest = () =>
         {
@@ -341,7 +342,7 @@ public sealed class FileTreeWatchTests : IDisposable
         _handler.WatchInstalledForTest = () => Interlocked.Increment(ref installs);
         try
         {
-            await DispatchWatchOnlyAsync(client, requestId: 2).WaitAsync(TimeSpan.FromSeconds(30));
+            await DispatchWatchOnlyAsync(client, requestId: 2).WaitAsync(TestTimeouts.Hang);
         }
         finally
         {
@@ -412,7 +413,7 @@ public sealed class FileTreeWatchTests : IDisposable
         // under a loaded parallel run the live delivery alone exceeded 3s (5 recorded failures;
         // no product defect — the event always arrived, just late).
         var evt = await live.WaitForEventAsync(
-            e => e.Path.EndsWith("fanout.txt", StringComparison.Ordinal), TimeSpan.FromSeconds(10));
+            e => e.Path.EndsWith("fanout.txt", StringComparison.Ordinal));
         Assert.NotNull(evt);
 
         _handler.CleanupClient(dead.Id); // tidy the orphaned watch
@@ -573,7 +574,7 @@ internal sealed class CapturingClient
     /// <summary>Returns the next not-yet-consumed JSON-RPC response (one with an <c>id</c>).</summary>
     public JsonElement TakeResponse()
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (DateTime.UtcNow < deadline)
         {
             var responses = ParseLines().Where(m => m.TryGetProperty("id", out _)).ToList();
@@ -592,13 +593,13 @@ internal sealed class CapturingClient
 
     /// <summary>
     /// Polls for a captured <c>filetree.event</c> matching <paramref name="match"/>, for
-    /// <paramref name="budget"/> (default 3s). A test whose event must cross a watcher and a
-    /// debounce timer on a loaded machine passes a wider budget rather than widening everyone's.
+    /// <paramref name="budget"/> (default <see cref="TestTimeouts.Hang"/>: the event is expected,
+    /// so only one that never comes may fail the test, however loaded the machine).
     /// </summary>
     public async Task<(string Path, string ChangeType, string? OldPath)?> WaitForEventAsync(
         Func<(string Path, string ChangeType, string? OldPath), bool> match, TimeSpan? budget = null)
     {
-        var deadline = DateTime.UtcNow + (budget ?? TimeSpan.FromSeconds(3));
+        var deadline = DateTime.UtcNow + (budget ?? TestTimeouts.Hang);
         while (DateTime.UtcNow < deadline)
         {
             foreach (var e in Events())

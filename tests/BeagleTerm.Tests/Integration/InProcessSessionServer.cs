@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -113,7 +114,7 @@ internal sealed class InProcessSessionServer : IAsyncDisposable
         try { _clientToServerPipe.Dispose(); } catch { }
 
         // Wait for the server client handler to finish
-        try { await _clientTask.WaitAsync(TimeSpan.FromSeconds(5)); }
+        try { await _clientTask.WaitAsync(TestTimeouts.Hang); }
         catch { }
 
         // Dispose the server (cleans up sessions, PS hosts)
@@ -170,7 +171,7 @@ public class InProcessSessionServerTests : IClassFixture<InProcessServerClassFix
             Assert.False(response.IsError, $"ps.execute failed: {response.Error?.Message}");
 
             // Wait for ps.complete with diagnostic output on timeout
-            var completed = await Task.WhenAny(completeTcs.Task, Task.Delay(TimeSpan.FromSeconds(15)));
+            var completed = await Task.WhenAny(completeTcs.Task, Task.Delay(TestTimeouts.Hang));
             if (completed != completeTcs.Task)
             {
                 var diag = string.Join("\n", allNotifications.Select(n => $"  {n.method}: {n.raw[..Math.Min(200, n.raw.Length)]}"));
@@ -218,7 +219,7 @@ public class InProcessSessionServerTests : IClassFixture<InProcessServerClassFix
 
             Assert.False(response.IsError, $"ps.execute failed: {response.Error?.Message}");
 
-            await completeTcs.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await completeTcs.Task.WaitAsync(TestTimeouts.Hang);
 
             // Get-Item / should produce at least one ps.object notification
             Assert.NotEmpty(objects);
@@ -311,7 +312,7 @@ public class InProcessSessionServerTests : IClassFixture<InProcessServerClassFix
 
             Assert.False(response.IsError, $"ps.execute failed: {response.Error?.Message}");
 
-            await completeTcs.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await completeTcs.Task.WaitAsync(TestTimeouts.Hang);
 
             // No errors — if there are ps.error notifications the command failed.
             Assert.True(errors.Count == 0,
@@ -357,7 +358,7 @@ public class InProcessSessionServerTests : IClassFixture<InProcessServerClassFix
             var execResponse = await _bridge.SendRequestAsync("ps.execute",
                 new { command = "'hello'" });
             Assert.False(execResponse.IsError);
-            await completeTcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await completeTcs.Task.WaitAsync(TestTimeouts.Hang);
         }
         finally
         {

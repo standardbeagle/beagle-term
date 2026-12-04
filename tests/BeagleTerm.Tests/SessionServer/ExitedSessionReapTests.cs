@@ -3,6 +3,7 @@ using System.Reflection;
 using BeagleTerm.SessionServer;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -124,7 +125,7 @@ public class ExitedSessionReapTests
         pty.FireExited(exitCode);
         session.StartReading();
 
-        var deadline = Environment.TickCount64 + 5000;
+        var deadline = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
         while (session.ExitedAt is null && Environment.TickCount64 < deadline)
             await Task.Delay(10);
 

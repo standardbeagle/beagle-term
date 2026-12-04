@@ -5,6 +5,7 @@ using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -125,7 +126,7 @@ public sealed class SessionReconcileTests
 
         await routes["session:reconcile"](Json(
             """{ "sessions": [ { "sessionManagerId": "sm-1", "processIds": ["p1", "p2"] } ] }"""))
-            .WaitAsync(TimeSpan.FromSeconds(10));
+            .WaitAsync(TestTimeouts.Hang);
 
         return transport.Snapshot().Select(raw =>
         {

@@ -2,6 +2,7 @@ using System.Text.Json;
 using BeagleTerm.PowerShell;
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -14,7 +15,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class ReadinessProbeTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private sealed class Rig
     {
@@ -178,7 +179,7 @@ public class ReadinessProbeTests
     {
         var probe = ReadinessProbe.CreateDefault();
         probe.Check();
-        if (probe.InFlightForTest is { } inFlight) await inFlight.WaitAsync(TimeSpan.FromSeconds(60));
+        if (probe.InFlightForTest is { } inFlight) await inFlight.WaitAsync(TestTimeouts.Hang);
         Assert.Equal(("ok", (string?)null), probe.Check());
     }
 }
@@ -263,7 +264,7 @@ public class MemoryTrimTests
 public class IdleMemoryTrimmerTests
 {
     private static readonly TimeSpan Quiet = TimeSpan.FromMilliseconds(50);
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     [Fact]
     public async Task BecameIdle_TrimsAfterTheQuietPeriod()

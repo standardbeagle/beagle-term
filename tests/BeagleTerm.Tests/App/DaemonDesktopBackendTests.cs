@@ -4,6 +4,7 @@ using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -195,7 +196,7 @@ public sealed class DaemonDesktopBackendTests
             listBudget: TimeSpan.FromMilliseconds(150));
 
         var ex = await Assert.ThrowsAsync<DesktopHostException>(() => backend.GetLayoutAsync("wsl://slow")
-            .WaitAsync(TimeSpan.FromSeconds(10)));
+            .WaitAsync(TestTimeouts.Hang));
 
         Assert.Equal("That host could not be reached", ex.Message);
     }

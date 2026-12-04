@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -15,7 +16,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class PtyOutputStaleResumeTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private static (ServerClient Client, MemoryStream Sink) NewClient()
     {

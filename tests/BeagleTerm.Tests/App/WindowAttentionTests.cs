@@ -1,5 +1,6 @@
 using BeagleTerm.App;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -10,7 +11,7 @@ namespace BeagleTerm.Tests.App;
 /// </summary>
 public sealed class WindowAttentionTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     [Fact]
     public async Task Request_DoesNotWaitForANotificationTheUiThreadCannotRun()

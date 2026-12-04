@@ -66,7 +66,7 @@ public class ServerShutdownRpcTests
 
         /// <summary>The hook, with a diagnostic budget rather than a hang.</summary>
         public Task<string> WaitForHookAsync() =>
-            HookFired.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            HookFired.Task.WaitAsync(TestTimeouts.Hang);
 
         public async ValueTask DisposeAsync()
         {
@@ -132,7 +132,7 @@ public class ServerShutdownRpcTests
         await stopper.RequestAsync("server.shutdown", new { reason = "install" });
 
         var notification = await observer.WaitForNotificationAsync(
-            "server.shuttingDown", TimeSpan.FromSeconds(10));
+            "server.shuttingDown", TestTimeouts.Hang);
 
         var payload = notification.GetProperty("params");
         Assert.Equal("install", payload.GetProperty("reason").GetString());

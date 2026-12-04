@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.DesktopRpc;
 
@@ -68,13 +69,13 @@ public class DesktopChangedRpcTests : IAsyncLifetime
                 ? JsonRpcProtocol.SerializeRequest(id, method)
                 : JsonRpcProtocol.SerializeRequest(id, method, parameters);
             lock (_writer) _writer.WriteLine(line);
-            return await waiter.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            return await waiter.Task.WaitAsync(TestTimeouts.Hang);
         }
 
         /// <summary>The next notification of <paramref name="method"/>, skipping others.</summary>
         public async Task<JsonElement> NextAsync(string method, TimeSpan? within = null)
         {
-            using var cts = new CancellationTokenSource(within ?? TimeSpan.FromSeconds(10));
+            using var cts = new CancellationTokenSource(within ?? TestTimeouts.Hang);
             while (true)
             {
                 var n = await _notifications.Reader.ReadAsync(cts.Token);
@@ -383,7 +384,7 @@ public class DesktopChangedRpcTests : IAsyncLifetime
         Assert.True(mine.GetProperty("local").GetBoolean());
 
         await second.DisposeAsync();
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (await Match("beta") != "none" && DateTime.UtcNow < deadline) await Task.Delay(50);
         Assert.Equal("none", await Match("beta"));
         Assert.Equal("one", await Match("alpha"));

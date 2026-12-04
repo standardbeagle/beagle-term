@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -24,16 +25,16 @@ public class ServerClientWriteCapacityTests
         });
         try
         {
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await started.Task.WaitAsync(TestTimeouts.Hang);
             await ct.CancelAsync();
-            await operation.WaitAsync(TimeSpan.FromSeconds(5));
+            await operation.WaitAsync(TestTimeouts.Hang);
             Assert.Equal(0, nativeSlots.CurrentCount);
             Assert.False(handler.WaitForInFlightAsync().IsCompleted);
         }
         finally
         {
             release.Set();
-            await handler.WaitForInFlightAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await handler.WaitForInFlightAsync().WaitAsync(TestTimeouts.Hang);
         }
         Assert.Equal(1, nativeSlots.CurrentCount);
     }
@@ -48,7 +49,7 @@ public class ServerClientWriteCapacityTests
         var second = client.WriteResponseAsync(1, result);
         Assert.Equal(0, result.Reads);
         writer.Release.SetResult();
-        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.WhenAll(first, second).WaitAsync(TestTimeouts.Hang);
         Assert.Equal(1, result.Reads);
     }
 
@@ -69,7 +70,7 @@ public class ServerClientWriteCapacityTests
         // A hang guard, not a speed assertion: 1000 queued writes drain one lock hand-off at a
         // time on thread-pool continuations, and under the parallel gate on a loaded machine that
         // measured right at 10s once while taking <1s alone.
-        await Task.WhenAll(writes).WaitAsync(TimeSpan.FromSeconds(30));
+        await Task.WhenAll(writes).WaitAsync(TestTimeouts.Hang);
         Assert.False(client.IsFaulted);
         Assert.Equal(1000, writer.Written);
     }
@@ -94,7 +95,7 @@ public class ServerClientWriteCapacityTests
         Assert.True(client.IsFaulted);
         Assert.Equal(0, result.Reads);
         writer.Release.SetResult();
-        await Task.WhenAll(first, over).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.WhenAll(first, over).WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]
@@ -105,9 +106,9 @@ public class ServerClientWriteCapacityTests
         var writer = new StreamWriter(stream) { NewLine = "\n" };
         await using var client = new ServerClient(new StreamReader(new MemoryStream()), writer);
 
-        await client.WriteLineAsync("{\"n\":1}", CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
-        await client.WriteUtf8Async("{\"n\":2}\n"u8.ToArray(), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
-        await client.WriteLineAsync("{\"n\":3}", CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        await client.WriteLineAsync("{\"n\":1}", CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        await client.WriteUtf8Async("{\"n\":2}\n"u8.ToArray(), CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        await client.WriteLineAsync("{\"n\":3}", CancellationToken.None).WaitAsync(TestTimeouts.Hang);
         await writer.FlushAsync();
 
         Assert.False(client.IsFaulted);
@@ -129,7 +130,7 @@ public class ServerClientWriteCapacityTests
         Assert.True(client.IsFaulted);
 
         writer.Release.SetResult();
-        await Task.WhenAll(first, over).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.WhenAll(first, over).WaitAsync(TestTimeouts.Hang);
     }
 
     /// <summary>
@@ -145,10 +146,10 @@ public class ServerClientWriteCapacityTests
         using var cts = new CancellationTokenSource();
 
         var write = client.WriteUtf8Async("{\"whole\":true}\n"u8.ToArray(), cts.Token);
-        await stream.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await stream.Started.Task.WaitAsync(TestTimeouts.Hang);
         await cts.CancelAsync();
         stream.Gate.SetResult();
-        await write.WaitAsync(TimeSpan.FromSeconds(5));
+        await write.WaitAsync(TestTimeouts.Hang);
 
         Assert.False(client.IsFaulted);
         Assert.Equal("{\"whole\":true}\n", System.Text.Encoding.UTF8.GetString(stream.ToArray()));
@@ -164,11 +165,11 @@ public class ServerClientWriteCapacityTests
 
         var queued = client.WriteUtf8Async(new byte[10], cts.Token);
         await cts.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued.WaitAsync(TestTimeouts.Hang));
         Assert.False(client.IsFaulted);
 
         writer.Release.SetResult();
-        await holder.WaitAsync(TimeSpan.FromSeconds(5));
+        await holder.WaitAsync(TestTimeouts.Hang);
     }
 
     private sealed class GatedStream : MemoryStream

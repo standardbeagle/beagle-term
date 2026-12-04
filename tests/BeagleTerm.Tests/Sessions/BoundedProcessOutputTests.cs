@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using BeagleTerm.Utilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -27,10 +28,10 @@ public class BoundedProcessOutputTests
             : Start("sleep", "60");
 
         var result = await Task.Run(() => BoundedProcessOutput.ReadStdoutOrKill(p, TimeSpan.FromMilliseconds(300)))
-            .WaitAsync(TimeSpan.FromSeconds(30));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Null(result);
-        Assert.True(p.WaitForExit(10_000), "hung child must be killed on expiry");
+        Assert.True(p.WaitForExit(TestTimeouts.Hang), "hung child must be killed on expiry");
     }
 
     [Fact]
@@ -40,8 +41,8 @@ public class BoundedProcessOutputTests
             ? Start("cmd", "/c", "echo hello")
             : Start("echo", "hello");
 
-        var result = await Task.Run(() => BoundedProcessOutput.ReadStdoutOrKill(p, TimeSpan.FromSeconds(20)))
-            .WaitAsync(TimeSpan.FromSeconds(30));
+        var result = await Task.Run(() => BoundedProcessOutput.ReadStdoutOrKill(p, TestTimeouts.Hang))
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Contains("hello", result);
     }

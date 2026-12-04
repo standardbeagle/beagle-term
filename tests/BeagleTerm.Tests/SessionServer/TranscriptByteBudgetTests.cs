@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -23,10 +24,10 @@ public sealed class TranscriptByteBudgetTests : IAsyncLifetime
         store.UpdateHeader("console", "k", h =>
         {
             entered.Set();
-            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
             return h;
         });
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(entered.Wait(TestTimeouts.Hang));
         await Task.CompletedTask;
         return (entered, release);
     }
@@ -36,7 +37,7 @@ public sealed class TranscriptByteBudgetTests : IAsyncLifetime
     {
         await using var store = new TranscriptStore(_root, maxQueuedAppendBytes: 1000, maxQueuedControlBytes: 100_000);
         store.Begin("console", "k", new TranscriptHeader());
-        await store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await store.FlushAsync().WaitAsync(TestTimeouts.Hang);
         var (entered, release) = await StallWriterAsync(store);
         using var _e = entered;
         using var _r = release;
@@ -53,11 +54,11 @@ public sealed class TranscriptByteBudgetTests : IAsyncLifetime
             var flush = store.FlushAsync();
             store.Delete("console", "other");
             release.Set();
-            await flush.WaitAsync(TimeSpan.FromSeconds(5));
+            await flush.WaitAsync(TestTimeouts.Hang);
         }
         finally { release.Set(); }
 
-        await store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await store.FlushAsync().WaitAsync(TestTimeouts.Hang);
         Assert.Equal(0, store.QueuedAppendBytes);
         Assert.Equal(2, (await store.LoadAsync("console", "k"))!.Lines.Count);
     }
@@ -70,7 +71,7 @@ public sealed class TranscriptByteBudgetTests : IAsyncLifetime
         // 1.5M chars of 3-byte codepoints = 4.5MB UTF-8, under MaxLineBytes in chars.
         store.Append("console", "k", new string('€', 1_500_000));
         store.Append("console", "k", "ok");
-        await store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await store.FlushAsync().WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(1, store.DroppedWrites);
         Assert.Equal(new[] { "ok" }, (await store.LoadAsync("console", "k"))!.Lines);
@@ -84,7 +85,7 @@ public sealed class TranscriptByteBudgetTests : IAsyncLifetime
         store.Begin("console", "k", new TranscriptHeader());
         for (var i = 0; i < 40; i++) store.Append("console", "k", new string('a', 90) + i);
         store.Append("console", "k", new string('b', 1500)); // needs most of the file
-        await store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await store.FlushAsync().WaitAsync(TestTimeouts.Hang);
 
         var info = new FileInfo(store.PathFor("console", "k"));
         Assert.True(info.Length <= cap, $"file is {info.Length} bytes, cap {cap}");
@@ -103,7 +104,7 @@ public sealed class TranscriptByteBudgetTests : IAsyncLifetime
         // Each line has many backslashes; escaping doubles them, so raw-length budgeting overflows.
         var lines = Enumerable.Range(0, 20).Select(i => new string('\\', 40) + "\n" + i).ToList();
         store.Reset("console", "k", new TranscriptHeader(), lines);
-        await store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await store.FlushAsync().WaitAsync(TestTimeouts.Hang);
 
         Assert.True(new FileInfo(store.PathFor("console", "k")).Length <= cap);
         // What does not fit the live file is archived, not dropped.

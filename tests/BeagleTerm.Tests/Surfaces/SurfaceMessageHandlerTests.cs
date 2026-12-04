@@ -5,6 +5,7 @@ using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Surfaces;
 
@@ -28,7 +29,7 @@ public sealed class SurfaceMessageHandlerTests
 
         public async Task<(string Type, JsonElement Payload)> SendAsync(string type, string json)
         {
-            await _routes[type](JsonDocument.Parse(json).RootElement).WaitAsync(TimeSpan.FromSeconds(5));
+            await _routes[type](JsonDocument.Parse(json).RootElement).WaitAsync(TestTimeouts.Hang);
             using var doc = JsonDocument.Parse(Assert.Single(Transport.Snapshot()));
             return (doc.RootElement.GetProperty("type").GetString()!, doc.RootElement.GetProperty("payload").Clone());
         }

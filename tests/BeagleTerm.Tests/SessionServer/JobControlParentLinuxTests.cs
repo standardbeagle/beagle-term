@@ -3,6 +3,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Tests.Integration;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -16,7 +17,7 @@ namespace BeagleTerm.Tests.Sessions;
 [Collection("IntegrationServer")]
 public class JobControlParentLinuxTests : IAsyncLifetime
 {
-    private static readonly TimeSpan Budget = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan Budget = TestTimeouts.Hang;
 
     private InProcessSessionServer _server = null!;
     private ISessionBridge _bridge = null!;

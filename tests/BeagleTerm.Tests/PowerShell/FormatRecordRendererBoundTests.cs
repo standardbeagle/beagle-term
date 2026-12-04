@@ -39,7 +39,7 @@ public class FormatRecordRendererBoundTests
             renderer.Add(r, b => lines.Enqueue(b.Content));
 
         await EventWaiters.WaitForConditionAsync(
-            () => renderer.RetainedInputRecords == 0, TimeSpan.FromSeconds(30),
+            () => renderer.RetainedInputRecords == 0, TestTimeouts.Hang,
             $"rendered records to be released (still holding {renderer.RetainedInputRecords})");
         renderer.EndCommand();
         Assert.Contains(lines, l => l.Contains("row-2000", StringComparison.Ordinal));

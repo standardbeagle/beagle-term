@@ -1,6 +1,7 @@
 using System.Text;
 using BeagleTerm.SessionServer.Checks;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Checks;
 
@@ -209,7 +210,7 @@ public sealed class CheckStoreTests : IDisposable
         store.Finish(r.Id, CheckStates.Failed, 1);
         var running = store.Begin(NewRun(tool: "other"));
         // Finish queued a background write; let it land, or its temp file is still there below.
-        await store.QueuedSaveForTest.WaitAsync(TimeSpan.FromSeconds(30));
+        await store.QueuedSaveForTest.WaitAsync(TestTimeouts.Hang);
         Assert.True(store.SaveNowForTest());
 
         var reborn = new CheckStore(new CheckRecordFile(path));
@@ -237,7 +238,7 @@ public sealed class CheckStoreTests : IDisposable
         }
         // Each Finish queued a background write. Let them land: one still writing checks.json.tmp when
         // Dispose deletes the directory fails the test with a sharing violation on Windows.
-        await store.QueuedSaveForTest.WaitAsync(TimeSpan.FromSeconds(30));
+        await store.QueuedSaveForTest.WaitAsync(TestTimeouts.Hang);
         Assert.True(store.SaveNowForTest());
         Assert.True(new FileInfo(path).Length <= CheckRecordFile.MaxBytes);
         Assert.NotEmpty(new CheckRecordFile(path).Load());
@@ -332,7 +333,7 @@ public class CheckTrackerTests
         var live = t.Start("p1", null, "go test ./...", null, "/repo")!;
         var settle = t.OnExited("p1", 1, "--- FAIL: TestAdd (0.00s)\nFAIL\n");
         Assert.NotNull(settle);
-        await settle!.WaitAsync(TimeSpan.FromSeconds(30));
+        await settle!.WaitAsync(TestTimeouts.Hang);
         var run = s.Get(live.RunId)!;
         Assert.Equal(CheckStates.Failed, run.State);
         Assert.Equal("TestAdd", Assert.Single(run.FailedTests).Name);

@@ -4,6 +4,7 @@ using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -89,7 +90,7 @@ public sealed class SharedSessionServerFixture : IAsyncLifetime
     public async Task<(List<JsonElement> Objects, List<string> Errors, JsonElement Complete)>
         ExecuteAndCollectAsync(string command, TimeSpan? timeout = null)
     {
-        timeout ??= TimeSpan.FromSeconds(15);
+        timeout ??= TestTimeouts.Hang;
         var objects = new List<JsonElement>();
         var errors = new List<string>();
         var completeTcs = new TaskCompletionSource<JsonElement>(

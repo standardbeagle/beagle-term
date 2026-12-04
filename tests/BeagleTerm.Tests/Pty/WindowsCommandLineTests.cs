@@ -4,6 +4,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Utilities;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -68,7 +69,7 @@ public class WindowsCommandLineTests
 
             var output = new StringBuilder();
             var buffer = new byte[8192];
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var cts = TestTimeouts.HangToken();
             string? line = null;
             try
             {

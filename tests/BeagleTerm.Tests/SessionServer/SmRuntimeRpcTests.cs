@@ -3,6 +3,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Tests.Integration;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -136,7 +137,7 @@ public class SmRuntimeRpcTests : IAsyncLifetime
         {
             var exec = await _bridge.SendRequestAsync("sm.exec", new { command, sessionId = smId, bashMode = false });
             Assert.False(exec.IsError, exec.Error?.Message);
-            await done.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await done.Task.WaitAsync(TestTimeouts.Hang);
         }
         finally { _bridge.NotificationReceived -= On; }
     }

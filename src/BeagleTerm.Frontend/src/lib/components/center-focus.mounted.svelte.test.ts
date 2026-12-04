@@ -51,6 +51,7 @@ import { createAiChatSession } from '$lib/stores/ai-chat.svelte';
 import { centerFocus, serveCenterFocus } from '$lib/stores/center-focus.svelte';
 import { performInboxAct } from '$lib/utils/inbox-open';
 import type { CenterFocusSpec } from '$lib/utils/center-focus';
+import { HANG_MS } from '../../test-setup/test-timeouts';
 
 const mounted: Record<string, unknown>[] = [];
 const disposers: (() => void)[] = [];
@@ -108,7 +109,7 @@ function serve(desktopId: string, spec: () => CenterFocusSpec) {
   }));
 }
 
-async function until(cond: () => boolean, ms = 2000): Promise<void> {
+async function until(cond: () => boolean, ms = HANG_MS): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error('timed out waiting for focus');

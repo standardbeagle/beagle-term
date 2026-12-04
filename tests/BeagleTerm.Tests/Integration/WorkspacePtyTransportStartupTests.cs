@@ -3,6 +3,7 @@ using BeagleTerm.App;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -149,7 +150,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         // thread pool, and a 20s deadline failed with siblings taking 12-13s for session.create
         // alone. ReadUntilAsync also returns at EOF (the one-shot shell exited), so a healthy run
         // never waits for the cap.
-        var readTimeout = TimeSpan.FromSeconds(60);
+        var readTimeout = TestTimeouts.Hang;
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var output = await TransportStartupHelpers.ReadUntilAsync(
             transport.ReaderStream,
@@ -185,7 +186,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         // Accumulate output in the background before and after sending input.
         var accumulated = new StringBuilder();
         var markerFound = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var readCts = TestTimeouts.HangToken();
 
         var readTask = Task.Run(async () =>
         {
@@ -216,7 +217,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         await transport.WriterStream.WriteAsync(Encoding.UTF8.GetBytes(cmd));
         await transport.WriterStream.FlushAsync();
 
-        var completed = await Task.WhenAny(markerFound.Task, Task.Delay(TimeSpan.FromSeconds(20)));
+        var completed = await Task.WhenAny(markerFound.Task, Task.Delay(TestTimeouts.Hang));
         var snapshot = accumulated.ToString();
 
         Assert.True(completed == markerFound.Task,
@@ -225,7 +226,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
 
         await readCts.CancelAsync();
         Reap(transport);
-        await readTask.WaitAsync(TimeSpan.FromSeconds(10));
+        await readTask.WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]
@@ -250,15 +251,15 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
 
         // Drain to prevent PipeWriter backpressure from blocking the session.exited notification.
         var drainTask = TransportStartupHelpers.DrainAsync(
-            transport.ReaderStream, TimeSpan.FromSeconds(20));
+            transport.ReaderStream, TestTimeouts.Hang);
 
-        var completed = await Task.WhenAny(exitTcs.Task, Task.Delay(TimeSpan.FromSeconds(20)));
+        var completed = await Task.WhenAny(exitTcs.Task, Task.Delay(TestTimeouts.Hang));
 
         Assert.True(completed == exitTcs.Task,
             "ProcessExited did not fire within timeout after remote session exit.");
 
-        Assert.Equal(0, await exitTcs.Task.WaitAsync(TimeSpan.FromSeconds(1)));
-        await drainTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(0, await exitTcs.Task.WaitAsync(TestTimeouts.Hang));
+        await drainTask.WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]
@@ -362,7 +363,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
 
         // Launch PTY read and PS execute concurrently.
         var ptyOutputTask = TransportStartupHelpers.ReadUntilAsync(
-            transport.ReaderStream, t => t.Length > 0, TimeSpan.FromSeconds(15));
+            transport.ReaderStream, t => t.Length > 0, TestTimeouts.Hang);
 
         var psOutputs = new List<string>();
         var psTask = remoteContext.ExecuteAsync(

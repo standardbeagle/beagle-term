@@ -1,6 +1,7 @@
 using BeagleTerm.SessionServer;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -30,7 +31,7 @@ public sealed class PtyTerminationTests
         _ = Task.Run(async () => { var buf = new byte[4096]; try { while (await pty.ReaderStream.ReadAsync(buf) > 0) { } } catch { } });
 
         System.Diagnostics.Process? child = null;
-        var deadline = DateTime.UtcNow.AddSeconds(20);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (child is null && DateTime.UtcNow < deadline)
         {
             child = System.Diagnostics.Process.GetProcessesByName("PING")
@@ -41,7 +42,7 @@ public sealed class PtyTerminationTests
 
         PtyTermination.Terminate(pty, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5));
 
-        Assert.True(child!.WaitForExit(5_000), "the shell's child outlived the terminal");
+        Assert.True(child!.WaitForExit((int)TestTimeouts.Hang.TotalMilliseconds), "the shell's child outlived the terminal");
     }
 
     [SkippableFact]

@@ -19,6 +19,7 @@ vi.mock('svelte', async () => {
 import { flushSync } from 'svelte';
 import { createCenterFocus, serveCenterFocus, type CenterFocus } from './center-focus.svelte';
 import { focusIsLost, isTypingTarget, type CenterFocusSpec } from '$lib/utils/center-focus';
+import { HANG_MS } from '../../test-setup/test-timeouts';
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, parent?: Element) {
   const e = document.createElement(tag);
@@ -75,7 +76,7 @@ function serve(store: CenterFocus, id: string, spec: () => CenterFocusSpec, acti
   }));
 }
 
-async function until(cond: () => boolean, ms = 1500): Promise<void> {
+async function until(cond: () => boolean, ms = HANG_MS): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error('timed out waiting');

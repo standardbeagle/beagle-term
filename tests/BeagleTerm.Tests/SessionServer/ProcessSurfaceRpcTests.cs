@@ -6,6 +6,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.ActivityPush;
 
@@ -160,7 +161,7 @@ public class ProcessSurfaceRpcTests
         return CallAsync(h, c, sink, "process.waitActivity", args);
     }
 
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     [Fact]
     public async Task WaitActivity_ReachesAStateGivenInAnAlias_AndReturnsTheRow()

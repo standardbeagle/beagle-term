@@ -3,6 +3,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Integration;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -95,13 +96,13 @@ public class SmCancelTargetingTests
             Assert.False(cancelResp.IsError, $"sm.cancel failed: {cancelResp.Error?.Message}");
 
             // A runs to completion (exit 0, side-effect present) despite B's cancel.
-            var aExit = await tracker.Complete(a).Task.WaitAsync(TimeSpan.FromSeconds(30));
+            var aExit = await tracker.Complete(a).Task.WaitAsync(TestTimeouts.Hang);
             Assert.Equal(0, aExit);
             Assert.True(File.Exists(fileA),
                 "Running A must complete (fileA written) even though the queued B was cancelled");
 
             // B was cancelled while queued -> it no-ops and never runs.
-            var bExit = await tracker.Complete(b).Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var bExit = await tracker.Complete(b).Task.WaitAsync(TestTimeouts.Hang);
             Assert.Equal(-1, bExit);
             Assert.False(File.Exists(fileB), "Cancelled queued B must never execute");
 
@@ -138,19 +139,19 @@ public class SmCancelTargetingTests
                 $"Set-Content -LiteralPath '{fileB}' 'B'");
 
             // Wait until A is actually running on the runspace.
-            await WaitForFileAsync(fileAStart, TimeSpan.FromSeconds(30));
+            await WaitForFileAsync(fileAStart, TestTimeouts.Hang);
 
             // Cancel the RUNNING A.
             var cancelResp = await bridge.SendRequestAsync("sm.cancel", new { executionId = a });
             Assert.False(cancelResp.IsError, $"sm.cancel failed: {cancelResp.Error?.Message}");
 
             // A is stopped mid-flight (exit -1, post-sleep write never happens).
-            var aExit = await tracker.Complete(a).Task.WaitAsync(TimeSpan.FromSeconds(30));
+            var aExit = await tracker.Complete(a).Task.WaitAsync(TestTimeouts.Hang);
             Assert.Equal(-1, aExit);
             Assert.False(File.Exists(fileA), "Cancelled A must not reach its post-sleep write");
 
             // B proceeds once A is out of the way.
-            var bExit = await tracker.Complete(b).Task.WaitAsync(TimeSpan.FromSeconds(30));
+            var bExit = await tracker.Complete(b).Task.WaitAsync(TestTimeouts.Hang);
             Assert.Equal(0, bExit);
             Assert.True(File.Exists(fileB), "Queued B must run after the running A is cancelled");
 

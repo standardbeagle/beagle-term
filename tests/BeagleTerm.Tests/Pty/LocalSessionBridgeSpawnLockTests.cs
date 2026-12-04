@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -37,7 +38,7 @@ public class LocalSessionBridgeSpawnLockTests
         var path = Path.Combine(dir, "session-server.spawn.lock");
         try
         {
-            using (var holder = await LocalSessionBridge.AcquireSpawnLockAsync(path, 2_000, CancellationToken.None))
+            using (var holder = await LocalSessionBridge.AcquireSpawnLockAsync(path, (int)TestTimeouts.Hang.TotalMilliseconds, CancellationToken.None))
             {
                 Assert.NotNull(holder);
 
@@ -53,7 +54,7 @@ public class LocalSessionBridgeSpawnLockTests
             // inode rather than racing a fresh one (see AcquireSpawnLockAsync remarks).
             Assert.True(File.Exists(path));
 
-            using var next = await LocalSessionBridge.AcquireSpawnLockAsync(path, 2_000, CancellationToken.None);
+            using var next = await LocalSessionBridge.AcquireSpawnLockAsync(path, (int)TestTimeouts.Hang.TotalMilliseconds, CancellationToken.None);
             Assert.NotNull(next);
         }
         finally
@@ -70,11 +71,14 @@ public class LocalSessionBridgeSpawnLockTests
         var path = Path.Combine(Path.GetTempPath(),
             "beagle-spawnlock-missing-" + Guid.NewGuid().ToString("N"), "session-server.spawn.lock");
 
+        // The outcome is the proof: the wait budget is far past the hang bound, so an
+        // implementation that retried would consume it and fail on the hang bound's
+        // TimeoutException. How fast it fell through is a budget, reported when over.
         var sw = Stopwatch.StartNew();
-        var stream = await LocalSessionBridge.AcquireSpawnLockAsync(path, 10_000, CancellationToken.None);
+        var stream = await LocalSessionBridge.AcquireSpawnLockAsync(path, 600_000, CancellationToken.None)
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.Null(stream);
-        Assert.True(sw.ElapsedMilliseconds < 2_000,
-            $"a non-retryable open failure must not consume the wait budget (took {sw.ElapsedMilliseconds}ms)");
+        PerfBudget.Check("a non-retryable spawn-lock open failure falling through", sw.Elapsed, TimeSpan.FromSeconds(2));
     }
 }

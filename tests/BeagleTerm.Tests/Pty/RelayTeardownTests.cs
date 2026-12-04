@@ -1,5 +1,6 @@
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -12,7 +13,7 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public sealed class RelayTeardownTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     /// <summary>A connection whose relay is a read that ends only when the relay is closed.</summary>
     private sealed class PipeConnection : RemoteConnectionBase

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -88,7 +89,7 @@ public class SshAliasRouteTests
             var config = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse("workspace://audit-target", cfg));
             Assert.Equal("audit-jump", config.ProxyJump);
 
-            using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var bound = TestTimeouts.HangToken();
             using var client = await SshSettingsBuilder.CreateClientAsync(config, null, bound.Token);
             var connecting = client.ConnectAsync(bound.Token);
 

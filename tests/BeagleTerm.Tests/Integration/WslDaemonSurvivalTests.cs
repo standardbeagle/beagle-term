@@ -2,6 +2,7 @@ using System.Diagnostics;
 using BeagleTerm.Pty.Transport;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -235,7 +236,7 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
         bool socketOk = false, daemonAlive = false;
         int checks = 0;
         const int minWaitMs = 3_000;   // minimum time to allow cleanup to happen
-        const int maxWaitMs = 30_000;  // give up after this
+        var maxWaitMs = (long)TestTimeouts.Hang.TotalMilliseconds;  // give up after this
         const int pollMs = 100;
 
         while (sw.ElapsedMilliseconds < maxWaitMs)
@@ -302,14 +303,14 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
         Task? completed;
         try
         {
-            using var execCts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            using var execCts = TestTimeouts.HangToken();
             var response = await conn2.SendRequestAsync("ps.execute",
                 new { command = "'daemon-survival-test'" }, execCts.Token);
 
             Assert.False(response.IsError,
                 $"ps.execute failed: {response.Error?.Message}");
 
-            completed = await Task.WhenAny(completeTcs.Task, Task.Delay(TimeSpan.FromSeconds(15)));
+            completed = await Task.WhenAny(completeTcs.Task, Task.Delay(TestTimeouts.Hang));
         }
         finally
         {

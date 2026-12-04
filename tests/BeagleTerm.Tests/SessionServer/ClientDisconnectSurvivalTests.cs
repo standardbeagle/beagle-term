@@ -4,6 +4,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -78,7 +79,7 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
         var clients = GetPrivate<System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>>(_server, "_clients");
         var conn = await ConnectAsync();
         await conn.Writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(Interlocked.Increment(ref _requestId), "health"));
-        Assert.NotNull(await conn.Reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.NotNull(await conn.Reader.ReadLineAsync().WaitAsync(TestTimeouts.Hang));
         var client = Assert.Single(clients.Values);
         Assert.True(client.IsLiveHolder);
 
@@ -90,7 +91,7 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
         };
         await conn.DisposeAsync();
 
-        var (live, registered) = await observed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        var (live, registered) = await observed.Task.WaitAsync(TestTimeouts.Hang);
         Assert.True(registered, "the window under test is the one before the client is deregistered");
         Assert.False(live);
     }
@@ -110,7 +111,7 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
         handler.CreateReservedForTest = async () =>
         {
             entered.TrySetResult();
-            await release.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await release.Task.WaitAsync(TestTimeouts.Hang);
         };
         try
         {
@@ -122,12 +123,12 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
             });
 
             // Mid-handshake: reserved, not yet committed. The handshake itself is held here.
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
 
             var observed = BeforeDisconnect(async () =>
             {
                 await first.DisposeAsync();
-                await _disconnected.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                await _disconnected.Task.WaitAsync(TestTimeouts.Hang);
             });
             await observed;
 
@@ -136,7 +137,7 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
             // acp.create throws, rolls back and the chat is gone.
             release.TrySetResult();
 
-            var deadline = DateTime.UtcNow.AddSeconds(15);
+            var deadline = DateTime.UtcNow + TestTimeouts.Hang;
             while (!service.HasSession("client-drop") && DateTime.UtcNow < deadline)
                 await Task.Delay(50);
 
@@ -189,17 +190,17 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
             var client = await ConnectAsync();
             _ = SendRawAsync(client, "file.write",
                 new { path = target, content = "keep-me-intact", cwd = dir });
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
 
             await BeforeDisconnect(async () =>
             {
                 await client.DisposeAsync();
-                await _disconnected.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                await _disconnected.Task.WaitAsync(TestTimeouts.Hang);
             });
 
             release.TrySetResult();
 
-            var deadline = DateTime.UtcNow.AddSeconds(10);
+            var deadline = DateTime.UtcNow + TestTimeouts.Hang;
             while (!File.Exists(target) && DateTime.UtcNow < deadline)
                 await Task.Delay(50);
 
@@ -227,7 +228,7 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
             if (Interlocked.Increment(ref calls) == 1)
             {
                 hookStarted.TrySetResult();
-                await releaseFirst.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                await releaseFirst.Task.WaitAsync(TestTimeouts.Hang);
             }
         };
         try
@@ -242,14 +243,14 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
             // First request owns the chain and is held inside the handler. The second is admitted
             // behind it on the same ordering key and has not started.
             _ = SendRawAsync(client, "session.input", new { sessionId = "chain", data = "first" });
-            await hookStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await hookStarted.Task.WaitAsync(TestTimeouts.Hang);
             _ = SendRawAsync(client, "session.input", new { sessionId = "chain", data = "second" });
             await Task.Delay(200);
 
             await BeforeDisconnect(async () =>
             {
                 await client.DisposeAsync();
-                await _disconnected.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                await _disconnected.Task.WaitAsync(TestTimeouts.Hang);
             });
 
             releaseFirst.TrySetResult();
@@ -288,14 +289,14 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
     {
         // Run the drop concurrently: the teardown finally runs on the daemon's read-loop task.
         _ = Task.Run(dropClient);
-        await observed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await observed.Task.WaitAsync(TestTimeouts.Hang);
     }
 
     private async Task<JsonElement> RequestAsync(Conn conn, string method, object? parameters = null)
     {
         var id = Interlocked.Increment(ref _requestId);
         await SendRawAsync(conn, method, parameters, id);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = TestTimeouts.HangToken();
         while (true)
         {
             var line = await conn.Reader.ReadLineAsync(timeout.Token);

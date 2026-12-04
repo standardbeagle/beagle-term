@@ -2,6 +2,7 @@ using System.Management.Automation;
 using BeagleTerm.PowerShell;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Secrets;
 
@@ -23,7 +24,7 @@ public sealed class SessionShellSecretsTests : IDisposable
     private const string RequestName = "BT_CANARY_ONREQ";
     private const string AutoValue = "canary-auto-7f3e19aa55";
     private const string RequestValue = "canary-onreq-2b8c44dd11";
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private readonly ITestOutputHelper _output;
     private readonly AsyncLocal<IReadOnlyList<HeldSessionSecret>?> _held = new();

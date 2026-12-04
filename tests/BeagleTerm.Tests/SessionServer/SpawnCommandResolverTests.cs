@@ -2,6 +2,7 @@ using System.Text;
 using BeagleTerm.Acp;
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -243,7 +244,7 @@ public sealed class SpawnCommandResolverTests : IDisposable
 
     private static async Task<string> ReadAllAsync(Stream stream)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var cts = TestTimeouts.HangToken();
         var sb = new StringBuilder();
         var buffer = new byte[256];
         int n;

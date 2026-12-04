@@ -6,6 +6,7 @@ using BeagleTerm.Layout;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -194,7 +195,9 @@ public sealed class SmHandlerNoResultTests : IDisposable
             new StubResolver(),
             _registry)
         {
-            DeadBridgeReconnectWait = TimeSpan.FromSeconds(30)
+            // Longer than the hang bound: a connect that waits for the event instead of probing
+            // never finishes inside it, so the regression fails on the outcome, not on a stopwatch.
+            DeadBridgeReconnectWait = TestTimeouts.Hang * 2
         };
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((type, h) => routes[type] = h);
@@ -203,10 +206,10 @@ public sealed class SmHandlerNoResultTests : IDisposable
         var sw = System.Diagnostics.Stopwatch.StartNew();
         await routes["sm:connect"](
             JsonDocument.Parse("""{ "connectionKind": "local", "correlationId": "c1" }""").RootElement)
-            .WaitAsync(TimeSpan.FromSeconds(20));
+            .WaitAsync(TestTimeouts.Hang);
         sw.Stop();
 
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"connect waited {sw.Elapsed} for an event that had already fired");
+        PerfBudget.Check("connect over an already-replaced bridge", sw.Elapsed, TimeSpan.FromSeconds(10));
         Assert.Contains("sm.connect", replacement.Sent);
         var types = _transport.Snapshot().Select(raw =>
         {
@@ -246,7 +249,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
             await routes["sm:cancel-reconnect"](reconnect);
         }
 
-        var deadline = Environment.TickCount64 + 5000;
+        var deadline = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
         while (handler.TrackedReconnect("sm-q") is not null && Environment.TickCount64 < deadline)
             await Task.Delay(10);
         Assert.Null(handler.TrackedReconnect("sm-q"));
@@ -412,7 +415,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
         // And the successor is still cancellable, which is the user-visible half.
         await routes["sm:cancel-reconnect"](
             JsonDocument.Parse("""{ "sessionManagerId": "sm-r" }""").RootElement);
-        await second.Cancelled.WaitAsync(TimeSpan.FromSeconds(5));
+        await second.Cancelled.WaitAsync(TestTimeouts.Hang);
     }
 
     // --- Every reply echoes its request's ids --------------------------------------------------
@@ -612,7 +615,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
         await routes["sm:cancel-reconnect"](
             JsonDocument.Parse("""{ "sessionManagerId": "sm-r", "correlationId": "c1" }""").RootElement);
 
-        await attempt.Cancelled.WaitAsync(TimeSpan.FromSeconds(5));
+        await attempt.Cancelled.WaitAsync(TestTimeouts.Hang);
         var reply = _transport.Snapshot().Select(raw =>
         {
             using var doc = JsonDocument.Parse(raw);
@@ -765,7 +768,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
         /// <summary>Waits for the next attempt to reach the manager.</summary>
         public async Task<Attempt> NextAttempt()
         {
-            await _arrived.WaitAsync(TimeSpan.FromSeconds(5));
+            await _arrived.WaitAsync(TestTimeouts.Hang);
             Assert.True(_attempts.TryDequeue(out var attempt));
             return attempt!;
         }

@@ -4,6 +4,7 @@ using BeagleTerm.App.Updates;
 using Microsoft.Extensions.Time.Testing;
 using Velopack.Sources;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Updates;
 
@@ -257,7 +258,7 @@ public class UpdateServiceTests
 
     private static async Task WaitFor(Func<bool> done)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cts = TestTimeouts.HangToken();
         while (!done()) await Task.Delay(10, cts.Token);
     }
 }

@@ -4,6 +4,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Integration;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -65,7 +66,7 @@ public class CommandHistoryPersistenceTests : IAsyncLifetime
         Assert.False(exec.IsError, $"sm.exec failed: {exec.Error?.Message}");
 
         // The append happens after execution completes; poll rather than sleep.
-        await WaitUntilAsync(() => ReadHistory().Contains(command), TimeSpan.FromSeconds(20));
+        await WaitUntilAsync(() => ReadHistory().Contains(command), TestTimeouts.Hang);
 
         Assert.Contains(command, ReadHistory());
     }
@@ -83,7 +84,7 @@ public class CommandHistoryPersistenceTests : IAsyncLifetime
         await _bridge.SendRequestAsync("sm.exec",
             new { sessionManagerId = smId, sessionId = smId, command = real, bashMode = false });
 
-        await WaitUntilAsync(() => ReadHistory().Contains(real), TimeSpan.FromSeconds(20));
+        await WaitUntilAsync(() => ReadHistory().Contains(real), TestTimeouts.Hang);
 
         var lines = ReadHistoryLines();
         Assert.DoesNotContain(lines, l => string.IsNullOrWhiteSpace(l));

@@ -4,6 +4,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Fleet;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Fleet;
 
@@ -13,7 +14,7 @@ namespace BeagleTerm.Tests.Fleet;
 /// </summary>
 public sealed class FleetAllocationRpcTests : IDisposable
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private readonly HashSet<string> _live = [];
     private readonly List<string> _issued = [];
 

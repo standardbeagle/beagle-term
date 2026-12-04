@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Capabilities;
 
@@ -49,8 +50,8 @@ public class FileTreeNativeCapacityTests
 
         try
         {
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await dispatchFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await started.Task.WaitAsync(TestTimeouts.Hang);
+            await dispatchFinished.Task.WaitAsync(TestTimeouts.Hang);
             // Reclaimed at the deadline even though the work is still parked on release.Wait().
             Assert.Equal(1, nativeSlots.CurrentCount);
             Assert.Equal(1, handler.LostNativeSlots);
@@ -70,7 +71,7 @@ public class FileTreeNativeCapacityTests
             {
                 nativeRan = true;
                 return new { found = false };
-            }).WaitAsync(TimeSpan.FromSeconds(5));
+            }).WaitAsync(TestTimeouts.Hang);
             Assert.True(nativeRan);
             using (var reply = JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray())))
             {
@@ -91,14 +92,14 @@ public class FileTreeNativeCapacityTests
         finally
         {
             release.Set();
-            await handler.WaitForInFlightAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await handler.WaitForInFlightAsync().WaitAsync(TestTimeouts.Hang);
         }
 
         // The finished work's own release was a no-op — the slot was already reclaimed once.
         Assert.Equal(1, nativeSlots.CurrentCount);
         output.SetLength(0);
         await reconnectedHandler.OffloadAndRespond(client, 3, CancellationToken.None,
-            _ => new { found = true }).WaitAsync(TimeSpan.FromSeconds(5));
+            _ => new { found = true }).WaitAsync(TestTimeouts.Hang);
         using var recoveredReply = JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray()));
         Assert.True(recoveredReply.RootElement.GetProperty("result").GetProperty("found").GetBoolean());
         Assert.Equal(1, nativeSlots.CurrentCount);
@@ -118,7 +119,7 @@ public class FileTreeNativeCapacityTests
         // work cancelled BEFORE it starts returns its slot at once, which is a different path.
         using var handler = new FileTreeRpcHandler(nativeSlots, TimeSpan.FromMilliseconds(750), maxAbandoned: 1);
         using var release = new ManualResetEventSlim();
-        var bound = TimeSpan.FromSeconds(10);
+        var bound = TestTimeouts.Hang;
 
         Task Wedge(TaskCompletionSource started) => handler.RunNativeAsync<object>(CancellationToken.None, _ =>
         {

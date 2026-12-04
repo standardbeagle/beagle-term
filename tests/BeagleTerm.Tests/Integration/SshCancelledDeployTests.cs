@@ -2,6 +2,7 @@ using BeagleTerm.Pty.Transport;
 using Tmds.Ssh;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -28,7 +29,7 @@ public sealed class SshCancelledDeployTests
     {
         using var process = await client.ExecuteAsync(command);
         var (stdout, _) = await process.ReadToEndAsStringAsync(readStdout: true, readStderr: false)
-            .AsTask().WaitAsync(TimeSpan.FromSeconds(30));
+            .AsTask().WaitAsync(TestTimeouts.Hang);
         return stdout;
     }
 
@@ -43,7 +44,7 @@ public sealed class SshCancelledDeployTests
         SshClient client;
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var cts = TestTimeouts.HangToken();
             client = await connection.CreateSshClientForTestAsync(cts.Token);
             await client.ConnectAsync(cts.Token);
         }
@@ -68,8 +69,13 @@ public sealed class SshCancelledDeployTests
                 Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(taken), taken);
 
                 var deploy = await client.ExecuteAsync(RemoteConnectionBase.RecordDeployerScript + "; " + marker);
-                await Task.Delay(1_500);
-                Assert.Contains(marker, await RunAsync(client, probe));
+                // Wait for the deploy exec to be running (bounded only by the hang bound), rather
+                // than sleep 1.5s and hope a loaded host had started it by then.
+                var startedBy = DateTime.UtcNow + TestTimeouts.Hang;
+                string running;
+                while (!(running = await RunAsync(client, probe)).Contains(marker) && DateTime.UtcNow < startedBy)
+                    await Task.Delay(250);
+                Assert.Contains(marker, running);
 
                 // The connect is cancelled: its channel closes. The deploy does NOT end with it.
                 deploy.Dispose();
@@ -80,7 +86,7 @@ public sealed class SshCancelledDeployTests
 
                 // The release — what the cancelled connect runs in its finally — ends it.
                 await RunAsync(client, RemoteConnectionBase.RemoveDeployLockScript(owner.Token));
-                var deadline = DateTime.UtcNow.AddSeconds(10);
+                var deadline = DateTime.UtcNow + TestTimeouts.Hang;
                 string survivors;
                 do
                 {

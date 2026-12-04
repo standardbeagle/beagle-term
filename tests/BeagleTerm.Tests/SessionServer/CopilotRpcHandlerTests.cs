@@ -185,7 +185,7 @@ public sealed class CopilotAttachOrderingTests
         await handler.HandleAsync("copilot.attach", client, request, CancellationToken.None);
         handler.SendToOwnerForTest("att-2", "copilot.delta", new { sessionId = "att-2", content = "live" });
 
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         List<string> lines;
         while (true)
         {
@@ -295,7 +295,7 @@ public sealed class CopilotSessionExitTests
             },
         });
 
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         JsonElement error;
         while (true)
         {
@@ -510,7 +510,7 @@ public sealed class CopilotOwnershipTests
         handler.SeedOwnedNullSessionForTest("chat-panel", "window-a");
         handler.SeedOwnedNullSessionForTest("other-window-oneshot", "window-b", ephemeral: true);
 
-        await handler.CleanupClient("window-a").WaitAsync(TimeSpan.FromSeconds(30));
+        await handler.CleanupClient("window-a").WaitAsync(TestTimeouts.Hang);
 
         var oneShot = handler.SessionStateForTest("ai-oneshot");
         Assert.False(oneShot.Live, "the one-shot's live handle survived its client");
@@ -602,12 +602,12 @@ public sealed class CopilotOwnershipTests
             store.UpdateHeader("copilot", "kill-1", header =>
             {
                 entered.Set();
-                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+                if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
                 return header;
             });
             try
             {
-                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+                Assert.True(entered.Wait(TestTimeouts.Hang));
                 store.Append("copilot", "kill-1", "queued");
                 store.Append("copilot", "kill-1", "queued-two");
                 store.UpdateHeader("copilot", "kill-1", header => { drained.TrySetResult(); return header; });
@@ -625,7 +625,7 @@ public sealed class CopilotOwnershipTests
             }
             finally { release.Set(); }
 
-            await drained.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await drained.Task.WaitAsync(TestTimeouts.Hang);
             var retry = await CallAsync(handler, owner, output,
                 """{"jsonrpc":"2.0","id":3,"method":"copilot.kill","params":{"sessionId":"kill-1"}}""");
             Assert.True(retry[^1].TryGetProperty("result", out _));

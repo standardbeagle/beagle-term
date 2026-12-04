@@ -1,6 +1,7 @@
 using BeagleTerm.Pty.Transport;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -187,7 +188,7 @@ public class SessionServerStartupFailureTests : IAsyncLifetime
         var config = await HostWithNoServerAsync();
 
         using var connection = new WorkspaceConnection(config);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = TestTimeouts.HangToken();
 
         var progressSteps = new List<string>();
         var progress = new Progress<ConnectionProgress>(p =>
@@ -250,13 +251,13 @@ public class SessionServerStartupFailureTests : IAsyncLifetime
 
         using var connection = new WorkspaceConnection(config);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var cts = TestTimeouts.HangToken();
         var ex1 = await Assert.ThrowsAsync<ConnectionFailedException>(() => connection.ConnectAsync(cts.Token));
         _output.WriteLine($"First ConnectAsync failed as expected: {ex1.Reason} @ {ex1.Stage}: {ex1.Message}");
         Assert.Equal(ConnectionFailureReason.DaemonStartFailed, ex1.Reason);
         Assert.Equal(WorkspaceConnectionState.Disconnected, connection.State);
 
-        using var cts2 = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var cts2 = TestTimeouts.HangToken();
         var ex2 = await Assert.ThrowsAsync<ConnectionFailedException>(() => connection.ConnectAsync(cts2.Token));
         _output.WriteLine($"Second ConnectAsync failed as expected: {ex2.Reason} @ {ex2.Stage}: {ex2.Detail}");
 
@@ -279,7 +280,7 @@ public class SessionServerStartupFailureTests : IAsyncLifetime
         var config = await HostWithNoServerAsync();
 
         using var connection = new WorkspaceConnection(config);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = TestTimeouts.HangToken();
 
         var ex = await Record.ExceptionAsync(() => connection.ConnectAsync(cts.Token));
 
@@ -307,7 +308,7 @@ public class SessionServerStartupFailureTests : IAsyncLifetime
         var config = await HostWhoseServerCannotStartAsync(marker);
 
         using var connection = new WorkspaceConnection(config);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var cts = TestTimeouts.HangToken();
 
         var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => connection.ConnectAsync(cts.Token));
 

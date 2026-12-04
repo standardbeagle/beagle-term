@@ -1,6 +1,7 @@
 using System.Text;
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -12,7 +13,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class CommandTerminalTests
 {
-    private static readonly TimeSpan Budget = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan Budget = TestTimeouts.Hang;
     private static readonly IReadOnlyDictionary<string, string?> Env = new Dictionary<string, string?>
     {
         ["PATH"] = "/usr/bin:/bin",
@@ -147,7 +148,7 @@ public class CommandTerminalTests
 [Collection("IntegrationServer")]
 public class SessionCommandTerminalTests
 {
-    private static readonly TimeSpan Budget = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Budget = TestTimeouts.Hang;
 
     [SkippableFact]
     public async Task AProgramWritingToTheScreen_RunsOnTheCommandsTerminal_AndACapturedOneKeepsItsPipes()

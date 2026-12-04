@@ -7,6 +7,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Surfaces;
 
@@ -17,7 +18,7 @@ namespace BeagleTerm.Tests.Surfaces;
 /// </summary>
 public partial class SurfaceRpcTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private sealed class QuietPty : IPtyConnection
     {

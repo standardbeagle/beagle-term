@@ -21,6 +21,7 @@ import { mount, unmount, tick } from 'svelte';
 import Widget from './HttpRequestWidget.svelte';
 import type { HttpPanelClient } from '$lib/stores/http-client';
 import type { RpcOutcome } from '$lib/stores/rpc';
+import { HANG_MS } from '../../../test-setup/test-timeouts';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -65,7 +66,7 @@ function text(el: HTMLElement = host!): string {
   return (el.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
 
-async function until(pred: () => boolean, what: string, ms = 2000): Promise<void> {
+async function until(pred: () => boolean, what: string, ms = HANG_MS): Promise<void> {
   const deadline = Date.now() + ms;
   while (!pred()) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}; rendered: "${host ? text(host) : ''}"`);

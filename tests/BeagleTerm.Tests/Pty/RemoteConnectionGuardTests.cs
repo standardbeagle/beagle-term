@@ -2,7 +2,9 @@ using System.Text.Json;
 using System.Threading.Channels;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Utilities;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace BeagleTerm.Tests.Pty;
@@ -115,10 +117,12 @@ public class RemoteConnectionGuardTests
     {
         private readonly ConnectDeadline _deadline;
         private readonly TimeSpan _thinkingTime;
-        public SlowConfirmer(ConnectDeadline deadline, TimeSpan thinkingTime)
+        private readonly FakeTimeProvider _clock;
+        public SlowConfirmer(ConnectDeadline deadline, TimeSpan thinkingTime, FakeTimeProvider clock)
         {
             _deadline = deadline;
             _thinkingTime = thinkingTime;
+            _clock = clock;
         }
 
         public bool? ClockWasSuspendedWhileAsking { get; private set; }
@@ -127,7 +131,10 @@ public class RemoteConnectionGuardTests
             string connectionKey, ServerReplacementContext context, CancellationToken ct)
         {
             ClockWasSuspendedWhileAsking = _deadline.IsSuspended;
-            await Task.Delay(_thinkingTime, ct);
+            // The person's thinking time passes on the connect's own clock, so the verdict is the
+            // suspension's — not whether a loaded machine got through the rest inside the budget.
+            _clock.Advance(_thinkingTime);
+            await Task.Yield();
             return true;
         }
     }
@@ -138,8 +145,9 @@ public class RemoteConnectionGuardTests
         // The confirmation runs inside the manager's connect budget (120s SSH / 180s WSL), a
         // figure sized for machines. A slow answer failed a healthy daemon with Timeout. Here
         // the person takes three times the whole budget and the connect is still not expired.
-        using var deadline = new ConnectDeadline(TimeSpan.FromMilliseconds(200));
-        var confirmer = new SlowConfirmer(deadline, TimeSpan.FromMilliseconds(600));
+        var clock = new FakeTimeProvider();
+        using var deadline = new ConnectDeadline(TimeSpan.FromMilliseconds(200), clock);
+        var confirmer = new SlowConfirmer(deadline, TimeSpan.FromMilliseconds(600), clock);
         using var connection = new WorkspaceConnection(new WorkspaceTransportConfig { Hostname = "devbox" })
         {
             ReplacementConfirmer = confirmer,
@@ -154,7 +162,8 @@ public class RemoteConnectionGuardTests
         Assert.False(deadline.IsExpired);
         Assert.False(deadline.IsSuspended);
         // The remaining machine budget resumes once the answer is in.
-        Assert.True(deadline.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(10)));
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+        Assert.True(deadline.Token.WaitHandle.WaitOne(TestTimeouts.Hang));
     }
 
     [Fact]
@@ -235,9 +244,10 @@ public class RemoteConnectionGuardTests
     // A scripted reply is written synchronously but READ by the bridge's loop on the thread pool,
     // so a deadline that is meant to see an answer must outlast a pool stall: at 200ms these
     // tests saw one extra verify in about one run in three, alone and idle, whenever xUnit started
-    // its classes at once. Where the daemon answers, the budget never elapses and costs nothing.
-    // Only a test that needs silence to time out pays its budget, once.
-    private const int AnsweredBudgetMs = 10_000;
+    // its classes at once — and 10s failed the same way under full-suite load. Where the daemon
+    // answers, the budget never elapses and costs nothing, so it is the hang bound. Only a test
+    // that needs silence to time out pays its budget, once.
+    private static readonly int AnsweredBudgetMs = (int)TestTimeouts.Hang.TotalMilliseconds;
     private const int SilenceBudgetMs = 1_500;
 
     private sealed class ScriptedDaemon : IDisposable

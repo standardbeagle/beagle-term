@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -89,7 +90,7 @@ public class PrintedPathResolverTests
         })!;
         try
         {
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            var deadline = DateTime.UtcNow + TestTimeouts.Hang;
             IReadOnlyList<string> dirs = [];
             while (DateTime.UtcNow < deadline && (dirs = ProcessDirectories.WorkingDirectories(sh.Id)).Count < 2)
                 Thread.Sleep(50);

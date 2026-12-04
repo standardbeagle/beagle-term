@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -59,11 +60,10 @@ public class SessionRobustnessTests : IAsyncLifetime
 
     private async Task WaitForOutputContainingAsync(string sessionId, string marker, TimeSpan? timeout = null)
     {
-        // Default extended from 10s to 20s — pwsh PSReadLine startup + first
-        // syntax-highlight pass under heavy suite load occasionally exceeds 10s,
-        // causing flake. The marker is still checked on every notification, so
-        // fast cases finish fast.
-        timeout ??= TimeSpan.FromSeconds(20);
+        // The hang bound: pwsh PSReadLine startup + first syntax-highlight pass under heavy suite
+        // load exceeded 10s, then 20s. The marker is still checked on every notification, so fast
+        // cases finish fast.
+        timeout ??= TestTimeouts.Hang;
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var collected = new StringBuilder();
 
@@ -116,7 +116,7 @@ public class SessionRobustnessTests : IAsyncLifetime
     // first poll (no fixed wait), and fails fast with a clear message otherwise.
     private async Task WaitForSessionRunningAsync(string sessionId, TimeSpan? timeout = null)
     {
-        timeout ??= TimeSpan.FromSeconds(10);
+        timeout ??= TestTimeouts.Hang;
         var deadline = DateTime.UtcNow + timeout.Value;
         while (true)
         {
@@ -134,7 +134,7 @@ public class SessionRobustnessTests : IAsyncLifetime
 
     private async Task<int> WaitForSessionExitAsync(string sessionId, TimeSpan? timeout = null)
     {
-        timeout ??= TimeSpan.FromSeconds(10);
+        timeout ??= TestTimeouts.Hang;
         var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
@@ -230,7 +230,7 @@ public class SessionRobustnessTests : IAsyncLifetime
 
         // Subscribe before sending input: the shell can exit before session.input's
         // response reaches the client.
-        var exit = WaitForSessionExitAsync(sessionId, TimeSpan.FromSeconds(15));
+        var exit = WaitForSessionExitAsync(sessionId);
         await SendInputAsync(sessionId, "exit\r\n");
 
         // Immediately detach (race condition: process may exit during detach)
@@ -376,11 +376,11 @@ public class SessionRobustnessTests : IAsyncLifetime
 
             try
             {
-                await exitTcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                await exitTcs.Task.WaitAsync(TestTimeouts.Hang);
             }
             catch (TimeoutException)
             {
-                throw new TimeoutException("session.exited not received within 15s");
+                throw new TimeoutException("session.exited not received within the hang bound");
             }
 
             Assert.True(outputReceived, "Should have received output before exit");

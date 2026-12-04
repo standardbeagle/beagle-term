@@ -6,6 +6,7 @@ using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -32,7 +33,7 @@ public sealed class WorkspaceOpenTabReplyTests
 
         await routes["workspace:openTab"](JsonDocument.Parse("""
             { "host": "wsl://Ubuntu", "sessionManagerId": "sm-7", "processId": "proc-7", "correlationId": "corr-open" }
-            """).RootElement).WaitAsync(TimeSpan.FromSeconds(30));
+            """).RootElement).WaitAsync(TestTimeouts.Hang);
 
         var created = transport.Payloads("session:created").Single();
         Assert.Equal("corr-open", created.GetProperty("correlationId").GetString());

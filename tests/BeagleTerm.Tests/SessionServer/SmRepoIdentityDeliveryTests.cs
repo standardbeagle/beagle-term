@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Tests.Integration;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -67,7 +68,7 @@ public sealed class SmRepoIdentityDeliveryTests : IAsyncLifetime
             Assert.False(resp.IsError, resp.Error?.Message);
             var execId = resp.Result!.Value.GetProperty("executionId").GetString()!;
             return await completes.GetOrAdd(execId, _ => new(TaskCreationOptions.RunContinuationsAsynchronously))
-                .Task.WaitAsync(TimeSpan.FromSeconds(30));
+                .Task.WaitAsync(TestTimeouts.Hang);
         }
 
         _bridge.NotificationReceived += OnNotification;

@@ -3,6 +3,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -39,8 +40,8 @@ public class ExitNotificationSweepTests
         Assert.Equal(0, handler.PruneExitedProcesses());
 
         // Once the drain ends the exit is reported, and only then may the prune take it.
-        Assert.Equal(0, await reported.Task.WaitAsync(TimeSpan.FromSeconds(10)));
-        await WaitUntilAsync(() => process.ExitReported, TimeSpan.FromSeconds(5));
+        Assert.Equal(0, await reported.Task.WaitAsync(TestTimeouts.Hang));
+        await WaitUntilAsync(() => process.ExitReported, TestTimeouts.Hang);
         Assert.Equal(1, handler.PruneExitedProcesses());
 
         process.Dispose();
@@ -83,13 +84,13 @@ public class ExitNotificationSweepTests
         process.AttachAndStartReading(null);
 
         // The read loop ends with nothing known: not reported, and not prunable (not Exited).
-        await WaitUntilAsync(() => process.ExitReported, TimeSpan.FromSeconds(5));
+        await WaitUntilAsync(() => process.ExitReported, TestTimeouts.Hang);
         Assert.NotEqual(ProcessModelState.Exited, process.Model.State);
         Assert.False(reported.Task.IsCompleted);
 
         pty.ExitNow(9);
 
-        Assert.Equal(9, await reported.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(9, await reported.Task.WaitAsync(TestTimeouts.Hang));
         Assert.True(process.ExitReported);
         pty.ExitNow(9); // a duplicate event changes nothing
         Assert.Equal(1, Volatile.Read(ref reports));

@@ -1,6 +1,7 @@
 using System.Reflection;
 using Xunit;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -221,7 +222,7 @@ public class WorkspaceConnectionManagerDisconnectTests
 public class WorkspaceConnectionManagerSupersededReconnectTests
 {
     internal const string Key = "nobody@host.invalid:22";
-    internal static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    internal static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     internal static void RememberConfig(WorkspaceConnectionManager manager)
     {
@@ -539,7 +540,7 @@ public class RemoteConnectionManagerAsymmetryTests
         await Assert.ThrowsAnyAsync<Exception>(() => attempt);
 
         // ...and it gives the lock back, or the next connect for this host would hang forever.
-        Assert.True(await connectLock.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await connectLock.WaitAsync(TestTimeouts.Hang));
         connectLock.Release();
     }
 

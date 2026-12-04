@@ -4,6 +4,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.OperationPush;
 
@@ -59,7 +60,7 @@ public class OperationSubscribeTests
     private static async Task<List<JsonElement>> PushedEventually(MemoryStream sink, string method, int expected)
     {
         // Delivery is fire-and-forget onto the client's writer; poll for it, bounded.
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (DateTime.UtcNow < deadline)
         {
             var found = Pushed(sink, method);

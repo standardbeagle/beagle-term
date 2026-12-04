@@ -147,6 +147,15 @@ alias "timings" {
     max-time "2m"
 }
 
+// Perf budgets the tests reported instead of failing on (test-results/perf-budgets.jsonl), ranked by
+// how many runs and machines exceeded each one: repeated on several machines is slow code, once is
+// usually load. `tman timings` ends with the same section.
+alias "budgets" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/perf-budgets.ps1"
+    max-time "2m"
+}
+
 // Which tests are flaky: joins test-results/runs.jsonl (every run, green included) with
 // failures.jsonl. FLAKY = failed and passed on the same clean commit; SUSPECTS = failed in 2+
 // runs on 2+ days. Read-only; see .claude/rules/test-hygiene.md.

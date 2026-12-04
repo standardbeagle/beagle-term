@@ -3,6 +3,7 @@ using System.Text;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Copilot;
 
@@ -67,10 +68,10 @@ public sealed class CopilotOneShotLifetimeTests
                 @params = new { sessionId, initialPrompt = "[hang] explain", ephemeral } });
             var request = JsonRpcProtocol.TryParseRequest(json)!;
             await handler.HandleAsync(request.Method, client, request, CancellationToken.None)
-                .WaitAsync(TimeSpan.FromSeconds(60));
+                .WaitAsync(TestTimeouts.Hang);
 
             var created = DateTime.UtcNow;
-            var until = created.AddSeconds(20);
+            var until = created + TestTimeouts.Hang;
             while (ephemeral && !Wire().Contains("\"copilot.exited\"") && DateTime.UtcNow < until)
                 await Task.Delay(100);
             if (!ephemeral) await Task.Delay(5_000); // well past the cap: a chat must still be there
@@ -114,17 +115,17 @@ public sealed class CopilotOneShotLifetimeTests
             var json = System.Text.Json.JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method = "copilot.create", @params = new { sessionId, initialPrompt = "hello", ephemeral } });
             var request = JsonRpcProtocol.TryParseRequest(json)!;
             await handler.HandleAsync(request.Method, client, request, CancellationToken.None)
-                .WaitAsync(TimeSpan.FromSeconds(60));
+                .WaitAsync(TestTimeouts.Hang);
 
             string Wire() => Encoding.UTF8.GetString(output.ToArray());
 
             // The turn: the mock answers and goes idle.
-            var deadline = DateTime.UtcNow.AddSeconds(30);
+            var deadline = DateTime.UtcNow + TestTimeouts.Hang;
             while (!Wire().Contains("\"copilot.idle\"") && DateTime.UtcNow < deadline) await Task.Delay(100);
             Assert.Contains("\"copilot.idle\"", Wire());
 
             // After it: a one-shot is ended (exited notification, no live handle); a chat is not.
-            var settle = DateTime.UtcNow.AddSeconds(15);
+            var settle = DateTime.UtcNow + TestTimeouts.Hang;
             // The live handle goes first and the exit notice after the SDK session is disposed: wait for both.
             while (ephemeral && (handler.SessionStateForTest(sessionId).Live || !Wire().Contains("\"copilot.exited\"")) && DateTime.UtcNow < settle)
                 await Task.Delay(100);

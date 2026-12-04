@@ -5,6 +5,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -42,7 +43,7 @@ public sealed class AgentDetachTests
             using var parameters = JsonDocument.Parse("""{"sessionId":"s"}""");
             await handler.HandleAsync($"{surface}.detach", client,
                     new JsonRpcRequest(1L, $"{surface}.detach", parameters.RootElement.Clone()), CancellationToken.None)
-                .WaitAsync(TimeSpan.FromSeconds(30));
+                .WaitAsync(TestTimeouts.Hang);
 
             var result = JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray()).Trim())
                 .RootElement.GetProperty("result");

@@ -8,6 +8,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -20,7 +21,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class CallerIdentityTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     private sealed class QuietPty : IPtyConnection
     {

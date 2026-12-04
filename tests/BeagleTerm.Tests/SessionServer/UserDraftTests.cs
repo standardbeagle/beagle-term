@@ -2,6 +2,7 @@ using System.Text;
 using BeagleTerm.SessionServer;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Messaging;
 
@@ -11,7 +12,7 @@ namespace BeagleTerm.Tests.Messaging;
 /// </summary>
 public class UserDraftTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(60);
 
     private static int Draft(params string[] chunks)

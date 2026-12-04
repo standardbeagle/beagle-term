@@ -7,6 +7,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -122,7 +123,7 @@ public sealed class SmStopTests : IAsyncLifetime
         Assert.False(stop.IsCompleted, "the stop ran under a retired gate beside the current holder");
 
         replacement.Release();
-        var reply = await stop.WaitAsync(TimeSpan.FromSeconds(30));
+        var reply = await stop.WaitAsync(TestTimeouts.Hang);
         Assert.True(reply.GetProperty("result").GetProperty("stopped").GetBoolean());
     }
 
@@ -260,7 +261,7 @@ public sealed class SmStopTests : IAsyncLifetime
             store.UpdateHeader("console", indexKey, header =>
             {
                 entered.Set();
-                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+                if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
                 return header;
             });
             var method = mode == "disconnect" ? "sm.disconnect" : "sm.stop";
@@ -272,7 +273,7 @@ public sealed class SmStopTests : IAsyncLifetime
             };
             try
             {
-                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+                Assert.True(entered.Wait(TestTimeouts.Hang));
                 store.Append("console", indexKey, "queued");
                 store.Append("console", indexKey, "queued-two");
                 store.UpdateHeader("console", indexKey, header => { drained.TrySetResult(); return header; });
@@ -297,7 +298,7 @@ public sealed class SmStopTests : IAsyncLifetime
             }
             finally { release.Set(); }
 
-            await drained.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await drained.Task.WaitAsync(TestTimeouts.Hang);
             var retry = await Call(method, selector, handler);
             Assert.True(retry.GetProperty("result").GetProperty(mode == "disconnect" ? "disconnected" : "stopped").GetBoolean());
             Assert.True(pty.Killed);
@@ -326,7 +327,7 @@ public sealed class SmStopTests : IAsyncLifetime
 
         // A pipeline on the runspace holds the exec gate, so the stop cannot reach teardown.
         var execGate = Field<SemaphoreSlim>(manager, "_execGate");
-        Assert.True(await execGate.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await execGate.WaitAsync(TestTimeouts.Hang));
         try
         {
             using var cts = new CancellationTokenSource();
@@ -359,13 +360,13 @@ public sealed class SmStopTests : IAsyncLifetime
 
         // A pipeline that ignores _host.Cancel() keeps the runspace exec gate forever.
         var execGate = Field<SemaphoreSlim>(manager, "_execGate");
-        Assert.True(await execGate.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await execGate.WaitAsync(TestTimeouts.Hang));
         try
         {
             // It used to throw "Timed out" here on every attempt, forever: sm.stop could never
             // succeed while the pipeline lived. Past the bound the runspace is now given up.
             var stop = Call("sm.stop", new { sessionKey = "stuck-key-a", processIds = new[] { "stuck-key-a" } });
-            var completed = await Task.WhenAny(stop, Task.Delay(TimeSpan.FromSeconds(20)));
+            var completed = await Task.WhenAny(stop, Task.Delay(TestTimeouts.Hang));
             Assert.True(ReferenceEquals(completed, stop), "sm.stop must answer within the exec-gate bound");
             Assert.True((await stop).GetProperty("result").GetProperty("stopped").GetBoolean());
             Assert.True(manager.RunspaceAbandoned);
@@ -374,7 +375,7 @@ public sealed class SmStopTests : IAsyncLifetime
 
             // The given-up manager refuses work at once rather than waiting on the stuck gate.
             var refused = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                manager.ExecuteAsync("1", _ => { }, _ => { }, _ => { }).WaitAsync(TimeSpan.FromSeconds(5)));
+                manager.ExecuteAsync("1", _ => { }, _ => { }, _ => { }).WaitAsync(TestTimeouts.Hang));
             Assert.Equal(SessionManagerInstance.RunspaceAbandonedMessage, refused.Message);
 
             // The same key connects to a FRESH runspace while the stuck one still holds its gate.
@@ -382,7 +383,7 @@ public sealed class SmStopTests : IAsyncLifetime
             var freshId = again.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
             Assert.NotEqual(id, freshId);
             await _managers[freshId].ExecuteAsync("1", _ => { }, _ => { }, _ => { })
-                .WaitAsync(TimeSpan.FromSeconds(30));
+                .WaitAsync(TestTimeouts.Hang);
         }
         finally { execGate.Release(); }
     }
@@ -406,16 +407,16 @@ public sealed class SmStopTests : IAsyncLifetime
         // stop interrupts even a blocking .NET call, so a real command cannot be made to stick).
         // The execution is accepted and tracked, but can never reach the runspace.
         var execGate = Field<SemaphoreSlim>(manager, "_execGate");
-        Assert.True(await execGate.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await execGate.WaitAsync(TestTimeouts.Hang));
         try
         {
             var exec = await Call("sm.exec", new { sessionId = id, command = "1", bashMode = false });
             Assert.False(exec.TryGetProperty("error", out _), exec.ToString());
-            var deadline = DateTime.UtcNow.AddSeconds(10);
+            var deadline = DateTime.UtcNow + TestTimeouts.Hang;
             while (_handler.TrackedExecutionCount == 0 && DateTime.UtcNow < deadline) await Task.Delay(20);
             Assert.Equal(1, _handler.TrackedExecutionCount);
 
-            var stop = await Call("sm.stop", new { sessionKey = "stuck-exec", processIds = new[] { "stuck-exec" } }).WaitAsync(TimeSpan.FromSeconds(30));
+            var stop = await Call("sm.stop", new { sessionKey = "stuck-exec", processIds = new[] { "stuck-exec" } }).WaitAsync(TestTimeouts.Hang);
             Assert.True(stop.GetProperty("result").GetProperty("stopped").GetBoolean(), stop.ToString());
             Assert.True(manager.RunspaceAbandoned);
 
@@ -491,7 +492,7 @@ public sealed class SmStopTests : IAsyncLifetime
         var spawn = manager.SpawnProcessAsync(StubbedProgram, null, 80, 24, null);
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
             var stop = Call("sm.stop", new { sessionKey = "spawn-race", allProcesses = true });
             Assert.True(manager.IsStopping);
             Assert.False(stop.IsCompleted);
@@ -539,13 +540,13 @@ public sealed class SmStopTests : IAsyncLifetime
             store.UpdateHeader("console", "block-writer", header =>
             {
                 entered.Set();
-                if (!release.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException();
+                if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
                 return header;
             });
             var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
             try
             {
-                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+                Assert.True(entered.Wait(TestTimeouts.Hang));
                 // Fill the queue so the bind's load is rejected (the SaturatedQueue recipe:
                 // running op + queued ops).
                 store.Append("console", "block-writer", "queued");
@@ -824,7 +825,7 @@ public sealed class SmStopTests : IAsyncLifetime
         var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
         var manager = _managers[id];
         var execGate = Field<SemaphoreSlim>(manager, "_execGate");
-        Assert.True(await execGate.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await execGate.WaitAsync(TestTimeouts.Hang));
         try
         {
             var result = (await Call("sm.disconnect", new { sessionManagerId = id })).GetProperty("result");
@@ -921,14 +922,14 @@ public sealed class SmStopTests : IAsyncLifetime
         var spawn = manager.SpawnProcessAsync(StubbedProgram, null, 80, 24, null);
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
             var result = (await Call("sm.disconnect", new { sessionManagerId = id, processIds = new[] { id } }))
                 .GetProperty("result");
             Assert.True(result.GetProperty("retained").GetBoolean());
             Assert.False(manager.IsStopping);
             Assert.True(manager.ReleaseWhenIdle);
             provider.SetResult(pty);
-            var published = await spawn.WaitAsync(TimeSpan.FromSeconds(5));
+            var published = await spawn.WaitAsync(TestTimeouts.Hang);
             Assert.Same(published, manager.GetProcess(published.Model.Id));
             Assert.False(pty.Killed);
         }

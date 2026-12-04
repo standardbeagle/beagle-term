@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -26,7 +27,7 @@ public sealed class ServerClientDisposeDrainTests
 
         // One send in flight inside the transport (a half-open peer), holding the write lock…
         var inFlight = client.WriteLineAsync("{\"n\":1}", CancellationToken.None);
-        await stream.WriteStarted.WaitAsync(TimeSpan.FromSeconds(10));
+        await stream.WriteStarted.WaitAsync(TestTimeouts.Hang);
 
         // …and two more parked on the lock behind it.
         var parked = new[]
@@ -40,7 +41,7 @@ public sealed class ServerClientDisposeDrainTests
         stream.Release();
 
         // Bounded: before the fix these two tasks never completed at all.
-        await Task.WhenAll(parked.Append(inFlight)).WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.WhenAll(parked.Append(inFlight)).WaitAsync(TestTimeouts.Hang);
         Assert.True(client.IsFaulted);
     }
 

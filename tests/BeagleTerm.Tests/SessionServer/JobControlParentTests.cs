@@ -5,6 +5,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.JobControl;
 
@@ -147,7 +148,7 @@ public class JobControlParentTests
 
     private static async Task<List<string>> ToldEventually(MemoryStream sink, int count)
     {
-        for (var i = 0; i < 200; i++)
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until;)
         {
             var t = Told(sink);
             if (t.Count >= count) return t;

@@ -3,6 +3,7 @@ using System.Management.Automation.Runspaces;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests;
 
@@ -72,7 +73,7 @@ public class PsBashRuntimeLoadTests : IDisposable
         var command = PowerShellHost.TranspileBashStatic("echo 'alpha beta' | grep beta")!;
 
         await _host.ExecuteAsync(command, outputs.Add, objects.Add, errors.Add)
-            .WaitAsync(TimeSpan.FromSeconds(60));
+            .WaitAsync(TestTimeouts.Hang);
 
         Assert.True(outputs.Count > 0 || objects.Count > 0,
             $"no output from `{command}`; errors: [{string.Join(" | ", errors)}]");
@@ -93,7 +94,7 @@ public class PsBashRuntimeLoadTests : IDisposable
             var command = PowerShellHost.TranspileBashStatic("sleep 30 &")
                 ?? throw new InvalidOperationException("`sleep 30 &` did not transpile");
             await host.ExecuteAsync(command, _ => { }, _ => { }, _ => { })
-                .WaitAsync(TimeSpan.FromSeconds(60));
+                .WaitAsync(TestTimeouts.Hang);
             job = Invoke<System.Management.Automation.PowerShell>(host.GetRunspace(),
                 "& (Get-Module PsBash) { @($script:BashBgJobs)[0].PowerShell }");
             Assert.NotNull(job);

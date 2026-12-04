@@ -1,6 +1,7 @@
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.PowerShell;
 
@@ -164,7 +165,7 @@ public class NullAndFormatOutputTests : IClassFixture<SharedPowerShellHostFixtur
                 },
                 _ => { }, _ => { });
 
-            await rendered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await rendered.Task.WaitAsync(TestTimeouts.Hang);
 
             // The source is still blocked on the gate: the row arrived mid-pipeline.
             Assert.False(run.IsCompleted);
@@ -172,7 +173,7 @@ public class NullAndFormatOutputTests : IClassFixture<SharedPowerShellHostFixtur
             lock (outputs) early = [.. outputs];
 
             File.WriteAllText(gate, "");
-            await run.WaitAsync(TimeSpan.FromSeconds(30));
+            await run.WaitAsync(TestTimeouts.Hang);
             return (early, outputs);
         }
         finally
@@ -296,7 +297,7 @@ public class NullAndFormatOutputTests : IClassFixture<SharedPowerShellHostFixtur
                 lock (outputs) outputs.Add(o);
                 if (o.Stream == OutputStream.Warning) cts.Cancel();
             },
-            _ => { }, _ => { }, cts.Token).WaitAsync(TimeSpan.FromSeconds(30)));
+            _ => { }, _ => { }, cts.Token).WaitAsync(TestTimeouts.Hang));
 
         Assert.Contains("kept-row", AllText(outputs));
 
@@ -329,7 +330,7 @@ public class NullAndFormatOutputTests : IClassFixture<SharedPowerShellHostFixtur
                 lock (outputs) outputs.Add(o);
                 if (o.Stream == OutputStream.Warning) cts.Cancel();
             },
-            _ => { }, _ => { }, cts.Token).WaitAsync(TimeSpan.FromSeconds(30)));
+            _ => { }, _ => { }, cts.Token).WaitAsync(TestTimeouts.Hang));
 
         var text = AllText(outputs);
         Assert.Contains("kept-row", text);

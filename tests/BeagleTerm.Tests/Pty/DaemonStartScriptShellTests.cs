@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -101,7 +102,7 @@ public static class DaemonStartScriptShellTests
             using var p = Process.Start(psi)!;
             var stdout = p.StandardOutput.ReadToEndAsync();
             var stderr = p.StandardError.ReadToEndAsync();
-            Assert.True(p.WaitForExit(60_000), "the start script did not finish");
+            Assert.True(p.WaitForExit(TestTimeouts.Hang), "the start script did not finish");
             return stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult();
         }
 
@@ -127,7 +128,7 @@ public static class DaemonStartScriptShellTests
 
         protected static bool WaitFor(Func<bool> condition)
         {
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            var deadline = DateTime.UtcNow + TestTimeouts.Hang;
             while (DateTime.UtcNow < deadline)
             {
                 if (condition()) return true;
@@ -242,8 +243,10 @@ public static class DaemonStartScriptShellTests
                 lock (_sockets) _sockets.Add(s);
             });
 
-            var output = RunStart(waitSeconds: 10);
-            binder.Wait(TimeSpan.FromSeconds(10));
+            // The script returns as soon as the socket is bound; the wait is only how long it may
+            // take a loaded machine to get there, so it is generous rather than tight.
+            var output = RunStart(waitSeconds: 60);
+            binder.Wait(TestTimeouts.Hang);
 
             Assert.Contains(RemoteConnectionBase.DaemonStartedMarker, output);
             Assert.False(RemoteConnectionBase.DaemonStartStoppedUnbound(output), output);
@@ -284,10 +287,10 @@ public static class DaemonStartScriptShellTests
                 psi.Environment["HOME"] = _home;
                 using var p = Process.Start(psi)!;
                 var output = p.StandardOutput.ReadToEndAsync();
-                Assert.True(p.WaitForExit(30_000), "the orphan stop did not finish");
+                Assert.True(p.WaitForExit(TestTimeouts.Hang), "the orphan stop did not finish");
 
                 Assert.Equal(orphan.Id.ToString(), RemoteHostLayout.ReportedOrphans(output.GetAwaiter().GetResult()));
-                Assert.True(orphan.WaitForExit(5_000));
+                Assert.True(orphan.WaitForExit(TestTimeouts.Hang));
                 Assert.Equal(0, p.ExitCode);
                 Assert.False(other.HasExited);
             }

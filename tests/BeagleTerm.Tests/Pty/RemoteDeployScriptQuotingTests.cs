@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
@@ -166,7 +167,7 @@ public class RemoteDeployScriptQuotingTests
 
         using var p = Process.Start(psi)!;
         var output = p.StandardOutput.ReadToEnd();
-        p.WaitForExit(10_000);
+        Assert.True(p.WaitForExit((int)TestTimeouts.Hang.TotalMilliseconds));
 
         Assert.Equal(value, output);
     }

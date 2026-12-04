@@ -3,6 +3,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -99,11 +100,11 @@ public class BlockingRequestIsolationTests
         };
 
         var wedged = h.Bridge.SendRequestAsync("acp.list");
-        await blockedEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await blockedEntered.Task.WaitAsync(TestTimeouts.Hang);
 
         // The request a new tab makes. It must be served while the agent above is stuck.
         var health = h.Bridge.SendRequestAsync("health");
-        var finished = await Task.WhenAny(health, Task.Delay(TimeSpan.FromSeconds(10)));
+        var finished = await Task.WhenAny(health, Task.Delay(TestTimeouts.Hang));
 
         Assert.True(finished == health,
             "a request behind a blocked handler was never served — the connection is "
@@ -111,7 +112,7 @@ public class BlockingRequestIsolationTests
         Assert.False((await health).IsError);
 
         blocking.SetResult();
-        await wedged.WaitAsync(TimeSpan.FromSeconds(10));
+        await wedged.WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]
@@ -141,7 +142,7 @@ public class BlockingRequestIsolationTests
         };
 
         var first = h.Bridge.SendRequestAsync("acp.list", new { sessionId = "same-session" });
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await entered.Task.WaitAsync(TestTimeouts.Hang);
 
         var second = h.Bridge.SendRequestAsync("acp.list", new { sessionId = "same-session" });
         await Task.Delay(500);
@@ -151,8 +152,8 @@ public class BlockingRequestIsolationTests
             + "what keeps a conversation's prompts in sequence");
 
         blocking.SetResult();
-        await first.WaitAsync(TimeSpan.FromSeconds(10));
-        await second.WaitAsync(TimeSpan.FromSeconds(10));
+        await first.WaitAsync(TestTimeouts.Hang);
+        await second.WaitAsync(TestTimeouts.Hang);
         Assert.True(secondEntered);
     }
 }

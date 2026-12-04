@@ -15,16 +15,19 @@ namespace BeagleTerm.Pty.Transport;
 /// </summary>
 internal sealed class SilenceDeadline : IDisposable
 {
+    private readonly CancellationTokenSource _timer;
     private readonly CancellationTokenSource _cts;
     private readonly CancellationToken _caller;
     private TimeSpan _silence;
 
-    public SilenceDeadline(TimeSpan silence, CancellationToken callerToken)
+    /// <param name="time">The clock the silence is measured on; the system clock unless a test drives it.</param>
+    public SilenceDeadline(TimeSpan silence, CancellationToken callerToken, TimeProvider? time = null)
     {
         _silence = silence;
         _caller = callerToken;
-        _cts = CancellationTokenSource.CreateLinkedTokenSource(callerToken);
-        _cts.CancelAfter(silence);
+        _timer = new CancellationTokenSource(Timeout.InfiniteTimeSpan, time ?? TimeProvider.System);
+        _cts = CancellationTokenSource.CreateLinkedTokenSource(callerToken, _timer.Token);
+        _timer.CancelAfter(silence);
     }
 
     /// <summary>Cancelled by the caller's token or by the silence elapsing.</summary>
@@ -38,7 +41,7 @@ internal sealed class SilenceDeadline : IDisposable
     {
         try
         {
-            if (!_cts.IsCancellationRequested) _cts.CancelAfter(_silence);
+            if (!_cts.IsCancellationRequested) _timer.CancelAfter(_silence);
         }
         catch (ObjectDisposedException)
         {
@@ -59,5 +62,9 @@ internal sealed class SilenceDeadline : IDisposable
     /// </summary>
     public bool Expired => _cts.IsCancellationRequested && !_caller.IsCancellationRequested;
 
-    public void Dispose() => _cts.Dispose();
+    public void Dispose()
+    {
+        _cts.Dispose();
+        _timer.Dispose();
+    }
 }

@@ -5,6 +5,7 @@ using BeagleTerm.Acp;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Acp;
 
@@ -213,7 +214,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
             : JsonRpcProtocol.SerializeRequest(id, method, parameters));
 
         // Buffer, never discard, anything that interleaves with the reply — see Conn.Notifications.
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = TestTimeouts.HangToken();
         while (true)
         {
             var line = await conn.Reader.ReadLineAsync(timeout.Token);
@@ -267,7 +268,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
                 sessionId = "failed-response", correlationId = "lost-response",
                 command, cwd = AppContext.BaseDirectory, initialPrompt = "/permission",
             }))!;
-            await handler.HandleAsync("acp.create", creator, request, cancellation.Token).WaitAsync(TimeSpan.FromSeconds(30));
+            await handler.HandleAsync("acp.create", creator, request, cancellation.Token).WaitAsync(TestTimeouts.Hang);
 
             Assert.True(writer.Attempted);
             Assert.True(GetPrivate<AcpService>(handler, "_acp").HasSession("failed-response"));
@@ -333,7 +334,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         handler.CreateReservedForTest = async () =>
         {
             entered.TrySetResult();
-            await release.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await release.Task.WaitAsync(TestTimeouts.Hang);
             if (!succeed) throw new InvalidOperationException("Injected handshake failure");
         };
         var create = RequestAsync(owner, "acp.create", new
@@ -344,7 +345,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         string? ownerId = null;
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
             Assert.True(journal.TryGet("reserved-attach", out reserved));
             ownerId = reserved.OwnerClientId;
             var refused = await RequestAsync(other, "acp.attach", new { sessionId = "reserved-attach" });
@@ -359,7 +360,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         {
             handler.CreateReservedForTest = null;
             release.TrySetResult();
-            await create.WaitAsync(TimeSpan.FromSeconds(30));
+            await create.WaitAsync(TestTimeouts.Hang);
         }
         Assert.Equal(succeed, (await create).TryGetProperty("result", out _));
         Assert.Same(succeed ? reserved : recovered, GetJournalEntry());
@@ -444,7 +445,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     {
         await conn.DisposeAsync();
         var journal = GetPrivate<AgentSessionJournal>(GetPrivate<AcpRpcHandler>(_server, "_acpHandler"), "_journal");
-        var deadline = DateTime.UtcNow.AddSeconds(15);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (journal.OwnerOf(sessionId) is not null)
         {
             Assert.True(DateTime.UtcNow < deadline, $"the daemon never released '{sessionId}' after its client dropped");
@@ -453,7 +454,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     }
 
     private static async Task<List<JsonElement>> ReadUntilAsync(
-        Conn conn, string method, int timeoutSeconds = 30)
+        Conn conn, string method)
     {
         static bool Is(JsonElement e, string m)
             => e.TryGetProperty("method", out var x) && x.GetString() == m;
@@ -461,7 +462,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         if (conn.Notifications.Any(e => Is(e, method)))
             return conn.Notifications;
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+        using var timeout = TestTimeouts.HangToken();
         while (true)
         {
             var line = await conn.Reader.ReadLineAsync(timeout.Token);

@@ -49,8 +49,8 @@ jobs:
   test:
     # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
-    # Hosted Windows has fewer cores than the self-hosted runner, and nothing warm.
-    timeout-minutes: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 45 || 30 }}
+    # A hang ceiling, not a speed limit: the suite takes ~10 minutes on an idle runner.
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v4
@@ -100,6 +100,13 @@ jobs:
           --blame-hang-timeout 4m --blame-hang-dump-type none
           --logger "trx;LogFileName=test-results.trx"
           --results-directory ${{ github.workspace }}/test-results
+
+      # Budgets report and never fail (tests/BeagleTerm.Tests/Helpers/PerfBudget.cs): each overrun
+      # becomes a warning annotation on the run, never a red check.
+      - name: Perf budget overruns
+        if: always()
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
 
       - name: Upload test results
         if: always()

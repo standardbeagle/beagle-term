@@ -5,6 +5,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 // Namespace follows this directory's convention (RequiredParamValidationTests, which already
 // covers file.write parameter validation, lives here too). Note the directory name is not the
@@ -308,7 +309,7 @@ public sealed class FileRpcHandlerTests : IDisposable
         Skip.IfNot(OperatingSystem.IsLinux(), "Filesystem FIFOs are a Unix construct (mkfifo)");
         var fifo = Path.Combine(_root, "pipe");
         using (var mkfifo = Process.Start(new ProcessStartInfo("mkfifo", [fifo]) { UseShellExecute = false })!)
-            await mkfifo.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await mkfifo.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
         Assert.True(File.Exists(fifo), "mkfifo did not create the FIFO");
 
         var budget = new ByteBudget(FileRpcHandler.DefaultInFlightBudgetBytes);
@@ -316,7 +317,7 @@ public sealed class FileRpcHandlerTests : IDisposable
         object parameters = method == "file.write" ? new { path = fifo, content = "x" } : new { path = fifo };
 
         // Bounded: the bug is a call that never returns.
-        var response = await DispatchAsync(method, parameters, handler).WaitAsync(TimeSpan.FromSeconds(10));
+        var response = await DispatchAsync(method, parameters, handler).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(FileRpcHandler.NotRegularFileMessage, response.GetProperty("error").GetProperty("message").GetString());
         Assert.Equal(0, budget.InUse);
@@ -340,7 +341,7 @@ public sealed class FileRpcHandlerTests : IDisposable
 
         await using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
-            var failed = await DispatchAsync(method, new { path }, handler).WaitAsync(TimeSpan.FromSeconds(10));
+            var failed = await DispatchAsync(method, new { path }, handler).WaitAsync(TestTimeouts.Hang);
             // Windows always refuses the open; Unix does when .NET's advisory flock is enabled.
             Skip.IfNot(failed.TryGetProperty("error", out _),
                 "this platform did not refuse opening an exclusively held file");
@@ -350,7 +351,7 @@ public sealed class FileRpcHandlerTests : IDisposable
         }
 
         // And the next call is served, not answered busy.
-        var ok = await DispatchAsync(method, new { path }, handler).WaitAsync(TimeSpan.FromSeconds(10));
+        var ok = await DispatchAsync(method, new { path }, handler).WaitAsync(TestTimeouts.Hang);
         Assert.False(ok.TryGetProperty("error", out _), ok.GetRawText());
         Assert.Equal(0, budget.InUse);
     }
@@ -435,7 +436,7 @@ public sealed class FileRpcHandlerTests : IDisposable
         Assert.False(serve.IsCompleted, "a call over budget must wait for room, not allocate past it");
 
         hog!.Dispose();
-        var response = await serve.WaitAsync(TimeSpan.FromSeconds(10));
+        var response = await serve.WaitAsync(TestTimeouts.Hang);
         Assert.Equal(10, response.GetProperty("result").GetProperty("size").GetInt64());
         Assert.Equal(0, budget.InUse);
     }
@@ -460,8 +461,8 @@ public sealed class FileRpcHandlerTests : IDisposable
         Assert.False(small.IsCompleted, "a small request must not overtake a queued large one");
 
         hog!.Dispose();
-        using var l = await large.WaitAsync(TimeSpan.FromSeconds(5));
-        using var s = await small.WaitAsync(TimeSpan.FromSeconds(5));
+        using var l = await large.WaitAsync(TestTimeouts.Hang);
+        using var s = await small.WaitAsync(TestTimeouts.Hang);
         Assert.Equal(85, budget.InUse);
     }
 
@@ -477,7 +478,7 @@ public sealed class FileRpcHandlerTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
 
         hog!.Dispose();
-        using var granted = await next.WaitAsync(TimeSpan.FromSeconds(5));
+        using var granted = await next.WaitAsync(TestTimeouts.Hang);
         Assert.NotNull(granted);
         Assert.Equal(50, budget.InUse);
     }

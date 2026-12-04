@@ -4,6 +4,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Integration;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -70,7 +71,7 @@ public class ProcessSpawnTests : IAsyncLifetime
     // test that subscribed after its spawn await ever gets to subscribe.
     private ProcessNotificationRecorder _events = null!;
 
-    private static readonly TimeSpan ExitBudget = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ExitBudget = TestTimeouts.Hang;
 
     // Tests that spawn 'bash', 'true', 'printenv' need a unix shell. On Windows
     // these binaries are absent (or behave differently — bash.exe is the WSL
@@ -253,7 +254,7 @@ public class ProcessSpawnTests : IAsyncLifetime
         {
             await _bridge.SendRequestAsync("ps.execute",
                 new { command = $"Set-Location '{tempDir}'", sessionId = smId });
-            await completeTcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await completeTcs.Task.WaitAsync(TestTimeouts.Hang);
         }
         finally
         {
@@ -420,7 +421,7 @@ public class ProcessSpawnTests : IAsyncLifetime
             Assert.False(killResponse.IsError, $"process.kill failed: {killResponse.Error?.Message}");
 
             // Wait for process.exited notification
-            var exited = await Task.WhenAny(exitTcs.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+            var exited = await Task.WhenAny(exitTcs.Task, Task.Delay(TestTimeouts.Hang));
             Assert.True(exited == exitTcs.Task, "process.exited notification not received in time");
 
             // Verify state is Exited in process.list
@@ -653,7 +654,7 @@ public class ProcessSpawnTests : IAsyncLifetime
             Assert.False(fgResponse.IsError, $"process.foreground failed: {fgResponse.Error?.Message}");
             Assert.Equal("Running", fgResponse.Result!.Value.GetProperty("state").GetString());
 
-            var done = await Task.WhenAny(gotMarker.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+            var done = await Task.WhenAny(gotMarker.Task, Task.Delay(TestTimeouts.Hang));
             Assert.True(done == gotMarker.Task,
                 $"buffered output 'bg-test-marker' did not replay after foreground; got: {replayedOutput}");
         }
@@ -737,7 +738,7 @@ public class ProcessSpawnTests : IAsyncLifetime
             Assert.Equal(100, result.GetProperty("cols").GetInt32());
             Assert.Equal(30, result.GetProperty("rows").GetInt32());
 
-            var done = await Task.WhenAny(gotMarker.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+            var done = await Task.WhenAny(gotMarker.Task, Task.Delay(TestTimeouts.Hang));
             Assert.True(done == gotMarker.Task,
                 $"buffered output 'detach-marker' did not replay after reattach; got: {replayedOutput}");
         }
@@ -824,7 +825,7 @@ public class ProcessSpawnTests : IAsyncLifetime
         try
         {
             await _bridge.SendRequestAsync("process.kill", new { processId });
-            var exited = await Task.WhenAny(exitTcs.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+            var exited = await Task.WhenAny(exitTcs.Task, Task.Delay(TestTimeouts.Hang));
             Assert.True(exited == exitTcs.Task, "Process did not exit while detached");
 
             // Should still be discoverable via process.list

@@ -3,6 +3,7 @@ using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -80,7 +81,7 @@ public sealed class DaemonDesktopLiveTests
 
     private static async Task Until(Func<bool> condition)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (!condition())
         {
             if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not met");

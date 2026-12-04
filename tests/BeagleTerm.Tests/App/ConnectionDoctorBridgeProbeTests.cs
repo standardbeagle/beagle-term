@@ -2,6 +2,7 @@ using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -21,7 +22,7 @@ public sealed class ConnectionDoctorBridgeProbeTests
         var manager = new ProbeManager(canReport: true, live: null);
         var doctor = new ConnectionDoctor(_ => manager);
 
-        var result = await doctor.CheckBridgeAsync(Config, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        var result = await doctor.CheckBridgeAsync(Config, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(0, manager.Connects);
         Assert.Equal("bridge", result.Stage);
@@ -38,7 +39,7 @@ public sealed class ConnectionDoctorBridgeProbeTests
         var manager = new ProbeManager(canReport: true, live: bridge);
         var doctor = new ConnectionDoctor(_ => manager);
 
-        var result = await doctor.CheckBridgeAsync(Config, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        var result = await doctor.CheckBridgeAsync(Config, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(0, manager.Connects);
         Assert.Equal(["session.list"], bridge.Methods);
@@ -56,7 +57,7 @@ public sealed class ConnectionDoctorBridgeProbeTests
         var bridge = new PingBridge();
         var doctor = new ConnectionDoctor(_ => new ProbeManager(canReport: true, live: bridge));
 
-        await doctor.CheckBridgeAsync(Config, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        await doctor.CheckBridgeAsync(Config, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
         Assert.False(bridge.TokenCancellable);
     }
@@ -67,7 +68,7 @@ public sealed class ConnectionDoctorBridgeProbeTests
         var manager = new ProbeManager(canReport: false, live: null);
         var doctor = new ConnectionDoctor(_ => manager);
 
-        var result = await doctor.CheckBridgeAsync(Config, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        var result = await doctor.CheckBridgeAsync(Config, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(0, manager.Connects);
         Assert.Equal(DiagnosticStatus.Warning, result.Status);

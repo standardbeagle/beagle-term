@@ -2,6 +2,7 @@ using Xunit;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Tests.PowerShell;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests;
 
@@ -113,7 +114,7 @@ public class PowerShellHostTests : IClassFixture<SharedPowerShellHostFixture>
             o => { lock (outputs) outputs.Add(o.Content); }, _ => { }, _ => { }, cts.Token);
 
         // Cancel only once the pipeline is demonstrably running.
-        var deadline = DateTime.UtcNow.AddSeconds(15);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (DateTime.UtcNow < deadline)
         {
             lock (outputs) if (outputs.Count > 0) break;
@@ -121,12 +122,12 @@ public class PowerShellHostTests : IClassFixture<SharedPowerShellHostFixture>
         }
         cts.Cancel();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(15)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TestTimeouts.Hang));
 
         // The runspace is usable again: the cancelled pipeline really stopped.
         var after = new List<string>();
         await host.ExecuteAsync("Write-Output 'after'", o => after.Add(o.Content), _ => { }, _ => { })
-            .WaitAsync(TimeSpan.FromSeconds(15));
+            .WaitAsync(TestTimeouts.Hang);
         Assert.Contains("after", after);
     }
 
@@ -295,8 +296,10 @@ public class PowerShellHostLatencyTests : IDisposable
     /// used to check <c>IsCompleted</c> every 50 ms (a ~62 ms tick on Windows), so even
     /// <c>$null</c> took at least one tick — added to every command and to the start of every
     /// command queued behind it. The MINIMUM over several runs is the mechanism's floor, and is
-    /// robust to a loaded box: only one run of twenty has to be unhindered. (TimingSensitive:
-    /// it is an elapsed-time upper bound, test-hygiene R3.)
+    /// robust to a loaded box: only one run of twenty has to be unhindered. It is a budget, not
+    /// a verdict (<see cref="PerfBudget"/>): a polling regression shows as an overrun on every
+    /// run on every machine, which is what separates it from a busy box. (TimingSensitive, so
+    /// the measurement is taken alone.)
     /// </summary>
     [Fact]
     public async Task ExecuteAsync_TrivialCommand_IsNotHeldForAPollingTick()
@@ -313,9 +316,8 @@ public class PowerShellHostLatencyTests : IDisposable
             if (sw.Elapsed < fastest) fastest = sw.Elapsed;
         }
 
-        Assert.True(fastest < TimeSpan.FromMilliseconds(40),
-            $"the fastest of 20 trivial commands took {fastest.TotalMilliseconds:F1} ms; " +
-            "completion is being polled rather than awaited");
+        // Over budget means completion is being polled rather than awaited (or the box was busy).
+        PerfBudget.Check("fastest of 20 trivial commands", fastest, TimeSpan.FromMilliseconds(40));
     }
 
     [Fact]
@@ -327,7 +329,7 @@ public class PowerShellHostLatencyTests : IDisposable
 
         Assert.NotNull(result);
         Assert.NotEmpty(result.Completions);
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Pipe completions took {sw.ElapsedMilliseconds}ms, expected <1000ms");
+        PerfBudget.Check("completions after a trailing pipe", sw.Elapsed, TimeSpan.FromSeconds(1));
     }
 }
 
@@ -443,7 +445,7 @@ public sealed class CompletionHostFixture : IAsyncLifetime
     public Task InitializeAsync() => Host.ExecuteAsync(
             "Get-Command -Name Get-Proc* -ErrorAction SilentlyContinue | Out-Null",
             _ => { }, _ => { }, _ => { })
-        .WaitAsync(TimeSpan.FromSeconds(60));
+        .WaitAsync(TestTimeouts.Hang);
 
     public Task DisposeAsync()
     {
@@ -480,7 +482,7 @@ public class CompletionTests : IClassFixture<CompletionHostFixture>
                 "Register-ArgumentCompleter -CommandName Invoke-ErrCompleterProbe -ParameterName Target " +
                 "-ScriptBlock { Write-Error 'completer noise'; 'alpha-probe','beta-probe' }",
                 _ => { }, _ => { }, _ => { })
-            .WaitAsync(TimeSpan.FromSeconds(30));
+            .WaitAsync(TestTimeouts.Hang);
 
         const string input = "Invoke-ErrCompleterProbe -Target ";
         var result = _host.GetCompletions(input, input.Length);

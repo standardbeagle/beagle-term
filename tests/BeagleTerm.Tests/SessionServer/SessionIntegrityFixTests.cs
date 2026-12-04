@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -12,7 +13,7 @@ namespace BeagleTerm.Tests.Sessions;
 [Trait("Category", "Integration")]
 public sealed class SessionIntegrityFixTests : IDisposable
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private readonly string _root = Directory.CreateTempSubdirectory("beagle-integrity-").FullName;
 
     public void Dispose()

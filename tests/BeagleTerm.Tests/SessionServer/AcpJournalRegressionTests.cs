@@ -5,6 +5,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -145,10 +146,10 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         var first = Create(owner);
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
             Assert.True(_journal.TryGet("s", out var reserved));
             reserved.Record("first-handshake");
-            await Create(sameClient ? owner : other, 2).WaitAsync(TimeSpan.FromSeconds(5));
+            await Create(sameClient ? owner : other, 2).WaitAsync(TestTimeouts.Hang);
             Assert.Equal(JsonRpcProtocol.InvalidParams,
                 Reply(sameClient ? ownerOutput : otherOutput, 2).GetProperty("error").GetProperty("code").GetInt32());
             Assert.Equal(1, calls);
@@ -160,7 +161,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         finally
         {
             release.TrySetResult();
-            await first.WaitAsync(TimeSpan.FromSeconds(5));
+            await first.WaitAsync(TestTimeouts.Hang);
         }
         Assert.True(Reply(ownerOutput).TryGetProperty("error", out _));
         Assert.False(_journal.TryGet("s", out _));
@@ -342,7 +343,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         finally
         {
             writer.Release.TrySetResult();
-            if (tail is not null) await tail.WaitAsync(TimeSpan.FromSeconds(5));
+            if (tail is not null) await tail.WaitAsync(TestTimeouts.Hang);
         }
         Assert.Equal(new[] { "A1", "A2", "B", "acp.exited" }, Encoding.UTF8.GetString(output.ToArray())
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(NotificationContent));
@@ -364,13 +365,13 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         _handler.MarkCreatedForTest("s");
         SendGated("before-exit");
         _handler.SimulateAgentExitedForTest("s");
-        if (Chain() is { } exitTail) await exitTail.WaitAsync(TimeSpan.FromSeconds(5));
+        if (Chain() is { } exitTail) await exitTail.WaitAsync(TestTimeouts.Hang);
         Assert.False(_handler.IsAnnouncedForTest("s"));
 
         // The exit drain has returned before the stdout reader delivers this chunk.
         SendGated("late-buffered-output");
 
-        if (Chain() is { } lateTail) await lateTail.WaitAsync(TimeSpan.FromSeconds(5));
+        if (Chain() is { } lateTail) await lateTail.WaitAsync(TestTimeouts.Hang);
         var expected = new[] { "before-exit", "acp.exited", "late-buffered-output" };
         Assert.False(_handler.IsAnnouncedForTest("s"));
         Assert.NotNull(entry.ExitedAt);
@@ -393,7 +394,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
             _journal.Register("s", client.Id, null, null);
             _handler.MarkCreatedForTest("s");
             _handler.SimulateAgentExitedForTest("s");
-            if (Chain() is { } exitTail) await exitTail.WaitAsync(TimeSpan.FromSeconds(5));
+            if (Chain() is { } exitTail) await exitTail.WaitAsync(TestTimeouts.Hang);
             await _journal.ForgetAsync("s");
             output.SetLength(0);
             output.Position = 0;
@@ -411,7 +412,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         Assert.False(_handler.IsAnnouncedForTest("s"));
         _journal.CommitCreate(fresh, "new-provider");
         _handler.MarkCreatedForTest("s");
-        await Chain()!.WaitAsync(TimeSpan.FromSeconds(5));
+        await Chain()!.WaitAsync(TestTimeouts.Hang);
         Assert.Equal(new[] { "new-handshake" }, Encoding.UTF8.GetString(output.ToArray())
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(NotificationContent));
         Assert.Equal(new[] { "new-handshake" }, (await _store.LoadAsync("acp", "s"))!.Lines.Select(NotificationContent));
@@ -445,7 +446,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
 
         _handler.SimulateAgentExitedForTest("s");
 
-        if (Chain() is { } tail) await tail.WaitAsync(TimeSpan.FromSeconds(5));
+        if (Chain() is { } tail) await tail.WaitAsync(TestTimeouts.Hang);
         var lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(new[] { "held", "acp.exited" }, lines.Select(NotificationContent));
         using var exit = JsonDocument.Parse(lines[1]);
@@ -467,13 +468,13 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
             if (!line.Contains("A1", StringComparison.Ordinal)) return;
             // A producer on another thread must finish without waiting for the drain's lock.
             producer = Task.Run(() => SendGated("B"));
-            producerFinished = producer.Wait(TimeSpan.FromSeconds(5));
+            producerFinished = producer.Wait(TestTimeouts.Hang);
             SendGated("C");
         };
 
         _handler.MarkCreatedForTest("s");
-        if (producer is not null) await producer.WaitAsync(TimeSpan.FromSeconds(5));
-        await Chain()!.WaitAsync(TimeSpan.FromSeconds(5));
+        if (producer is not null) await producer.WaitAsync(TestTimeouts.Hang);
+        await Chain()!.WaitAsync(TestTimeouts.Hang);
         Assert.True(producerFinished, "The drain must not hold a lock across notification delivery");
         entry.Attach(client.Id);
         long cursor = 0;
@@ -508,7 +509,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
 
         await _handler.HandleAsync("acp.attach", client, JsonRpcProtocol.TryParseRequest(
             JsonRpcProtocol.SerializeRequest(7, "acp.attach", new { sessionId = "s", correlationId = "corr-retry" }))!,
-            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+            CancellationToken.None).WaitAsync(TestTimeouts.Hang);
         _handler.SendToOwnerForTest("s", "acp.delta", new { sessionId = "s", content = "live" });
 
         var methods = await WaitForLinesAsync(output, lines => lines.Any(l => l.Contains("\"live\"", StringComparison.Ordinal)));
@@ -544,7 +545,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
 
         await _handler.HandleAsync("acp.attach", client, JsonRpcProtocol.TryParseRequest(
             JsonRpcProtocol.SerializeRequest(9, "acp.attach", new { sessionId = "s", correlationId = "c" }))!,
-            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+            CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
         var lines = await WaitForLinesAsync(output, ls => ls.Any(l => l.Contains("acp.idle", StringComparison.Ordinal)));
         var attached = lines.FindIndex(l => l.Contains("acp.attached", StringComparison.Ordinal));
@@ -574,7 +575,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
 
         Assert.Empty(output.ToArray());
         _handler.MarkCreatedForTest("s");
-        if (Chain() is { } tail) await tail.WaitAsync(TimeSpan.FromSeconds(5));
+        if (Chain() is { } tail) await tail.WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(new[] { "tool-call", "acp.permissionRequest" }, Encoding.UTF8.GetString(output.ToArray())
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(NotificationContent));
@@ -582,7 +583,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
 
     private static async Task<List<string>> WaitForLinesAsync(MemoryStream output, Func<List<string>, bool> done)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (true)
         {
             var lines = Encoding.UTF8.GetString(output.ToArray())
@@ -615,7 +616,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
 
         string[] Lines() => Encoding.UTF8.GetString(output.ToArray())
             .Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (Lines().Length < total && DateTime.UtcNow < deadline) await Task.Delay(20);
         await Task.Delay(200); // anything duplicated would land in this window
 

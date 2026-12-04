@@ -6,6 +6,7 @@ using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.ActivityPush;
 
@@ -91,7 +92,7 @@ public class BackgroundReportTests
     private static async Task ShowAsync(Rig rig, string screen, string marker)
     {
         rig.Pty.Feed(Clear + screen);
-        for (var i = 0; i < 500; i++)
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until;)
         {
             var (tail, _) = rig.Proc.Pump.TryScreenTailAndCursor(ActivityClassifier.ScreenLinesRead, ActivityClassifier.ScreenCharsRead);
             if (tail?.Contains(marker) == true && !(marker != "esc to interrupt" && tail.Contains("esc to interrupt"))) return;

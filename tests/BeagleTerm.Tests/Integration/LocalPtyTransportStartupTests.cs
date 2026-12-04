@@ -1,6 +1,7 @@
 using System.Text;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -108,7 +109,7 @@ public class LocalPtyTransportStartupTests
         var output = await TransportStartupHelpers.ReadUntilAsync(
             transport.ReaderStream,
             text => text.Contains(marker),
-            TimeSpan.FromSeconds(20));
+            TestTimeouts.Hang);
 
         Assert.True(output.Contains(marker),
             $"Expected '{marker}' in ReaderStream output after StartAsync. " +
@@ -135,7 +136,7 @@ public class LocalPtyTransportStartupTests
         // Start draining ReaderStream in the background so the pipe never backs up.
         var accumulated = new StringBuilder();
         var markerFound = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var readCts = TestTimeouts.HangToken();
 
         var readTask = Task.Run(async () =>
         {
@@ -166,7 +167,7 @@ public class LocalPtyTransportStartupTests
         await transport.WriterStream.WriteAsync(Encoding.UTF8.GetBytes(cmd));
         await transport.WriterStream.FlushAsync();
 
-        var completed = await Task.WhenAny(markerFound.Task, Task.Delay(TimeSpan.FromSeconds(20)));
+        var completed = await Task.WhenAny(markerFound.Task, Task.Delay(TestTimeouts.Hang));
         var snapshot = accumulated.ToString();
 
         Assert.True(completed == markerFound.Task,
@@ -199,9 +200,9 @@ public class LocalPtyTransportStartupTests
 
         // Drain output so the PTY pipe never blocks the process from exiting.
         var drainTask = TransportStartupHelpers.DrainAsync(
-            transport.ReaderStream, TimeSpan.FromSeconds(20));
+            transport.ReaderStream, TestTimeouts.Hang);
 
-        var completed = await Task.WhenAny(exitTcs.Task, Task.Delay(TimeSpan.FromSeconds(20)));
+        var completed = await Task.WhenAny(exitTcs.Task, Task.Delay(TestTimeouts.Hang));
 
         Assert.True(completed == exitTcs.Task,
             "ProcessExited did not fire within timeout after process naturally exited.");
@@ -229,16 +230,16 @@ public class LocalPtyTransportStartupTests
         });
 
         // Drain in background to avoid blocking Kill.
-        _ = TransportStartupHelpers.DrainAsync(transport.ReaderStream, TimeSpan.FromSeconds(10));
+        _ = TransportStartupHelpers.DrainAsync(transport.ReaderStream, TestTimeouts.Hang);
 
         // Wait for at least some output (shell started) before killing.
         // This verifies Kill works on a running process, not just a starting one.
         await TransportStartupHelpers.ReadUntilAsync(
-            transport.ReaderStream, t => t.Length > 0, TimeSpan.FromSeconds(10));
+            transport.ReaderStream, t => t.Length > 0, TestTimeouts.Hang);
 
         transport.Kill();
 
-        var completed = await Task.WhenAny(exitTcs.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+        var completed = await Task.WhenAny(exitTcs.Task, Task.Delay(TestTimeouts.Hang));
         Assert.True(completed == exitTcs.Task,
             "ProcessExited did not fire within timeout after Kill().");
     }

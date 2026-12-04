@@ -1,12 +1,13 @@
 using BeagleTerm.SessionServer;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Messaging;
 
 /// <summary>tmux <c>wait-for</c> semantics, which the fake tmux used to answer as a no-op.</summary>
 public class WaitChannelsTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private static readonly TimeSpan Long = TimeSpan.FromMinutes(1);
 
     [Fact]

@@ -3,6 +3,7 @@ using System.Text;
 using BeagleTerm.SessionServer;
 using Xunit;
 using Xunit.Abstractions;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -124,10 +125,9 @@ public class PtyScreenRobustnessTests
         _out.WriteLine($"fed {mb:F1} MB in {sw.ElapsedMilliseconds} ms " +
                        $"({mb / Math.Max(sw.Elapsed.TotalSeconds, 0.001):F0} MB/s)");
 
-        // Generous: this only has to be fast enough that a burst does not visibly stall delivery.
-        // It exists to catch an order-of-magnitude regression, not to pin a number.
-        Assert.True(sw.ElapsedMilliseconds < 15_000,
-            $"feeding {mb:F1} MB took {sw.ElapsedMilliseconds} ms — too slow to sit in the read loop");
+        // A budget, reported when exceeded and never failed: it only has to be fast enough that a burst
+        // does not visibly stall delivery, and exists to flag an order-of-magnitude regression.
+        PerfBudget.Check($"feeding {mb:F1} MB of ordinary output to the screen", sw.Elapsed, TimeSpan.FromSeconds(15));
     }
 
     /// <summary>

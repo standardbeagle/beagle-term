@@ -7,6 +7,7 @@ using BeagleTerm.Terminal;
 using Microsoft.Extensions.Time.Testing;
 using Porta.Pty;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Messaging;
 
@@ -17,7 +18,7 @@ namespace BeagleTerm.Tests.Messaging;
 /// </summary>
 public class MessageRpcTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     /// <summary>A terminal that stays quiet until killed; what is typed into it lands in <see cref="Typed"/>.</summary>
     private sealed class QuietPty : IPtyConnection
