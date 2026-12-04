@@ -45,8 +45,11 @@ page and pass it as `html` (or `html_file`, or `--html report.html`); it opens i
 
 Kind `action` with up to 8 buttons. In the CLI a button is `--action id=label:effect`: split at the
 first `=`, then at the first `:` after it, so the label cannot contain `:` and the effect may.
-Effects: `event` (the default; the press comes back to you only), `open-panel:<id>`,
-`open-file:<path>[:<line>]`, `command:<command line>` (the user confirms before it runs).
+Every press comes back to you (`notice wait`, or `pressed` in `notice_list`). The effect says what
+else happens: `event` (the default) nothing more; `open-file:<path>[:<line>]` the window also opens
+that file in its viewer, through your terminal's host. `open-panel:<id>` and `command:<command line>`
+are carried for you to act on: the window never runs a command for you - run it yourself when you
+hear the press.
 
     id=$(beaglectl notice post --kind action --severity warning --title "Sign in to the registry" \
          --action done=Done --action logs=Show log:open-file:build/push.log:120)

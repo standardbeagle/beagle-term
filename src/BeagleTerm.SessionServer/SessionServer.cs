@@ -93,7 +93,7 @@ public sealed class SessionServer : IAsyncDisposable
         [
             _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
             _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
-            _projectHandler,
+            _projectHandler, _noticeHandler,
             _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
             _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         ];
@@ -140,6 +140,7 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly MessageRpcHandler _messageHandler;
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
     private readonly Projects.ProjectRpcHandler _projectHandler;
+    private readonly Projects.NoticeRpcHandler _noticeHandler;
     private readonly SmRpcHandler _smHandler;
     // The daemon's one ready-built PowerShell host (SpareHostPool). Only Program enables it.
     private SpareHostPool<SpareHost>? _spareHosts;
@@ -224,17 +225,24 @@ public sealed class SessionServer : IAsyncDisposable
     /// temp root, or in memory for a seeded local test daemon with no root — fed by every repository
     /// identity the daemon reads and every program it starts.
     /// </summary>
-    private static Projects.ProjectRpcHandler OpenProjects(string? isolatedStateRoot,
+    private static (Projects.ProjectRpcHandler Projects, Projects.NoticeRpcHandler Notices) OpenProjects(string? isolatedStateRoot,
         Capabilities.RepoIdentityCache repos, ProcessRpcHandler processes)
     {
-        var path = Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "projects.db");
-        var handler = new Projects.ProjectRpcHandler(new Projects.ProjectRegistry(path))
+        var dir = isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
+        var handler = new Projects.ProjectRpcHandler(new Projects.ProjectRegistry(Path.Combine(dir, "projects.db")))
         {
             ResolveRepo = cwd => repos.Get(cwd),
         };
         repos.Observed = (cwd, identity) => handler.Observe(cwd, identity, opened: false);
         processes.Opened = (cwd, identity) => handler.Observe(cwd, identity, opened: true);
-        return handler;
+        // Each project's notice queue, beside the registry it is keyed by.
+        var notices = new Projects.NoticeRpcHandler(new Projects.NoticeStore(Path.Combine(dir, "notices.db")), handler)
+        {
+            DescribeProcess = pid => processes.TryGetLiveProcess(pid, out var p)
+                ? (processes.NameOf(pid) ?? p.Model.Name, p.DetectedAgent, p.LaunchCwd)
+                : null,
+        };
+        return (handler, notices);
     }
 
     internal static SessionServer CreateIsolatedForTests() =>
@@ -289,7 +297,7 @@ public sealed class SessionServer : IAsyncDisposable
         };
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
-        _projectHandler = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
+        (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
@@ -378,7 +386,7 @@ public sealed class SessionServer : IAsyncDisposable
         };
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
-        _projectHandler = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
+        (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
@@ -1337,6 +1345,7 @@ public sealed class SessionServer : IAsyncDisposable
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
         RunCleanupStep("project", () => _projectHandler.CleanupClient(client.Id));
+        RunCleanupStep("notice", () => _noticeHandler.CleanupClient(client.Id));
         RunCleanupStep("secret", () => _secretHandler.CleanupClient(client.Id));
 
         // Ownership is not the whole of it: the PTY itself is still bound to this (now dead)
@@ -1547,6 +1556,9 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case var m when m.StartsWith("project."):
                     await _projectHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
+                case var m when m.StartsWith("notice."):
+                    await _noticeHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
                 case var m when m.StartsWith("operation."):
                     await _operationHandler.HandleAsync(m, client, request, cancellationToken);

@@ -38,7 +38,7 @@ func noticeMCPTools() []mcpTool {
 					"type": "array",
 					"description": "Up to 8 buttons: [{id, label, effect}]. id: A-Z a-z 0-9 _ . - (64); label up to 80. " +
 						"effect: event (default; the press is reported to you only), open-panel:<id>, " +
-						"open-file:<path>[:<line>], command:<command line> (the user confirms before it runs).",
+						"open-file:<path>[:<line>], command:<command line> (reported to you; the window never runs it). open-file is also opened in the viewer.",
 					"items": map[string]any{"type": "object"},
 				},
 			}),

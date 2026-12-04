@@ -18,6 +18,7 @@ import type { InboxAct } from './inbox-items';
 import { openNode, type ChatSelector } from './rail-open';
 import { hostReconnect } from './connection-summary';
 import { hostLabelOf } from './host-name';
+import { notices } from '$lib/stores/notices.svelte';
 
 export interface InboxActContext {
   chats?: ChatSelector;
@@ -97,6 +98,10 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       else ctx.say?.('Nothing to retry here: open the pane it was in.');
       return;
     }
+    case 'open-notices':
+      // The Projects lens opens the project's queue, at this notice.
+      notices.openPanel(act.windowKey, act.noticeId);
+      return;
     case 'restart':
       // Restarting is the pane marker's act; the Inbox only leads there (2a).
       ctx.say?.('Restart it from its pane.');

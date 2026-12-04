@@ -52,6 +52,7 @@ import { projectsStore } from '$lib/stores/projects.svelte';
 import { buildProjects } from '$lib/utils/rail-projects';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { projectRegistry } from '$lib/stores/project-registry.svelte';
+import { notices } from '$lib/stores/notices.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -93,6 +94,7 @@ beforeEach(() => {
   railStore.reset();
   projectsStore().reset();
   projectRegistry.reset();
+    notices.reset();
   startSessionRunning.mockClear();
   mockSend.mockClear();
 });
@@ -332,5 +334,28 @@ describe('Recent projects (the registry)', () => {
     expect(host!.querySelector('[role="tree"][aria-label="Recent projects"]')).toBeNull();
     const row = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Projects"] [data-kind="project"]')!;
     expect(row.getAttribute('aria-label')).toContain('docs, pinned project');
+  });
+
+  it("shows a project's unread notices on its row and opens its queue at the top of the lens", async () => {
+    adopt('sm1');
+    restore([]);
+    projectRegistry.changed({ sessionManagerId: 'sm1', project: {
+      key: 'origin:github.com/acme/docs', kind: 'git', name: 'docs', originUrl: 'github.com/acme/docs',
+      checkouts: [{ root: '/w/docs', lastActive: '2026-11-01T00:00:00Z' }], firstSeen: '', lastActive: '2026-11-01T00:00:00Z', pinned: true } });
+    notices.changed({ sessionManagerId: 'sm1', notice: {
+      id: 'n1', projectKey: 'origin:github.com/acme/docs', projectName: 'docs', kind: 'answer', severity: 'info',
+      title: 'Why the build failed', body: 'The lockfile.', actions: [], from: { processId: 'p9', name: 'claude', agent: 'claude' },
+      createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z', readAt: null } });
+    await render();
+    const row = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Projects"] [data-kind="project"]')!;
+    expect(row.getAttribute('aria-label')).toContain('1 unread notice');
+    const badge = row.querySelector<HTMLButtonElement>('[data-testid="project-notice-count"]')!;
+    expect(badge.textContent).toBe('1');
+    badge.click();
+    flushSync();
+    await tick();
+    const panel = host!.querySelector<HTMLElement>('[data-testid="project-notices"]')!;
+    expect(panel.getAttribute('aria-label')).toBe('Notices for docs');
+    expect(panel.querySelector('[data-testid="project-notice"]')?.textContent).toContain('Why the build failed');
   });
 });

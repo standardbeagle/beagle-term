@@ -15,6 +15,7 @@
       case 'replace-all': return 'Replace all';
       case 'retry': return 'Retry';
       case 'restart': return 'Open';
+      case 'open-notices': return 'Read';
     }
   }
 
@@ -194,6 +195,8 @@
         return 'retry';
       case 'surface':
         return 'check';
+      case 'project-notice':
+        return 'inbox';
     }
   }
 
