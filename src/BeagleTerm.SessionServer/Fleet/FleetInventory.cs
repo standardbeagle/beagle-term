@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using BeagleTerm.SessionServer.Kdl;
 
 namespace BeagleTerm.SessionServer.Fleet;
 
@@ -79,7 +80,7 @@ internal static class FleetInventory
         Func<string, bool>? isMe = null)
     {
         List<KdlNode> nodes;
-        try { nodes = new KdlReader(text).ReadDocument(); }
+        try { nodes = new KdlTreeReader(text).ReadDocument(); }
         catch (FormatException ex) { return ([], "the machine inventory is not valid: " + ex.Message); }
 
         var raw = new List<(KdlNode Node, string Name)>();
@@ -213,166 +214,6 @@ internal static class FleetInventory
         else if (s.EndsWith('g')) { mult = 1024; s = s[..^1]; }
         else if (s.EndsWith('t')) { mult = 1024 * 1024; s = s[..^1]; }
         return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && v >= 0 ? (long)Math.Round(v * mult) : null;
-    }
-
-    // ---- a KDL subset ------------------------------------------------------------------------------
-
-    internal sealed class KdlNode(string name)
-    {
-        public string Name { get; } = name;
-        public List<object?> Args { get; } = [];
-        public Dictionary<string, object?> Props { get; } = new(StringComparer.Ordinal);
-        public List<KdlNode> Children { get; } = [];
-
-        /// <summary>A key's value: a property, else the first argument of a child node of that name.</summary>
-        public object? Value(string key) =>
-            Props.TryGetValue(key, out var v) ? v : Children.FirstOrDefault(c => c.Name == key) is { } c ? c.Args.FirstOrDefault() ?? (c.Children.Count > 0 ? null : true) : null;
-
-        public KdlNode? Child(string key) => Children.FirstOrDefault(c => c.Name == key);
-    }
-
-    internal sealed class KdlReader(string text)
-    {
-        private int _pos;
-        private int _depth;
-
-        public List<KdlNode> ReadDocument()
-        {
-            var nodes = ReadNodes(topLevel: true);
-            SkipSpaceAndNewlines();
-            if (_pos < text.Length) throw Fail("unexpected '}'");
-            return nodes;
-        }
-
-        private FormatException Fail(string what)
-        {
-            var line = 1 + text.AsSpan(0, Math.Min(_pos, text.Length)).Count('\n');
-            return new FormatException($"{what} on line {line}");
-        }
-
-        private List<KdlNode> ReadNodes(bool topLevel)
-        {
-            var nodes = new List<KdlNode>();
-            while (true)
-            {
-                SkipSpaceAndNewlines();
-                if (_pos >= text.Length) { if (!topLevel) throw Fail("unclosed '{'"); return nodes; }
-                if (text[_pos] == '}') return nodes;
-                if (text[_pos] == ';') { _pos++; continue; }
-                nodes.Add(ReadNode());
-                if (nodes.Count > 4096) throw Fail("too many nodes");
-            }
-        }
-
-        private KdlNode ReadNode()
-        {
-            var name = ReadValue() as string ?? throw Fail("a node name");
-            var node = new KdlNode(name);
-            while (true)
-            {
-                SkipSpace();
-                if (_pos >= text.Length) return node;
-                var c = text[_pos];
-                if (c is '\n' or '\r' or ';') { _pos++; return node; }
-                if (c == '}') return node;
-                if (c == '{')
-                {
-                    _pos++;
-                    if (++_depth > 8) throw Fail("nesting too deep");
-                    node.Children.AddRange(ReadNodes(topLevel: false));
-                    if (_pos >= text.Length || text[_pos] != '}') throw Fail("unclosed '{'");
-                    _pos++;
-                    _depth--;
-                    return node;
-                }
-                var start = _pos;
-                var value = ReadValue();
-                if (_pos < text.Length && text[_pos] == '=' && value is string key && text[start] != '"')
-                {
-                    _pos++;
-                    node.Props[key] = ReadValue();
-                }
-                else node.Args.Add(value);
-            }
-        }
-
-        private object? ReadValue()
-        {
-            if (_pos >= text.Length) throw Fail("unexpected end");
-            var c = text[_pos];
-            if (c == '"') return ReadString();
-            var start = _pos;
-            while (_pos < text.Length && !char.IsWhiteSpace(text[_pos]) && text[_pos] is not ('{' or '}' or ';' or '=' or '"'))
-                _pos++;
-            var word = text[start.._pos];
-            if (word.Length == 0) throw Fail($"unexpected '{c}'");
-            return word switch
-            {
-                "#true" or "true" => true,
-                "#false" or "false" => false,
-                "#null" or "null" => null,
-                _ when (char.IsAsciiDigit(word[0]) || word[0] is '-' or '+' or '.') && double.TryParse(word, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) => d,
-                _ => word,
-            };
-        }
-
-        private string ReadString()
-        {
-            _pos++; // opening quote
-            var sb = new StringBuilder();
-            while (_pos < text.Length)
-            {
-                var c = text[_pos++];
-                if (c == '"') return sb.ToString();
-                if (c == '\\' && _pos < text.Length)
-                {
-                    var e = text[_pos++];
-                    sb.Append(e switch { 'n' => '\n', 't' => '\t', 'r' => '\r', _ => e });
-                    continue;
-                }
-                if (c == '\n') throw Fail("unterminated string");
-                sb.Append(c);
-                if (sb.Length > 4096) throw Fail("string too long");
-            }
-            throw Fail("unterminated string");
-        }
-
-        private void SkipSpace()
-        {
-            while (_pos < text.Length)
-            {
-                var c = text[_pos];
-                if (c is ' ' or '\t') { _pos++; continue; }
-                if (c == '\\' && _pos + 1 < text.Length && text[_pos + 1] is '\n' or '\r')
-                {
-                    _pos++;
-                    while (_pos < text.Length && text[_pos] is '\n' or '\r') _pos++;
-                    continue;
-                }
-                if (c == '/' && _pos + 1 < text.Length && text[_pos + 1] == '/')
-                {
-                    while (_pos < text.Length && text[_pos] != '\n') _pos++;
-                    continue;
-                }
-                if (c == '/' && _pos + 1 < text.Length && text[_pos + 1] == '*')
-                {
-                    var end = text.IndexOf("*/", _pos + 2, StringComparison.Ordinal);
-                    _pos = end < 0 ? text.Length : end + 2;
-                    continue;
-                }
-                return;
-            }
-        }
-
-        private void SkipSpaceAndNewlines()
-        {
-            while (true)
-            {
-                SkipSpace();
-                if (_pos < text.Length && text[_pos] is '\n' or '\r') { _pos++; continue; }
-                return;
-            }
-        }
     }
 }
 

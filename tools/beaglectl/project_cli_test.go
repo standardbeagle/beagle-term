@@ -1,0 +1,109 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func runProjectTest(t *testing.T, c *fakeCaller, asJSON bool, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	wd := func() (string, error) { return filepath.FromSlash("/work/kw/src"), nil }
+	code := runProject(c, args[0], args[1:], asJSON, wd, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+const projectConfigTrusted = `{"path":"/work/kw/src","repoRoot":"/work/kw","trust":"untrusted","config":{
+ "configDir":"/work/kw/.beagleterm","exists":true,
+ "files":[{"name":"kw.kdl","bytes":120},{"name":"panels.kdl","bytes":40}],
+ "hash":"3f2a9c0d11223344556677889900aabbccddeeff00112233445566778899aabb","trust":"untrusted","applies":false,
+ "errors":[{"file":"panels.kdl","line":4,"message":"unknown section \"panle\"","text":"panels.kdl:4: unknown section \"panle\""}],
+ "recognizers":[{"name":"kw","source":"project","file":"kw.kdl","line":3,"matches":["kw check|build|diff|verify"],
+   "kind":"test","tool":"kw","parser":{"type":"exec","argv":["kw","beagle-check"]}}],
+ "reserved":[{"section":"panel","name":"kw-model","file":"kw.kdl","line":10}]}}`
+
+func TestProjectConfig_DefaultsToTheWorkingDirectoryAndPrintsTrustErrorsAndRecognizers(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"project.config": {projectConfigTrusted}}}
+	code, out, errOut := runProjectTest(t, c, false, "config")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if len(c.calls) != 1 || c.calls[0].method != "project.config" {
+		t.Fatalf("calls: %+v", c.calls)
+	}
+	if got := c.calls[0].params["path"]; got != absPath(filepath.FromSlash("/work/kw/src")) {
+		t.Errorf("path = %v", got)
+	}
+	if _, ok := c.calls[0].params["askAgain"]; ok {
+		t.Errorf("askAgain sent without --ask-again")
+	}
+	for _, want := range []string{
+		"Repository  /work/kw",
+		"2 files: kw.kdl, panels.kdl",
+		"Hash        3f2a9c0d11223344\n",
+		"untrusted - ignored until you press Trust",
+		"panels.kdl:4: unknown section \"panle\"",
+		"kw check|build|diff|verify",
+		"exec kw beagle-check",
+		"project:kw.kdl:3",
+		"panel kw-model  kw.kdl:10",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestProjectConfig_RepoFlagAskAgainAndJSON(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"project.config": {projectConfigTrusted}}}
+	code, out, _ := runProjectTest(t, c, true, "config", "--repo", "/elsewhere/repo", "--ask-again")
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	p := c.calls[0].params
+	if p["path"] != absPath("/elsewhere/repo") || p["askAgain"] != true {
+		t.Errorf("params = %v", p)
+	}
+	if !strings.HasPrefix(out, `{"path"`) {
+		t.Errorf("--json prints the daemon's reply as is, got %q", out)
+	}
+}
+
+func TestProjectConfig_NoRepositoryNoConfigAndRefusals(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"project.config": {
+		`{"path":"/tmp/x","repoRoot":null,"trust":"none","reason":"no-repo"}`,
+		`{"path":"/work/kw","repoRoot":"/work/kw","trust":"none","config":{"configDir":"/work/kw/.beagleterm","exists":false,"files":[],"errors":[],"recognizers":[],"reserved":[]}}`,
+		`ERR:An absolute path in the repository is required|{"reason":"bad-request"}`,
+	}}}
+	_, out, _ := runProjectTest(t, c, false, "config")
+	if !strings.Contains(out, "is not in a git repository") {
+		t.Errorf("no-repo: %q", out)
+	}
+	_, out, _ = runProjectTest(t, c, false, "config")
+	if !strings.Contains(out, "Config      none") {
+		t.Errorf("no config: %q", out)
+	}
+	code, _, errOut := runProjectTest(t, c, false, "config")
+	if code != 1 || !strings.Contains(errOut, "absolute path") {
+		t.Errorf("refusal: %d %q", code, errOut)
+	}
+	code, _, errOut = runProjectTest(t, c, false, "config", "stray")
+	if code != 1 || !strings.Contains(errOut, "unexpected") {
+		t.Errorf("stray arg: %d %q", code, errOut)
+	}
+	code, _, errOut = runProjectTest(t, c, false, "trust")
+	if code != 1 || !strings.Contains(errOut, "unknown project subcommand") {
+		t.Errorf("no trust verb (trusting is the window's): %d %q", code, errOut)
+	}
+}
+
+func TestProjectConfig_NoWorkingDirectoryFails(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := runProject(&fakeCaller{}, "config", nil, false, func() (string, error) { return "", errors.New("gone") }, &out, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "no current directory") {
+		t.Errorf("%d %q", code, errOut.String())
+	}
+}

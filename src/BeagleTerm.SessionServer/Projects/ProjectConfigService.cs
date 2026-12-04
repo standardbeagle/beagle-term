@@ -1,0 +1,302 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using BeagleTerm.Capabilities;
+
+namespace BeagleTerm.SessionServer.Projects;
+
+/// <summary>
+/// A repository's BeagleTerm config as this host's daemon sees it now: the files, what they say, and
+/// whether the user trusts these exact bytes (<see cref="Trust"/>). Only a <c>trusted</c> config is
+/// applied; every other state is shown (<c>beaglectl project config</c>, the trust notice) and ignored.
+/// </summary>
+internal sealed record ProjectConfigView(string Root, ProjectConfigFiles Files, ParsedConfig Parsed, string Trust)
+{
+    public bool Applies => Trust == ProjectConfigService.TrustTrusted;
+
+    public IEnumerable<ProjectConfigError> Errors => Files.Errors.Concat(Parsed.Errors);
+
+    public object Wire() => new
+    {
+        repoRoot = Root,
+        configDir = Files.Directory,
+        exists = Files.Exists,
+        files = Files.Files.Select(f => new { name = f.Name, bytes = f.Bytes }).ToArray(),
+        hash = Files.Hash,
+        trust = Trust,
+        applies = Applies,
+        errors = Errors.Select(e => new { file = e.File, line = e.Line, message = e.Message, text = e.ToString() }).ToArray(),
+        recognizers = Parsed.Recognizers.Select(r => r.Wire("project")).ToArray(),
+        reserved = Parsed.Reserved.Select(s => s.Wire()).ToArray(),
+    };
+}
+
+/// <summary>
+/// Project-scoped tool config (docs/features/project-config.md): <c>&lt;repo&gt;/.beagleterm/*.kdl</c>, found
+/// by the repository root the daemon already identifies, read and decided HERE — on the host that owns the
+/// repository — and trusted on first use.
+///
+/// <para>
+/// Trust. A config is applied only when the user trusted its exact bytes (<see cref="ProjectTrustStore"/>,
+/// keyed by root and SHA-256 of the files). The first time this daemon sees a config it has no answer for
+/// — a terminal opened in the repository, a check ran there, or a client asked (<c>project.config</c>) — it
+/// posts ONE notice to that project's queue (<see cref="NoticeCategory"/>, key <see cref="NoticeKey"/>):
+/// what the files are, what they would run, Trust / Ignore. Pressing is <c>notice.action</c>, a window's
+/// act only, so no agent can trust a config for the user. Until it is pressed the config is ignored and
+/// the notice sits in the project's queue under Needs you; that is the visible side of "ignored", never a
+/// silent pass. A changed file is a new hash: untrusted, asked again.
+/// </para>
+/// <para>
+/// Reading is cached per root and re-checked at most every <see cref="RecheckInterval"/> (a directory
+/// listing; the files are read again only when a name, size or time changed). Never throws.
+/// </para>
+/// </summary>
+internal sealed partial class ProjectConfigService
+{
+    internal const string TrustNone = "none";
+    internal const string TrustTrusted = ProjectTrustStore.Trusted;
+    internal const string TrustDeclined = ProjectTrustStore.Declined;
+    internal const string TrustUntrusted = "untrusted";
+
+    internal const string NoticeCategory = "beagleterm.config";
+    internal const string NoticeKey = "beagleterm.project-config";
+    internal const string TrustAction = "trust";
+    internal const string IgnoreAction = "ignore";
+    internal const int MaxCached = 256;
+    internal static readonly TimeSpan RecheckInterval = TimeSpan.FromSeconds(2);
+
+    [GeneratedRegex("config hash `([0-9a-f]{16})`")]
+    private static partial Regex HashMarker();
+
+    private sealed class Entry
+    {
+        public required string? Fingerprint;
+        public required ProjectConfigFiles Files;
+        public required ParsedConfig Parsed;
+        public required long CheckedAt;
+        public string? ProjectKey;
+    }
+
+    private readonly Lock _lock = new();
+    private readonly Dictionary<string, Entry> _cache = new(StringComparer.Ordinal);
+    private readonly HashSet<(string Root, string Hash)> _asked = [];
+    private readonly ProjectTrustStore _trust;
+    private readonly NoticeStore? _notices;
+    private readonly ProjectRegistry? _registry;
+    private readonly TimeProvider _time;
+
+    public ProjectConfigService(ProjectTrustStore trust, NoticeStore? notices = null, ProjectRegistry? registry = null, TimeProvider? time = null)
+    {
+        _trust = trust;
+        _notices = notices;
+        _registry = registry;
+        _time = time ?? TimeProvider.System;
+    }
+
+    /// <summary>The repository a directory is in (the daemon's shared cache when wired). Never throws.</summary>
+    internal Func<string?, RepoIdentity> ResolveRepo { get; set; } = _ => RepoIdentity.NoRepo;
+
+    internal ProjectTrustStore TrustStore => _trust;
+
+    /// <summary>
+    /// The config of the repository <paramref name="path"/> is in, or null when it is in none. With
+    /// <paramref name="ask"/>, an unanswered config raises its trust notice (once per root and hash).
+    /// </summary>
+    public ProjectConfigView? ForPath(string? path, bool ask = true)
+    {
+        if (string.IsNullOrEmpty(path)) return null;
+        RepoIdentity id;
+        try { id = ResolveRepo(path); }
+        catch (Exception) { return null; }
+        return ForIdentity(path, id, ask);
+    }
+
+    /// <summary><see cref="ForPath"/> for an identity already read.</summary>
+    public ProjectConfigView? ForIdentity(string? path, RepoIdentity id, bool ask = true)
+    {
+        if (id.State != RepoIdentityStates.Repo || string.IsNullOrEmpty(id.Root)) return null;
+        var view = ForRoot(id.Root, ProjectRegistry.KeyOf(id, path));
+        if (ask && view.Trust == TrustUntrusted)
+        {
+            try { Ask(view, id, path); }
+            catch (Exception ex) { ServerLog.Log($"project config: trust notice for {view.Root} not posted ({ex.GetType().Name})"); }
+        }
+        return view;
+    }
+
+    /// <summary>The config at <paramref name="root"/> (a repository's working-tree root), read through the cache.</summary>
+    public ProjectConfigView ForRoot(string root, string? projectKey = null)
+    {
+        Entry entry;
+        lock (_lock)
+        {
+            var now = _time.GetTimestamp();
+            if (!_cache.TryGetValue(root, out var cached) || _time.GetElapsedTime(cached.CheckedAt, now) >= RecheckInterval)
+            {
+                var dir = Path.Combine(root, ProjectConfigFiles.DirectoryName);
+                var fingerprint = ProjectConfigFiles.Fingerprint(dir);
+                if (cached is not null && cached.Fingerprint == fingerprint) cached.CheckedAt = now;
+                else
+                {
+                    var files = fingerprint is null ? ProjectConfigFiles.None(dir) : ProjectConfigFiles.Read(dir);
+                    cached = new Entry
+                    {
+                        Fingerprint = fingerprint,
+                        Files = files,
+                        Parsed = files.Files.Count == 0 ? ParsedConfig.Empty : ProjectConfigParser.Parse(files.Files),
+                        CheckedAt = now,
+                        ProjectKey = cached?.ProjectKey,
+                    };
+                    _cache[root] = cached;
+                    if (files.Hash is not null) ServerLog.Log($"project config: {root}: {files.Files.Count} file(s), hash {files.Hash[..16]}");
+                    while (_cache.Count > MaxCached)
+                        _cache.Remove(_cache.MinBy(kv => kv.Value.CheckedAt).Key);
+                }
+            }
+            if (projectKey is not null) cached.ProjectKey = projectKey;
+            entry = cached;
+        }
+        return new ProjectConfigView(root, entry.Files, entry.Parsed, TrustOf(root, entry.Files));
+    }
+
+    private string TrustOf(string root, ProjectConfigFiles files) =>
+        files.Hash is not { } hash ? TrustNone
+        : _trust.DecisionFor(root, hash) switch
+        {
+            ProjectTrustStore.Trusted => TrustTrusted,
+            ProjectTrustStore.Declined => TrustDeclined,
+            _ => TrustUntrusted,
+        };
+
+    /// <summary>
+    /// A terminal opened in <paramref name="path"/>: a config there with no answer raises its question now,
+    /// not when it first matters. Off the caller's thread; never throws.
+    /// </summary>
+    public void Observe(string? path, RepoIdentity identity)
+    {
+        if (identity.State != RepoIdentityStates.Repo || string.IsNullOrEmpty(identity.Root)) return;
+        _ = Task.Run(() =>
+        {
+            try { ForIdentity(path, identity, ask: true); }
+            catch (Exception ex) { ServerLog.Log($"project config: {identity.Root} not read ({ex.GetType().Name})"); }
+        });
+    }
+
+    /// <summary>
+    /// Forgets this host's answer for <paramref name="root"/> and that it was asked, so the next look posts
+    /// the question again. Never trusts anything: a forgotten answer is untrusted.
+    /// </summary>
+    public void ForgetAnswer(string root)
+    {
+        _trust.Forget(root);
+        lock (_lock) _asked.RemoveWhere(a => a.Root == root);
+        ServerLog.Log($"project config: answer for {root} forgotten; it will be asked again");
+    }
+
+    // ---- the question --------------------------------------------------------------------------------
+
+    private void Ask(ProjectConfigView view, RepoIdentity id, string? path)
+    {
+        if (_notices is null || view.Files.Hash is not { } hash) return;
+        var key = ProjectRegistry.KeyOf(id, path);
+        if (key is null) return;
+        var short16 = hash[..16];
+        lock (_lock)
+        {
+            if (!_asked.Add((view.Root, hash))) return;
+            if (_asked.Count > MaxCached * 4) _asked.Clear();
+        }
+        // Asked by an earlier daemon and still in the queue: not asked again (re-posting would mark it unread).
+        if (_notices.List(key).Any(n => IsOurs(n) && n.Body?.Contains($"config hash `{short16}`", StringComparison.Ordinal) == true))
+            return;
+        var name = _registry?.Get(key)?.Name ?? ProjectRegistry.NameOf(id, null);
+        _notices.Post(new Notice("", key, name, "action", "warning", NoticeCategory, NoticeKey,
+            "Trust this project's BeagleTerm config?", QuestionBody(view, short16),
+            null,
+            [new NoticeAction(TrustAction, "Trust", "event"), new NoticeAction(IgnoreAction, "Ignore", "event")],
+            new NoticeFrom(null, "BeagleTerm", null), default, default, null, null));
+        ServerLog.Log($"project config: asked to trust {view.Root} (hash {short16})");
+    }
+
+    /// <summary>The daemon's own notice: no terminal posted it, so no agent can have replaced it.</summary>
+    private static bool IsOurs(Notice n) => n.From.ProcessId is null && n.Category == NoticeCategory && n.Key == NoticeKey;
+
+    internal static string QuestionBody(ProjectConfigView view, string short16)
+    {
+        const int MaxListed = 20;
+        var sb = new StringBuilder();
+        sb.Append("This repository ships BeagleTerm config in `").Append(Code(ProjectConfigFiles.DirectoryName)).Append("/`. ")
+          .Append("It is **ignored until you trust it**.\n\n");
+        sb.Append("- Repository: `").Append(Code(view.Root)).Append("`\n");
+        sb.Append("- Files: ").Append(string.Join(", ", view.Files.Files.Take(MaxListed).Select(f => "`" + Code(f.Name) + "`")))
+          .Append(view.Files.Files.Count > MaxListed ? $" and {view.Files.Files.Count - MaxListed} more" : "").Append('\n');
+        sb.Append("- config hash `").Append(short16).Append("`\n\n");
+
+        var execs = view.Parsed.Recognizers.Where(r => r.Parser.Type == RecognizerParser.Exec).ToList();
+        if (execs.Count > 0)
+        {
+            sb.Append("**Commands it would run** after a matching check ends — as you, on this host, never through a shell:\n\n");
+            foreach (var r in execs.Take(MaxListed))
+                sb.Append("- `").Append(Code(string.Join(' ', r.Parser.Argv))).Append("` (recognizer ").Append(Code(r.Name))
+                  .Append(", for `").Append(Code(string.Join(" or ", r.Matches.Select(m => string.Join(' ', m))))).Append("`)\n");
+            sb.Append('\n');
+        }
+        var others = view.Parsed.Recognizers.Where(r => r.Parser.Type != RecognizerParser.Exec).ToList();
+        if (others.Count > 0)
+            sb.Append("Recognizers: ").Append(string.Join(", ", others.Take(MaxListed).Select(r => Code(r.Name)))).Append(".\n\n");
+        if (view.Parsed.Reserved.Count > 0)
+            sb.Append("Stored for a later version, not used yet: ")
+              .Append(string.Join(", ", view.Parsed.Reserved.Take(MaxListed).Select(s => s.Section + (s.Name is null ? "" : " " + Code(s.Name))))).Append(".\n\n");
+        var errors = view.Errors.ToList();
+        if (errors.Count > 0)
+        {
+            sb.Append("**Errors** (a file with errors is not used):\n\n");
+            foreach (var e in errors.Take(MaxListed)) sb.Append("- `").Append(Code(e.ToString())).Append("`\n");
+            sb.Append('\n');
+        }
+        sb.Append("Trust it only if you trust this repository's code. Any change to these files asks again. ")
+          .Append("`beaglectl project config` shows the details.");
+        return sb.ToString();
+    }
+
+    /// <summary>Text from a repository, made safe inside a markdown code span: one line, no backticks, bounded.</summary>
+    private static string Code(string s)
+    {
+        var t = new string(s.Select(c => char.IsControl(c) ? ' ' : c == '`' ? '\'' : c).ToArray());
+        return t.Length <= 200 ? t : t[..199] + "…";
+    }
+
+    /// <summary>
+    /// The user pressed a button on a notice (<c>notice.action</c>, a window's act). True when it was this
+    /// service's question: the answer is recorded for the hash the question named, and only if the files
+    /// still hash to it — a config that changed after it was asked about is asked about again.
+    /// </summary>
+    public bool OnPressed(Notice n)
+    {
+        if (!IsOurs(n) || n.Pressed is not { } pressed) return false;
+        if (n.Body is null || HashMarker().Match(n.Body) is not { Success: true } m) return false;
+        var short16 = m.Groups[1].Value;
+        var decision = pressed.ActionId switch
+        {
+            TrustAction => ProjectTrustStore.Trusted,
+            IgnoreAction => ProjectTrustStore.Declined,
+            _ => null,
+        };
+        if (decision is null) return false;
+
+        // The roots this project's question can be about: the ones seen under its key, and its checkouts.
+        List<string> roots;
+        lock (_lock) roots = _cache.Where(kv => kv.Value.ProjectKey == n.ProjectKey).Select(kv => kv.Key).ToList();
+        if (_registry?.Get(n.ProjectKey) is { } project) roots.AddRange(project.Checkouts.Select(c => c.Root));
+        var answered = false;
+        foreach (var root in roots.Distinct(StringComparer.Ordinal))
+        {
+            var view = ForRoot(root);
+            if (view.Files.Hash is not { } hash || !hash.StartsWith(short16, StringComparison.Ordinal)) continue;
+            _trust.Record(root, hash, decision);
+            ServerLog.Log($"project config: {root} {decision} by the user (hash {short16})");
+            answered = true;
+        }
+        if (!answered) ServerLog.Log($"project config: answer for hash {short16} matched no current config in {n.ProjectKey}; it will be asked again");
+        return answered;
+    }
+}

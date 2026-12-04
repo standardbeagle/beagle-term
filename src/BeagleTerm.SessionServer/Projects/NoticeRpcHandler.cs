@@ -51,6 +51,18 @@ internal sealed partial class NoticeRpcHandler : RpcHandlerBase
 
     internal NoticeStore Store { get; }
 
+    /// <summary>
+    /// The user pressed an action on a notice (after it is recorded). The daemon's own questions — a project
+    /// config's trust (<see cref="ProjectConfigService"/>) — hear their answer here.
+    /// </summary>
+    internal Func<Notice, bool>? Pressed { get; set; }
+
+    /// <summary>
+    /// Keys and categories that start with this are the daemon's own notices: a terminal cannot post one,
+    /// so it can neither replace the daemon's question by its key nor dress a notice up as one.
+    /// </summary>
+    internal const string ReservedPrefix = "beagleterm.";
+
     /// <summary>A live terminal's display name, agent and launch directory, by process id.</summary>
     internal Func<string, (string? Name, string? Agent, string? LaunchCwd)?> DescribeProcess { get; set; } = _ => null;
 
@@ -158,6 +170,11 @@ internal sealed partial class NoticeRpcHandler : RpcHandlerBase
         if (category is not null && (category.Length > MaxCategoryChars || !CategoryPattern().IsMatch(category)))
         { await BadAsync(client, request, "category is <tool>.<kind>, lower case", ct); return; }
         if (key is not null && !IsClean(key, MaxKeyChars)) { await BadAsync(client, request, "key is invalid", ct); return; }
+        if (category?.StartsWith(ReservedPrefix, StringComparison.Ordinal) == true || key?.StartsWith(ReservedPrefix, StringComparison.Ordinal) == true)
+        {
+            await RefuseAsync(client, request, $"Keys and categories starting with {ReservedPrefix} are BeagleTerm's own", new { reason = "reserved" }, ct);
+            return;
+        }
         if (title is not null && (!IsClean(title, MaxTitleChars) || title.Any(char.IsControl)))
         { await BadAsync(client, request, "title is invalid", ct); return; }
         if (body is not null && html is not null) { await BadAsync(client, request, "Send body or html, not both", ct); return; }
@@ -318,11 +335,13 @@ internal sealed partial class NoticeRpcHandler : RpcHandlerBase
         if (request.IsNotification || !await WindowOnlyAsync(client, request, ct)) return;
         var id = request.GetStringParam("id");
         var actionId = request.GetStringParam("actionId");
-        if (id is null || actionId is null || Store.Press(id, actionId) is not { Pressed: { } pressed })
+        if (id is null || actionId is null || Store.Press(id, actionId) is not { Pressed: { } pressed } updated)
         {
             await RefuseAsync(client, request, "No such notice or action", new { reason = "not-found" }, ct);
             return;
         }
+        try { Pressed?.Invoke(updated); }
+        catch (Exception ex) { ServerLog.Log($"notice {id}: press handler failed ({ex.GetType().Name})"); }
         // Reported back to the poster: whoever waits on it (notice.waitAction) hears which.
         if (_waiters.TryRemove(id, out var waiting))
             lock (waiting) foreach (var w in waiting) w.TrySetResult(pressed);

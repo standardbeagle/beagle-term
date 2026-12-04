@@ -114,6 +114,8 @@ func main() {
 		cmdSurface(args)
 	case "notice":
 		cmdNotice(args)
+	case "project":
+		cmdProject(args)
 	case "docs":
 		cmdDocs(args)
 	case "top":
@@ -228,6 +230,9 @@ Usage:
   beaglectl notice post|list|withdraw|wait   Post status updates, answers and "your action needed" to this
                                 project's notice queue in the window, so they are not lost in scrollback
                                 (beaglectl notice --help)
+  beaglectl project config [--repo <dir>] [--ask-again] [--json]   The repository's BeagleTerm config
+                                (.beagleterm/*.kdl) as this host's daemon reads it: files, trust, errors,
+                                recognizers (beaglectl project --help)
   beaglectl docs [list|view|review] [<file|dir>]   Browse plans and dev docs beside this terminal and review them:
                                 Approve / Request changes is written back to the doc (beaglectl docs --help)
   beaglectl interview ask|wait|summary|done|close   Ask the user rounds of questions in a page beside this
