@@ -152,6 +152,27 @@ async function startMockTui(page: Page, typeahead?: string) {
   await expect.poll(() => readXtermContent(page), { timeout: 60_000 }).toContain('TTY:');
 }
 
+/**
+ * Everything this page sends as terminal input (`process:input`, base64 bytes), decoded and joined.
+ * What reaches the PROGRAM after that is the program's: a Windows console program that starts
+ * reading after the keys arrived may drop them (node does), which no terminal can prevent. What
+ * the frontend owes is that the keys were sent to that process and to nothing else.
+ */
+function captureTerminalInput(page: Page): () => string {
+  let sent = '';
+  page.on('websocket', (ws) => {
+    ws.on('framesent', ({ payload }) => {
+      const text = typeof payload === 'string' ? payload : payload.toString('utf8');
+      if (!text.includes('process:input')) return;
+      try {
+        const msg = JSON.parse(text) as { type?: string; payload?: { data?: string } };
+        if (msg.type === 'process:input' && msg.payload?.data) sent += Buffer.from(msg.payload.data, 'base64').toString('utf8');
+      } catch { /* not one frame of JSON */ }
+    });
+  });
+  return () => sent;
+}
+
 let cliUnavailable: string | undefined;
 test.beforeAll(() => {
   test.setTimeout(240_000);
@@ -219,17 +240,24 @@ test.describe('a. switching desktops', () => {
 test.describe('b. processes the user starts', () => {
   test('an interactive PTY takes the keyboard with what was typed ahead; on exit it comes back', async ({ localPage: page }) => {
     const d1 = await activeDesktopId(page);
+    // The worker page's socket is already open: reload so the capture sees it from the start.
+    const sent = captureTerminalInput(page);
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
     await startMockTui(page, 'ahead-sentinel');
     await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d1}`);
-    await page.keyboard.press('Enter');
-    await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('STDIN:ahead-sentinel');
-    await expectNoSentinelInInputs(page, 'ahead-sentinel');
+    // The keys typed between the submit and the terminal binding were sent to it...
+    await expect.poll(sent, { timeout: 15_000 }).toContain('ahead-sentinel');
+    // ...and the keyboard now reaches the program.
+    await page.keyboard.type('live-sentinel\n');
+    await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('STDIN:');
+    await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('live-sentinel');
 
     await page.keyboard.type('exit\n');
     await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`input:${d1}`);
     await page.keyboard.type('after-exit');
     await expectSentinelOnlyIn(page, d1, 'after-exit');
-    await expectOnlyIn(page, { 'after-exit': d1 });
+    await expectOnlyIn(page, { 'after-exit': d1, 'ahead-sentinel': null, 'live-sentinel': null });
   });
 
   test('a command that opens no terminal leaves the keyboard in the input', async ({ localPage: page }) => {
@@ -271,9 +299,12 @@ test.describe('b. over SSH', () => {
       const d = await activeDesktopId(page);
       await textarea(page).fill('/x bash');
       await textarea(page).press('Enter');
-      await page.keyboard.type('echo SSH$((40+2))\n');
-      await expect.poll(() => readXtermContent(page), { timeout: 60_000 }).toContain('SSH42');
-      await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d}`);
+      // Typed before bash exists; the Enter after it lands (one in the input first would queue a
+      // command — by design). bash keeps typeahead, so what was sent early runs.
+      await page.keyboard.type('echo SSH$((40+2))');
+      await expect.poll(() => focusedWhere(page), { timeout: 60_000 }).toBe(`xterm:${d}`);
+      await page.keyboard.press('Enter');
+      await expect.poll(() => readXtermContent(page), { timeout: 30_000 }).toContain('SSH42');
       await expectNoSentinelInInputs(page, 'SSH$((40+2))');
       await page.keyboard.type('exit\n');
       await expect.poll(() => focusedWhere(page), { timeout: 30_000 }).toBe(`input:${d}`);
