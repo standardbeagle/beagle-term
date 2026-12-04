@@ -48,4 +48,4 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-BeagleTerm is licensed under the [Apache License 2.0](LICENSE). The vendored terminal emulator in `third_party/XTerm.NET` is MIT-licensed and keeps its own [license](third_party/XTerm.NET/LICENSE).
+BeagleTerm is licensed under the [Apache License 2.0](LICENSE). The vendored terminal emulator in `third_party/XTerm.NET` is MIT-licensed and keeps its own [license](third_party/XTerm.NET/LICENSE). The patched `Photino.Native.dll` in `third_party/photino.Native` is Apache-2.0 and keeps its own [license](third_party/photino.Native/LICENSE); see [NOTICE](NOTICE).
