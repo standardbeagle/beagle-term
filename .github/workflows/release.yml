@@ -5,9 +5,12 @@ name: Release
 # the update key, and uploads to the PUBLIC releases repo — the private source repo cannot be
 # read by clients, and the updater needs no credentials.
 #
-# Secrets:
+# Secrets (environment `release`, which requires a reviewer's approval before the job starts):
 #   BEAGLE_UPDATE_SIGNING_KEY  PKCS#8 base64 from scripts/new-update-key.ps1 (private key)
 #   RELEASES_REPO_TOKEN        fine-grained PAT, contents:write on standardbeagle/beagle-term-releases
+#
+# Only a tag pushed to THIS repository runs it: a fork cannot push a tag here, and the `if:` refuses
+# a run in a fork of the repository (where a tag push would otherwise start it on a fork's runner).
 
 on:
   push:
@@ -22,7 +25,9 @@ concurrency:
 
 jobs:
   windows:
-    runs-on: [self-hosted, Windows, X64]  # basebox Windows (win-basebox); only macOS uses hosted minutes
+    if: github.repository == 'standardbeagle/beagle-term' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    environment: release
+    runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 60
     env:
       RELEASES_REPO: standardbeagle/beagle-term-releases

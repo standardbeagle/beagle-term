@@ -36,9 +36,13 @@ on:
       - ".github/workflows/fast-checks.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   gate:
-    runs-on: [self-hosted, Windows, X64]  # basebox Windows (win-basebox); only macOS uses hosted minutes
+    # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
     timeout-minutes: 15
 
     steps:
@@ -101,7 +105,8 @@ jobs:
           path: ${{ github.workspace }}/test-results
 
   frontend:
-    runs-on: [self-hosted, Linux, X64]
+    # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
     timeout-minutes: 10
 
     steps:

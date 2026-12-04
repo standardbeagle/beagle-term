@@ -42,10 +42,15 @@ on:
       - ".github/workflows/dotnet-tests.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    runs-on: [self-hosted, Windows, X64]  # basebox Windows (win-basebox); only macOS uses hosted minutes
-    timeout-minutes: 30
+    # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
+    # Hosted Windows has fewer cores than the self-hosted runner, and nothing warm.
+    timeout-minutes: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 45 || 30 }}
 
     steps:
       - uses: actions/checkout@v4
