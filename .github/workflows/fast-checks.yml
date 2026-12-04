@@ -49,7 +49,9 @@ concurrency:
 jobs:
   frontend:
     # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    # buildhost3 only: on the other Linux runner (a WSL distro on a workstation) svelte-check alone took
+    # 15 minutes against ~1 here, and the job hit its ceiling: 13 of its 74 jobs ended cancelled.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
     # A hang ceiling: svelte-check + vitest take a few minutes, but a stalled runner cancelled the
     # old 10 while healthy.
     timeout-minutes: 30
