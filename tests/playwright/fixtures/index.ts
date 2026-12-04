@@ -1133,6 +1133,13 @@ export async function resetAppState(page: Page): Promise<void> {
   await expect(ta).toHaveAttribute("placeholder", /Enter command/, {
     timeout: 5_000,
   });
+
+  // Empty the input. Nothing above touches its text, and a test may leave some there on purpose
+  // ('Escape … preserves textarea content' leaves 'Get-ChildItem -'). The next test that TYPES
+  // rather than fills then appends to it: completion's phantom test typed 'Get-ChildIt' into
+  // 'Get-ChildItem -Get-ChildIt', which has no ghost, and failed every smoke run that reached it
+  // until its own spec cleared the input. An empty input also drops any completion and help popup.
+  await ta.fill("");
 }
 
 /**

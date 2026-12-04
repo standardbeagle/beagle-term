@@ -62,7 +62,14 @@ async function mountTable(objects: unknown[]) {
   return host;
 }
 
-describe('a big generic table keeps only the rows near the viewport', () => {
+// The work here is inherent, not a windowing leak. Without layout (happy-dom), rowH is 0 and the
+// window is its pre-measurement 2 x OVERSCAN_ROWS = 160 rows, 1,129 elements for two columns:
+// measured on an idle buildhost3 at 88-240ms a mount. A CPU profile split one mount into happy-dom node
+// construction ~65ms, GC ~27ms, Svelte ~20ms and ObjectTable ~6ms (flattening all 5,000 objects ~2ms).
+// The Linux CI runner under the full suite ran these 15-25x slower: the 50-row test 574ms against
+// 24-43ms, the first 5,000-row one 5,207ms (it also pays the file's first-mount warm-up), past the
+// default 5s. 20s is ~4x that worst case.
+describe('a big generic table keeps only the rows near the viewport', { timeout: 20_000 }, () => {
   it('renders a window of 5,000 rows between spacers that stand in for the rest', async () => {
     const el = await mountTable(generic(5000));
     const rows = el.querySelectorAll('.row[data-tree-row]');
