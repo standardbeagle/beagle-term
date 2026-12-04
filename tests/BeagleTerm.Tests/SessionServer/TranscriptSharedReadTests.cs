@@ -70,6 +70,39 @@ public sealed class TranscriptSharedReadTests : IAsyncLifetime
         }
     }
 
+    /// <summary>
+    /// A rotate appends the older half to the archive, then renames the rewritten live file into place.
+    /// When that rename failed (a held reader on Windows), the live file was left whole and the archive
+    /// kept its copy too, so a reload returned those lines twice. The archive is now cut back.
+    /// Blocked here with a directory where the temp file goes, which fails on every platform.
+    /// </summary>
+    [Fact]
+    public async Task ARotateWhoseRewriteFails_LeavesEveryLineExactlyOnce()
+    {
+        await using var store = new TranscriptStore(Path.Combine(_root, "r"), maxFileBytes: 4096);
+        store.Begin("acp", "blocked", new TranscriptHeader { Command = "agent" });
+        var expected = new List<string>();
+        for (var i = 0; i < 20; i++) Append(i);
+        await store.FlushAsync().WaitAsync(TestTimeouts.Hang);
+
+        var live = store.PathFor("acp", "blocked");
+        Directory.CreateDirectory(live + ".tmp");
+        for (var i = 20; i < 80; i++) Append(i);
+        await store.FlushAsync().WaitAsync(TestTimeouts.Hang);
+        Directory.Delete(live + ".tmp");
+
+        var loaded = await store.LoadAsync("acp", "blocked", includeArchive: true).WaitAsync(TestTimeouts.Hang);
+        Assert.NotNull(loaded);
+        Assert.Equal(expected, loaded!.Lines);
+
+        void Append(int i)
+        {
+            var line = $"{{\"n\":{i},\"pad\":\"{new string('x', 60)}\"}}";
+            expected.Add(line);
+            store.Append("acp", "blocked", line);
+        }
+    }
+
     [Fact]
     public async Task AReaderHeldOpen_DoesNotStopTheTranscriptBeingDeleted()
     {

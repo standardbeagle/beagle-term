@@ -1,3 +1,7 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
@@ -45,11 +49,81 @@ internal static class SharedFile
         Retry(() => new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read | FileShare.Delete));
 
     /// <summary><c>File.Move(source, dest, overwrite: true)</c>, outlasting a handle briefly open on either.</summary>
+    /// <remarks>
+    /// On Windows, <c>File.Move</c> (MoveFileEx) refuses to replace a target that any handle holds open,
+    /// <see cref="FileShare.Delete"/> or not — measured: a reader opened by <see cref="OpenRead"/> failed every
+    /// rotate. A POSIX-semantics rename (<c>FileRenameInfoEx</c>, Windows 10 1709+ on NTFS) replaces such a
+    /// target: the open handle keeps the old file's contents, the name gets the new one. Where the volume
+    /// does not support it, the plain move is used.
+    /// </remarks>
     public static void Replace(string source, string dest) => Retry(() =>
     {
-        File.Move(source, dest, overwrite: true);
+        if (!OperatingSystem.IsWindows() || !TryPosixRenameWindows(source, dest))
+            File.Move(source, dest, overwrite: true);
         return true;
     }, renameOrDelete: true);
+
+    private const uint DeleteAccess = 0x00010000;
+    private const uint Synchronize = 0x00100000;
+    private const uint OpenExisting = 3;
+    private const int FileRenameInfoEx = 22;
+    private const uint FileRenameFlagReplaceIfExists = 0x1;
+    private const uint FileRenameFlagPosixSemantics = 0x2;
+    private const int ErrorInvalidParameter = 87;
+    private const int ErrorNotSupported = 50;
+    private const int ErrorInvalidFunction = 1;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string name, uint access, FileShare share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int infoClass, IntPtr info, uint size);
+
+    /// <summary>
+    /// The POSIX-semantics replace. True when it renamed; false when this volume or OS does not offer it
+    /// (the caller falls back to <c>File.Move</c>). Any other failure throws as <c>File.Move</c> would,
+    /// so <see cref="Retry{T}"/> sees the same sharing violation it knows how to outlast.
+    /// </summary>
+    private static bool TryPosixRenameWindows(string source, string dest)
+    {
+        var target = Path.GetFullPath(dest);
+        using var handle = CreateFileW(Path.GetFullPath(source), DeleteAccess | Synchronize,
+            FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        if (handle.IsInvalid) throw ToException(Marshal.GetLastWin32Error(), source);
+
+        // FILE_RENAME_INFO: { DWORD Flags; (pad) HANDLE RootDirectory; DWORD FileNameLength; WCHAR FileName[] }.
+        var nameOffset = IntPtr.Size == 8 ? 20 : 12;
+        var nameBytes = target.Length * 2;
+        var size = nameOffset + nameBytes + 2;
+        var buffer = Marshal.AllocHGlobal(size);
+        try
+        {
+            for (var i = 0; i < size; i++) Marshal.WriteByte(buffer, i, 0);
+            Marshal.WriteInt32(buffer, 0, unchecked((int)(FileRenameFlagReplaceIfExists | FileRenameFlagPosixSemantics)));
+            Marshal.WriteIntPtr(buffer, IntPtr.Size == 8 ? 8 : 4, IntPtr.Zero);
+            Marshal.WriteInt32(buffer, nameOffset - 4, nameBytes);
+            Marshal.Copy(target.ToCharArray(), 0, buffer + nameOffset, target.Length);
+            if (SetFileInformationByHandle(handle, FileRenameInfoEx, buffer, (uint)size)) return true;
+            var error = Marshal.GetLastWin32Error();
+            if (error is ErrorInvalidParameter or ErrorNotSupported or ErrorInvalidFunction) return false;
+            throw ToException(error, dest);
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    /// <summary>A Win32 error as the exception <c>File.Move</c> would raise for it (HResult carried for <see cref="IsTransientlyInUse"/>).</summary>
+    private static Exception ToException(int error, string path)
+    {
+        var message = $"{new Win32Exception(error).Message} : '{Path.GetFileName(path)}'";
+        return error switch
+        {
+            2 => new FileNotFoundException(message, path),
+            3 => new DirectoryNotFoundException(message),
+            5 => new UnauthorizedAccessException(message),
+            _ => new IOException(message, unchecked((int)0x80070000) | error),
+        };
+    }
 
     /// <summary><c>File.Delete</c>, outlasting a handle briefly open on it.</summary>
     public static void Delete(string path) => Retry(() =>
