@@ -11,13 +11,20 @@ namespace BeagleTerm.SessionServer.Projects;
 /// </summary>
 internal sealed record ProjectConfigView(string Root, ProjectConfigFiles Files, ParsedConfig Parsed, string Trust)
 {
-    public bool Applies => Trust == ProjectConfigService.TrustTrusted;
+    /// <summary>The user's own config (<c>~/.beagleterm/config</c>): trusted because it is theirs, never asked about.</summary>
+    public bool IsUser => Trust == ProjectConfigService.TrustUser;
+
+    public bool Applies => Trust is ProjectConfigService.TrustTrusted or ProjectConfigService.TrustUser;
+
+    /// <summary>The recognizers this config contributes, with where a relative adapter path is taken from.</summary>
+    public IEnumerable<Checks.ConfiguredRecognizer> Configured() =>
+        Parsed.Recognizers.Select(r => new Checks.ConfiguredRecognizer(r, IsUser ? "user" : "project", IsUser ? Files.Directory : Root));
 
     public IEnumerable<ProjectConfigError> Errors => Files.Errors.Concat(Parsed.Errors);
 
     public object Wire() => new
     {
-        repoRoot = Root,
+        repoRoot = IsUser ? null : Root,
         configDir = Files.Directory,
         exists = Files.Exists,
         files = Files.Files.Select(f => new { name = f.Name, bytes = f.Bytes }).ToArray(),
@@ -25,7 +32,7 @@ internal sealed record ProjectConfigView(string Root, ProjectConfigFiles Files, 
         trust = Trust,
         applies = Applies,
         errors = Errors.Select(e => new { file = e.File, line = e.Line, message = e.Message, text = e.ToString() }).ToArray(),
-        recognizers = Parsed.Recognizers.Select(r => r.Wire("project")).ToArray(),
+        recognizers = Parsed.Recognizers.Select(r => r.Wire(IsUser ? "user" : "project")).ToArray(),
         reserved = Parsed.Reserved.Select(s => s.Wire()).ToArray(),
     };
 }
@@ -56,6 +63,8 @@ internal sealed partial class ProjectConfigService
     internal const string TrustTrusted = ProjectTrustStore.Trusted;
     internal const string TrustDeclined = ProjectTrustStore.Declined;
     internal const string TrustUntrusted = "untrusted";
+    /// <summary>The user's own config: applied without asking.</summary>
+    internal const string TrustUser = "user";
 
     internal const string NoticeCategory = "beagleterm.config";
     internal const string NoticeKey = "beagleterm.project-config";
@@ -83,13 +92,17 @@ internal sealed partial class ProjectConfigService
     private readonly NoticeStore? _notices;
     private readonly ProjectRegistry? _registry;
     private readonly TimeProvider _time;
+    private readonly string? _userDirectory;
 
-    public ProjectConfigService(ProjectTrustStore trust, NoticeStore? notices = null, ProjectRegistry? registry = null, TimeProvider? time = null)
+    /// <param name="userDirectory">The user's own config directory (<c>BeagleTermPaths.UserToolConfigDirectory</c>); null reads none.</param>
+    public ProjectConfigService(ProjectTrustStore trust, NoticeStore? notices = null, ProjectRegistry? registry = null, TimeProvider? time = null,
+        string? userDirectory = null)
     {
         _trust = trust;
         _notices = notices;
         _registry = registry;
         _time = time ?? TimeProvider.System;
+        _userDirectory = userDirectory;
     }
 
     /// <summary>The repository a directory is in (the daemon's shared cache when wired). Never throws.</summary>
@@ -126,13 +139,39 @@ internal sealed partial class ProjectConfigService
     /// <summary>The config at <paramref name="root"/> (a repository's working-tree root), read through the cache.</summary>
     public ProjectConfigView ForRoot(string root, string? projectKey = null)
     {
-        Entry entry;
+        var entry = Cached(root, Path.Combine(root, ProjectConfigFiles.DirectoryName), projectKey);
+        return new ProjectConfigView(root, entry.Files, entry.Parsed, TrustOf(root, entry.Files));
+    }
+
+    /// <summary>The user's own config, or null when this daemon reads none. Never asked about: it is the user's.</summary>
+    public ProjectConfigView? UserConfig()
+    {
+        if (_userDirectory is null) return null;
+        var entry = Cached("user:" + _userDirectory, _userDirectory, null);
+        return new ProjectConfigView(_userDirectory, entry.Files, entry.Parsed, entry.Files.Hash is null ? TrustNone : TrustUser);
+    }
+
+    /// <summary>
+    /// The config recognizers that apply to a command run in <paramref name="cwd"/>, in precedence order: the
+    /// repository's when the user trusted it, then the user's. The built-in table comes after all of them
+    /// (<see cref="Checks.CheckRecognizer"/>). A config with no answer raises its question here too — a check
+    /// ran in its repository — and contributes nothing until it is trusted.
+    /// </summary>
+    public IReadOnlyList<Checks.ConfiguredRecognizer> RecognizersFor(string? cwd)
+    {
+        var list = new List<Checks.ConfiguredRecognizer>();
+        if (ForPath(cwd, ask: true) is { Applies: true } project) list.AddRange(project.Configured());
+        if (UserConfig() is { Applies: true } user) list.AddRange(user.Configured());
+        return list;
+    }
+
+    private Entry Cached(string key, string dir, string? projectKey)
+    {
         lock (_lock)
         {
             var now = _time.GetTimestamp();
-            if (!_cache.TryGetValue(root, out var cached) || _time.GetElapsedTime(cached.CheckedAt, now) >= RecheckInterval)
+            if (!_cache.TryGetValue(key, out var cached) || _time.GetElapsedTime(cached.CheckedAt, now) >= RecheckInterval)
             {
-                var dir = Path.Combine(root, ProjectConfigFiles.DirectoryName);
                 var fingerprint = ProjectConfigFiles.Fingerprint(dir);
                 if (cached is not null && cached.Fingerprint == fingerprint) cached.CheckedAt = now;
                 else
@@ -146,16 +185,15 @@ internal sealed partial class ProjectConfigService
                         CheckedAt = now,
                         ProjectKey = cached?.ProjectKey,
                     };
-                    _cache[root] = cached;
-                    if (files.Hash is not null) ServerLog.Log($"project config: {root}: {files.Files.Count} file(s), hash {files.Hash[..16]}");
+                    _cache[key] = cached;
+                    if (files.Hash is not null) ServerLog.Log($"project config: {dir}: {files.Files.Count} file(s), hash {files.Hash[..16]}");
                     while (_cache.Count > MaxCached)
                         _cache.Remove(_cache.MinBy(kv => kv.Value.CheckedAt).Key);
                 }
             }
             if (projectKey is not null) cached.ProjectKey = projectKey;
-            entry = cached;
+            return cached;
         }
-        return new ProjectConfigView(root, entry.Files, entry.Parsed, TrustOf(root, entry.Files));
     }
 
     private string TrustOf(string root, ProjectConfigFiles files) =>

@@ -150,22 +150,7 @@ internal sealed class CheckRpcHandler : RpcHandlerBase
                 return;
             }
         }
-        var counts = parsed?.Counts ?? CheckCounts.Zero;
-        counts = new CheckCounts(
-            Count(request, "errors") ?? counts.Errors, Count(request, "warnings") ?? counts.Warnings,
-            Count(request, "passed") ?? counts.Passed, Count(request, "failed") ?? counts.Failed, Count(request, "skipped") ?? counts.Skipped);
-        var diagnostics = ReadDiagnostics(request) ?? parsed?.Diagnostics ?? [];
-        var failedTests = ReadFailedTests(request) ?? parsed?.FailedTests ?? [];
-        // Counted over every diagnostic SENT, not only those kept, so a truncated run's counts include the rest.
-        if (request.GetParam("diagnostics") is { ValueKind: JsonValueKind.Array } sent && Count(request, "errors") is null && parsed is null)
-            counts = counts with
-            {
-                Errors = SeverityCount(sent, CheckSeverities.Error),
-                Warnings = SeverityCount(sent, CheckSeverities.Warning),
-            };
-        var truncated = (parsed?.Truncated ?? false)
-            || ArrayLength(request.GetParam("diagnostics")) > CheckLimits.MaxDiagnostics
-            || ArrayLength(FailedTestsParam(request)) > CheckLimits.MaxFailedTests;
+        var (counts, diagnostics, failedTests, truncated) = ReadFindings(request.Params!.Value, parsed);
         var source = parsed is not null ? CheckSources.Report : CheckSources.Reported;
 
         // Continuing a run reported as running.
@@ -217,8 +202,7 @@ internal sealed class CheckRpcHandler : RpcHandlerBase
     }
 
     /// <summary><c>failedTests</c>, or its MCP spelling <c>failed_tests</c> when that is all there is.</summary>
-    private static JsonElement? FailedTestsParam(JsonRpcRequest request)
-        => request.GetParam("failedTests") is { ValueKind: not JsonValueKind.Null } t ? t : request.GetParam("failed_tests");
+    private static JsonElement? FailedTestsParam(JsonElement p) => Param(p, "failedTests") ?? Param(p, "failed_tests");
 
     private static int SeverityCount(JsonElement diagnostics, string severity)
         => diagnostics.EnumerateArray().Count(d =>
@@ -319,12 +303,46 @@ internal sealed class CheckRpcHandler : RpcHandlerBase
     private static Task Refuse(ServerClient client, JsonRpcRequest request, string message, string reason, CancellationToken ct)
         => client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, message, new { reason }, ct);
 
-    private static int? Count(JsonRpcRequest request, string name)
-        => request.GetParam(name) is { ValueKind: JsonValueKind.Number } el && el.TryGetInt32(out var n) && n >= 0 ? n : null;
-
-    private static List<CheckDiagnostic>? ReadDiagnostics(JsonRpcRequest request)
+    /// <summary>
+    /// What a <c>check.report</c> record says it found, read from params that passed <see cref="ValidateReport"/>:
+    /// counts (explicit ones win over <paramref name="parsed"/>'s, a report file the daemon read), diagnostics and
+    /// failed tests (kept to the caps, the run marked truncated past them). The one reader of the record — the
+    /// RPC and a config recognizer's exec adapter (<see cref="CheckAdapter"/>) both come through here.
+    /// </summary>
+    internal static (CheckCounts Counts, List<CheckDiagnostic> Diagnostics, List<CheckFailedTest> FailedTests, bool Truncated)
+        ReadFindings(JsonElement p, CheckReportParser.Parsed? parsed = null)
     {
-        if (request.GetParam("diagnostics") is not { ValueKind: JsonValueKind.Array } arr) return null;
+        var counts = parsed?.Counts ?? CheckCounts.Zero;
+        counts = new CheckCounts(
+            Count(p, "errors") ?? counts.Errors, Count(p, "warnings") ?? counts.Warnings,
+            Count(p, "passed") ?? counts.Passed, Count(p, "failed") ?? counts.Failed, Count(p, "skipped") ?? counts.Skipped);
+        var diagnostics = ReadDiagnostics(p) ?? parsed?.Diagnostics ?? [];
+        var failedTests = ReadFailedTests(p) ?? parsed?.FailedTests ?? [];
+        // Counted over every diagnostic SENT, not only those kept, so a truncated run's counts include the rest.
+        if (Param(p, "diagnostics") is { ValueKind: JsonValueKind.Array } sent && Count(p, "errors") is null && parsed is null)
+            counts = counts with
+            {
+                Errors = SeverityCount(sent, CheckSeverities.Error),
+                Warnings = SeverityCount(sent, CheckSeverities.Warning),
+            };
+        var truncated = (parsed?.Truncated ?? false)
+            || ArrayLength(Param(p, "diagnostics")) > CheckLimits.MaxDiagnostics
+            || ArrayLength(FailedTestsParam(p)) > CheckLimits.MaxFailedTests;
+        return (counts, diagnostics, failedTests, truncated);
+    }
+
+    private static JsonElement? Param(JsonElement p, string name)
+        => p.ValueKind == JsonValueKind.Object && p.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null ? v : null;
+
+    private static int? Count(JsonRpcRequest request, string name)
+        => request.Params is { } p ? Count(p, name) : null;
+
+    private static int? Count(JsonElement p, string name)
+        => Param(p, name) is { ValueKind: JsonValueKind.Number } el && el.TryGetInt32(out var n) && n >= 0 ? n : null;
+
+    private static List<CheckDiagnostic>? ReadDiagnostics(JsonElement p)
+    {
+        if (Param(p, "diagnostics") is not { ValueKind: JsonValueKind.Array } arr) return null;
         var list = new List<CheckDiagnostic>();
         foreach (var d in arr.EnumerateArray().Take(MaxReportedDiagnostics))
         {
@@ -336,9 +354,9 @@ internal sealed class CheckRpcHandler : RpcHandlerBase
         return list;
     }
 
-    private static List<CheckFailedTest>? ReadFailedTests(JsonRpcRequest request)
+    private static List<CheckFailedTest>? ReadFailedTests(JsonElement p)
     {
-        if (FailedTestsParam(request) is not { ValueKind: JsonValueKind.Array } arr) return null;
+        if (FailedTestsParam(p) is not { ValueKind: JsonValueKind.Array } arr) return null;
         var list = new List<CheckFailedTest>();
         foreach (var t in arr.EnumerateArray().Take(CheckLimits.MaxFailedTests))
         {

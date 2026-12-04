@@ -31,6 +31,8 @@ internal static class CheckSources
     public const string Report = "report";
     /// <summary>Told by a client (<c>check.report</c>): a tool or agent said so.</summary>
     public const string Reported = "reported";
+    /// <summary>Written by a config recognizer's exec adapter (docs/features/project-config.md).</summary>
+    public const string Adapter = "adapter";
 }
 
 internal static class CheckSeverities
@@ -139,6 +141,11 @@ internal sealed class CheckRun
     public bool Truncated { get; set; }
     /// <summary>Read back from the record a previous daemon wrote: nothing behind it is running.</summary>
     public bool Recovered { get; set; }
+    /// <summary>
+    /// Why a config recognizer's exec adapter gave no record (timed out, exited non-zero, wrote no JSON, wrote a
+    /// record the validation refused); the run then keeps what its output said. Null when there was none or it worked.
+    /// </summary>
+    public string? AdapterError { get; set; }
 
     public long? DurationMs => EndedAt is { } end ? (long)Math.Max(0, (end - StartedAt).TotalMilliseconds) : null;
 
@@ -148,6 +155,7 @@ internal sealed class CheckRun
         ProcessId = ProcessId, SessionManagerId = SessionManagerId, StartedAt = StartedAt, EndedAt = EndedAt,
         State = State, ExitCode = ExitCode, Counts = Counts, Diagnostics = [.. Diagnostics],
         FailedTests = [.. FailedTests], Source = Source, Truncated = Truncated, Recovered = Recovered,
+        AdapterError = AdapterError,
     };
 
     /// <summary>The wire shape (camelCase by the protocol's serializer).</summary>
@@ -173,5 +181,6 @@ internal sealed class CheckRun
         source = Source,
         truncated = Truncated,
         recovered = Recovered,
+        adapterError = AdapterError,
     };
 }

@@ -205,6 +205,7 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
         RepoIdentity id;
         try { id = ResolveRepo(path); }
         catch (Exception) { id = RepoIdentity.Failed; }
+        var user = Config?.UserConfig();
         if (Config is null || id.State != RepoIdentityStates.Repo || string.IsNullOrEmpty(id.Root))
         {
             await client.ReplyAsync(request, new
@@ -213,6 +214,8 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
                 repoRoot = (string?)null,
                 trust = ProjectConfigService.TrustNone,
                 reason = Config is null ? "unavailable" : id.State == RepoIdentityStates.Error ? "unreadable" : "no-repo",
+                user = user?.Wire(),
+                effective = Effective(null, user),
             }, ct);
             return;
         }
@@ -224,7 +227,17 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
             config = view.Wire(),
             repoRoot = view.Root,
             trust = view.Trust,
+            user = user?.Wire(),
+            effective = Effective(view, user),
             daemonInstanceId = SessionServer.InstanceId,
         }, ct);
     }
+
+    /// <summary>
+    /// The recognizers that apply here, in the order they are tried (project when trusted, then user); the built-in
+    /// table follows them. The same list <see cref="ProjectConfigService.RecognizersFor"/> gives the check tracker.
+    /// </summary>
+    private static object[] Effective(ProjectConfigView? project, ProjectConfigView? user) =>
+        [.. (project is { Applies: true } ? project.Parsed.Recognizers.Select(r => r.Wire("project")) : []),
+         .. (user is { Applies: true } ? user.Parsed.Recognizers.Select(r => r.Wire("user")) : [])];
 }

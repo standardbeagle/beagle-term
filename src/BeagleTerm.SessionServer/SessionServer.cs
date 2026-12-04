@@ -244,8 +244,11 @@ public sealed class SessionServer : IAsyncDisposable
         };
         // Project-scoped tool config (docs/features/project-config.md): read here, trusted on first use
         // through a notice in the project's queue, the answers kept beside the registry.
+        // The user's own config is ~/.beagleterm/config; a test daemon reads its own temp root, never the developer's.
+        var userConfig = isolatedStateRoot is null ? BeagleTermPaths.UserToolConfigDirectory() : Path.Combine(isolatedStateRoot, "user-config");
         var config = new Projects.ProjectConfigService(
-            new Projects.ProjectTrustStore(Path.Combine(dir, "project-trust.json")), notices.Store, handler.Registry)
+            new Projects.ProjectTrustStore(Path.Combine(dir, "project-trust.json")), notices.Store, handler.Registry,
+            userDirectory: userConfig)
         {
             ResolveRepo = cwd => repos.Get(cwd),
         };
@@ -541,7 +544,8 @@ public sealed class SessionServer : IAsyncDisposable
             ? BeagleTermPaths.ChecksPath
             : Path.Combine(_isolatedStateRoot, "checks.json"));
         string? RepoRootOf(string? cwd) => string.IsNullOrEmpty(cwd) ? null : _smHandler.Repos.Get(cwd).Root;
-        var tracker = new Checks.CheckTracker(new Checks.CheckStore(file), RepoRootOf);
+        // Config recognizers first (a trusted project's, then the user's), then the built-in table.
+        var tracker = new Checks.CheckTracker(new Checks.CheckStore(file), RepoRootOf, _projectHandler.Config is { } config ? config.RecognizersFor : null);
         _processHandler.Checks = tracker;
         _checkHandler = new Checks.CheckRpcHandler(tracker, RepoRootOf) { Bus = _events };
     }

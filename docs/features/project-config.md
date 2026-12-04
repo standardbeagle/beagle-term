@@ -102,7 +102,23 @@ does not match `kw build` or `kwc check`.
   }
   ```
 - **`exec`**: `parser "exec" "<program>" "<arg>"…` is an adapter, given as an argv array and never run
-  through a shell. It reads the captured output and writes a check record.
+  through a shell. It reads the captured output on stdin and writes one check record (the `check.report`
+  params, validated the same way) on stdout. The contract and the bounds are in
+  [checks.md, "The exec adapter"](checks.md#the-exec-adapter).
+
+### The user's own config and precedence
+
+The same schema in `~/.beagleterm/config/*.kdl` (on each host, beside `~/.beagleterm/plugins`) is the
+user's own config. It is trusted because it is the user's, so it is never asked about. `project.config`
+reports it as `user`, with trust `user`.
+
+Recognizers are tried in this order:
+
+1. a trusted project config;
+2. then the user's config;
+3. then the built-in table.
+
+Within one config, files apply in name order and entries in file order. The first match wins.
 
 ### Reserved sections
 
@@ -195,11 +211,14 @@ repository. Asking raises the trust question for a config nobody has answered fo
                       "parser": { "type": "exec", "argv": ["kw", "beagle-check"] } }],
     "reserved": [{ "section": "panel", "name": "kw-model", "file": "kw.kdl", "line": 10, "body": { } }]
   },
+  "user": { "configDir": "/home/me/.beagleterm/config", "trust": "user", "applies": true, "…": "as config" },
+  "effective": [ /* the recognizers in effect, in the order they are tried: project, then user */ ],
   "daemonInstanceId": "…"
 }
 ```
 
-A path outside any repository answers `{repoRoot: null, trust: "none", reason: "no-repo"}`. A
+A path outside any repository answers `{repoRoot: null, trust: "none", reason: "no-repo"}`, still with
+`user` and `effective`. A
 repository that cannot be read answers `reason: "unreadable"`. A relative path is refused
 (`bad-request`).
 
@@ -210,7 +229,8 @@ beaglectl project config [--repo <dir>] [--ask-again] [--json] [--host <uri>]
 ```
 
 It prints the repository, the files and the hash, the trust state, every error as `file:line`, the
-recognizers in the order they apply with where each is defined, and the sections stored for later.
+user's config, the recognizers in effect in the order they are tried (with where each is defined), and
+the sections stored for later.
 `--repo` defaults to the current directory. There is no `trust` verb: trusting is the notice's button.
 
 ## Not covered

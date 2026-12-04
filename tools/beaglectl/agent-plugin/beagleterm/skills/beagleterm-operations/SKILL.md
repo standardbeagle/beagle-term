@@ -100,6 +100,13 @@ changed byte asks again. You cannot trust a config for the user. Check what the 
     beaglectl project config --repo ../kw --json
     beaglectl project config --ask-again           # forget an Ignore so the user is asked again
 
+The same schema in `~/.beagleterm/config/*.kdl` is the user's own config and applies without a
+question. Recognizers are tried in a fixed order: trusted project, then user, then built-in. A
+`recognizer` maps an argv pattern (`match "kw" "check|verify"`) to a kind, a tool and a parser: a
+built-in family, `json-lines` with a field map, or `exec <adapter>`. An exec adapter reads the run's
+output on stdin and prints one `beagle-json` check record, the same record `check report --format
+beagle-json` takes. If the adapter fails, the run's `adapterError` says why.
+
 The schema is in docs/features/project-config.md.
 
 ## Activity states

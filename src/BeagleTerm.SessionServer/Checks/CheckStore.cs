@@ -96,12 +96,13 @@ internal sealed class CheckStore
     /// <summary>Ends a run with its outcome. False when it was not running (already finished, or never known).</summary>
     public bool Finish(string id, string state, int? exitCode, CheckCounts? counts = null,
         IReadOnlyList<CheckDiagnostic>? diagnostics = null, IReadOnlyList<CheckFailedTest>? failedTests = null,
-        bool truncated = false, string? source = null)
+        bool truncated = false, string? source = null, string? adapterError = null)
     {
         CheckRun copy;
         lock (_gate)
         {
             if (!_running.Remove(id, out var run)) return false;
+            run.AdapterError = adapterError;
             if (counts is not null) Apply(run, counts, diagnostics ?? run.Diagnostics, failedTests ?? run.FailedTests, truncated || run.Truncated, source);
             run.State = CheckStates.IsTerminal(state) ? state : CheckStates.Failed;
             run.ExitCode = exitCode;

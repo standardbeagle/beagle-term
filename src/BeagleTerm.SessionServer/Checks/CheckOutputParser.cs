@@ -33,8 +33,13 @@ internal enum CheckParserFamilies
 /// <see cref="CheckLineAssembler.MaxLineChars"/>). Diagnostics are de-duplicated — MSBuild prints every error
 /// again in its summary.
 /// </para>
+/// <para>
+/// With a <c>json-lines</c> field map (a config recognizer's parser, docs/features/project-config.md) every line
+/// that is a JSON object is read through the map instead: a line with the <c>test</c> field is a test outcome,
+/// one with <c>message</c> a diagnostic. Other lines are ignored.
+/// </para>
 /// </summary>
-internal sealed class CheckOutputParser(CheckParserFamilies families)
+internal sealed class CheckOutputParser(CheckParserFamilies families, IReadOnlyDictionary<string, string>? jsonFields = null)
 {
     /// <summary>
     /// Every pattern runs on the non-backtracking engine, so a hostile line costs time linear in its length and
@@ -112,6 +117,8 @@ internal sealed class CheckOutputParser(CheckParserFamilies families)
     private int? _sumErrors, _sumWarnings;
     private int _passed, _failed, _skipped;
     private bool _sawTestSummary;
+    // Outcomes seen one test at a time (go test's --- PASS/FAIL/SKIP, json-lines test records), used when no
+    // summary line gave the counts.
     private int _goPassed, _goFailed, _goSkipped;
     private string? _eslintFile;
     private (string File, int Line, int Col)? _location;
@@ -138,6 +145,11 @@ internal sealed class CheckOutputParser(CheckParserFamilies families)
 
     private void Dispatch(string line)
     {
+        if (jsonFields is not null)
+        {
+            JsonLine(line);
+            return;
+        }
         Match m;
         if (Has(CheckParserFamilies.Cargo))
         {
@@ -281,6 +293,66 @@ internal sealed class CheckOutputParser(CheckParserFamilies families)
 
     /// <summary>Ends the stream: a cargo header still waiting for its location is kept without one.</summary>
     public void Finish() => FlushCargo();
+
+    private static readonly System.Text.Json.JsonDocumentOptions JsonLineOptions = new() { MaxDepth = 16 };
+
+    /// <summary>One output line through the json-lines field map. Anything that is not a JSON object is not a record.</summary>
+    private void JsonLine(string line)
+    {
+        var t = line.TrimStart();
+        if (t.Length == 0 || t[0] != '{') return;
+        System.Text.Json.JsonDocument doc;
+        try { doc = System.Text.Json.JsonDocument.Parse(t, JsonLineOptions); }
+        catch (System.Text.Json.JsonException) { return; }
+        using (doc)
+        {
+            var root = doc.RootElement;
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Object) return;
+            string? S(string key) => jsonFields!.TryGetValue(key, out var path) && Find(root, path) is { } v ? TextOf(v) : null;
+            int? N(string key) => S(key) is { } x && int.TryParse(x, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var n) && n > 0 ? n : null;
+
+            if (S("test") is { } test)
+            {
+                switch (S("outcome")?.Trim().ToLowerInvariant())
+                {
+                    case "failed" or "fail" or "failure" or "error":
+                        _goFailed++;
+                        AddFailedTest(test, S("message"), S("file"));
+                        break;
+                    case "passed" or "pass" or "ok" or "success":
+                        _goPassed++;
+                        Version++;
+                        break;
+                    case "skipped" or "skip" or "ignored" or "todo" or "pending":
+                        _goSkipped++;
+                        Version++;
+                        break;
+                }
+                return;
+            }
+            if (S("message") is { } msg)
+                AddDiag(S("file"), N("line"), N("col"), S("severity") ?? CheckSeverities.Error, S("code"), msg);
+        }
+    }
+
+    /// <summary>A dotted path (<c>loc.file</c>) into an object; null when any step is missing.</summary>
+    private static System.Text.Json.JsonElement? Find(System.Text.Json.JsonElement root, string path)
+    {
+        var e = root;
+        foreach (var part in path.Split('.'))
+        {
+            if (e.ValueKind != System.Text.Json.JsonValueKind.Object || !e.TryGetProperty(part, out e)) return null;
+        }
+        return e;
+    }
+
+    private static string? TextOf(System.Text.Json.JsonElement v) => v.ValueKind switch
+    {
+        System.Text.Json.JsonValueKind.String => v.GetString(),
+        System.Text.Json.JsonValueKind.Number or System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False => v.GetRawText(),
+        _ => null,
+    };
 
     private void FlushCargo()
     {
