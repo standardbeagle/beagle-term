@@ -55,7 +55,7 @@ defaults {
 // them (the fleet's MSBUILDDISABLENODEREUSE/UseSharedCompilation=false env is Linux-only), the
 // compile runs in reused MSBuild nodes and VBCSCompiler outside the run's tree, so the queue's
 // measured history books the client and misses the compile. A floor lifts the estimate to the
-// measured total; it never lowers it. Measured on buildhost3, 2026-11-23, build servers on, with every
+// measured total; it never lowers it. Measured on a Linux build host, 2026-11-23, build servers on, with every
 // process carrying a marker env var sampled every 0.5s and split into run tree vs escaped:
 //   build after a one-file edit (3 runs): mean 2.8-4.2 cores, peak 2.2-2.5 GB, of which the build
 //   servers held up to 1.8 GB.   gate after an edit (2 runs): mean 3.0-3.4 cores, peak 4.5-4.9 GB.
@@ -97,7 +97,7 @@ alias "gate" {
 // Category!=Perf as in the gate: the probes report numbers and prove nothing a test here does not,
 // and they were most of this tier's wall time — RowPathProbe alone ran ~150s (8 cases x 4 timed
 // passes, two of them 10000-row `ls` at ~60s each), with PtyScreenThroughputProbe (~60s) beside it,
-// in a 260s run (buildhost3). Run them deliberately: `tman perf`.
+// in a 260s run (Linux build host). Run them deliberately: `tman perf`.
 alias "test" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "test" "test" "tests/BeagleTerm.Tests/" "--filter" "Category!=Live&Category!=Perf&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
@@ -184,7 +184,7 @@ alias "check" {
 // (e2e, e2e1, integration) create and remove their own, and wait while this run holds them.
 // Docker lives in the WSL distro on Windows; scripts/with-fixtures.ps1 carries the run id there.
 // The fixtures run under dockerd, not this run's tree, so their memory is a floor: the eight SSH
-// containers measured 388 MB with their workspace servers up (docker stats, buildhost3, 2026-11-23).
+// containers measured 388 MB with their workspace servers up (docker stats, Linux build host, 2026-11-23).
 // The docker-target fixture was not measured (its compose mem_limit is 512m).
 alias "fixtures" {
     command "pwsh"
@@ -207,7 +207,7 @@ alias "integration" {
         "pwsh" "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "integration" "test" "tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj" "--filter" "Category=SshIntegration"
     max-time "30m"
     // Floor: the build's measured total (see "build") plus the eight SSH fixture containers, which
-    // run under dockerd outside this tree: 388 MB measured (docker stats, buildhost3, 2026-11-23).
+    // run under dockerd outside this tree: 388 MB measured (docker stats, Linux build host, 2026-11-23).
     cores 4
     mem "2920m"
 }
@@ -415,8 +415,8 @@ alias "install-win" {
 }
 
 // From a Linux box: build the Windows app here, then install and restart it on a Windows
-// machine's desktop over its WSL distro's ssh (default tablet, or BEAGLE_PUSH_HOST).
-//   tman push-win                 tman push-win --no-build          tman push-win buildhost1
+// machine's desktop over its WSL distro's ssh. The host is required: an argument, or BEAGLE_PUSH_HOST.
+//   tman push-win <host>          tman push-win --no-build <host>
 alias "push-win" {
     command "bash"
     args "scripts/push-windows.sh"

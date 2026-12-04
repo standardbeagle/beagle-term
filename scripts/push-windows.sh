@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Build the Windows app HERE (Linux) and install + restart it on a Windows machine's desktop.
 #
-#   scripts/push-windows.sh                  # build, push to tablet, restart the app there
-#   scripts/push-windows.sh --no-build       # push the existing publish/win-x64
-#   scripts/push-windows.sh buildhost1           # another machine (BEAGLE_PUSH_HOST sets the default)
-#   tman push-win [--no-build] [host]
+#   scripts/push-windows.sh <host>              # build, push to <host>, restart the app there
+#   scripts/push-windows.sh --no-build <host>   # push the existing publish/win-x64
+#   BEAGLE_PUSH_HOST=<host> scripts/push-windows.sh   # the host from the environment instead
+#   tman push-win [--no-build] <host>
 #
 # <host> is the ssh alias of the machine's WSL distro, not its Windows sshd: the Windows side is
 # driven through WSL interop (powershell.exe), which runs as the logged-in user IN their desktop
@@ -20,7 +20,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 build=1
-host="${BEAGLE_PUSH_HOST:-tablet}"
+host="${BEAGLE_PUSH_HOST:-}"
 for arg in "$@"; do
     case "$arg" in
         --no-build) build=0 ;;
@@ -29,6 +29,10 @@ for arg in "$@"; do
         *) host="$arg" ;;
     esac
 done
+if [ -z "$host" ]; then
+    echo "usage: scripts/push-windows.sh [--no-build] <host>   (or set BEAGLE_PUSH_HOST)" >&2
+    exit 2
+fi
 
 pkg="$REPO_ROOT/publish/win-x64"
 if [ "$build" = 1 ]; then

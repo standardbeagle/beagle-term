@@ -93,3 +93,6 @@ releases/
 
 # tman run logs, locks and failure digests (per-clone)
 /.tman/
+
+# Per-installation E2E shard weights (scripts/update-e2e-durations.ps1)
+tests/playwright/e2e-durations.json

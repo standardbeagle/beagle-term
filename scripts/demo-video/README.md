@@ -22,7 +22,7 @@ ffmpeg/ffprobe, node, dotnet 10 SDK, pnpm, go, git, Playwright's chromium (the e
 `docs-site/node_modules/playwright`), and `edge-tts` on PATH for narration (`pip install edge-tts`;
 without it the engine assembles silent and there are no captions). `python3` with Pillow gives the
 image cards a title; without Pillow a pure-Python fallback draws them untitled. `htop` is used by the
-tour. Record on a box with these (basebox); the agent hub has no ffmpeg.
+tour. Record on a machine that has these.
 
 ## Record a video
 
@@ -43,8 +43,6 @@ node engine/demo.mjs <beagle-term>/scripts/demo-video/tour --inspect       # con
 ```
 
 Output: `tour/out/tour.webm`, `tour.vtt`, `tour-poster.webp`, `tour-demo.webp` (all gitignored).
-
-From the agent hub, the same thing runs on basebox through fleet-run; see "From the hub" below.
 
 ## The stack under demo
 
@@ -127,17 +125,3 @@ Narration lines anchor to segments (`"<seg>+<sec>"`). A segment with `keep` rang
 `mark:` anchors (mark times are take-relative), so anchor to seconds after the segment starts.
 Keep `"optional": true` on narration so a host without edge-tts still assembles.
 
-## From the hub
-
-```bash
-fleet-run --dirty --host basebox --name promo --cores 6 --mem 12G --max-time 60m -- \
-  'node scripts/demo-video/start-demo-stack.mjs --prepare && \
-   PATH=$HOME/work/scratch/demo-engine/venv/bin:$PATH && \
-   cd $HOME/work/scratch/demo-engine/docs-site/screenshots && \
-   node engine/demo.mjs $OLDPWD/scripts/demo-video/tour && $OLDPWD/scripts/demo-video/finish.sh tour'
-scp basebox:work/scratch/beagle-term/promo/scripts/demo-video/tour/out/tour* .
-fleet-run done --host basebox --name promo
-```
-
-`~/work/scratch/demo-engine` on basebox is a copy of this machine's engine (rsynced, with
-`docs-site/node_modules` linked to the agnt checkout's) plus a venv holding edge-tts.

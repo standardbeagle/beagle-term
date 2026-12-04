@@ -1,6 +1,6 @@
 ---
 name: beagleterm-fleet
-description: Take turns on shared machines with other agents - beaglectl fleet lease waits for a named machine or the first free one of a kind (the Windows E2E boxes, a mac), holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what and who is waiting; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_reserve, fleet_unreserve and fleet_cancel MCP tools. Use when you are about to run E2E, a build or anything heavy on a machine other agents also use, before touching basebox-win or basebox2-win, or when a shared box seems busy or broken by someone else's run.
+description: Take turns on shared machines with other agents - beaglectl fleet lease waits for a named machine or the first free one of a kind (the Windows E2E boxes, a mac), holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what and who is waiting; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_reserve, fleet_unreserve and fleet_cancel MCP tools. Use when you are about to run E2E, a build or anything heavy on a machine other agents also use, before touching a shared Windows E2E machine, or when a shared box seems busy or broken by someone else's run.
 ---
 
 # Fleet leases
@@ -14,12 +14,10 @@ A lease belongs to YOUR terminal, proven by its token. It ends when you release 
 terminal exits, or when nobody renews it (2 minutes while waiting; `--hold` once held). Nobody else
 can release it, and you cannot release anyone else's: ask the user if one looks abandoned.
 
-Linux build runners are booked by `fleet-run`; do not lease them here.
-
 ## Run something holding a machine (preferred)
 
-    beaglectl fleet lease e2e-windows --reason "e2e: fleet-leases branch" -- ssh basebox-win 'tman e2e'
-    beaglectl fleet lease basebox2-win -- ./run-on.sh
+    beaglectl fleet lease e2e-windows --reason "e2e: fleet-leases branch" -- ssh e2e-win-1 'tman e2e'
+    beaglectl fleet lease e2e-win-2 -- ./run-on.sh
 
 Waits its turn (first come, first served; a kind takes the first free machine of that kind), runs
 the command with `BEAGLE_FLEET_RESOURCE` (the machine it got) and `BEAGLE_FLEET_LEASE` set, renews
@@ -45,8 +43,8 @@ release it the moment you finish: others are waiting.
 ## Machines
 
     beaglectl fleet resources list
-    beaglectl fleet resources add basebox-win --kind e2e-windows
-    beaglectl fleet resources remove basebox-win
+    beaglectl fleet resources add e2e-win-1 --kind e2e-windows
+    beaglectl fleet resources remove e2e-win-1
 
 Only add or remove machines when the user asks.
 

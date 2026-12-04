@@ -681,8 +681,9 @@ function Read-Batches([string]$Dir) {
 #
 # Every box must compute the SAME split, or the union of the shards is not the suite: some specs
 # run twice, others never. So the input is only (a) the spec list and (b) the duration table
-# checked in at tests/playwright/e2e-durations.json — never this box's own journal, whose history
-# differs from the other box's. Same commit, same env, same partition. A spec the table does not
+# at tests/playwright/e2e-durations.json (not checked in: copy the same file to every box) — never
+# this box's own journal, whose history differs from the other box's. Same commit, same env, same
+# partition. With no table every spec counts as defaultMs. A spec the table does not
 # know counts as its defaultMs (the median); regenerate the table with
 # scripts/update-e2e-durations.ps1 after a full run when specs are added or their times move.
 #
