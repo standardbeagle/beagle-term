@@ -203,7 +203,16 @@ The state is decided this way:
 beaglectl check list [--repo <dir>] [--history] [--json]
 beaglectl check get <id> [--json]
 beaglectl check report --kind test --tool pytest --state failed --file report.xml
+mytool check --json | beaglectl check report --format beagle-json --file -
 ```
+
+`--format beagle-json` reads one check record, exactly the `check.report` params, from stdin (`--file -`)
+or a file, and prints the daemon's reply as JSON with the run's `id`. A record without `cwd` reports from
+the current directory. The daemon validates the record and names the field it refuses. It refuses a
+negative or non-integer count, a severity other than error, warning or info (or a known spelling such as
+`warn`), a diagnostic without a message, more than 5,000 diagnostics or failed tests, and params over
+1 MB. It keeps the first 200 diagnostics and 100 failed tests, marks the run truncated, and the counts
+include the rest.
 
 The MCP tools are `checks_get` (with `id`, or with `repo` and `history`) and `check_report`.
 

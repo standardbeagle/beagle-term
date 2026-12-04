@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,6 +28,13 @@ const checkUsage = `Usage:
         [--file <report.trx|junit.xml|vitest.json|eslint.json>] [--cwd <dir>] [--command <line>] [--id <check-id>]
         Tell the daemon what a run found. --file is parsed by the daemon (TRX, JUnit XML, vitest/jest JSON,
         eslint JSON). --state running starts a run; report again with --id to finish it.
+  beaglectl check report --format beagle-json --file -|<path> [--cwd <dir>]
+        Report one check record written as JSON - the check.report params: {"kind","tool","state","id",
+        "passed","failed","skipped","errors","warnings","exitCode","cwd","command","diagnostics":[{"file",
+        "line","col","severity":"error|warning|info","code","message"}],"failedTests":[{"name","message",
+        "file","line"} | "name"]} (failed_tests is accepted too). kind and tool are required unless id is
+        given; cwd defaults to --cwd, else this directory. At most 1 MB. Prints the daemon's reply as JSON
+        (its "id" finishes a running report); a refusal exits 1 naming the field.
   All take --host wsl://[Distro] | ssh://[user@]host[:port] (or BEAGLE_HOST).`
 
 type checkRun struct {
@@ -73,6 +83,9 @@ func cmdCheck(args []string) {
 	host, rest := takeHostFlag(rest)
 	rest, pretty, _ := parseFlagsAndArgs(rest)
 	asJSON := pretty || hasFlag(rest, "--json")
+	if f, _ := checkFlag(rest, "--format"); sub == "report" && f == checkFormatBeagleJSON {
+		asJSON = true // a tool reporting a record reads the reply, id included, as JSON
+	}
 
 	switch sub {
 	case "list", "get", "report":
@@ -174,7 +187,27 @@ func checkListParams(args []string) map[string]any {
 	return params
 }
 
+// checkFormatBeagleJSON is a check record written as JSON: exactly the daemon's check.report params.
+const checkFormatBeagleJSON = "beagle-json"
+
+// maxCheckRecordBytes bounds what is read from a check record; the daemon refuses params over the same 1 MB.
+const maxCheckRecordBytes = 1024 * 1024
+
 func checkReportParams(args []string) (map[string]any, error) {
+	return checkReportParamsFrom(args, os.Stdin)
+}
+
+func checkReportParamsFrom(args []string, stdin io.Reader) (map[string]any, error) {
+	switch format, _ := checkFlag(args, "--format"); format {
+	case checkFormatBeagleJSON:
+		return checkRecordParams(args, stdin)
+	case "", "auto":
+	default:
+		return nil, fmt.Errorf("unknown --format %q: use beagle-json for a check record, or leave it out for a report file the daemon recognises", format)
+	}
+	if f, _ := checkFlag(args, "--file"); f == "-" {
+		return nil, fmt.Errorf("--file - (stdin) needs --format beagle-json")
+	}
 	params := map[string]any{}
 	for _, name := range []string{"kind", "tool", "state", "command", "id"} {
 		if v, ok := checkFlag(args, "--"+name); ok {
@@ -210,6 +243,110 @@ func checkReportParams(args []string) (map[string]any, error) {
 		return nil, fmt.Errorf("check report needs --kind and --tool (or --id of a running report)\n%s", checkUsage)
 	}
 	return params, nil
+}
+
+// checkRecordParams reads one check record (--format beagle-json) from --file - or --file <path>. The record IS
+// the params: the daemon validates every field and names the one it refuses. Here: the JSON is one object, the
+// MCP spelling failed_tests becomes failedTests, and a missing cwd is this directory, so the repository is found.
+func checkRecordParams(args []string, stdin io.Reader) (map[string]any, error) {
+	for _, name := range []string{"kind", "tool", "state", "command", "id", "passed", "failed", "skipped", "errors", "warnings", "exit-code"} {
+		if _, ok := checkFlag(args, "--"+name); ok {
+			return nil, fmt.Errorf("--%s cannot be combined with --format beagle-json: put it in the record", name)
+		}
+	}
+	src, ok := checkFlag(args, "--file")
+	if !ok || src == "" {
+		return nil, fmt.Errorf("--format beagle-json needs --file - (stdin) or --file <path>")
+	}
+	var r io.Reader
+	name := "stdin"
+	if src == "-" {
+		r = stdin
+	} else {
+		f, err := os.Open(src)
+		if err != nil {
+			return nil, fmt.Errorf("check record %s: %v", src, err)
+		}
+		defer f.Close()
+		r, name = f, src
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxCheckRecordBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading the check record from %s: %v", name, err)
+	}
+	if len(data) > maxCheckRecordBytes {
+		return nil, fmt.Errorf("the check record on %s is over 1 MB (the limit is %d bytes)", name, maxCheckRecordBytes)
+	}
+	params, err := decodeCheckRecord(data)
+	if err != nil {
+		return nil, fmt.Errorf("the check record on %s %v", name, err)
+	}
+	if _, has := params["failedTests"]; !has {
+		if t, alias := params["failed_tests"]; alias {
+			params["failedTests"] = t
+		}
+	}
+	delete(params, "failed_tests")
+	if c, _ := params["cwd"].(string); c == "" {
+		cwd, ok := checkFlag(args, "--cwd")
+		if !ok {
+			cwd, _ = os.Getwd()
+		}
+		if cwd != "" {
+			params["cwd"] = absPath(cwd)
+		}
+	} else if !filepath.IsAbs(c) {
+		params["cwd"] = absPath(c) // relative to where the reporter ran, which is here
+	}
+	if params["id"] == nil {
+		for _, field := range []string{"kind", "tool"} {
+			if v, _ := params[field].(string); strings.TrimSpace(v) == "" {
+				return nil, fmt.Errorf("the check record needs %q (or the \"id\" of a running report)", field)
+			}
+		}
+	}
+	return params, nil
+}
+
+// decodeCheckRecord parses exactly one JSON object, keeping numbers as written so the daemon judges them.
+func decodeCheckRecord(data []byte) (map[string]any, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, fmt.Errorf("is empty: expected one JSON object")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		var syn *json.SyntaxError
+		if errors.As(err, &syn) {
+			return nil, fmt.Errorf("is not valid JSON: %v (at byte %d)", err, syn.Offset)
+		}
+		return nil, fmt.Errorf("is not valid JSON: %v", err)
+	}
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("must be one JSON object, not %s", jsonKind(v))
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("must be one JSON object; more follows it")
+	}
+	return obj, nil
+}
+
+func jsonKind(v any) string {
+	switch v.(type) {
+	case []any:
+		return "an array"
+	case string:
+		return "a string"
+	case json.Number:
+		return "a number"
+	case bool:
+		return "a boolean"
+	case nil:
+		return "null"
+	}
+	return "something else"
 }
 
 func checkCounts(r checkRun) string {
