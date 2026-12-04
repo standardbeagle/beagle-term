@@ -161,10 +161,10 @@ public sealed class EventSchemaTests
             new BeagleTerm.SessionServer.Checks.CheckTracker(new BeagleTerm.SessionServer.Checks.CheckStore(), _ => "/repo")) { Bus = bus };
         var check = checks.Store.Begin(new BeagleTerm.SessionServer.Checks.CheckRun
         {
-            Id = "chk-1", Kind = "build", Tool = "dotnet", Command = "dotnet build -p:Secret=x", RepoRoot = "/repo",
+            Id = "chk-1", Kind = "build", Tool = "dotnet", Command = "dotnet build -p:Secret=COMMAND-LINE-MUST-NOT-LEAK", RepoRoot = "/repo",
             ProcessId = "p5", SessionManagerId = "sm1", StartedAt = DateTime.UtcNow,
         });
-        checks.Store.Update(check.Id, new(1, 0, 0, 0, 0), [new("a.cs", 1, 1, "error", "CS1", "bad")], [], false);
+        checks.Store.Update(check.Id, new(1, 0, 0, 0, 0), [new("a.cs", 1, 1, "error", "CS1", "DIAGNOSTIC-TEXT-MUST-NOT-LEAK")], [], false);
         checks.Store.Finish(check.Id, "failed", 1);
         // A reservation in a (fake) tman: waiting, admitted, then cancelled by the user and ended.
         var launcher = new BeagleTerm.Tests.Fleet.FleetAllocationRpcTests.FakeLauncher();
@@ -190,10 +190,12 @@ public sealed class EventSchemaTests
         Assert.Contains(events, e => e.Type == EventTypes.CheckStarted);
         Assert.Contains(events, e => e.Type == EventTypes.CheckUpdated);
         Assert.Contains(events, e => e.Type == EventTypes.CheckFinished);
-        // Events never carry a command line or terminal output.
+        // Events never carry a command line or terminal output. The needles must be text nothing else on the
+        // wire can spell: the wire carries this process's daemon instance id (32 random hex digits) and the
+        // machine name, and the diagnostic used to be "bad" -- all three hex digits, so ~0.7% of test processes
+        // drew an instance id containing it and failed here with nothing leaked.
         Assert.DoesNotContain(events.Where(e => e.Type.StartsWith("check.", StringComparison.Ordinal)),
-            e => JsonRpcProtocol.SerializeValue(e.Wire()).Contains("Secret", StringComparison.Ordinal)
-                || JsonRpcProtocol.SerializeValue(e.Wire()).Contains("bad", StringComparison.Ordinal));
+            e => JsonRpcProtocol.SerializeValue(e.Wire()).Contains("MUST-NOT-LEAK", StringComparison.Ordinal));
         Assert.Contains(events, e => e.Type == EventTypes.Custom);
         Assert.Contains(events, e => e.Type == EventTypes.OperationFinished);
         Assert.Contains(events, e => e.Type == EventTypes.ProcessExited);
