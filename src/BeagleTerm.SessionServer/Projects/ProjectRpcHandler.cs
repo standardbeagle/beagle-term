@@ -1,0 +1,183 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer.Projects;
+
+/// <summary>
+/// <c>project.*</c> — this host's projects (<see cref="ProjectRegistry"/>), and the repository
+/// identity of any path on it.
+///
+/// <list type="bullet">
+/// <item><c>project.identify {paths}</c> → <c>{identities}</c>: what repository each path is in now,
+/// read here (capability plane: the host that owns the path decides), through the daemon's shared
+/// 60s cache. The window asks this for every terminal whose launch path no shell has described — a
+/// restored tile, an agent, a task — which used to stay "Unknown repository" because nothing ever
+/// asked. Each answer is recorded as something opened there.</item>
+/// <item><c>project.list {subscribe?, window?}</c> → <c>{projects, daemonInstanceId}</c>; a subscriber
+/// then hears <c>project.changed {project}</c> and <c>project.removed {key, reason}</c>.</item>
+/// <item><c>project.pin {key | path, pinned}</c> and <c>project.forget {key}</c>: the user's, so a
+/// window's only.</item>
+/// </list>
+/// </summary>
+internal sealed class ProjectRpcHandler : RpcHandlerBase
+{
+    internal const int MaxPaths = 64;
+    internal const int MaxPathChars = 4096;
+    internal const int MaxKeyChars = 4200;
+
+    private readonly ConcurrentDictionary<string, ServerClient> _subscribers = new();
+
+    internal ProjectRegistry Registry { get; }
+
+    /// <summary>The repository a directory is in (the daemon's shared cache when wired). Never throws.</summary>
+    internal Func<string?, RepoIdentity> ResolveRepo { get; set; } = SafeResolve;
+
+    public ProjectRpcHandler(ProjectRegistry? registry = null)
+    {
+        Registry = registry ?? new ProjectRegistry(null);
+        Registry.Changed = e => Broadcast("project.changed", new { project = ProjectRegistry.Wire(e) });
+        Registry.Removed = (key, reason) => Broadcast("project.removed", new { key, reason });
+        Register("project.identify", HandleIdentify);
+        Register("project.list", HandleList);
+        Register("project.pin", HandlePin);
+        Register("project.forget", HandleForget);
+    }
+
+    private static RepoIdentity SafeResolve(string? cwd)
+    {
+        try { return Capabilities.RepoIdentityResolver.Resolve(cwd); }
+        catch (Exception) { return RepoIdentity.Failed; }
+    }
+
+    /// <summary>
+    /// Something was opened in <paramref name="path"/> (a spawn) or a shell reported it: record its
+    /// project. Never throws — recording is bookkeeping and must not fail the work it describes.
+    /// </summary>
+    internal void Observe(string? path, RepoIdentity identity, bool opened)
+    {
+        try { Registry.Record(path, identity, opened); }
+        catch (Exception ex) { ServerLog.Log($"project registry: record failed ({ex.GetType().Name})"); }
+    }
+
+    internal void CleanupClient(string clientId) => _subscribers.TryRemove(clientId, out _);
+
+    internal int SubscriberCountForTest => _subscribers.Count;
+
+    private void Broadcast(string method, object payload)
+    {
+        if (_subscribers.IsEmpty) return;
+        var line = JsonRpcProtocol.SerializeNotification(method, payload);
+        foreach (var c in _subscribers.Values) _ = c.WriteLineAsync(line, CancellationToken.None);
+    }
+
+    private static Task RefuseAsync(ServerClient client, JsonRpcRequest request, string message, string reason, CancellationToken ct) =>
+        client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, message, new { reason }, ct);
+
+    private static bool IsCleanPath(string? p) => p is { Length: > 0 and <= MaxPathChars } && !p.Contains('\0');
+
+    private async Task HandleIdentify(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        if (request.GetParam("paths") is not { ValueKind: JsonValueKind.Array } arr || arr.GetArrayLength() is 0 or > MaxPaths)
+        {
+            await RefuseAsync(client, request, $"Between 1 and {MaxPaths} paths are required", "bad-request", ct);
+            return;
+        }
+        var paths = new List<string>();
+        foreach (var el in arr.EnumerateArray())
+        {
+            var p = el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+            if (!IsCleanPath(p))
+            {
+                await RefuseAsync(client, request, "A path is invalid", "bad-request", ct);
+                return;
+            }
+            paths.Add(p!);
+        }
+        var identities = new List<object>(paths.Count);
+        foreach (var path in paths)
+        {
+            RepoIdentity id;
+            try { id = ResolveRepo(path); }
+            catch (Exception) { id = RepoIdentity.Failed; }
+            Observe(path, id, opened: true);
+            identities.Add(new { path, repo = id, projectKey = ProjectRegistry.KeyOf(id, path) });
+        }
+        await client.ReplyAsync(request, new { identities }, ct);
+    }
+
+    private async Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.GetParam("window") is { ValueKind: JsonValueKind.True }) client.TryDeclareWindow();
+        if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True })
+        {
+            _subscribers[client.Id] = client;
+            if (LateRegistration.UndoIfClientGone(client, () => _subscribers.TryRemove(client.Id, out _))) return;
+        }
+        if (request.IsNotification) return;
+        await client.ReplyAsync(request, new
+        {
+            projects = Registry.List().Select(ProjectRegistry.Wire).ToArray(),
+            persistent = Registry.IsPersistent,
+            daemonInstanceId = SessionServer.InstanceId,
+        }, ct);
+    }
+
+    private async Task HandlePin(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        if (!client.IsWindow)
+        {
+            await RefuseAsync(client, request, "Only the user's window can do that", "window-only", ct);
+            return;
+        }
+        var pinned = request.GetParam("pinned") is not { ValueKind: JsonValueKind.False };
+        var key = request.GetStringParam("key");
+        var path = request.GetStringParam("path");
+        if (key is { Length: > MaxKeyChars } || (key is null && !IsCleanPath(path)))
+        {
+            await RefuseAsync(client, request, "A project key or a path is required", "bad-request", ct);
+            return;
+        }
+        // A path: the project it is in now, recorded if this host has not seen it (pinning a folder is
+        // opening it), so "Pin the current folder" needs no identity from the window.
+        if (key is null)
+        {
+            RepoIdentity id;
+            try { id = ResolveRepo(path); }
+            catch (Exception) { id = RepoIdentity.Failed; }
+            key = ProjectRegistry.KeyOf(id, path);
+            if (key is not null && Registry.Get(key) is null) Registry.Record(path, id, opened: true);
+        }
+        if (key is null || Registry.SetPinned(key, pinned) is not { } entry)
+        {
+            await RefuseAsync(client, request, "No such project", "not-found", ct);
+            return;
+        }
+        await client.ReplyAsync(request, new { project = ProjectRegistry.Wire(entry) }, ct);
+    }
+
+    private async Task HandleForget(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        if (!client.IsWindow)
+        {
+            await RefuseAsync(client, request, "Only the user's window can do that", "window-only", ct);
+            return;
+        }
+        var key = request.GetStringParam("key");
+        if (key is not { Length: > 0 and <= MaxKeyChars })
+        {
+            await RefuseAsync(client, request, "A project key is required", "bad-request", ct);
+            return;
+        }
+        if (!Registry.Forget(key))
+        {
+            await RefuseAsync(client, request, "No such project", "not-found", ct);
+            return;
+        }
+        await client.ReplyAsync(request, new { forgotten = true, key }, ct);
+    }
+}

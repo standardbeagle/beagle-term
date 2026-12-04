@@ -28,7 +28,7 @@ payload hash and redeploys through the existing replace-the-server flow (`IServe
 1. One-time: `pwsh scripts/new-update-key.ps1 -PrivateKeyPath ~/.beagle-release/update-signing.key`; add its contents as the
    `BEAGLE_UPDATE_SIGNING_KEY` secret; create the public repo `standardbeagle/beagle-term-releases`; add a fine-grained
    token (contents: write on that repo) as `RELEASES_REPO_TOKEN`.
-2. Tag a commit on `main` whose Fast Checks are green: `git tag v1.2.0 && git push origin v1.2.0`.
+2. Tag a commit on `main` whose .NET Tests and Fast Checks are green: `git tag v1.2.0 && git push origin v1.2.0`.
    `vX.Y.Z-beta.N` publishes to the `beta-win` channel (GitHub *prerelease*; point a build at it with `BEAGLE_UPDATE_CHANNEL=beta-win`).
 3. `.github/workflows/release.yml` builds, packs (`scripts/release-windows.ps1`), signs and uploads.
 

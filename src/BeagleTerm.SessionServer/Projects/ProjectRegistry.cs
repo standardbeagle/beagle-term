@@ -1,0 +1,445 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Capabilities;
+using Microsoft.Data.Sqlite;
+
+namespace BeagleTerm.SessionServer.Projects;
+
+/// <summary>One working tree (or, for a folder project, the folder) of a project on this host.</summary>
+internal sealed record ProjectCheckout(
+    string Root,
+    string? MainRoot,
+    string? Branch,
+    bool Detached,
+    bool IsLinkedWorktree,
+    DateTime LastActive);
+
+/// <summary>
+/// A project this host's daemon has seen (<see cref="ProjectRegistry"/>). <see cref="Kind"/> is
+/// <c>git</c> or <c>folder</c>. The key is this daemon's own spelling — <c>origin:&lt;url&gt;</c>,
+/// <c>repo:&lt;mainRoot&gt;</c> or <c>folder:&lt;path&gt;</c> — and the window qualifies the last two
+/// with the host it reached the daemon through, because only it knows that name. An origin key is
+/// the same on every host, which is what merges one repository's checkouts across hosts; a folder
+/// never merges (it is single-system).
+/// </summary>
+internal sealed record ProjectEntry(
+    string Key,
+    string Kind,
+    string Name,
+    string? OriginUrl,
+    string? MainRoot,
+    string? Folder,
+    IReadOnlyList<ProjectCheckout> Checkouts,
+    DateTime FirstSeen,
+    DateTime LastActive,
+    bool Pinned);
+
+/// <summary>
+/// The daemon's record of the projects seen on its host (docs/design/left-rail/SPEC.md §6.4): every
+/// git repository a terminal, shell or agent worked in, and every non-git folder a terminal was
+/// opened in. It is what the Projects lens shows under "Recent" once nothing is open in a project,
+/// and what a pin is a flag on. Each host keeps its own (its projects are its paths); the window
+/// merges hosts.
+///
+/// <para>
+/// Recording. A git project is recorded from every identity the daemon reads (a launch, a shell's
+/// cwd after a command, a window's <c>project.identify</c>), so a repository a shell merely visited
+/// is history too. A folder is recorded only where something was OPENED — a spawn's cwd or a
+/// window's identify of a launch path — never from a shell's every <c>cd</c>; and never the home
+/// directory or a filesystem root, where every terminal starts and which are not a project.
+/// <see cref="LastActive"/> is written at most once per <see cref="TouchInterval"/> per project.
+/// </para>
+/// <para>
+/// Bounds. <see cref="MaxProjects"/> entries and <see cref="MaxCheckouts"/> checkouts per project.
+/// Nothing leaves by age. Over the cap the least recently active unpinned entry that
+/// <see cref="Keep"/> does not hold (one with unread notices) goes, logged and announced
+/// (<see cref="Removed"/> with reason <c>over-cap</c>). <see cref="Forget"/> is the user's removal.
+/// </para>
+/// <para>
+/// Persisted in <c>projects.db</c> beside <c>desktops.db</c> (SQLite, WAL, unpooled, one connection
+/// per write), loaded whole at start. A database that cannot be opened is left on disk untouched and
+/// the registry runs in memory for this daemon's life; a write that fails is logged and the entry is
+/// kept in memory.
+/// </para>
+/// </summary>
+internal sealed class ProjectRegistry
+{
+    internal const int MaxProjects = 500;
+    internal const int MaxCheckouts = 32;
+    internal static readonly TimeSpan TouchInterval = TimeSpan.FromSeconds(60);
+    internal const int SchemaVersion = 1;
+
+    internal const string KindGit = "git";
+    internal const string KindFolder = "folder";
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    private readonly object _lock = new();
+    private readonly string? _path;
+    private readonly TimeProvider _time;
+    private readonly int _maxProjects;
+    private readonly string? _home;
+    private readonly Dictionary<string, ProjectEntry> _entries = new(StringComparer.Ordinal);
+    /// <summary>When each entry's LastActive was last persisted/announced.</summary>
+    private readonly Dictionary<string, DateTime> _touched = new(StringComparer.Ordinal);
+    private bool _persistent;
+
+    /// <summary>Raised (outside the lock) with an entry that was added or changed.</summary>
+    internal Action<ProjectEntry>? Changed { get; set; }
+
+    /// <summary>Raised (outside the lock) with a removed key and why: <c>forgotten</c> or <c>over-cap</c>.</summary>
+    internal Action<string, string>? Removed { get; set; }
+
+    /// <summary>An entry the cap must not evict besides pinned ones (one with unread notices).</summary>
+    internal Func<string, bool>? Keep { get; set; }
+
+    /// <param name="path">The database; null keeps the registry in memory (tests).</param>
+    /// <param name="home">The home directory, never recorded as a folder project; null reads the user's.</param>
+    public ProjectRegistry(string? path, TimeProvider? time = null, int maxProjects = MaxProjects, string? home = null)
+    {
+        _path = path;
+        _time = time ?? TimeProvider.System;
+        _maxProjects = Math.Max(1, maxProjects);
+        _home = NormalizeFolder(home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        if (path is null) return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using var db = Open();
+            Exec(db, "PRAGMA journal_mode = WAL");
+            Exec(db, "PRAGMA synchronous = NORMAL");
+            using (var v = db.CreateCommand())
+            {
+                v.CommandText = "PRAGMA user_version";
+                var version = Convert.ToInt32(v.ExecuteScalar());
+                if (version > SchemaVersion)
+                    throw new InvalidOperationException($"projects.db is schema {version}; this daemon reads {SchemaVersion}");
+            }
+            Exec(db, "CREATE TABLE IF NOT EXISTS projects(key TEXT PRIMARY KEY, entry_json TEXT NOT NULL)");
+            Exec(db, $"PRAGMA user_version = {SchemaVersion}");
+            using var read = db.CreateCommand();
+            read.CommandText = "SELECT entry_json FROM projects";
+            using var r = read.ExecuteReader();
+            while (r.Read())
+            {
+                ProjectEntry? e;
+                try { e = JsonSerializer.Deserialize<ProjectEntry>(r.GetString(0), Json); }
+                catch (JsonException) { e = null; }
+                if (e is null || string.IsNullOrEmpty(e.Key)) continue;
+                _entries[e.Key] = e with { Checkouts = e.Checkouts ?? [] };
+                _touched[e.Key] = e.LastActive;
+            }
+            _persistent = true;
+        }
+        catch (Exception ex)
+        {
+            _entries.Clear();
+            _touched.Clear();
+            ServerLog.Log($"project registry: {path} could not be opened ({ex.GetType().Name}: {ex.Message}); " +
+                "keeping projects in memory for this daemon's life, the file is left as it is");
+        }
+    }
+
+    /// <summary>Opens the database file beside it in the same directory (the notices use it too).</summary>
+    internal string? DatabasePath => _persistent ? _path : null;
+
+    public bool IsPersistent { get { lock (_lock) return _persistent; } }
+
+    public int Count { get { lock (_lock) return _entries.Count; } }
+
+    private SqliteConnection Open()
+    {
+        var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = _path, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false,
+        }.ToString());
+        db.Open();
+        Exec(db, "PRAGMA busy_timeout = 5000");
+        return db;
+    }
+
+    private static void Exec(SqliteConnection db, string sql)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    // ---- keys -------------------------------------------------------------------------------------
+
+    /// <summary>A folder path as it is keyed: canonical for the host, without a trailing separator.</summary>
+    internal static string? NormalizeFolder(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        return RepoPaths.Canonicalize(path.Trim());
+    }
+
+    /// <summary>
+    /// This daemon's key for what <paramref name="identity"/> says about <paramref name="path"/>: the
+    /// origin when there is one, else the main working tree, else (no repository) the folder. Null for
+    /// a read that failed, or a folder with no path.
+    /// </summary>
+    internal static string? KeyOf(RepoIdentity identity, string? path)
+    {
+        if (identity.State == RepoIdentityStates.Repo)
+        {
+            if (!string.IsNullOrEmpty(identity.OriginUrl)) return "origin:" + identity.OriginUrl.ToLowerInvariant();
+            var main = identity.MainRoot ?? identity.Root;
+            return string.IsNullOrEmpty(main) ? null : "repo:" + main;
+        }
+        if (identity.State == RepoIdentityStates.None && NormalizeFolder(path) is { } folder) return "folder:" + folder;
+        return null;
+    }
+
+    /// <summary>A project's display name: the repository's last path segment, else its folder's name.</summary>
+    internal static string NameOf(RepoIdentity identity, string? folder)
+    {
+        if (!string.IsNullOrEmpty(identity.OriginUrl))
+        {
+            var segs = identity.OriginUrl.Split('/', ':').Where(s => s.Length > 0).ToArray();
+            if (segs.Length > 0)
+            {
+                var last = segs[^1];
+                return last.EndsWith(".git", StringComparison.OrdinalIgnoreCase) ? last[..^4] : last;
+            }
+        }
+        return Basename(identity.MainRoot ?? identity.Root ?? folder ?? "");
+    }
+
+    private static string Basename(string path)
+    {
+        var parts = path.Split('/', '\\').Where(s => s.Length > 0).ToArray();
+        return parts.Length > 0 ? parts[^1] : path;
+    }
+
+    private bool IsFolderWorthRecording(string folder)
+    {
+        if (_home is not null && string.Equals(folder, _home, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            return false;
+        // A filesystem root ("/", "C:\", "C:") is where nothing in particular is.
+        var trimmed = folder.TrimEnd('/', '\\');
+        return trimmed.Length > 0 && !(trimmed.Length == 2 && trimmed[1] == ':');
+    }
+
+    // ---- writes -----------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Records that something on this host works in <paramref name="path"/>, which
+    /// <paramref name="identity"/> says is in that project. A folder (no repository) is recorded only
+    /// when <paramref name="opened"/> — something was opened there, not merely visited. Returns the
+    /// entry's key, or null when nothing was recorded.
+    /// </summary>
+    public string? Record(string? path, RepoIdentity identity, bool opened)
+    {
+        var key = KeyOf(identity, path);
+        if (key is null) return null;
+        var isFolder = identity.State != RepoIdentityStates.Repo;
+        var folder = isFolder ? NormalizeFolder(path) : null;
+        if (isFolder && (!opened || folder is null || !IsFolderWorthRecording(folder))) return null;
+
+        var now = _time.GetUtcNow().UtcDateTime;
+        var root = isFolder ? folder! : identity.Root ?? identity.MainRoot ?? NormalizeFolder(path) ?? "";
+        ProjectEntry? changed = null;
+        List<(string Key, string Reason)> removed = [];
+        lock (_lock)
+        {
+            _entries.TryGetValue(key, out var prior);
+            var checkout = new ProjectCheckout(root, isFolder ? null : identity.MainRoot, isFolder ? null : identity.Branch,
+                !isFolder && identity.Detached, !isFolder && identity.IsLinkedWorktree, now);
+            if (prior is null)
+            {
+                var entry = new ProjectEntry(key, isFolder ? KindFolder : KindGit, NameOf(identity, folder),
+                    isFolder ? null : identity.OriginUrl, isFolder ? null : identity.MainRoot ?? identity.Root, folder,
+                    [checkout], now, now, Pinned: false);
+                _entries[key] = entry;
+                removed = EvictOverCapLocked(key);
+                changed = entry;
+            }
+            else
+            {
+                var checkouts = prior.Checkouts.ToList();
+                var at = checkouts.FindIndex(c => c.Root == root);
+                var material = at < 0;
+                if (at >= 0)
+                {
+                    var old = checkouts[at];
+                    material = old.Branch != checkout.Branch || old.Detached != checkout.Detached
+                        || old.IsLinkedWorktree != checkout.IsLinkedWorktree || old.MainRoot != checkout.MainRoot;
+                    checkouts[at] = checkout;
+                }
+                else
+                {
+                    checkouts.Add(checkout);
+                    if (checkouts.Count > MaxCheckouts)
+                    {
+                        var oldest = checkouts.Where(c => c.Root != root).MinBy(c => c.LastActive)!;
+                        checkouts.Remove(oldest);
+                        ServerLog.Log($"project registry: {key} has over {MaxCheckouts} checkouts; dropped {oldest.Root}");
+                    }
+                }
+                var due = !_touched.TryGetValue(key, out var last) || now - last >= TouchInterval;
+                if (!material && !due) return key;
+                var entry = prior with { Checkouts = checkouts, LastActive = now };
+                _entries[key] = entry;
+                changed = entry;
+            }
+            _touched[key] = now;
+        }
+        Persist(changed!);
+        foreach (var (k, reason) in removed) Removed?.Invoke(k, reason);
+        Changed?.Invoke(changed!);
+        return key;
+    }
+
+    /// <summary>Sets an entry's pin. Null when there is no such entry.</summary>
+    public ProjectEntry? SetPinned(string key, bool pinned)
+    {
+        ProjectEntry entry;
+        lock (_lock)
+        {
+            if (!_entries.TryGetValue(key, out var prior)) return null;
+            if (prior.Pinned == pinned) return prior;
+            entry = prior with { Pinned = pinned };
+            _entries[key] = entry;
+        }
+        Persist(entry);
+        Changed?.Invoke(entry);
+        return entry;
+    }
+
+    /// <summary>The user's removal. False when there was no such entry.</summary>
+    public bool Forget(string key)
+    {
+        lock (_lock)
+        {
+            if (!_entries.Remove(key)) return false;
+            _touched.Remove(key);
+        }
+        Delete(key);
+        ServerLog.Log($"project registry: {key} forgotten");
+        Removed?.Invoke(key, "forgotten");
+        return true;
+    }
+
+    private List<(string, string)> EvictOverCapLocked(string adding)
+    {
+        List<(string, string)> removed = [];
+        while (_entries.Count > _maxProjects)
+        {
+            var victim = _entries.Values
+                .Where(e => e.Key != adding && !e.Pinned && Keep?.Invoke(e.Key) != true)
+                .MinBy(e => e.LastActive);
+            if (victim is null) break;
+            _entries.Remove(victim.Key);
+            _touched.Remove(victim.Key);
+            Delete(victim.Key);
+            ServerLog.Log($"project registry: over {_maxProjects} projects; removed {victim.Key} (last active {victim.LastActive:o})");
+            removed.Add((victim.Key, "over-cap"));
+        }
+        return removed;
+    }
+
+    private void Persist(ProjectEntry entry)
+    {
+        if (!_persistent) return;
+        try
+        {
+            using var db = Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "INSERT INTO projects(key, entry_json) VALUES ($k, $j) ON CONFLICT(key) DO UPDATE SET entry_json = excluded.entry_json";
+            cmd.Parameters.AddWithValue("$k", entry.Key);
+            cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(entry, Json));
+            cmd.ExecuteNonQuery();
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"project registry: {entry.Key} not saved ({ex.GetType().Name}); kept in memory");
+        }
+    }
+
+    private void Delete(string key)
+    {
+        if (!_persistent) return;
+        try
+        {
+            using var db = Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "DELETE FROM projects WHERE key = $k";
+            cmd.Parameters.AddWithValue("$k", key);
+            cmd.ExecuteNonQuery();
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"project registry: removal of {key} not saved ({ex.GetType().Name})");
+        }
+    }
+
+    // ---- reads ------------------------------------------------------------------------------------
+
+    /// <summary>Every entry, most recently active first.</summary>
+    public IReadOnlyList<ProjectEntry> List()
+    {
+        lock (_lock) return _entries.Values.OrderByDescending(e => e.LastActive).ToList();
+    }
+
+    public ProjectEntry? Get(string key)
+    {
+        lock (_lock) return _entries.GetValueOrDefault(key);
+    }
+
+    /// <summary>
+    /// The entry a typed reference names: an exact key, else a case-insensitive name (ambiguous when
+    /// two entries share it), else a checkout root or folder that contains the path. Null when none.
+    /// </summary>
+    public (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous) Find(string reference)
+    {
+        lock (_lock)
+        {
+            if (_entries.TryGetValue(reference, out var exact)) return (exact, []);
+            var named = _entries.Values.Where(e => string.Equals(e.Name, reference, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (named.Count == 1) return (named[0], []);
+            if (named.Count > 1) return (null, named);
+            if (NormalizeFolder(reference) is { } p)
+            {
+                ProjectEntry? best = null;
+                var bestLen = -1;
+                foreach (var e in _entries.Values)
+                foreach (var c in e.Checkouts)
+                    if (Within(p, c.Root) && c.Root.Length > bestLen) { best = e; bestLen = c.Root.Length; }
+                if (best is not null) return (best, []);
+            }
+            return (null, []);
+        }
+    }
+
+    internal static bool Within(string path, string root)
+    {
+        if (path == root) return true;
+        var sep = root.Contains('\\') && !root.Contains('/') ? '\\' : '/';
+        return path.StartsWith(root.EndsWith(sep) ? root : root + sep, StringComparison.Ordinal);
+    }
+
+    /// <summary>What a window is told about an entry.</summary>
+    internal static object Wire(ProjectEntry e) => new
+    {
+        key = e.Key,
+        kind = e.Kind,
+        name = e.Name,
+        originUrl = e.OriginUrl,
+        mainRoot = e.MainRoot,
+        folder = e.Folder,
+        checkouts = e.Checkouts.Select(c => new
+        {
+            root = c.Root, mainRoot = c.MainRoot, branch = c.Branch, detached = c.Detached,
+            isLinkedWorktree = c.IsLinkedWorktree, lastActive = c.LastActive,
+        }).ToArray(),
+        firstSeen = e.FirstSeen,
+        lastActive = e.LastActive,
+        pinned = e.Pinned,
+    };
+}

@@ -978,6 +978,24 @@ Only kinds that can re-derive their own contents are persisted at all (`SELF_REF
 `gitDag`/`gitBlame` need arguments the binding does not carry, so they would come back permanently
 blank, which is worse than not restoring them.
 
+**Projects are the daemon's; a path nobody described is asked about.** Each host's daemon keeps a
+registry of the projects seen on it (`ProjectRegistry`, `projects.db` beside `desktops.db`,
+`project.*`; SPEC §6.4): git repositories from every identity it reads, non-git folders where
+something was opened (never home or a root). The window merges hosts by key — an origin merges, a
+folder (`folder:<host>|<path>`) is single-system — and shows Recent from it; pins are a flag on an
+entry. The Projects lens used to leave every restored tile, agent and task under "Unknown repository"
+unless some shell on that host had stood in the repository, because a tile's `startRepo` lives only in
+the page that spawned it and nothing ever asked; `projects.svelte.ts` now sends unresolved launch paths
+to the host's `project.identify`. Tests use a temp path or `new ProjectRegistry(null)`, never the
+real `projects.db`.
+
+**Each project has a notice queue, and it is the daemon's** (`NoticeStore`, `notices.db`, `notice.*`;
+SPEC §6.5). An agent posts with `beaglectl notice post` / `notice_post`; its token proves who it is and
+the notice records it; the project defaults to the caller's. `key` replaces, `category` and the
+reserved `routing` are for routing, `actions[]` are reported to the poster on a press. The window
+never runs a `command:` effect — it only opens `open-file:` in the viewer — and only a window may read,
+dismiss or press. An unread `action` notice is an Inbox "Needs you" row and raises attention.
+
 **Dropped files and folders go to the host by the transport's own means.** A drop on a directory
 listing (`ObjectTable`, the `Get-ChildItem` widget) or on the terminal sends `transfer:uploadTree`
 with the real OS paths WebView2 attaches to dropped items — folders included, as ONE path each; a

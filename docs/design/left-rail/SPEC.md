@@ -1377,7 +1377,7 @@ nav.sidebar[aria-label="Workspace"]
 - Rendered in `mockup-widths` ("Told apart at narrow widths"): two agents titled "fix flaky test" on one desktop, on `devbox` and `staging`, at 180 and 264px, with the focused row's `Alt+Enter` details.
 - Fixture: two agents with identical titles on different hosts; two checkouts on one host and one branch; a desktop with children on two hosts — each at 180 and 208px and at 264px/16px, asserting the two rows' visible text differs.
 - Children carry the desktop name as a trailing breadcrumb. The breadcrumb is shown whole or not at all; the title never loses characters to it (7.4).
-- Sections: Projects, Unknown repository, No repository (grouped by host + cwd; folder tile, 7.4). Order: pinned, then alphabetical. Not by attention.
+- Sections: Projects (git projects and folder projects, §6.4), Unknown repository (grouped by host + cwd; folder tile, 7.4), Recent (§6.4). Order: pinned, then alphabetical. Not by attention. The "No repository" section is gone: a folder in no repository is its own project.
 - **Pin**: row menu "Pin project"; in the empty state and the header menu, "Pin the current folder". A pin records the host (`connectionKey` and its profile URI) and the path. A pinned project with no sessions shows "pinned · no sessions" and **New session** (only for a root that came from a verified identity); see the row contract below.
 - Not offered: manual "group fork with…" (rejected in round 3; see CHANGES-v3).
 
@@ -1403,6 +1403,90 @@ This differs from Sessions on purpose: a desktop row activates because a desktop
 - Test, keyboard only: pin a project → close its last session → arrow to the row → `Enter` → a session opens on the recorded host and path. Again with the host unreachable: the row says so, `Enter` retries, and the menu's Retry is reachable with the menu key.
 
 ---
+
+### 6.4 Identity on request, folder projects, and the registry
+
+**A launch path is asked about, never left unknown.** §6.1 delivered identities only for a shell's
+cwd (`sm.complete`, `sm.connect`) and on a spawn's reply (`startRepo`). A tile's `startRepo` lived in
+the page that spawned it — the layout row keeps only its cwd — so every restored tile, every tile
+spawned before identities existed, and every agent, task or panel bound to a path no shell on that
+host had visited resolved to nothing and sat under "Unknown repository" for good: the frontend never
+asked. Now `projects.svelte.ts` sends each launch-bound path it cannot resolve (and every launch path
+once per 10 minutes) to its host's daemon, batched per host: `project:identify {paths}` →
+`project.identify`, read through the daemon's shared 60s cache (capability plane: the host that owns
+the path decides). "Unknown repository" is left for an answer in flight, a read that failed (retried
+after a minute), or a host no session reaches.
+
+**Folder projects.** A folder in no repository is its own project, keyed host + path
+(`folder:<host>|<path>`), and **single-system**: it never merges across hosts, where a git project
+keyed by origin does. Its row says "folder" and shows its host and path; it has one checkout.
+
+**The registry.** Each host's daemon records the projects seen on its host in `projects.db` beside
+`desktops.db` (`ProjectRegistry`, `project.*`): key, name, origin, kind, checkouts with path and
+branch, first seen, last active, pinned. A git project is recorded from every identity the daemon
+reads; a folder only where something was *opened* (a spawn's cwd, an identify of a launch path) —
+never from a shell's every `cd`, and never the home directory or a filesystem root. Last active is
+written at most once a minute per project. The daemon keys `origin:<url>`, `repo:<mainRoot>`,
+`folder:<path>`; the window qualifies the last two with the host (`windowKeyOf`) and merges hosts
+like the desktop directory. Bounded at 500 projects and 32 checkouts each; over the cap the least
+recently active unpinned entry goes, logged and announced (`project.removed {reason:"over-cap"}`);
+nothing leaves by age. **Forget** (row menu) is the user's removal; a project worked in again comes
+back.
+
+**The lens.** Open projects first (as above); then **Recent**: registry projects with nothing open,
+most recently active first, with host and age, 12 before "Show all". Enter (or "New session here")
+starts a session on the host and path where it was last active. **Pins are a flag on a registry
+entry** (`project.pin {key | path}`); a pinned project with nothing open is the empty pinned project
+of §6.3. Pins a window kept in `rail.projectPins` are handed to their host by path and dropped from
+the preference once the host holds them; a host with no registry (an older daemon) keeps the window's
+pin as before.
+
+### 6.5 Each project's notice queue
+
+Agents post things the user must not lose in a terminal's scrollback — a status update, a finished
+report, a direct answer to a question, "your action is needed" — to the project they are working in.
+**The queue is the daemon's** (`NoticeStore`, `notices.db` beside `projects.db`, `notice.*`), on the
+host whose terminal posted, keyed by that host's project key; unread notices survive reloads and
+daemon restarts.
+
+**Posting.** `beaglectl notice post` / the `notice_post` MCP tool → `notice.post`. The caller is
+proven by its token (`callerToken`; no token is `no-identity`, a window cannot post), and the notice
+records the terminal's name and the agent running in it. The project is `project` (a key, a name, or
+a path — an ambiguous name answers `ambiguous` with the candidates), else the caller's `cwd`, else
+its terminal's launch directory; resolving it records it in the registry. A record carries:
+
+- `kind` — `update` | `answer` | `action`; `severity` — `info` | `warning` | `error`;
+- `title` (200), and one of `body` (markdown, 64 KB) or `html` (a page, 1 MB);
+- `category` — `<tool>.<kind>`, for routing;
+- `key` — de-duplication: a post with the same project and key replaces that notice in place (same
+  id, unread again, its press cleared);
+- `actions[]` — up to 8 `{id, label, effect}`; `effect` is `event`, `open-file:<path>[:<line>]`,
+  `open-panel:<id>` or `command:<line>`;
+- `routing` — **reserved**: a per-category route (OS notification, toast, badge, silent) that
+  configuration will decide. A field on the record and the wire, null until that exists; nothing sets
+  or reads it yet.
+
+**The user's acts** are a window's only (`window-only` otherwise): `notice.read`, `notice.dismiss`
+(by ids, or a whole project), and `notice.action` — a press, recorded on the notice and reported to
+the poster, which may be waiting on it (`notice.waitAction`, `beaglectl notice wait`). Of the
+effects the window performs only `open-file` (in the viewer, through the posting terminal's host);
+`command:` is **never run by the window** — the poster hears the press and runs it — and
+`open-panel:` is reported only. A poster may `notice.withdraw` its own notices, by id or key.
+
+**The window.** `notices.svelte.ts` lists each host on `sm:connected` (subscribing to
+`notice.changed` / `notice.removed`) and merges hosts by the window's project key (`windowKeyOf`).
+A project row and a Recent row carry an unread count; the row's menu ("Show notices") or the count
+opens the project's queue at the top of the Projects lens — newest first, markdown body (sanitized
+as a surface's), an HTML page opened in the viewer (or, with no terminal of that host on screen,
+inline in a sandboxed frame), the actions, Mark read / Dismiss, and Mark all read / Dismiss all.
+Unread notices are Inbox rows: `update` and `answer` under To review; **`action` under Needs you**,
+counted by the pulse and Ctrl+Alt+J, and it raises attention on the desktop that shows the posting
+terminal, like needs-input, until it is read.
+
+**Bounds.** 200 per project, 2,000 and 128 MB in all; over a bound the oldest read notice goes first,
+then the oldest unread — logged and announced (`notice.removed {reason:"over-cap"}`); nothing leaves
+by age. A project with unread notices is never evicted from the registry; forgetting a project
+dismisses its notices.
 
 ## 7. Visual design
 
