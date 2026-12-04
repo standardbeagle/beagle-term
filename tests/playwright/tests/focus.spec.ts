@@ -173,6 +173,30 @@ function captureTerminalInput(page: Page): () => string {
   return () => sent;
 }
 
+/** Where each key went, and whether something swallowed it (window, bubble phase: after every handler). */
+async function installKeyLog(page: Page) {
+  await page.evaluate(async () => {
+    const w = window as unknown as { __keyLog: string[] };
+    w.__keyLog = [];
+    // The full `.svelte.ts` path: the bare id resolves to a second instance of the store.
+    const m = (await import('/src/lib/stores/center-focus.svelte.ts' as string)) as {
+      centerFocus: { current: { desktopId: string; auto?: boolean } | null };
+    };
+    const note = (e: KeyboardEvent, phase: string) => {
+      const t = e.target as HTMLElement;
+      const where = t.closest('.xterm') ? 'xterm' : t.closest('.command-input') ? 'input' : `${t.tagName}.${String(t.className).split(' ')[0]}`;
+      const cur = m.centerFocus.current;
+      w.__keyLog.push(`${phase}${e.key}@${where}${e.defaultPrevented ? '!' : ''}${cur ? `[req${cur.auto ? ':auto' : ''}]` : ''}`);
+    };
+    window.addEventListener('keydown', (e) => note(e, ''));
+    // Capture on document runs after window's capture handlers: a swallowed key shows here as '!'.
+    document.addEventListener('keydown', (e) => note(e, '^'), true);
+  });
+}
+async function keyLog(page: Page): Promise<string> {
+  return page.evaluate(() => ((window as unknown as { __keyLog?: string[] }).__keyLog ?? []).join(' '));
+}
+
 let cliUnavailable: string | undefined;
 test.beforeAll(() => {
   test.setTimeout(240_000);
@@ -244,10 +268,13 @@ test.describe('b. processes the user starts', () => {
     const sent = captureTerminalInput(page);
     await page.reload();
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    await installKeyLog(page);
     await startMockTui(page, 'ahead-sentinel');
     await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d1}`);
     // The keys typed between the submit and the terminal binding were sent to it...
-    await expect.poll(sent, { timeout: 15_000 }).toContain('ahead-sentinel');
+    await expect
+      .poll(sent, { timeout: 15_000, message: `keys: ${await keyLog(page)}` })
+      .toContain('ahead-sentinel');
     // ...and the keyboard now reaches the program.
     await page.keyboard.type('live-sentinel\n');
     await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('STDIN:');
