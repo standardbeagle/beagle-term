@@ -13,12 +13,14 @@ namespace BeagleTerm.Tests.Integration;
 /// exits (it previously never fired — exit surfaced as null only at Dispose), and Dispose
 /// must not reintroduce the Tmds.Ssh "stdout is being skipped" race.
 ///
-/// Skips fast when the fixture port is closed (run tests/playwright/fixtures/ssh/setup.sh).
+/// Skips fast unless the alias resolves to the fixture and its port answers (<see cref="SshFixture.Unavailable{TConfig}"/>;
+/// run tests/playwright/fixtures/ssh/setup.sh).
 /// </summary>
 [Trait("Category", "SshIntegration")]
 [Collection("SshFixture")]
 public class SshPtyTransportTests : IDisposable
 {
+    private const string FixtureAlias = "beagle-test-ssh";
     private const int FixturePort = 2232;
     private readonly ITestOutputHelper _output;
 
@@ -40,6 +42,14 @@ public class SshPtyTransportTests : IDisposable
             "BEAGLETERM_SSH_KNOWN_HOSTS", _knownHostsPath);
     }
 
+    /// <summary>The config the test connects with, probed as parsed; skips when the alias does not reach the fixture.</summary>
+    private static SshTransportConfig FixtureConfigOrSkip()
+    {
+        var reason = SshFixture.Unavailable("ssh", FixtureAlias, FixturePort, out SshTransportConfig? config);
+        Skip.If(reason is not null, reason);
+        return config!;
+    }
+
     public void Dispose()
     {
         Environment.SetEnvironmentVariable(
@@ -50,13 +60,9 @@ public class SshPtyTransportTests : IDisposable
     [SkippableFact]
     public async Task ExitCommand_RaisesProcessExited_WithExitCode()
     {
-        Skip.IfNot(SshFixture.IsReachable(FixturePort),
-            "SSH fixture not reachable — run tests/playwright/fixtures/ssh/setup.sh");
+        var config = FixtureConfigOrSkip();
 
-        var config = TransportConfig.Parse("ssh://beagle-test-ssh") as SshTransportConfig;
-        Assert.NotNull(config);
-
-        using var transport = new SshPtyTransport(config!);
+        using var transport = new SshPtyTransport(config);
         var exitedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         transport.ProcessExited += (_, code) => exitedTcs.TrySetResult(code);
 
@@ -86,13 +92,9 @@ public class SshPtyTransportTests : IDisposable
     [SkippableFact]
     public async Task Dispose_AfterExit_DoesNotThrow()
     {
-        Skip.IfNot(SshFixture.IsReachable(FixturePort),
-            "SSH fixture not reachable — run tests/playwright/fixtures/ssh/setup.sh");
+        var config = FixtureConfigOrSkip();
 
-        var config = TransportConfig.Parse("ssh://beagle-test-ssh") as SshTransportConfig;
-        Assert.NotNull(config);
-
-        var transport = new SshPtyTransport(config!);
+        var transport = new SshPtyTransport(config);
         using var startCts = TestTimeouts.HangToken();
         await transport.StartAsync(new TransportStartOptions { Command = "bash" }, startCts.Token);
 

@@ -45,7 +45,7 @@ internal sealed class CheckRecordFile(string path)
             var info = new FileInfo(path);
             if (!info.Exists) return [];
             if (info.Length > MaxBytes) { ServerLog.Log($"checks: {path} is over {MaxBytes} bytes; ignored"); return []; }
-            var doc = JsonSerializer.Deserialize<Doc>(File.ReadAllText(path), Json);
+            var doc = JsonSerializer.Deserialize<Doc>(SharedFile.ReadAllText(path), Json);
             // A record another build wrote in a shape this one does not know is not guessed at.
             if (doc is not null && doc.Version != Version) { ServerLog.Log($"checks: {path} is version {doc.Version}; ignored"); return []; }
             var runs = new List<CheckRun>();
@@ -109,7 +109,7 @@ internal sealed class CheckRecordFile(string path)
                     fs.Write(bytes);
                     fs.Flush(flushToDisk: true);
                 }
-                File.Move(tmp, path, overwrite: true);
+                SharedFile.Replace(tmp, path);
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

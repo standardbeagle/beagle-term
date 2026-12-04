@@ -45,22 +45,8 @@ internal static class NoServerHost
     public const int Port = 2225;
 
     /// <summary>Null when the fixture is usable; otherwise why not, for <c>Skip.If</c>.</summary>
-    public static string? Unavailable(out WorkspaceTransportConfig? config)
-    {
-        config = TransportConfig.Parse($"workspace://{Alias}") as WorkspaceTransportConfig;
-        if (config is null)
-            return $"Could not parse workspace://{Alias} -- run tests/playwright/fixtures/ssh/setup.sh";
-        // The alias must resolve to the fixture: an ssh config with no Host block for it leaves the
-        // alias as the host name and port 22, and a port-2225 listener that happens to be up on this
-        // machine (another checkout's fixtures, another runner's) would pass the probe below while every
-        // connect failed with "No such host is known".
-        if (config.Port != Port || string.Equals(config.Hostname, Alias, StringComparison.OrdinalIgnoreCase))
-            return $"workspace://{Alias} resolves to {config.Hostname}:{config.Port}, not the fixture on port {Port} " +
-                "-- no ssh config Host block for it; run tests/playwright/fixtures/ssh/setup.sh";
-        if (!SshFixture.IsReachable(Port, timeoutMs: 2_000))
-            return $"SSH no-server fixture not reachable on port {Port} -- run tests/playwright/fixtures/ssh/setup.sh";
-        return null;
-    }
+    public static string? Unavailable(out WorkspaceTransportConfig? config) =>
+        SshFixture.Unavailable("workspace", Alias, Port, out config, timeoutMs: 2_000);
 
     /// <summary>
     /// The test binary carries no session-server payload (it is published into the app's output,

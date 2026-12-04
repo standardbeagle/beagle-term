@@ -25,6 +25,7 @@ namespace BeagleTerm.Tests.Integration;
 public class SshFilesystemTests : IAsyncLifetime
 {
     private const string SshAlias = "beagle-test-ssh";
+    private const int FixturePort = 2232;
     private const string TestDataRoot = "/home/testuser/testdata";
 
     private readonly ITestOutputHelper _output;
@@ -45,14 +46,11 @@ public class SshFilesystemTests : IAsyncLifetime
             return;
         }
 
-        _config = TransportConfig.Parse($"workspace://{SshAlias}") as WorkspaceTransportConfig;
-        if (_config is null)
-        {
-            _skipReason = $"Could not parse workspace://{SshAlias} — run tests/playwright/fixtures/ssh/setup.sh";
+        _skipReason = SshFixture.Unavailable("workspace", SshAlias, FixturePort, out _config);
+        if (_skipReason is not null)
             return;
-        }
 
-        _output.WriteLine($"Resolved config: {_config.Hostname}:{_config.Port} user={_config.Username}");
+        _output.WriteLine($"Resolved config: {_config!.Hostname}:{_config.Port} user={_config.Username}");
 
         try
         {
