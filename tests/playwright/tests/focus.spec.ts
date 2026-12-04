@@ -146,8 +146,9 @@ async function clearInputs(page: Page) {
 async function startMockTui(page: Page, typeahead?: string) {
   await textarea(page).fill(`node "${MOCK_TUI}"`);
   await textarea(page).press('Enter');
-  // Typed at once, before the PTY has bound: rule h — the keys follow the command into it.
-  if (typeahead) await page.keyboard.type(typeahead + '\n');
+  // Typed at once, before the PTY has bound: rule h — the keys follow the command into it. No Enter:
+  // an Enter in the command input before the terminal exists queues a command (by design).
+  if (typeahead) await page.keyboard.type(typeahead);
   await expect.poll(() => readXtermContent(page), { timeout: 60_000 }).toContain('TTY:');
 }
 
@@ -220,6 +221,7 @@ test.describe('b. processes the user starts', () => {
     const d1 = await activeDesktopId(page);
     await startMockTui(page, 'ahead-sentinel');
     await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d1}`);
+    await page.keyboard.press('Enter');
     await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('STDIN:ahead-sentinel');
     await expectNoSentinelInInputs(page, 'ahead-sentinel');
 
@@ -286,9 +288,27 @@ test.describe('c. nothing the user did not start takes the keyboard', () => {
     test.skip(!!cliUnavailable, cliUnavailable);
     const d1 = await activeDesktopId(page);
     const file = path.join(os.tmpdir(), `focus-spec-${Date.now()}.txt`);
-    fs.writeFileSync(file, 'one\ntwo\nthree\n');
+    const original = 'one\ntwo\nthree\n';
+    fs.writeFileSync(file, original);
     await textarea(page).click();
     const typed = 'typing-through-the-agent';
+    // Sample where the keyboard is while the keys go in: it may be the input, or the root of the
+    // layer that covered it (which takes no text) — never the body, never the editor's text.
+    const seen = new Set<string>();
+    let typing = true;
+    const sampler = (async () => {
+      while (typing) {
+        seen.add(await page.evaluate(() => {
+          const a = document.activeElement as HTMLElement | null;
+          if (!a || a === document.body) return 'body';
+          if (a.closest('.cm-editor')) return 'editor-text';
+          if (a.closest('.command-input')) return 'input';
+          if (a.classList.contains('overlay-layer')) return 'layer-root';
+          return `other:${a.tagName.toLowerCase()}.${String(a.className).split(' ')[0]}`;
+        }));
+        await page.waitForTimeout(25);
+      }
+    })();
     await Promise.all([
       page.keyboard.type(typed, { delay: 60 }),
       (async () => {
@@ -296,11 +316,22 @@ test.describe('c. nothing the user did not start takes the keyboard', () => {
         await ctlAsync('viewer', 'open', file);
       })(),
     ]);
-    await expect(page.locator('.desktop-content:not(.hidden) .file-editor')).toBeVisible({ timeout: 10_000 });
-    expect(await focusedWhere(page)).toBe(`input:${d1}`);
-    await expectSentinelOnlyIn(page, d1, typed);
+    typing = false;
+    await sampler;
+    await expect(page.locator('.desktop-content:not(.hidden) .viewer-layer')).toBeVisible({ timeout: 10_000 });
+    expect([...seen].filter((w) => w !== 'input' && w !== 'layer-root'), `focus went to: ${[...seen].join(', ')}`).toEqual([]);
+    // Nothing typed reached the file, in the editor's buffer or on disk.
+    const buffer = await page.locator('.desktop-content:not(.hidden) .file-editor .cm-content').innerText().catch(() => '');
+    expect(buffer).not.toContain('typing');
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    // The layers close back to the input, which holds what was typed before they covered it.
     await page.keyboard.press('Escape');
-    await page.keyboard.press('Escape');
+    await expect(page.locator('.desktop-content:not(.hidden) .viewer-layer')).toHaveCount(0, { timeout: 5_000 });
+    await ctlAsync('editor', 'close', file).catch(() => undefined);
+    await expect(page.locator('.desktop-content:not(.hidden) .editor-layer')).toHaveCount(0, { timeout: 5_000 });
+    await expect.poll(() => focusedWhere(page)).toBe(`input:${d1}`);
+    const kept = await textarea(page).inputValue();
+    expect(typed.startsWith(kept), `the input holds "${kept}", not a prefix of what was typed`).toBe(true);
   });
 
   test('an agent splits the window while the user types', async ({ localPage: page }) => {

@@ -139,10 +139,36 @@ describe('overlay focus return', () => {
     other.focus();
 
     manager.openEditor(overlay, '/srv/b.txt', { returnFocus: row });
+    // By the time it closes the keyboard is in the editor, as it is in the app.
+    const layer = document.createElement('div');
+    layer.className = 'overlay-layer editor-layer';
+    const text = document.createElement('textarea');
+    layer.appendChild(text);
+    document.body.appendChild(layer);
+    text.focus();
     manager.closeEditor(overlay);
+    layer.remove();
     await settle();
 
     expect(document.activeElement).toBe(row);
+  });
+
+  it('a close while the user types somewhere else (an agent\'s editor close) leaves the keyboard there', async () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    const focusInput = vi.fn();
+    overlay.terminalRef = { focusInput } as never;
+    const row = listingRow('e1', 'c.txt');
+    manager.openEditor(overlay, '/srv/c.txt', { returnFocus: row });
+    const field = document.createElement('input');
+    field.type = 'text';
+    document.body.appendChild(field);
+    field.focus();
+    manager.closeEditor(overlay);
+    await settle();
+
+    expect(document.activeElement).toBe(field);
+    expect(focusInput).not.toHaveBeenCalled();
   });
 
   it('View → Edit hands the viewer\'s return target to the editor', async () => {

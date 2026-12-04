@@ -163,6 +163,29 @@
     overlay.iframeState != null
   );
 
+  // A layer opening hides the terminal layer (visibility: hidden), which blurs whatever the user
+  // was typing in there — the command input, a terminal. Whoever opened it (an agent's
+  // `beaglectl editor open` included), the keyboard must not fall to the body, where keys are lost,
+  // nor into the editor, where they would edit the file: it goes to the covering layer's root,
+  // which takes no text. Closing the layer returns focus to the input (focus-return.ts). A layer
+  // the user opened then focuses its own content (claimOpen), from there.
+  let terminalLayerEl = $state<HTMLElement | null>(null);
+  let typingUnderCover = false;
+  $effect.pre(() => {
+    if (!hasOverlay) return;
+    const active = untrack(() => document.activeElement);
+    typingUnderCover = !!terminalLayerEl && !!active && terminalLayerEl.contains(active);
+  });
+  $effect(() => {
+    if (!hasOverlay || !typingUnderCover) return;
+    typingUnderCover = false;
+    const active = document.activeElement;
+    if (active && active !== document.body && !terminalLayerEl?.contains(active)) return;
+    const host = terminalLayerEl?.parentElement;
+    const layers = host ? Array.from(host.querySelectorAll<HTMLElement>(':scope > .overlay-layer:not(.terminal-layer)')) : [];
+    layers[layers.length - 1]?.focus({ preventScroll: true });
+  });
+
   // Connection state for the active foreground process
   const foregroundProcess = $derived(desktopStore.activeForegroundProcess);
   const activeSmState = $derived(
@@ -373,7 +396,7 @@
     onClose={() => {}}
   />
 {:else}
-  <div class="overlay-layer terminal-layer" class:hidden={hasOverlay}>
+  <div class="overlay-layer terminal-layer" class:hidden={hasOverlay} bind:this={terminalLayerEl}>
     <!-- A host on an older session server is asked about once, app-wide, by the header line
          (ReplaceServersBar) — not here, where it showed only on the open tab, once per host. -->
     {#if showReconnectBanner && activeSessionManagerId}
@@ -518,7 +541,7 @@
 
 <!-- File Editor overlay (for /edit command) -->
 {#if overlay.editingFilePath}
-  <div class="overlay-layer editor-layer">
+  <div class="overlay-layer editor-layer" tabindex="-1">
     <!-- The draft lives on the overlay (editorContent/editorDirty), not in the component, so the
          editor mounting a moment later on its first open loses nothing. Once loaded the module
          is cached and the await resolves before a pending state is ever shown. -->
@@ -550,7 +573,7 @@
 
 <!-- File Viewer overlay (for /view command) -->
 {#if overlay.viewerFilePath}
-  <div class="overlay-layer viewer-layer">
+  <div class="overlay-layer viewer-layer" tabindex="-1">
     <!-- Keyed by its DURABLE binding, like the editor: a new file or owner is a new request, and
          the old instance's destroy aborts its in-flight load. -->
     {#if viewerOwner.kind === 'waiting'}
@@ -580,7 +603,7 @@
 
 <!-- Database browser overlay (for /db, or a listing's "Database" action) -->
 {#if overlay.database}
-  <div class="overlay-layer database-layer">
+  <div class="overlay-layer database-layer" tabindex="-1">
     <!-- Keyed by its DURABLE binding: a different file or owner is a new connection, not a prop
          change. Not by session-manager id — a reconnect re-mints that, and remounting would throw
          away the user's SQL and result; the browser re-resolves the session per request instead. -->
@@ -719,6 +742,8 @@
     position: absolute;
     inset: 0;
   }
+
+  .overlay-layer:focus { outline: none; }
 
   .overlay-layer.hidden {
     opacity: 0;

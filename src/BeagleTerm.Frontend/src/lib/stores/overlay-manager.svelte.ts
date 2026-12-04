@@ -22,6 +22,7 @@ import { AgentStats } from './agent-stats.svelte';
 import { isAbsoluteHostPath } from '$lib/utils/host-path';
 import { identityPayload, type EditorController, type EditorFileIdentity } from '$lib/utils/editor-file';
 import { captureFocusReturn, restoreFocusReturn, type FocusReturn } from '$lib/utils/focus-return';
+import { focusIsLost } from '$lib/utils/center-focus';
 
 /**
  * Drafts above this size are not persisted — the layout database is for bindings, not bulk
@@ -592,6 +593,11 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    */
   function returnFocus(overlay: DesktopOverlayState, layer: FocusLayer): void {
     const target = takeFocusReturn(overlay, layer);
+    // Only when the keyboard was in a layer (the one closing, or the root of one that covered the
+    // input) or nowhere. An agent's `editor close` while the user types elsewhere must not pull the
+    // keyboard to the input (docs/features/focus.md §c).
+    const active = typeof document === 'undefined' ? null : document.activeElement;
+    if (active && !focusIsLost(active) && !active.closest('.overlay-layer:not(.terminal-layer)')) return;
     tick().then(() => {
       if (restoreFocusReturn(target)) return;
       const desktopId = desktopIdFor(overlay);
