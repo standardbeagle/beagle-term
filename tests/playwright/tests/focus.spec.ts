@@ -203,6 +203,8 @@ test.describe('a. switching desktops', () => {
 
   test('closing a tab lands on its neighbour\'s input, never the body', async ({ localPage: page }) => {
     await addDesktop(page);
+    // A desktop with a process asks first (a native confirm, which Playwright would dismiss).
+    page.once('dialog', (d) => void d.accept());
     await page.keyboard.press('Control+w');
     await expect(tabs(page)).toHaveCount(1, { timeout: 10_000 });
     const d1 = await activeDesktopId(page);
