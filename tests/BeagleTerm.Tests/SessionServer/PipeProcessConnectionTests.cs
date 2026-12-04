@@ -1,5 +1,6 @@
 using System.Text;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
@@ -99,7 +100,7 @@ public class PipeProcessConnectionTests
         {
             var (command, args) = ExitWith(42);
             using var connection = PipeProcessConnection.Spawn(command, args, cwd: null, environment: null);
-            Assert.True(connection.WaitForExit(20_000), "the child never exited");
+            Assert.True(connection.WaitForExit((int)TestTimeouts.Hang.TotalMilliseconds), "the child never exited");
             Assert.Equal(42, connection.ExitCode);
         }
     }
