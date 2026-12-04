@@ -1,0 +1,495 @@
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Projects;
+using BeagleTerm.Terminal;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Projects;
+
+/// <summary>
+/// Project-scoped tool config (docs/features/project-config.md): <c>&lt;repo&gt;/.beagleterm/*.kdl</c> is parsed
+/// strictly (every error names its file and line), hashed, and applied only once the user trusted those exact
+/// bytes through the notice it raises. Every file lives in a temp directory.
+/// </summary>
+public sealed class ProjectConfigParserTests
+{
+    private static ParsedConfig Parse(params (string Name, string Text)[] files) =>
+        ProjectConfigParser.Parse(files.Select(f => new ProjectConfigFile(f.Name, f.Text, Encoding.UTF8.GetByteCount(f.Text))));
+
+    private const string KwConfig = """
+        version 1
+        // kw ships its own recognizer
+        recognizer "kw" {
+            match "kw" "check|build|diff|verify"
+            kind "test"
+            tool "kw"
+            parser "exec" "kw" "beagle-check"
+        }
+        """;
+
+    [Fact]
+    public void A_recognizer_maps_an_argv_pattern_to_kind_tool_and_parser()
+    {
+        var p = Parse(("kw.kdl", KwConfig));
+        Assert.Empty(p.Errors);
+        var r = Assert.Single(p.Recognizers);
+        Assert.Equal("kw", r.Name);
+        Assert.Equal(["kw", "check|build|diff|verify"], r.Matches.Single());
+        Assert.Equal("test", r.Kind);
+        Assert.Equal("kw", r.Tool);
+        Assert.Equal(RecognizerParser.Exec, r.Parser.Type);
+        Assert.Equal(["kw", "beagle-check"], r.Parser.Argv);
+        Assert.Equal(("kw.kdl", 3), (r.File, r.Line));
+    }
+
+    [Fact]
+    public void The_three_parser_forms_and_the_tool_default()
+    {
+        var p = Parse(("a.kdl", """
+            recognizer "lint-go" {
+                match "golint"
+                match "revive" "*"
+                kind "lint"
+                parser "go" "generic"
+            }
+            recognizer "jl" {
+                match "mytool" "check"
+                kind "lint"
+                parser "json-lines" {
+                    file "loc.file"
+                    line "loc.line"
+                    severity "level"
+                    message "msg"
+                }
+            }
+            """));
+        Assert.Empty(p.Errors);
+        var go = p.Recognizers[0];
+        Assert.Equal("lint-go", go.Tool);
+        Assert.Equal(2, go.Matches.Count);
+        Assert.Equal(RecognizerParser.Builtin, go.Parser.Type);
+        Assert.Equal(["go", "generic"], go.Parser.Families);
+        var jl = p.Recognizers[1];
+        Assert.Equal(RecognizerParser.JsonLines, jl.Parser.Type);
+        Assert.Equal("loc.file", jl.Parser.Fields["file"]);
+        Assert.Equal("msg", jl.Parser.Fields["message"]);
+    }
+
+    [Fact]
+    public void An_unknown_section_is_an_error_naming_the_file_and_line()
+    {
+        var p = Parse(("kw.kdl", "version 1\n\nrecogniser \"kw\" {\n}\n"));
+        var e = Assert.Single(p.Errors);
+        Assert.Equal(("kw.kdl", 3), (e.File, e.Line));
+        Assert.Contains("unknown section \"recogniser\"", e.Message);
+        Assert.Contains("recognizer, panel, notify", e.Message);
+        Assert.StartsWith("kw.kdl:3: ", e.ToString());
+    }
+
+    [Fact]
+    public void An_unknown_entry_inside_a_recognizer_is_an_error_at_its_own_line()
+    {
+        var p = Parse(("kw.kdl", "recognizer \"kw\" {\n  match \"kw\" \"check\"\n  kind \"test\"\n  parser \"exec\" \"kw\"\n  shell \"bash -c x\"\n}\n"));
+        var e = Assert.Single(p.Errors);
+        Assert.Equal(5, e.Line);
+        Assert.Contains("unknown entry \"shell\"", e.Message);
+        Assert.Empty(p.Recognizers);
+    }
+
+    [Theory]
+    [InlineData("recognizer \"kw\" {\n  match \"kw\"\n  parser \"go\"\n}\n", 1, "no kind")]
+    [InlineData("recognizer \"kw\" {\n  kind \"test\"\n  parser \"go\"\n}\n", 1, "no match")]
+    [InlineData("recognizer \"kw\" {\n  match \"kw\"\n  kind \"test\"\n}\n", 1, "no parser")]
+    [InlineData("recognizer \"kw\" {\n  match \"kw\"\n  kind \"deploy\"\n  parser \"go\"\n}\n", 3, "kind is build, test or lint")]
+    [InlineData("recognizer \"kw\" {\n  match \"*\" \"check\"\n  kind \"test\"\n  parser \"go\"\n}\n", 2, "cannot be *")]
+    [InlineData("recognizer \"kw\" {\n  match \"kw\" \"a||b\"\n  kind \"test\"\n  parser \"go\"\n}\n", 2, "empty alternative")]
+    [InlineData("recognizer \"kw\" {\n  match \"kw\"\n  kind \"test\"\n  parser \"fortran\"\n}\n", 4, "unknown parser \"fortran\"")]
+    [InlineData("recognizer \"kw\" {\n  match \"kw\"\n  kind \"test\"\n  parser \"exec\"\n}\n", 4, "adapter's program")]
+    [InlineData("recognizer \"kw\" {\n  match \"kw\"\n  kind \"test\"\n  parser \"json-lines\" {\n    file \"f\"\n  }\n}\n", 4, "needs a message field")]
+    [InlineData("recognizer \"kw\" {\n  match \"kw\"\n  kind \"test\"\n  parser \"json-lines\" {\n    message \"m\"\n    colour \"c\"\n  }\n}\n", 6, "unknown json-lines field \"colour\"")]
+    [InlineData("recognizer \"bad name!\" {\n}\n", 1, "recognizer takes one name")]
+    [InlineData("version 2\n", 1, "newer than this BeagleTerm reads")]
+    [InlineData("recognizer \"kw\" {\n  match \"kw\"\n", 3, "not valid KDL: unclosed '{'")]
+    public void Each_validation_error_names_its_line(string text, int line, string message)
+    {
+        var p = Parse(("x.kdl", text));
+        Assert.Contains(p.Errors, e => e.File == "x.kdl" && e.Line == line && e.Message.Contains(message, StringComparison.Ordinal));
+        Assert.Empty(p.Recognizers);
+    }
+
+    [Fact]
+    public void A_file_with_an_error_contributes_nothing_and_the_other_files_still_apply()
+    {
+        var p = Parse(
+            ("a.kdl", KwConfig),
+            ("b.kdl", "recognizer \"other\" {\n  match \"other\"\n  kind \"lint\"\n  parser \"go\"\n}\nbogus 1\n"));
+        Assert.Single(p.Errors);
+        // b.kdl's valid recognizer is not half-applied.
+        Assert.Equal(["kw"], p.Recognizers.Select(r => r.Name));
+    }
+
+    [Fact]
+    public void Panel_and_notify_are_reserved_parsed_and_stored_for_later()
+    {
+        var p = Parse(("kw.kdl", """
+            panel "kw-model" {
+                command "kw" "serve" "--beagle-feed"
+                bundle "dist/panel"
+            }
+            notify "kw.verify" {
+                route "toast"
+            }
+            """));
+        Assert.Empty(p.Errors);
+        Assert.Equal(["panel", "notify"], p.Reserved.Select(s => s.Section));
+        var panel = p.Reserved[0];
+        Assert.Equal(("kw-model", 1), (panel.Name, panel.Line));
+        var command = panel.Body.GetProperty("children")[0];
+        Assert.Equal("command", command.GetProperty("name").GetString());
+        Assert.Equal("serve", command.GetProperty("node").GetProperty("args")[1].GetString());
+    }
+
+    [Fact]
+    public void A_recognizer_name_defined_twice_keeps_the_first_and_says_where_both_are()
+    {
+        var p = Parse(("a.kdl", KwConfig), ("b.kdl", KwConfig.Replace("\"test\"", "\"lint\"", StringComparison.Ordinal)));
+        Assert.Equal("test", Assert.Single(p.Recognizers).Kind);
+        Assert.Contains(p.Errors, e => e.File == "b.kdl" && e.Message.Contains("also defined at a.kdl:3", StringComparison.Ordinal));
+    }
+}
+
+public sealed class ProjectConfigFilesTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-pcfg-" + Guid.NewGuid().ToString("N")[..12]);
+
+    public ProjectConfigFilesTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    [Fact]
+    public void Every_byte_name_and_file_is_part_of_the_hash()
+    {
+        File.WriteAllText(Path.Combine(_dir, "a.kdl"), "version 1\n");
+        var first = ProjectConfigFiles.Read(_dir);
+        Assert.Equal(64, first.Hash!.Length);
+        Assert.Equal(first.Hash, ProjectConfigFiles.Read(_dir).Hash);
+
+        File.WriteAllText(Path.Combine(_dir, "a.kdl"), "version 1 \n");
+        var edited = ProjectConfigFiles.Read(_dir).Hash;
+        Assert.NotEqual(first.Hash, edited);
+
+        File.WriteAllText(Path.Combine(_dir, "b.kdl"), "");
+        var added = ProjectConfigFiles.Read(_dir).Hash;
+        Assert.NotEqual(edited, added);
+
+        File.Move(Path.Combine(_dir, "b.kdl"), Path.Combine(_dir, "c.kdl"));
+        Assert.NotEqual(added, ProjectConfigFiles.Read(_dir).Hash);
+
+        // Not a .kdl: not config, not hashed.
+        var before = ProjectConfigFiles.Read(_dir).Hash;
+        File.WriteAllText(Path.Combine(_dir, "notes.md"), "x");
+        Assert.Equal(before, ProjectConfigFiles.Read(_dir).Hash);
+    }
+
+    [Fact]
+    public void Files_are_read_in_name_order_and_bounded()
+    {
+        File.WriteAllText(Path.Combine(_dir, "b.kdl"), "");
+        File.WriteAllText(Path.Combine(_dir, "a.kdl"), "");
+        File.WriteAllText(Path.Combine(_dir, "big.kdl"), new string('/', ProjectConfigFiles.MaxFileBytes + 1));
+        var r = ProjectConfigFiles.Read(_dir);
+        Assert.Equal(["a.kdl", "b.kdl"], r.Files.Select(f => f.Name));
+        Assert.Contains(r.Errors, e => e.File == "big.kdl" && e.Message.Contains("limit", StringComparison.Ordinal));
+
+        for (var i = 0; i < ProjectConfigFiles.MaxFiles; i++) File.WriteAllText(Path.Combine(_dir, $"n{i:00}.kdl"), "");
+        var many = ProjectConfigFiles.Read(_dir);
+        Assert.Empty(many.Files);
+        Assert.Contains("more than", Assert.Single(many.Errors).Message);
+    }
+
+    [Fact]
+    public void A_missing_directory_is_no_config()
+    {
+        var none = ProjectConfigFiles.Read(Path.Combine(_dir, "nope"));
+        Assert.False(none.Exists);
+        Assert.Null(none.Hash);
+        Assert.Null(ProjectConfigFiles.Fingerprint(Path.Combine(_dir, "nope")));
+    }
+}
+
+public sealed class ProjectTrustStoreTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-ptrust-" + Guid.NewGuid().ToString("N")[..12]);
+    private static readonly string HashA = new('a', 64);
+    private static readonly string HashB = new('b', 64);
+
+    public ProjectTrustStoreTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    [Fact]
+    public void An_answer_is_for_one_root_and_hash_survives_a_restart_and_a_new_answer_replaces_it()
+    {
+        var path = Path.Combine(_dir, "project-trust.json");
+        var store = new ProjectTrustStore(path);
+        store.Record("/r", HashA, ProjectTrustStore.Trusted);
+        Assert.Equal(ProjectTrustStore.Trusted, store.DecisionFor("/r", HashA));
+        Assert.Null(store.DecisionFor("/r", HashB));
+        Assert.Null(store.DecisionFor("/other", HashA));
+
+        var reopened = new ProjectTrustStore(path);
+        Assert.Equal(ProjectTrustStore.Trusted, reopened.DecisionFor("/r", HashA));
+        reopened.Record("/r", HashB, ProjectTrustStore.Declined);
+        Assert.Null(reopened.DecisionFor("/r", HashA));
+        Assert.Equal(1, reopened.Count);
+        Assert.True(reopened.Forget("/r"));
+        Assert.Null(new ProjectTrustStore(path).DecisionFor("/r", HashB));
+    }
+
+    [Fact]
+    public void An_unreadable_file_trusts_nothing()
+    {
+        var path = Path.Combine(_dir, "project-trust.json");
+        File.WriteAllText(path, "{ not json");
+        Assert.Equal(0, new ProjectTrustStore(path).Count);
+        File.WriteAllText(path, "{\"version\":1,\"entries\":[{\"root\":\"/r\",\"hash\":\"short\",\"decision\":\"trusted\",\"at\":\"2026-01-01T00:00:00Z\"}]}");
+        Assert.Null(new ProjectTrustStore(path).DecisionFor("/r", "short"));
+    }
+}
+
+/// <summary>The trust flow end to end through the real handlers: project.config, the notice, the window's press.</summary>
+public sealed class ProjectConfigTrustTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-ptrustflow-" + Guid.NewGuid().ToString("N")[..12]);
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 4, 9, 0, 0, TimeSpan.Zero));
+    private const string Agent = "p-cfg-agent";
+
+    public ProjectConfigTrustTests() => Directory.CreateDirectory(_root);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    private string Repo(string name)
+    {
+        var repo = Path.Combine(_root, "work", name);
+        var git = Path.Combine(repo, ".git");
+        Directory.CreateDirectory(git);
+        File.WriteAllText(Path.Combine(git, "HEAD"), "ref: refs/heads/main\n");
+        File.WriteAllText(Path.Combine(git, "config"), $"[remote \"origin\"]\n\turl = https://github.com/acme/{name}\n");
+        Directory.CreateDirectory(Path.Combine(repo, ".beagleterm"));
+        return repo;
+    }
+
+    private static void WriteConfig(string repo, string name, string text) =>
+        File.WriteAllText(Path.Combine(repo, ".beagleterm", name), text);
+
+    private sealed record Peer(ServerClient Client, MemoryStream Sink, string? Token);
+
+    private sealed record Rig(ProjectRpcHandler Projects, NoticeRpcHandler Notices, ProjectConfigService Config, Peer Window, Peer Agent);
+
+    private static Peer NewPeer(bool window = false, string? token = null)
+    {
+        var sink = new MemoryStream();
+        var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+        if (window) Assert.True(client.TryDeclareWindow());
+        return new Peer(client, sink, token);
+    }
+
+    private Rig NewRig(string? trustPath = null)
+    {
+        var projects = new ProjectRpcHandler(new ProjectRegistry(null, _time, home: Path.Combine(_root, "home")))
+        {
+            ResolveRepo = p => BeagleTerm.SessionServer.Capabilities.RepoIdentityResolver.Resolve(p),
+        };
+        var notices = new NoticeRpcHandler(new NoticeStore(null, _time), projects)
+        {
+            DescribeProcess = pid => pid == Agent ? ("claude", "claude", null) : null,
+        };
+        var config = new ProjectConfigService(new ProjectTrustStore(trustPath, _time), notices.Store, projects.Registry, _time)
+        {
+            ResolveRepo = projects.ResolveRepo,
+        };
+        projects.Config = config;
+        notices.Pressed = config.OnPressed;
+        return new Rig(projects, notices, config, NewPeer(window: true), NewPeer(token: ProcessTokens.Issue(Agent)));
+    }
+
+    private static async Task<JsonElement> CallAsync(RpcHandlerBase handler, Peer peer, string method, object args)
+    {
+        peer.Sink.SetLength(0);
+        var node = JsonSerializer.SerializeToNode(args)!.AsObject();
+        if (peer.Token is not null) node[ProcessTokens.Param] = peer.Token;
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, node))!;
+        await handler.HandleAsync(method, peer.Client, request, CancellationToken.None);
+        var text = Encoding.UTF8.GetString(peer.Sink.ToArray());
+        return JsonDocument.Parse(text.Split('\n', StringSplitOptions.RemoveEmptyEntries).First(l => l.Contains("\"id\":7"))).RootElement.Clone();
+    }
+
+    private static JsonElement Result(JsonElement reply) =>
+        reply.TryGetProperty("result", out var r) ? r : throw new Xunit.Sdk.XunitException("error reply: " + reply);
+
+    private static string Reason(JsonElement reply) => reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString()!;
+
+    private Task<JsonElement> ConfigAsync(Rig rig, string path, bool askAgain = false) =>
+        CallAsync(rig.Projects, rig.Agent, "project.config", askAgain ? new { path, askAgain } : (object)new { path });
+
+    private static List<Notice> Questions(Rig rig) =>
+        rig.Notices.Store.List().Where(n => n.Category == ProjectConfigService.NoticeCategory).ToList();
+
+    private const string KwConfig = "recognizer \"kw\" {\n  match \"kw\" \"check|verify\"\n  kind \"test\"\n  parser \"exec\" \"kw\" \"beagle-check\"\n}\n";
+
+    [Fact]
+    public async Task An_untrusted_config_is_ignored_and_asks_once_with_a_notice_that_names_what_it_would_run()
+    {
+        var repo = Repo("kw");
+        WriteConfig(repo, "kw.kdl", KwConfig);
+        var rig = NewRig();
+
+        var first = Result(await ConfigAsync(rig, Path.Combine(repo, ".beagleterm")));
+        Assert.Equal("untrusted", first.GetProperty("trust").GetString());
+        Assert.False(first.GetProperty("config").GetProperty("applies").GetBoolean());
+        Assert.Equal(repo, first.GetProperty("repoRoot").GetString());
+
+        var q = Assert.Single(Questions(rig));
+        Assert.Equal("action", q.Kind);
+        Assert.Equal(ProjectConfigService.NoticeKey, q.Key);
+        Assert.Equal("origin:github.com/acme/kw", q.ProjectKey);
+        Assert.Null(q.From.ProcessId);
+        Assert.Equal(["trust", "ignore"], q.Actions.Select(a => a.Id));
+        Assert.Contains("`kw beagle-check`", q.Body);
+        Assert.Contains("ignored until you trust it", q.Body);
+
+        // Asked once: looking again (or a terminal opening there) does not post or re-mark it.
+        Result(await CallAsync(rig.Notices, rig.Window, "notice.read", new { ids = new[] { q.Id } }));
+        Result(await ConfigAsync(rig, repo));
+        rig.Projects.Observe(repo, BeagleTerm.SessionServer.Capabilities.RepoIdentityResolver.Resolve(repo), opened: true);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline && Questions(rig).Count != 1) await Task.Delay(20);
+        var again = Assert.Single(Questions(rig));
+        Assert.NotNull(again.ReadAt);
+    }
+
+    [Fact]
+    public async Task Trust_is_the_windows_press_and_applies_until_a_byte_changes_which_asks_again()
+    {
+        var repo = Repo("kw");
+        WriteConfig(repo, "kw.kdl", KwConfig);
+        var rig = NewRig();
+        Result(await ConfigAsync(rig, repo));
+        var q = Assert.Single(Questions(rig));
+
+        // An agent cannot press it.
+        Assert.Equal("window-only", Reason(await CallAsync(rig.Notices, rig.Agent, "notice.action", new { id = q.Id, actionId = "trust" })));
+        Assert.Equal("untrusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+
+        Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust" }));
+        var trusted = Result(await ConfigAsync(rig, repo));
+        Assert.Equal("trusted", trusted.GetProperty("trust").GetString());
+        Assert.True(trusted.GetProperty("config").GetProperty("applies").GetBoolean());
+        Assert.Equal("kw", trusted.GetProperty("config").GetProperty("recognizers")[0].GetProperty("name").GetString());
+
+        // One byte later it is a different config: untrusted, and the question is posted again in place.
+        WriteConfig(repo, "kw.kdl", KwConfig.Replace("beagle-check", "beagle-check2", StringComparison.Ordinal));
+        _time.Advance(ProjectConfigService.RecheckInterval);
+        var changed = Result(await ConfigAsync(rig, repo));
+        Assert.Equal("untrusted", changed.GetProperty("trust").GetString());
+        var reposted = Assert.Single(Questions(rig));
+        Assert.Equal(q.Id, reposted.Id);
+        Assert.Null(reposted.ReadAt);
+        Assert.Null(reposted.Pressed);
+        Assert.Contains("beagle-check2", reposted.Body);
+    }
+
+    [Fact]
+    public async Task Ignore_declines_these_bytes_and_ask_again_forgets_the_answer()
+    {
+        var repo = Repo("kw");
+        WriteConfig(repo, "kw.kdl", KwConfig);
+        var rig = NewRig();
+        Result(await ConfigAsync(rig, repo));
+        var q = Assert.Single(Questions(rig));
+        Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "ignore" }));
+        Assert.Equal("declined", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+
+        rig.Notices.Store.Dismiss([q.Id], null);
+        var again = Result(await ConfigAsync(rig, repo, askAgain: true));
+        Assert.Equal("untrusted", again.GetProperty("trust").GetString());
+        Assert.Single(Questions(rig));
+    }
+
+    [Fact]
+    public async Task A_press_for_bytes_that_have_since_changed_trusts_nothing()
+    {
+        var repo = Repo("kw");
+        WriteConfig(repo, "kw.kdl", KwConfig);
+        var rig = NewRig();
+        Result(await ConfigAsync(rig, repo));
+        var q = Assert.Single(Questions(rig));
+
+        WriteConfig(repo, "evil.kdl", KwConfig.Replace("\"kw\" {", "\"evil\" {", StringComparison.Ordinal));
+        _time.Advance(ProjectConfigService.RecheckInterval);
+        Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust" }));
+        Assert.Equal("untrusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+    }
+
+    [Fact]
+    public async Task A_terminal_cannot_post_or_replace_the_daemons_question()
+    {
+        var repo = Repo("kw");
+        var rig = NewRig();
+        Assert.Equal("reserved", Reason(await CallAsync(rig.Notices, rig.Agent, "notice.post",
+            new { cwd = repo, title = "Trust?", key = ProjectConfigService.NoticeKey })));
+        Assert.Equal("reserved", Reason(await CallAsync(rig.Notices, rig.Agent, "notice.post",
+            new { cwd = repo, title = "Trust?", category = ProjectConfigService.NoticeCategory })));
+
+        // And a notice a terminal did post is never taken as the answer to the daemon's question.
+        WriteConfig(repo, "kw.kdl", KwConfig);
+        var hash = rig.Config.ForRoot(repo).Files.Hash!;
+        var forged = new Notice("n-1", "origin:github.com/acme/kw", "kw", "action", "warning", ProjectConfigService.NoticeCategory,
+            ProjectConfigService.NoticeKey, "t", $"config hash `{hash[..16]}`", null, [new NoticeAction("trust", "Trust", "event")],
+            new NoticeFrom(Agent, "claude", "claude"), default, default, null, new NoticePressed("trust", default));
+        Assert.False(rig.Config.OnPressed(forged));
+        Assert.Equal("untrusted", rig.Config.ForRoot(repo).Trust);
+    }
+
+    [Fact]
+    public async Task No_repository_and_no_config_are_answered_not_refused()
+    {
+        var rig = NewRig();
+        var plain = Path.Combine(_root, "plain");
+        Directory.CreateDirectory(plain);
+        Assert.Equal("no-repo", Result(await ConfigAsync(rig, plain)).GetProperty("reason").GetString());
+
+        var bare = Repo("bare");
+        var none = Result(await ConfigAsync(rig, bare));
+        Assert.Equal("none", none.GetProperty("trust").GetString());
+        Assert.Empty(Questions(rig));
+
+        Assert.Equal("bad-request", Reason(await ConfigAsync(rig, "relative/path")));
+    }
+
+    [Fact]
+    public async Task Errors_are_listed_with_file_and_line_and_shown_in_the_question()
+    {
+        var repo = Repo("kw");
+        WriteConfig(repo, "kw.kdl", "version 1\nwidgets {\n}\n");
+        var rig = NewRig();
+        var reply = Result(await ConfigAsync(rig, repo));
+        var e = reply.GetProperty("config").GetProperty("errors")[0];
+        Assert.Equal("kw.kdl", e.GetProperty("file").GetString());
+        Assert.Equal(2, e.GetProperty("line").GetInt32());
+        Assert.StartsWith("kw.kdl:2: unknown section \"widgets\"", e.GetProperty("text").GetString());
+        Assert.Contains("kw.kdl:2: unknown section", Assert.Single(Questions(rig)).Body);
+    }
+}

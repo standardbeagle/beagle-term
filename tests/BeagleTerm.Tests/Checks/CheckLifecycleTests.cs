@@ -125,7 +125,7 @@ public class CheckReportParserTests
 /// <summary>The store: run lifecycle, bounded history, the persisted record, change events.</summary>
 public sealed class CheckStoreTests : IDisposable
 {
-    private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("beagle-checks-");
+    private readonly DirectoryInfo _dir = TestTemp.CreateSubdirectory("beagle-checks-");
 
     public void Dispose() => _dir.Delete(recursive: true);
 

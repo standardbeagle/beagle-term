@@ -31,6 +31,8 @@ internal static class CheckSources
     public const string Report = "report";
     /// <summary>Told by a client (<c>check.report</c>): a tool or agent said so.</summary>
     public const string Reported = "reported";
+    /// <summary>Written by a config recognizer's exec adapter (docs/features/project-config.md).</summary>
+    public const string Adapter = "adapter";
 }
 
 internal static class CheckSeverities
@@ -45,6 +47,23 @@ internal static class CheckSeverities
         "warning" or "warn" => Warning,
         _ => Info,
     };
+
+    /// <summary>
+    /// A severity a CLIENT sent (<c>check.report</c>): the three names and the spellings <see cref="Normalize"/>
+    /// knows, and nothing else. <see cref="Normalize"/> reads tool output, where an odd word is still a finding;
+    /// a reporter that sends one has a bug the refusal should name rather than file as info.
+    /// </summary>
+    public static bool TryParse(string? s, out string severity)
+    {
+        severity = s?.Trim().ToLowerInvariant() switch
+        {
+            "error" or "fatal error" or "fatal" or "failure" or "err" => Error,
+            "warning" or "warn" => Warning,
+            "info" or "information" or "note" or "hint" => Info,
+            _ => "",
+        };
+        return severity.Length > 0;
+    }
 }
 
 /// <summary>
@@ -73,6 +92,14 @@ internal static class CheckLimits
     public const int MaxCodeChars = 64;
     public const int MaxCommandChars = 2000;
     public const int MaxToolChars = 64;
+
+    /// <summary>
+    /// What one <c>check.report</c> may SEND, beyond what is kept (<see cref="MaxDiagnostics"/>,
+    /// <see cref="MaxFailedTests"/>): past the kept count the rest is dropped and the run marked truncated;
+    /// past these the report is refused, because a reporter sending more is broken, not thorough.
+    /// </summary>
+    public const int MaxReportedItems = 5000;
+    public const int MaxReportParamsBytes = 1024 * 1024;
 
     public static string? Clip(string? s, int max)
     {
@@ -114,6 +141,11 @@ internal sealed class CheckRun
     public bool Truncated { get; set; }
     /// <summary>Read back from the record a previous daemon wrote: nothing behind it is running.</summary>
     public bool Recovered { get; set; }
+    /// <summary>
+    /// Why a config recognizer's exec adapter gave no record (timed out, exited non-zero, wrote no JSON, wrote a
+    /// record the validation refused); the run then keeps what its output said. Null when there was none or it worked.
+    /// </summary>
+    public string? AdapterError { get; set; }
 
     public long? DurationMs => EndedAt is { } end ? (long)Math.Max(0, (end - StartedAt).TotalMilliseconds) : null;
 
@@ -123,6 +155,7 @@ internal sealed class CheckRun
         ProcessId = ProcessId, SessionManagerId = SessionManagerId, StartedAt = StartedAt, EndedAt = EndedAt,
         State = State, ExitCode = ExitCode, Counts = Counts, Diagnostics = [.. Diagnostics],
         FailedTests = [.. FailedTests], Source = Source, Truncated = Truncated, Recovered = Recovered,
+        AdapterError = AdapterError,
     };
 
     /// <summary>The wire shape (camelCase by the protocol's serializer).</summary>
@@ -148,5 +181,6 @@ internal sealed class CheckRun
         source = Source,
         truncated = Truncated,
         recovered = Recovered,
+        adapterError = AdapterError,
     };
 }

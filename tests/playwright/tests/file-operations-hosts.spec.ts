@@ -39,6 +39,7 @@ import {
   cmContent,
 } from '../fixtures';
 import { installDbSocketCapture } from '../fixtures/database-capability';
+import { e2eTmpdir } from '../fixtures/temp';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 const SSH_CONTAINER = 'beagleterm-ssh-fixture';
@@ -100,7 +101,7 @@ const localHost: Host = {
   name: 'local',
   unavailable: async () => null,
   open: async (page) => { await gotoApp(page); },
-  makeDir: () => mkdtempSync(join(tmpdir(), 'beagle-fileops-')),
+  makeDir: () => mkdtempSync(join(e2eTmpdir(), 'beagle-fileops-')),
   join: (dir, file) => join(dir, file),
   write: (path, bytes) => writeFileSync(path, bytes),
   read: (path) => (existsSync(path) ? readFileSync(path) : null),
@@ -224,7 +225,7 @@ for (const host of [localHost, wslHost, sshHost]) {
       await host.open(page);
       sessionManagerId = await activeSessionManagerId(page);
       dir = host.makeDir();
-      downloads = mkdtempSync(join(tmpdir(), 'beagle-fileops-dl-'));
+      downloads = mkdtempSync(join(e2eTmpdir(), 'beagle-fileops-dl-'));
     });
 
     test.afterAll(async () => {

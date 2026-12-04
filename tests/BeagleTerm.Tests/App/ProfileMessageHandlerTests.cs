@@ -25,7 +25,7 @@ public class ProfileMessageHandlerTests : IDisposable
 
     public ProfileMessageHandlerTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), $"beagleterm-test-{Guid.NewGuid():N}");
+        _tempDir = Path.Combine(TestTemp.Root, $"beagleterm-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
         var dbPath = Path.Combine(_tempDir, "sessions.db");
         _store = new SessionStore(TempStore.Migrated(dbPath));

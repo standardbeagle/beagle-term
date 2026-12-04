@@ -202,7 +202,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         _maxFileBytes = maxFileBytes ?? MaxFileBytes;
         _maxQueuedAppendBytes = maxQueuedAppendBytes ?? MaxQueuedAppendBytes;
         _maxQueuedControlBytes = maxQueuedControlBytes ?? MaxQueuedControlBytes;
-        _openRead = openRead ?? (path => File.OpenRead(path));
+        _openRead = openRead ?? SharedFile.OpenRead;
         _maxTrackedSizes = Math.Max(1, maxTrackedSizes);
         _queue = Channel.CreateBounded<Op>(new BoundedChannelOptions(queueCapacity)
         {
@@ -825,7 +825,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
                     size = SizeOf(append.Path);
                     if (size < 0) return;
                 }
-                using (var fs = new FileStream(append.Path, FileMode.Append, FileAccess.Write, FileShare.Read))
+                using (var fs = SharedFile.OpenAppend(append.Path))
                     fs.Write(bytes);
                 TrackSize(append.Path, size + bytes.Length);
                 break;
@@ -918,6 +918,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         }
 
         var archived = start > 0 || archivedHead is not null;
+        long archiveLengthBefore = -1;
         if (archived)
         {
             var toArchive = new List<string>(start + 1);
@@ -925,7 +926,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
             if (archivedHead is not null) toArchive.Add(archivedHead);
             try
             {
-                AppendToArchive(ArchivePathOf(path), header, toArchive);
+                archiveLengthBefore = AppendToArchive(ArchivePathOf(path), header, toArchive);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -940,19 +941,30 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
         var temp = path + ".tmp";
         long written;
-        using (var fs = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
-        using (var w = new StreamWriter(fs, new UTF8Encoding(false)) { NewLine = "\n" })
+        try
         {
-            w.WriteLine(header);
-            for (var i = start; i < lines.Count; i++)
-                w.WriteLine(i == start && keptFirst is not null ? keptFirst : escaped[i]);
-            w.Flush();
-            // Lines were just moved out of this file: the replacement must be durable before it
-            // takes the old file's name, or a crash could leave neither copy of the kept half.
-            if (archived) fs.Flush(flushToDisk: true);
-            written = fs.Length;
+            using (var fs = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var w = new StreamWriter(fs, new UTF8Encoding(false)) { NewLine = "\n" })
+            {
+                w.WriteLine(header);
+                for (var i = start; i < lines.Count; i++)
+                    w.WriteLine(i == start && keptFirst is not null ? keptFirst : escaped[i]);
+                w.Flush();
+                // Lines were just moved out of this file: the replacement must be durable before it
+                // takes the old file's name, or a crash could leave neither copy of the kept half.
+                if (archived) fs.Flush(flushToDisk: true);
+                written = fs.Length;
+            }
+            SharedFile.Replace(temp, path);
         }
-        File.Move(temp, path, overwrite: true);
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The live file still holds every line it held; the lines just appended to the archive
+            // would now be in both. Take them back out, so archive + live stays every line once.
+            if (archiveLengthBefore >= 0) TruncateArchive(ArchivePathOf(path), archiveLengthBefore);
+            try { File.Delete(temp); } catch (Exception) { /* a leftover temp is swept at start-up */ }
+            throw;
+        }
         RestrictMode(path);
         TrackSize(path, written);
     }
@@ -964,10 +976,11 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// live file, which is only rewritten after this returns). A failure rolls the archive back to
     /// its length before this call — those lines are all still in the live file — and rethrows.
     /// </summary>
-    private static void AppendToArchive(string archivePath, string header, IReadOnlyList<string> escapedLines)
+    private static long AppendToArchive(string archivePath, string header, IReadOnlyList<string> escapedLines)
     {
         var created = !File.Exists(archivePath);
-        using var fs = new FileStream(archivePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+        using var fs = SharedFile.Retry(() => new FileStream(archivePath, FileMode.OpenOrCreate, FileAccess.ReadWrite,
+            FileShare.Read | FileShare.Delete));
         if (created) RestrictMode(archivePath);
         var original = fs.Length;
         try
@@ -986,12 +999,34 @@ internal sealed class TranscriptStore : IAsyncDisposable
                 w.Flush();
             }
             fs.Flush(flushToDisk: true);
+            return original;
         }
         catch
         {
             try { fs.SetLength(original); fs.Flush(flushToDisk: true); }
             catch { /* best effort; a duplicated run is the worst case, never a missing line */ }
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Cuts an archive back to <paramref name="length"/> after the live rewrite it was appended for failed
+    /// (or removes it, when this append created it). Best effort: if it fails too, a run of lines is in
+    /// both files — duplicated, never lost — which is what a crash between the two writes leaves as well.
+    /// </summary>
+    private static void TruncateArchive(string archivePath, long length)
+    {
+        try
+        {
+            if (length == 0) { SharedFile.Delete(archivePath); return; }
+            using var fs = SharedFile.Retry(() => new FileStream(archivePath, FileMode.Open, FileAccess.Write,
+                FileShare.Read | FileShare.Delete));
+            fs.SetLength(length);
+            fs.Flush(flushToDisk: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServerLog.Log($"Transcript archive rollback failed for {Path.GetFileName(archivePath)}: {ex.GetType().Name}");
         }
     }
 
@@ -1043,7 +1078,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     private static void DeleteIfPresent(string path)
     {
-        try { File.Delete(path); }
+        try { SharedFile.Delete(path); }
         catch (DirectoryNotFoundException) { }
         catch (FileNotFoundException) { }
     }

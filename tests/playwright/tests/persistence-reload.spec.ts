@@ -21,7 +21,7 @@ import {
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled, type PersistedDesktop } from '../fixtures/layout-signals';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { e2eTmpdir } from '../fixtures/temp';
 
 /**
  * Reload-survival of the persistence features, end to end.
@@ -416,7 +416,7 @@ test.describe('persistence across reload', () => {
     test.beforeEach(() => {
       // node:fs, not session commands: the session is LOCAL, so this is the same filesystem
       // without PowerShell quoting or path-scraping flake (the viewer.spec convention).
-      tempDir = mkdtempSync(join(tmpdir(), 'beagle-persist-'));
+      tempDir = mkdtempSync(join(e2eTmpdir(), 'beagle-persist-'));
       filePath = join(tempDir, 'draft-target.txt');
       writeFileSync(filePath, 'saved line one\n');
     });
@@ -578,7 +578,7 @@ test.describe('persistence across reload', () => {
     let filePath: string;
 
     test.beforeEach(() => {
-      tempDir = mkdtempSync(join(tmpdir(), 'beagle-persist-view-'));
+      tempDir = mkdtempSync(join(e2eTmpdir(), 'beagle-persist-view-'));
       filePath = join(tempDir, 'view-target.json');
       writeFileSync(filePath, JSON.stringify({ marker: 'viewer-persistence' }, null, 2));
     });

@@ -414,6 +414,12 @@ internal sealed class RepoIdentityCache(TimeProvider? time = null, Func<string?,
     private readonly Dictionary<string, (RepoIdentity Identity, DateTimeOffset ReadAt)> _entries = new(StringComparer.Ordinal);
     private readonly object _lock = new();
 
+    /// <summary>
+    /// Every identity read from disk (not a cache hit), with the directory it was read for: the
+    /// daemon's project registry records the repositories it sees from here.
+    /// </summary>
+    public Action<string, RepoIdentity>? Observed { get; set; }
+
     /// <summary>The identity of <paramref name="cwd"/>; read from disk when absent, stale, or <paramref name="refresh"/>.</summary>
     public RepoIdentity Get(string? cwd, bool refresh = false)
     {
@@ -429,6 +435,8 @@ internal sealed class RepoIdentityCache(TimeProvider? time = null, Func<string?,
 
         // The read is file I/O: never under the lock.
         var identity = _resolve(cwd);
+        try { Observed?.Invoke(cwd, identity); }
+        catch (Exception) { /* bookkeeping only: never fails the read it describes */ }
         lock (_lock)
         {
             if (_entries.Count >= MaxEntries && !_entries.ContainsKey(cwd)) _entries.Clear();

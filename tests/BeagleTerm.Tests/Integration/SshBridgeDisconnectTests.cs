@@ -27,6 +27,7 @@ namespace BeagleTerm.Tests.Integration;
 public class SshBridgeDisconnectTests : IAsyncLifetime
 {
     private const string SshAlias = "beagle-test-ssh";
+    private const int FixturePort = 2232;
 
     private readonly ITestOutputHelper _output;
     private WorkspaceTransportConfig? _config;
@@ -40,23 +41,13 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        _config = TransportConfig.Parse($"workspace://{SshAlias}") as WorkspaceTransportConfig;
-        if (_config is null)
-        {
-            _skipReason = $"Could not parse workspace://{SshAlias} — run tests/playwright/fixtures/ssh/setup.sh";
+        // Fast skip unless the alias resolves to the fixture and its port answers. The connect
+        // probe below still confirms a full bridge handshake.
+        _skipReason = SshFixture.Unavailable("workspace", SshAlias, FixturePort, out _config);
+        if (_skipReason is not null)
             return;
-        }
 
-        // Fast skip when the fixture isn't running (replaces the old Windows-only gate, which
-        // skipped on a WSL-native box even with the Docker fixtures up). The connect probe
-        // below still confirms a full bridge handshake.
-        if (!SshFixture.IsReachable(_config.Port))
-        {
-            _skipReason = $"SSH fixture not reachable on port {_config.Port} — run tests/playwright/fixtures/ssh/setup.sh";
-            return;
-        }
-
-        _output.WriteLine($"Resolved config: {_config.Hostname}:{_config.Port} user={_config.Username}");
+        _output.WriteLine($"Resolved config: {_config!.Hostname}:{_config.Port} user={_config.Username}");
 
         try
         {

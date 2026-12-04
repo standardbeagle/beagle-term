@@ -9,7 +9,6 @@
  */
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { resolve } from 'node:path';
 import type { Page } from '@playwright/test';
@@ -25,6 +24,7 @@ import {
   textarea,
   waitForSession,
 } from '../fixtures';
+import { e2eTmpdir } from '../fixtures/temp';
 
 // Not serial: each rule reports on its own, so a before/after run shows every rule's verdict
 // rather than the first failure and eleven skips.
@@ -363,7 +363,7 @@ test.describe('c. nothing the user did not start takes the keyboard', () => {
   test('an agent opens an editor and a viewer while the user types', async ({ localPage: page }) => {
     test.skip(!!cliUnavailable, cliUnavailable);
     const d1 = await activeDesktopId(page);
-    const file = path.join(os.tmpdir(), `focus-spec-${Date.now()}.txt`);
+    const file = path.join(e2eTmpdir(), `focus-spec-${Date.now()}.txt`);
     const original = 'one\ntwo\nthree\n';
     fs.writeFileSync(file, original);
     await textarea(page).click();
@@ -438,7 +438,7 @@ test.describe('c. nothing the user did not start takes the keyboard', () => {
 test.describe('d. overlays the user opens', () => {
   test('a viewer takes focus on open, and Esc returns it to the input it came from', async ({ localPage: page }) => {
     const d1 = await activeDesktopId(page);
-    const file = path.join(os.tmpdir(), `focus-view-${Date.now()}.txt`).replace(/\\/g, '/');
+    const file = path.join(e2eTmpdir(), `focus-view-${Date.now()}.txt`).replace(/\\/g, '/');
     fs.writeFileSync(file, 'viewer body\n');
     await textarea(page).fill(`/view ${file}`);
     await textarea(page).press('Enter');

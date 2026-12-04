@@ -79,6 +79,36 @@ Checks panel shows it; the daemon parses TRX, JUnit XML, vitest/jest JSON and es
 
 MCP: `check_report`. `--state running` starts a run; report again with `--id` to finish it.
 
+A tool that already knows its findings can pipe one JSON record - the `check_report` params, with
+`diagnostics` (`severity` error|warning|info) and `failedTests` (or `failed_tests`) - and read the reply,
+whose `id` finishes a running report. A missing `cwd` is the current directory; a refusal exits 1 and
+names the field:
+
+    mytool check --json | beaglectl check report --format beagle-json --file -
+    echo '{"kind":"lint","tool":"mytool","state":"failed","diagnostics":[{"file":"a.go","line":3,"severity":"error","message":"bad"}]}' \
+      | beaglectl check report --format beagle-json --file -
+
+### A repository's own config (`.beagleterm/*.kdl`)
+
+A repository can ship BeagleTerm config at its root in `.beagleterm/*.kdl`: `recognizer` entries,
+plus `panel` and `notify` sections that are stored for later. The host's daemon reads the config.
+**It applies only after the user presses Trust** on the notice it posts in the project's queue, and a
+changed byte asks again. You cannot trust a config for the user. Check what the daemon read, and any
+`file:line` errors, before you tell the user to trust it:
+
+    beaglectl project config                       # this repository: files, trust, errors, recognizers
+    beaglectl project config --repo ../kw --json
+    beaglectl project config --ask-again           # forget an Ignore so the user is asked again
+
+The same schema in `~/.beagleterm/config/*.kdl` is the user's own config and applies without a
+question. Recognizers are tried in a fixed order: trusted project, then user, then built-in. A
+`recognizer` maps an argv pattern (`match "kw" "check|verify"`) to a kind, a tool and a parser: a
+built-in family, `json-lines` with a field map, or `exec <adapter>`. An exec adapter reads the run's
+output on stdin and prints one `beagle-json` check record, the same record `check report --format
+beagle-json` takes. If the adapter fails, the run's `adapterError` says why.
+
+The schema is in docs/features/project-config.md.
+
 ## Activity states
 
 BeagleTerm shows each terminal as `needs-input` (blocked on the user), `working`, `idle` or

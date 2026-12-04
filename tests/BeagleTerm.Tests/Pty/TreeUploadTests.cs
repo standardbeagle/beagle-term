@@ -14,7 +14,7 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public sealed class TreeUploadTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagle-tree-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = Path.Combine(TestTemp.Root, "beagle-tree-" + Guid.NewGuid().ToString("N"));
 
     public TreeUploadTests() => Directory.CreateDirectory(_root);
     public void Dispose() { try { Directory.Delete(_root, recursive: true); } catch { } }

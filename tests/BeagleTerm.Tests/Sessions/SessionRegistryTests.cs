@@ -12,7 +12,7 @@ public class SessionRegistryTests : IDisposable
 
     public SessionRegistryTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), $"beagleterm-test-{Guid.NewGuid():N}");
+        _tempDir = Path.Combine(TestTemp.Root, $"beagleterm-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
         _filePath = Path.Combine(_tempDir, "sessions.kdl");
         _registry = new SessionRegistry(_filePath);

@@ -232,6 +232,19 @@ afterwards: the scrollback had already been truncated and the run was gone. `Sel
 <TestName> test-results/failures.jsonl` now answers "has this ever failed, and how often" — the
 question you cannot answer from a green run.
 
+**A run's temp files live under one root, removed when the run ends.** `run-tests.ps1` and
+`run-e2e.ps1` create `<temp>/beagle-run-<runId>/` (`scripts/run-temp.ps1`) with an `owner.json`
+(pid + process start ticks + machine, judged as `DeployLockOwner` judges a deploy lock) and delete
+it in a `finally`, pass or fail; each run first sweeps roots whose owner is provably gone, skipping
+anything still open (nothing is force-closed). Test code reaches it through `TestTemp.Root`
+(`BEAGLE_TEST_TEMP_ROOT`; a host started outside the wrapper makes its own
+`beagle-run-testhost-<pid>`) and specs through `e2eTmpdir()` (`BEAGLE_E2E_TEMP_ROOT`). **TEMP itself
+is never redirected**: socket paths, daemon discovery and beaglectl are derived from it, so a
+redirected TEMP sends a spec's beaglectl looking for the daemon inside the run root. A new temp
+file or directory in a test goes through those two, never `Path.GetTempPath()` / `tmpdir()`.
+Windows does not empty %TEMP% on its own; before this the unit suite left ~500 `beagle-test-*.db`
+files a day on a Windows box.
+
 **A hang is a named failure, never a silent run.** The full suite used to hang intermittently until
 tman's cap killed it at 15m, and that left NOTHING: the record is written after `dotnet` returns,
 tman kills only the pwsh wrapper, and the orphaned testhost ran on. Three layers now, innermost
@@ -977,6 +990,24 @@ repository is gone, and deleting layout state on a failed restore is what eroded
 Only kinds that can re-derive their own contents are persisted at all (`SELF_REFRESHING`):
 `gitDag`/`gitBlame` need arguments the binding does not carry, so they would come back permanently
 blank, which is worse than not restoring them.
+
+**Projects are the daemon's; a path nobody described is asked about.** Each host's daemon keeps a
+registry of the projects seen on it (`ProjectRegistry`, `projects.db` beside `desktops.db`,
+`project.*`; SPEC §6.4): git repositories from every identity it reads, non-git folders where
+something was opened (never home or a root). The window merges hosts by key — an origin merges, a
+folder (`folder:<host>|<path>`) is single-system — and shows Recent from it; pins are a flag on an
+entry. The Projects lens used to leave every restored tile, agent and task under "Unknown repository"
+unless some shell on that host had stood in the repository, because a tile's `startRepo` lives only in
+the page that spawned it and nothing ever asked; `projects.svelte.ts` now sends unresolved launch paths
+to the host's `project.identify`. Tests use a temp path or `new ProjectRegistry(null)`, never the
+real `projects.db`.
+
+**Each project has a notice queue, and it is the daemon's** (`NoticeStore`, `notices.db`, `notice.*`;
+SPEC §6.5). An agent posts with `beaglectl notice post` / `notice_post`; its token proves who it is and
+the notice records it; the project defaults to the caller's. `key` replaces, `category` and the
+reserved `routing` are for routing, `actions[]` are reported to the poster on a press. The window
+never runs a `command:` effect — it only opens `open-file:` in the viewer — and only a window may read,
+dismiss or press. An unread `action` notice is an Inbox "Needs you" row and raises attention.
 
 **Dropped files and folders go to the host by the transport's own means.** A drop on a directory
 listing (`ObjectTable`, the `Get-ChildItem` widget) or on the terminal sends `transfer:uploadTree`

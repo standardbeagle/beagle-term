@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
+  import { notices } from '$lib/stores/notices.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
@@ -100,6 +101,16 @@
       if (introLoaded) send('ui:pref:set', { key: PREF_KEY_INTRO, value: 'true' });
     }
   }
+
+  // A project's notice queue asked for (the Inbox's Read, a badge): it is shown in the Projects lens.
+  $effect(() => {
+    const seq = notices.panel?.seq;
+    if (seq === undefined) return;
+    untrack(() => {
+      if (collapsed) collapsed = false;
+      selectLens('projects');
+    });
+  });
 
   /** Ctrl+PageUp / Ctrl+PageDown anywhere in the rail (§5.1). */
   function stepLens(step: 1 | -1) {

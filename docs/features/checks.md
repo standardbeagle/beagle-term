@@ -72,6 +72,70 @@ Output parsers exist for:
 When a summary line is printed, the counts come from it. Otherwise they come from what was seen line by
 line.
 
+### Recognizers from config
+
+A tool the table does not know can be taught without changing the daemon. A `recognizer` entry in a
+KDL config maps an argv pattern to `{kind, tool, parser}`:
+
+```kdl
+recognizer "kw" {
+    match "kw" "check|build|diff|verify"
+    kind "test"
+    parser "exec" "kw" "beagle-check"
+}
+```
+
+With that entry, typing plain `kw check` lights up the Checks chip. The entry can live in two places:
+
+- **A repository's config**: `<repo>/.beagleterm/*.kdl`. It applies only after the user trusts it
+  (see [project-config.md](project-config.md)).
+- **The user's config**: `~/.beagleterm/config/*.kdl` on the host the terminal runs on, beside
+  `~/.beagleterm/plugins`. It is the user's own, so it applies without a question. Run
+  `BeagleTerm.SessionServer --paths` to see the directory (`tool config`).
+
+**Precedence is fixed:**
+
+1. a trusted project config;
+2. then the user's config;
+3. then the built-in table above.
+
+Within one config, files apply in name order and entries in file order. The first pattern that matches
+wins. A project can therefore change how `go test` is read in that repository, and the user's config can
+add a tool everywhere. Neither can be reached by an untrusted repository. `beaglectl project config`
+lists the recognizers in effect in this order.
+
+A recognizer names one of three parsers:
+
+- **A built-in family**, such as `"go"` or `"generic"`. These are the output parsers listed above.
+- **`json-lines`**: each output line that is a JSON object is read through a field map. A line with the
+  `test` field is a test outcome, and a line with `message` is a diagnostic.
+- **`exec <adapter>`**: the adapter reads the captured output and writes one check record. See the
+  next section.
+
+#### The exec adapter
+
+While the command runs, the chip shows what the generic `file:line` parser finds. When the command
+ends, the daemon runs the adapter and the adapter's record replaces those findings. The run's
+`source` is then `adapter`.
+
+| | |
+| --- | --- |
+| How it runs | As the daemon's user, on the terminal's host, from the configured argv array. **Never through a shell.** A program path with a separator (`./tools/kw-check`) is taken against the repository root, or the user's config directory for user config. A bare name is looked up on `PATH`. |
+| Working directory | The run's cwd. |
+| stdin | The command's output after secret redaction: the bytes the terminal's ring holds. Only the last 4 MB is passed. If nothing streamed, the end of the screen is passed. |
+| Environment | `BEAGLE_CHECK_EXIT_CODE`, `BEAGLE_CHECK_KIND`, `BEAGLE_CHECK_TOOL`, `BEAGLE_CHECK_ARGV` (a JSON array), `BEAGLE_CHECK_CWD`. |
+| stdout | One check record: exactly the `check.report` params, the same document `beaglectl check report --format beagle-json` reads. It is validated by the same function (`CheckRpcHandler.ValidateReport`) and read by the same reader (`ReadFindings`). |
+| Bounds | 30 s, after which the process tree is killed. At most 1 MB on stdout, after which it is killed. stderr is cut off at 16 KB. |
+| State | The record's `passed` or `failed` wins over the exit code. A cancelled run stays cancelled, and its adapter is not run. |
+
+If the adapter fails, the run keeps what its output said. That happens when it cannot start, exits
+non-zero, times out, writes too much, writes no JSON, or writes a record the validation refuses. The
+run's `adapterError` says why, for example `exited with code 3: no kw project here` or `wrote a record
+that was refused: diagnostics must be an array`. The daemon log names the recognizer.
+
+**An adapter runs only from trusted config.** An untrusted or declined project config contributes no
+recognizer at all, so its patterns do not match and its adapter never runs.
+
 ### Structured reports
 
 When the run ends, the daemon reads a report the run wrote, if it can find one, and merges it over what
@@ -153,7 +217,8 @@ A run has these fields:
 | `counts` | `errors`, `warnings`, `passed`, `failed`, `skipped`. |
 | `diagnostics` | Each has `file`, `line`, `col`, `severity`, `code`, `message`. |
 | `failedTests` | Each has `name`, `message`, `file`, `line`. |
-| `source` | `output`, `report` or `reported`. |
+| `source` | `output`, `report`, `reported` or `adapter`. |
+| `adapterError` | Why a config recognizer's exec adapter gave no record, or null. |
 | `truncated`, `recovered` | The flags described above. |
 
 The state is decided this way:
@@ -203,7 +268,16 @@ The state is decided this way:
 beaglectl check list [--repo <dir>] [--history] [--json]
 beaglectl check get <id> [--json]
 beaglectl check report --kind test --tool pytest --state failed --file report.xml
+mytool check --json | beaglectl check report --format beagle-json --file -
 ```
+
+`--format beagle-json` reads one check record, exactly the `check.report` params, from stdin (`--file -`)
+or a file, and prints the daemon's reply as JSON with the run's `id`. A record without `cwd` reports from
+the current directory. The daemon validates the record and names the field it refuses. It refuses a
+negative or non-integer count, a severity other than error, warning or info (or a known spelling such as
+`warn`), a diagnostic without a message, more than 5,000 diagnostics or failed tests, and params over
+1 MB. It keeps the first 200 diagnostics and 100 failed tests, marks the run truncated, and the counts
+include the rest.
 
 The MCP tools are `checks_get` (with `id`, or with `repo` and `history`) and `check_report`.
 

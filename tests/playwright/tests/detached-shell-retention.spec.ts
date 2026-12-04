@@ -11,6 +11,7 @@ import {
   e2eSessionDaemons,
 } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
+import { e2eTmpdir } from '../fixtures/temp';
 
 /**
  * An idle desktop shell outlives a GUI that is gone for longer than the abandonment sweep (B02).
@@ -64,7 +65,7 @@ test.describe('a detached idle shell across the abandonment sweep', () => {
     test.skip(PHASE !== 'setup', 'setup phase only');
     await closeAllSessions();
     const marker = `kept-${Math.random().toString(36).slice(2, 10)}`;
-    const dir = mkdtempSync(join(tmpdir(), 'beagle-retention-'));
+    const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-retention-'));
     const context = await browser.newContext();
     const page = await context.newPage();
     try {

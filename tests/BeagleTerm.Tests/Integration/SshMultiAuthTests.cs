@@ -22,6 +22,7 @@ namespace BeagleTerm.Tests.Integration;
 public class SshMultiAuthTests : IAsyncLifetime
 {
     private const string SshAlias = "beagle-test-ssh-multiauth";
+    private const int FixturePort = 2224;
 
     private readonly ITestOutputHelper _output;
     private WorkspaceTransportConfig? _config;
@@ -41,14 +42,11 @@ public class SshMultiAuthTests : IAsyncLifetime
             return;
         }
 
-        _config = TransportConfig.Parse($"workspace://{SshAlias}") as WorkspaceTransportConfig;
-        if (_config is null)
-        {
-            _skipReason = $"Could not parse workspace://{SshAlias} -- run tests/playwright/fixtures/ssh/setup.sh";
+        _skipReason = SshFixture.Unavailable("workspace", SshAlias, FixturePort, out _config);
+        if (_skipReason is not null)
             return;
-        }
 
-        _output.WriteLine($"Resolved config: {_config.Hostname}:{_config.Port} user={_config.Username}");
+        _output.WriteLine($"Resolved config: {_config!.Hostname}:{_config.Port} user={_config.Username}");
 
         try
         {
@@ -144,6 +142,7 @@ public class SshMultiAuthTests : IAsyncLifetime
 public class SshEcdsaAuthTests : IAsyncLifetime
 {
     private const string SshAlias = "beagle-test-ssh-ecdsa";
+    private const int FixturePort = 2227;
 
     private readonly ITestOutputHelper _output;
     private WorkspaceTransportConfig? _config;
@@ -163,14 +162,11 @@ public class SshEcdsaAuthTests : IAsyncLifetime
             return;
         }
 
-        _config = TransportConfig.Parse($"workspace://{SshAlias}") as WorkspaceTransportConfig;
-        if (_config is null)
-        {
-            _skipReason = $"Could not parse workspace://{SshAlias} -- run tests/playwright/fixtures/ssh/setup.sh";
+        _skipReason = SshFixture.Unavailable("workspace", SshAlias, FixturePort, out _config);
+        if (_skipReason is not null)
             return;
-        }
 
-        _output.WriteLine($"Resolved config: {_config.Hostname}:{_config.Port} user={_config.Username}");
+        _output.WriteLine($"Resolved config: {_config!.Hostname}:{_config.Port} user={_config.Username}");
 
         try
         {

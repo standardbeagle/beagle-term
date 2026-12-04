@@ -21,6 +21,7 @@ namespace BeagleTerm.Tests.Integration;
 public sealed class SshCancelledDeployTests
 {
     private const string SshAlias = "beagle-test-ssh";
+    private const int FixturePort = 2232;
     private readonly ITestOutputHelper _output;
 
     public SshCancelledDeployTests(ITestOutputHelper output) => _output = output;
@@ -37,8 +38,8 @@ public sealed class SshCancelledDeployTests
     public async Task ReleasingTheLock_EndsADeployWhoseChannelWasClosed()
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "SSH fixture tests require Windows (Docker runs in WSL)");
-        var config = TransportConfig.Parse($"workspace://{SshAlias}") as WorkspaceTransportConfig;
-        Skip.If(config is null, $"Could not parse workspace://{SshAlias} — run tests/playwright/fixtures/ssh/setup.sh");
+        var unavailable = SshFixture.Unavailable("workspace", SshAlias, FixturePort, out WorkspaceTransportConfig? config);
+        Skip.If(unavailable is not null, unavailable);
 
         using var connection = new WorkspaceConnection(config!);
         SshClient client;

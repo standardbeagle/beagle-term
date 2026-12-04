@@ -1,10 +1,10 @@
 import { mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, runCommand, closeDockedProcesses } from '../fixtures/index';
+import { e2eTmpdir } from '../fixtures/temp';
 
 /**
  * Two agents in the dock must be told apart at a glance, and hovering one must say what it is.
@@ -78,7 +78,7 @@ test('two agents on different projects read differently in the dock, and hoverin
   test.setTimeout(180_000);
   mkdirSync(SHOTS, { recursive: true });
 
-  const base = join(tmpdir(), `bt-dock-${randomUUID().slice(0, 8)}`);
+  const base = join(e2eTmpdir(), `bt-dock-${randomUUID().slice(0, 8)}`);
   await runScript(page, setupScript(base));
   await startAndDock(page, base, 'claude', join(base, 'alpha-proj'));
   await startAndDock(page, base, 'codex', join(base, 'beta-proj'));

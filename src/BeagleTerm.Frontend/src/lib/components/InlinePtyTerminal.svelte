@@ -1693,10 +1693,13 @@
     border-color: var(--accent-blue);
   }
 
+  /* Visible below (a marker under the rows is not cut off), clipped across: a record is drawn at the
+     width it ran at, and spilling sideways made the whole output scroll horizontally. */
   .inline-pty.exited {
     opacity: 0.8;
     min-height: 0;
-    overflow: visible;
+    overflow-x: clip;
+    overflow-y: visible;
   }
 
   .pty-container {
@@ -1723,7 +1726,10 @@
     inset: 0;
     margin: 0;
     padding: 0;
-    overflow: auto;
+    /* A record, not a scroller (as xterm's own scrollbar below): the block is sized to its rows, and
+       a scroller here nested a second pair of scrollbars inside the output's whenever the text was a
+       fraction wider than the block. The text stays whole for selection and copy. */
+    overflow: hidden;
     white-space: pre;
     tab-size: 8;
     user-select: text;

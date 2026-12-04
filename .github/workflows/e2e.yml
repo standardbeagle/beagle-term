@@ -33,6 +33,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A newer push to the same pull request or branch makes this run's result moot: cancel it rather
+  # than spend a Windows runner on it (merging five PRs used to queue fifteen Windows jobs, of which
+  # only the last three meant anything). A manual dispatch is its own group and is never cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # The gate. Basic local-command specs only (no WSL, no SSH, no Docker fixtures), on Windows AND
   # macOS, so macOS gets real coverage and a broken core fails in minutes instead of after the
@@ -60,12 +67,14 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      # macOS runs only while the repository is public: hosted macOS minutes are free for a public
+      # repository and billed for a private one, and the account's billing has refused them since
+      # 2026-11-23, so every run showed a red macOS check that meant nothing. The leg comes back
+      # by itself when the repository is public.
       matrix:
-        include:
-          - os: windows-latest
-            self_hosted: '["self-hosted", "Windows", "X64"]'
-          - os: macos-latest
-            self_hosted: '"macos-latest"'
+        include: ${{ fromJSON(github.event.repository.private
+          && '[{"os":"windows-latest","self_hosted":"[\"self-hosted\",\"Windows\",\"X64\"]"}]'
+          || '[{"os":"windows-latest","self_hosted":"[\"self-hosted\",\"Windows\",\"X64\"]"},{"os":"macos-latest","self_hosted":"\"macos-latest\""}]') }}
 
     steps:
       - uses: actions/checkout@v4

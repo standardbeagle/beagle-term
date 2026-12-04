@@ -31,7 +31,7 @@ internal sealed class CheckRecordFile(string path)
         string? Id, string? Kind, string? Tool, string? Command, List<string>? Argv, string? Cwd, string? RepoRoot,
         string? ProcessId, string? SessionManagerId, DateTime StartedAt, DateTime? EndedAt, string? State, int? ExitCode,
         int Errors, int Warnings, int Passed, int Failed, int Skipped, List<CheckDiagnostic>? Diagnostics,
-        List<CheckFailedTest>? FailedTests, string? Source, bool Truncated);
+        List<CheckFailedTest>? FailedTests, string? Source, bool Truncated, string? AdapterError = null);
 
     private readonly Lock _writeGate = new();
     private DiskSpaceGuard? _space;
@@ -45,7 +45,7 @@ internal sealed class CheckRecordFile(string path)
             var info = new FileInfo(path);
             if (!info.Exists) return [];
             if (info.Length > MaxBytes) { ServerLog.Log($"checks: {path} is over {MaxBytes} bytes; ignored"); return []; }
-            var doc = JsonSerializer.Deserialize<Doc>(File.ReadAllText(path), Json);
+            var doc = JsonSerializer.Deserialize<Doc>(SharedFile.ReadAllText(path), Json);
             // A record another build wrote in a shape this one does not know is not guessed at.
             if (doc is not null && doc.Version != Version) { ServerLog.Log($"checks: {path} is version {doc.Version}; ignored"); return []; }
             var runs = new List<CheckRun>();
@@ -67,6 +67,7 @@ internal sealed class CheckRecordFile(string path)
                     FailedTests = (e.FailedTests ?? []).Where(t => t is { Name: not null }).Take(CheckLimits.MaxFailedTests).ToList(),
                     Source = e.Source ?? CheckSources.Output,
                     Truncated = e.Truncated,
+                    AdapterError = CheckLimits.Clip(e.AdapterError, CheckLimits.MaxMessageChars),
                 });
             }
             return runs;
@@ -109,7 +110,7 @@ internal sealed class CheckRecordFile(string path)
                     fs.Write(bytes);
                     fs.Flush(flushToDisk: true);
                 }
-                File.Move(tmp, path, overwrite: true);
+                SharedFile.Replace(tmp, path);
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -125,5 +126,6 @@ internal sealed class CheckRecordFile(string path)
         r.Id, r.Kind, r.Tool, r.Command, r.Argv?.ToList(), r.Cwd, r.RepoRoot, r.ProcessId, r.SessionManagerId,
         r.StartedAt, r.EndedAt, r.State, r.ExitCode, r.Counts.Errors, r.Counts.Warnings, r.Counts.Passed, r.Counts.Failed,
         r.Counts.Skipped, r.Diagnostics.Take(MaxPersistedDiagnostics).ToList(), r.FailedTests.Take(MaxPersistedFailedTests).ToList(),
-        r.Source, r.Truncated || r.Diagnostics.Count > MaxPersistedDiagnostics || r.FailedTests.Count > MaxPersistedFailedTests);
+        r.Source, r.Truncated || r.Diagnostics.Count > MaxPersistedDiagnostics || r.FailedTests.Count > MaxPersistedFailedTests,
+        r.AdapterError);
 }
