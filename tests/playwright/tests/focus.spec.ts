@@ -189,6 +189,22 @@ async function installKeyLog(page: Page) {
       w.__keyLog.push(`${phase}${e.key}@${where}${e.defaultPrevented ? '!' : ''}${cur ? `[req${cur.auto ? ':auto' : ''}]` : ''}`);
     };
     window.addEventListener('keydown', (e) => note(e, ''));
+    const t0 = performance.now();
+    const at = () => Math.round(performance.now() - t0);
+    const input = () => document.querySelector('.desktop-content:not(.hidden) .command-input textarea') as HTMLTextAreaElement | null;
+    window.addEventListener('focusin', (e) => {
+      const t = e.target as HTMLElement;
+      const where = t.closest('.xterm') ? 'xterm' : t.closest('.command-input') ? 'input' : `${t.tagName}.${String(t.className).split(' ')[0]}`;
+      w.__keyLog.push(`{focus ${where} @${at()} input="${input()?.value ?? '-'}"}`);
+    }, true);
+    let last = input()?.value ?? '';
+    const sample = () => {
+      const v = input()?.value ?? '-';
+      if (v !== last) w.__keyLog.push(`{value "${v}" @${at()}}`);
+      last = v;
+      if (w.__keyLog.length < 400) setTimeout(sample, 20);
+    };
+    sample();
     // Capture on document runs after window's capture handlers: a swallowed key shows here as '!'.
     document.addEventListener('keydown', (e) => note(e, '^'), true);
   });
