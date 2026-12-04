@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 )
 
 // `beaglectl msg` — the processes of one session-server daemon listing and messaging each other
@@ -28,6 +29,11 @@ const msgUsage = `Usage:
       --typed       type it into the target's terminal instead of its mailbox (agent TUIs; refused unless
                     the target is idle or waiting on input)
       --interrupt   type it even while the target is busy      --no-enter   type without pressing Enter
+      --when-ready  typed, held by the session server until the target is idle or waiting on input (and
+                    the user has no unsent line there), then typed with its Enter confirmed (pressed again
+                    while the agent's input box still holds it). Answers "queued" at once when it has to wait;
+                    the outcome comes later as a message.typed event, and in your mailbox if it was not typed.
+      --timeout <d> --when-ready only: how long it may be held (30s, 10m, 2h; default 30m, at most 24h)
       --thread <t>  thread id                                   --json       the daemon's reply
       --no-ping     mailbox only: do not have the daemon type "you have mail" into the recipient when it
                     is an idle agent (it is told by default; see the beagleterm-messaging skill)
@@ -66,7 +72,17 @@ type msgDelivery struct {
 	WaitedForDraftMs int64 `json:"waitedForDraftMs,omitempty"`
 	// The draft window ran out with the line still unfinished: it was typed in anyway.
 	DraftExpired bool `json:"draftExpired,omitempty"`
+	// --when-ready: held by the daemon until the target is ready (reason "queued"), for at most TimeoutMs.
+	Queued    bool  `json:"queued,omitempty"`
+	TimeoutMs int64 `json:"timeoutMs,omitempty"`
+	// --when-ready, typed: how many Enters it took, and whether the input box let go of it (nil: no box to read).
+	EnterPresses int   `json:"enterPresses,omitempty"`
+	Submitted    *bool `json:"submitted,omitempty"`
+	WaitedMs     int64 `json:"waitedMs,omitempty"`
 }
+
+// accepted is a delivery that needs nothing more from the sender: delivered, or queued to be typed when ready.
+func (d msgDelivery) accepted() bool { return d.Delivered || d.Queued }
 
 type msgSendReply struct {
 	MessageID string        `json:"messageId"`
@@ -147,6 +163,21 @@ func sendMessage(c caller, params map[string]any) (*msgSendReply, error) {
 	return &reply, nil
 }
 
+// parseMsgTimeout reads --timeout: a duration (30s, 10m, 2h) or plain seconds; positive.
+func parseMsgTimeout(s string) (time.Duration, error) {
+	if secs, err := strconv.ParseFloat(s, 64); err == nil {
+		if secs <= 0 {
+			return 0, fmt.Errorf("invalid --timeout %q: must be positive", s)
+		}
+		return time.Duration(secs * float64(time.Second)), nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("invalid --timeout %q (use 30s, 10m, 2h)", s)
+	}
+	return d, nil
+}
+
 // msgRefusalText words a whole-request refusal from the daemon, with the candidates of an ambiguous name.
 func msgRefusalText(err error) string {
 	var rpc *RPCError
@@ -218,14 +249,27 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 	ok := true
 	for _, d := range r.Results {
 		if d.Delivered {
-			fmt.Fprintf(out, "%s -> %s (%s)%s\n", r.MessageID, d.Address, d.Mode, draftNote(d))
+			fmt.Fprintf(out, "%s -> %s (%s)%s%s\n", r.MessageID, d.Address, d.Mode, draftNote(d), submitNote(d))
+			continue
+		}
+		if d.Queued {
+			fmt.Fprintf(out, "%s -> %s queued: typed when it is idle or waiting on input (up to %s)\n",
+				r.MessageID, d.Address, time.Duration(d.TimeoutMs)*time.Millisecond)
 			continue
 		}
 		ok = false
 		detail := d.Reason
 		switch d.Reason {
 		case "busy":
-			detail = "busy (" + d.State + "); use --interrupt to type anyway, or send it to the mailbox"
+			detail = "busy (" + d.State + "); use --when-ready to have it typed when it is next ready, --interrupt to type anyway, or send it to the mailbox"
+		case "timed-out":
+			detail = "not idle or waiting on input in time (last " + d.State + ")"
+		case "draft-present":
+			detail = "the user had an unsent line in it the whole time"
+		case "not-submitted":
+			detail = fmt.Sprintf("typed, but still in its input box after %d Enter presses", d.EnterPresses)
+		case "queue-full":
+			detail = "too many messages already waiting for it; try later or use the mailbox"
 		case "no-terminal":
 			detail = "has no terminal to type into; send it to the mailbox"
 		case "held":
@@ -236,6 +280,19 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 		fmt.Fprintf(errOut, "%s -> %s refused: %s%s\n", r.MessageID, d.Address, detail, draftNote(d))
 	}
 	return ok
+}
+
+// submitNote says how a --when-ready message's Enter went.
+func submitNote(d msgDelivery) string {
+	switch {
+	case d.EnterPresses == 0:
+		return ""
+	case d.Submitted == nil:
+		return " [submitted unconfirmed: no input box to read]"
+	case d.EnterPresses > 1:
+		return fmt.Sprintf(" [submitted after %d Enter presses]", d.EnterPresses)
+	}
+	return ""
 }
 
 // draftNote says the daemon held a typed send for the user's unfinished line, and for how long.
@@ -305,10 +362,25 @@ func runMsg(c caller, sub string, args []string, asJSON bool, stdin func() (stri
 		from, rest := takeStringFlag(args, "--from")
 		thread, rest := takeStringFlag(rest, "--thread")
 		force, rest := takeStringFlag(rest, "--force")
+		timeoutArg, rest := takeStringFlag(rest, "--timeout")
 		typed, interrupt, noEnter := hasFlag(rest, "--typed"), hasFlag(rest, "--interrupt"), hasFlag(rest, "--no-enter")
-		noPing := hasFlag(rest, "--no-ping")
-		for _, f := range []string{"--typed", "--interrupt", "--no-enter", "--no-ping"} {
+		noPing, whenReady := hasFlag(rest, "--no-ping"), hasFlag(rest, "--when-ready")
+		for _, f := range []string{"--typed", "--interrupt", "--no-enter", "--no-ping", "--when-ready"} {
 			rest = dropFlag(rest, f)
+		}
+		if whenReady && interrupt {
+			return fail("--when-ready waits for the target to be ready; --interrupt types now: pick one")
+		}
+		if timeoutArg != "" && !whenReady {
+			return fail("--timeout is for --when-ready")
+		}
+		var timeoutMs int64
+		if timeoutArg != "" {
+			d, err := parseMsgTimeout(timeoutArg)
+			if err != nil {
+				return fail("%v", err)
+			}
+			timeoutMs = d.Milliseconds()
 		}
 		if len(rest) < 2 {
 			return fail("usage: beaglectl msg %s <%s> <text…>", sub, map[bool]string{true: "messageId", false: "to"}[sub == "reply"])
@@ -338,8 +410,14 @@ func runMsg(c caller, sub string, args []string, asJSON bool, stdin func() (stri
 		if noPing {
 			params["noPing"] = true
 		}
-		if typed || interrupt || noEnter {
+		if typed || interrupt || noEnter || whenReady {
 			params["mode"] = "typed"
+			if whenReady {
+				params["whenReady"] = true
+				if timeoutMs > 0 {
+					params["timeoutMs"] = timeoutMs
+				}
+			}
 			if interrupt {
 				params["interrupt"] = true
 			}
@@ -355,7 +433,7 @@ func runMsg(c caller, sub string, args []string, asJSON bool, stdin func() (stri
 			b, _ := json.Marshal(reply)
 			emit(b)
 			for _, d := range reply.Results {
-				if !d.Delivered {
+				if !d.accepted() {
 					return 1
 				}
 			}

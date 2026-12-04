@@ -88,6 +88,9 @@ internal sealed class UserDraft
     /// <summary>How many characters the user's unfinished line holds (0: none). Test seam.</summary>
     internal int Length { get { lock (_lock) return _count; } }
 
+    /// <summary>Completes at the next change to the draft (a key of the user's, or an Enter / Ctrl-C / Ctrl-U from anyone).</summary>
+    internal Task NextChange() { lock (_lock) return _changed.Task; }
+
     /// <summary>Whether a draft is open now, within <paramref name="window"/> of the user's last key.</summary>
     public bool IsOpen(TimeSpan window)
     {

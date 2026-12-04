@@ -70,9 +70,9 @@ Returns `{processes: [row], daemonInstanceId}`. Each row has:
   right now.
 - `unread`: the number of messages waiting in its mailbox
 
-### `msg.send {to?, text, mode?, from?, replyTo?, thread?, interrupt?, submit?, force?, retryOf?, noPing?}`
+### `msg.send {to?, text, mode?, from?, replyTo?, thread?, interrupt?, submit?, force?, retryOf?, noPing?, whenReady?, timeoutMs?}`
 
-Returns `{messageId, thread, from, results: [{address, processId, delivered, mode, reason?, state?, holderClientId?, waitedForDraftMs?, draftExpired?}]}`.
+Returns `{messageId, thread, from, results: [{address, processId, delivered, mode, reason?, state?, holderClientId?, waitedForDraftMs?, draftExpired?, queued?, timeoutMs?, enterPresses?, submitted?, waitedMs?}]}`.
 
 `waitedForDraftMs` is present when a typed delivery waited for the user's unfinished line (see
 "Draft wait" below); `draftExpired: true` says the draft window ran out and the line was typed in
@@ -87,6 +87,9 @@ after the user's unsent text.
 - `thread`: an explicit thread id. It defaults to the replied-to message's thread, else to the new
   message's own id.
 - `noPing`: `true` keeps a mailbox message from triggering the idle ping (below). Default: it pings.
+- `whenReady`: `true` with `mode: "typed"` holds the line in the daemon until the target is ready, then
+  types it ("Typed when ready" below). `timeoutMs` bounds the hold: default 30 minutes, at most 24 hours.
+  Not with `interrupt` (`bad-mode`); a `timeoutMs` that is not a positive number is `bad-timeout`.
 - `retryOf`: a message id this same client sent earlier. The retry reuses that message's id and thread.
   This is how the CLI re-sends to recipients that refused on ownership without minting a second id.
 
@@ -103,6 +106,11 @@ Refusals for one recipient appear in `results[].reason` and do not fail the requ
 | `busy` | `typed` mode, and the target is `working` or `unknown` (`state` says which), with no `interrupt` — also after a draft wait, when the user's own Enter started something |
 | `held` | `typed` mode, and another client holds the terminal (`holderClientId`) |
 | `exited` | the target exited during delivery |
+| `queued` | `whenReady`, and the target was not ready: held, with `queued: true`, `state` and `timeoutMs`. Not a refusal |
+| `queue-full` | `whenReady`, and 16 messages already wait for that target (256 across the daemon) |
+| `timed-out` | `whenReady`: the target was not `idle` or `needs-input` within `timeoutMs` |
+| `draft-present` | `whenReady`: the target was ready, but the user had an unsent line in it until `timeoutMs` ran out |
+| `not-submitted` | `whenReady`: typed, but the agent's input box still held the line after every Enter (`enterPresses`) |
 
 ### `msg.recv {as, max?, waitMs?, peek?}`
 
@@ -189,6 +197,37 @@ command.
   off, at most 600. It is read once at daemon start (`ProcessRpcHandler.DraftWait`).
 - Mailbox delivery and exit reports (`DeliverExitReport`) never type, so they never wait. The idle
   ping (below) does type, and waits like a typed send — but never goes in over an unsent line.
+
+### Typed when ready (`whenReady`, `beaglectl msg send --typed --when-ready`)
+
+A plain typed send is refused `busy` while the target works, which leaves the sender to poll and retry.
+With `whenReady` the daemon holds the line instead and types it when the target is next ready. It is the
+"wait until ready" mode of the input writer (`InputPolicy.TypedMessageWhenReady`), not a second path:
+
+- **Ready** is the typed gate (`idle` or `needs-input`) and no unsent text of the user's in the terminal.
+  Unlike a plain typed send, it never goes in after a walked-away draft: an unsent line keeps it waiting.
+- **The wait is the daemon's.** It wakes on the target's activity changes (every classifier verdict feeds
+  `ManagedProcess.NextActivityChange`; the activity tick asks for one each second) and on its draft's, and
+  looks again each second besides. Nothing polls the screen from the client. The request is answered at
+  once — with the outcome when it is decided straight away (ready now, or refused), else with
+  `reason: "queued"` — and the wait does not end when the sender disconnects.
+- **Every guard runs again when it is typed**: the holder rule (the sender's token re-proven, so a sender
+  that has exited is related to nothing), the user's Allow for a window-held terminal (asked then, not
+  when queued), the draft. A holder that refuses without `force` refuses at once, as it would later.
+- **Its Enter is confirmed.** The line goes in, then Enter on its own 150 ms later (an agent CLI takes a
+  line and Enter in one burst as a paste, and the Enter becomes a newline in its box). After 1.5 s the
+  daemon reads the agent's input box (`ActivityClassifier.InputBoxText`: the rows between the last two
+  horizontal rules). Still holding the line (or a `[Pasted text` placeholder): Enter again, up to 3 more
+  times, then `not-submitted`. Empty, or the agent's busy marker up: `submitted: true`. No box on screen
+  (a shell, a question dialog): typed, `submitted` absent — and no further Enter, since an Enter into
+  something the daemon cannot read may answer a question.
+- **Bounded, and never silent.** `timeoutMs` (default 30 min, at most 24 h), 16 held per target, 256 per
+  daemon (`queue-full`). Messages to one target are typed in the order sent, one at a time. Every held
+  message ends in exactly one `message.typed` event (`docs/features/events.md`) with its outcome:
+  `typed`, `not-submitted`, `timed-out`, `exited`, `draft-present`, `held`, `user-held`, `user-declined`,
+  `user-no-answer`, `no-terminal`. When the sender was answered `queued` and the outcome is anything but
+  `typed`, the sender's terminal also gets a note in its mailbox from `beagleterm`, which the idle ping
+  announces. A held message lives in the daemon's memory, like a mailbox, and does not survive its restart.
 
 Mailbox delivery reaches anything that runs `beaglectl`. Typed delivery reaches anything that reads its
 own terminal. An agent idle at its prompt reads nothing until something types into it, so the daemon
@@ -283,6 +322,7 @@ same way and ends its own end-with-parent children.
 |---|---|
 | mailbox message text | 16 384 chars |
 | typed text | 4 096 chars after sanitising |
+| `whenReady` messages held | 16 per target, 256 per daemon (`queue-full`); each at most 24 h |
 | messages per mailbox | 256 (`mailbox-full`) |
 | mailboxes | 1 024 |
 | total text held | 4 Mi chars (`store-full`) |

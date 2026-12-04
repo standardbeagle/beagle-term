@@ -18,14 +18,40 @@ reconnecting. It does not survive a restart of the session server: mailboxes liv
 - **Typed** (`--typed`, `mode: "typed"`) types one line `[from %3 lead | m12] text` into the
   recipient's terminal and presses Enter. Use it only for a program that reads nothing but its own
   screen (an idle agent is already told it has mail: see the idle ping below). It is refused unless
-  the target is idle or waiting on input (`--interrupt` overrides), and for pipes processes that
-  have no terminal.
+  the target is idle or waiting on input (`--interrupt` overrides; `--when-ready` waits for it, see
+  below), and for pipes processes that have no terminal.
 - **Typed waits for the user's draft.** If the user is halfway through typing in that terminal,
   the send is held (even with `--interrupt`) until they press Enter or clear the line, or until a
   minute has passed since their last key. Then it goes in after their unsent text. `msg send`
   prints `[held 4.2s for the user's unfinished line]`; the result says `waitedForDraftMs` (and
   `draftExpired` when the minute ran out). It is not an error and not a hang: just wait for the
   call. `term send --enter` and `tmux send-keys … Enter` from an agent wait the same way.
+
+## Typed when ready: `--when-ready`
+
+`--typed` alone is refused (`busy`) while the target is working. Add `--when-ready` (MCP:
+`when_ready: true`) and the session server holds the line instead, then types it when the target is
+next idle or waiting on input and the user has no unsent line there:
+
+    beaglectl msg send %2 "rebase onto main when you're done" --typed --when-ready
+    beaglectl msg send %2 "status?" --when-ready --timeout 10m   # --when-ready implies --typed
+
+- If the target is ready now it is typed now, and the result is the usual delivered one. Otherwise
+  the answer is immediate: `queued` (`"queued": true`, `"reason": "queued"`). You do not have to stay
+  connected; the server types it later.
+- Its Enter is confirmed: the line goes in, Enter follows on its own, and while the agent's input box
+  still shows the line Enter is pressed again (up to 3 more times). The result says `enterPresses`
+  and `submitted` (absent when there was no input box to read, e.g. a shell).
+- Every typed rule is checked again at the moment it is typed: who holds the terminal, the user's
+  Allow (`--force user` asks them then), the user's own unsent line.
+- It is bounded: `--timeout` (default 30m, at most 24h; MCP `timeout_seconds`), 16 waiting per target
+  (`queue-full`). Messages to one target are typed in the order you sent them.
+- The outcome is never silent. Every held message ends in one `message.typed` event (watch it with
+  `beaglectl events watch --type message.typed`), and if it was not typed you get a note in your own
+  mailbox from `beagleterm` saying why: `timed-out`, `exited` (the target ended first),
+  `draft-present` (the user's unsent line was there the whole time), `not-submitted` (typed, but it
+  stayed in the input box), `held`, `user-held`, `user-declined`, `user-no-answer`, `no-terminal`.
+- It lives in the session server's memory, like a mailbox: a restart of the server drops it.
 
 ## The idle ping: "[beagleterm] N unread messages"
 
@@ -53,6 +79,7 @@ So you do not need `--typed "check your mailbox"` to wake an idle agent: a mailb
     beaglectl msg list                      # who you can message: address, window, state, typed?, unread
     beaglectl msg send %2 "review src/x.go" # to a pane; @1 = every pane in window @1 but you; * = everyone
     beaglectl msg send %2 "check your mailbox" --typed   # --interrupt, --force <clientId|user>
+    beaglectl msg send %2 "next task: ..." --typed --when-ready   # type it when %2 is next ready
     beaglectl msg send %2 "fyi, no rush" --no-ping       # mailbox, without the idle ping
     beaglectl msg recv --wait 300           # read and remove; waits for the first message (124 on timeout)
     beaglectl msg peek                      # read without removing, then:
@@ -87,7 +114,7 @@ whoever holds it. Anything else that another client holds is refused, never retr
 ## As MCP tools
 
     process_list     # processes you can message, with their activity state
-    message_send     # mailbox by default; mode "typed" to type into a terminal
+    message_send     # mailbox by default; mode "typed" to type into a terminal; when_ready to hold it until ready
     message_read     # your mailbox; wait_seconds to wait, peek to keep
     message_ack      # mark peeked messages handled
 

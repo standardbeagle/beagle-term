@@ -567,6 +567,43 @@ internal static class ActivityClassifier
     /// <summary>Claude Code's line under a finished turn: "✻ Cooked for 2m 51s", "※ recap: …".</summary>
     private static readonly Regex TurnFooter = R(@"^[✻✽✶✳✢·※]\s");
 
+    /// <summary>The most rows an input box may span before two rules are taken for something else.</summary>
+    internal const int MaxInputBoxRows = 24;
+
+    /// <summary>A prompt glyph at the start of an input box's first row.</summary>
+    private static readonly Regex InputBoxPrompt = R(@"^[❯>›▌]\s?");
+
+    /// <summary>
+    /// The text in an agent CLI's input box: the rows between the last two horizontal rules (the box's top
+    /// and bottom edges — Claude Code draws <c>────</c> / <c>❯ text</c> / <c>────</c> with its footer below),
+    /// side borders and the prompt glyph removed, rows joined by newlines. Empty for an empty box; null when
+    /// the screen shows no box (fewer than two rules, or more than <see cref="MaxInputBoxRows"/> rows between
+    /// them). What a typed message's Enter is confirmed by: a box that still holds the message was not
+    /// submitted.
+    /// </summary>
+    internal static string? InputBoxText(string? screenTail)
+    {
+        if (string.IsNullOrEmpty(screenTail)) return null;
+        try { return InputBoxOf(screenTail.Split('\n')); }
+        catch (RegexMatchTimeoutException) { return null; }
+    }
+
+    private static string? InputBoxOf(string[] lines)
+    {
+        var bottom = LastIndex(lines, l => RuleLine.IsMatch(l));
+        if (bottom <= 0) return null;
+        var top = LastIndex(lines[..bottom], l => RuleLine.IsMatch(l));
+        if (top < 0 || bottom - top - 1 > MaxInputBoxRows) return null;
+        var rows = new List<string>(bottom - top - 1);
+        for (var i = top + 1; i < bottom; i++)
+        {
+            var row = lines[i].Trim().Trim('│', '|').Trim();
+            if (rows.Count == 0) row = InputBoxPrompt.Replace(row, "", 1);
+            rows.Add(row);
+        }
+        return string.Join('\n', rows).Trim();
+    }
+
     private static int LastIndex(string[] lines, Func<string, bool> predicate)
     {
         for (var i = lines.Length - 1; i >= 0; i--)

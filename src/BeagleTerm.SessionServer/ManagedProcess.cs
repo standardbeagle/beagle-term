@@ -129,7 +129,34 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private ActivityClassifier.Verdict Handed(ActivityClassifier.Verdict verdict)
     {
         Volatile.Write(ref _awaitingAnswer, verdict.State == ActivityClassifier.NeedsInput ? 1 : 0);
+        if (Interlocked.Exchange(ref _handedState, verdict.State) != verdict.State) SignalActivityChange();
         return verdict;
+    }
+
+    // The state last handed out, and the signal a writer waiting for this terminal to be ready parks on
+    // (TerminalInputWriter's "when ready" mode). Every verdict passes Handed, and the activity tick asks
+    // for one each second, so a change of state wakes the waiter within a tick without it reading the
+    // screen itself; an explicit report and the exit wake it at once.
+    private string? _handedState;
+    private TaskCompletionSource _activityChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes at this process's next change of activity state (or report, or exit).</summary>
+    internal Task NextActivityChange() => Volatile.Read(ref _activityChanged).Task;
+
+    private void SignalActivityChange() =>
+        Interlocked.Exchange(ref _activityChanged, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+            .TrySetResult();
+
+    /// <summary>
+    /// The text in this agent's input box — the rows between the last two horizontal rules, prompt glyph
+    /// removed (<see cref="ActivityClassifier.InputBoxText"/>) — or null when it is not a recognised agent or
+    /// no box is on screen. What "did the Enter submit it" is judged by.
+    /// </summary>
+    internal string? InputBoxText()
+    {
+        if (!_pump.HasScreen || DetectedAgent is null) return null;
+        var (tail, _) = _pump.TryScreenTailAndCursor(ActivityClassifier.ScreenLinesRead, ActivityClassifier.ScreenCharsRead);
+        return ActivityClassifier.InputBoxText(tail);
     }
 
     /// <summary>Read loop: output arrived; if it may be an answer, ask for a tick now.</summary>
@@ -232,6 +259,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal void ReportActivity(string state, string? evidence, DateTime now)
     {
         lock (_activityLock) _reported = (state, evidence, now);
+        SignalActivityChange();
     }
 
     /// <summary>When this process last wrote anything, or null if never.</summary>
@@ -1191,6 +1219,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var readEnded = _exit.OnExitEvent(e.ExitCode);
         Model.ExitCode = e.ExitCode;
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
+        SignalActivityChange();
         _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
 
         // The read loop already ended without a code, so it reported nothing and never will.
@@ -1201,6 +1230,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void ReportExitOnce(int exitCode)
     {
         if (!_exit.TryClaimReport()) return;
+        SignalActivityChange();
         // The terminal ended while the daemon still held it: nothing is left to resume. A disposal
         // (daemon shutdown) never gets here with _disposed clear, so it keeps the record.
         if (Volatile.Read(ref _disposed) == 0) _resume?.Forget();

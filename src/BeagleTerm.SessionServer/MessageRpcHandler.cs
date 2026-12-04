@@ -195,9 +195,15 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         sentAt = m.SentAt.ToString("O"),
     };
 
+    /// <param name="Queued">When-ready: held in the daemon, to be typed when the target is ready (reason <c>queued</c>).</param>
+    /// <param name="TimeoutMs">When-ready and queued: how long it will be held at most.</param>
+    /// <param name="EnterPresses">When-ready and typed: how many Enters it took.</param>
+    /// <param name="Submitted">When-ready and typed: the input box let go of it (null: no box to read).</param>
+    /// <param name="WaitedMs">When-ready: how long it was held before the outcome.</param>
     internal sealed record Delivery(string Address, string ProcessId, bool Delivered, string Mode,
         string? Reason = null, string? State = null, string? HolderClientId = null,
-        long? WaitedForDraftMs = null, bool? DraftExpired = null);
+        long? WaitedForDraftMs = null, bool? DraftExpired = null,
+        bool? Queued = null, long? TimeoutMs = null, int? EnterPresses = null, bool? Submitted = null, long? WaitedMs = null);
 
     // ---- msg.directory ------------------------------------------------------------------------
 
@@ -349,6 +355,27 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
 
         var interrupt = request.GetParam("interrupt") is { ValueKind: JsonValueKind.True };
         var submit = request.GetParam("submit") is not { ValueKind: JsonValueKind.False };
+        TimeSpan? whenReady = null;
+        if (request.GetParam("whenReady") is { ValueKind: JsonValueKind.True })
+        {
+            if (mode != "typed" || interrupt)
+            {
+                await RefuseAsync(client, request, new("'whenReady' is for a typed message, and cannot be combined with 'interrupt'",
+                    new { reason = "bad-mode" }), ct);
+                return;
+            }
+            var timeoutEl = request.GetParam("timeoutMs");
+            if (timeoutEl is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) }
+                && !(timeoutEl is { ValueKind: JsonValueKind.Number } t && t.TryGetInt64(out var ms) && ms > 0))
+            {
+                await RefuseAsync(client, request, new("'timeoutMs' must be a positive number of milliseconds",
+                    new { reason = "bad-timeout", maxMs = (long)InputPolicy.MaxReadyWait.TotalMilliseconds }), ct);
+                return;
+            }
+            whenReady = timeoutEl is { ValueKind: JsonValueKind.Number } n && n.GetInt64() is var asked
+                ? TimeSpan.FromMilliseconds(Math.Min(asked, (long)InputPolicy.MaxReadyWait.TotalMilliseconds))
+                : InputPolicy.DefaultReadyWait;
+        }
         var forced = ForcedHolders(request);
         // The sender's say on the idle ping (MailboxPing): noPing leaves the message for a reader that asks.
         var ping = request.GetParam("noPing") is not { ValueKind: JsonValueKind.True };
@@ -357,9 +384,10 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         foreach (var peer in peers)
         {
             var message = new ProcessMailboxes.Message(id, thread, replyTo, sender, peer.Address, peer.Id, text, mode, now, ping);
-            var delivery = mode == "typed"
-                ? await DeliverTypedAsync(peer, message, typedText!, client, request, senderPeer, interrupt, submit, forced, ct)
-                : DeliverMailbox(peer, message);
+            var delivery = mode != "typed" ? DeliverMailbox(peer, message)
+                : whenReady is { } timeout
+                    ? await DeliverWhenReadyAsync(peer, message, typedText!, client, request, senderPeer, submit, forced, timeout)
+                    : await DeliverTypedAsync(peer, message, typedText!, client, request, senderPeer, interrupt, submit, forced, ct);
             results.Add(delivery);
             if (delivery.Delivered)
             {
@@ -406,7 +434,16 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
     private static Delivery DeliveryOf(Peer peer, string mode, InputOutcome o)
     {
         long? waitedMs = o.Draft.Held ? (long)o.Draft.Waited.TotalMilliseconds : null;
-        if (o.Written)
+        var delivery = DeliveryOf(peer, mode, o, waitedMs);
+        // The when-ready mode's own facts: how long it was held, and what its Enter did.
+        if (o.Queued) delivery = delivery with { WaitedMs = (long)o.WaitedForReady.TotalMilliseconds };
+        if (o.EnterPresses > 0) delivery = delivery with { EnterPresses = o.EnterPresses, Submitted = o.Submitted };
+        return delivery;
+    }
+
+    private static Delivery DeliveryOf(Peer peer, string mode, InputOutcome o, long? waitedMs)
+    {
+        if (o.Written && o.Reason != InputOutcome.NotSubmitted)
             return new(peer.Address, peer.Id, true, mode, State: o.State, WaitedForDraftMs: waitedMs,
                 DraftExpired: o.Draft.Expired ? true : null);
         return o.Reason switch
@@ -415,8 +452,161 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
             InputOutcome.Busy => new(peer.Address, peer.Id, false, mode, "busy", o.State, WaitedForDraftMs: waitedMs),
             InputOutcome.Held => new(peer.Address, peer.Id, false, mode, "held", o.State, o.HolderClientId),
             InputOutcome.UserHeld or "user-declined" or "user-no-answer" => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),
+            InputOutcome.TimedOut or InputOutcome.DraftPresent or InputOutcome.NotSubmitted =>
+                new(peer.Address, peer.Id, false, mode, o.Reason, o.State, WaitedForDraftMs: waitedMs),
             _ => new(peer.Address, peer.Id, false, mode, "exited", WaitedForDraftMs: waitedMs),
         };
+    }
+
+    // ---- typed when ready ---------------------------------------------------------------------
+
+    /// <summary>When-ready messages held for one target at once; the next is refused (<c>queue-full</c>).</summary>
+    internal const int MaxWhenReadyPerTarget = 16;
+    /// <summary>When-ready messages held across the daemon at once.</summary>
+    internal const int MaxWhenReadyTotal = 256;
+
+    /// <summary>A when-ready typed message's last word: on the event stream, and to a sender terminal that was told "queued".</summary>
+    [Events.DaemonEventType]
+    internal const string TypedEventType = "message.typed";
+
+    private readonly object _whenReadyLock = new();
+    // Per target: the last when-ready delivery started (each waits for the one before: two messages that
+    // became ready at the same moment must not be typed into one another), and how many are held.
+    private readonly Dictionary<string, (string MessageId, Task Run)> _whenReadyTail = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _whenReadyHeld = new(StringComparer.Ordinal);
+    private int _whenReadyTotal;
+
+    /// <summary>Test seam: the last when-ready delivery started for a process, or a finished task.</summary>
+    internal Task WhenReadySettled(string processId)
+    {
+        lock (_whenReadyLock) return _whenReadyTail.TryGetValue(processId, out var t) ? t.Run : Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// A typed message held by the daemon until the target is ready (<see cref="InputPolicy.TypedMessageWhenReady"/>).
+    /// Answers with the outcome when it is decided at once (typed now, or refused), and with <c>queued</c> the
+    /// moment it has to wait. The wait belongs to the daemon, not to this request: it is not cancelled when
+    /// the sender disconnects, and its outcome is told later — a <see cref="TypedEventType"/> event every time,
+    /// and a note in the sender terminal's mailbox when it was not typed.
+    /// </summary>
+    private async Task<Delivery> DeliverWhenReadyAsync(Peer peer, ProcessMailboxes.Message message, string sanitized,
+        ServerClient client, JsonRpcRequest request, Peer? senderPeer, bool submit, HashSet<string> forced, TimeSpan timeout)
+    {
+        var caller = new InputCaller(client, request, senderPeer?.Id, forced, new OwnershipGuard.Subject(peer.Id, peer.Name));
+        // The reply: the outcome, or "queued" — whichever is decided first, once (RunWhenReadyAsync).
+        var reply = new TaskCompletionSource<Delivery>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Delivery Queued(string? state) => new(peer.Address, peer.Id, false, "typed", "queued", state,
+            Queued: true, TimeoutMs: (long)timeout.TotalMilliseconds);
+        Task previous;
+        lock (_whenReadyLock)
+        {
+            var held = _whenReadyHeld.GetValueOrDefault(peer.Id);
+            if (held >= MaxWhenReadyPerTarget || _whenReadyTotal >= MaxWhenReadyTotal)
+                return new(peer.Address, peer.Id, false, "typed", "queue-full");
+            _whenReadyHeld[peer.Id] = held + 1;
+            _whenReadyTotal++;
+            previous = _whenReadyTail.TryGetValue(peer.Id, out var tail) ? tail.Run : Task.CompletedTask;
+            var run = Task.Run(() => RunWhenReadyAsync(previous, peer, message, sanitized, caller, senderPeer, submit, timeout,
+                state => reply.TrySetResult(Queued(state)), reply));
+            if (!run.IsCompleted) _whenReadyTail[peer.Id] = (message.Id, run);
+        }
+        // Behind another message for the same terminal: queued already.
+        if (!previous.IsCompleted) reply.TrySetResult(Queued(peer.Process.CurrentActivity(DateTime.UtcNow)?.State));
+        return await reply.Task.ConfigureAwait(false);
+    }
+
+    private async Task RunWhenReadyAsync(Task previous, Peer peer, ProcessMailboxes.Message message, string sanitized,
+        InputCaller caller, Peer? senderPeer, bool submit, TimeSpan timeout, Action<string?> queued,
+        TaskCompletionSource<Delivery> reply)
+    {
+        var input = _processes.Input;
+        var start = input.Time.GetTimestamp();
+        InputOutcome outcome;
+        try
+        {
+            try { await previous.ConfigureAwait(false); }
+            catch { /* the previous message's outcome is its own */ }
+            var left = timeout - input.Time.GetElapsedTime(start);
+            outcome = left <= TimeSpan.Zero
+                ? InputOutcome.Refused(InputOutcome.TimedOut)
+                : await input.WriteAsync(peer.Process, InputPayload.Line(TypedLine(message, sanitized), submit),
+                    InputPolicy.TypedMessageWhenReady(left), caller, CancellationToken.None, queued).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"msg.whenReady: {message.Id} -> {peer.Address} failed: {ex.GetType().Name}");
+            outcome = InputOutcome.Refused(InputOutcome.Failed);
+        }
+
+        try { Report(); }
+        finally
+        {
+            // Never leave the sender's request without an answer.
+            reply.TrySetResult(new(peer.Address, peer.Id, false, "typed", "failed"));
+            lock (_whenReadyLock)
+            {
+                if (_whenReadyHeld.TryGetValue(peer.Id, out var held))
+                {
+                    if (held <= 1) _whenReadyHeld.Remove(peer.Id);
+                    else _whenReadyHeld[peer.Id] = held - 1;
+                }
+                _whenReadyTotal--;
+                if (_whenReadyTail.TryGetValue(peer.Id, out var tail) && tail.MessageId == message.Id) _whenReadyTail.Remove(peer.Id);
+            }
+        }
+
+        void Report()
+        {
+            var waited = input.Time.GetElapsedTime(start);
+            var delivery = DeliveryOf(peer, "typed", outcome) with { WaitedMs = (long)waited.TotalMilliseconds };
+            // Exactly one of: the sender's reply carries this outcome, or it already said "queued" and the
+            // outcome is told here.
+            var wasQueued = !reply.TrySetResult(delivery);
+            var said = delivery.Delivered ? "typed" : delivery.Reason ?? "failed";
+            Bus?.Emit(TypedEventType, new Events.EventSubject(ProcessId: peer.Id, PaneId: peer.PaneId), new
+            {
+                messageId = message.Id,
+                from = message.From.Address,
+                outcome = said,
+                state = delivery.State,
+                queued = wasQueued,
+                waitedMs = (long)waited.TotalMilliseconds,
+                enterPresses = outcome.EnterPresses > 0 ? outcome.EnterPresses : (int?)null,
+                submitted = outcome.Submitted,
+            });
+            ServerLog.Log($"msg.whenReady: {message.Id} -> {peer.Address} {said}" + (wasQueued ? $" after {(long)waited.TotalMilliseconds}ms queued" : ""));
+            if (!wasQueued) return;
+            if (delivery.Delivered)
+            {
+                Notify(peer, message, caller.Client);
+                Bus?.Emit(Events.EventTypes.MessageReceived, new Events.EventSubject(ProcessId: peer.Id, PaneId: peer.PaneId),
+                    new { messageId = message.Id, thread = message.Thread, from = message.From.Address, mode = "typed" });
+            }
+            else if (senderPeer is not null && Resolve(senderPeer.Id) is { } sender && sender.Id == senderPeer.Id)
+                MailFromDaemon(sender, "beagleterm", WhenReadyNote(message.Id, peer.Address, said, delivery, timeout));
+        }
+    }
+
+    /// <summary>The note a sender terminal gets when its queued typed message was not typed.</summary>
+    internal static string WhenReadyNote(string messageId, string to, string outcome, Delivery d, TimeSpan timeout)
+    {
+        var why = outcome switch
+        {
+            InputOutcome.TimedOut => $"it was not idle or waiting on input within {Describe(timeout)} (last {d.State ?? "unknown"})",
+            "exited" => "it exited first",
+            InputOutcome.DraftPresent => $"the user had an unsent line in it for the whole {Describe(timeout)}",
+            InputOutcome.NotSubmitted => $"it was typed, but was still in its input box after {d.EnterPresses} Enter presses",
+            "held" => $"another client holds it ({d.HolderClientId}); --force {d.HolderClientId} to type anyway",
+            "user-held" => "the user's window holds it (force \"user\" asks them)",
+            "user-declined" => "the user declined",
+            "user-no-answer" => "the user did not answer",
+            "no-terminal" => "it has no terminal to type into",
+            _ => outcome,
+        };
+        return $"[beagleterm] your typed message {messageId} to {to} was not typed: {outcome}: {why}";
+
+        static string Describe(TimeSpan t) =>
+            t.TotalHours >= 1 ? $"{t.TotalHours:0.#}h" : t.TotalMinutes >= 1 ? $"{t.TotalMinutes:0.#}m" : $"{t.TotalSeconds:0.#}s";
     }
 
     /// <summary>The line typed into a terminal: <c>[from %3 lead | m12 re m9] text</c>.</summary>
@@ -499,28 +689,34 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
     {
         var mode = typed ? "typed" : "mailbox";
         if (Resolve(processId) is not { } peer || peer.Id != processId) return new(processId, processId, false, mode, "exited");
+        if (!typed) return MailFromDaemon(peer, senderName, text);
         var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId);
         var id = Mailboxes.NextId();
         Mailboxes.Remember(id, id, sender);
-        if (!typed)
-        {
-            var body = text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text;
-            var message = new ProcessMailboxes.Message(id, id, null, sender, peer.Address, peer.Id, body, "mailbox", DateTime.UtcNow);
-            var delivery = DeliverMailbox(peer, message);
-            if (delivery.Delivered)
-            {
-                Notify(peer, message, sender: null);
-                _ = Ping.Trigger(peer, "arrived");
-            }
-            ServerLog.Log($"msg.daemonNote: {id} -> {peer.Address} mailbox delivered={delivery.Delivered}");
-            return delivery;
-        }
         // Idle only, after the user's draft, no holder check: the input writer's DaemonNote policy.
         var line = $"[{SanitizeTyped(senderName)} | {id}] {SanitizeTyped(text)}";
         var outcome = await _processes.Input.WriteAsync(peer.Process, InputPayload.Line(line, submit: true, MaxTypedChars),
             InputPolicy.DaemonNote, caller: null, ct);
         if (outcome.Written) ServerLog.Log($"msg.daemonNote: {id} -> {peer.Address} typed");
         return DeliveryOf(peer, mode, outcome);
+    }
+
+    /// <summary>A note from BeagleTerm itself into <paramref name="peer"/>'s mailbox, signed <paramref name="senderName"/>, announced as mail is.</summary>
+    private Delivery MailFromDaemon(Peer peer, string senderName, string text)
+    {
+        var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId);
+        var id = Mailboxes.NextId();
+        Mailboxes.Remember(id, id, sender);
+        var body = text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text;
+        var message = new ProcessMailboxes.Message(id, id, null, sender, peer.Address, peer.Id, body, "mailbox", DateTime.UtcNow);
+        var delivery = DeliverMailbox(peer, message);
+        if (delivery.Delivered)
+        {
+            Notify(peer, message, sender: null);
+            _ = Ping.Trigger(peer, "arrived");
+        }
+        ServerLog.Log($"msg.daemonNote: {id} -> {peer.Address} mailbox delivered={delivery.Delivered}");
+        return delivery;
     }
 
     /// <summary>The headline, then as much of the screen's END as fits: the last lines are the verdict.</summary>

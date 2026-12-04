@@ -139,7 +139,7 @@ into that CLI's settings so its state is reported automatically (it backs up the
 
 Each daemon reports what happens on its host as events: `process.started`, `process.state`
 (needs-input / working / idle), `process.turnEnded`, `process.notify`, `process.exited`,
-`message.received`, `operation.finished`, `desktop.changed`, `pane.opened`, `pane.closed`, and
+`message.received`, `message.typed` (a `--when-ready` typed message's outcome), `operation.finished`, `desktop.changed`, `pane.opened`, `pane.closed`, and
 `custom`. They are facts about terminals, never their output (use `term read` for a screen).
 
     beaglectl events watch --select pane:%3 --type process.exited --count 1 --timeout 600
