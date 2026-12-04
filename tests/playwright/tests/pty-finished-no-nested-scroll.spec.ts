@@ -17,8 +17,8 @@ test('a finished block with more output than the pane holds adds no scrollbars o
 }) => {
   test.setTimeout(120_000);
 
-  // ~200 lines on every host: taller than the pane, so the output scroller gets its vertical scrollbar.
-  await runCommand(page, 'git help -a');
+  // ~200 lines on every host (no pager: in a terminal git would page it and never exit): taller than the pane, so the output scroller gets its vertical scrollbar.
+  await runCommand(page, 'git --no-pager help -a');
   const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
   const text = block.locator('.inline-pty.exited .pty-text');
   await expect(text).toContainText('git', { timeout: 30_000 });
