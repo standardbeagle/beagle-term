@@ -12,7 +12,15 @@
  * Only a shell's identity is delivered directly. A launch path is resolved against the identities
  * the daemon has delivered for ANY session on that host (the longest root containing the path),
  * remembered so a shell that has since `cd`'d away still vouches for where it was. Nothing it has
- * not been told is guessed: an unmatched path is "Unknown repository".
+ * not been told is guessed.
+ *
+ * And a launch path nobody has described is ASKED about (§6.4): the host's daemon reads it
+ * (`project:identify`, batched per host). Before this a restored tile (its `startRepo` lives only in
+ * the page that spawned it), an agent, a task or a panel in a repository no shell on that host had
+ * visited stayed "Unknown repository" for good, because the frontend never asked. Every launch path
+ * is asked again after `IDENTIFY_TTL_MS` (the branch moves, and the answer is what keeps the host's
+ * registry's last-active current); a failed read after `IDENTIFY_RETRY_MS`. "Unknown repository"
+ * is now only an answer in flight, a read that failed, or a host no session reaches.
  */
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
@@ -20,13 +28,21 @@ import { taskStore } from './tasks.svelte';
 import { widgetPanelStore } from './widget-panels.svelte';
 import { agentLaunchOf } from './agent-attachment';
 import { railGraph } from './rail.svelte';
-import { send } from './messages';
+import { on, send } from './messages';
 import { loadUiPrefs } from './ui-prefs';
+import { projectRegistry } from './project-registry.svelte';
 import { buildProjects, projectKeyOf, projectNameOf, type ProjectMember, type ProjectPin, type ProjectsView } from '$lib/utils/rail-projects';
 import type { RailNode } from '$lib/utils/rail-nodes';
 import type { RepoIdentity } from '$lib/types';
 
 export const PREF_KEY_PROJECT_PINS = 'rail.projectPins';
+
+/** How long a launch path's identity is trusted before the host is asked again. */
+export const IDENTIFY_TTL_MS = 10 * 60_000;
+/** How long after a failed (or unanswered) read the host is asked again. */
+export const IDENTIFY_RETRY_MS = 60_000;
+/** The most paths one `project:identify` carries (the daemon's bound). */
+const IDENTIFY_BATCH = 64;
 
 /** `host|path`, with the host's absence spelled `local`. */
 const hostPath = (host: string | null | undefined, path: string) => `${host || 'local'}|${path}`;
@@ -51,6 +67,64 @@ function createProjectsStore() {
   let pinsLoaded = false;
   let loading: Promise<void> | null = null;
 
+  /** host|path → what the host said about exactly that path, and when. Plain, like `known`. */
+  const identified = new Map<string, { repo: RepoIdentity; at: number }>();
+  /** host|path → when a request for it was sent and not yet answered. */
+  const asking = new Map<string, number>();
+  /** Paths the derivation wants read, by host; flushed in a microtask. Plain. */
+  const wanted = new Map<string, Set<string>>();
+  let flushQueued = false;
+  /** Bumped when an answer lands, so the derivation that wanted it runs again. */
+  let answers = $state(0);
+
+  function want(host: string | null | undefined, path: string | null | undefined) {
+    if (!path) return;
+    const h = host || 'local';
+    const k = hostPath(h, normalizePath(path));
+    const now = Date.now();
+    const sent = asking.get(k);
+    if (sent !== undefined && now - sent < IDENTIFY_RETRY_MS) return;
+    const got = identified.get(k);
+    if (got && now - got.at < (got.repo.state === 'error' ? IDENTIFY_RETRY_MS : IDENTIFY_TTL_MS)) return;
+    let set = wanted.get(h);
+    if (!set) wanted.set(h, (set = new Set()));
+    set.add(normalizePath(path));
+    if (!flushQueued) {
+      flushQueued = true;
+      queueMicrotask(flushWanted);
+    }
+  }
+
+  function flushWanted() {
+    flushQueued = false;
+    const batches = [...wanted.entries()];
+    wanted.clear();
+    for (const [host, paths] of batches) {
+      // No session on that host yet: asked again when one connects (the derivation reruns then).
+      if (!projectRegistry.canReach(host)) continue;
+      const all = [...paths];
+      for (let i = 0; i < all.length; i += IDENTIFY_BATCH) void ask(host, all.slice(i, i + IDENTIFY_BATCH));
+    }
+  }
+
+  async function ask(host: string, paths: string[]) {
+    const now = Date.now();
+    for (const p of paths) asking.set(hostPath(host, p), now);
+    const answered = await projectRegistry.identify(host, paths);
+    const at = Date.now();
+    for (const p of paths) asking.delete(hostPath(host, p));
+    if (answered) {
+      for (const a of answered) {
+        identified.set(hostPath(host, normalizePath(a.path)), { repo: a.repo, at });
+        learn(host, a.repo);
+      }
+    } else {
+      // Unanswered (an older daemon, a dropped host): a failure to retry, never "no repository".
+      for (const p of paths) identified.set(hostPath(host, p), { repo: { state: 'error' }, at });
+    }
+    answers++;
+  }
+
   function learn(host: string | null | undefined, repo: RepoIdentity | undefined) {
     if (!repo || repo.state !== 'repo' || !repo.root) return;
     const root = normalizePath(repo.root);
@@ -66,10 +140,18 @@ function createProjectsStore() {
       if (k.host !== h || !within(p, k.root)) continue;
       if (!best || k.root.length > best.root.length) best = k;
     }
-    return best?.repo;
+    // What the host said about exactly this path: a repository (learned above), none, or a failure.
+    return best?.repo ?? identified.get(hostPath(h, p))?.repo;
+  }
+
+  /** A launch-bound node's identity: resolved now if anything vouches for it, and asked of its host. */
+  function launchIdentity(host: string | null | undefined, path: string | null | undefined, delivered?: RepoIdentity): RepoIdentity | undefined {
+    want(host, path);
+    return delivered ?? resolvePath(host, path);
   }
 
   function membersOf(): ProjectMember[] {
+    void answers;
     const graph = railGraph();
     // Learn from every live manager first, so launch paths resolve in this same pass.
     for (const sm of sessionManagerStore.sessionManagers.values()) learn(sm.connectionKey, sm.repo);
@@ -98,7 +180,7 @@ function createProjectsStore() {
             const proc = procs.get(node.processId);
             if (node.tile) {
               const path = proc?.startCwd ?? proc?.source?.cwd ?? null;
-              add(node, node.hostKey, path, proc?.startRepo ?? resolvePath(node.hostKey, path));
+              add(node, node.hostKey, path, launchIdentity(node.hostKey, path, proc?.startRepo));
             } else {
               const b = shellBinding(node.processId);
               add(node, b?.host ?? node.hostKey, b?.path ?? null, b?.repo);
@@ -115,17 +197,17 @@ function createProjectsStore() {
             const launch = agentLaunchOf(sessionId);
             const host = launch?.hostKey ?? node.hostKey;
             const path = launch?.launchCwd ?? null;
-            add(node, host, path, resolvePath(host, path));
+            add(node, host, path, launchIdentity(host, path));
             break;
           }
           case 'task': {
             const task = taskStore.tasksFor(d.id).find((t) => t.id === node.taskId);
             const path = task?.target.repoPath ?? null;
-            add(node, node.hostKey, path, resolvePath(node.hostKey, path));
+            add(node, node.hostKey, path, launchIdentity(node.hostKey, path));
             break;
           }
           case 'panel':
-            add(node, node.hostKey, node.repoPath, resolvePath(node.hostKey, node.repoPath));
+            add(node, node.hostKey, node.repoPath, launchIdentity(node.hostKey, node.repoPath));
             break;
         }
       }
@@ -149,17 +231,39 @@ function createProjectsStore() {
           panelId: panel.id,
           repoPath: panel.target.repoPath
         } as RailNode;
-        add(node, host, panel.target.repoPath, resolvePath(host, panel.target.repoPath));
+        add(node, host, panel.target.repoPath, launchIdentity(host, panel.target.repoPath));
       }
     }
     return out;
   }
 
-  const view = $derived.by<ProjectsView>(() => buildProjects(membersOf(), pins));
+  const view = $derived.by<ProjectsView>(() => buildProjects(membersOf(), pins, projectRegistry.all));
 
   function persist() {
     if (pinsLoaded) send('ui:pref:set', { key: PREF_KEY_PROJECT_PINS, value: JSON.stringify(pins) });
   }
+
+  /**
+   * Pins are a flag on the host's registry entry now (§6.4). A pin kept in this window's
+   * preferences (made before, or made while the host could not be reached) is handed to its host
+   * by path, and dropped here once the host holds it.
+   */
+  const migrating = new Set<string>();
+  function migratePins() {
+    for (const pin of pins) {
+      if (migrating.has(pin.projectKey) || !pin.path || !projectRegistry.canReach(pin.hostKey)) continue;
+      migrating.add(pin.projectKey);
+      void projectRegistry.pinPath(pin.hostKey, pin.path, true).then((refused) => {
+        migrating.delete(pin.projectKey);
+        if (refused) return;
+        const next = pins.filter((p) => p.projectKey !== pin.projectKey);
+        if (next.length === pins.length) return;
+        pins = next;
+        persist();
+      });
+    }
+  }
+  let migrationHooked = false;
 
   return {
     get view(): ProjectsView {
@@ -184,6 +288,13 @@ function createProjectsStore() {
         pinsLoaded = complete;
         if (complete && pins.length > 0) persist();
         if (!complete) loading = null;
+        if (complete) {
+          migratePins();
+          if (!migrationHooked) {
+            migrationHooked = true;
+            on('sm:connected', () => queueMicrotask(migratePins));
+          }
+        }
       });
       return loading;
     },
@@ -196,17 +307,30 @@ function createProjectsStore() {
         ...(uri ? { uri } : {}), path: repo.root ?? repo.mainRoot ?? '', verified: true
       }];
       persist();
+      // Shown at once from here; the host's registry takes it over when it answers.
+      if (pinsLoaded) migratePins();
       return true;
     },
+    /** "Pin project" / "Pin the current folder": the host's registry pins the project the path is in. */
+    pinPath(hostKey: string | null, path: string): Promise<string | null> {
+      return projectRegistry.pinPath(hostKey, path, true);
+    },
     unpin(projectKey: string): void {
+      // The registry's pin on every host that holds one, and any pin this window still keeps.
+      for (const entry of projectRegistry.all)
+        if (entry.key === projectKey && entry.pinned) void projectRegistry.setPinned(entry, false);
       const next = pins.filter((p) => p.projectKey !== projectKey);
       if (next.length === pins.length) return;
       pins = next;
       persist();
     },
-    /** For a path not yet read as a repository: what the daemon has said about it, if anything. */
+    /**
+     * For a launch path (an agent's, a tile's): what its host has said about it, if anything — and
+     * the host is asked when nothing has. The same rule every launch-bound rail node goes through.
+     */
     identityOf(hostKey: string | null, path: string): RepoIdentity | undefined {
-      return resolvePath(hostKey, path);
+      void answers;
+      return launchIdentity(hostKey, path);
     },
     isFolded(key: string): boolean {
       return folded.has(key);
@@ -221,6 +345,10 @@ function createProjectsStore() {
     /** Test seam. */
     reset() {
       known.clear();
+      identified.clear();
+      asking.clear();
+      wanted.clear();
+      migrating.clear();
       folded = new Set();
       pins = [];
       pinsLoaded = false;

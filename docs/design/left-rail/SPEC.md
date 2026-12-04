@@ -1377,7 +1377,7 @@ nav.sidebar[aria-label="Workspace"]
 - Rendered in `mockup-widths` ("Told apart at narrow widths"): two agents titled "fix flaky test" on one desktop, on `devbox` and `staging`, at 180 and 264px, with the focused row's `Alt+Enter` details.
 - Fixture: two agents with identical titles on different hosts; two checkouts on one host and one branch; a desktop with children on two hosts — each at 180 and 208px and at 264px/16px, asserting the two rows' visible text differs.
 - Children carry the desktop name as a trailing breadcrumb. The breadcrumb is shown whole or not at all; the title never loses characters to it (7.4).
-- Sections: Projects, Unknown repository, No repository (grouped by host + cwd; folder tile, 7.4). Order: pinned, then alphabetical. Not by attention.
+- Sections: Projects (git projects and folder projects, §6.4), Unknown repository (grouped by host + cwd; folder tile, 7.4), Recent (§6.4). Order: pinned, then alphabetical. Not by attention. The "No repository" section is gone: a folder in no repository is its own project.
 - **Pin**: row menu "Pin project"; in the empty state and the header menu, "Pin the current folder". A pin records the host (`connectionKey` and its profile URI) and the path. A pinned project with no sessions shows "pinned · no sessions" and **New session** (only for a root that came from a verified identity); see the row contract below.
 - Not offered: manual "group fork with…" (rejected in round 3; see CHANGES-v3).
 
@@ -1403,6 +1403,43 @@ This differs from Sessions on purpose: a desktop row activates because a desktop
 - Test, keyboard only: pin a project → close its last session → arrow to the row → `Enter` → a session opens on the recorded host and path. Again with the host unreachable: the row says so, `Enter` retries, and the menu's Retry is reachable with the menu key.
 
 ---
+
+### 6.4 Identity on request, folder projects, and the registry
+
+**A launch path is asked about, never left unknown.** §6.1 delivered identities only for a shell's
+cwd (`sm.complete`, `sm.connect`) and on a spawn's reply (`startRepo`). A tile's `startRepo` lived in
+the page that spawned it — the layout row keeps only its cwd — so every restored tile, every tile
+spawned before identities existed, and every agent, task or panel bound to a path no shell on that
+host had visited resolved to nothing and sat under "Unknown repository" for good: the frontend never
+asked. Now `projects.svelte.ts` sends each launch-bound path it cannot resolve (and every launch path
+once per 10 minutes) to its host's daemon, batched per host: `project:identify {paths}` →
+`project.identify`, read through the daemon's shared 60s cache (capability plane: the host that owns
+the path decides). "Unknown repository" is left for an answer in flight, a read that failed (retried
+after a minute), or a host no session reaches.
+
+**Folder projects.** A folder in no repository is its own project, keyed host + path
+(`folder:<host>|<path>`), and **single-system**: it never merges across hosts, where a git project
+keyed by origin does. Its row says "folder" and shows its host and path; it has one checkout.
+
+**The registry.** Each host's daemon records the projects seen on its host in `projects.db` beside
+`desktops.db` (`ProjectRegistry`, `project.*`): key, name, origin, kind, checkouts with path and
+branch, first seen, last active, pinned. A git project is recorded from every identity the daemon
+reads; a folder only where something was *opened* (a spawn's cwd, an identify of a launch path) —
+never from a shell's every `cd`, and never the home directory or a filesystem root. Last active is
+written at most once a minute per project. The daemon keys `origin:<url>`, `repo:<mainRoot>`,
+`folder:<path>`; the window qualifies the last two with the host (`windowKeyOf`) and merges hosts
+like the desktop directory. Bounded at 500 projects and 32 checkouts each; over the cap the least
+recently active unpinned entry goes, logged and announced (`project.removed {reason:"over-cap"}`);
+nothing leaves by age. **Forget** (row menu) is the user's removal; a project worked in again comes
+back.
+
+**The lens.** Open projects first (as above); then **Recent**: registry projects with nothing open,
+most recently active first, with host and age, 12 before "Show all". Enter (or "New session here")
+starts a session on the host and path where it was last active. **Pins are a flag on a registry
+entry** (`project.pin {key | path}`); a pinned project with nothing open is the empty pinned project
+of §6.3. Pins a window kept in `rail.projectPins` are handed to their host by path and dropped from
+the preference once the host holds them; a host with no registry (an older daemon) keeps the window's
+pin as before.
 
 ## 7. Visual design
 

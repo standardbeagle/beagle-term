@@ -1,18 +1,24 @@
 <script lang="ts" module>
   import { hostLabelOf } from '$lib/utils/host-name';
-  import type { CheckoutGroup, FolderGroup, ProjectGroup, ProjectMember, ProjectsView } from '$lib/utils/rail-projects';
+  import type { CheckoutGroup, FolderGroup, ProjectGroup, ProjectMember, ProjectsView, RecentProject } from '$lib/utils/rail-projects';
 
   export type ProjectRow =
     | { kind: 'project'; key: string; level: 1; tree: 'projects'; group: ProjectGroup; open: boolean; parent: null }
     | { kind: 'checkout'; key: string; level: 2; tree: 'projects'; group: ProjectGroup; checkout: CheckoutGroup; open: boolean; parent: string }
-    | { kind: 'folder'; key: string; level: 1; tree: 'unknown' | 'none'; folder: FolderGroup; open: boolean; parent: null }
-    | { kind: 'leaf'; key: string; level: 2 | 3; tree: 'projects' | 'unknown' | 'none'; member: ProjectMember; parent: string };
+    | { kind: 'folder'; key: string; level: 1; tree: 'unknown'; folder: FolderGroup; open: boolean; parent: null }
+    | { kind: 'recent'; key: string; level: 1; tree: 'recent'; recent: RecentProject; open: false; parent: null }
+    | { kind: 'leaf'; key: string; level: 2 | 3; tree: 'projects' | 'unknown'; member: ProjectMember; parent: string };
+
+  /** Recent projects listed before "Show all". */
+  export const RECENT_PREVIEW = 12;
 
   /**
    * The visible rows, in order (§5.3 roles): a project (L1) > a checkout (L2, only when it has more
-   * than one) > its leaves. Folded rows hide their children. Pure, so ordering is tested directly.
+   * than one) > its leaves; then Unknown repository; then Recent (§6.4), the registry's projects with
+   * nothing open, most recently active first. Folded rows hide their children. Pure, so ordering is
+   * tested directly.
    */
-  export function projectRows(view: ProjectsView, isFolded: (key: string) => boolean): ProjectRow[] {
+  export function projectRows(view: ProjectsView, isFolded: (key: string) => boolean, recentLimit = RECENT_PREVIEW): ProjectRow[] {
     const rows: ProjectRow[] = [];
     for (const group of view.projects) {
       const open = group.checkouts.length > 0 && !isFolded(group.key);
@@ -33,16 +39,16 @@
           rows.push({ kind: 'leaf', key: `${cKey}/${member.node.key}`, level: 3, tree: 'projects', member, parent: cKey });
       }
     }
-    for (const [tree, folders] of [['unknown', view.unknown], ['none', view.noRepo]] as const) {
-      for (const folder of folders) {
-        const fKey = `folder:${tree}:${folder.key}`;
-        const open = !isFolded(fKey);
-        rows.push({ kind: 'folder', key: fKey, level: 1, tree, folder, open, parent: null });
-        if (!open) continue;
-        for (const member of folder.members)
-          rows.push({ kind: 'leaf', key: `${fKey}/${member.node.key}`, level: 2, tree, member, parent: fKey });
-      }
+    for (const folder of view.unknown) {
+      const fKey = `folder:unknown:${folder.key}`;
+      const open = !isFolded(fKey);
+      rows.push({ kind: 'folder', key: fKey, level: 1, tree: 'unknown', folder, open, parent: null });
+      if (!open) continue;
+      for (const member of folder.members)
+        rows.push({ kind: 'leaf', key: `${fKey}/${member.node.key}`, level: 2, tree: 'unknown', member, parent: fKey });
     }
+    for (const recent of view.recent.slice(0, recentLimit))
+      rows.push({ kind: 'recent', key: `recent:${recent.key}`, level: 1, tree: 'recent', recent, open: false, parent: null });
     return rows;
   }
 </script>
@@ -64,7 +70,8 @@
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { openNode } from '$lib/utils/rail-open';
   import { hostUriOf } from '$lib/utils/connection-summary';
-  import { isEmptyPinned } from '$lib/utils/rail-projects';
+  import { isEmptyPinned, pinOf, type ProjectPin } from '$lib/utils/rail-projects';
+  import { projectRegistry, type RegistryProject } from '$lib/stores/project-registry.svelte';
   import { cdCommand, startSessionRunning } from '$lib/utils/start-session';
   import type { ContextMenuItem } from '../ContextMenu.svelte';
   import NodeRow from './NodeRow.svelte';
@@ -82,7 +89,8 @@
 
   const projects = projectsStore();
   const view = $derived(projects.view);
-  const rows = $derived(projectRows(view, (k) => projects.isFolded(k)));
+  let showAllRecent = $state(false);
+  const rows = $derived(projectRows(view, (k) => projects.isFolded(k), showAllRecent ? Infinity : RECENT_PREVIEW));
   const empty = $derived(rows.length === 0);
 
   $effect(() => {
@@ -141,7 +149,7 @@
     return hostLabelOf(key ?? 'local', label);
   }
 
-  async function newSessionHere(group: ProjectGroup) {
+  async function newSessionHere(group: { key: string; pin?: ProjectPin }) {
     const pin = group.pin;
     if (!pin) return;
     const uri = pin.hostKey ? (pin.uri ?? hostUriOf(pin.hostKey) ?? null) : null;
@@ -162,6 +170,28 @@
     }
   }
 
+  /** A Recent project's New session: where it was most recently active. */
+  function recentPin(r: RecentProject): ProjectPin | undefined {
+    return r.registry[0] ? pinOf(r.registry[0]) : undefined;
+  }
+
+  async function forget(entries: readonly RegistryProject[]) {
+    for (const e of entries) {
+      const refused = await projectRegistry.forget(e);
+      if (refused) railStore.say(`Couldn't forget ${e.name}: ${refused}.`);
+    }
+  }
+
+  function pinMember(member: ProjectMember | undefined) {
+    if (!member?.path) return;
+    void projects.pinPath(member.hostKey, member.path).then((refused) => {
+      // A host that keeps no registry yet: this window keeps the pin, as before.
+      if (refused && member.repo?.state === 'repo')
+        projects.pinRepo(member.repo, member.hostKey, member.hostLabel, member.hostKey ? hostUriOf(member.hostKey) : undefined);
+      else if (refused) railStore.say(`Couldn't pin: ${refused}.`);
+    });
+  }
+
   function activate(row: ProjectRow, stay = false) {
     stopKey = row.key;
     if (row.kind === 'leaf') {
@@ -173,11 +203,15 @@
       if (starting[row.group.key] !== 'connecting') void newSessionHere(row.group);
       return;
     }
+    if (row.kind === 'recent') {
+      if (starting[row.recent.key] !== 'connecting') void newSessionHere({ key: row.recent.key, pin: recentPin(row.recent) });
+      return;
+    }
     toggle(row);
   }
 
   function toggle(row: ProjectRow, value?: boolean) {
-    if (row.kind === 'leaf') return;
+    if (row.kind === 'leaf' || row.kind === 'recent') return;
     const key = row.kind === 'project' ? row.group.key : row.key;
     const fold = value === undefined ? row.open : !value;
     projects.setFolded(key, fold);
@@ -192,12 +226,26 @@
       if (g.pinned) items.push({ label: 'Unpin', action: () => projects.unpin(g.key) });
       else {
         const first = g.checkouts[0]?.members[0];
-        if (first?.repo) {
-          const repo = first.repo;
-          items.push({ label: 'Pin project', action: () => projects.pinRepo(repo, first.hostKey, first.hostLabel, first.hostKey ? hostUriOf(first.hostKey) : undefined) });
-        }
+        if (first?.path) items.push({ label: 'Pin project', action: () => pinMember(first) });
       }
       if (g.originUrl) items.push({ label: 'Copy remote URL', action: () => copy(g.originUrl!) });
+      if (g.kind === 'folder' && g.checkouts[0]) {
+        const root = g.checkouts[0].root;
+        items.push({ label: 'Copy path', action: () => copy(root) });
+      }
+      if (g.registry.length > 0 && isEmptyPinned(g))
+        items.push({ label: 'Forget project', action: () => void forget(g.registry) });
+    } else if (row.kind === 'recent') {
+      const r = row.recent;
+      const pin = recentPin(r);
+      items.push({ label: 'New session here', action: () => void newSessionHere({ key: r.key, pin }) });
+      if (r.registry[0]) {
+        const entry = r.registry[0];
+        items.push({ label: 'Pin project', action: () => void projectRegistry.setPinned(entry, true) });
+      }
+      if (r.originUrl) items.push({ label: 'Copy remote URL', action: () => copy(r.originUrl!) });
+      if (pin?.path) items.push({ label: 'Copy path', action: () => copy(pin.path) });
+      items.push({ label: 'Forget project', action: () => void forget(r.registry) });
     } else if (row.kind === 'checkout') {
       items.push({ label: 'Copy path', action: () => copy(row.checkout.root) });
     } else if (row.kind === 'folder' && row.folder.path) {
@@ -221,13 +269,13 @@
       case 'Home': next = rows[0]; break;
       case 'End': next = rows[rows.length - 1]; break;
       case 'ArrowRight':
-        if (row.kind !== 'leaf') {
+        if (row.kind !== 'leaf' && row.kind !== 'recent') {
           if (!row.open && !(row.kind === 'project' && isEmptyPinned(row.group))) toggle(row, true);
           else next = rows[at + 1]?.parent === row.key ? rows[at + 1] : undefined;
         }
         break;
       case 'ArrowLeft':
-        if (row.kind !== 'leaf' && row.open) toggle(row, false);
+        if (row.kind !== 'leaf' && row.kind !== 'recent' && row.open) toggle(row, false);
         else if (row.parent) next = rows.find((r) => r.key === row.parent);
         break;
       case 'Enter':
@@ -269,33 +317,63 @@
 
   function projectName(g: ProjectGroup): string {
     const state = starting[g.key];
-    const where = g.pin ? [`on ${pinHost(g.pin.hostKey, g.pin.hostLabel)}`, g.pin.path] : [];
     if (isEmptyPinned(g)) {
+      const pinnedAt = g.pin ? [`on ${pinHost(g.pin.hostKey, g.pin.hostLabel)}`, g.pin.path] : [];
       const tail = state === 'connecting' ? 'connecting.' : state ? `${state.failed}. Enter retries.` : 'no sessions. Enter starts a session here.';
-      return [g.name, 'pinned project', ...where, tail].join(', ');
+      return [g.name, 'pinned project', ...pinnedAt, tail].join(', ');
     }
     const count = g.checkouts.reduce((n, c) => n + c.members.length, 0);
-    return [g.name, g.owner, g.pinned ? 'pinned project' : 'project', g.checkouts.map((c) => c.branch).filter(Boolean)[0], `${count} ${count === 1 ? 'item' : 'items'}`]
+    const what = g.kind === 'folder' ? 'folder' : 'project';
+    const where = g.kind === 'folder' && g.checkouts[0]
+      ? `on ${pinHost(g.checkouts[0].hostKey, g.checkouts[0].hostLabel)}, ${g.checkouts[0].root}`
+      : g.checkouts.map((c) => c.branch).filter(Boolean)[0];
+    return [g.name, g.owner, g.pinned ? `pinned ${what}` : what, where, `${count} ${count === 1 ? 'item' : 'items'}`]
       .filter(Boolean).join(', ');
+  }
+
+  function recentHosts(r: RecentProject): string {
+    return [...new Set(r.registry.map((e) => pinHost(e.hostKey === 'local' ? null : e.hostKey)))].join(', ');
+  }
+
+  function recentName(r: RecentProject): string {
+    const state = starting[r.key];
+    const tail = state === 'connecting' ? 'connecting.' : state ? `${state.failed}. Enter retries.` : 'Enter starts a session here.';
+    return [r.name, r.kind === 'folder' ? 'recent folder' : 'recent project', `on ${recentHosts(r)}`,
+      `last active ${agoText(r.lastActive)}`, tail].join(', ');
+  }
+
+  function agoText(iso: string): string {
+    const t = Date.parse(iso);
+    if (Number.isNaN(t)) return 'some time ago';
+    const s = Math.max(0, (railClock.now - t) / 1000);
+    if (s < 90) return 'just now';
+    if (s < 3600) return `${Math.round(s / 60)} min ago`;
+    if (s < 86400 * 1.5) return `${Math.round(s / 3600)} h ago`;
+    return `${Math.round(s / 86400)} days ago`;
   }
 </script>
 
 <div class="projects" bind:this={rootEl} data-testid="projects-lens">
   {#if empty}
     <div class="empty" data-testid="projects-empty">
-      <span>Projects appear when a session is inside a git repository.</span>
-      {#if activeShell?.repo?.state === 'repo'}
+      <span>Projects appear when a session is open in a repository or folder.</span>
+      {#if activeShell?.cwd}
         {@const shell = activeShell}
         <button
           type="button"
           class="pin-btn"
-          onclick={() => projects.pinRepo(shell.repo!, shell.connectionKey ?? null, shell.hostLabel ?? null, shell.connectionUri ?? undefined)}
+          onclick={() => {
+            void projects.pinPath(shell.connectionKey ?? null, shell.cwd!).then((refused) => {
+              if (refused && shell.repo?.state === 'repo')
+                projects.pinRepo(shell.repo, shell.connectionKey ?? null, shell.hostLabel ?? null, shell.connectionUri ?? undefined);
+            });
+          }}
         ><RailIcon name="pin" /> Pin the current folder</button>
       {/if}
     </div>
   {/if}
 
-  {#each [['projects', 'Projects', null], ['unknown', 'Unknown repository', 'Unknown repository'], ['none', 'No repository', 'No repository']] as const as [tree, label, heading] (tree)}
+  {#each [['projects', 'Projects', null], ['unknown', 'Unknown repository', 'Unknown repository'], ['recent', 'Recent projects', 'Recent']] as const as [tree, label, heading] (tree)}
     {@const treeRows = rows.filter((r) => r.tree === tree)}
     {#if treeRows.length > 0}
       {#if heading}
@@ -324,6 +402,38 @@
                 crumb={row.member.desktopName}
                 onActivate={() => activate(row)}
               />
+            </div>
+          {:else if row.kind === 'recent'}
+            {@const st = starting[row.recent.key]}
+            <!-- svelte-ignore a11y_click_events_have_key_events (keys on keydown) -->
+            <div
+              class="parent recent"
+              role="treeitem"
+              aria-level={1}
+              aria-posinset={sib.pos}
+              aria-setsize={sib.size}
+              aria-selected={false}
+              aria-label={recentName(row.recent)}
+              tabindex={row.key === stop ? 0 : -1}
+              data-prow={row.key}
+              data-kind="recent"
+              data-testid="project-recent"
+              onkeydown={(e) => handleKeydown(e, row)}
+              onfocus={() => { stopKey = row.key; }}
+              onclick={() => activate(row)}
+              oncontextmenu={(e) => { e.preventDefault(); openMenu(row, e.clientX, e.clientY); }}
+            >
+              <span class="chev none" aria-hidden="true"><RailIcon name="chev" /></span>
+              <span class="tile" aria-hidden="true"><RailIcon name="folder" /></span>
+              <span class="tx">
+                <span class="l1"><span class="t">{row.recent.name}</span></span>
+                <span class="m">
+                  {#if st === 'connecting'}connecting…{:else if st}<span class="err">{st.failed}</span>{:else}{recentHosts(row.recent)} · {agoText(row.recent.lastActive)}{/if}
+                </span>
+              </span>
+              {#if st !== 'connecting'}
+                <span class="new" aria-hidden="true">{st ? 'Retry' : 'New session'}{#if row.key === stop}<kbd title="Enter">↵</kbd>{/if}</span>
+              {/if}
             </div>
           {:else}
             {@const emptyPin = row.kind === 'project' && isEmptyPinned(row.group)}
@@ -366,6 +476,8 @@
                       {:else}
                         pinned · no sessions
                       {/if}
+                    {:else if row.group.kind === 'folder'}
+                      {[pinHost(row.group.checkouts[0]?.hostKey, row.group.checkouts[0]?.hostLabel), row.group.checkouts[0]?.root].filter(Boolean).join(' · ')}
                     {:else}
                       {[row.group.owner, row.group.checkouts.length === 1 ? row.group.checkouts[0].branch : `${row.group.checkouts.length} checkouts`].filter(Boolean).join(' · ')}
                     {/if}
@@ -392,6 +504,11 @@
           {/if}
         {/each}
       </div>
+      {#if tree === 'recent' && view.recent.length > RECENT_PREVIEW}
+        <button type="button" class="more" data-testid="projects-recent-more" onclick={() => (showAllRecent = !showAllRecent)}>
+          {showAllRecent ? 'Show fewer' : `Show all ${view.recent.length}`}
+        </button>
+      {/if}
     {/if}
   {/each}
 
@@ -565,6 +682,22 @@
     color: var(--text-primary);
     font: inherit;
     cursor: pointer;
+  }
+
+  .more {
+    align-self: flex-start;
+    margin: 2px 0 0 26px;
+    padding: 1px 6px;
+    border: none;
+    background: none;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: var(--fs-meta);
+    cursor: pointer;
+  }
+
+  .more:hover {
+    color: var(--text-primary);
   }
 
   .pin-btn:focus-visible {

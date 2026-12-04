@@ -283,6 +283,8 @@ internal static class DispatchOrdering
         // check.*: reads and reports against the check store, which locks for itself; no stream to order.
         Add(Unordered, "check.list", "check.get", "check.report");
         Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.archiveList", "surface.archiveGet");
+        // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
+        Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget");
         Add(Unordered, "msg.directory", "msg.recv", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
         // A one-shot command owns no stream: it runs a child to completion and returns its output.
         Add(Unordered, "process.run");

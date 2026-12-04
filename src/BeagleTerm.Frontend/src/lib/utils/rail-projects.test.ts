@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { buildProjects, isEmptyPinned, projectKeyOf, type ProjectMember } from './rail-projects';
+import { buildProjects, folderKeyOf, isEmptyPinned, projectKeyOf, windowKeyOf, type ProjectMember } from './rail-projects';
+import type { RegistryProject } from '$lib/stores/project-registry.svelte';
 import type { RailNode } from './rail-nodes';
 import type { RepoIdentity } from '$lib/types';
 
@@ -34,11 +35,50 @@ describe('buildProjects (spec v11 §6)', () => {
     expect(projectKeyOf(repo({ root: '/x' }), 'h')).toBe('local:h|/x');
   });
 
-  it('no identity yet is Unknown repository, never a guess; state none is No repository', () => {
-    const v = buildProjects([m('a', undefined, 'devbox', '/w/x'), m('b', { state: 'error' }), m('c', { state: 'none' }, null, '/tmp')]);
-    expect(v.projects).toEqual([]);
+  it('no identity yet is Unknown repository, never a guess; a folder in no repository is its own project', () => {
+    const v = buildProjects([m('a', undefined, 'devbox', '/w/x'), m('b', { state: 'error' }), m('c', { state: 'none' }, null, '/tmp/notes')]);
     expect(v.unknown.map((g) => g.members.map((x) => x.node.key))).toEqual([['b'], ['a']]);
-    expect(v.noRepo.map((g) => g.path)).toEqual(['/tmp']);
+    expect(v.projects.map((p) => [p.key, p.kind, p.name])).toEqual([['folder:local|/tmp/notes', 'folder', 'notes']]);
+    expect(v.projects[0].checkouts[0].members.map((x) => x.node.key)).toEqual(['c']);
+  });
+
+  it('a folder project is single-system: the same path on two hosts is two projects', () => {
+    const v = buildProjects([
+      m('a', { state: 'none' }, 'devbox', '/srv/app'),
+      m('b', { state: 'none' }, 'staging', '/srv/app/'),
+      m('c', { state: 'none' }, 'devbox', '/srv/app')
+    ]);
+    expect(v.projects.map((p) => p.key)).toEqual(['folder:devbox|/srv/app', 'folder:staging|/srv/app']);
+    expect(v.projects[0].checkouts[0].members).toHaveLength(2);
+    expect(folderKeyOf(null, '/x/')).toBe('folder:local|/x');
+  });
+
+  it('registry: open projects learn their entries; pinned-and-closed is empty pinned; the rest are Recent by last activity', () => {
+    const entry = (key: string, name: string, lastActive: string, pinned = false, hostKey = 'local'): RegistryProject => ({
+      key, daemonKey: key, hostKey, kind: key.startsWith('folder:') ? 'folder' : 'git', name,
+      checkouts: [{ root: `/w/${name}`, lastActive }], firstSeen: lastActive, lastActive, pinned
+    });
+    const v = buildProjects(
+      [m('a', repo({ originUrl: 'github.com/acme/open', root: '/w/open' }))],
+      [],
+      [
+        entry('origin:github.com/acme/open', 'open', '2026-11-01'),
+        entry('origin:github.com/acme/pinned', 'pinned', '2026-10-01', true, 'u@devbox:22'),
+        entry('local:local|/w/old', 'old', '2026-09-01'),
+        entry('origin:github.com/acme/new', 'new', '2026-11-02'),
+        entry('origin:github.com/acme/new', 'new', '2026-11-03', false, 'u@build:22')
+      ]
+    );
+    expect(v.projects.map((p) => [p.name, p.pinned, p.registry.length])).toEqual([['pinned', true, 1], ['open', false, 1]]);
+    expect(isEmptyPinned(v.projects[0])).toBe(true);
+    expect(v.projects[0].pin).toMatchObject({ hostKey: 'u@devbox:22', path: '/w/pinned', verified: true });
+    expect(v.recent.map((r) => [r.name, r.lastActive, r.registry.map((e) => e.hostKey)])).toEqual([
+      ['new', '2026-11-03', ['u@build:22', 'local']],
+      ['old', '2026-09-01', ['local']]
+    ]);
+    expect(windowKeyOf('repo:/w/x', 'h')).toBe('local:h|/w/x');
+    expect(windowKeyOf('folder:/w/x', 'h')).toBe('folder:h|/w/x');
+    expect(windowKeyOf('origin:github.com/a/b', 'h')).toBe('origin:github.com/a/b');
   });
 
   it('same name, different repository: the owner tells them apart', () => {
