@@ -98,10 +98,36 @@ export interface CenterFocusServer {
  */
 export type TypeSink = (data: string) => void;
 
+/**
+ * Where the text typed after a submit lives. The command input renders the FOREGROUND process's
+ * buffer, so once the new program becomes the foreground the field shows that (empty) buffer and
+ * the typed text is only in the submitting process's state: read it there, not from the DOM.
+ */
+export interface SubmittedText {
+  read(): string;
+  clear(): void;
+}
+
 interface SpawnIntent {
   desktopId: string;
   origin: Element | null;
   at: number;
+  text: SubmittedText | null;
+}
+
+/** The text typed since `intent`'s submit, taken (cleared where it was). */
+function takeSubmitted(intent: SpawnIntent): string {
+  if (intent.text) {
+    const t = intent.text.read();
+    if (t) intent.text.clear();
+    if (t) return t;
+  }
+  const origin = intent.origin;
+  if (!(origin instanceof HTMLTextAreaElement || origin instanceof HTMLInputElement) || !origin.value) return '';
+  const text = origin.value;
+  origin.value = '';
+  origin.dispatchEvent(new Event('input', { bubbles: true }));
+  return text;
 }
 
 /** The layers that open over a desktop's center and take the keyboard when the user opens them. */
@@ -381,12 +407,9 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       lastSubmit = null;
       return;
     }
-    const origin = s.origin;
-    if (!(origin instanceof HTMLTextAreaElement || origin instanceof HTMLInputElement) || !origin.value) return;
+    const text = takeSubmitted(s);
+    if (!text) return;
     lastSubmit = null;
-    const text = origin.value;
-    origin.value = '';
-    origin.dispatchEvent(new Event('input', { bubbles: true }));
     replay(target, text);
   }
 
@@ -493,9 +516,9 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
      * The user submitted a command on `desktopId`. If it turns into a terminal (vim, htop, ssh, a
      * pager), that terminal takes the keyboard — unless the user has moved on by the time it binds.
      */
-    noteSubmit(desktopId: string | null | undefined): void {
+    noteSubmit(desktopId: string | null | undefined, text: SubmittedText | null = null): void {
       if (!desktopId) return;
-      spawnIntent = { desktopId, origin: deps.doc()?.activeElement ?? null, at: deps.now() };
+      spawnIntent = { desktopId, origin: deps.doc()?.activeElement ?? null, at: deps.now(), text };
       lastSubmit = spawnIntent;
       preexisting = new WeakSet(deps.doc()?.querySelectorAll('.xterm') ?? []);
     },
@@ -564,13 +587,9 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       const claimedAt = deps.now();
       const takeTypeahead = (): string => {
         if (deps.now() - claimedAt > SPAWN_SETTLE_MS) return '';
-        if (!(origin instanceof HTMLTextAreaElement || origin instanceof HTMLInputElement) || !origin.value) return '';
         const now = doc.activeElement;
         if (now !== origin && !el.contains(now) && !lost(now, doc)) return '';
-        const text = origin.value;
-        origin.value = '';
-        origin.dispatchEvent(new Event('input', { bubbles: true }));
-        return text;
+        return takeSubmitted(intent);
       };
       return { granted: true, typeahead: takeTypeahead(), takeTypeahead };
     },

@@ -97,7 +97,12 @@
     const target = desktopStore.captureExecutionTarget();
     // If this turns into a terminal (vim, htop, ssh), that terminal takes the keyboard when it
     // binds — unless the user has moved on by then (center-focus claimSpawn).
-    centerFocus.noteSubmit(target?.desktopId);
+    // What is typed after this submit lives in THIS process's buffer, wherever the foreground goes.
+    const submitter = target?.processId ?? null;
+    centerFocus.noteSubmit(target?.desktopId, submitter ? {
+      read: () => desktopStore.inputOf(submitter),
+      clear: () => desktopStore.setInputOf(submitter, '')
+    } : null);
     // The keypress is when the user submitted, and what fe.cmd.* measure from.
     const submittedAt = performance.now();
     // Bash mode preference from this desktop's overlay, read at the same moment for the same

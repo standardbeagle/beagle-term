@@ -1920,6 +1920,11 @@ function createDesktopStore() {
     get currentExecution() { return currentExecution; },
     get history() { return history; },
     get inputBuffer() { return inputBuffer; },
+    /** One process's own input text — not the foreground's, which is what `inputBuffer` is. */
+    inputOf(processId: string): string { return processStates.get(processId)?.inputBuffer ?? ''; },
+    setInputOf(processId: string, value: string): void {
+      updateProcessStateFn(processId, (s) => { s.inputBuffer = value; });
+    },
     get connectionStatus() { return connectionStatus; },
 
     initialize,

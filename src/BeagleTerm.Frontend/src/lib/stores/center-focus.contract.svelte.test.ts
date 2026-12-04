@@ -288,6 +288,23 @@ describe('rule b: a terminal the user started', () => {
     expect(d1.input.value).toBe('');
   });
 
+  it('reads the text from the submitting process, not the field (which shows the new foreground)', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    let buffer = '';
+    d1.input.focus();
+    store.noteSubmit('d1', { read: () => buffer, clear: () => { buffer = ''; } });
+    buffer = 'typed-ahead';
+    d1.input.value = ''; // the field now renders the new program's (empty) buffer
+    const b = block(d1.out, 'e1');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    b.helper.focus();
+    expect(typed.join('')).toBe('typed-ahead');
+    expect(buffer).toBe('');
+  });
+
   it('a block that remounts while starting hands its claim and held keys to its replacement, once', () => {
     const store = createCenterFocus();
     const d1 = desktop('d1');
