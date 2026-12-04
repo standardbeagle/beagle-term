@@ -72,14 +72,14 @@ public sealed class ConfigRecognizerTests : IDisposable
     {
         var c = Recognizers("user", """
             recognizer "mk" {
-                match "make" "*" "check"
+                match "mk" "*" "check"
                 kind "build"
                 parser "generic"
             }
             """);
-        Assert.NotNull(Recognize("make -j8 all check extra", c));
-        Assert.Null(Recognize("make all", c));
-        Assert.Equal(CheckParserFamilies.Generic, Recognize("make x check", c)!.Families);
+        Assert.NotNull(Recognize("mk -j8 all check extra", c));
+        Assert.Null(Recognize("mk all", c));
+        Assert.Equal(CheckParserFamilies.Generic, Recognize("mk x check", c)!.Families);
     }
 
     [Fact]
@@ -197,7 +197,7 @@ public sealed class ConfigRecognizerTests : IDisposable
     [InlineData("passed", "did not write one JSON object")]
     [InlineData("[1]", "check.report params must be a JSON object")]
     [InlineData("""{"diagnostics":{}}""", "diagnostics must be an array")]
-    [InlineData("""{"diagnostics":[{"severity":"fatal","message":"m"}]}""", "severity must be error, warning or info")]
+    [InlineData("""{"diagnostics":[{"severity":"purple","message":"m"}]}""", "severity must be error, warning or info")]
     [InlineData("""{"errors":-1}""", "errors must be a whole number")]
     [InlineData("""{"state":"great"}""", "state must be")]
     public void A_record_check_report_would_refuse_is_refused_with_its_reason(string stdout, string expected)
