@@ -51,6 +51,9 @@ internal static class ProcessTokens
         return s_processByToken.TryGetValue(token, out var processId) ? processId : null;
     }
 
+    /// <summary>Whether <paramref name="processId"/> was given a token (and so can prove itself to read its mailbox).</summary>
+    public static bool IsIssued(string processId) => s_tokenByProcess.ContainsKey(processId);
+
     /// <summary>Forgets a process's token. Called when the process leaves the index.</summary>
     public static void Revoke(string processId)
     {

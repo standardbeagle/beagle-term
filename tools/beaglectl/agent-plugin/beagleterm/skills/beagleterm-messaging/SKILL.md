@@ -17,8 +17,9 @@ reconnecting. It does not survive a restart of the session server: mailboxes liv
   or `message_read` — another agent with these tools, a script, you.
 - **Typed** (`--typed`, `mode: "typed"`) types one line `[from %3 lead | m12] text` into the
   recipient's terminal and presses Enter. Use it only for a program that reads nothing but its own
-  screen, or to tell an agent "check your mailbox". It is refused unless the target is idle or
-  waiting on input (`--interrupt` overrides), and for pipes processes that have no terminal.
+  screen (an idle agent is already told it has mail: see the idle ping below). It is refused unless
+  the target is idle or waiting on input (`--interrupt` overrides), and for pipes processes that
+  have no terminal.
 - **Typed waits for the user's draft.** If the user is halfway through typing in that terminal,
   the send is held (even with `--interrupt`) until they press Enter or clear the line, or until a
   minute has passed since their last key. Then it goes in after their unsent text. `msg send`
@@ -26,11 +27,31 @@ reconnecting. It does not survive a restart of the session server: mailboxes liv
   `draftExpired` when the minute ran out). It is not an error and not a hang: just wait for the
   call. `term send --enter` and `tmux send-keys … Enter` from an agent wait the same way.
 
+## The idle ping: "[beagleterm] N unread messages"
+
+When you are an agent sitting idle at your prompt and mail is waiting for you, BeagleTerm types one
+line into your terminal and presses Enter:
+
+    [beagleterm] 2 unread messages from %9 claude, %4 lead (m7, m8): read them with message_read (or beaglectl msg recv)
+
+It is not a message and not the user: it means **call `message_read` (or `beaglectl msg recv`) now**
+and act on what you find. Nothing to answer to the line itself.
+
+- It comes once per batch. If you do not read, you are not pinged again until new mail arrives;
+  reading or acking re-arms it for whatever you left unread.
+- It is typed only when your terminal is idle — never while you are working, never at a question
+  (needs-input), never over a line the user has not sent, and never into a plain shell.
+- A sender who does not want the recipient woken passes `--no-ping` (`message_send` `no_ping: true`).
+  The user can switch it off for a whole session server with `BEAGLE_MAILBOX_PING=off`.
+
+So you do not need `--typed "check your mailbox"` to wake an idle agent: a mailbox message does it.
+
 ## Commands
 
     beaglectl msg list                      # who you can message: address, window, state, typed?, unread
     beaglectl msg send %2 "review src/x.go" # to a pane; @1 = every pane in window @1 but you; * = everyone
     beaglectl msg send %2 "check your mailbox" --typed   # --interrupt, --force <clientId|user>
+    beaglectl msg send %2 "fyi, no rush" --no-ping       # mailbox, without the idle ping
     beaglectl msg recv --wait 300           # read and remove; waits for the first message (124 on timeout)
     beaglectl msg peek                      # read without removing, then:
     beaglectl msg ack m12 m13               # remove what you handled (or --all)

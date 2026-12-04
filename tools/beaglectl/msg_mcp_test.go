@@ -128,3 +128,16 @@ func TestMessageReadPassesAnAsClaimThrough(t *testing.T) {
 		t.Fatalf("as: %v", seen("msg.recv"))
 	}
 }
+
+// no_ping is the sender's say on the daemon's idle ping; it is not sent at all unless asked for.
+func TestMessageSendToolPassesNoPing(t *testing.T) {
+	sock, seen := msgDaemon(t)
+	runMCP(t, sock, call(1, "message_send", `{"to":"%3","text":"fyi","no_ping":true}`))
+	if p := seen("msg.send"); p["noPing"] != true || p["mode"] != nil {
+		t.Fatalf("params %v", p)
+	}
+	runMCP(t, sock, call(2, "message_send", `{"to":"%3","text":"fyi"}`))
+	if p := seen("msg.send"); p["noPing"] != nil {
+		t.Fatalf("params %v", p)
+	}
+}

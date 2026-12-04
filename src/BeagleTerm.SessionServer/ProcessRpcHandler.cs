@@ -113,6 +113,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal Action<ExitReport>? ExitReported { get; set; }
 
     /// <summary>
+    /// Set by <see cref="MessageRpcHandler"/>: hears each live process's verdict from the activity tick,
+    /// for the idle mailbox ping (<see cref="MailboxPing.Observe"/>).
+    /// </summary>
+    internal Action<ManagedProcess, ActivityClassifier.Verdict>? MailboxActivity { get; set; }
+
+    /// <summary>
     /// Raised once a process leaves the index, by exit (<see cref="OnProcessExited"/>) or by the
     /// backstop (<see cref="PruneExitedProcesses"/>). Set by <see cref="Surfaces.SurfaceRpcHandler"/>:
     /// its surfaces close with it.

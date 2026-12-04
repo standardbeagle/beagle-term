@@ -28,9 +28,13 @@ internal sealed class ProcessMailboxes
     /// <summary>Who sent a message. <c>Address</c> is what a reply goes to.</summary>
     internal sealed record Sender(string Address, string? ProcessId, string? PaneId, string? Name, string ClientId);
 
+    /// <param name="Ping">
+    /// Whether this message may make the daemon type a ping into an idle recipient's terminal
+    /// (<see cref="MailboxPing"/>). False when its sender asked for none (<c>noPing</c>).
+    /// </param>
     internal sealed record Message(
         string Id, string Thread, string? ReplyTo, Sender From, string To, string? ToProcessId,
-        string Text, string Mode, DateTime SentAt);
+        string Text, string Mode, DateTime SentAt, bool Ping = true);
 
     internal enum EnqueueResult { Ok, MailboxFull, StoreFull }
 
@@ -38,6 +42,12 @@ internal sealed class ProcessMailboxes
     {
         public readonly List<Message> Items = [];
         public TaskCompletionSource Arrived = NewSignal();
+        /// <summary>
+        /// The ping gate (<see cref="MailboxPing"/>): set by a pingable arrival and by the reader taking or
+        /// acking something, cleared by a ping. So one ping per batch: an agent that ignores it is not
+        /// pinged again until a new message comes, or it reads and leaves some unread.
+        /// </summary>
+        public bool PingArmed;
     }
 
     private readonly object _lock = new();
@@ -87,6 +97,7 @@ internal sealed class ProcessMailboxes
             if (box.Items.Count >= MaxMessagesPerMailbox) return EnqueueResult.MailboxFull;
             box.Items.Add(message);
             _totalChars += message.Text.Length;
+            if (message.Ping) box.PingArmed = true;
             var arrived = box.Arrived;
             box.Arrived = NewSignal();
             arrived.TrySetResult();
@@ -145,6 +156,7 @@ internal sealed class ProcessMailboxes
         {
             box.Items.RemoveRange(0, n);
             foreach (var m in taken) _totalChars -= m.Text.Length;
+            box.PingArmed = true;
         }
         return taken;
     }
@@ -163,6 +175,7 @@ internal sealed class ProcessMailboxes
                 box.Items.RemoveAt(i);
                 removed++;
             }
+            if (removed > 0) box.PingArmed = true;
             return removed;
         }
     }
@@ -208,6 +221,7 @@ internal sealed class ProcessMailboxes
                     {
                         if (!_boxes.TryGetValue(now, out var target)) _boxes[now] = target = new Box();
                         target.Items.InsertRange(0, box.Items);
+                        target.PingArmed |= box.PingArmed;
                         var arrived = target.Arrived;
                         target.Arrived = NewSignal();
                         wake.Add(arrived);
@@ -226,6 +240,37 @@ internal sealed class ProcessMailboxes
                 $"moved {moved} to the address their process goes by now");
         return (dropped, moved);
     }
+
+    // ---- the idle ping (MailboxPing) ------------------------------------------------------------
+
+    /// <summary>Whether <paramref name="address"/> is owed a ping: armed, with a pingable message unread.</summary>
+    public bool PingDue(string address)
+    {
+        lock (_lock) return _boxes.TryGetValue(address, out var box) && DueLocked(box);
+    }
+
+    /// <summary>
+    /// What a ping is about — every unread message, oldest first — and disarms the gate in the same step,
+    /// so two triggers cannot both ping. Null when nothing is owed.
+    /// </summary>
+    public IReadOnlyList<Message>? TakePing(string address)
+    {
+        lock (_lock)
+        {
+            if (!_boxes.TryGetValue(address, out var box) || !DueLocked(box)) return null;
+            box.PingArmed = false;
+            return box.Items.ToList();
+        }
+    }
+
+    /// <summary>A ping that was taken but could not be typed: owed again.</summary>
+    public void Rearm(string address)
+    {
+        lock (_lock)
+            if (_boxes.TryGetValue(address, out var box)) box.PingArmed = true;
+    }
+
+    private static bool DueLocked(Box box) => box.PingArmed && box.Items.Exists(m => m.Ping);
 
     /// <summary>Test seam: total text held.</summary>
     internal long TotalChars { get { lock (_lock) return _totalChars; } }

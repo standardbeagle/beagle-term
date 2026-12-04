@@ -16,7 +16,7 @@ namespace BeagleTerm.Tests.Messaging;
 /// pane and a teammate pane in one window, held by a window client, plus a pipes process (a /claude
 /// chat) with no pane; <c>Cli</c> and <c>Other</c> are beaglectl connections.
 /// </summary>
-public class MessageRpcTests
+public partial class MessageRpcTests
 {
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
@@ -67,6 +67,7 @@ public class MessageRpcTests
         public required ManagedProcess Mate { get; init; }
         public required ManagedProcess Chat { get; init; }
         public required QuietPty MatePty { get; init; }
+        public required QuietPty LeadPty { get; init; }
         public required string LeadPane { get; init; }
         public required string MatePane { get; init; }
         public required string WindowId { get; init; }
@@ -90,7 +91,12 @@ public class MessageRpcTests
 
     /// <param name="mateHeldByWindow">The window has the teammate's terminal attached (the usual case).</param>
     /// <param name="windowDeclared">The holder declared itself the user's window (as the GUI does).</param>
-    private static Rig NewRig(bool mateHeldByWindow = false, bool windowDeclared = false)
+    /// <param name="ping">
+    /// The idle mailbox ping is on (MessageRpcTests.Ping.cs). Off for every other test: a ping types into
+    /// the teammate's terminal, and its token — process-wide, so any test may have issued it — makes the
+    /// teammate eligible.
+    /// </param>
+    private static Rig NewRig(bool mateHeldByWindow = false, bool windowDeclared = false, bool ping = false)
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
         var processes = new ProcessRpcHandler(new(), clients);
@@ -99,7 +105,8 @@ public class MessageRpcTests
         window.Client.Callers = callers;
         if (windowDeclared) Assert.True(window.Client.TryDeclareWindow());
 
-        var lead = NewProcess("p-lead", "bash", new QuietPty());
+        var leadPty = new QuietPty();
+        var lead = NewProcess("p-lead", "bash", leadPty);
         var matePty = new QuietPty();
         var mate = NewProcess("p-mate", "claude", matePty);
         var chat = NewProcess("p-chat", "claude", new QuietPty(), hasScreen: false);
@@ -117,12 +124,14 @@ public class MessageRpcTests
         processes.Panes.Bind("p-mate", mateNumber, leadNumber, title: "reviewer", cwd: "/work");
 
         var desktops = new Dictionary<string, (string Id, string Name)> { ["p-lead"] = ("d1", "Main") };
+        var handler = new MessageRpcHandler(processes, () => desktops);
+        handler.Ping.Enabled = ping;
         return new Rig
         {
             Processes = processes,
-            Handler = new MessageRpcHandler(processes, () => desktops),
+            Handler = handler,
             Window = window, Cli = WithCallers(NewPeer(clients), callers), Other = WithCallers(NewPeer(clients), callers),
-            Lead = lead, Mate = mate, Chat = chat, MatePty = matePty,
+            Lead = lead, Mate = mate, Chat = chat, MatePty = matePty, LeadPty = leadPty,
             LeadPane = PaneRegistry.PaneId(leadNumber), MatePane = PaneRegistry.PaneId(mateNumber),
             WindowId = PaneRegistry.WindowId(leadNumber),
         };

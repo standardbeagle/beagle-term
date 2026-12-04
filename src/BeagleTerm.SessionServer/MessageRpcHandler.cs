@@ -45,6 +45,9 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
     internal ProcessMailboxes Mailboxes { get; } = new();
     internal WaitChannels Channels { get; } = new();
 
+    /// <summary>The idle ping: types "you have mail" into an idle agent's terminal (<see cref="MailboxPing"/>).</summary>
+    internal MailboxPing Ping { get; }
+
     public MessageRpcHandler(ProcessRpcHandler processes,
         Func<IReadOnlyDictionary<string, (string Id, string Name)>>? desktops = null)
     {
@@ -52,6 +55,8 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         _desktops = desktops;
         _processes.ExitReported = DeliverExitReport;
         _processes.AttentionNoted = DeliverAttentionNote;
+        Ping = new MailboxPing(Mailboxes, processes);
+        _processes.MailboxActivity = (process, verdict) => Ping.Observe(PeerOf(process), verdict);
         Register("msg.directory", HandleDirectory);
         Register("msg.send", HandleSend);
         Register("msg.recv", HandleRecv);
@@ -345,11 +350,13 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         var interrupt = request.GetParam("interrupt") is { ValueKind: JsonValueKind.True };
         var submit = request.GetParam("submit") is not { ValueKind: JsonValueKind.False };
         var forced = ForcedHolders(request);
+        // The sender's say on the idle ping (MailboxPing): noPing leaves the message for a reader that asks.
+        var ping = request.GetParam("noPing") is not { ValueKind: JsonValueKind.True };
         var now = DateTime.UtcNow;
         var results = new List<Delivery>(peers.Count);
         foreach (var peer in peers)
         {
-            var message = new ProcessMailboxes.Message(id, thread, replyTo, sender, peer.Address, peer.Id, text, mode, now);
+            var message = new ProcessMailboxes.Message(id, thread, replyTo, sender, peer.Address, peer.Id, text, mode, now, ping);
             var delivery = mode == "typed"
                 ? await DeliverTypedAsync(peer, message, typedText!, client, request, senderPeer, interrupt, submit, forced, ct)
                 : DeliverMailbox(peer, message);
@@ -360,6 +367,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
                 // Who wrote to whom, never what: the text is the mailbox's, and events are logged.
                 Bus?.Emit(Events.EventTypes.MessageReceived, new Events.EventSubject(ProcessId: peer.Id, PaneId: peer.PaneId),
                     new { messageId = id, thread, from = sender.Address, mode });
+                if (mode == "mailbox" && ping) _ = Ping.Trigger(peer, "arrived");
             }
         }
         ServerLog.Log($"msg.send: {id} {mode} from={sender.Address} to={string.Join(',', targets)} " +
@@ -498,7 +506,11 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         Mailboxes.Remember(id, id, sender);
         var message = new ProcessMailboxes.Message(id, id, null, sender, parent.Address, parent.Id, text, "mailbox", DateTime.UtcNow);
         var delivery = DeliverMailbox(parent, message);
-        if (delivery.Delivered) Notify(parent, message, sender: null);
+        if (delivery.Delivered)
+        {
+            Notify(parent, message, sender: null);
+            _ = Ping.Trigger(parent, "arrived");
+        }
         ServerLog.Log($"msg.{what}: {id} {childId} -> {parent.Address} delivered={delivery.Delivered}");
     }
 
@@ -522,7 +534,11 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
             var body = text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text;
             var message = new ProcessMailboxes.Message(id, id, null, sender, peer.Address, peer.Id, body, "mailbox", DateTime.UtcNow);
             var delivery = DeliverMailbox(peer, message);
-            if (delivery.Delivered) Notify(peer, message, sender: null);
+            if (delivery.Delivered)
+            {
+                Notify(peer, message, sender: null);
+                _ = Ping.Trigger(peer, "arrived");
+            }
             ServerLog.Log($"msg.daemonNote: {id} -> {peer.Address} mailbox delivered={delivery.Delivered}");
             return delivery;
         }
