@@ -98,13 +98,17 @@ test.describe('Cross-connection folder tests', () => {
   test('WSL: cd to /home and list shows Linux users', async ({ browser }) => {
     test.skip(process.platform !== 'win32', 'WSL only available on Windows');
 
+    // Ask a distro to RUN something, as the session's own account will: `wsl -l -q` exits 0 for an
+    // account with no distro registered (the CI runner's NETWORK SERVICE — WSL distros are per
+    // user), so that probe let the test type `wsl bash` into a terminal that could only print
+    // "Windows Subsystem for Linux has no installed distributions" and time out.
     let wslAvailable = false;
     try {
       const { execSync } = await import('child_process');
-      execSync('wsl -l -q', { stdio: 'ignore' });
-      wslAvailable = true;
+      wslAvailable = execSync('wsl -e sh -c "echo bt-wsl-ok"', { encoding: 'utf8', stdio: 'pipe', timeout: 60_000 })
+        .includes('bt-wsl-ok');
     } catch { }
-    test.skip(!wslAvailable, 'WSL not available or no distros installed');
+    test.skip(!wslAvailable, 'WSL cannot run a distro for this account (not installed, or no distro registered)');
 
     // wsl.exe is a native Application on Windows — the backend routes it to PTY
     // mode (not PS execution). Use the PTY layer to interact with it.

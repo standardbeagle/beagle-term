@@ -239,7 +239,22 @@ public sealed class PowerShellHost : IDisposable
 
         var setLocationMs = Split();
 
-        _executionEngine = new PowerShellExecutionEngine(_runspace, converters ?? [], initialPath);
+        // Seed the reported cwd with the location the provider actually holds, not the string it
+        // was given. The FileSystem provider corrects a path's casing to the directory's own, and
+        // every cwd read after the first command comes from it: a home spelled differently by
+        // the environment (NETWORK SERVICE's C:\WINDOWS\ServiceProfiles\… against the folder's
+        // C:\Windows) used to report one spelling at start and the other after the first command,
+        // so the file tree re-rooted on a "cd" nobody made and a new desktop's cwd matched no
+        // `Set-Location $HOME`.
+        string startCwd = initialPath;
+        try
+        {
+            var held = _runspace.SessionStateProxy.Path.CurrentFileSystemLocation?.ProviderPath;
+            if (!string.IsNullOrEmpty(held)) startCwd = held;
+        }
+        catch { /* the given path is still a correct (if differently spelled) answer */ }
+
+        _executionEngine = new PowerShellExecutionEngine(_runspace, converters ?? [], startCwd);
         _completionEngine = new PowerShellCompletionEngine(_runspace, new OutputTypeRegistry());
         var enginesMs = Split();
 

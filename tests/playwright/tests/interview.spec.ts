@@ -170,12 +170,18 @@ test.describe('interview', () => {
       await expect.poll(() => screens(page), { timeout: 30_000, message: 'the tile never ran its script' })
         .toContain(`asker-${token}`);
 
-      // Asked after a pause, so the round goes up while the user looks at the OTHER desktop: a desktop
-      // the user is looking at is never lit (attention.svelte.ts), so only a desktop left behind can ring.
-      await typeIn(page, asker, `Start-Sleep -Seconds 4; Get-Content ${psQuote(questions)} -Raw | & $bc interview ask iv-${token} `
+      // Asked only once the user looks at the OTHER desktop: a desktop the user is looking at is never
+      // lit (attention.svelte.ts), so only a desktop left behind can ring. The tile waits for a file
+      // this test writes after switching, rather than a fixed pause: a 4s sleep was shorter than
+      // typing this line and switching took on the CI runner, the round went up on the desktop in
+      // view, and the tab rightly never rang.
+      const go = join(dir, 'go');
+      await typeIn(page, asker, `while (-not (Test-Path ${psQuote(go)})) { Start-Sleep -Milliseconds 200 }; `
+        + `Get-Content ${psQuote(questions)} -Raw | & $bc interview ask iv-${token} `
         + `--title 'E2E ${token}' --questions - --wait 120 | Set-Content ${psQuote(out1)}`);
       await tabs(page).nth(otherTab).click();
       await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });
+      writeFileSync(go, '');
 
       // ---- a waiting round rings its desktop's tab: the daemon reads the wait as needs-input -----
       await expect(tabs(page).nth(askTab), 'the asking desktop never asked for attention').toHaveClass(/needs-input/, { timeout: 30_000 });

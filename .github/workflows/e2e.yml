@@ -22,6 +22,13 @@ on:
       - "tests/playwright/**"
       - ".github/workflows/e2e.yml"
   workflow_dispatch:
+    inputs:
+      specs:
+        description: >-
+          Run only these specs in the full job (names or wildcards, space/comma separated, e.g.
+          "filetree* checks-panel"); the smoke job is skipped. Empty runs the whole suite.
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -37,12 +44,20 @@ jobs:
   # nothing a hosted runner lacks.
   smoke:
     name: smoke (${{ matrix.os }})
+    # A targeted dispatch (inputs.specs) is a diagnosis of the full job; the gate adds nothing to it.
+    if: ${{ !inputs.specs }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && matrix.os || fromJSON(matrix.self_hosted) }}
-    # 25, not 15: on the self-hosted Windows runners a job spends ~7 min setting up when its tool cache is
-    # cold (.NET SDK ~3 min, Playwright ~2.5) and the smoke batches take ~10 more; 15 cut the third batch
-    # off and the job read "cancelled" (2 of win-basebox's last 4 smoke jobs, 2026-12-03), which a rerun
-    # only repeats. The batches' own per-test timeouts still catch a real hang.
-    timeout-minutes: 25
+    # Measured on win-basebox, the only successful Windows smoke before this change (job
+    # 143590581130, 10.5m): setup and installs 3.7m; the smoke step 8.5m = backend build 2.3m +
+    # linux-x64 SC/FD payload publish 2.4m (unused: these specs are local) + tests 3.0m + two
+    # stack restarts between batches 1.3m. Five more ran past the old 15m cap on a loaded runner
+    # and ended "cancelled", which reads as nobody's failure. With the payload publish and the
+    # restarts gone the step is ~5m, the job ~9m idle; a loaded runner has run 1.5-2x slower, and
+    # a cold tool cache adds ~7m of setup (.NET SDK ~3m, Playwright ~2.5m), which the 25m cap
+    # that replaced 15 was sized for. So the tests get a 16m budget of their own (playwright
+    # --global-timeout: a slow day ends as a FAILED run with a report naming what did not
+    # finish), the step 20m, and the job 30m: a cold setup plus a step at its cap still fits.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -65,6 +80,34 @@ jobs:
         run: |
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+
+      # Every app location under this job's RUNNER_TEMP, so each job starts empty and the runner's
+      # cleanup removes what it wrote. The defaults are the service account's profile, which
+      # outlives jobs: the CI instance's desktops.db, review archive and transcripts carried one
+      # run's state into the next (review-archive listed earlier runs' reviews twice over).
+      # The names are PathSettings.All's. Runtime is not set: TEMP is already RUNNER_TEMP on
+      # Windows (above) and the default runtime dir sits under it, which the fixtures that find a
+      # daemon's discovery file scan (fixtures e2eSessionDaemons). BEAGLE_PATHS_FILE names a file
+      # that does not exist, so no paths.conf on the machine can steer the run.
+      - name: Fresh app roots for this job
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'beagle-app'
+          $dirs = [ordered]@{
+              BEAGLE_DATA_DIR       = Join-Path $root 'data'
+              BEAGLE_STATE_DIR      = Join-Path $root 'state'
+              BEAGLE_LOG_DIR        = Join-Path $env:RUNNER_TEMP 'beagle-logs'
+              BEAGLE_CRASH_DIR      = Join-Path $root 'crash'
+              BEAGLE_TRANSCRIPT_DIR = Join-Path $root 'transcripts'
+              BEAGLE_PLUGINS_DIR    = Join-Path $root 'plugins'
+          }
+          Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
+          foreach ($k in $dirs.Keys) {
+              New-Item -ItemType Directory -Force -Path $dirs[$k] | Out-Null
+              "$k=$($dirs[$k])" >> $env:GITHUB_ENV
+          }
+          "BEAGLE_HISTORY_FILE=$(Join-Path $root 'history.txt')" >> $env:GITHUB_ENV
+          "BEAGLE_PATHS_FILE=$(Join-Path $root 'paths.conf.absent')" >> $env:GITHUB_ENV
 
       - uses: actions/setup-dotnet@v4
         env:
@@ -108,6 +151,7 @@ jobs:
 
       - name: Run smoke specs (local commands only)
         shell: pwsh
+        timeout-minutes: 20
         env:
           CI: "true"
           # Its own stack: see the env note on the playwright job's run step.
@@ -119,14 +163,13 @@ jobs:
           $specs = 'smoke','execute','pty','history','completion','cancel','keyboard',
                    'command-chaining','bash-transpile','multi-desktop','desktop-isolation' |
                    ForEach-Object { "tests/$_.spec.ts" }
-          $failed = 0
-          for ($i = 0; $i -lt $specs.Count; $i += 4) {
-              $batch = $specs[$i..([Math]::Min($i + 3, $specs.Count - 1))]
-              if ($i -gt 0) { $env:BEAGLE_SKIP_SESSION_SERVER_BUILD = 'true' }
-              pnpm --dir tests/playwright exec playwright test @batch
-              if ($LASTEXITCODE -ne 0) { $failed++ }
-          }
-          if ($failed -gt 0) { Write-Host "[smoke] $failed batch(es) failed"; exit 1 }
+          # Local specs only: global setup's linux-x64 payloads exist for the WSL/SSH specs (the
+          # backend's own build covers the local daemon), so skip them (~2.4m).
+          $env:BEAGLE_SKIP_SESSION_SERVER_BUILD = 'true'
+          # One playwright process: ~50 tests is well under where a long-lived backend used to
+          # degrade (~70, AGENTS.md), and each extra batch restarted the whole stack (~40s).
+          pnpm --dir tests/playwright exec playwright test @specs --global-timeout=960000
+          if ($LASTEXITCODE -ne 0) { Write-Host "[smoke] failed (exit $LASTEXITCODE)"; exit 1 }
 
       - name: Upload Playwright report
         if: always()
@@ -139,7 +182,7 @@ jobs:
   # lacks and takes over an hour. Run it from the Actions tab, or locally with `tman e2e`.
   # workflow_dispatch needs write access, so this self-hosted job is never reachable from a fork.
   playwright:
-    if: github.event_name == 'workflow_dispatch'
+    if: ${{ github.event_name == 'workflow_dispatch' && !cancelled() && (needs.smoke.result == 'success' || inputs.specs) }}
     needs: smoke
     runs-on: [self-hosted, Windows, X64]  # basebox Windows (win-basebox)
     timeout-minutes: 120
@@ -198,6 +241,41 @@ jobs:
         run: |
           "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
 
+      # The runner service runs as NETWORK SERVICE, and WSL distros are per user: it has none. So
+      # `bash` - System32's bash.exe, the WSL launcher - prints "Windows Subsystem for Linux has no
+      # installed distributions". Putting Git Bash first on GITHUB_PATH does not help: the daemon
+      # rebuilds PATH as Machine;User;inherited (WindowsEnvironmentRefresh), so System32 still wins.
+      # The specs that open a local `/x bash` probe for it the daemon's way and skip with that
+      # reason (fixtures localBashUnavailable) until the service runs as a user with a distro.
+
+      # Every app location under this job's RUNNER_TEMP, so each job starts empty and the runner's
+      # cleanup removes what it wrote. The defaults are the service account's profile, which
+      # outlives jobs: the CI instance's desktops.db, review archive and transcripts carried one
+      # run's state into the next (review-archive listed earlier runs' reviews twice over).
+      # The names are PathSettings.All's. Runtime is not set: TEMP is already RUNNER_TEMP on
+      # Windows (above) and the default runtime dir sits under it, which the fixtures that find a
+      # daemon's discovery file scan (fixtures e2eSessionDaemons). BEAGLE_PATHS_FILE names a file
+      # that does not exist, so no paths.conf on the machine can steer the run.
+      - name: Fresh app roots for this job
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'beagle-app'
+          $dirs = [ordered]@{
+              BEAGLE_DATA_DIR       = Join-Path $root 'data'
+              BEAGLE_STATE_DIR      = Join-Path $root 'state'
+              BEAGLE_LOG_DIR        = Join-Path $env:RUNNER_TEMP 'beagle-logs'
+              BEAGLE_CRASH_DIR      = Join-Path $root 'crash'
+              BEAGLE_TRANSCRIPT_DIR = Join-Path $root 'transcripts'
+              BEAGLE_PLUGINS_DIR    = Join-Path $root 'plugins'
+          }
+          Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
+          foreach ($k in $dirs.Keys) {
+              New-Item -ItemType Directory -Force -Path $dirs[$k] | Out-Null
+              "$k=$($dirs[$k])" >> $env:GITHUB_ENV
+          }
+          "BEAGLE_HISTORY_FILE=$(Join-Path $root 'history.txt')" >> $env:GITHUB_ENV
+          "BEAGLE_PATHS_FILE=$(Join-Path $root 'paths.conf.absent')" >> $env:GITHUB_ENV
+
       # Batched, like `tman e2e` (scripts/run-e2e.ps1): a long single Playwright process runs
       # against one backend whose runspaces accumulate until session construction stops working
       # while /health still answers 200 (past ~70 tests, failures at 1-2ms that pass on a fresh
@@ -225,19 +303,37 @@ jobs:
           BACKEND_PORT: "5390"
           BASE_URL: "http://127.0.0.1:5393"
           BEAGLE_E2E_INSTANCE: "ci"
+          E2E_SPECS: ${{ inputs.specs }}
         run: |
           $env:BEAGLE_PLAYWRIGHT_BUILD_ROOT = Join-Path $env:RUNNER_TEMP 'beagle-term-playwright'
           $batchSize = [int]$env:BEAGLE_E2E_BATCH
-          $specs = Get-ChildItem tests/playwright/tests -Filter '*.spec.ts' |
-                   Sort-Object Name | ForEach-Object { "tests/$($_.Name)" }
-          if ($specs.Count -eq 0) { Write-Error 'no spec files found'; exit 1 }
+          $files = Get-ChildItem tests/playwright/tests -Filter '*.spec.ts' | Sort-Object Name
+          $wanted = @("$env:E2E_SPECS" -split '[\s,]+' | Where-Object { $_ } |
+                      ForEach-Object { $_ -replace '\.spec\.ts$', '' })
+          if ($wanted.Count -gt 0) {
+              $files = $files | Where-Object { $n = $_.Name -replace '\.spec\.ts$', ''; @($wanted | Where-Object { $n -like $_ }).Count -gt 0 }
+          }
+          $specs = @($files | ForEach-Object { "tests/$($_.Name)" })
+          if ($specs.Count -eq 0) { Write-Error "no spec files found (specs: '$env:E2E_SPECS')"; exit 1 }
+          # Every playwright process empties the report and test-results of the one before, so a
+          # failing batch's evidence (report, error-context snapshots) is kept under its own name.
+          $kept = Join-Path $env:RUNNER_TEMP 'e2e-batches'
           $failed = 0
           for ($i = 0; $i -lt $specs.Count; $i += $batchSize) {
               $batch = $specs[$i..([Math]::Min($i + $batchSize - 1, $specs.Count - 1))]
+              $n = [int]($i / $batchSize) + 1
               if ($i -gt 0) { $env:BEAGLE_SKIP_SESSION_SERVER_BUILD = 'true' }
-              Write-Host "[e2e] batch $([int]($i / $batchSize) + 1): $($batch -join ' ')"
+              Write-Host "[e2e] batch ${n}: $($batch -join ' ')"
               pnpm --dir tests/playwright exec playwright test @batch
-              if ($LASTEXITCODE -ne 0) { $failed++ }
+              if ($LASTEXITCODE -ne 0) {
+                  $failed++
+                  $dest = Join-Path $kept ('batch-{0:d2}' -f $n)
+                  New-Item -ItemType Directory -Force -Path $dest | Out-Null
+                  foreach ($d in 'playwright-report', 'test-results') {
+                      $src = Join-Path 'tests/playwright' $d
+                      if (Test-Path $src) { Copy-Item -Recurse -Force $src (Join-Path $dest $d) }
+                  }
+              }
           }
           if ($failed -gt 0) { Write-Host "[e2e] $failed batch(es) failed"; exit 1 }
 
@@ -247,3 +343,13 @@ jobs:
         with:
           name: playwright-report
           path: tests/playwright/playwright-report
+
+      - name: Upload failing batches and app logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-evidence
+          path: |
+            ${{ runner.temp }}/e2e-batches
+            ${{ runner.temp }}/beagle-logs
+          if-no-files-found: ignore

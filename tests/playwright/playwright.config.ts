@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import fs from 'node:fs';
 import path from 'node:path';
 import { getPlaywrightBuildLayout, seedPlaywrightBuildRoot } from './fixtures/build-layout';
 import { applyLane, laneCount } from './fixtures/lanes';
@@ -41,6 +42,14 @@ const claudeMockEnvironment = {
     process.env.BEAGLE_COPILOT_PATH ||
     path.resolve(__dirname, 'fixtures', 'mock-copilot.js'),
 };
+// CI (CI=true, one lane): this config starts the backend and frontend itself (webServer below).
+// Otherwise they are already up: backend-e2e, started by scripts/start-backend-e2e.ps1.
+const startsItsOwnStack = !!process.env.CI && lanes === 1;
+// The per-run UID of the backend this config starts (below). Set once, in the runner process: the
+// workers inherit it (each worker re-evaluates this file with its own pid, so computing it per
+// process would point every worker at a different directory from the backend's). Left unset for
+// backend-e2e, whose UID the specs already default to.
+if (startsItsOwnStack) process.env.BEAGLE_E2E_UID ||= `playwright-${process.pid}`;
 const isolatedRuntimeEnvironment = {
   // A named instance isolates BOTH halves (AGENTS.md § Instance isolation): its own socket
   // namespace AND its own sessions.db. Setting only UID isolated the sockets and left a CI run
@@ -55,8 +64,35 @@ const isolatedRuntimeEnvironment = {
   // SocketPathBuilder uses UID as its per-user fallback namespace. A run-specific
   // value prevents the test app from reconnecting to a developer's persistent
   // local SessionServer while still exercising the real daemon discovery path.
-  UID: `playwright-${process.pid}`,
+  // Published as BEAGLE_E2E_UID (above) so the specs that run beaglectl against this daemon
+  // (beaglectl-operations, events, window-commands) look in the same runtime directory: they
+  // defaulted to backend-e2e's `beagle-e2e`, so in CI every one of them reported "no running
+  // session server found" while the daemon sat in beagle-term-playwright-<pid>-<instance>.
+  UID: process.env.BEAGLE_E2E_UID,
+  // The rest of what scripts/start-backend-e2e.ps1 gives backend-e2e, so a CI-started backend is
+  // the same backend. Without the one-shot cap stalled-requests' "ended by its lifetime cap" waited
+  // on the 15-minute default; without auto-replace a headless connect that meets an older daemon
+  // asks a question nobody answers.
+  BEAGLE_AUTO_REPLACE_SERVER: '1',
+  BEAGLE_COPILOT_ONESHOT_MAX_SECONDS: '20',
 };
+
+// The fake tman backend-e2e runs with (start-backend.ps1 -FakeTman): the daemon asks it about
+// fleet allocation, and fleet-allocation.spec drives it through a state directory per instance.
+const fakeTmanDir = path.resolve(__dirname, 'fixtures', 'fake-tman');
+const fakeTmanState = path.resolve(__dirname, '.fake-tman', isolatedRuntimeEnvironment.BEAGLETERM_INSTANCE);
+const fakeTmanEnvironment = {
+  BEAGLE_TMAN: path.join(fakeTmanDir, process.platform === 'win32' ? 'tman.cmd' : 'tman'),
+  FLEET_MACHINES_FILE: path.join(fakeTmanDir, 'fleet-machines.e2e.kdl'),
+  BEAGLE_FAKE_TMAN_DIR: fakeTmanState,
+};
+if (startsItsOwnStack && process.env.TEST_WORKER_INDEX === undefined) {
+  // Runner process only: a worker re-evaluating the config must not wipe a scenario a spec wrote.
+  fs.mkdirSync(fakeTmanState, { recursive: true });
+  for (const leftover of ['scenario.json', 'holds', 'ended.json']) {
+    fs.rmSync(path.join(fakeTmanState, leftover), { recursive: true, force: true });
+  }
+}
 
 // Also visible to the worker processes that run the specs (each worker loads this config),
 // so the Claude specs can gate on it without every developer exporting it by hand.
@@ -90,7 +126,7 @@ export default defineConfig({
   //   Then:     cd tests/playwright && pnpm test
   //
   // For CI: Set CI=true to auto-start servers (requires Windows environment)
-  ...(process.env.CI && lanes === 1 && {
+  ...(startsItsOwnStack && {
     webServer: [
       {
         command: 'node fixtures/start-backend.mjs',
@@ -102,6 +138,7 @@ export default defineConfig({
           ...isolatedSshEnvironment,
           ...isolatedRuntimeEnvironment,
           ...claudeMockEnvironment,
+          ...fakeTmanEnvironment,
           // The backend accepts a WebSocket Origin only from the frontend's port
           // (WebSocketTransport.IsAllowedOrigin: 5273 plus BEAGLE_FRONTEND_PORT), so a run whose
           // frontend is not on 5273 must name it, or every session is refused at the upgrade.

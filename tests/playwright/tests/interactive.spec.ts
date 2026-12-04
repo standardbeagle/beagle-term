@@ -6,7 +6,7 @@ import {
   gotoAppWithConnection, resetAppState,
   textarea, xtermContainer, activePty, ptyHeader, checkSshFixture,
   getDefaultWslDistro, wslCommand, checkWslFixture, checkWorkspaceServer, focusXterm,
-  isWindows, readXtermContent,
+  isWindows, readXtermContent, localBashUnavailable,
 } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
@@ -180,7 +180,8 @@ const CLEAN_BASH = '/x bash --norc --noprofile';
 
 test.describe('PTY keystroke handling', () => {
   test('Arrow keys work in PTY bash', async ({ localPage: page }) => {
-    test.skip(!(await isCommandAvailable('bash')), 'bash not installed');
+    const noBash = await localBashUnavailable();
+    test.skip(!!noBash, noBash ?? '');
 
     await textarea(page).fill(CLEAN_BASH);
     await textarea(page).press('Enter');
@@ -247,7 +248,8 @@ test.describe('PTY keystroke handling', () => {
   });
 
   test('Ctrl+C interrupts command in PTY', async ({ localPage: page }) => {
-    test.skip(!(await isCommandAvailable('bash')), 'bash not installed');
+    const noBash = await localBashUnavailable();
+    test.skip(!!noBash, noBash ?? '');
 
     await textarea(page).fill(CLEAN_BASH);
     await textarea(page).press('Enter');

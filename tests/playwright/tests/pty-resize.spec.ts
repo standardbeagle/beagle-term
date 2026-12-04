@@ -48,6 +48,11 @@ test('dragging the handle resizes the terminal and the height survives a desktop
   await textarea(page).fill('/x pwsh -NoProfile');
   await textarea(page).press('Enter');
   await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
+  // Measure and drag a terminal that has finished starting. Before pwsh draws, the block is a
+  // one-line stub that grows when the prompt lands; on the slower CI runner that happened mid-drag,
+  // and the drag measured a 40px stub and moved a handle that was no longer under the mouse.
+  await expect.poll(() => readXtermContent(page), { timeout: 30_000, message: 'pwsh never drew its prompt' })
+    .toMatch(/PS .*>/);
 
   const wrapper = page.locator('.desktop-content:not(.hidden) .inline-pty');
   const handle = wrapper.locator('.pty-resize-handle');

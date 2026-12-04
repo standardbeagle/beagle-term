@@ -1279,6 +1279,51 @@ async function probeWslFixture(): Promise<boolean> {
   }
 }
 
+/**
+ * Why a LOCAL `bash` cannot give a terminal a shell here, or null when it can. Asked of the test
+ * host, which is the session daemon's own machine and account, with the PATH the backend inherits.
+ *
+ * Being on PATH is not the question. On Windows `bash` is usually System32's bash.exe, the WSL
+ * launcher, and for an account with no WSL distro — the CI runner's NETWORK SERVICE; distros are
+ * per user — it prints "Windows Subsystem for Linux has no installed distributions" and exits. A
+ * spec that types `/x bash` then waits for a `$` that never comes and fails as a PTY defect. So the
+ * probe runs bash and looks for its answer. Asked once per worker.
+ */
+export async function localBashUnavailable(): Promise<string | null> {
+  if (localBashProbe === undefined) localBashProbe = await probeLocalBash();
+  return localBashProbe;
+}
+let localBashProbe: string | null | undefined;
+
+async function probeLocalBash(): Promise<string | null> {
+  const { spawnSync } = await import("child_process");
+  // Resolve `bash` the way the daemon will. On Windows the daemon rebuilds its PATH as Machine PATH,
+  // then User PATH, then whatever it inherited (WindowsEnvironmentRefresh.RebuildPath), so
+  // System32's WSL launcher wins over a Git Bash this process found first on its own PATH. Probing
+  // with this process's PATH said "bash works" on a runner where every PTY spec's bash was the WSL
+  // launcher with no distro.
+  const env: NodeJS.ProcessEnv = { ...process.env, WSL_UTF8: "1" };
+  if (process.platform === "win32") {
+    const reg = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command",
+      "[Environment]::GetEnvironmentVariable('Path','Machine'); [Environment]::GetEnvironmentVariable('Path','User')"],
+      { encoding: "utf8", timeout: 30_000 });
+    if (!reg.error && reg.status === 0) {
+      const inherited = Object.entries(process.env).find(([k]) => k.toLowerCase() === "path")?.[1] ?? "";
+      for (const k of Object.keys(env)) if (k.toLowerCase() === "path") delete env[k];
+      env.Path = [...(reg.stdout ?? "").split(/\r?\n/), inherited].filter(Boolean).join(";");
+    }
+  }
+  const r = spawnSync("bash", ["--norc", "--noprofile", "-c", "echo bt-bash-ok"], {
+    encoding: "utf8",
+    timeout: 60_000,
+    env,
+  });
+  if (r.error) return `bash cannot be started here (${(r.error as NodeJS.ErrnoException).code ?? r.error.message})`;
+  if ((r.stdout ?? "").includes("bt-bash-ok")) return null;
+  const said = `${r.stdout ?? ""} ${r.stderr ?? ""}`.replace(/\0/g, "").replace(/\s+/g, " ").trim().slice(0, 160);
+  return `the local bash does not run a shell for this account${said ? `: ${said}` : ""}`;
+}
+
 // ── Assertion helpers ──────────────────────────────────────────────────────────
 
 /**
