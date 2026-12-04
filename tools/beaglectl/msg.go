@@ -29,6 +29,8 @@ const msgUsage = `Usage:
                     the target is idle or waiting on input)
       --interrupt   type it even while the target is busy      --no-enter   type without pressing Enter
       --thread <t>  thread id                                   --json       the daemon's reply
+      --no-ping     mailbox only: do not have the daemon type "you have mail" into the recipient when it
+                    is an idle agent (it is told by default; see the beagleterm-messaging skill)
       --force <clientId>   typed only: type into a terminal another agent's client holds (the refusal
                     names it; your own team's panes need no force)
   beaglectl msg reply <messageId> <text…> [--typed] To the sender of that message, in its thread
@@ -304,7 +306,8 @@ func runMsg(c caller, sub string, args []string, asJSON bool, stdin func() (stri
 		thread, rest := takeStringFlag(rest, "--thread")
 		force, rest := takeStringFlag(rest, "--force")
 		typed, interrupt, noEnter := hasFlag(rest, "--typed"), hasFlag(rest, "--interrupt"), hasFlag(rest, "--no-enter")
-		for _, f := range []string{"--typed", "--interrupt", "--no-enter"} {
+		noPing := hasFlag(rest, "--no-ping")
+		for _, f := range []string{"--typed", "--interrupt", "--no-enter", "--no-ping"} {
 			rest = dropFlag(rest, f)
 		}
 		if len(rest) < 2 {
@@ -331,6 +334,9 @@ func runMsg(c caller, sub string, args []string, asJSON bool, stdin func() (stri
 		}
 		if thread != "" {
 			params["thread"] = thread
+		}
+		if noPing {
+			params["noPing"] = true
 		}
 		if typed || interrupt || noEnter {
 			params["mode"] = "typed"

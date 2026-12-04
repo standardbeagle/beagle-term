@@ -70,7 +70,7 @@ Returns `{processes: [row], daemonInstanceId}`. Each row has:
   right now.
 - `unread`: the number of messages waiting in its mailbox
 
-### `msg.send {to?, text, mode?, from?, replyTo?, thread?, interrupt?, submit?, force?, retryOf?}`
+### `msg.send {to?, text, mode?, from?, replyTo?, thread?, interrupt?, submit?, force?, retryOf?, noPing?}`
 
 Returns `{messageId, thread, from, results: [{address, processId, delivered, mode, reason?, state?, holderClientId?, waitedForDraftMs?, draftExpired?}]}`.
 
@@ -86,6 +86,7 @@ after the user's unsent text.
   to the original sender.
 - `thread`: an explicit thread id. It defaults to the replied-to message's thread, else to the new
   message's own id.
+- `noPing`: `true` keeps a mailbox message from triggering the idle ping (below). Default: it pings.
 - `retryOf`: a message id this same client sent earlier. The retry reuses that message's id and thread.
   This is how the CLI re-sends to recipients that refused on ownership without minting a second id.
 
@@ -186,11 +187,46 @@ command.
   carries `waitedForDraftMs` / `draftExpired`. Input without an Enter is not held — it submits nothing.
 - The window is `BEAGLE_DRAFT_WAIT_SECONDS` in the daemon's environment: default 60, `0` turns the wait
   off, at most 600. It is read once at daemon start (`ProcessRpcHandler.DraftWait`).
-- Mailbox delivery and exit reports (`DeliverExitReport`) never type, so they never wait.
+- Mailbox delivery and exit reports (`DeliverExitReport`) never type, so they never wait. The idle
+  ping (below) does type, and waits like a typed send — but never goes in over an unsent line.
 
 Mailbox delivery reaches anything that runs `beaglectl`. Typed delivery reaches anything that reads its
-own terminal. If you cannot tell which kind of reader the target is, use mailbox delivery and tell it to
-look (one typed line: "check your BeagleTerm mailbox").
+own terminal. An agent idle at its prompt reads nothing until something types into it, so the daemon
+does that for mailbox mail: the idle ping.
+
+### Idle ping (`MailboxPing`)
+
+When a terminal has unread mailbox messages and is, or becomes, `idle`, the daemon types one line and
+presses Enter:
+
+    [beagleterm] 1 unread message from %9 claude (m1): read it with message_read (or beaglectl msg recv)
+
+Several messages name the count, up to three senders and five ids. The line carries addresses and ids,
+never a body.
+
+- **Who gets it.** A terminal with a screen, a process token (`BEAGLE_PROCESS_TOKEN`: it can read its
+  mailbox), an agent CLI the daemon recognises in it (`ManagedProcess.DetectedAgent`, the classifier's
+  own rule — spawned as one, or found running under the shell), and an `idle` verdict that is not the
+  generic stdin match. A plain shell never gets one: the line would run as a command. Nor does an
+  agent the classifier knows only by name (opencode, aider, … — `ActivityClassifier.HasPromptRules`
+  false): its idle only means quiet, a question on its screen reads the same, and the Enter could
+  answer it. The daemon logs `ping skipped: no prompt rules for <agent>`.
+- **When.** Two triggers, no poll of its own: a pingable message is delivered while the terminal is
+  idle, or the activity tick (`ActivityPublisher`) sees the terminal change to `idle` with a ping owed.
+  Never at `working`, never at `needs-input` (the Enter would answer the prompt's highlighted choice).
+- **The user's line.** It waits for the user's draft like a typed send (`BEAGLE_DRAFT_WAIT_SECONDS`),
+  then re-checks everything. Unlike a typed send it never goes in after an expired draft: any unsent
+  text left in the terminal skips the ping, and the next change to idle tries again.
+- **Held terminals.** No ownership check and no Allow / Deny question: the ping is the daemon's own
+  fixed line, on the user's behalf, typed only into an idle agent with an empty input line. A question
+  per mail would interrupt more than the line it guards.
+- **Once per batch.** The gate is on the mailbox (`ProcessMailboxes.TakePing`). A pingable arrival arms
+  it; a ping disarms it; a read (`msg.recv` without `peek`) or an ack re-arms it for whatever is left
+  unread. So an agent that ignores a ping is not pinged again until new mail comes, and a message read
+  before the terminal goes idle is never pinged.
+- **Switches.** `noPing: true` on `msg.send` (`beaglectl msg send --no-ping`, MCP `message_send`
+  `no_ping`) for one message; `BEAGLE_MAILBOX_PING=off` in the daemon's environment for all of them.
+- Every ping is logged to the daemon's `server.log` (`msg.ping:` address, trigger, ids, senders).
 
 ## Mail from linked children (`op start --report-to`)
 

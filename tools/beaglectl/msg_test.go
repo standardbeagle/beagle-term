@@ -372,3 +372,13 @@ func TestMsgRefusalTextWithoutRPCError(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestMsgSendNoPingAsksTheDaemonNotToAnnounceIt(t *testing.T) {
+	f := newMsgFake()
+	if code, _, _ := runMsgT(t, f, "send", "%2", "fyi", "--no-ping"); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if p := f.sends[0]; p["noPing"] != true || p["text"] != "fyi" || p["mode"] != nil {
+		t.Fatalf("params %v", p)
+	}
+}

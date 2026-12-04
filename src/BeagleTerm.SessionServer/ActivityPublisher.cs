@@ -207,6 +207,9 @@ internal sealed class ActivityPublisher : IDisposable
                 EmitChanges(process, verdict, outcome);
                 // A linked child that started waiting on someone tells its parent (once per wait).
                 _processes.ObserveLinkedActivity(process, verdict, surface, now);
+                // An agent that became idle with mail owed is told so (MailboxPing). Never throws into the tick.
+                try { _processes.MailboxActivity?.Invoke(process, verdict); }
+                catch (Exception ex) { ServerLog.Log($"Mailbox ping observe failed: {ex.GetType().Name}"); }
                 var audience = Audience(owner);
                 var had = _sent.TryGetValue(id, out var previous);
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface

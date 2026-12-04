@@ -112,18 +112,33 @@ internal static class OwnershipGuard
         {
             var outcome = await AskUserAsync(client, request, holder!, subject, ct).ConfigureAwait(false);
             if (outcome == UserConsent.Outcome.Allowed) return false;
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, DeclinedMessage(outcome),
-                    HolderData(holder, client, ConsentReason(outcome)), ct);
+            await WriteRefusalAsync(client, request, holder, ConsentReason(outcome), ct).ConfigureAwait(false);
             return true;
         }
 
-        if (!request.IsNotification)
-        {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                IsUserHeld(holder, client) ? UserHeldMessage : RefusedMessage, HolderData(holder, client), ct);
-        }
+        await WriteRefusalAsync(client, request, holder, IsUserHeld(holder, client) ? "user-held" : "held", ct)
+            .ConfigureAwait(false);
         return true;
+    }
+
+    /// <summary>
+    /// The standard refusal for <paramref name="reason"/> — <c>held</c>, <c>user-held</c>,
+    /// <c>user-declined</c> or <c>user-no-answer</c> — as <see cref="RefuseIfForeignAsync"/> writes it.
+    /// Nothing for a notification.
+    /// </summary>
+    public static Task WriteRefusalAsync(ServerClient client, JsonRpcRequest request, string? holder, string reason,
+        CancellationToken ct)
+    {
+        if (request.IsNotification) return Task.CompletedTask;
+        return reason switch
+        {
+            "user-declined" => client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                DeclinedMessage(UserConsent.Outcome.Declined), HolderData(holder, client, reason), ct),
+            "user-no-answer" => client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                DeclinedMessage(UserConsent.Outcome.NoAnswer), HolderData(holder, client, reason), ct),
+            _ => client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                IsUserHeld(holder, client) ? UserHeldMessage : RefusedMessage, HolderData(holder, client), ct),
+        };
     }
 
     /// <summary>

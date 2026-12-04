@@ -52,7 +52,9 @@ func messagingMCPTools() []mcpTool {
 				"the user's window holds needs the user's Allow (force \"user\"). " +
 				"to: %N, a processId, @N (every pane in that window except you), \"*\" (everyone but you), or a " +
 				"unique name. Reply with reply_to (to may then be omitted: it goes to the original sender). " +
-				"Each recipient's result says delivered or why not.",
+				"Each recipient's result says delivered or why not. A mailbox message to an agent that is idle at its prompt " +
+				"(or becomes idle) makes the daemon type one line `[beagleterm] 1 unread message from … : read it with message_read` " +
+				"into its terminal, once per batch; no_ping=true leaves the message unannounced.",
 			InputSchema: schema(map[string]map[string]any{
 				"to":        str("%N | processId | @N | * | a unique name. Omit only with reply_to."),
 				"text":      str("The message. Typed messages are made single-line, control characters removed."),
@@ -62,6 +64,7 @@ func messagingMCPTools() []mcpTool {
 				"interrupt": flag("typed only: type even while the target is working."),
 				"force":     str("typed only: the holder id a refusal named, to type into a terminal another agent holds; or \"user\" to ask the user in the window."),
 				"submit":    flag("typed only: press Enter after the text (default true)."),
+				"no_ping":   flag("mailbox only: do not have the daemon tell an idle recipient agent it has mail."),
 				"as":        asProp,
 			}, "text"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -85,6 +88,9 @@ func messagingMCPTools() []mcpTool {
 				}
 				if v, ok := a["submit"].(bool); ok && !v {
 					params["submit"] = false
+				}
+				if boolArg(a, "no_ping") {
+					params["noPing"] = true
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
 					reply, err := sendMessage(c, params)

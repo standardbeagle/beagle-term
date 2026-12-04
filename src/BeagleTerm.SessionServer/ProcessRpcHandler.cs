@@ -113,6 +113,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal Action<ExitReport>? ExitReported { get; set; }
 
     /// <summary>
+    /// Set by <see cref="MessageRpcHandler"/>: hears each live process's verdict from the activity tick,
+    /// for the idle mailbox ping (<see cref="MailboxPing.Observe"/>).
+    /// </summary>
+    internal Action<ManagedProcess, ActivityClassifier.Verdict>? MailboxActivity { get; set; }
+
+    /// <summary>
     /// Raised once a process leaves the index, by exit (<see cref="OnProcessExited"/>) or by the
     /// backstop (<see cref="PruneExitedProcesses"/>). Set by <see cref="Surfaces.SurfaceRpcHandler"/>:
     /// its surfaces close with it.
@@ -1222,15 +1228,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// Holds input from anyone but the user's window that would submit a line while the user has
     /// one unfinished in <paramref name="managed"/>. The user's own input is never held.
     /// </summary>
+    private TerminalInputWriter? _input;
+
+    /// <summary>The one way anything writes into a process's terminal (<see cref="TerminalInputWriter"/>).</summary>
+    internal TerminalInputWriter Input => _input ??= new TerminalInputWriter(this);
+
     internal Task<DraftWaitResult> WaitForUserDraftAsync(ManagedProcess managed, CancellationToken ct) =>
         managed.HasScreen ? managed.Draft.WaitAsync(DraftWait, ct) : Task.FromResult(default(DraftWaitResult));
-
-    /// <summary>Whether base64 input presses Enter. Undecodable input is left for WriteInput to refuse.</summary>
-    private static bool SubmitsLine(string base64Data)
-    {
-        try { return UserDraft.Submits(Convert.FromBase64String(base64Data)); }
-        catch (FormatException) { return false; }
-    }
 
     private async Task HandleProcessInput(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -1252,72 +1256,70 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        // Owner-checked like process.kill: a second GUI must not type into, resize, background
-        // or detach a terminal another window holds. A process with no holder is fair game. A
-        // terminal typing into one it is related to — a pane of its own tmux session, its
-        // report-to parent or child — needs no consent: that is how agent teams talk (send-keys,
-        // link's report back), and the relation is proved by the caller's token, not claimed.
-        if (!IsRelated(CallerIdentity.Of(client, request).ProcessId, managed.Id)
-            && await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
-        {
-            return;
-        }
-
-        // B11: a prompt that starts a /claude turn. Never refused for it — the write happens
-        // exactly as any other input — and on a PTY the flag means nothing.
+        // Every guard is the input writer's (TerminalInputWriter), stated here as a policy:
+        // - Owner-checked like process.kill: a second GUI must not type into a terminal another window
+        //   holds; a process with no holder is fair game; a terminal typing into one it is related to —
+        //   a pane of its own tmux session, its report-to parent or child — needs no consent (that is how
+        //   agent teams talk: send-keys, link's report back), proved by the caller's token, not claimed.
+        // - The user's window types freely, and what it types is their draft (UserKeys). Anyone else's
+        //   Enter waits while the user has an unfinished line here, so it does not submit theirs
+        //   half-typed (AgentKeys).
+        // - B11: a prompt that starts a /claude turn (turnStart). Never refused for it — the write
+        //   happens exactly as any other input — and on a PTY the flag means nothing.
         var turnStart = request.GetParam("turnStart") is { ValueKind: JsonValueKind.True };
-
-        // The user's window types freely, and what it types is their draft. Anyone else's Enter
-        // waits while the user has an unfinished line here, so it does not submit theirs half-typed.
-        var fromUser = client.IsWindow;
-        var draft = default(DraftWaitResult);
-        if (!fromUser && !turnStart && SubmitsLine(data))
-        {
-            try { draft = await WaitForUserDraftAsync(managed, cancellationToken); }
-            catch (OperationCanceledException) { return; }
-        }
-
+        var forced = OwnershipGuard.ParseForce(request) is { } f ? new HashSet<string>(StringComparer.Ordinal) { f } : new HashSet<string>();
+        var caller = new InputCaller(client, request, CallerIdentity.Of(client, request).ProcessId, forced, SubjectOf(managed));
+        InputOutcome outcome;
         try
         {
-            if (turnStart) managed.WriteTurnStart(data);
-            else managed.WriteInput(data, fromUser);
+            outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart),
+                client.IsWindow ? InputPolicy.UserKeys : InputPolicy.AgentKeys, caller, cancellationToken);
         }
-        catch (ArgumentException ex)
+        catch (OperationCanceledException) { return; }
+
+        if (outcome.IsOwnershipRefusal)
         {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                ex.Message, cancellationToken);
+            await OwnershipGuard.WriteRefusalAsync(client, request, outcome.Holder, outcome.Reason!, cancellationToken);
             return;
         }
-        catch (InputDeliveryUncertainException ex)
+        switch (outcome.Reason)
         {
-            // Part of the input may have reached the program. Not retried; the chat says "may not
-            // have been sent" and the turn is uncertain.
-            RpcErrorScrub.LogFault("process.input", ex.InnerException ?? ex);
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    "The input may not have been delivered",
-                    new { processId, code = InputRefusalCodes.DeliveryUncertain }, cancellationToken);
-            return;
-        }
-        catch (InvalidOperationException ex)
-        {
-            if (!request.IsNotification)
-            {
+            case null:
+                break;
+            case InputOutcome.BadInput:
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    outcome.Fault!.Message, cancellationToken);
+                return;
+            case InputOutcome.DeliveryUncertain:
+                // Part of the input may have reached the program. Not retried; the chat says "may not
+                // have been sent" and the turn is uncertain.
+                RpcErrorScrub.LogFault("process.input", outcome.Fault!.InnerException ?? outcome.Fault);
+                if (!request.IsNotification)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                        "The input may not have been delivered",
+                        new { processId, code = InputRefusalCodes.DeliveryUncertain }, cancellationToken);
+                return;
+            case InputOutcome.Exited:
                 // The one refusal a caller can word for the user: the program is no longer running.
-                if (managed.Model.State == ProcessModelState.Exited)
+                if (!request.IsNotification)
                 {
-                    RpcErrorScrub.LogFault("process.input", ex);
+                    RpcErrorScrub.LogFault("process.input", outcome.Fault!);
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
                         "Process has exited", new { processId, code = InputRefusalCodes.ProcessExited },
                         cancellationToken);
                 }
-                else
-                    await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "process.input", ex,
+                return;
+            case InputOutcome.Failed when outcome.Fault is InvalidOperationException:
+                if (!request.IsNotification)
+                    await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "process.input", outcome.Fault,
                         cancellationToken);
-            }
-            return;
+                return;
+            default:
+                // An I/O failure was never this handler's to answer: the dispatcher's catch-all does.
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(outcome.Fault!);
+                return;
         }
+        var draft = outcome.Draft;
 
         if (!request.IsNotification)
         {
