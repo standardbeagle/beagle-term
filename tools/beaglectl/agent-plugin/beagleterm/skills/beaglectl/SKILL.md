@@ -57,6 +57,15 @@ Prefer the mailbox for an agent: typing interrupts it. See the beagleterm-messag
 Terminals starting, changing state, ending a turn or exiting; messages, operations, desktops and
 panes; and custom events (`beaglectl events emit`). See the beagleterm-operations skill.
 
+## Tell the user what must not scroll away
+
+    beaglectl notice post --key build --title "Build: green" --body "All tests passed."
+    beaglectl notice post --kind action --title "Sign in to the registry" --action done=Done
+
+Status updates, finished reports, direct answers and anything the user must act on go to the
+project's notice queue in the window (MCP: notice_post, notice_list). The same `--key` updates a
+notice in place; `--html report.html` posts a full page. See the beagleterm-notices skill.
+
 ## Say what you are doing
 
 Inside a terminal BeagleTerm started, an agent hook can report its state so the dock and the status
@@ -69,7 +78,7 @@ bar show it: `beaglectl activity report --state needs-input|working|idle` (uses 
 
 exposes the same verbs as tools (terminal_list, terminal_read, terminal_send, terminal_key,
 terminal_wait, terminal_kill, run_command, operation_*, process_list, message_send,
-message_read, message_ack, events_watch, events_emit) plus PowerShell objects as JSON, and one `ui` tool for the window's
+message_read, message_ack, events_watch, events_emit, notice_post, notice_list) plus PowerShell objects as JSON, and one `ui` tool for the window's
 editors, viewers, panels, chats, dock and browser panels (`ui {domain: "help"}` lists its verbs).
 
 ## More
@@ -93,5 +102,5 @@ Inside BeagleTerm, also:
   (skills and the MCP server) with an agent CLI; `beaglectl plugin install` does it for Claude Code.
 
 The beagleterm plugin splits this into focused skills: beagleterm-terminals,
-beagleterm-desktops, beagleterm-agent-teams, beagleterm-messaging, beagleterm-browser, beagleterm-operations, beagleterm-secrets, beagleterm-fleet,
+beagleterm-desktops, beagleterm-agent-teams, beagleterm-messaging, beagleterm-notices, beagleterm-browser, beagleterm-operations, beagleterm-secrets, beagleterm-fleet,
 beagleterm-widgets and beagleterm-window.

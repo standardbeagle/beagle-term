@@ -112,6 +112,8 @@ func main() {
 		cmdPaths(args)
 	case "surface":
 		cmdSurface(args)
+	case "notice":
+		cmdNotice(args)
 	case "docs":
 		cmdDocs(args)
 	case "top":
@@ -223,6 +225,9 @@ Usage:
   beaglectl tag <proc> team:x role:y   Label a terminal for --select tag:… (beaglectl tag --help)
   beaglectl surface pin|post|ask|wait|close|list   Show notes, tables, charts, forms or HTML beside this terminal and
                                 collect the user's answer (beaglectl surface --help)
+  beaglectl notice post|list|withdraw|wait   Post status updates, answers and "your action needed" to this
+                                project's notice queue in the window, so they are not lost in scrollback
+                                (beaglectl notice --help)
   beaglectl docs [list|view|review] [<file|dir>]   Browse plans and dev docs beside this terminal and review them:
                                 Approve / Request changes is written back to the doc (beaglectl docs --help)
   beaglectl interview ask|wait|summary|done|close   Ask the user rounds of questions in a page beside this

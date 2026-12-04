@@ -323,7 +323,7 @@ var knownCommands = map[string]bool{
 	"activity": true, "op": true, "check": true, "templates": true, "template": true, "term": true, "browser": true, "mcp": true, "tmux": true, "msg": true, "events": true, "tag": true,
 	"secret": true, "paths": true, "surface": true, "docs": true, "top": true, "interview": true, "desktop": true, "fleet": true, "version": true,
 	"editor": true, "viewer": true, "panel": true, "chat": true, "overlay": true, "dock": true, "window": true, "screenshot": true, "http": true,
-	"help": true, "--help": true, "-h": true,
+	"help": true, "--help": true, "-h": true, "notice": true,
 }
 
 func cmdAskpass(args []string) int {

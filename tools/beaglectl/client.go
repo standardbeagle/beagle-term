@@ -75,10 +75,14 @@ const ProcessTokenEnv = "BEAGLE_PROCESS_TOKEN"
 // the window opens what it asks for beside it), whose terminal a custom event is about (events.emit), and
 // which terminal holds a fleet lease (fleet.*), whose terminal a check report is about (check.*), and
 // which terminal an HTTP request panel opens beside
-// (http.request — only that method of http.*).
+// (http.request — only that method of http.*), and who posted a notice (notice.*: the poster's
+// project, and that only the poster withdraws or waits on it).
 // The daemon ignores a claimed as/from/caller that the token
 // does not back, so an old beaglectl that sends none acts as no terminal.
 var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window.", "events.", "fleet.", "http.request", "check."}
+
+// notice.* proves its poster the same way (notice_cli.go).
+func init() { callerTokenMethods = append(callerTokenMethods, "notice.") }
 
 func wantsCallerToken(method string) bool {
 	for _, p := range callerTokenMethods {
