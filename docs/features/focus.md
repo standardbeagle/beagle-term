@@ -48,7 +48,14 @@ exception is an explicit request to be shown something: `desktop focus`, "Go to 
 
 **d. Overlays and dialogs.** A layer the user opens (editor, viewer, database, chat) takes focus
 when it mounts (`noteOpen` → `claimOpen`). Closing or Esc returns focus to exactly the element it
-came from if it still exists (`focus-return.ts`), else rule a. Focus traps release on close.
+came from if it still exists (`focus-return.ts`), else rule a. That return happens only when focus
+was in a layer or lost: an agent closing an editor while the user types elsewhere moves nothing.
+Focus traps release on close.
+
+An editor, viewer or database layer hides the terminal layer under it (`visibility: hidden`), which
+blurs whatever the user was typing in, whoever opened the layer. The keyboard then goes to the
+covering layer's root (`OverlayStack`, `tabindex="-1"`), which takes no text: it is neither lost
+to the body nor typed into the file an agent opened. Closing the layer hands it back.
 
 **e. Panes.** A split the user made gives the new pane focus; an agent's or tmux's does not.
 Killing the focused pane, docking or undocking it leaves focus on the body; the center then offers
@@ -66,7 +73,8 @@ Backspace are captured (up to 256) and replayed into the target when it lands: a
 them as text, a terminal through its type sink. Keys typed into the input between submit and a
 PTY binding move into the PTY; keys typed into an xterm before its process binds are held and
 sent once it does. A request for another desktop discards the buffer, so keys never reach a stale
-target.
+target. An Enter typed into the input before the terminal exists submits what was typed as a
+queued command (command queueing, by design), not as input to the program being started.
 
 ## Adding something that focuses
 
