@@ -1993,13 +1993,17 @@ import type { Execution } from '$lib/types';
   .split-handle { position: absolute; z-index: 2; width: 6px; margin-left: -3px; cursor: col-resize; background: var(--border-color, #444); border-radius: 3px; opacity: 0; }
   .split-handle.horizontal { width: auto; height: 6px; margin-left: 0; margin-top: -3px; cursor: row-resize; }
   .split-handle:hover, .split-handle:focus-visible { opacity: 0.8; }
-  .pane { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; border: 1px solid transparent; border-radius: 4px; padding: 0 var(--spacing-xs); }
+  /* scrollbar-gutter: the scroller's width must not change when its scrollbar appears. A block sizes
+     its terminal to the width it sees; when the output then grew past the pane the scrollbar took
+     that width back, and every finished block stuck out sideways (nested scrollbars on a long git pull). */
+  .pane { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; border: 1px solid transparent; border-radius: 4px; padding: 0 var(--spacing-xs); }
   .pane.focused { border-color: var(--accent, var(--border-color)); }
   /* A terminal tile's pane: its block is drawn full size inside it (ExecutionBlock fillsPane). */
   .pane.fill { position: relative; overflow: hidden; padding: 0; }
   .output-container {
     flex: 1;
     overflow-y: auto;
+    scrollbar-gutter: stable;
     padding: var(--spacing-md);
     padding-bottom: 0;
     min-height: 0;
