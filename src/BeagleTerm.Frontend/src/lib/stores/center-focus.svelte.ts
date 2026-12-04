@@ -151,6 +151,15 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   /** Dialogs that appeared while the user was typing and so did not take focus. */
   const deferredDialogs = new Map<Element, HTMLElement>();
   let spawnIntent: SpawnIntent | null = null;
+  /**
+   * The last submit, kept (unlike the intent, which a claim spends) until its typed-ahead text has
+   * gone to a terminal or SPAWN_SETTLE_MS has passed. However the program's terminal ends up with
+   * the keyboard — its own claim, the front changing to it, a pane focus — the text typed into the
+   * command input since the submit was meant for it.
+   */
+  let lastSubmit: SpawnIntent | null = null;
+  /** Terminals that existed at the last submit: none of them is the program it started. */
+  let preexisting = new WeakSet<Element>();
   let typeahead: string[] = [];
   /** Per `desktopId\u0000layer`: the user opened it; its component takes focus once, on mount. */
   const openIntents = new Map<string, { origin: Element | null; at: number }>();
@@ -363,11 +372,30 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     typeahead.push(data);
   }
 
+  /** Focus just entered a terminal on `desktopId`: hand it what was typed ahead since the submit. */
+  function passSubmittedText(target: HTMLElement, desktopId: string): void {
+    const s = lastSubmit;
+    const xterm = target.closest('.xterm');
+    if (!s || s.desktopId !== desktopId || !xterm || preexisting.has(xterm)) return;
+    if (deps.now() - s.at > SPAWN_SETTLE_MS) {
+      lastSubmit = null;
+      return;
+    }
+    const origin = s.origin;
+    if (!(origin instanceof HTMLTextAreaElement || origin instanceof HTMLInputElement) || !origin.value) return;
+    lastSubmit = null;
+    const text = origin.value;
+    origin.value = '';
+    origin.dispatchEvent(new Event('input', { bubbles: true }));
+    replay(target, text);
+  }
+
   /** Window focusin: remember, per desktop, what the user is in. */
   function onFocusIn(event: FocusEvent): void {
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
     const desktopId = desktopOf(target);
+    if (desktopId) passSubmittedText(target, desktopId);
     if (!desktopId || modalOf(target) || !canTakeFocus(target)) return;
     memory.set(desktopId, describeFocusTarget(target));
   }
@@ -468,6 +496,8 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     noteSubmit(desktopId: string | null | undefined): void {
       if (!desktopId) return;
       spawnIntent = { desktopId, origin: deps.doc()?.activeElement ?? null, at: deps.now() };
+      lastSubmit = spawnIntent;
+      preexisting = new WeakSet(deps.doc()?.querySelectorAll('.xterm') ?? []);
     },
 
     /**
@@ -620,6 +650,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       memory.clear();
       deferredDialogs.clear();
       spawnIntent = null;
+      lastSubmit = null;
       typeahead = [];
       openIntents.clear();
       handOvers.clear();

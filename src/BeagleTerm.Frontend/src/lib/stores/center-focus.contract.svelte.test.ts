@@ -268,6 +268,26 @@ describe('rule b: a terminal the user started', () => {
     expect(d1.input.value).toBe('my own');
   });
 
+  it('whatever puts the new program\'s terminal in front, it gets the text typed since the submit', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    const old = block(d1.out, 'e0');
+    const typed: string[] = [];
+    d1.input.focus();
+    store.noteSubmit('d1');
+    d1.input.value = 'early';
+    // An older terminal is not the program the submit started: clicking into it moves nothing.
+    old.helper.focus();
+    expect(d1.input.value).toBe('early');
+    // The new one gets it, through its sink, however it got the keyboard.
+    const b = block(d1.out, 'e1');
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    b.helper.focus();
+    expect(typed.join('')).toBe('early');
+    expect(d1.input.value).toBe('');
+  });
+
   it('a block that remounts while starting hands its claim and held keys to its replacement, once', () => {
     const store = createCenterFocus();
     const d1 = desktop('d1');
