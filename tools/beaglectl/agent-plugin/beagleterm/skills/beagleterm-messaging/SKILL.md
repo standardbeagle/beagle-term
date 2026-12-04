@@ -40,7 +40,9 @@ and act on what you find. Nothing to answer to the line itself.
 - It comes once per batch. If you do not read, you are not pinged again until new mail arrives;
   reading or acking re-arms it for whatever you left unread.
 - It is typed only when your terminal is idle — never while you are working, never at a question
-  (needs-input), never over a line the user has not sent, and never into a plain shell.
+  (needs-input), never over a line the user has not sent, and never into a plain shell. Only agents
+  whose questions BeagleTerm can recognise (Claude Code, Codex, Gemini) are pinged; others (opencode,
+  aider, …) are not — poll `message_read` yourself, or ask senders to use `--typed`.
 - A sender who does not want the recipient woken passes `--no-ping` (`message_send` `no_ping: true`).
   The user can switch it off for a whole session server with `BEAGLE_MAILBOX_PING=off`.
 

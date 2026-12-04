@@ -382,6 +382,12 @@ internal static class ActivityClassifier
     internal static bool IsAgentProgram(string? name) =>
         !string.IsNullOrEmpty(name) && (Rules.ContainsKey(name) || RulelessAgents.Contains(name));
 
+    /// <summary>
+    /// Whether this agent CLI has prompt rules here, so its screen can tell idle from needs-input. A
+    /// ruleless agent's idle is only "quiet for a while": a question on its screen reads the same.
+    /// </summary>
+    internal static bool HasPromptRules(string? name) => !string.IsNullOrEmpty(name) && Rules.ContainsKey(name);
+
     /// <summary>The names the table has rules for, for tests and diagnostics.</summary>
     internal static IEnumerable<string> KnownPrograms => Rules.Keys;
 

@@ -387,63 +387,36 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         ServerClient client, JsonRpcRequest request, Peer? senderPeer, bool interrupt, bool submit,
         HashSet<string> forced, CancellationToken ct)
     {
-        if (!peer.Process.HasScreen) return new(peer.Address, peer.Id, false, "typed", "no-terminal");
-        if (peer.Process.CurrentActivity(DateTime.UtcNow)?.State is not { } state)
-            return new(peer.Address, peer.Id, false, "typed", "exited");
-        if (!interrupt && state is not (ActivityClassifier.Idle or ActivityClassifier.NeedsInput))
-            return new(peer.Address, peer.Id, false, "typed", "busy", state);
-        // process.input's rule, applied here the same way: typing into a terminal of the sender's own
-        // team (same tmux session, report-to link — proved by its token) needs nobody's leave, whoever
-        // holds it. Otherwise OwnershipGuard's: nobody holds it, the caller does, or the caller named
-        // the holder — except the user's window, which no id overrides; what the window holds takes the
-        // user's consent (force "user"), asked in the window. The team rule used to cover only the
-        // window, so beaglectl retried every agent-held refusal with the holder id the refusal printed,
-        // which forced past strangers' holds as readily as teammates'.
-        var holder = peer.Process.AttachedClientId;
-        if (!string.IsNullOrEmpty(holder) && holder != client.Id && !_processes.IsRelated(senderPeer?.Id, peer.Id))
-        {
-            if (OwnershipGuard.IsUserHeld(holder, client))
-            {
-                if (!forced.Contains(OwnershipGuard.ForceUser) && !forced.Contains(holder))
-                    return new(peer.Address, peer.Id, false, "typed", "user-held", state);
-                var outcome = await OwnershipGuard.AskUserAsync(client, request, holder,
-                    new OwnershipGuard.Subject(peer.Id, peer.Name), ct);
-                if (outcome != UserConsent.Outcome.Allowed)
-                    return new(peer.Address, peer.Id, false, "typed", OwnershipGuard.ConsentReason(outcome), state);
-            }
-            else if (!forced.Contains(holder))
-                return new(peer.Address, peer.Id, false, "typed", "held", state, holder);
-        }
-
-        // The user's unfinished line comes first: wait until they submit or clear it, or until the draft
-        // window has passed since their last key (then it goes in anyway, as herdr does: a draft walked
-        // away from must not hold messages forever). Interrupting does not skip this: interrupt is about
-        // a busy program, and the line typed would still land in the middle of the user's. The RPC
+        // Every guard is the input writer's (InputPolicy.TypedMessage): a screen; idle or needs-input
+        // unless interrupting; process.input's holder rule — a terminal of the sender's own team (same
+        // tmux session, report-to link, proved by its token) takes it whoever holds it, otherwise nobody
+        // holds it, the caller does, or the caller named the holder, except the user's window, which no
+        // id overrides and which takes the user's Allow (force "user"); then the user's unfinished line
+        // first — until they submit or clear it, or the draft window has passed since their last key
+        // (then it goes in anyway, as herdr does: a draft walked away from must not hold messages
+        // forever). Interrupting does not skip the draft: interrupt is about a busy program. The RPC
         // heartbeat keeps the sender's silence deadline alive meanwhile (RequestProgress).
-        var draft = await _processes.WaitForUserDraftAsync(peer.Process, ct);
-        long? waitedMs = draft.Held ? (long)draft.Waited.TotalMilliseconds : null;
-        bool? expired = draft.Expired ? true : null;
-        if (draft.Held)
-        {
-            // What the user did meanwhile may have changed the terminal: their Enter started a command.
-            if (peer.Process.CurrentActivity(DateTime.UtcNow)?.State is not { } now)
-                return new(peer.Address, peer.Id, false, "typed", "exited", WaitedForDraftMs: waitedMs);
-            state = now;
-            if (!interrupt && state is not (ActivityClassifier.Idle or ActivityClassifier.NeedsInput))
-                return new(peer.Address, peer.Id, false, "typed", "busy", state, WaitedForDraftMs: waitedMs);
-        }
+        var caller = new InputCaller(client, request, senderPeer?.Id, forced, new OwnershipGuard.Subject(peer.Id, peer.Name));
+        var outcome = await _processes.Input.WriteAsync(peer.Process,
+            InputPayload.Line(TypedLine(message, sanitized), submit), InputPolicy.TypedMessage(interrupt), caller, ct);
+        return DeliveryOf(peer, "typed", outcome);
+    }
 
-        var line = TypedLine(message, sanitized) + (submit ? "\r" : "");
-        try
+    /// <summary>A write's outcome as a delivery result; a failed write is reported as the target having exited.</summary>
+    private static Delivery DeliveryOf(Peer peer, string mode, InputOutcome o)
+    {
+        long? waitedMs = o.Draft.Held ? (long)o.Draft.Waited.TotalMilliseconds : null;
+        if (o.Written)
+            return new(peer.Address, peer.Id, true, mode, State: o.State, WaitedForDraftMs: waitedMs,
+                DraftExpired: o.Draft.Expired ? true : null);
+        return o.Reason switch
         {
-            // process.input's encoding: the PTY takes bytes, the wire (and WriteInput) base64.
-            peer.Process.WriteInput(Convert.ToBase64String(Encoding.UTF8.GetBytes(line)));
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or ObjectDisposedException)
-        {
-            return new(peer.Address, peer.Id, false, "typed", "exited", WaitedForDraftMs: waitedMs);
-        }
-        return new(peer.Address, peer.Id, true, "typed", State: state, WaitedForDraftMs: waitedMs, DraftExpired: expired);
+            InputOutcome.NoTerminal => new(peer.Address, peer.Id, false, mode, "no-terminal"),
+            InputOutcome.Busy => new(peer.Address, peer.Id, false, mode, "busy", o.State, WaitedForDraftMs: waitedMs),
+            InputOutcome.Held => new(peer.Address, peer.Id, false, mode, "held", o.State, o.HolderClientId),
+            InputOutcome.UserHeld or "user-declined" or "user-no-answer" => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),
+            _ => new(peer.Address, peer.Id, false, mode, "exited", WaitedForDraftMs: waitedMs),
+        };
     }
 
     /// <summary>The line typed into a terminal: <c>[from %3 lead | m12 re m9] text</c>.</summary>
@@ -542,29 +515,12 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
             ServerLog.Log($"msg.daemonNote: {id} -> {peer.Address} mailbox delivered={delivery.Delivered}");
             return delivery;
         }
-        if (!peer.Process.HasScreen) return new(peer.Address, peer.Id, false, mode, "no-terminal");
-        if (peer.Process.CurrentActivity(DateTime.UtcNow)?.State is not { } state) return new(peer.Address, peer.Id, false, mode, "exited");
-        if (state != ActivityClassifier.Idle) return new(peer.Address, peer.Id, false, mode, "busy", state);
-        var draft = await _processes.WaitForUserDraftAsync(peer.Process, ct);
-        long? waitedMs = draft.Held ? (long)draft.Waited.TotalMilliseconds : null;
-        if (draft.Held)
-        {
-            if (peer.Process.CurrentActivity(DateTime.UtcNow)?.State is not { } now)
-                return new(peer.Address, peer.Id, false, mode, "exited", WaitedForDraftMs: waitedMs);
-            if (now != ActivityClassifier.Idle) return new(peer.Address, peer.Id, false, mode, "busy", now, WaitedForDraftMs: waitedMs);
-        }
+        // Idle only, after the user's draft, no holder check: the input writer's DaemonNote policy.
         var line = $"[{SanitizeTyped(senderName)} | {id}] {SanitizeTyped(text)}";
-        if (line.Length > MaxTypedChars) line = line[..MaxTypedChars];
-        try
-        {
-            peer.Process.WriteInput(Convert.ToBase64String(Encoding.UTF8.GetBytes(line + "\r")));
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or ObjectDisposedException)
-        {
-            return new(peer.Address, peer.Id, false, mode, "exited", WaitedForDraftMs: waitedMs);
-        }
-        ServerLog.Log($"msg.daemonNote: {id} -> {peer.Address} typed");
-        return new(peer.Address, peer.Id, true, mode, State: state, WaitedForDraftMs: waitedMs, DraftExpired: draft.Expired ? true : null);
+        var outcome = await _processes.Input.WriteAsync(peer.Process, InputPayload.Line(line, submit: true, MaxTypedChars),
+            InputPolicy.DaemonNote, caller: null, ct);
+        if (outcome.Written) ServerLog.Log($"msg.daemonNote: {id} -> {peer.Address} typed");
+        return DeliveryOf(peer, mode, outcome);
     }
 
     /// <summary>The headline, then as much of the screen's END as fits: the last lines are the verdict.</summary>

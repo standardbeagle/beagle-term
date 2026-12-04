@@ -164,6 +164,46 @@ public partial class MessageRpcTests
         Assert.Equal(1, rig.Handler.Mailboxes.Count(rig.LeadPane));
     }
 
+    [Theory]
+    [InlineData("opencode")]
+    [InlineData("aider")]
+    public async Task Ping_IsNeverTypedIntoAnAgentKnownOnlyByName_WhoseQuestionWouldReadAsIdle(string agent)
+    {
+        var rig = PingRig();
+        var pty = new QuietPty();
+        var id = "p-" + agent + "-" + Guid.NewGuid().ToString("N");
+        var process = NewProcess(id, agent, pty);
+        process.AttachAndStartReading(null);
+        rig.Processes.SeedProcessForTest(process);
+        ProcessTokens.Issue(id);
+        Assert.Equal(agent, process.DetectedAgent); // an agent the daemon recognises…
+        Assert.False(ActivityClassifier.HasPromptRules(agent)); // …with no rule to tell a question from idle
+        process.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+
+        var sent = await CallAsync(rig, "msg.send", new { to = id, text = "hi", from = rig.LeadPane });
+        Assert.True(Delivery(sent, id).GetProperty("delivered").GetBoolean());
+        await SettledAsync(rig, id);
+        using var publisher = new ActivityPublisher(rig.Processes);
+        process.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
+        publisher.Poll(DateTime.UtcNow);
+        process.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        publisher.Poll(DateTime.UtcNow);
+        await SettledAsync(rig, id);
+
+        Assert.Equal("", pty.Typed);
+        Assert.Equal(MailboxPing.Outcome.NoPromptRules,
+            await rig.Handler.Ping.Trigger(rig.Handler.Resolve(id)!, "test").WaitAsync(Bound));
+        Assert.Equal(1, rig.Handler.Mailboxes.Count(id));
+        pty.Kill();
+    }
+
+    [Theory]
+    [InlineData("claude")]
+    [InlineData("codex")]
+    [InlineData("gemini")]
+    public void Ping_TheAgentsItGoesTo_HavePromptRules(string agent) =>
+        Assert.True(ActivityClassifier.HasPromptRules(agent));
+
     [Fact]
     public async Task Ping_ComesOncePerBatch_AndAgainOnlyForNewMail()
     {

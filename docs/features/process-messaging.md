@@ -207,7 +207,10 @@ never a body.
 - **Who gets it.** A terminal with a screen, a process token (`BEAGLE_PROCESS_TOKEN`: it can read its
   mailbox), an agent CLI the daemon recognises in it (`ManagedProcess.DetectedAgent`, the classifier's
   own rule — spawned as one, or found running under the shell), and an `idle` verdict that is not the
-  generic stdin match. A plain shell never gets one: the line would run as a command.
+  generic stdin match. A plain shell never gets one: the line would run as a command. Nor does an
+  agent the classifier knows only by name (opencode, aider, … — `ActivityClassifier.HasPromptRules`
+  false): its idle only means quiet, a question on its screen reads the same, and the Enter could
+  answer it. The daemon logs `ping skipped: no prompt rules for <agent>`.
 - **When.** Two triggers, no poll of its own: a pingable message is delivered while the terminal is
   idle, or the activity tick (`ActivityPublisher`) sees the terminal change to `idle` with a ping owed.
   Never at `working`, never at `needs-input` (the Enter would answer the prompt's highlighted choice).

@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
-using System.Text;
 
 namespace BeagleTerm.SessionServer;
 
@@ -19,7 +18,9 @@ namespace BeagleTerm.SessionServer;
 /// <item><b>An agent at its prompt, nothing else.</b> The terminal has a screen and a process token (it can
 /// read its own mailbox), the daemon recognises an agent CLI in it (<see cref="ManagedProcess.DetectedAgent"/>
 /// — the classifier's own rule), and the verdict is <c>idle</c> from that agent's rules, not the generic
-/// stdin match. A plain shell never qualifies: there the line would run as a command.</item>
+/// stdin match. A plain shell never qualifies: there the line would run as a command. Nor does an agent
+/// the classifier knows only by name (<see cref="ActivityClassifier.HasPromptRules"/>): its idle is just
+/// "quiet", and a question on its screen reads the same, so the Enter could answer it.</item>
 /// <item><b>Idle only.</b> Never <c>working</c>; never <c>needs-input</c>, where the Enter would answer
 /// whatever the prompt has highlighted.</item>
 /// <item><b>Never over the user's line.</b> It waits for the user's unfinished line like a typed send
@@ -49,7 +50,7 @@ internal sealed class MailboxPing
     internal const int MaxSendersNamed = 3;
     internal const int MaxIdsNamed = 5;
 
-    internal enum Outcome { Pinged, Off, NotAnAgent, NotIdle, NothingOwed, AlreadyPinging, DraftOpen, Exited }
+    internal enum Outcome { Pinged, Off, NotAnAgent, NoPromptRules, NotIdle, NothingOwed, AlreadyPinging, DraftOpen, Exited }
 
     private readonly ProcessMailboxes _mailboxes;
     private readonly ProcessRpcHandler _processes;
@@ -89,7 +90,12 @@ internal sealed class MailboxPing
     {
         if (!Enabled) return Task.FromResult(Outcome.Off);
         if (!_mailboxes.PingDue(peer.Address)) return Task.FromResult(Outcome.NothingOwed);
-        if (Refusal(peer.Process) is { } refused) return Task.FromResult(refused);
+        if (Refusal(peer.Process) is { } refused)
+        {
+            if (refused.Reason == InputOutcome.NoPromptRules)
+                ServerLog.Log($"msg.ping: {peer.Address} ping skipped: no prompt rules for {refused.Detail}");
+            return Task.FromResult(OutcomeOf(refused));
+        }
 
         var attempt = new TaskCompletionSource<Outcome>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!_inFlight.TryAdd(peer.Id, attempt.Task))
@@ -117,45 +123,45 @@ internal sealed class MailboxPing
 
     private async Task<Outcome> PingAsync(MessageRpcHandler.Peer peer, string why)
     {
-        var process = peer.Process;
-        var draft = await _processes.WaitForUserDraftAsync(process, CancellationToken.None).ConfigureAwait(false);
-        // Whatever happened meanwhile (the user's Enter started a turn, the agent read its mail), it is
-        // decided again now. Unsent text still there — a walked-away draft, or the draft wait switched
-        // off — is the user's line: a ping is never typed into it.
-        if (Refusal(process) is { } refused) return refused;
-        if (process.Draft.Length > 0)
-        {
-            ServerLog.Log($"msg.ping: {peer.Address} skipped: the user has an unsent line");
-            return Outcome.DraftOpen;
-        }
-        if (_mailboxes.TakePing(peer.Address) is not { Count: > 0 } unread) return Outcome.NothingOwed;
+        // Every guard is the input writer's (InputPolicy.MailboxPing): an agent with prompt rules, idle,
+        // after the user's draft and never over unsent text, decided again after any wait. The line is
+        // made only then, so it counts what is unread at the moment it is typed — and taking it is what
+        // disarms the gate, so a read meanwhile leaves nothing to say.
+        IReadOnlyList<ProcessMailboxes.Message>? unread = null;
+        var written = await _processes.Input.WriteAsync(peer.Process, () =>
+            {
+                unread = _mailboxes.TakePing(peer.Address);
+                return unread is { Count: > 0 } ? InputPayload.Line(PingLine(unread), submit: true) : null;
+            },
+            InputPolicy.MailboxPing, caller: null, CancellationToken.None).ConfigureAwait(false);
 
-        var line = PingLine(unread);
-        try
+        if (!written.Written)
         {
-            process.WriteInput(Convert.ToBase64String(Encoding.UTF8.GetBytes(line + "\r")));
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or ObjectDisposedException)
-        {
-            _mailboxes.Rearm(peer.Address);
-            return Outcome.Exited;
+            if (unread is { Count: > 0 }) _mailboxes.Rearm(peer.Address); // taken, but the write failed
+            if (written.Reason == InputOutcome.DraftPresent)
+                ServerLog.Log($"msg.ping: {peer.Address} skipped: the user has an unsent line");
+            return OutcomeOf(written);
         }
         // Who and how many, never what: bodies are the mailbox's.
-        ServerLog.Log($"msg.ping: {peer.Address} ({why}) {unread.Count} unread " +
+        ServerLog.Log($"msg.ping: {peer.Address} ({why}) {unread!.Count} unread " +
                       $"[{string.Join(',', unread.Select(m => m.Id))}] from {string.Join(',', unread.Select(m => m.From.Address).Distinct())}" +
-                      (draft.Held ? $" after {(long)draft.Waited.TotalMilliseconds}ms of the user's draft" : ""));
+                      (written.Draft.Held ? $" after {(long)written.Draft.Waited.TotalMilliseconds}ms of the user's draft" : ""));
         return Outcome.Pinged;
     }
 
     /// <summary>Why this terminal cannot take a ping right now, or null when it can.</summary>
-    private static Outcome? Refusal(ManagedProcess process)
+    private static InputOutcome? Refusal(ManagedProcess process) =>
+        TerminalInputWriter.Precheck(process, InputPolicy.MailboxPing);
+
+    private static Outcome OutcomeOf(InputOutcome o) => o.Reason switch
     {
-        if (!process.HasScreen || !ProcessTokens.IsIssued(process.Model.Id)) return Outcome.NotAnAgent;
-        // CurrentActivity first: it is what refreshes the agent found under a shell.
-        if (process.CurrentActivity(DateTime.UtcNow) is not { } verdict) return Outcome.Exited;
-        if (process.DetectedAgent is null || verdict.Generic) return Outcome.NotAnAgent;
-        return verdict.State == ActivityClassifier.Idle ? null : Outcome.NotIdle;
-    }
+        InputOutcome.NoTerminal or InputOutcome.NotAnAgent => Outcome.NotAnAgent,
+        InputOutcome.NoPromptRules => Outcome.NoPromptRules,
+        InputOutcome.Busy => Outcome.NotIdle,
+        InputOutcome.DraftPresent => Outcome.DraftOpen,
+        InputOutcome.NothingToWrite => Outcome.NothingOwed,
+        _ => Outcome.Exited,
+    };
 
     /// <summary>
     /// <c>[beagleterm] 2 unread messages from %9 claude, %4 lead (m1, m3): read them with message_read
