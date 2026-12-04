@@ -581,7 +581,9 @@ static void WarmPowerShellInBackground()
     // failure was cached, and every session on that daemon ran with the bare
     // `wsl.exe -e sh -c` PATH — `env claude` not found, the distro's node instead of the user's.
     UserShellEnvironment.ApplyToProcessWhenReady(m => ServerLog.Log(m, "shell-env"));
-    // Windows: PATH from the registry, now and whenever the user's changes (WindowsEnvironmentRefresh).
+    // Windows: new terminals get the registry's environment where it moved on from the daemon's
+    // (an install that added to PATH after it started), laid over each child, never written into
+    // the process (WindowsEnvironmentRefresh, EnvironmentRefresh). A no-op elsewhere.
     WindowsEnvironmentRefresh.Start(m => ServerLog.Log(m, "env-refresh"));
     var shellEnvironment = UserShellEnvironment.StartProbe(m => ServerLog.Log(m, "shell-env"));
 

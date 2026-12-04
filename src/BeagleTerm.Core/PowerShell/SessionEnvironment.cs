@@ -1,4 +1,5 @@
 using System.Collections;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.PowerShell;
 
@@ -50,10 +51,27 @@ public sealed class SessionEnvironment
     /// <see cref="SessionEnvironmentCommandBinder"/>). Null when there is none, in which case such
     /// a command inherits the daemon's environment, as it did before this type existed.
     /// </param>
-    public SessionEnvironment(string? nativeLauncherPath = null)
+    /// <param name="refresh">
+    /// Where the user's environment has moved on from the process's (<see cref="IEnvironmentRefresh"/>),
+    /// laid between the process environment and this session's own changes. Null:
+    /// <see cref="EnvironmentRefresh.Current"/>, asked at each read.
+    /// </param>
+    public SessionEnvironment(string? nativeLauncherPath = null, IEnvironmentRefresh? refresh = null)
     {
         NativeLauncherPath = nativeLauncherPath;
+        _refresh = refresh;
     }
+
+    private readonly IEnvironmentRefresh? _refresh;
+
+    private IReadOnlyDictionary<string, string?> RefreshChanges() => (_refresh ?? EnvironmentRefresh.Current).Changes();
+
+    /// <summary>
+    /// What this session inherits for <paramref name="name"/> when it has not set it: the process's
+    /// value, unless the user's environment has since changed it (<see cref="IEnvironmentRefresh"/>).
+    /// </summary>
+    private string? BaseValue(string name) =>
+        RefreshChanges().TryGetValue(name, out var refreshed) ? refreshed : System.Environment.GetEnvironmentVariable(name);
 
     public string? NativeLauncherPath { get; }
 
@@ -90,7 +108,7 @@ public sealed class SessionEnvironment
             if (_overlay.TryGetValue(name, out var value))
                 return value;
         }
-        return System.Environment.GetEnvironmentVariable(name);
+        return BaseValue(name);
     }
 
     /// <summary>
@@ -156,6 +174,13 @@ public sealed class SessionEnvironment
                 result[key] = value;
         }
 
+        foreach (var (name, value) in RefreshChanges())
+        {
+            if (EngineReadNames.Contains(name)) continue;
+            if (value is null) result.Remove(name);
+            else result[name] = value;
+        }
+
         lock (_lock)
         {
             foreach (var (name, value) in _overlay)
@@ -176,13 +201,31 @@ public sealed class SessionEnvironment
     /// </summary>
     public SessionEnvironment Fork()
     {
-        var fork = new SessionEnvironment(NativeLauncherPath);
+        var fork = new SessionEnvironment(NativeLauncherPath, _refresh);
         lock (_lock)
         {
             foreach (var (name, value) in _overlay)
                 fork._overlay[name] = value;
         }
         return fork;
+    }
+
+    /// <summary>
+    /// What a native command started from the runspace must be given over the process environment
+    /// (null = removed): the user's refreshed environment (<see cref="IEnvironmentRefresh"/>) with this
+    /// session's own changes over it. <see cref="SnapshotOverlay"/> is the session's changes alone.
+    /// </summary>
+    public Dictionary<string, string?> SnapshotLaunchChanges()
+    {
+        var result = new Dictionary<string, string?>(NameComparer);
+        foreach (var (name, value) in RefreshChanges())
+            if (!EngineReadNames.Contains(name)) result[name] = value;
+        lock (_lock)
+        {
+            foreach (var (name, value) in _overlay)
+                result[name] = value;
+        }
+        return result;
     }
 
     /// <summary>This session's changes over the process environment (null = removed).</summary>
@@ -223,6 +266,7 @@ public sealed class SessionEnvironment
         get
         {
             var ignorePwd = OperatingSystem.IsWindows();
+            var refreshed = RefreshChanges();
             lock (_lock)
             {
                 foreach (var (name, value) in _overlay)
@@ -231,6 +275,14 @@ public sealed class SessionEnvironment
                         continue;
                     var processValue = System.Environment.GetEnvironmentVariable(name);
                     if (!string.Equals(value, processValue, StringComparison.Ordinal))
+                        return true;
+                }
+                // The user's environment moved on from the process's (a tool installed since the daemon
+                // started): a child that inherits the process block would miss it.
+                foreach (var (name, value) in refreshed)
+                {
+                    if (_overlay.ContainsKey(name) || EngineReadNames.Contains(name)) continue;
+                    if (!string.Equals(value, System.Environment.GetEnvironmentVariable(name), StringComparison.Ordinal))
                         return true;
                 }
                 return false;
@@ -246,10 +298,12 @@ public sealed class SessionEnvironment
     {
         get
         {
+            var refreshed = RefreshChanges();
             lock (_lock)
                 return Overrides("PATH") || (OperatingSystem.IsWindows() && Overrides("PATHEXT"));
 
-            bool Overrides(string name) => _overlay.TryGetValue(name, out var value)
+            bool Overrides(string name) =>
+                (_overlay.TryGetValue(name, out var value) || refreshed.TryGetValue(name, out value))
                 && !string.Equals(value, System.Environment.GetEnvironmentVariable(name), StringComparison.Ordinal);
         }
     }

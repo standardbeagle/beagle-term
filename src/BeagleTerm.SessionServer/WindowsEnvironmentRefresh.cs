@@ -1,98 +1,71 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using BeagleTerm.Utilities;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// Keeps the daemon's PATH current with the user's on Windows. A process's environment is fixed when it starts, and
-/// this daemon is long-lived by design (it outlives the GUI), so a tool installed after it started - its directory
-/// added to the User PATH - was missing for every terminal and every command it ran: <c>agnt run claude</c> found
-/// <c>agnt</c> (spawn resolution reads the live PATH) but the PowerShell agnt started could not find <c>claude</c>.
+/// The daemon's choice of <see cref="IEnvironmentRefresh"/> (see there for why), and on Windows the
+/// registry watch that keeps it current.
 /// <para>
-/// The Machine and User <c>Environment</c> keys are watched (<c>RegNotifyChangeKeyValue</c>) rather than the
-/// <c>WM_SETTINGCHANGE</c> broadcast Explorer and Windows Terminal listen for: a broadcast reaches only top-level windows,
-/// which a headless daemon would have to create and pump for this alone, and an installer that writes the key without
-/// broadcasting is caught too. On a change PATH is rebuilt as Explorer builds it - Machine, then User, expanded - and the
-/// entries the daemon has beyond those (its own tool directory, a parent's additions) are kept after them
-/// (<see cref="RebuildPath"/>). The runspaces read the process environment for every variable a session did not set
-/// (<c>SessionEnvironment.Get</c>), so a session sees the new PATH at its next command and every child gets it.
+/// The Machine and User <c>Environment</c> keys are watched (<c>RegNotifyChangeKeyValue</c>) rather
+/// than the <c>WM_SETTINGCHANGE</c> broadcast Explorer and Windows Terminal listen for. A broadcast
+/// reaches top-level windows only — a message-only (<c>HWND_MESSAGE</c>) window never receives one,
+/// so the daemon would have to create a hidden top-level window and pump it on a thread of its own
+/// for this alone — and an installer that writes the key without broadcasting (or a user editing it
+/// with <c>reg add</c>) would be missed. The watch is one parked thread and two event handles; a
+/// change costs one read of both keys, off every spawn path. A spawn only reads the cached snapshot.
 /// </para>
-/// <para>Unix needs none of this: the user's shell PATH is merged in once at startup (<c>UserShellEnvironment</c>).</para>
+/// <para>
+/// Nothing here writes the process environment: the refresh is laid over it for each new child
+/// (<c>PtyEnvironment.Build</c>, <c>SessionEnvironment</c>). An earlier version rewrote the
+/// process PATH on every change, which moved it under every running session and raced every spawn.
+/// </para>
 /// </summary>
 internal static class WindowsEnvironmentRefresh
 {
     private const string UserKey = "Environment";
     private const string MachineKey = @"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
-    /// <summary>Changes land in bursts (an installer writes several values): one rebuild after they settle.</summary>
+    /// <summary>Changes land in bursts (an installer writes several values): one re-read after they settle.</summary>
     private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(300);
 
-    private static int s_started;
-
-    /// <summary>Brings PATH current now and keeps it so for the daemon's life. Windows only; once per process.</summary>
+    /// <summary>
+    /// The refresh for this platform, installed as <see cref="EnvironmentRefresh.Current"/>, and on
+    /// Windows watched for the daemon's life. Elsewhere it is <see cref="EnvironmentRefresh.None"/>.
+    /// Once per process.
+    /// </summary>
     public static void Start(Action<string> log)
     {
-        if (!OperatingSystem.IsWindows() || Interlocked.Exchange(ref s_started, 1) != 0) return;
-        Apply(log);
-        var thread = new Thread(() => Watch(log)) { IsBackground = true, Name = "env-refresh" };
-        thread.Start();
-    }
-
-    /// <summary>
-    /// Machine PATH, then User PATH, each entry expanded (<c>%USERPROFILE%\…</c> is stored as written), then every entry
-    /// of <paramref name="current"/> neither lists, in its order. Duplicates go, compared case-insensitively and without a
-    /// trailing separator. An entry the user REMOVED from the registry stays until the daemon restarts: it cannot be told
-    /// from an entry the daemon was given, and removing one of those would break a running setup.
-    /// </summary>
-    internal static string RebuildPath(string? machine, string? user, string? current, Func<string, string> expand)
-    {
-        var entries = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        void Add(string? path, bool expandEntries)
-        {
-            foreach (var raw in (path ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var entry = (expandEntries ? expand(raw.Trim()) : raw.Trim());
-                if (entry.Length == 0 || !seen.Add(entry.TrimEnd('\\', '/'))) continue;
-                entries.Add(entry);
-            }
-        }
-        Add(machine, true);
-        Add(user, true);
-        Add(current, false);
-        return string.Join(';', entries);
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static void Apply(Action<string> log)
-    {
+        if (!OperatingSystem.IsWindows() || EnvironmentRefresh.Current != EnvironmentRefresh.None) return;
+        RegistryEnvironmentRefresh refresh;
         try
         {
-            var current = Environment.GetEnvironmentVariable("PATH");
-            var rebuilt = RebuildPath(
-                Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine),
-                Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User),
-                current, Environment.ExpandEnvironmentVariables);
-            if (string.Equals(rebuilt, current, StringComparison.Ordinal)) return;
-            var before = new HashSet<string>((current ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries),
-                StringComparer.OrdinalIgnoreCase);
-            var added = rebuilt.Split(';').Where(e => !before.Contains(e)).ToArray();
-            Environment.SetEnvironmentVariable("PATH", rebuilt);
-            log(added.Length > 0
-                ? $"PATH refreshed from the registry; added: {string.Join("; ", added)}"
-                : "PATH refreshed from the registry (reordered)");
+            refresh = new RegistryEnvironmentRefresh(new WindowsRegistryEnvironmentSource(), Environment.GetEnvironmentVariable);
         }
         catch (Exception ex)
         {
-            // A restricted token cannot read the Machine scope: the inherited PATH stays, as before.
-            log($"PATH refresh failed: {ex.GetType().Name}: {ex.Message}");
+            log($"environment refresh unavailable: {ex.GetType().Name}: {ex.Message}");
+            return;
         }
+        EnvironmentRefresh.Install(refresh);
+        Report(refresh, log);
+        var thread = new Thread(() => Watch(refresh, log)) { IsBackground = true, Name = "env-refresh" };
+        thread.Start();
+    }
+
+    private static void Report(RegistryEnvironmentRefresh refresh, Action<string> log)
+    {
+        var changes = refresh.Changes();
+        if (changes.Count == 0) return;
+        log("new terminals get the registry's environment over the daemon's: "
+            + string.Join(", ", changes.Select(c => c.Value is null ? $"-{c.Key}" : c.Key)));
     }
 
     [SupportedOSPlatform("windows")]
-    private static void Watch(Action<string> log)
+    private static void Watch(RegistryEnvironmentRefresh refresh, Action<string> log)
     {
         try
         {
@@ -102,7 +75,7 @@ internal static class WindowsEnvironmentRefresh
             using var machineChanged = new AutoResetEvent(false);
             var keys = new (RegistryKey? Key, AutoResetEvent Signal)[] { (user, userChanged), (machine, machineChanged) }
                 .Where(k => k.Key is not null).ToArray();
-            if (keys.Length == 0) { log("PATH refresh: no Environment key to watch"); return; }
+            if (keys.Length == 0) { log("environment refresh: no Environment key to watch"); return; }
 
             foreach (var (key, signal) in keys) Arm(key!, signal);
             var handles = keys.Select(k => (WaitHandle)k.Signal).ToArray();
@@ -112,12 +85,17 @@ internal static class WindowsEnvironmentRefresh
                 // A notification is one-shot: re-arm BEFORE reading, so a write during the read is not lost.
                 Arm(keys[fired].Key!, keys[fired].Signal);
                 Thread.Sleep(Settle);
-                Apply(log);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                if (refresh.Refresh())
+                {
+                    log($"registry environment changed (re-read in {sw.Elapsed.TotalMilliseconds:F2} ms)");
+                    Report(refresh, log);
+                }
             }
         }
         catch (Exception ex)
         {
-            log($"PATH refresh watch ended: {ex.GetType().Name}: {ex.Message}");
+            log($"environment refresh watch ended: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -134,4 +112,44 @@ internal static class WindowsEnvironmentRefresh
     [DllImport("advapi32.dll")]
     private static extern int RegNotifyChangeKeyValue(SafeRegistryHandle hKey, bool bWatchSubtree,
         uint dwNotifyFilter, SafeWaitHandle hEvent, bool fAsynchronous);
+
+    /// <summary>
+    /// The two keys, unexpanded (<c>DoNotExpandEnvironmentNames</c>), each value with its kind, so the
+    /// merge expands a <c>REG_EXPAND_SZ</c> the way logon does and leaves a <c>REG_SZ</c> as written.
+    /// </summary>
+    internal sealed class WindowsRegistryEnvironmentSource : IRegistryEnvironmentSource
+    {
+        public RegistryEnvironmentSnapshot? Read()
+        {
+            if (!OperatingSystem.IsWindows()) return null;
+            var machine = ReadKey(Registry.LocalMachine, MachineKey);
+            var user = ReadKey(Registry.CurrentUser, UserKey);
+            return machine is null && user is null ? null : new RegistryEnvironmentSnapshot(machine, user);
+        }
+
+        [SupportedOSPlatform("windows")]
+        private static Dictionary<string, RegistryEnvironmentValue>? ReadKey(RegistryKey hive, string path)
+        {
+            try
+            {
+                using var key = hive.OpenSubKey(path);
+                if (key is null) return null;
+                var values = new Dictionary<string, RegistryEnvironmentValue>(StringComparer.OrdinalIgnoreCase);
+                foreach (var name in key.GetValueNames())
+                {
+                    if (name.Length == 0) continue;
+                    var kind = key.GetValueKind(name);
+                    if (kind is not (RegistryValueKind.String or RegistryValueKind.ExpandString)) continue;
+                    if (key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) is string value)
+                        values[name] = new RegistryEnvironmentValue(value, kind == RegistryValueKind.ExpandString);
+                }
+                return values;
+            }
+            catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException)
+            {
+                // A restricted token cannot read the Machine scope: the other scope still counts.
+                return null;
+            }
+        }
+    }
 }

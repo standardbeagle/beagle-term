@@ -173,7 +173,7 @@ internal static class SessionEnvironmentCommandBinder
     {
         if (!environment.DiffersFromProcess || IsDisabled) return null;
 
-        var overlay = environment.SnapshotOverlay();
+        var overlay = environment.SnapshotLaunchChanges();
         var set = new Dictionary<string, string>(SessionEnvironment.NameComparer);
         var unset = new List<string>();
         foreach (var (name, value) in overlay)
