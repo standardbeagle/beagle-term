@@ -1,8 +1,8 @@
 name: Fast Checks
 
-# The fast feedback tier: the unit gate (~4000 tests, about a minute of test phase) (same filter as `tman gate`) plus the
-# frontend unit tests and svelte-check. dotnet-tests.yml and e2e.yml are the slow tiers —
-# this exists so an obvious breakage fails a PR in minutes instead of half an hour.
+# The fast Linux tier: the frontend unit tests and svelte-check. The .NET unit gate runs as the
+# first step of the one Windows job in dotnet-tests.yml (see the comment there for why it moved),
+# so an obvious .NET breakage still fails a PR in minutes. e2e.yml is the slow tier.
 
 on:
   push:
@@ -39,94 +39,19 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A newer push to the same pull request or branch makes this run's result moot: cancel it rather
+  # than spend a Windows runner on it (merging five PRs used to queue fifteen Windows jobs, of which
+  # only the last three meant anything). A manual dispatch is its own group and is never cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  gate:
-    # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
-    # A hang ceiling, not a speed limit: the gate takes a few minutes, a loaded runner several more.
-    timeout-minutes: 45
-
-    steps:
-      - uses: actions/checkout@v4
-
-      # The runner service runs as NETWORK SERVICE, whose TEMP (C:\Windows\ServiceProfiles\
-      # NetworkService\AppData\Local\Temp) is too long to hold a Unix socket path (SocketPathBuilder's
-      # 100-byte budget): the daemon cannot bind, 71 gate tests fail and the E2E backend dies at
-      # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
-      - name: Short TEMP for Unix socket paths
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-
-      - uses: actions/setup-dotnet@v4
-        env:
-          # A self-hosted runner's service account cannot write C:\Program Files\dotnet, the
-          # installer's default; the tool cache is the runner's own and persists between runs.
-          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
-        with:
-          dotnet-version: "10.0.x"
-
-      - name: Cache NuGet packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json') }}
-          restore-keys: nuget-${{ runner.os }}-
-
-      - name: Set PowerShell SDK home
-        shell: pwsh
-        run: |
-          "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
-
-      # The daemon tests that run in the gate (namespace BeagleTerm.Tests.Sessions — the
-      # .SessionServer. exclusion matches nothing, see .tman.kdl) spawn the real server;
-      # build it into the GUI output dir so they can find it.
-      - name: Build session server
-        run: dotnet build src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj -c Debug -o src/BeagleTerm/bin/Debug/net10.0/
-
-      # Samples the runner's load for the whole test step (scripts/test-resources.ps1), so a perf
-      # budget overrun can be told apart from a busy runner. Never in the tests' way.
-      - name: Start resource sampler
-        shell: pwsh
-        run: |
-          $id = "gh-${{ github.run_id }}-gate"
-          "BEAGLE_TEST_RUN_ID=$id" >> $env:GITHUB_ENV
-          New-Item -ItemType Directory -Force test-results/runs | Out-Null
-          Start-Process pwsh -ArgumentList '-NoProfile','-File','scripts/test-resources.ps1','-RunId',$id,'-RootAncestorName','Runner.Worker','-StopFile',"$env:RUNNER_TEMP/stop-sampler" -WindowStyle Hidden
-
-      # Same filter as the `tman gate` alias in .tman.kdl. If the filter changes, change
-      # it in both places (tman aliases cannot be referenced from a workflow).
-      - name: Run fast gate
-        run: >
-          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
-          -c Debug
-          -p:SkipFrontend=true
-          --filter "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Copilot.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
-          --blame-hang-timeout 4m --blame-hang-dump-type none
-          --logger "trx;LogFileName=gate-results.trx"
-          --results-directory ${{ github.workspace }}/test-results
-
-      # Budgets report and never fail (tests/BeagleTerm.Tests/Helpers/PerfBudget.cs): each overrun
-      # becomes a warning annotation on the run, never a red check.
-      - name: Perf budget overruns
-        if: always()
-        shell: pwsh
-        run: |
-          New-Item -ItemType File -Force "$env:RUNNER_TEMP/stop-sampler" | Out-Null
-          pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
-
-      - name: Upload test results
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gate-test-results
-          path: ${{ github.workspace }}/test-results
-
   frontend:
     # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    # buildhost3 only: on the other Linux runner (a WSL distro on a workstation) svelte-check alone took
+    # 15 minutes against ~1 here, and the job hit its ceiling: 13 of its 74 jobs ended cancelled.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
     # A hang ceiling: svelte-check + vitest take a few minutes, but a stalled runner cancelled the
     # old 10 while healthy.
     timeout-minutes: 30
