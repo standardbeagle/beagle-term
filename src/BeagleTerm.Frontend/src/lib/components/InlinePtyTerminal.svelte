@@ -69,7 +69,8 @@
   import { themeStore } from '$lib/theme/theme.svelte';
   import { typographyStore } from '$lib/theme/typography.svelte';
   import { isInlinePtyExitWatched, publishInlinePtyExited } from '$lib/stores/inline-pty-exits';
-  import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { centerFocus, SPAWN_SETTLE_MS, type SpawnClaim } from '$lib/stores/center-focus.svelte';
+  import { desktopOf, focusIsLost } from '$lib/utils/center-focus';
 
   interface Props {
     command?: string;
@@ -743,8 +744,24 @@
     let unregisterTypeSink: (() => void) | null = null;
     /** Waiting for the terminal's first focus to move the input's typed-ahead text into it. */
     let stopTypeaheadWatch: (() => void) | null = null;
+    /** This block's granted spawn claim, handed on if the block unmounts before it settled. */
+    let ownClaim: SpawnClaim | null = null;
+    let ownClaimAt = 0;
+    /** Reads the keys held for a process not yet bound (set where the buffer lives). */
+    let heldInput: () => string = () => '';
 
     const teardown = () => {
+      // Unmounting mid-start (the execution re-keyed, the output regrouped): the block that
+      // replaces this one for the same process carries on with the claim and the held keys.
+      if (ownClaim && !exited && containerRef && Date.now() - ownClaimAt < SPAWN_SETTLE_MS) {
+        const active = document.activeElement;
+        centerFocus.handOverSpawn(desktopOf(containerRef), processId ?? attachSessionId ?? null, {
+          claim: ownClaim,
+          pending: heldInput(),
+          hadFocus: !!active && containerRef.contains(active)
+        });
+      }
+      ownClaim = null;
       destroyed = true;
       estimateRefit?.dispose();
       estimateRefit = null;
@@ -915,6 +932,7 @@
        */
       let pendingInput = '';
       const PENDING_INPUT_MAX = 64 * 1024;
+      heldInput = () => (processId ? '' : pendingInput);
 
       function handleSessionReady() {
         const newIgnoreUntil = Date.now() + 1500;
@@ -1324,27 +1342,61 @@
       // refuses when the user has moved on since submitting, the desktop is not on screen, or the
       // block is only re-attaching (a restore, a tmux pane, a reconnect). It used to focus itself
       // unconditionally on every fresh spawn, up to 30s after the submit if the route waited.
-      if ((!attachSessionId || fromCommand) && containerRef) {
+      // A block for this same process that unmounted while starting (re-keyed, regrouped) hands
+      // its claim and held keys to this one.
+      const adopted = containerRef ? centerFocus.adoptSpawn(desktopOf(containerRef), attachSessionId ?? null) : null;
+      if (adopted && containerRef) {
+        if (adopted.pending && pendingInput.length + adopted.pending.length <= PENDING_INPUT_MAX) {
+          pendingInput = adopted.pending + pendingInput;
+        }
+        ownClaim = adopted.claim;
+        ownClaimAt = Date.now();
+        if (adopted.hadFocus || focusIsLost(document.activeElement)) {
+          focused = true;
+          pty.terminal.focus();
+          onFocus?.();
+        }
+        watchFirstFocus(adopted.claim);
+      } else if ((!attachSessionId || fromCommand) && containerRef) {
+        // A terminal the user just started takes the keyboard — through the focus owner, which
+        // refuses when the user has moved on since submitting, the desktop is not on screen, or the
+        // block is only re-attaching (a restore, a tmux pane, a reconnect). It used to focus itself
+        // unconditionally on every fresh spawn, up to 30s after the submit if the route waited.
         const claim = centerFocus.claimSpawn(containerRef, { spawned: !attachSessionId });
         if (claim.granted) {
+          ownClaim = claim;
+          ownClaimAt = Date.now();
           focused = true;
           pty.terminal.focus();
           onFocus?.();
           // What the user typed into the command input after submitting was meant for this program.
           if (claim.typeahead) pty.terminal.input(claim.typeahead, true);
-          // The xterm may not take focus yet (the block mounts before it is laid out); keys typed
-          // until it does still land in the input. Move them when the terminal gets the keyboard.
-          if (containerRef && !containerRef.contains(document.activeElement)) {
-            const host = containerRef;
-            const onFirstFocus = () => {
-              host.removeEventListener('focusin', onFirstFocus);
-              const more = claim.takeTypeahead();
-              if (more && !exited) pty?.terminal.input(more, true);
-            };
-            host.addEventListener('focusin', onFirstFocus);
-            stopTypeaheadWatch = () => host.removeEventListener('focusin', onFirstFocus);
-          }
+          watchFirstFocus(claim);
         }
+      }
+
+      /**
+       * The xterm may not take focus yet (the block mounts before it is laid out); keys typed until
+       * it does still land in the input. Move them when the terminal gets the keyboard.
+       */
+      function watchFirstFocus(claim: SpawnClaim) {
+        const host = containerRef;
+        if (!host) return;
+        const take = () => {
+          const more = claim.takeTypeahead();
+          if (more && !exited) pty?.terminal.input(more, true);
+        };
+        if (host.contains(document.activeElement)) {
+          take();
+          return;
+        }
+        const onFirstFocus = () => {
+          host.removeEventListener('focusin', onFirstFocus);
+          stopTypeaheadWatch = null;
+          take();
+        };
+        host.addEventListener('focusin', onFirstFocus);
+        stopTypeaheadWatch = () => host.removeEventListener('focusin', onFirstFocus);
       }
     }
 

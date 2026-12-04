@@ -110,6 +110,20 @@ export type OpenLayer = 'editor' | 'viewer' | 'database';
 /** How long an opened layer may take to mount (the editor's module loads lazily) and still focus. */
 export const OPEN_INTENT_MS = CENTER_FOCUS_WAIT_MS;
 
+/** A user-started terminal's claim, carried from a block that unmounted to the one replacing it. */
+export interface SpawnHandOver {
+  claim: SpawnClaim;
+  /** Keys typed into the old terminal before its process bound, not yet sent. */
+  pending: string;
+  /** Whether the old terminal held the keyboard when it went. */
+  hadFocus: boolean;
+}
+
+/** A hand-over not adopted within this long is stale (a block closed, not one remounting). */
+const SPAWN_HANDOVER_MS = 5_000;
+/** A claim's typed-ahead text is taken only this soon after it: later, input text is the user's own. */
+export const SPAWN_SETTLE_MS = 10_000;
+
 export interface SpawnClaim {
   /** Whether the new terminal takes the keyboard. */
   granted: boolean;
@@ -144,6 +158,8 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   let openSeq = $state(0);
   /** A switch about to happen for a capture (`window.show`), not for the user. */
   let quiet: { desktopId: string; at: number } | null = null;
+  /** Per desktop: a granted spawn claim whose block unmounted before its terminal settled. */
+  const handOvers = new Map<string, { key: string | null; at: number; state: SpawnHandOver }>();
 
   function lost(active: Element | null, doc: Document): boolean {
     return focusIsLost(active, doc);
@@ -460,6 +476,32 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
      * (the command input) or nowhere. Whatever the user typed into the command input since the
      * submit is handed over: in a real terminal it would have been the program's input.
      */
+    /**
+     * A block holding a granted claim unmounted before its terminal settled — the execution was
+     * re-keyed (`pending-…` → its id) or its output regrouped, and a new block for the SAME process
+     * is about to mount. Keyed by that process when known. Without this the new block had no claim
+     * (the submit was spent), the keys the old one held were dropped, and the text still in the
+     * command input stayed there.
+     */
+    handOverSpawn(desktopId: string | null, key: string | null, state: SpawnHandOver): void {
+      if (!desktopId) return;
+      handOvers.set(desktopId, { key, at: deps.now(), state });
+    },
+
+    /** The hand-over for a block mounting on `desktopId` for process `key`, once. */
+    adoptSpawn(desktopId: string | null, key: string | null): SpawnHandOver | null {
+      if (!desktopId) return null;
+      const h = handOvers.get(desktopId);
+      if (!h) return null;
+      if (deps.now() - h.at > SPAWN_HANDOVER_MS) {
+        handOvers.delete(desktopId);
+        return null;
+      }
+      if (h.key !== null && key !== null && h.key !== key) return null;
+      handOvers.delete(desktopId);
+      return h.state;
+    },
+
     claimSpawn(el: Element, opts: { spawned?: boolean } = {}): SpawnClaim {
       const none: SpawnClaim = { granted: false, typeahead: '', takeTypeahead: () => '' };
       const doc = deps.doc();
@@ -489,7 +531,9 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       const origin = intent.origin;
       // The input's text since the submit, taken only while the keyboard is still there or has
       // just left it for this terminal — never from an input the user has gone back to type in.
+      const claimedAt = deps.now();
       const takeTypeahead = (): string => {
+        if (deps.now() - claimedAt > SPAWN_SETTLE_MS) return '';
         if (!(origin instanceof HTMLTextAreaElement || origin instanceof HTMLInputElement) || !origin.value) return '';
         const now = doc.activeElement;
         if (now !== origin && !el.contains(now) && !lost(now, doc)) return '';
@@ -578,6 +622,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       spawnIntent = null;
       typeahead = [];
       openIntents.clear();
+      handOvers.clear();
       quiet = null;
     }
   };

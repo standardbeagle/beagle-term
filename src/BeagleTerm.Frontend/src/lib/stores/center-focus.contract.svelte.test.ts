@@ -268,6 +268,20 @@ describe('rule b: a terminal the user started', () => {
     expect(d1.input.value).toBe('my own');
   });
 
+  it('a block that remounts while starting hands its claim and held keys to its replacement, once', () => {
+    const store = createCenterFocus();
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    const first = block(d1.out, 'pending-1');
+    const claim = store.claimSpawn(first.container, { spawned: true });
+    store.handOverSpawn('d1', 'proc-1', { claim, pending: 'd-se', hadFocus: true });
+    // Another process's block does not take it; the same process's does, once.
+    expect(store.adoptSpawn('d1', 'proc-2')).toBeNull();
+    expect(store.adoptSpawn('d1', 'proc-1')).toMatchObject({ pending: 'd-se', hadFocus: true });
+    expect(store.adoptSpawn('d1', 'proc-1')).toBeNull();
+  });
+
   it('is refused when the user moved on since the submit, or the desktop is not on screen', () => {
     const store = createCenterFocus();
     const d1 = desktop('d1');
