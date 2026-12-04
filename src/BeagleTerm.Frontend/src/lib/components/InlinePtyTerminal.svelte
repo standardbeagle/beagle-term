@@ -748,11 +748,13 @@
     let ownClaim: SpawnClaim | null = null;
     let ownClaimAt = 0;
     /**
-     * The element the claim was granted on. Teardown reads this, not `containerRef`: the
-     * `bind:this` is already null by the time the effect's teardown runs, so a hand-over keyed off
-     * it never happened and the keys this block held died with it.
+     * Where the claim was granted: the element and its desktop, both taken then. Teardown cannot
+     * work them out — by the time it runs the block is out of the document (no desktop above it)
+     * and `bind:this` may be null — so a hand-over computed there never happened and the keys this
+     * block held died with it.
      */
     let ownClaimHost: HTMLElement | null = null;
+    let ownClaimDesktop: string | null = null;
     /** Reads the keys held for a process not yet bound (set where the buffer lives). */
     let heldInput: () => string = () => '';
 
@@ -760,10 +762,9 @@
       // Unmounting mid-start (the execution re-keyed, the output regrouped): the block that
       // replaces this one for the same process carries on with the claim and the held keys.
       const host = ownClaimHost;
-      console.debug('[focusdbg] teardown', !!ownClaim, exited, !!host, !!containerRef, processId, JSON.stringify(heldInput()));
       if (ownClaim && !exited && host && Date.now() - ownClaimAt < SPAWN_SETTLE_MS) {
         const active = document.activeElement;
-        centerFocus.handOverSpawn(desktopOf(host), processId ?? attachSessionId ?? null, {
+        centerFocus.handOverSpawn(ownClaimDesktop, processId ?? attachSessionId ?? null, {
           claim: ownClaim,
           pending: heldInput(),
           hadFocus: !!active && host.contains(active)
@@ -771,6 +772,7 @@
       }
       ownClaim = null;
       ownClaimHost = null;
+      ownClaimDesktop = null;
       destroyed = true;
       estimateRefit?.dispose();
       estimateRefit = null;
@@ -947,7 +949,6 @@
         const newIgnoreUntil = Date.now() + 1500;
         if (newIgnoreUntil > ignoreResizeUntil) ignoreResizeUntil = newIgnoreUntil;
         setupResizeObserver();
-        console.debug('[focusdbg] sessionReady', processId, exited, JSON.stringify(pendingInput));
         if (pendingInput && processId && !exited) {
           const held = pendingInput;
           pendingInput = '';
@@ -1327,11 +1328,9 @@
       pty.terminal.onData((data: string) => {
         if (exited) return;
         if (!processId) {
-          console.debug('[focusdbg] onData pending', JSON.stringify(data));
           if (pendingInput.length + data.length <= PENDING_INPUT_MAX) pendingInput += data;
           return;
         }
-        console.debug('[focusdbg] onData send', processId, JSON.stringify(data));
         if (processId) {
           // Stamp before the send so "fe.pty.echo" covers the whole round trip the user
           // feels: serialize → socket → backend → transport → shell → echo back → paint.
@@ -1346,7 +1345,6 @@
       // Typed-ahead keys the focus owner held for this terminal go to its program.
       if (containerRef) {
         unregisterTypeSink = centerFocus.registerTypeSink(containerRef, (data) => {
-          console.debug('[focusdbg] sink', exited, !!pty, JSON.stringify(data));
           if (!exited) pty?.terminal.input(data, true);
         });
       }
@@ -1358,7 +1356,6 @@
       // A block for this same process that unmounted while starting (re-keyed, regrouped) hands
       // its claim and held keys to this one.
       const adopted = containerRef ? centerFocus.adoptSpawn(desktopOf(containerRef), attachSessionId ?? null) : null;
-      console.debug('[focusdbg] mount', attachSessionId, fromCommand, !!adopted, !!containerRef);
       if (adopted && containerRef) {
         if (adopted.pending && pendingInput.length + adopted.pending.length <= PENDING_INPUT_MAX) {
           pendingInput = adopted.pending + pendingInput;
@@ -1366,6 +1363,7 @@
         ownClaim = adopted.claim;
         ownClaimAt = Date.now();
         ownClaimHost = containerRef;
+        ownClaimDesktop = desktopOf(containerRef);
         if (adopted.hadFocus || focusIsLost(document.activeElement)) {
           focused = true;
           pty.terminal.focus();
@@ -1378,11 +1376,11 @@
         // block is only re-attaching (a restore, a tmux pane, a reconnect). It used to focus itself
         // unconditionally on every fresh spawn, up to 30s after the submit if the route waited.
         const claim = centerFocus.claimSpawn(containerRef, { spawned: !attachSessionId });
-        console.debug('[focusdbg] claim', attachSessionId, claim.granted, JSON.stringify(claim.typeahead));
         if (claim.granted) {
           ownClaim = claim;
           ownClaimAt = Date.now();
           ownClaimHost = containerRef;
+          ownClaimDesktop = desktopOf(containerRef);
           focused = true;
           pty.terminal.focus();
           onFocus?.();
@@ -1401,7 +1399,6 @@
         if (!host) return;
         const take = () => {
           const more = claim.takeTypeahead();
-          console.debug('[focusdbg] firstFocus', exited, !!pty, JSON.stringify(more));
           if (more && !exited) pty?.terminal.input(more, true);
         };
         if (host.contains(document.activeElement)) {

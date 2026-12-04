@@ -411,7 +411,6 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       return;
     }
     const text = takeSubmitted(s);
-    console.debug('[focusdbg] passSubmitted', JSON.stringify(text), !!sinkFor(target));
     if (!text) return;
     lastSubmit = null;
     replay(target, text);
@@ -542,7 +541,6 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
      */
     handOverSpawn(desktopId: string | null, key: string | null, state: SpawnHandOver): void {
       if (!desktopId) return;
-      console.debug('[focusdbg] handOver', key, JSON.stringify(state.pending), state.hadFocus);
       handOvers.set(desktopId, { key, at: deps.now(), state });
     },
 
@@ -555,7 +553,6 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
         handOvers.delete(desktopId);
         return null;
       }
-      console.debug('[focusdbg] adopt', h.key, key);
       if (h.key !== null && key !== null && h.key !== key) return null;
       handOvers.delete(desktopId);
       return h.state;
@@ -595,9 +592,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
         if (deps.now() - claimedAt > SPAWN_SETTLE_MS) return '';
         const now = doc.activeElement;
         if (now !== origin && !el.contains(now) && !lost(now, doc)) return '';
-        const t = takeSubmitted(intent);
-        console.debug('[focusdbg] claim.takeTypeahead', JSON.stringify(t));
-        return t;
+        return takeSubmitted(intent);
       };
       return { granted: true, typeahead: takeTypeahead(), takeTypeahead };
     },
