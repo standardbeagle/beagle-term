@@ -47,6 +47,8 @@
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { closeClaudeProcess } from '$lib/stores/agent-close';
   import { base64ToBytes } from '$lib/utils/base64';
+  import { settingsStore } from '$lib/stores/settings.svelte';
+  import type { AutoContinueAsk } from '$lib/utils/auto-continue';
 
   interface Props {
     session: AiChatSession;
@@ -88,17 +90,22 @@
      */
     resumeSessionId?: string;
     /**
+     * Auto-continue (auto-continue.ts): on a `--resume`, the prompt the daemon writes to the CLI once
+     * it runs — if Claude's own record shows the restart cut its turn, which the daemon reads.
+     */
+    autoContinue?: AutoContinueAsk;
+    /**
      * Starts this chat again in a fresh overlay, supplied by the overlay stack (only it can close
      * and reopen). Receives what the restart should carry; the chat decides what that is.
      */
-    onRestart?: (init: { args: string[]; resumeSessionId?: string; cwd?: string }) => void;
+    onRestart?: (init: { args: string[]; resumeSessionId?: string; cwd?: string; autoContinue?: AutoContinueAsk }) => void;
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
   }
 
   let { session, args = [], initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId, attachProcessId,
-        recovered = false, resumeSessionId, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
+        recovered = false, resumeSessionId, autoContinue, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
 
   /**
    * The directory the CLI was started in, on its host — what a restart must spawn in. A fresh chat
@@ -188,7 +195,10 @@
     return {
       onRestart: () => {
         lifecycle.requestRestart();
-        onRestart({ args, resumeSessionId: id, ...(claudeCwd ? { cwd: claudeCwd } : {}) });
+        // Asked at the click, so a switch turned off since the notice still holds. The cut is not
+        // known here (the pipe's daemon is gone): the daemon's own once-per-conversation rule covers it.
+        const ask = id ? settingsStore.autoContinueFor('claude', ownerProcessId) : undefined;
+        onRestart({ args, resumeSessionId: id, ...(claudeCwd ? { cwd: claudeCwd } : {}), ...(ask ? { autoContinue: ask } : {}) });
       },
       restartLabel: id ? 'Resume' : 'Start new'
     };
@@ -444,7 +454,10 @@
         // that with a command-line prompt makes it answer once and exit rather than hold a chat.
         false,
         // A restart's directory; a fresh chat passes none and the daemon uses the session's own.
-        cwd || undefined
+        cwd || undefined,
+        undefined,
+        // Only with --resume: the daemon reads that conversation's record to see whether its turn was cut.
+        nextResumeId ? autoContinue : undefined
       );
     },
     /**

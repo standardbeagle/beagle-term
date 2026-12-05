@@ -7,6 +7,7 @@
   import SettingRow from './kit/SettingRow.svelte';
   import Segmented from './kit/Segmented.svelte';
   import Switch from './kit/Switch.svelte';
+  import { AUTO_CONTINUE_KINDS, DEFAULT_TEXT, MAX_TEXT_CHARS } from '$lib/utils/auto-continue';
 
   interface Props {
     /** Closes Settings (the problem report opens in its place). */
@@ -55,6 +56,50 @@
         onChange={(v) => browserOpenPagesIn.set(v)} />
     {/snippet}
   </SettingRow>
+</SettingGroup>
+
+<SettingGroup title="Agents">
+  <SettingRow
+    label="Continue after a restart"
+    description="When a session daemon restart or a server replace cuts an agent off mid-answer, its resume sends one short prompt so it carries on. Sent once, only when the agent's turn was really cut, and never if you type first."
+    modified={!settingsStore.autoContinue.enabled}
+    onReset={() => settingsStore.setAutoContinue({ enabled: true })}
+    defaultText="On"
+  >
+    {#snippet control({ labelId, describedBy })}
+      <Switch checked={settingsStore.autoContinue.enabled} labelledBy={labelId} {describedBy}
+        onChange={(on) => settingsStore.setAutoContinue({ enabled: on })} />
+    {/snippet}
+  </SettingRow>
+  <SettingRow
+    label="Text sent"
+    description="What the agent is sent when it is continued."
+    modified={settingsStore.autoContinue.text !== DEFAULT_TEXT}
+    onReset={() => settingsStore.setAutoContinue({ text: DEFAULT_TEXT })}
+    defaultText={DEFAULT_TEXT}
+  >
+    {#snippet control({ labelId, describedBy, controlId })}
+      <input id={controlId} type="text" class="sk-input" aria-labelledby={labelId} aria-describedby={describedBy}
+        maxlength={MAX_TEXT_CHARS} value={settingsStore.autoContinue.text} disabled={!settingsStore.autoContinue.enabled}
+        data-testid="auto-continue-text"
+        onchange={(e) => settingsStore.setAutoContinue({ text: (e.currentTarget as HTMLInputElement).value })} />
+    {/snippet}
+  </SettingRow>
+  {#each AUTO_CONTINUE_KINDS as k (k.kind)}
+    <SettingRow
+      label={k.label}
+      description="Continue this kind of agent. A single pane can be turned off from its menu, or from the note shown when it is continued."
+      modified={settingsStore.autoContinue.kinds[k.kind] === false}
+      onReset={() => settingsStore.setAutoContinue({ kinds: { [k.kind]: true } })}
+      defaultText="On"
+    >
+      {#snippet control({ labelId, describedBy })}
+        <Switch checked={settingsStore.autoContinue.kinds[k.kind] ?? true} labelledBy={labelId} {describedBy}
+          disabled={!settingsStore.autoContinue.enabled}
+          onChange={(on) => settingsStore.setAutoContinue({ kinds: { [k.kind]: on } })} />
+      {/snippet}
+    </SettingRow>
+  {/each}
 </SettingGroup>
 
 <SettingGroup title="Notifications">

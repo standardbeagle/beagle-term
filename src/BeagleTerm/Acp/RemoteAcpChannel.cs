@@ -48,6 +48,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.configOptions"] = "acp:configOptions",
             ["acp.update"] = "acp:update",
             ["acp.attached"] = "acp:attached",
+            // A transcript entry of the daemon's own: a resume it auto-continued (reason "auto-continued").
+            ["acp.system"] = "acp:system",
             // Another client named this bridge in a takeover and the host handed it the chat.
             ["acp.displaced"] = "acp:displaced",
         };
@@ -110,7 +112,7 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
 
         await _context.Agents.CreateAcpSessionAsync(
             request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct,
-            request.ResumeAgentSessionId)
+            request.ResumeAgentSessionId, request.AutoContinue)
             .ConfigureAwait(false);
     }
 

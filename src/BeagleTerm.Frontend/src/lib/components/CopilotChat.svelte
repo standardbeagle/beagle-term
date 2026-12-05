@@ -11,6 +11,8 @@
   import { noteHeldDropped, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { closeAgentSession } from '$lib/stores/agent-close';
+  import { settingsStore } from '$lib/stores/settings.svelte';
+  import { autoContinuedMessage, autoContinueNote, type AutoContinueAsk } from '$lib/utils/auto-continue';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import { copilotChatStateOf, type CopilotPermissionPrompt } from '$lib/stores/copilot-chat-state.svelte';
   import type {
@@ -55,8 +57,10 @@
     attachSessionId?: string;
     /** The SDK session to resume — a restart of a recovered chat (the daemon names SDK sessions by our id). */
     resumeSessionId?: string;
+    /** Auto-continue (auto-continue.ts): on a resume, sent once the SDK resumed it — if the restart cut its turn. */
+    autoContinue?: AutoContinueAsk;
     /** Reopens this chat from the overlay stack with what a restart should carry. */
-    onRestart?: (init: { model?: string; resumeSessionId?: string }) => void;
+    onRestart?: (init: { model?: string; resumeSessionId?: string; autoContinue?: AutoContinueAsk }) => void;
     /**
      * How the agent's tool calls are decided. Unset (the default) asks the user for each one;
      * `'approveAll'` is the deliberate opt-out that lets every tool run unasked, and is sent only
@@ -69,7 +73,7 @@
   }
 
   let { session, initialPrompt, model, sessionManagerId, desktopId, ownerProcessId, attachSessionId,
-        resumeSessionId, onRestart, permissionMode, onClose, onBackground, onInsertCommand }: Props = $props();
+        resumeSessionId, autoContinue, onRestart, permissionMode, onClose, onBackground, onInsertCommand }: Props = $props();
 
   type PermissionDecision = 'approve' | 'deny' | 'cancel';
 
@@ -227,6 +231,7 @@
           correlationId: session.correlationId,
           sessionManagerId,
           resumeSessionId,
+          ...(resumeSessionId && autoContinue ? { autoContinue } : {}),
           // Absent means ask — the host's default. Never defaulted to the unrestricted mode here.
           ...(permissionMode ? { permissionMode } : {}),
         });
@@ -445,6 +450,9 @@
       busy?: boolean; pendingInput?: boolean; agentSessionId?: string | null;
       pendingPermissions?: CopilotPermissionRequestPayload[];
       turnState?: unknown;
+      recoveredFromDaemonInstanceId?: string | null;
+      /** The daemon read the transcript back cut inside a turn (auto-continue). */
+      cutMidTurn?: boolean;
     }>('copilot:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
@@ -487,13 +495,17 @@
           // new session here over the original SDK conversation. An older daemon reports none,
           // and its sessions were always created under our id.
           const resume = payload.agentSessionId ?? lifecycle.boundSessionId ?? sess.sessionId ?? undefined;
+          const cut = payload.recoveredFromDaemonInstanceId;
           recoveredNotice = {
             message: 'Recovered transcript — this session ended when the session daemon restarted. '
-              + 'Resume asks Copilot to continue this conversation.',
+              + 'Resume asks Copilot to continue this conversation.'
+              + (payload.cutMidTurn && settingsStore.autoContinueFor('copilot', ownerProcessId, cut) ? autoContinueNote : ''),
             ...(onRestart ? {
               onRestart: () => {
                 lifecycle.requestRestart();
-                onRestart({ model: selectedModel || model, resumeSessionId: resume });
+                // Asked at the click, so a switch turned off since the notice still holds.
+                const ask = settingsStore.autoContinueFor('copilot', ownerProcessId, cut);
+                onRestart({ model: selectedModel || model, resumeSessionId: resume, ...(ask ? { autoContinue: ask } : {}) });
               },
               restartLabel: 'Resume'
             } : {})
@@ -591,6 +603,15 @@
           timestamp: new Date()
         }];
       });
+    });
+
+    // The daemon continued this resumed session's cut turn (auto-continue): said where it happened.
+    const unsubSystem = lifecycle.on<{ sessionId?: string; reason?: string; text?: string }>('copilot:system', (payload) => {
+      if (payload.sessionId !== sess.sessionId || payload.reason !== 'auto-continued') return;
+      sess.messages = [...sess.messages, {
+        id: crypto.randomUUID(), role: 'system' as const, content: autoContinuedMessage(payload.text), timestamp: new Date()
+      }];
+      flushSync();
     });
 
     const unsubToolStart = lifecycle.on<CopilotToolStartPayload>('copilot:toolStart', (payload) => {
@@ -783,6 +804,7 @@
       unsubError();
       unsubDisplaced();
       unsubToolStart();
+      unsubSystem();
       unsubToolComplete();
       unsubUsage();
       unsubContextUsage();

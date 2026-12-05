@@ -10,9 +10,10 @@
     labelledBy?: string;
     describedBy?: string;
     label?: string;
+    disabled?: boolean;
   }
 
-  let { checked, onChange, labelledBy, describedBy, label }: Props = $props();
+  let { checked, onChange, labelledBy, describedBy, label, disabled = false }: Props = $props();
 </script>
 
 <button
@@ -23,6 +24,7 @@
   aria-labelledby={labelledBy}
   aria-describedby={describedBy}
   aria-label={labelledBy ? undefined : label}
+  {disabled}
   onclick={() => onChange(!checked)}
 >
   <span class="track" aria-hidden="true"><span class="thumb"></span></span>

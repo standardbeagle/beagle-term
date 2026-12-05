@@ -73,6 +73,7 @@
   import { centerFocus, SPAWN_SETTLE_MS, type SpawnClaim } from '$lib/stores/center-focus.svelte';
   import { desktopOf, focusIsLost } from '$lib/utils/center-focus';
   import { createPtyTypeahead } from '$lib/utils/pty-typeahead';
+  import type { AutoContinueAsk } from '$lib/utils/auto-continue';
 
   interface Props {
     command?: string;
@@ -85,6 +86,8 @@
     cwd?: string;
     /** "Start again": the daemon spawns the request it kept under this id; command/args/cwd only label it. */
     respawnOf?: string;
+    /** A resume after a restart cut an agent's turn: the daemon may continue it (auto-continue.ts). Spawn only. */
+    autoContinue?: AutoContinueAsk;
     /** Attached, but a program the user's own command started (`sm:terminal`): may take the keyboard. */
     fromCommand?: boolean;
     executionId: string;
@@ -99,7 +102,7 @@
   }
 
   let {
-    command, args = [], host: _host, psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd, respawnOf,
+    command, args = [], host: _host, psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd, respawnOf, autoContinue,
     fromCommand = false, executionId: _executionId, isFullscreen = false, completed = false,
     refreshToken = 0,
     onSessionCreated, onSessionExited, onFocus, onBlur
@@ -1223,12 +1226,13 @@
             spawnCorrelationId = adopted;
             slotCorrelationId = adopted;
           } else {
-            spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd, respawnOf);
+            spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd, respawnOf, autoContinue);
             slotCorrelationId = spawnCorrelationId;
             // With what was asked for, so the store can send it again if the daemon answers that it
             // no longer knows the session manager (see desktopStore.respawnAfterSessionManagerGone).
             desktopStore.registerInlineSpawn(_executionId, spawnCorrelationId,
-              { command: command ?? '', args, cols: lastCols, rows: lastRows, cwd, ...(respawnOf ? { respawnOf } : {}) });
+              { command: command ?? '', args, cols: lastCols, rows: lastRows, cwd, ...(respawnOf ? { respawnOf } : {}),
+                ...(autoContinue ? { autoContinue } : {}) });
           }
         }
       }

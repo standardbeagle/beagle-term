@@ -22,7 +22,7 @@ public interface ISessionAgents
     Task<string> CreateCopilotSessionAsync(
         string sessionId, string? correlationId, string? model, string? systemPrompt,
         string? initialPrompt, CancellationToken ct = default, string? resumeSessionId = null,
-        bool ephemeral = false, string permissionMode = "ask");
+        bool ephemeral = false, string permissionMode = "ask", (string Text, string Cut)? autoContinue = null);
 
     Task SendCopilotMessageAsync(string sessionId, string content, CancellationToken ct = default);
 
@@ -52,7 +52,7 @@ public interface ISessionAgents
 
     Task CreateAcpSessionAsync(
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
-        CancellationToken ct = default, string? resumeAgentSessionId = null);
+        CancellationToken ct = default, string? resumeAgentSessionId = null, (string Text, string Cut)? autoContinue = null);
 
     /// <summary>The ACP sessions the host holds, attached or detached (the raw <c>acp.list</c> result).</summary>
     Task<JsonElement?> ListAcpSessionsAsync(CancellationToken ct = default);

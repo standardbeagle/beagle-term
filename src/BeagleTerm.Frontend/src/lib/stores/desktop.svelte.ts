@@ -63,6 +63,7 @@ import { renderableExecutions } from './desktop-executions';
 import { createDesktopPanes } from './desktop-panes';
 import { leaves } from '$lib/utils/pane-layout';
 import { railSources } from './rail-sources';
+import type { AutoContinueAsk } from '$lib/utils/auto-continue';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
 // existing importers.
@@ -77,6 +78,8 @@ export interface InlineSpawnRequest {
   cwd?: string;
   /** A "Start again": the daemon's kept request (see the pty output's `respawnOf`). */
   respawnOf?: string;
+  /** Auto-continue's ask, sent again with the same spawn (auto-continue.ts). */
+  autoContinue?: AutoContinueAsk;
 }
 
 /** The `code` the backend puts on a refusal from a daemon that no longer knows the manager. */
@@ -759,18 +762,22 @@ function createDesktopStore() {
   // tab has usually replaced by the time Restart is clicked — the daemon restarted, and the tab
   // reconnected under a new one (the backend retires the old) — so the restart was asked of a
   // manager that no longer exists.
-  const restartInline = (ownerProcessId: string, rec: RestartRecord, sessionManagerId?: string, choice?: RestartChoice) =>
+  const restartInline = (ownerProcessId: string, rec: RestartRecord, sessionManagerId?: string, choice?: RestartChoice,
+    autoContinue?: AutoContinueAsk) =>
     restartInlinePty({
       rules: () => settingsStore.effectiveResumeRules,
       spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info),
       cwd: { suggest: suggestRestartCwd }
-    }, ownerProcessId, rec, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId, choice);
+    }, ownerProcessId, rec, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId, choice, autoContinue);
   // Resume (OSC 7577): the program's own command, as its daemon recorded it — same owner, same
   // current-manager rule as Restart.
-  const resumeInline = (ownerProcessId: string, cmd: ResumeCommand, sessionManagerId?: string) =>
+  const resumeInline = (ownerProcessId: string, cmd: ResumeCommand, sessionManagerId?: string, autoContinue?: AutoContinueAsk) =>
     resumeInlinePty({
       spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info)
-    }, ownerProcessId, cmd, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId);
+    }, ownerProcessId, cmd, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId, autoContinue);
+  // Auto-continue (auto-continue.ts): what a restart or resume of a daemon-restart casualty asks the
+  // daemon to send, per the user's switches — global, for agents in terminals, for this pane.
+  const autoContinueFor = (paneId: string, cut?: string | null) => settingsStore.autoContinueFor('terminal', paneId, cut);
   const restore = createDesktopRestore({
     ctx,
     exec,
@@ -784,6 +791,7 @@ function createDesktopStore() {
     forgetInlinePtySession,
     restartInlinePty: restartInline,
     resumeInlinePty: resumeInline,
+    autoContinueFor,
     restartCwd: { suggest: suggestRestartCwd },
     restorePaneLayout: (desktopId, payload) => panes.restore(desktopId, payload)
   });
@@ -1230,7 +1238,7 @@ function createDesktopStore() {
         for (const o of e.outputs) if (o.type === 'pty') o.sessionManagerId = sessionManagerId;
       });
       const correlationId = processStore.spawnProcess(
-        sessionManagerId, request.command, request.cols, request.rows, request.args, true, request.cwd, request.respawnOf);
+        sessionManagerId, request.command, request.cols, request.rows, request.args, true, request.cwd, request.respawnOf, request.autoContinue);
       registerInlineSpawn(executionId, correlationId, request);
       for (const listener of [...(inlineSpawnResendListeners.get(executionId) ?? [])]) listener(correlationId);
       flushSync();
@@ -1337,6 +1345,13 @@ function createDesktopStore() {
       on<ProcessInterruptedPayload>('process:interrupted', (payload) => {
         if (inlinePtyInterruption.handle(payload)) flushSync();
       }),
+      // The daemon's auto-continue note was answered [Turn off for this agent]: the window keeps that
+      // per-pane switch (auto-continue.ts), so the next resume in this pane does not ask again.
+      on<{ processId?: string; reason?: string }>('process:notify', (payload) => {
+        if (payload.reason !== 'auto-continue-off' || !payload.processId) return;
+        const owner = findDaemonProcessOwner(payload.processId);
+        if (owner) settingsStore.setAutoContinueForPane(owner.processId, false);
+      }),
       on<{ correlationId?: string; code?: string; error?: string; respawnId?: string; why?: string }>('process:error', (payload) => {
         if (!payload.correlationId) return;
         for (const [executionId, correlationId] of [...pendingInlineSpawns]) {
@@ -1431,9 +1446,12 @@ function createDesktopStore() {
     forgetRecord: (sessionId) => forgetInlinePtySession(sessionId),
     spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId, choice) => {
       const rec = sessionId ? restore.recordedPty(sessionId) : undefined;
-      return restartInline(ownerProcessId, { command: commandLine, argv: rec?.argv, cwd: rec?.cwd }, sessionManagerId, choice);
+      return restartInline(ownerProcessId, { command: commandLine, argv: rec?.argv, cwd: rec?.cwd }, sessionManagerId, choice,
+        autoContinueFor(ownerProcessId, rec?.daemonInstanceId));
     },
-    resumeInline: (ownerProcessId, cmd, sessionManagerId) => resumeInline(ownerProcessId, cmd, sessionManagerId),
+    // A daemon restart's casualty: continued after its resume, like restore's (auto-continue.ts).
+    resumeInline: (ownerProcessId, cmd, sessionManagerId) => resumeInline(ownerProcessId, cmd, sessionManagerId,
+      autoContinueFor(ownerProcessId)),
     restartNeedsCwd: (sessionId, commandLine) => {
       const rec = restore.recordedPty(sessionId);
       return restartNeedsChoice(rec?.cwd, recordArgv({ command: commandLine, argv: rec?.argv }));

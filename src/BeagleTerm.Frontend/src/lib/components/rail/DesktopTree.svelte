@@ -52,6 +52,7 @@
   import { desktopBadges } from '$lib/terminal/activity-badges';
   import { clearActionFor } from '$lib/stores/process-clear';
   import { buildProcessMenu } from '$lib/utils/process-menu';
+  import { settingsStore } from '$lib/stores/settings.svelte';
 
   interface Props {
     collapsed: boolean;
@@ -327,7 +328,9 @@
         remote: sessionManagerStore.isRemoteProcess(proc),
         disconnected: smState === 'disconnected' || smState === 'failed',
         connecting: proc.connectionStatus === 'Connecting...',
-        ...(clear ? { clear: { label: clear.label, removesProcess: clear.removesProcess } } : {})
+        ...(clear ? { clear: { label: clear.label, removesProcess: clear.removesProcess } } : {}),
+        ...(settingsStore.autoContinue.enabled
+          ? { autoContinue: !settingsStore.autoContinue.offPanes.includes(processId) } : {})
       },
       {
         rename: () => { renamingKey = node.key; },
@@ -338,7 +341,9 @@
         },
         detach: () => { if (proc.sessionManagerId) void sessionManagerStore.disconnect(proc.sessionManagerId, endingOf(desktopId, proc)); },
         clear: () => clear?.run(),
-        close: () => closeProcess(desktopId, processId)
+        close: () => closeProcess(desktopId, processId),
+        toggleAutoContinue: () => settingsStore.setAutoContinueForPane(
+          processId, settingsStore.autoContinue.offPanes.includes(processId))
       }
     );
   }

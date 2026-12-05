@@ -58,6 +58,7 @@ import { restartNeedsChoice, startCwdFor, type StartCwd, type StartCwdDeps } fro
 import { followBackgroundRefusal } from './inline-pty-restart';
 import { agentProcesses } from './agent-processes.svelte';
 import { dockStore } from './dock.svelte';
+import type { AutoContinueAsk } from '$lib/utils/auto-continue';
 import {
   rebuildExecutionsFromHistory,
   isStillRunning,
@@ -226,12 +227,20 @@ export interface RestoreDeps {
    * Starts a recorded inline terminal again under its owner, on its host (desktop.svelte.ts owns
    * it: the same act serves the backend's `process:interrupted` path).
    */
-  restartInlinePty(ownerProcessId: string, rec: RestartRecord, sessionManagerId: string, choice?: RestartChoice): RestartResult | Promise<RestartResult>;
+  restartInlinePty(ownerProcessId: string, rec: RestartRecord, sessionManagerId: string, choice?: RestartChoice,
+    autoContinue?: AutoContinueAsk): RestartResult | Promise<RestartResult>;
   /**
    * Runs the OSC 7577 resume command a lost inline terminal's program recorded (the daemon's
    * `resumable` answer) as a fresh terminal under its owner. Absent: the marker offers Restart only.
    */
-  resumeInlinePty?(ownerProcessId: string, cmd: ResumeCommand, sessionManagerId: string): RestartResult | Promise<RestartResult>;
+  resumeInlinePty?(ownerProcessId: string, cmd: ResumeCommand, sessionManagerId: string,
+    autoContinue?: AutoContinueAsk): RestartResult | Promise<RestartResult>;
+  /**
+   * Auto-continue's ask for a restart or resume of a daemon-restart casualty in this pane, cut across
+   * the daemon instance it was recorded under (auto-continue.ts) — undefined when the user turned it
+   * off. Absent: no restart asks.
+   */
+  autoContinueFor?(paneId: string, cut?: string | null): AutoContinueAsk | undefined;
   /** How a tile with no recorded directory gets one (restart-cwd.ts); defaults to the host lookup and no suggestion. */
   restartCwd?: StartCwdDeps;
   /** The desktop's pane layout, from its `panes` attachment (desktop-panes.ts). */
@@ -2037,7 +2046,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
           const rec = mine.find((r) => r.sessionId === sessionId);
           return deps.restartInlinePty(ownerProcessId, {
             command: rec?.command ?? '', argv: rec?.argv, cwd: rec?.cwd
-          }, sessionManagerId, choice);
+          }, sessionManagerId, choice, deps.autoContinueFor?.(ownerProcessId, rec?.daemonInstanceId));
         },
         restartNeedsCwd: (sessionId) => {
           const rec = mine.find((r) => r.sessionId === sessionId);
@@ -2050,7 +2059,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           ? (sessionId) => {
             const cmd = resumable[sessionId];
             return cmd
-              ? resumeInline(ownerProcessId, cmd, sessionManagerId)
+              ? resumeInline(ownerProcessId, cmd, sessionManagerId,
+                deps.autoContinueFor?.(ownerProcessId, mine.find((r) => r.sessionId === sessionId)?.daemonInstanceId))
               : { ok: false, message: 'Not resumed: no resume command was recorded for this terminal.' };
           }
           : undefined
@@ -2487,14 +2497,15 @@ export function createDesktopRestore(deps: RestoreDeps) {
               restarted = true;
               ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
               const current = currentManager();
-              const spawnInTile = (run: RestartInvocation) => exec.createDesktopPtyTerminal(
+              const spawnInTile = (run: RestartInvocation, ask?: AutoContinueAsk) => exec.createDesktopPtyTerminal(
                 processId,
                 { command: run.command, args: run.args },
-                { sessionManagerId: current, ...(run.cwd ? { cwd: run.cwd } : {}) });
-              const executionId = spawnInTile(plan.run);
+                { sessionManagerId: current, ...(run.cwd ? { cwd: run.cwd } : {}), ...(ask ? { autoContinue: ask } : {}) });
+              const executionId = spawnInTile(plan.run, deps.autoContinueFor?.(processId, p.daemonInstanceId));
               // A `claude --continue` refused because its conversation runs in the background is
               // followed by `claude attach <id>`, as on an inline restart (inline-pty-restart.ts).
-              if (executionId) followBackgroundRefusal(executionId, plan.run, spawnInTile);
+              // The attach joins a conversation still running: never continued.
+              if (executionId) followBackgroundRefusal(executionId, plan.run, (attach) => spawnInTile(attach));
               flushSync();
               return { ok: true };
             };
@@ -2511,10 +2522,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
               ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
               const current = ctx.getDesktops().find((d) => d.id === desktopId)
                 ?.processes.find((x) => x.id === processId)?.sessionManagerId ?? sessionManagerId;
+              const ask = deps.autoContinueFor?.(processId, p.daemonInstanceId);
               exec.createDesktopPtyTerminal(
                 processId,
                 { command: tileResume.argv[0], args: tileResume.argv.slice(1) },
-                { sessionManagerId: current, ...(tileResume.cwd ? { cwd: tileResume.cwd } : {}) });
+                { sessionManagerId: current, ...(tileResume.cwd ? { cwd: tileResume.cwd } : {}), ...(ask ? { autoContinue: ask } : {}) });
               flushSync();
               return { ok: true };
             }

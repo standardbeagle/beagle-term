@@ -7,6 +7,10 @@ import { typographyStore } from '$lib/theme/typography.svelte';
 import { mergeRules, type ResumeRule } from '$lib/utils/process-resume';
 import { isClipboardPolicy, type ClipboardPolicy } from '$lib/utils/osc52';
 import {
+  autoContinueAsk, cleanText, parseAutoContinue, withPane,
+  type AutoContinueAsk, type AutoContinueKind, type AutoContinueSettings
+} from '$lib/utils/auto-continue';
+import {
   DEFAULT_TYPOGRAPHY, clampFontSize, clampLineHeight, parseStoredNumber, type Typography
 } from '$lib/theme/typography';
 
@@ -83,8 +87,14 @@ const KEY_PSBASHRC_PATH = 'settings.psbashrc.path';
 /** User resume rules (JSON array of {@link ResumeRule}); layered over the built-ins. */
 const KEY_RESUME_RULES = 'settings.resume.rules';
 
+/**
+ * Auto-continue after a restart cut an agent's turn (auto-continue.ts): JSON `{enabled, text, kinds,
+ * offPanes}`. On, with "continue", by default; the daemon decides whether a given resume sends it.
+ */
+const KEY_AUTO_CONTINUE = 'settings.agents.autoContinue';
+
 const ALL_KEYS = [
-  KEY_RESUME_RULES,
+  KEY_RESUME_RULES, KEY_AUTO_CONTINUE,
   KEY_DEBUG_DIAGNOSTICS, KEY_ATTENTION_SOUND, KEY_CLIPBOARD_WRITE, KEY_CLIPBOARD_READ,
   KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH,
   KEY_APPEARANCE, KEY_UI_FAMILY, KEY_MONO_FAMILY,
@@ -108,6 +118,7 @@ function createSettingsStore() {
   let psbashrcMode = $state<PsbashrcMode>('none');
   let psbashrcPath = $state('');
   let resumeRules = $state<ResumeRule[]>([]);
+  let autoContinue = $state<AutoContinueSettings>(parseAutoContinue(null));
 
   let initialized = false;
   let loaded = $state(false);
@@ -130,6 +141,9 @@ function createSettingsStore() {
     switch (key) {
       case KEY_RESUME_RULES:
         resumeRules = parseResumeRules(value);
+        break;
+      case KEY_AUTO_CONTINUE:
+        autoContinue = parseAutoContinue(value);
         break;
       case KEY_DEBUG_DIAGNOSTICS:
         debugDiagnostics = value === '1';
@@ -198,6 +212,28 @@ function createSettingsStore() {
     setResumeRules(rules: ResumeRule[]) {
       resumeRules = rules;
       persist(KEY_RESUME_RULES, JSON.stringify(rules));
+    },
+    /** Auto-continue after a restart: the global switch, its text, per kind and per pane. */
+    get autoContinue() { return autoContinue; },
+    setAutoContinue(patch: Partial<Pick<AutoContinueSettings, 'enabled' | 'text' | 'kinds'>>) {
+      autoContinue = {
+        ...autoContinue,
+        ...patch,
+        ...(patch.text !== undefined ? { text: cleanText(patch.text) } : {}),
+        ...(patch.kinds ? { kinds: { ...autoContinue.kinds, ...patch.kinds } } : {})
+      };
+      persist(KEY_AUTO_CONTINUE, JSON.stringify(autoContinue));
+    },
+    /** This pane's switch (a desktop process id): the menu's toggle, and the note's [Turn off for this agent]. */
+    setAutoContinueForPane(paneId: string, on: boolean) {
+      const next = withPane(autoContinue, paneId, on);
+      if (next.offPanes.length === autoContinue.offPanes.length && next.offPanes.every((p, i) => p === autoContinue.offPanes[i])) return;
+      autoContinue = next;
+      persist(KEY_AUTO_CONTINUE, JSON.stringify(autoContinue));
+    },
+    /** The ask a resume of this kind of agent, in this pane, carries — undefined when turned off. */
+    autoContinueFor(kind: AutoContinueKind, paneId?: string | null, cut?: string | null): AutoContinueAsk | undefined {
+      return autoContinueAsk(autoContinue, kind, paneId, cut);
     },
     /** True once stored values have been loaded from the backend. */
     get loaded() { return loaded; },

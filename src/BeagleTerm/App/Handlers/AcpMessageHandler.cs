@@ -286,6 +286,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             // A restart of a recovered chat names the agent's own session id so the agent can
             // pick the conversation up (session/load) where the daemon restart cut it.
             ResumeAgentSessionId = JsonPayload.String(payload, "resumeAgentSessionId"),
+            AutoContinue = AutoContinueParam.From(payload) is { } ac ? (ac.Text, ac.Cut) : null,
         };
 
         var channel = await ResolveChannelAsync(sessionManagerId);

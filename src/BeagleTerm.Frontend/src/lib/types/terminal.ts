@@ -1,3 +1,4 @@
+import type { AutoContinueAsk } from '$lib/utils/auto-continue';
 // Core terminal types: output, objects, execution, widgets, history, environment
 
 // Message protocol types
@@ -314,6 +315,11 @@ export type TerminalOutput =
       fromCommand?: boolean;
       /** Spawn the request the daemon kept under this id (a "Start again"), not command/args/cwd, which only label it. */
       respawnOf?: string;
+      /**
+       * A resume after a restart cut an agent's turn: the daemon may send this text once the agent is
+       * back at its prompt (auto-continue.ts). Spawn only, never persisted.
+       */
+      autoContinue?: AutoContinueAsk;
       /** The repository `cwd` is in, as the daemon read it at the spawn (its reply's `repo`). In memory only. */
       repo?: RepoIdentity }
   | { type: 'ai-response'; content: string; done: boolean };

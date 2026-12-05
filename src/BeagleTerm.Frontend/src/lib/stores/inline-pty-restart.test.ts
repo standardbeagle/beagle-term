@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
-  followBackgroundRefusal, resetBackgroundAttaches, restartInlinePty, RESTART_OWNER_GONE,
+  followBackgroundRefusal, resetBackgroundAttaches, restartInlinePty, resumeInlinePty, RESTART_OWNER_GONE,
   type InlinePtyRestartDeps
 } from './inline-pty-restart';
 import { DEFAULT_RESUME_RULES, RESTART_NEEDS_CWD } from '$lib/utils/process-resume';
@@ -158,6 +158,17 @@ describe('restartInlinePty', () => {
       }]);
     });
 
+    it('continues the restart only, never the attach that follows a refusal (auto-continue)', async () => {
+      const { listeners, onceExited } = watched();
+      const { spawn, d } = deps({ onceExited });
+      const ask = { text: 'continue', cut: 'daemon-a' };
+      await restartInlinePty(d, 'owner', { command: 'claude', argv: ['claude'], cwd: '/w' }, 'sm-1', undefined, ask);
+      expect(spawn.mock.calls[0][2]).toMatchObject({ autoContinue: ask });
+      listeners.get('pty-new')!({ exitCode: 1, screen: REFUSAL });
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(spawn.mock.calls[1][2]).not.toHaveProperty('autoContinue');
+    });
+
     it('leaves any other exit alone', async () => {
       const { listeners, onceExited } = watched();
       const { spawn, d } = deps({ onceExited });
@@ -215,5 +226,16 @@ describe('restartInlinePty', () => {
         vi.useRealTimers();
       }
     });
+  });
+});
+
+describe('resumeInlinePty', () => {
+  it('carries auto-continue\'s ask on the resume spawn, and nothing when there is none', () => {
+    const { spawn, d } = deps();
+    const ask = { text: 'continue', cut: 'daemon-a' };
+    expect(resumeInlinePty(d, 'owner', { argv: ['claude', '--resume', 'abc'], cwd: '/w' }, 'sm-1', ask)).toEqual({ ok: true });
+    expect(spawn.mock.calls[0][2]).toEqual({ command: 'claude', args: ['--resume', 'abc'], sessionManagerId: 'sm-1', cwd: '/w', autoContinue: ask });
+    resumeInlinePty(d, 'owner', { argv: ['claude'], cwd: '/w' }, 'sm-1');
+    expect(spawn.mock.calls[1][2]).not.toHaveProperty('autoContinue');
   });
 });

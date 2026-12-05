@@ -7,6 +7,7 @@ import type { ProcessModel, ProcessModelState, ProcessKind } from '$lib/types/se
 import { tryTransition } from '$lib/types/session-models';
 import { base64ToBytes } from '$lib/utils/base64';
 import { cellPixelFields } from '$lib/terminal/cell-pixels';
+import type { AutoContinueAsk } from '$lib/utils/auto-continue';
 
 interface ProcessCreatedPayload {
   correlationId: string;
@@ -301,7 +302,9 @@ function createProcessStore() {
     usePty: boolean = true,
     cwd?: string,
     /** "Start again" after an agent-slot wait ended: the daemon runs the request it kept under this id. */
-    respawnOf?: string
+    respawnOf?: string,
+    /** A resume after a restart cut an agent's turn: the daemon decides whether to send it (auto-continue.ts). */
+    autoContinue?: AutoContinueAsk
   ): string {
     const correlationId = crypto.randomUUID();
     while (pendingSpawns.size >= MAX_PENDING_SPAWNS) {
@@ -324,7 +327,7 @@ function createProcessStore() {
       pendingSpawns.delete(correlationId);
     }));
     send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd,
-      ...(respawnOf ? { respawnOf } : {}), ...cellPixelFields() });
+      ...(respawnOf ? { respawnOf } : {}), ...(autoContinue ? { autoContinue } : {}), ...cellPixelFields() });
     return correlationId;
   }
 

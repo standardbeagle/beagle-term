@@ -68,6 +68,8 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             // The daemon's closing statement after an attach replay: what is live NOW (exited,
             // recovered from a previous daemon). Same role as acp.attached.
             ["copilot.attached"] = "copilot:attached",
+            // A transcript entry of the daemon's own: a resume it auto-continued (reason "auto-continued").
+            ["copilot.system"] = "copilot:system",
             // Another client named this bridge in a takeover and the host handed it the chat.
             ["copilot.displaced"] = "copilot:displaced",
         };
@@ -378,7 +380,8 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
                     && ephemeralEl.ValueKind == JsonValueKind.True;
                 await remote.Agents.CreateCopilotSessionAsync(sessionId, correlationId, model, systemContext, initialPrompt,
                     resumeSessionId: resumeSessionId, ephemeral: ephemeral,
-                    permissionMode: permissionMode == AgentPermissionMode.ApproveAll ? "approveAll" : "ask");
+                    permissionMode: permissionMode == AgentPermissionMode.ApproveAll ? "approveAll" : "ask",
+                    autoContinue: AutoContinueParam.From(payload) is { } ac ? (ac.Text, ac.Cut) : null);
             }
             catch (Exception ex)
             {

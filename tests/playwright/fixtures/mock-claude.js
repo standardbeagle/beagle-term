@@ -13,8 +13,33 @@
 // "resumed the old conversation" from "started a new one" without a real transcript.
 const resumeIdx = process.argv.indexOf('--resume');
 const resumedId = resumeIdx >= 0 ? process.argv[resumeIdx + 1] : null;
-const sessionId = resumedId || ('mock-' + Date.now() + '-' + process.pid);
+// Recording a conversation file (below) names it by the session id, which the daemon only accepts as a UUID.
+const recordJsonl = process.env.BEAGLE_E2E_MOCK_CLAUDE_JSONL === '1' && !!process.env.CLAUDE_CONFIG_DIR;
+const sessionId = resumedId || (recordJsonl ? require('crypto').randomUUID() : ('mock-' + Date.now() + '-' + process.pid));
 const model = 'mock-claude-test';
+
+// --- Claude Code's own conversation file, for auto-continue ---
+// With BEAGLE_E2E_MOCK_CLAUDE_JSONL=1 and CLAUDE_CONFIG_DIR set (an isolated directory, never the
+// user's ~/.claude: nothing is written without it), each turn is appended to
+// $CLAUDE_CONFIG_DIR/projects/<cwd as Claude encodes it>/<session id>.jsonl in the entry shapes the
+// real CLI writes. The daemon reads that file before a `--resume` spawn to tell a turn a restart cut
+// (the last entry a prompt or a tool call) from one that ended (`stop_reason: end_turn`).
+function recordEntry(entry) {
+  if (!recordJsonl) return;
+  const fs = require('fs');
+  const path = require('path');
+  const dir = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', process.cwd().replace(/[^A-Za-z0-9]/g, '-'));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.appendFileSync(path.join(dir, sessionId + '.jsonl'), JSON.stringify(Object.assign({
+    sessionId, cwd: process.cwd(), uuid: require('crypto').randomUUID(), timestamp: new Date().toISOString(),
+  }, entry)) + '\n');
+}
+const recordPrompt = (text) => recordEntry({ type: 'user', message: { role: 'user', content: text } });
+const recordAnswer = (text) => recordEntry({ type: 'assistant',
+  message: { role: 'assistant', model, content: [{ type: 'text', text }], stop_reason: 'end_turn' } });
+// A turn left open: the model asked for a tool and nothing answered it.
+const recordOpenTurn = () => recordEntry({ type: 'assistant', message: { role: 'assistant', model,
+  content: [{ type: 'tool_use', id: 'toolu_mock_open', name: 'Bash', input: { command: 'sleep 600' } }], stop_reason: 'tool_use' } });
 
 // Emit system init
 process.stdout.write(JSON.stringify({
@@ -150,6 +175,7 @@ function onControlRequest(msg) {
 
 function onUserMessage(content) {
   turnOpen = true;
+  recordPrompt(content);
   if (hostPrompts && content === '/permission') {
     askHost('permission', 'Write', { file_path: '/tmp/mock-file.txt', content: 'x' });
   } else if (hostPrompts && content === '/ask') {
@@ -170,8 +196,10 @@ function onUserMessage(content) {
     child.stdin.end(spec.stdin || '');
   } else if (content === '/hang') {
     emitText('Working on it...', null);
+    recordOpenTurn();
   } else {
     emitResponse(content || '(empty)');
+    recordAnswer('Echo: ' + (content || '(empty)'));
     turnOpen = false;
   }
 }

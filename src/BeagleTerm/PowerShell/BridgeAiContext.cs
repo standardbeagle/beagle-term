@@ -22,7 +22,7 @@ internal sealed class BridgeAiContext : ISessionAgents
     public async Task<string> CreateCopilotSessionAsync(
         string sessionId, string? correlationId, string? model, string? systemPrompt,
         string? initialPrompt, CancellationToken ct = default, string? resumeSessionId = null,
-        bool ephemeral = false, string permissionMode = "ask")
+        bool ephemeral = false, string permissionMode = "ask", (string Text, string Cut)? autoContinue = null)
     {
         var bridge = await _getBridge(ct);
         var response = await bridge.SendRequestAsync("copilot.create", new
@@ -36,7 +36,9 @@ internal sealed class BridgeAiContext : ISessionAgents
             // A one-shot (/ai): the daemon ends it, rather than detaching it, when this client goes.
             ephemeral,
             // "ask" (tool permissions go to the user) unless the user explicitly chose "approveAll".
-            permissionMode
+            permissionMode,
+            // A resume after a restart cut the turn: the daemon decides whether to send it.
+            autoContinue = autoContinue is { } ac ? new { text = ac.Text, cut = ac.Cut } : null,
         }, ct);
 
         if (response.IsError)
@@ -168,7 +170,7 @@ internal sealed class BridgeAiContext : ISessionAgents
 
     public async Task CreateAcpSessionAsync(
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
-        CancellationToken ct = default, string? resumeAgentSessionId = null)
+        CancellationToken ct = default, string? resumeAgentSessionId = null, (string Text, string Cut)? autoContinue = null)
     {
         var bridge = await _getBridge(ct);
         var response = await bridge.SendRequestAsync("acp.create", new
@@ -178,7 +180,8 @@ internal sealed class BridgeAiContext : ISessionAgents
             command,
             cwd,
             initialPrompt,
-            resumeAgentSessionId
+            resumeAgentSessionId,
+            autoContinue = autoContinue is { } ac ? new { text = ac.Text, cut = ac.Cut } : null,
         }, ct);
 
         // The daemon's error text is already allowlisted (RpcErrorScrub, or an

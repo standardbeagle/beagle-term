@@ -83,6 +83,11 @@ public sealed record AcpCreateRequest
     /// by agents that advertise <c>loadSession</c>; otherwise a new session starts.
     /// </summary>
     public string? ResumeAgentSessionId { get; init; }
+    /// <summary>
+    /// Auto-continue on a resume: the text to send once the load succeeds and the cut it continues across,
+    /// as <c>acp.create {autoContinue}</c>. The daemon decides whether the turn was cut; null sends nothing.
+    /// </summary>
+    public (string Text, string Cut)? AutoContinue { get; init; }
 }
 
 /// <summary>

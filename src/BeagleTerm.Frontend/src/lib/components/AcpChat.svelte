@@ -15,6 +15,8 @@
   import { noteHeldDropped, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { closeAgentSession } from '$lib/stores/agent-close';
+  import { settingsStore } from '$lib/stores/settings.svelte';
+  import { autoContinuedMessage, autoContinueNote, type AutoContinueAsk } from '$lib/utils/auto-continue';
 
   interface Props {
     session: AiChatSession;
@@ -57,15 +59,20 @@
      * Honoured only by agents that advertise it; the daemon starts fresh otherwise.
      */
     resumeAgentSessionId?: string;
+    /**
+     * Auto-continue (auto-continue.ts): on a resume, the prompt the daemon sends once the load
+     * succeeds — if the restart cut the agent's turn, which the daemon decides.
+     */
+    autoContinue?: AutoContinueAsk;
     /** Reopens this chat from the overlay stack with what a restart should carry. */
-    onRestart?: (init: { command?: string; cwd?: string; resumeAgentSessionId?: string }) => void;
+    onRestart?: (init: { command?: string; cwd?: string; resumeAgentSessionId?: string; autoContinue?: AutoContinueAsk }) => void;
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
   }
 
   let { session, command, initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId,
-        attachSessionId, resumeAgentSessionId, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
+        attachSessionId, resumeAgentSessionId, autoContinue, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
 
   const agentLabel = $derived(command?.trim().split(/\s+/)[0] ?? '');
 
@@ -263,7 +270,8 @@
       reattachFailure = null;
       send('acp:create', {
         command, initialPrompt, cwd, correlationId: session.correlationId, sessionManagerId,
-        resumeAgentSessionId
+        resumeAgentSessionId,
+        ...(resumeAgentSessionId && autoContinue ? { autoContinue } : {})
       });
       return session.correlationId;
     },
@@ -493,6 +501,8 @@
       recoveredFromDaemonInstanceId?: string | null;
       command?: string | null; cwd?: string | null; agentSessionId?: string | null;
       turnState?: unknown;
+      /** The daemon read the transcript back cut inside a turn (auto-continue). */
+      cutMidTurn?: boolean;
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
@@ -507,18 +517,23 @@
           // with that daemon. Read-only from here: say so once, where the input would be, and
           // offer the restart — resumed on the agent's side when it kept the session.
           const resume = payload.agentSessionId ?? undefined;
+          const cut = payload.recoveredFromDaemonInstanceId;
           recoveredNotice = {
             message: 'Recovered transcript — this agent ended when the session daemon restarted. '
               + (resume
                 ? 'Resume asks the agent to continue this conversation.'
+                  + (payload.cutMidTurn && settingsStore.autoContinueFor('acp', ownerProcessId, cut) ? autoContinueNote : '')
                 : 'Close this chat to discard it, or start a new /acp to continue.'),
             ...(onRestart ? {
               onRestart: () => {
                 lifecycle.requestRestart();
+                // Asked at the click, so a switch turned off since the notice still holds.
+                const ask = resume ? settingsStore.autoContinueFor('acp', ownerProcessId, cut) : undefined;
                 onRestart({
                   command: payload.command ?? command,
                   cwd: payload.cwd ?? cwd,
-                  resumeAgentSessionId: resume
+                  resumeAgentSessionId: resume,
+                  ...(ask ? { autoContinue: ask } : {})
                 });
               },
               restartLabel: resume ? 'Resume' : 'Start new'
@@ -590,6 +605,15 @@
         });
       }
     );
+
+    // The daemon continued this resumed agent's cut turn (auto-continue): said where it happened.
+    const unsubSystem = lifecycle.on<{ sessionId?: string; reason?: string; text?: string }>('acp:system', (payload) => {
+      if (payload.sessionId !== sess.sessionId || payload.reason !== 'auto-continued') return;
+      sess.messages = [...sess.messages, {
+        id: crypto.randomUUID(), role: 'system' as const, content: autoContinuedMessage(payload.text), timestamp: new Date()
+      }];
+      flushSync();
+    });
 
     const unsubDisplaced = lifecycle.on<{ sessionId: string }>('acp:displaced', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
@@ -796,6 +820,7 @@
       unsubExited();
       unsubError();
       unsubDisplaced();
+      unsubSystem();
       unsubUpdate();
       unsubToolStart();
       unsubToolComplete();

@@ -58,4 +58,15 @@ describe('buildProcessMenu', () => {
     items[3].action();
     expect(r.calls).toEqual(['clear', 'close']);
   });
+
+  it('offers the pane its auto-continue switch only while auto-continue is on', () => {
+    let flipped = 0;
+    const acts = { ...recorder().acts, toggleAutoContinue: () => { flipped++; } };
+    expect(buildProcessMenu(facts({}), acts).map((i) => i.label)).not.toContain('Turn off auto-continue after restart');
+    const on = buildProcessMenu(facts({ autoContinue: true }), acts);
+    expect(on.map((i) => i.label)).toEqual(['Rename', 'Dock to right rail', 'Turn off auto-continue after restart', 'Close']);
+    on[2].action();
+    expect(flipped).toBe(1);
+    expect(buildProcessMenu(facts({ autoContinue: false }), acts)[2].label).toBe('Turn on auto-continue after restart');
+  });
 });

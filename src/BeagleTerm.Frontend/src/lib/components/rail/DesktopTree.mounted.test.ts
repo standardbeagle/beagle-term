@@ -309,7 +309,8 @@ describe('processes are managed from their rows (no process taskbar)', () => {
     expect(onMenu).toHaveBeenCalledTimes(1);
     const [x, y, items] = onMenu.mock.calls[0] as [number, number, { label: string; action: () => void }[]];
     expect([x, y]).toEqual([5, 6]);
-    expect(items.map((i) => i.label)).toEqual(['Rename', 'Dock to right rail', 'Close']);
+    // Auto-continue is on by default, so the pane offers its own switch (process-menu.ts).
+    expect(items.map((i) => i.label)).toEqual(['Rename', 'Dock to right rail', 'Turn off auto-continue after restart', 'Close']);
 
     items[0].action();
     await settle();

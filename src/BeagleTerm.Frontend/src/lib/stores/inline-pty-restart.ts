@@ -20,6 +20,7 @@ import { startCwdFor, type StartCwd, type StartCwdDeps } from './restart-cwd';
 import { onceInlinePtyExited, type InlinePtyExit } from './inline-pty-exits';
 import { resolveLaunch } from './launch';
 import { stripShellPrefix } from '$lib/utils/command-line';
+import type { AutoContinueAsk } from '$lib/utils/auto-continue';
 
 /** The host's argv for a typed line, or null when it could not say. */
 export type LaunchResolver = (line: string, where: { sessionManagerId?: string; cwd?: string }) => Promise<string[] | null>;
@@ -32,7 +33,7 @@ export interface InlinePtyRestartDeps {
   spawn(
     ownerProcessId: string,
     label: string,
-    info: { command?: string; args: string[]; sessionManagerId?: string; cwd?: string }
+    info: { command?: string; args: string[]; sessionManagerId?: string; cwd?: string; autoContinue?: AutoContinueAsk }
   ): string | null;
   /**
    * Calls back once when a block's program ends, with its final screen; returns the cancel.
@@ -115,13 +116,16 @@ export function resumeInlinePty(
   deps: Pick<InlinePtyRestartDeps, 'spawn'>,
   ownerProcessId: string,
   cmd: ResumeCommand,
-  sessionManagerId?: string
+  sessionManagerId?: string,
+  /** Auto-continue's ask (auto-continue.ts): the daemon may continue the agent's cut turn once it is back. */
+  autoContinue?: AutoContinueAsk
 ): RestartResult {
   const id = deps.spawn(ownerProcessId, resumeLabel(cmd), {
     command: cmd.argv[0],
     args: cmd.argv.slice(1),
     sessionManagerId,
-    ...(cmd.cwd ? { cwd: cmd.cwd } : {})
+    ...(cmd.cwd ? { cwd: cmd.cwd } : {}),
+    ...(autoContinue ? { autoContinue } : {})
   });
   return id ? { ok: true } : { ok: false, message: RESTART_OWNER_GONE };
 }
@@ -132,13 +136,19 @@ export function restartInlinePty(
   rec: RestartRecord,
   sessionManagerId?: string,
   /** The directory the user picked in the marker's "Restart in…"; never passed by an automated restart. */
-  choice?: RestartChoice
+  choice?: RestartChoice,
+  /**
+   * Auto-continue's ask (auto-continue.ts), carried by the restart's own spawn only — never by the
+   * `claude attach` that follows a background refusal, which joins a conversation still running.
+   */
+  autoContinue?: AutoContinueAsk
 ): RestartResult | Promise<RestartResult> {
-  const spawnRun = (run: RestartInvocation) => deps.spawn(ownerProcessId, run.label, {
+  const spawnRun = (run: RestartInvocation, ask?: AutoContinueAsk) => deps.spawn(ownerProcessId, run.label, {
     command: run.command,
     args: run.args,
     sessionManagerId,
-    ...(run.cwd ? { cwd: run.cwd } : {})
+    ...(run.cwd ? { cwd: run.cwd } : {}),
+    ...(ask ? { autoContinue: ask } : {})
   });
 
   const withCwd = (where: StartCwd): RestartResult | Promise<RestartResult> => {
@@ -152,8 +162,8 @@ export function restartInlinePty(
       const plan = planRecordedRestart(placed, deps.rules(), resolvedArgv);
       if (!plan.ok) return plan;
       const run = plan.run;
-      const id = spawnRun(run);
-      if (id) followBackgroundRefusal(id, run, spawnRun, deps.onceExited);
+      const id = spawnRun(run, autoContinue);
+      if (id) followBackgroundRefusal(id, run, (attach) => spawnRun(attach), deps.onceExited);
       return id ? { ok: true } : { ok: false, message: RESTART_OWNER_GONE };
     };
 

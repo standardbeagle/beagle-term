@@ -24,6 +24,11 @@ export interface ProcessMenuFacts {
    * itself this way gets no separate Close: closing a gone process IS clearing it.
    */
   clear?: { label: string; removesProcess: boolean };
+  /**
+   * Auto-continue after a restart, for this pane (auto-continue.ts): its current switch, or absent
+   * when auto-continue is off altogether (then there is nothing to switch per pane).
+   */
+  autoContinue?: boolean;
 }
 
 export interface ProcessMenuActs {
@@ -33,6 +38,8 @@ export interface ProcessMenuActs {
   detach(): void;
   clear(): void;
   close(): void;
+  /** Flips this pane's auto-continue switch. */
+  toggleAutoContinue?(): void;
 }
 
 /** The short form of a clear action's tooltip, for a menu line. */
@@ -54,6 +61,12 @@ export function buildProcessMenu(facts: ProcessMenuFacts, acts: ProcessMenuActs)
   ];
   if (facts.remote) {
     items.push({ label: 'Detach', disabled: facts.disconnected, action: acts.detach });
+  }
+  if (facts.autoContinue !== undefined && acts.toggleAutoContinue) {
+    items.push({
+      label: facts.autoContinue ? 'Turn off auto-continue after restart' : 'Turn on auto-continue after restart',
+      action: acts.toggleAutoContinue
+    });
   }
   if (facts.clear && !facts.clear.removesProcess) {
     items.push({ label: clearLabel(facts.clear.label), action: acts.clear });

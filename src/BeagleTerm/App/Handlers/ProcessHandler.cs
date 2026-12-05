@@ -262,6 +262,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // "Start again" after an agent-slot wait ended: the daemon runs the request IT kept under this id
         // (docs/features/fleet-allocation.md); command, args and cwd above are the block's labels only.
         if (JsonPayload.String(payload, "respawnOf") is { Length: > 0 and <= 64 } respawnOf) rpcParams["respawnOf"] = respawnOf;
+        // A resume after a restart cut an agent's turn: the daemon decides whether to type the text (AutoContinue).
+        if (AutoContinueParam.From(payload) is { } autoContinue) rpcParams["autoContinue"] = autoContinue.ToWire();
 
         var reply = await _pipeline.CallAsync(bridge, "process.spawn", rpcParams, scope);
         if (reply.Answered) return;

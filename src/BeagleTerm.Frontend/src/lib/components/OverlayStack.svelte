@@ -36,6 +36,7 @@
   import { uploadPercent } from '$lib/utils/connection-stages';
   import { hostReconnect } from '$lib/utils/connection-summary';
   import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
+  import type { AutoContinueAsk } from '$lib/utils/auto-continue';
 
   const activeSessionManagerId = $derived(desktopStore.activeForegroundProcess?.sessionManagerId);
   // NOTE: agents are deliberately passed NO cwd. The backend resolves it from the session named
@@ -731,10 +732,12 @@
             attachProcessId={slot.session.init?.attachProcessId as string | undefined}
             recovered={slot.session.init?.recovered as boolean | undefined}
             resumeSessionId={slot.session.init?.resumeSessionId as string | undefined}
+            autoContinue={slot.session.init?.autoContinue as AutoContinueAsk | undefined}
             onRestart={(init) => void overlay.restartChat('claude', slot.id, {
               args: init.args,
               cwd: init.cwd,
               resumeSessionId: init.resumeSessionId,
+              autoContinue: init.autoContinue,
               sessionManagerId: slot.session.init?.sessionManagerId
             })}
             onClose={() => overlay.closeChat('claude', slot.id)}
@@ -761,9 +764,11 @@
             ownerProcessId={slot.ownerProcessId ?? undefined}
             attachSessionId={slot.session.init?.attachSessionId as string | undefined}
             resumeSessionId={slot.session.init?.resumeSessionId as string | undefined}
+            autoContinue={slot.session.init?.autoContinue as AutoContinueAsk | undefined}
             onRestart={(init) => void overlay.restartChat('copilot', slot.id, {
               model: init.model,
               resumeSessionId: init.resumeSessionId,
+              autoContinue: init.autoContinue,
               sessionManagerId: slot.session.init?.sessionManagerId
             })}
             onClose={() => overlay.closeChat('copilot', slot.id)}
@@ -790,11 +795,13 @@
             ownerProcessId={slot.ownerProcessId ?? undefined}
             attachSessionId={slot.session.init?.attachSessionId as string | undefined}
             resumeAgentSessionId={slot.session.init?.resumeAgentSessionId as string | undefined}
+            autoContinue={slot.session.init?.autoContinue as AutoContinueAsk | undefined}
             cwd={slot.session.init?.cwd as string | undefined}
             onRestart={(init) => void overlay.restartChat('acp', slot.id, {
               command: init.command,
               cwd: init.cwd,
               resumeAgentSessionId: init.resumeAgentSessionId,
+              autoContinue: init.autoContinue,
               sessionManagerId: slot.session.init?.sessionManagerId
             })}
             onClose={() => overlay.closeChat('acp', slot.id)}

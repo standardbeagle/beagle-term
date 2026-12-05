@@ -29,6 +29,7 @@ import { appendExecution, backgroundExecution, endExecution, endedExecution, end
 import { turnIndex } from './turn-index.svelte';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { coalesceText } from './text-coalesce';
+import type { AutoContinueAsk } from '$lib/utils/auto-continue';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -658,7 +659,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function createPtyExecutionForProcess(
     processId: string,
     command: string,
-    ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string }
+    ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string; autoContinue?: AutoContinueAsk }
   ): string | null {
     const foregroundProcessId = processId;
     const ownerState = ctx.getProcessState(foregroundProcessId);
@@ -708,7 +709,8 @@ export function createExecutionActions(ctx: DesktopContext) {
         attachSessionId: ptyInfo.attachSessionId,
         sessionManagerId: ptyInfo.sessionManagerId,
         cwd: ptyInfo.cwd,
-        ...(ptyInfo.respawnOf ? { respawnOf: ptyInfo.respawnOf } : {})
+        ...(ptyInfo.respawnOf ? { respawnOf: ptyInfo.respawnOf } : {}),
+        ...(ptyInfo.autoContinue ? { autoContinue: ptyInfo.autoContinue } : {})
       }]
     };
 
@@ -740,7 +742,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; autoContinue?: AutoContinueAsk }
   ): string | null {
     const argv = tileArgv(tile);
     return createPtyExecutionForProcess(processId, tileLabel(argv), {
@@ -748,7 +750,8 @@ export function createExecutionActions(ctx: DesktopContext) {
       args: argv.args,
       sessionManagerId: opts.sessionManagerId,
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
-      ...(opts.attachSessionId ? { attachSessionId: opts.attachSessionId } : {})
+      ...(opts.attachSessionId ? { attachSessionId: opts.attachSessionId } : {}),
+      ...(opts.autoContinue ? { autoContinue: opts.autoContinue } : {})
     });
   }
 

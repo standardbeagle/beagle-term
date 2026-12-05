@@ -1,3 +1,4 @@
+import type { AutoContinueAsk } from '$lib/utils/auto-continue';
 import type { TerminalOutput, ObjectData } from '$lib/types';
 
 /**
@@ -21,7 +22,7 @@ export type OutputGroup = { key: string } & (
   | { type: 'objects'; objects: ObjectData[] }
   | { type: 'error'; message: string }
   | { type: 'info'; message: string; startAgain?: { respawnId: string } }
-  | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string; fromCommand?: boolean }
+  | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string; fromCommand?: boolean; autoContinue?: AutoContinueAsk }
   | { type: 'ai-response'; output: TerminalOutput & { type: 'ai-response' } }
 );
 
@@ -79,6 +80,7 @@ export function groupOutputs(outputs: readonly TerminalOutput[]): OutputGroup[] 
         sessionManagerId: output.sessionManagerId,
         cwd: output.cwd,
         ...(output.respawnOf ? { respawnOf: output.respawnOf } : {}),
+        ...(output.autoContinue ? { autoContinue: output.autoContinue } : {}),
         ...(output.fromCommand ? { fromCommand: true } : {})
       });
     } else {
