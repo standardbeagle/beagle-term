@@ -15,7 +15,7 @@
   import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
   import { projectPath } from '$lib/stores/code-intel.svelte';
   import BrowserPanel from '$lib/components/BrowserPanel.svelte';
-  import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
+  import { browserPanelStore, type BrowserPanel as BrowserPanelState } from '$lib/stores/browser-panels.svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { untrack } from 'svelte';
   import { onMount } from 'svelte';
@@ -260,6 +260,78 @@
 
   function desktopOf() {
     return desktopStore.desktops.find((d) => d.id === desktopId);
+  }
+
+  // --- Browser panels -----------------------------------------------------------------------
+  // A panel's page is never reparented: moving an iframe in the DOM reloads it, and the pane that
+  // shows a process is torn down and rebuilt by every split, unsplit and dock (its DOM is gone before
+  // any teardown could carry the page out). So the page stays in the browser layer below, and is
+  // laid over the box of the pane that hosts its process (BrowserHost, through the host registry),
+  // over the desktop as a modal, or parked — hidden, still laid out at a real size, still running.
+  let browserLayerEl: HTMLDivElement | undefined = $state();
+  const modalPanels = $derived(browserPanels.filter((p) => p.modal));
+
+  type Placement = { kind: 'park' } | { kind: 'modal' } | { kind: 'pane'; x: number; y: number; w: number; h: number };
+
+  /** Where a page is drawn this frame. A host that is not on screen (zoomed out, glanced) parks it. */
+  function placementOf(panel: BrowserPanelState, host: HTMLElement | undefined, covered: boolean): Placement {
+    if (panel.modal) return { kind: 'modal' };
+    if (!host || covered || !browserLayerEl || !host.isConnected) return { kind: 'park' };
+    if (typeof host.checkVisibility === 'function' && !host.checkVisibility({ visibilityProperty: true })) return { kind: 'park' };
+    const r = host.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return { kind: 'park' };
+    const base = browserLayerEl.getBoundingClientRect();
+    return { kind: 'pane', x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height };
+  }
+
+  function applyPlacement(el: HTMLElement, p: Placement): void {
+    el.dataset.placement = p.kind;
+    if (p.kind === 'pane') {
+      el.style.left = `${p.x}px`;
+      el.style.top = `${p.y}px`;
+      el.style.width = `${p.w}px`;
+      el.style.height = `${p.h}px`;
+    } else {
+      el.style.left = el.style.top = el.style.width = el.style.height = '';
+    }
+  }
+
+  /**
+   * Keeps one page over its pane. The pane's box moves without telling anyone (a split, a border
+   * drag, a sidebar opening), so while it is hosted the box is re-read each frame and written only
+   * when it changed; parked or modal, nothing is polled.
+   */
+  function browserPlaced(panel: BrowserPanelState): Attachment<HTMLElement> {
+    return (el) => {
+      const host = agentProcesses.hostOf(panel.id);
+      const covered = hasOverlay;
+      void panel.modal; // re-place on a modal change
+      let last = '';
+      let frame = 0;
+      const tick = () => {
+        const p = placementOf(panel, host, covered);
+        const key = JSON.stringify(p);
+        if (key !== last) {
+          last = key;
+          applyPlacement(el, p);
+        }
+        if (p.kind === 'pane' || (host && p.kind === 'park' && !covered)) frame = requestAnimationFrame(tick);
+      };
+      tick();
+      return () => cancelAnimationFrame(frame);
+    };
+  }
+
+  /** A press anywhere on a page's frame focuses its pane, as a press on a terminal's pane does. */
+  function focusBrowserPane(panelId: string): void {
+    if (!desktopId) return;
+    const d = desktopOf();
+    if (d && d.foregroundProcessId !== panelId && agentProcesses.isHosted(panelId)) desktopStore.focusSplitPane(desktopId, panelId);
+  }
+
+  function dismissModals(): void {
+    for (const p of modalPanels) browserPanelStore.setModal(p.id, false);
+    if (desktopId) centerFocus.request(desktopId);
   }
 
   /** The process a chat steps aside for: the one it was opened from, else the desktop's fallback. */
@@ -528,16 +600,34 @@
       </div>
     {/if}
 
-    <!-- Browser panels: a page on the desktop beside the terminal, drivable by agents. -->
-    {#if desktopId && browserPanels.length > 0}
-      <div class="widget-panels browser-panels">
-        {#each browserPanels as panel (panel.id)}
-          <BrowserPanel {panel} onClose={(id) => { browserPanelStore.close(id); if (desktopId) centerFocus.request(desktopId); }} />
-        {/each}
-      </div>
-    {/if}
   </div>
 {/if}
+
+<!--
+  Browser panels: each is a `browser` desktop process (types/desktop.ts), so it is a tile, a split
+  partner and a dock card like a terminal. Its page is mounted HERE, keyed by panel id, and laid over
+  the pane that hosts its process (browserPlaced), over the desktop as a modal, or parked: never
+  remounted by a split, a dock or a modal, so the page keeps its state and stays drivable by agents
+  wherever it is.
+-->
+<div class="browser-layer" class:has-modal={modalPanels.length > 0} bind:this={browserLayerEl}>
+  {#if modalPanels.length > 0}
+    <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+    <div class="browser-backdrop" data-testid="browser-modal" onclick={dismissModals}></div>
+  {/if}
+  {#each browserPanels as panel (panel.id)}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="browser-slot" data-testid="browser-slot" data-panel-id={panel.id}
+      role={panel.modal ? 'dialog' : undefined} aria-modal={panel.modal ? 'true' : undefined}
+      aria-label={panel.modal ? `Browser: ${panel.title || panel.url}` : undefined}
+      onpointerdown={() => focusBrowserPane(panel.id)}
+      onkeydown={(e) => { if (panel.modal && e.key === 'Escape') { e.stopPropagation(); dismissModals(); } }}
+      {@attach browserPlaced(panel)}>
+      <BrowserPanel {panel} {desktopId}
+        onClose={(id) => { browserPanelStore.close(id); if (desktopId) centerFocus.request(desktopId); }} />
+    </div>
+  {/each}
+</div>
 
 <!-- File Editor overlay (for /edit command) -->
 {#if overlay.editingFilePath}
@@ -1021,14 +1111,62 @@
     flex-shrink: 0;
   }
 
-  .browser-panels {
-    max-height: 60%;
-    min-height: 280px;
-  }
-
   .widget-panels > :global(*) {
     flex: 1 1 320px;
     min-width: 280px;
     max-height: 100%;
   }
+
+  /* The pages of this desktop's browser panels, over the terminal layer and under every other
+     layer (an editor covers them as it covers the terminal). Takes no pointer itself. */
+  .browser-layer {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .browser-layer.has-modal {
+    z-index: 6;
+  }
+
+  /* Parked: hidden, out of the way, but laid out at a real size, so a docked page still renders
+     and answers an agent's snapshot or click. */
+  .browser-slot {
+    position: absolute;
+    left: -10000px;
+    top: 0;
+    width: 1024px;
+    height: 768px;
+    display: flex;
+    flex-direction: column;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .browser-slot:global([data-placement='pane']) {
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  .browser-slot:global([data-placement='modal']) {
+    left: 4%;
+    top: 6%;
+    width: 92%;
+    height: 88%;
+    visibility: visible;
+    pointer-events: auto;
+    z-index: 1;
+    box-shadow: 0 12px 48px rgba(0, 0, 0, 0.5);
+    border-radius: 6px;
+  }
+
+  .browser-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    pointer-events: auto;
+  }
+
 </style>

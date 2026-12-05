@@ -3,13 +3,22 @@
   import { browserPanelStore, type BrowserPanel } from '$lib/stores/browser-panels.svelte';
   import { createBridgeClient, normalizeBrowserAddress } from '$lib/utils/browser-bridge-client';
   import { openPage } from '$lib/stores/browser-open';
+  import PaneControls from './PaneControls.svelte';
 
   interface Props {
     panel: BrowserPanel;
+    /** The desktop whose process the panel is: its placement controls act there. */
+    desktopId?: string;
     onClose: (panelId: string) => void;
   }
 
-  let { panel, onClose }: Props = $props();
+  let { panel, desktopId, onClose }: Props = $props();
+
+  // The panel's modal presentation, for the shared placement controls.
+  const modal = {
+    get active() { return panel.modal; },
+    set(on: boolean) { browserPanelStore.setModal(panel.id, on); }
+  };
 
   let frame = $state<HTMLIFrameElement | null>(null);
   // The text box edits a draft; the panel's own address changes only when a navigation lands.
@@ -87,7 +96,7 @@
   }
 </script>
 
-<section class="browser-panel" aria-label={`Browser: ${panel.title || panel.url}`}>
+<section class="browser-panel" class:modal={panel.modal} data-testid="browser-panel" data-panel-id={panel.id} aria-label={`Browser: ${panel.title || panel.url}`}>
   <header class="bar">
     <button type="button" title="Back" aria-label="Back" onclick={() => step('back')}>◀</button>
     <button type="button" title="Forward" aria-label="Forward" onclick={() => step('forward')}>▶</button>
@@ -115,6 +124,7 @@
           fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
     </button>
+    {#if desktopId}<PaneControls {desktopId} processId={panel.id} {modal} />{/if}
     <button type="button" title="Close panel" aria-label="Close panel" onclick={() => onClose(panel.id)}>✕</button>
   </header>
   {#if panel.error}
@@ -132,10 +142,16 @@
 </section>
 
 <style>
+  /* Fills whatever holds it: a pane, the modal, or the park (hidden, still laid out). */
   .browser-panel {
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    min-height: 240px;
+    min-height: 0;
+    min-width: 0;
     border: 1px solid var(--border-color, #3a3a3a);
     border-radius: 6px;
     overflow: hidden;
@@ -166,6 +182,7 @@
   }
   form {
     flex: 1;
+    min-width: 0;
     display: flex;
   }
   .address {

@@ -516,7 +516,8 @@ internal sealed class LayoutHandler : IMessageHandler
         var processId = Str(p, "processId");
         if (processId is null) return Task.CompletedTask;
         return _layout.UpdateProcessAsync(processId, Str(p, "state"), Int(p, "pid"), Str(p, "cwd"),
-            Str(p, "daemonProcessId"), Str(p, "daemonInstanceId"), Str(p, "sessionKey"), Str(p, "name"));
+            Str(p, "daemonProcessId"), Str(p, "daemonInstanceId"), Str(p, "sessionKey"), Str(p, "name"),
+            Str(p, "command"));
     }
 
     /// <summary>

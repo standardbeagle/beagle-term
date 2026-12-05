@@ -35,6 +35,8 @@
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import EndedProcessBar from './EndedProcessBar.svelte';
   import AgentHost from './AgentHost.svelte';
+  import BrowserHost from './BrowserHost.svelte';
+  import { isViewProcess } from '$lib/types/desktop';
   import { clearActionFor } from '$lib/stores/process-clear';
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import DropZone from './DropZone.svelte';
@@ -947,6 +949,11 @@ import type { Execution } from '$lib/types';
     (desktopForSplit?.processes ?? []).filter((p) => p.type === 'agent').map((p) => p.id)));
   const isAgent = (processId: string | null) => !!processId && agentIds.has(processId);
   const agentInFront = $derived(!splitActive && isAgent(foregroundId));
+  // A browser panel process likewise: its pane is the page (BrowserHost), mounted in OverlayStack.
+  const browserIds = $derived(new Set(
+    (desktopForSplit?.processes ?? []).filter((p) => p.type === 'browser').map((p) => p.id)));
+  const isBrowser = (processId: string | null) => !!processId && browserIds.has(processId);
+  const browserInFront = $derived(!splitActive && isBrowser(foregroundId));
   /** A pane whose process is a terminal tile: its live terminal fills the pane to every edge. */
   const fillsPane = (processId: string, execution: Execution) =>
     processById.get(processId)?.type === 'pty' && hasLivePty(execution);
@@ -990,7 +997,7 @@ import type { Execution } from '$lib/types';
     if (!p) return undefined;
     let daemon = processActivity.get(p.daemonProcessId ?? p.id)?.state;
     let executing = desktopStore.isProcessExecuting(processId);
-    if (p.type !== 'pty' && p.type !== 'agent') {
+    if (p.type !== 'pty' && !isViewProcess(p)) {
       const live = newestLivePty(processId);
       if (live) {
         daemon = processActivity.get(liveSessionOf(live.id))?.state;
@@ -1030,6 +1037,7 @@ import type { Execution } from '$lib/types';
     const p = processById.get(processId);
     if (!p) return { fallback: '' };
     if (p.type === 'agent') return { fallback: overlay?.chatForProcess(processId)?.session.lastResponse ?? '' };
+    if (p.type === 'browser') return { fallback: p.command };
     if (p.type === 'pty') return { screenId: p.daemonProcessId, sessionManagerId: p.sessionManagerId, fallback: '' };
     const live = newestLivePty(processId);
     if (live) return { screenId: liveSessionOf(live.id), sessionManagerId: p.sessionManagerId, fallback: live.command };
@@ -1185,7 +1193,7 @@ import type { Execution } from '$lib/types';
   const centerSpec = $derived.by((): CenterFocusSpec => {
     const fg = desktopForSplit?.processes.find((p) => p.id === foregroundId) ?? null;
     const front = frontKindOf(fg);
-    if (!fg || front === 'none') return { kind: 'none' };
+    if (!fg || front === 'none' || front === 'page') return { kind: 'none' };
     if (front === 'chat') return { kind: 'chat', processId: fg.id };
     const mine = renderedExecutions.filter((r) => r.processId === fg.id && !r.parked);
     const full = fullscreenExecutionId !== null
@@ -1453,9 +1461,10 @@ import type { Execution } from '$lib/types';
       ? desktopStore.desktops.find((d) => d.id === desktopId)
       : desktopStore.desktops.find((d) => d.id === desktopStore.activeDesktopId);
     const fg = desktop?.foregroundProcessId ? desktop.processes.find((p) => p.id === desktop.foregroundProcessId) : null;
-    // A tile and a chat each take their own keys (a chat has its own composer).
+    // A tile, a chat and a page each take their own keys (a chat has its own composer, a page its
+    // address bar).
     const front = frontKindOf(fg);
-    return front === 'terminal' || front === 'chat';
+    return front === 'terminal' || front === 'chat' || front === 'page';
   });
   // The terminal gains (or gives back) the bar's height: refit it.
   let lastInputHidden: boolean | undefined;
@@ -1799,7 +1808,7 @@ import type { Execution } from '$lib/types';
   <div
     class="output-container"
     class:split={splitActive}
-    class:agent={agentInFront}
+    class:agent={agentInFront || browserInFront}
     bind:this={outputContainer}
     onscroll={trackFollow}
     oncopy={handleOutputCopy}
@@ -1871,6 +1880,7 @@ import type { Execution } from '$lib/types';
             <div class="pane" class:focused={processId === foregroundId} class:fill={fills} class:glanced={mode !== 'live'}
               data-testid={paneTestId(i)} bind:this={paneEls[processId]} onscroll={trackFollow}>
               {#if isAgent(processId)}<AgentHost {processId} {desktopId} {overlay} />{/if}
+              {#if isBrowser(processId)}<BrowserHost {processId} {desktopId} />{/if}
               {#each list as execution (execution.id)}{@render execSlot(execution, false, fills)}{/each}
             </div>
           </div>
@@ -1892,6 +1902,7 @@ import type { Execution } from '$lib/types';
       </div>
     {:else}
       {#if agentInFront}<AgentHost processId={foregroundId!} {desktopId} {overlay} />{/if}
+      {#if browserInFront}<BrowserHost processId={foregroundId!} {desktopId} />{/if}
       {#each renderedExecutions as { execution, parked } (execution.id)}{@render execSlot(execution, parked)}{/each}
     {/if}
 
@@ -1972,7 +1983,7 @@ import type { Execution } from '$lib/types';
   .output-container.split { display: flex; flex-direction: column; overflow: hidden; }
   /* A chat in front fills the area and scrolls itself; parked blocks beside it take no room. */
   .output-container.agent { display: flex; flex-direction: column; overflow: hidden; }
-  .pane:has(> :global(.agent-host)) { display: flex; flex-direction: column; overflow: hidden; }
+  .pane:has(> :global(.agent-host)), .pane:has(> :global(.browser-host)) { display: flex; flex-direction: column; overflow: hidden; }
   /* The layout's boxes are placed absolutely from pane-layout.ts's rects; each pane column is a
      flex column (title, strip, shelf, scroller) whose scroller takes the rest down to the box's
      bottom edge exactly. */

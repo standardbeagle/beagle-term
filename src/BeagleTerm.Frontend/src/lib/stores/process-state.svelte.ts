@@ -16,6 +16,7 @@ import { processSuspension } from '$lib/stores/process-suspension.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import type { AgentProcessKind, DesktopProcess } from '$lib/types/desktop';
 import { agentProcesses } from './agent-processes.svelte';
+import { browserPanelStore } from './browser-panels.svelte';
 import type { DesktopContext } from './desktop-shared';
 import { endingOf, processPresence, successorForegroundProcessId } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
@@ -35,6 +36,11 @@ export interface ProcessStateDeps {
   ): string | null;
   /** Show `processId` beside the desktop's foreground process (desktop.svelte `splitWith`). */
   splitWith?(desktopId: string, processId: string): void;
+  /**
+   * Show `processId` as a pane beside `targetId` (desktop-panes `addPane`); false past the pane
+   * limit, when it stays a tab.
+   */
+  addPane?(desktopId: string, processId: string, targetId: string | null): boolean;
   /** Opens a PowerShell process's session as a correlated request (process-session.ts). */
   openSession(processId: string, request: OpenSessionRequest): void;
   /**
@@ -435,6 +441,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // finds nothing to close — so this call is done if that already happened.
       agentProcesses.closeChat(desktopId, processId);
       if (processPresence(ctx.getDesktops(), desktopId, processId) !== 'present') return;
+    } else if (proc.type === 'browser') {
+      // A page in the window: nothing in any session manager. Its page, caller and watch go here.
+      browserPanelStore.forget(processId);
     } else if (proc.type === 'powershell') {
       // Names its own shell (and the inline terminals it shows); sm:disconnect routes through the
       // bridge registry keyed by sessionManagerId, not the process .sessionId.
@@ -620,6 +629,58 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   }
 
   /**
+   * Adds the `browser` process that places a browser panel (its id is the panel's). A panel the user
+   * or an agent just opened is shown as a pane beside what is in front — the keyboard stays where it
+   * was, as the side column it replaces left it — or in front when there is nothing beside it to
+   * show or the pane limit is reached. `show: false` (a legacy panel adopted on restore) adds it
+   * docked, leaving the desktop as it was.
+   */
+  function addBrowserProcess(
+    desktopId: string,
+    panel: { id: string; url: string; name: string },
+    opts: { show?: boolean } = {}
+  ): string | null {
+    const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
+    if (!desktop || desktop.processes.some((p) => p.id === panel.id)) return null;
+    const previous = desktop.foregroundProcessId;
+    const show = opts.show !== false;
+    ctx.addProcess(desktopId, {
+      id: panel.id,
+      type: 'browser',
+      name: panel.name,
+      command: panel.url,
+      state: show ? 'running' : 'backgrounded',
+      startedAt: new Date().toISOString()
+    });
+    if (!show) {
+      if (previous) ctx.setForeground(desktopId, previous);
+      deps.dock(desktopId, panel.id);
+      return panel.id;
+    }
+    if (previous && previous !== panel.id) {
+      ctx.setForeground(desktopId, previous);
+      if (!deps.addPane?.(desktopId, panel.id, previous)) foregroundProcess(desktopId, panel.id);
+    }
+    return panel.id;
+  }
+
+  /** Records where a browser panel's page is now: its address (the row's command) and title (its name). */
+  function updateBrowserProcess(processId: string, change: { url?: string; title?: string }): void {
+    const owner = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId && p.type === 'browser'));
+    if (!owner) return;
+    const name = change.title?.trim() || undefined;
+    ctx.updateProcess(owner.id, processId, (p) => ({
+      ...p,
+      ...(change.url ? { command: change.url } : {}),
+      ...(name ? { name } : {})
+    }));
+    const payload: Record<string, unknown> = { processId };
+    if (change.url) payload.command = change.url;
+    if (name) payload.name = name;
+    if (Object.keys(payload).length > 1) sendLayoutCommand('desktop:updateProcess', payload);
+  }
+
+  /**
    * Records which chat an agent process presents, once the chat is bound (its session id, or for
    * /claude its daemon process id). Persisted as the row's session key so a reload reopens the chat
    * into this process.
@@ -633,6 +694,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
 
   return {
     addAgentProcess,
+    addBrowserProcess,
+    updateBrowserProcess,
     bindAgentChat,
     createPowerShellProcess,
     createAndConnectProcess,

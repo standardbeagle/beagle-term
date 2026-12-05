@@ -26,12 +26,37 @@ vi.mock('svelte', async () => {
   return { ...actual, flushSync: (fn?: () => void) => fn?.() };
 });
 
-import { browserPanelStore } from './browser-panels.svelte';
+import { browserPanelStore, panelLabel, type BrowserLayout } from './browser-panels.svelte';
 
 const D1 = 'desktop-1';
 const D2 = 'desktop-2';
 let active: string | null = D1;
 let port = 50000;
+
+/**
+ * The desktop layout, as the desktop store answers it: which desktop holds each panel process, in
+ * tab order. Removing a process ends its page through `forget`, as the process store does.
+ */
+const placed = new Map<string, string[]>();
+const layoutCalls: [string, ...unknown[]][] = [];
+const layout: BrowserLayout = {
+  activeDesktop: () => active,
+  desktopOf: (id) => [...placed].find(([, ids]) => ids.includes(id))?.[0] ?? null,
+  panelIdsOn: (d) => placed.get(d) ?? [],
+  add: (d, panel, opts) => {
+    layoutCalls.push(['add', d, panel, opts]);
+    placed.set(d, [...(placed.get(d) ?? []), panel.id]);
+  },
+  update: (id, change) => { layoutCalls.push(['update', id, change]); },
+  remove: (id) => {
+    layoutCalls.push(['remove', id]);
+    for (const [d, ids] of placed) placed.set(d, ids.filter((x) => x !== id));
+    browserPanelStore.forget(id);
+  },
+  focus: (id) => { layoutCalls.push(['focus', id]); },
+  tile: (id) => { layoutCalls.push(['tile', id]); },
+  dock: (id) => { layoutCalls.push(['dock', id]); }
+};
 
 function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
@@ -48,6 +73,9 @@ beforeEach(() => {
   mockRequest.mockReset();
   browserPanelStore.reset();
   handlers.clear();
+  placed.clear();
+  layoutCalls.length = 0;
+  browserPanelStore.start(layout);
   active = D1;
   port = 50000;
   // One proxy per origin, as the backend does.
@@ -70,13 +98,23 @@ beforeEach(() => {
 });
 
 describe('browser panels', () => {
-  it('opens a panel on the desktop and records the address as its attachment', async () => {
+  it('opens a panel as a browser process on the desktop, persisted by the layout, never as an attachment', async () => {
     const p = await browserPanelStore.open(D1, 'http://localhost:3000/docs');
     expect(browserPanelStore.panelsFor(D1).map((x) => x.id)).toEqual([p.id]);
+    expect(browserPanelStore.get(p.id)).toBe(p);
     expect(p.proxyUrl).toBe('http://127.0.0.1:50000/docs');
-    expect(mockSend).toHaveBeenCalledWith('desktop:recordAttachment', {
-      desktopId: D1, id: p.id, kind: 'browser', payload: { url: 'http://localhost:3000/docs' }
-    });
+    expect(layoutCalls).toEqual([['add', D1, { id: p.id, url: 'http://localhost:3000/docs', title: '' }, undefined]]);
+    expect(mockSend).not.toHaveBeenCalledWith('desktop:recordAttachment', expect.anything());
+  });
+
+  it('a panel is where its process is: moved to another desktop, it answers from there', async () => {
+    const p = await browserPanelStore.open(D1, 'http://localhost:3000/');
+    placed.set(D1, []);
+    placed.set(D2, [p.id]);
+    expect(browserPanelStore.panelsFor(D1)).toEqual([]);
+    expect(browserPanelStore.panelsFor(D2).map((x) => x.id)).toEqual([p.id]);
+    const { panels } = (await browserPanelStore.execute({ cmd: 'list' })) as { panels: { id: string; desktopId: string }[] };
+    expect(panels).toEqual([expect.objectContaining({ id: p.id, desktopId: D2 })]);
   });
 
   it('keeps panels per desktop: one desktop never shows or answers for the other', async () => {
@@ -86,15 +124,14 @@ describe('browser panels', () => {
     expect(browserPanelStore.panelsFor(D2).map((x) => x.id)).toEqual([b.id]);
 
     active = D2;
-    browserPanelStore.start(() => active);
     emit('browser:command', { correlationId: 'c1', cmd: 'list' });
     await settle();
     const { panels } = lastResult().result as { panels: { id: string; active: boolean }[] };
     expect(panels.find((x) => x.id === a.id)!.active).toBe(false);
     expect(panels.find((x) => x.id === b.id)!.active).toBe(true);
 
-    browserPanelStore.closeDesktop(D1);
-    expect(browserPanelStore.panelsFor(D1)).toEqual([]);
+    browserPanelStore.closeDesktop([a.id]);
+    expect(browserPanelStore.get(a.id)).toBeUndefined();
     expect(browserPanelStore.panelsFor(D2)).toHaveLength(1);
   });
 
@@ -109,9 +146,12 @@ describe('browser panels', () => {
     browserPanelStore.onPageEvent(p.id, { event: 'url', url: 'http://127.0.0.1:50000/next?q=1', title: 'Next' });
     expect(p.url).toBe('http://localhost:3000/next?q=1');
     expect(p.title).toBe('Next');
-    expect(mockSend).toHaveBeenCalledWith('desktop:recordAttachment', expect.objectContaining({
-      payload: { url: 'http://localhost:3000/next?q=1' }
-    }));
+    expect(layoutCalls.at(-1)).toEqual(['update', p.id, { url: 'http://localhost:3000/next?q=1', title: 'Next' }]);
+
+    // Nothing new: nothing written.
+    layoutCalls.length = 0;
+    browserPanelStore.onPageEvent(p.id, { event: 'url', url: 'http://127.0.0.1:50000/next?q=1', title: 'Next' });
+    expect(layoutCalls).toEqual([]);
   });
 
   it('hands a navigation to another origin to that origin\'s proxy', async () => {
@@ -123,22 +163,67 @@ describe('browser panels', () => {
     expect(p.targetOrigin).toBe('https://example.com');
   });
 
-  it('close forgets the attachment', async () => {
+  it('close ends the panel\'s process, and its page goes with it', async () => {
     const p = await browserPanelStore.open(D1, 'http://localhost:3000/');
     browserPanelStore.close(p.id);
+    expect(layoutCalls.at(-1)).toEqual(['remove', p.id]);
     expect(browserPanelStore.panelsFor(D1)).toEqual([]);
-    expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: p.id });
+    expect(browserPanelStore.get(p.id)).toBeUndefined();
   });
 
-  it('restore brings back an address without re-recording it, and skips other kinds', async () => {
-    browserPanelStore.restore(D1, [
+  it('restore loads the page of a process the layout holds, once, without adding or writing anything', async () => {
+    placed.set(D1, ['b-1']);
+    const [first, second] = await Promise.all([
+      browserPanelStore.restore('b-1', 'http://localhost:3000/x'),
+      browserPanelStore.restore('b-1', 'http://localhost:3000/x')
+    ]);
+    expect(first?.url).toBe('http://localhost:3000/x');
+    expect(second).toBe(browserPanelStore.get('b-1'));
+    expect(browserPanelStore.panelsFor(D1).map((x) => x.id)).toEqual(['b-1']);
+    expect(layoutCalls).toEqual([]);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('restore of an address that cannot be proxied loads nothing and removes nothing', async () => {
+    placed.set(D1, ['b-1']);
+    expect(await browserPanelStore.restore('b-1', 'file:///etc/passwd')).toBeNull();
+    expect(browserPanelStore.get('b-1')).toBeUndefined();
+    expect(layoutCalls).toEqual([]);
+  });
+
+  it('adopts a panel recorded before panels were processes: a docked process, and the old row forgotten', async () => {
+    placed.set(D2, ['b-2']);
+    browserPanelStore.adoptLegacy(D1, [
       { id: 'b-1', kind: 'browser', payload: { url: 'http://localhost:3000/x' } },
       { id: 'w-1', kind: 'widget', payload: {} },
-      { id: 'b-2', kind: 'browser', payload: {} }
+      { id: 'b-2', kind: 'browser', payload: { url: 'http://localhost:4000/' } }
     ]);
     await settle();
-    expect(browserPanelStore.panelsFor(D1).map((x) => x.id)).toEqual(['b-1']);
-    expect(mockSend).not.toHaveBeenCalledWith('desktop:recordAttachment', expect.anything());
+    expect(layoutCalls).toEqual([['add', D1, { id: 'b-1', url: 'http://localhost:3000/x', title: '' }, { show: false }]]);
+    expect(browserPanelStore.get('b-1')?.url).toBe('http://localhost:3000/x');
+    expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'b-1' });
+    expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'b-2' });
+    expect(mockSend).not.toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'w-1' });
+  });
+
+  it('a modal is the window\'s presentation: it leaves the layout alone, and every other way out places it', async () => {
+    const p = await browserPanelStore.open(D1, 'http://localhost:3000/');
+    layoutCalls.length = 0;
+    browserPanelStore.present(p.id, 'modal');
+    expect(p.modal).toBe(true);
+    expect(layoutCalls).toEqual([]);
+    browserPanelStore.present(p.id, 'dock');
+    expect(p.modal).toBe(false);
+    expect(layoutCalls).toEqual([['dock', p.id]]);
+    browserPanelStore.present(p.id, 'tile');
+    browserPanelStore.present(p.id, 'front');
+    expect(layoutCalls.slice(1)).toEqual([['tile', p.id], ['focus', p.id]]);
+  });
+
+  it('labels a panel by its title, else its address\'s host', () => {
+    expect(panelLabel('http://localhost:5173/a', '')).toBe('localhost:5173');
+    expect(panelLabel('http://localhost:5173/a', '  Docs ')).toBe('Docs');
+    expect(panelLabel('not a url')).toBe('not a url');
   });
 
   it('reset tears down without touching what is persisted', async () => {
@@ -151,8 +236,6 @@ describe('browser panels', () => {
 });
 
 describe('browser commands from the backend', () => {
-  beforeEach(() => browserPanelStore.start(() => active));
-
   it('open creates a panel on the active desktop and answers with it', async () => {
     emit('browser:command', { correlationId: 'c1', cmd: 'open', args: { url: 'http://localhost:3000/' } });
     await settle();
@@ -194,8 +277,20 @@ describe('browser commands from the backend', () => {
     expect(mockSend).not.toHaveBeenCalledWith('browser:result', expect.anything());
   });
 
+  it('present shows a panel the way asked, and refuses a way it does not know', async () => {
+    const p = await browserPanelStore.open(D1, 'http://localhost:3000/');
+    emit('browser:command', { correlationId: 'pm', panelId: p.id, cmd: 'present', args: { as: 'modal' } });
+    await settle();
+    expect(lastResult()).toMatchObject({ ok: true, result: { panelId: p.id, presentation: 'modal' } });
+    expect(p.modal).toBe(true);
+    emit('browser:command', { correlationId: 'px', panelId: p.id, cmd: 'present', args: { as: 'sideways' } });
+    await settle();
+    expect(lastResult()).toMatchObject({ ok: false });
+    expect(String(lastResult().error)).toContain('modal, tile, dock, front');
+  });
+
   it('stop unsubscribes', async () => {
-    const stop = browserPanelStore.start(() => active);
+    const stop = browserPanelStore.start(layout);
     stop();
     emit('browser:command', { correlationId: 'c5', cmd: 'list' });
     await settle();
@@ -280,7 +375,7 @@ describe('browser panel telemetry (browser watch)', () => {
 
     browserPanelStore.close(a.id);
     browserPanelStore.close(a.id);
-    browserPanelStore.closeDesktop(D2);
+    browserPanelStore.closeDesktop([b.id]);
     expect(telemetry()).toEqual([
       { panelId: a.id, events: [{ type: 'closed', reason: 'panel-closed' }], dropped: 0 },
       { panelId: b.id, events: [{ type: 'closed', reason: 'desktop-closed' }], dropped: 0 }
@@ -294,7 +389,6 @@ describe('browser commands from a terminal (window.call with a proven caller)', 
   const reach = vi.fn();
 
   beforeEach(() => {
-    browserPanelStore.start(() => active);
     reach.mockReset();
     // The caller's host forwards its port 5173 to local port 61000, as an SSH host would.
     reach.mockImplementation(async (url: string) => {

@@ -18,6 +18,7 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import { summarizeLost, summarizeReconnected } from '$lib/utils/restart-messages';
 import { hostLabelOf } from '$lib/utils/host-name';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+import { isViewProcess } from '$lib/types/desktop';
 import type { RepoIdentity } from '$lib/types/terminal';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
 import { frontKindOf, type FrontKind } from '$lib/utils/placeholder';
@@ -33,7 +34,7 @@ import { createHistoryStore } from './history-store.svelte';
 import { createDesktopRestore, insertBySortOrder } from './desktop-restore';
 import { createPtyUnverified } from './pty-unverified';
 import { widgetPanelStore } from './widget-panels.svelte';
-import { browserPanelStore } from './browser-panels.svelte';
+import { browserPanelStore, panelLabel } from './browser-panels.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import { tryRequest, silenceDeadline } from './rpc';
 import { processStore } from './process.svelte';
@@ -271,6 +272,26 @@ function createDesktopStore() {
     panes.addPane(desktopId, processId, fg, { dir: 'h' });
   }
   const { splitWith, closeSplit, toggleSplit, splitPairFor, splitRatio, setSplitRatio } = panes;
+
+  /**
+   * Shows a process as a pane beside what is in front: off the dock first (which places it beside
+   * the front, onPlacement), else split in. With nothing else in front — or past the pane limit — it
+   * takes the front instead, so it is on screen either way.
+   */
+  function tileProcess(desktopId: string, processId: string) {
+    const d = desktops.find((x) => x.id === desktopId);
+    if (!d?.processes.some((p) => p.id === processId)) return;
+    if (dockStore.isDocked(desktopId, processId)) dockStore.undock(desktopId, processId);
+    const now = desktops.find((x) => x.id === desktopId);
+    const fg = now?.foregroundProcessId;
+    if (fg === processId) {
+      // Alone in front: the process that would take the front from it comes in beside it.
+      const partner = successorForegroundProcessId(now!.processes, processId);
+      if (partner && partner !== processId) splitWith(desktopId, partner);
+      return;
+    }
+    if (!fg || !panes.addPane(desktopId, processId, fg, { dir: 'h' })) setForeground(desktopId, processId);
+  }
 
   /** Focus one pane of the layout: it becomes the foreground; the layout stays as it is. */
   function focusSplitPane(desktopId: string, processId: string) {
@@ -698,6 +719,7 @@ function createDesktopStore() {
   const proc = createProcessState(ctx, {
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
     splitWith,
+    addPane: (desktopId, processId, targetId) => panes.addPane(desktopId, processId, targetId, { dir: 'h' }),
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
     dock: (desktopId, processId) => dockStore.dock(desktopId, processId)
@@ -831,7 +853,8 @@ function createDesktopStore() {
       return false;
     }
     widgetPanelStore.closeDesktop(id);
-    browserPanelStore.closeDesktop(id);
+    browserPanelStore.closeDesktop(
+      (desktop?.processes ?? []).filter((p) => p.type === 'browser').map((p) => p.id));
     // Nothing on this desktop can wait on the user any more, so its attention bookkeeping goes
     // too — otherwise a pending prompt on a forgotten desktop keeps the taskbar flashing.
     attentionStore.forgetDesktop(id);
@@ -1554,7 +1577,7 @@ function createDesktopStore() {
             for (const desktop of desktops) {
               for (const p of desktop.processes) {
                 // An agent process is a chat's view; its chat reports its own link.
-                if (p.type !== 'agent' && p.state !== 'exited' && processConnectionKey(p) === payload.connectionKey) {
+                if (!isViewProcess(p) && p.state !== 'exited' && processConnectionKey(p) === payload.connectionKey) {
                   updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'detached' }));
                 }
               }
@@ -1816,7 +1839,34 @@ function createDesktopStore() {
     unsubscribes.push(...exec.subscribeTerminalEvents());
     unsubscribes.push(...hist.subscribeHistoryEvents());
     unsubscribes.push(...unverified.subscribe());
-    unsubscribes.push(browserPanelStore.start(() => activeDesktopId));
+    // A browser panel is a `browser` process: the layout below is where panels are.
+    unsubscribes.push(browserPanelStore.start({
+      activeDesktop: () => activeDesktopId,
+      desktopOf: (panelId) => desktops.find((d) => d.processes.some((p) => p.id === panelId))?.id ?? null,
+      panelIdsOn: (desktopId) =>
+        desktops.find((d) => d.id === desktopId)?.processes.filter((p) => p.type === 'browser').map((p) => p.id) ?? [],
+      add: (desktopId, panel, opts) =>
+        void proc.addBrowserProcess(desktopId, { id: panel.id, url: panel.url, name: panelLabel(panel.url, panel.title) }, opts),
+      update: (panelId, change) => proc.updateBrowserProcess(panelId, change),
+      remove: (panelId) => {
+        const d = desktops.find((x) => x.processes.some((p) => p.id === panelId));
+        if (d) proc.killProcess(d.id, panelId);
+      },
+      focus: (panelId) => {
+        const d = desktops.find((x) => x.processes.some((p) => p.id === panelId));
+        if (!d) return;
+        if (dockStore.isDocked(d.id, panelId)) dockStore.undock(d.id, panelId);
+        proc.foregroundProcess(d.id, panelId);
+      },
+      tile: (panelId) => {
+        const d = desktops.find((x) => x.processes.some((p) => p.id === panelId));
+        if (d) tileProcess(d.id, panelId);
+      },
+      dock: (panelId) => {
+        const d = desktops.find((x) => x.processes.some((p) => p.id === panelId));
+        if (d) proc.backgroundProcess(d.id, panelId);
+      }
+    }));
     unsubscribes.push(dockStore.onPlacement(onPlacement));
   }
 
@@ -1890,6 +1940,7 @@ function createDesktopStore() {
     executionsForDesktop,
     renderableExecutionsForDesktop,
     splitWith,
+    tileProcess,
     focusSplitPane,
     closeSplit,
     splitPairFor,

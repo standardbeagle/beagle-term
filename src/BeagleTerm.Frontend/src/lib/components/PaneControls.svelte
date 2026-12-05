@@ -1,0 +1,141 @@
+<script lang="ts">
+  /**
+   * The placement controls a desktop process carries in its own header: split, move to another
+   * desktop, dock — and, for a panel that can float, modal. One component for every panel that is a
+   * desktop process (pane-actions.ts holds the acts), so the buttons never differ from one panel
+   * kind to the next. A panel kind that cannot float passes no `modal`, and that button is absent.
+   *
+   * Leaving a modal is part of every other act: Split, Dock and Move each end it first, so the panel
+   * is shown where it was asked to go.
+   */
+  import { paneActions } from '$lib/stores/pane-actions-live';
+
+  interface Props {
+    desktopId: string;
+    processId: string;
+    /** The panel's modal presentation, when it has one. */
+    modal?: { active: boolean; set(on: boolean): void };
+  }
+
+  let { desktopId, processId, modal }: Props = $props();
+
+  const pane = $derived(paneActions.state(desktopId, processId));
+
+  function leaveModal() {
+    if (modal?.active) modal.set(false);
+  }
+
+  function split() {
+    leaveModal();
+    paneActions.toggleSplit(desktopId, processId);
+  }
+
+  function dock() {
+    leaveModal();
+    paneActions.toggleDock(desktopId, processId);
+  }
+
+  function move(e: Event) {
+    const select = e.currentTarget as HTMLSelectElement;
+    const target = select.value;
+    select.value = '';
+    if (!target) return;
+    leaveModal();
+    paneActions.moveTo(processId, target);
+  }
+</script>
+
+<div class="pane-controls" role="group" aria-label="Placement" data-testid="pane-controls">
+  <button
+    type="button"
+    data-testid="pane-split"
+    aria-pressed={pane.split}
+    title={pane.split ? 'Unsplit: show it on its own' : 'Split beside what is in front'}
+    aria-label={pane.split ? 'Unsplit' : 'Split'}
+    onclick={split}
+  >
+    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
+      <rect x="1.5" y="2.5" width="13" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.3" />
+      <path d="M8 2.5v11" stroke="currentColor" stroke-width="1.3" />
+    </svg>
+  </button>
+  {#if pane.targets.length > 0}
+    <select
+      class="move"
+      data-testid="pane-move"
+      title="Move to another desktop"
+      aria-label="Move to another desktop"
+      onchange={move}
+    >
+      <option value="">Move…</option>
+      {#each pane.targets as d (d.id)}
+        <option value={d.id}>{d.name}</option>
+      {/each}
+    </select>
+  {/if}
+  <button
+    type="button"
+    data-testid="pane-dock"
+    aria-pressed={pane.docked}
+    title={pane.docked ? 'Restore from the dock' : 'Dock to the right rail'}
+    aria-label={pane.docked ? 'Restore from dock' : 'Dock'}
+    onclick={dock}
+  >
+    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
+      <rect x="1.5" y="2.5" width="13" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.3" />
+      <rect x="10" y="4.5" width="3" height="7" fill="currentColor" />
+    </svg>
+  </button>
+  {#if modal}
+    <button
+      type="button"
+      data-testid="pane-modal"
+      aria-pressed={modal.active}
+      title={modal.active ? 'Back to where it was' : 'Show as a modal over the desktop'}
+      aria-label={modal.active ? 'Leave modal' : 'Modal'}
+      onclick={() => modal.set(!modal.active)}
+    >
+      <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
+        <rect x="1.5" y="2.5" width="13" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2 1.5" />
+        <rect x="4" y="5" width="8" height="6" rx="0.5" fill="currentColor" />
+      </svg>
+    </button>
+  {/if}
+</div>
+
+<style>
+  .pane-controls {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .pane-controls button,
+  .pane-controls select {
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
+    font-size: 11px;
+    padding: 2px 4px;
+    line-height: 1;
+  }
+
+  .pane-controls button {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .pane-controls button:hover,
+  .pane-controls select:hover,
+  .pane-controls button[aria-pressed='true'] {
+    border-color: var(--border-color);
+  }
+
+  .pane-controls select {
+    max-width: 90px;
+    background: var(--bg-primary);
+  }
+</style>

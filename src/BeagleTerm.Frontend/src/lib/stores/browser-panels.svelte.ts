@@ -13,11 +13,15 @@ interface ProxyReply {
   origin: string;
 }
 
-/** What the layout stores for a panel: the binding (an address), never the page. */
+/** What a legacy attachment row stored for a panel: the binding (an address), never the page. */
 interface BrowserPanelPayload {
   url: string;
 }
 
+/**
+ * A browser attachment row, as panels were persisted before they were desktop processes. Restore
+ * turns each into a `browser` process once (`adoptLegacy`) and forgets the row.
+ */
 export interface BrowserAttachment {
   id: string;
   kind: string;
@@ -25,8 +29,44 @@ export interface BrowserAttachment {
 }
 
 /**
- * Runs a page-level command against one panel's iframe. Registered by the mounted panel component;
- * absent while the panel is not showing (another desktop is active), which is reported as such.
+ * Where panels are: the desktop layout. A panel IS a `browser` desktop process (types/desktop.ts)
+ * with the panel's id, so which desktop shows it, whether it is a pane or docked, and its tab order
+ * are the layout's — this store keeps only the page (address, proxy, title). Wired by the desktop
+ * store (`start`), which owns the processes; a fake in tests.
+ */
+export interface BrowserLayout {
+  /** The desktop the user is looking at. */
+  activeDesktop(): string | null;
+  /** The desktop whose processes include this panel, or null when no desktop shows it. */
+  desktopOf(panelId: string): string | null;
+  /** The panel processes of a desktop, in tab order. */
+  panelIdsOn(desktopId: string): string[];
+  /**
+   * Adds the panel's process to a desktop, beside what is in front (or in front, past the pane
+   * limit), and persists it. `show: false` adds it docked out of the way — a legacy panel adopted on
+   * restore — without touching the front.
+   */
+  add(desktopId: string, panel: { id: string; url: string; title: string }, opts?: { show?: boolean }): void;
+  /** Records what the page is on now: its address (the row's command) and title (its name). */
+  update(panelId: string, change: { url?: string; title?: string }): void;
+  /** Ends the panel's process — the user's close. The process store then calls `forget`. */
+  remove(panelId: string): void;
+  /** Brings the panel in front of its desktop: off the dock, and the foreground. */
+  focus(panelId: string): void;
+  /** Shows the panel as a pane beside what is in front (off the dock first). */
+  tile(panelId: string): void;
+  /** Puts the panel in the dock drawer. */
+  dock(panelId: string): void;
+}
+
+/** The ways a panel can be shown (`present`): over the desktop, as a pane, docked, or in front. */
+export type BrowserPresentation = 'modal' | 'tile' | 'dock' | 'front';
+const PRESENTATIONS: readonly BrowserPresentation[] = ['modal', 'tile', 'dock', 'front'];
+
+/**
+ * Runs a page-level command against one panel's iframe. Registered by the mounted panel component —
+ * mounted wherever the panel's process is, in a pane, behind another tab or docked — and absent only
+ * while its page has not loaded (its address could not be proxied, or the desktop is not a tab).
  */
 export type PageCaller = (cmd: string, args: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>;
 
@@ -44,6 +84,12 @@ export interface BrowserPanel {
   reload: number;
   /** Set when the proxy lookup failed, so the panel can say why it is blank. */
   error: string | null;
+  /**
+   * Shown as a modal: a large overlay over its desktop, in front of its pane or dock card, which
+   * stay where they are and take it back when the modal is dismissed. A presentation of this
+   * window, not layout: a reload brings the panel back where the layout has it.
+   */
+  modal: boolean;
 }
 
 /** A command as the backend sends it (`browser:command`). */
@@ -79,8 +125,18 @@ export interface CallerPlacement {
   reach(url: string, callerProcessId: string): Promise<ReachedAddress>;
 }
 
+/** What a panel is called before its page says its title: the address's host. */
+export function panelLabel(url: string, title = ''): string {
+  if (title.trim()) return title.trim();
+  try {
+    return new URL(url).host || url;
+  } catch {
+    return url;
+  }
+}
+
 /** The commands that are about panels rather than pages. */
-const PANEL_COMMANDS = new Set(['open', 'list', 'navigate', 'close', 'focus', 'watch', 'unwatch']);
+const PANEL_COMMANDS = new Set(['open', 'list', 'navigate', 'close', 'focus', 'present', 'watch', 'unwatch']);
 
 /** Most events forwarded in one `browser:telemetry`; the page batches at most every 100ms. */
 const MAX_TELEMETRY_BATCH = 500;
@@ -131,44 +187,43 @@ function opened(p: BrowserPanel, desktopId: string, originalUrl: string, reached
 }
 
 function createBrowserPanelStore() {
-  // desktopId -> panels, in the order they were opened.
-  let byDesktop = $state<Map<string, BrowserPanel[]>>(new Map());
+  // Page state by panel id (which is the panel's process id). Where each panel is: `layout`.
+  let pages = $state<Map<string, BrowserPanel>>(new Map());
   // Mounted iframes. Plain Map: a caller is a live handle, not state anything renders from.
   const callers = new Map<string, PageCaller>();
   // Watched panels and their last load state. Plain Maps: nothing renders from them.
   const watching = new Map<string, Watch>();
   const loadStates = new Map<string, string>();
-  let activeDesktop: () => string | null = () => null;
+  let layout: BrowserLayout | null = null;
   let placement: CallerPlacement | null = null;
   let unsubscribeCommand: (() => void) | null = null;
 
-  function panelsFor(desktopId: string | null): BrowserPanel[] {
-    if (!desktopId) return [];
-    return byDesktop.get(desktopId) ?? [];
+  /** One panel's page, by its id (= its process id); undefined while its page is not loaded. */
+  function get(panelId: string | null | undefined): BrowserPanel | undefined {
+    return panelId ? pages.get(panelId) : undefined;
   }
 
-  function replace(desktopId: string, panels: BrowserPanel[]): void {
-    const next = new Map(byDesktop);
-    if (panels.length === 0) next.delete(desktopId);
-    else next.set(desktopId, panels);
-    byDesktop = next;
+  /** The loaded panels of a desktop, in its tab order. */
+  function panelsFor(desktopId: string | null): BrowserPanel[] {
+    if (!desktopId || !layout) return [];
+    return layout.panelIdsOn(desktopId).map((id) => pages.get(id)).filter((p): p is BrowserPanel => !!p);
+  }
+
+  function setPage(panel: BrowserPanel): void {
+    pages = new Map(pages).set(panel.id, panel);
+  }
+
+  function dropPage(panelId: string): void {
+    if (!pages.has(panelId)) return;
+    const next = new Map(pages);
+    next.delete(panelId);
+    pages = next;
   }
 
   function locate(panelId: string): { desktopId: string; panel: BrowserPanel } | null {
-    for (const [desktopId, panels] of byDesktop) {
-      const panel = panels.find((p) => p.id === panelId);
-      if (panel) return { desktopId, panel };
-    }
-    return null;
-  }
-
-  function persist(desktopId: string, panel: BrowserPanel): void {
-    send('desktop:recordAttachment', {
-      desktopId,
-      id: panel.id,
-      kind: BROWSER_ATTACHMENT_KIND,
-      payload: { url: panel.url } satisfies BrowserPanelPayload
-    });
+    const panel = pages.get(panelId);
+    const desktopId = panel ? layout?.desktopOf(panelId) : null;
+    return panel && desktopId ? { desktopId, panel } : null;
   }
 
   async function lookup(url: string): Promise<ProxyReply> {
@@ -185,23 +240,71 @@ function createBrowserPanelStore() {
     panel.error = null;
   }
 
-  /** Opens a panel on `desktopId` showing `url`. Throws when the address cannot be proxied. */
-  async function open(desktopId: string, url: string, opts: { id?: string; persist?: boolean } = {}): Promise<BrowserPanel> {
-    const reply = await lookup(url);
-    const panel = $state<BrowserPanel>({
-      id: opts.id ?? newPanelId(),
+  function newPage(id: string, reply: ProxyReply, title = ''): BrowserPanel {
+    const page = $state<BrowserPanel>({
+      id,
       url: reply.targetUrl,
-      title: '',
+      title,
       proxyUrl: reply.proxyUrl,
       proxyBase: new URL(reply.proxyUrl).origin,
       targetOrigin: reply.origin,
       reload: 0,
-      error: null
+      error: null,
+      modal: false
     });
-    replace(desktopId, [...panelsFor(desktopId), panel]);
+    return page;
+  }
+
+  /**
+   * Opens a panel on `desktopId` showing `url`: its page, and the `browser` process that places it
+   * beside what is in front. Throws when the address cannot be proxied (and adds nothing).
+   */
+  async function open(desktopId: string, url: string): Promise<BrowserPanel> {
+    if (!layout) throw new Error('Browser panels are not ready yet');
+    const reply = await lookup(url);
+    const panel = newPage(newPanelId(), reply);
+    setPage(panel);
+    layout.add(desktopId, { id: panel.id, url: panel.url, title: '' });
     flushSync();
-    if (opts.persist !== false) persist(desktopId, panel);
     return panel;
+  }
+
+  /**
+   * Loads the page of a panel process the layout already holds (restore, a desktop another client
+   * opened). Idempotent. A failed lookup (target host gone) loads nothing and forgets nothing: the
+   * process stays, its pane says why it is blank, and only the user's close removes it.
+   */
+  async function restore(panelId: string, url: string, title = ''): Promise<BrowserPanel | null> {
+    const existing = pages.get(panelId);
+    if (existing) return existing;
+    if (!url) return null;
+    try {
+      const reply = await lookup(url);
+      if (pages.has(panelId)) return pages.get(panelId)!;
+      const panel = newPage(panelId, reply, title);
+      setPage(panel);
+      flushSync();
+      return panel;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Panels recorded before they were processes (one `browser` attachment row each): each becomes a
+   * process on the desktop it was on, docked so the restored layout stays as it was, and the row is
+   * forgotten. A row whose process already exists (another window adopted it) is only forgotten.
+   */
+  function adoptLegacy(desktopId: string, attachments: readonly BrowserAttachment[]): void {
+    for (const a of attachments) {
+      if (a.kind !== BROWSER_ATTACHMENT_KIND) continue;
+      const url = a.payload?.url;
+      if (url && layout && !layout.desktopOf(a.id)) {
+        layout.add(desktopId, { id: a.id, url, title: '' }, { show: false });
+        void restore(a.id, url);
+      }
+      send('desktop:forgetAttachment', { id: a.id });
+    }
   }
 
   async function navigate(panelId: string, url: string): Promise<BrowserPanel> {
@@ -211,7 +314,7 @@ function createBrowserPanelStore() {
     apply(found.panel, reply);
     found.panel.reload += 1;
     flushSync();
-    persist(found.desktopId, found.panel);
+    layout?.update(panelId, { url: found.panel.url });
     return found.panel;
   }
 
@@ -261,9 +364,8 @@ function createBrowserPanelStore() {
 
   /** The page told us where it is (every navigation inside the proxied origin). */
   function onPageEvent(panelId: string, event: BridgeEvent): void {
-    const found = locate(panelId);
-    if (!found) return;
-    const { panel, desktopId } = found;
+    const panel = pages.get(panelId);
+    if (!panel) return;
     if (event.event === 'telemetry') {
       forwardTelemetry(panel, event);
       return;
@@ -278,25 +380,60 @@ function createBrowserPanelStore() {
       });
       return;
     }
-    if (event.title !== undefined) panel.title = event.title;
+    const change: { url?: string; title?: string } = {};
+    if (event.title !== undefined && event.title !== panel.title) {
+      panel.title = event.title;
+      change.title = event.title;
+    }
     if (event.url) {
       const real = toTargetUrl(event.url, panel.proxyBase, panel.targetOrigin);
       if (real !== panel.url) {
         panel.url = real;
-        persist(desktopId, panel);
+        change.url = real;
       }
     }
     flushSync();
+    if (change.url !== undefined || change.title !== undefined) layout?.update(panelId, change);
   }
 
-  function close(panelId: string): void {
-    const found = locate(panelId);
-    if (!found) return;
-    endWatch(panelId, 'panel-closed');
-    callers.delete(panelId);
-    replace(found.desktopId, panelsFor(found.desktopId).filter((p) => p.id !== panelId));
+  /** Shows the panel as a modal over its desktop, or takes it back to its pane or dock card. */
+  function setModal(panelId: string, on: boolean): void {
+    const panel = pages.get(panelId);
+    if (!panel || panel.modal === on) return;
+    panel.modal = on;
     flushSync();
-    send('desktop:forgetAttachment', { id: panelId });
+  }
+
+  /**
+   * One way to show a panel. Modal leaves the layout as it is (the modal sits over it); the others
+   * end a modal and place the panel through the layout, exactly as a terminal is placed.
+   */
+  function present(panelId: string, as: BrowserPresentation): void {
+    if (as === 'modal') {
+      setModal(panelId, true);
+      return;
+    }
+    setModal(panelId, false);
+    if (as === 'tile') layout?.tile(panelId);
+    else if (as === 'dock') layout?.dock(panelId);
+    else layout?.focus(panelId);
+  }
+
+  /** The user's close (the panel's ✕, an agent's `close`): its process ends, and with it the page. */
+  function close(panelId: string): void {
+    if (layout?.desktopOf(panelId)) layout.remove(panelId);
+    else forget(panelId, 'panel-closed');
+  }
+
+  /**
+   * The panel's process is gone (closed, or its desktop shut down): its page, caller and watch go.
+   * Called by the process store; never removes the process itself.
+   */
+  function forget(panelId: string, reason: 'panel-closed' | 'desktop-closed' = 'panel-closed'): void {
+    endWatch(panelId, reason);
+    callers.delete(panelId);
+    dropPage(panelId);
+    flushSync();
   }
 
   function registerCaller(panelId: string, caller: PageCaller): () => void {
@@ -308,8 +445,7 @@ function createBrowserPanelStore() {
 
   /** The panel a command without a panel id means: the newest one on the active desktop. */
   function defaultPanel(): BrowserPanel | null {
-    const desktop = activeDesktop();
-    const panels = panelsFor(desktop);
+    const panels = panelsFor(layout?.activeDesktop() ?? null);
     return panels.length > 0 ? panels[panels.length - 1] : null;
   }
 
@@ -341,11 +477,12 @@ function createBrowserPanelStore() {
       caller && placement ? placement.reach(url, caller) : { url, forwarded: false, notes: [] };
 
     if (cmd === 'list') {
-      const desktop = activeDesktop();
+      const desktop = layout?.activeDesktop() ?? null;
       return {
-        panels: [...byDesktop.entries()].flatMap(([d, ps]) =>
-          ps.map((p) => ({ ...summarise(p), desktopId: d, active: d === desktop }))
-        )
+        panels: [...pages.values()].flatMap((p) => {
+          const d = layout?.desktopOf(p.id);
+          return d ? [{ ...summarise(p), desktopId: d, active: d === desktop }] : [];
+        })
       };
     }
 
@@ -353,7 +490,7 @@ function createBrowserPanelStore() {
       const url = typeof args.url === 'string' ? args.url : '';
       if (!url) throw new Error('url is required');
       // Beside the terminal that asked, when it is on screen; else the desktop the user is looking at.
-      const desktop = (caller ? placement?.desktopOf(caller) : undefined) ?? activeDesktop();
+      const desktop = (caller ? placement?.desktopOf(caller) : undefined) ?? layout?.activeDesktop() ?? null;
       if (!desktop) throw new Error('No desktop is open to show the panel on');
       const reached = await reach(url);
       // reuse: a panel on that desktop already showing the site takes the page (and reloads it), so a
@@ -382,7 +519,16 @@ function createBrowserPanelStore() {
       return opened(await navigate(panel.id, reached.url), desktop, url, reached, true);
     }
     if (cmd === 'focus') {
+      present(panel.id, 'front');
       return summarise(panel);
+    }
+    if (cmd === 'present') {
+      const as = args.as;
+      if (typeof as !== 'string' || !PRESENTATIONS.includes(as as BrowserPresentation)) {
+        throw new Error(`as must be one of ${PRESENTATIONS.join(', ')}`);
+      }
+      present(panel.id, as as BrowserPresentation);
+      return { ...summarise(panel), panelId: panel.id, presentation: as };
     }
     if (cmd === 'watch') {
       // A daemon's lease (renewed while it watches). `watching` says whether this window was already
@@ -405,19 +551,21 @@ function createBrowserPanelStore() {
 
     if (PANEL_COMMANDS.has(cmd)) throw new Error(`${cmd} is not supported`);
 
+    // Mounted wherever the panel is — a pane, behind another tab, docked — so only a page that has
+    // not loaded has no caller.
     const call = callers.get(panel.id);
-    if (!call) throw new Error('The panel is not showing. Switch to its desktop and try again.');
+    if (!call) throw new Error('The panel is not showing its page yet. Try again in a moment.');
     const timeout = typeof args.timeoutMs === 'number' ? args.timeoutMs + 2_000 : undefined;
     const result = await call(cmd, args, timeout);
     // Page-level answers always say where they came from, so a caller can tell panels apart.
     return result && typeof result === 'object' ? { ...(result as object), panelId: panel.id } : { value: result, panelId: panel.id };
   }
 
-  /** Starts answering `browser:command`. Idempotent; returns the unsubscribe. */
-  function start(getActiveDesktop: () => string | null): () => void {
-    activeDesktop = getActiveDesktop;
+  /** Starts answering `browser:command`, placing panels through `l`. Idempotent; returns the stop. */
+  function start(l: BrowserLayout): () => void {
+    layout = l;
     unsubscribeCommand?.();
-    unsubscribeCommand = on<BrowserCommand>('browser:command', (command) => {
+    const unsubscribe = on<BrowserCommand>('browser:command', (command) => {
       const correlationId = command.correlationId;
       if (!correlationId) return; // an unanswerable command is dropped, never matched on null
       execute(command).then(
@@ -425,34 +573,19 @@ function createBrowserPanelStore() {
         (e) => send('browser:result', { correlationId, ok: false, error: e instanceof Error ? e.message : String(e) })
       );
     });
+    unsubscribeCommand = unsubscribe;
     return () => {
-      unsubscribeCommand?.();
-      unsubscribeCommand = null;
+      unsubscribe();
+      if (unsubscribeCommand === unsubscribe) unsubscribeCommand = null;
     };
   }
 
   /**
-   * Brings back the panels a desktop had. Their address is the whole binding; a page that has
-   * moved on is simply loaded again. A failed lookup (target host gone) leaves no panel but also
-   * forgets nothing — the attachment stays until the user closes a panel they can see.
+   * The desktop's tab went (closed or shut down): the pages of its panels go with it. A closed
+   * desktop keeps its processes on the daemon, and its pages load again when it is reattached.
    */
-  function restore(desktopId: string, attachments: readonly BrowserAttachment[]): void {
-    for (const a of attachments) {
-      if (a.kind !== BROWSER_ATTACHMENT_KIND) continue;
-      const url = a.payload?.url;
-      if (!url || locate(a.id)) continue;
-      void open(desktopId, url, { id: a.id, persist: false }).catch(() => {});
-    }
-  }
-
-  /** The desktop went away; its attachment rows are removed by the layout. */
-  function closeDesktop(desktopId: string): void {
-    for (const p of panelsFor(desktopId)) {
-      endWatch(p.id, 'desktop-closed');
-      callers.delete(p.id);
-    }
-    replace(desktopId, []);
-    flushSync();
+  function closeDesktop(panelIds: readonly string[]): void {
+    for (const id of panelIds) forget(id, 'desktop-closed');
   }
 
   /** Teardown, not closing: a reload must not erase what is persisted. */
@@ -460,12 +593,14 @@ function createBrowserPanelStore() {
     callers.clear();
     watching.clear();
     loadStates.clear();
-    byDesktop = new Map();
+    pages = new Map();
     flushSync();
   }
 
   return {
-    panelsFor, open, navigate, close, onPageEvent, registerCaller, execute, start, setCallerPlacement, restore, closeDesktop, reset
+    get, panelsFor, open, restore, adoptLegacy, navigate, close, forget, setModal, present, onPageEvent, registerCaller,
+    execute, start,
+    setCallerPlacement, closeDesktop, reset
   };
 }
 

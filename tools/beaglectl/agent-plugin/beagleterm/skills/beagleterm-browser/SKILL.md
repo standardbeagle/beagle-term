@@ -68,6 +68,12 @@ newest panel unless you add `--panel <id>`.
 Take a fresh `snapshot` after the page changes; refs from an old one go stale. Prefer refs to CSS
 selectors.
 
+A panel is a tile on its desktop like a terminal: the user can split it, move it to another desktop
+and dock it, and `beaglectl desktop move|dock` take its panel id as they take a terminal's. Every
+verb above keeps working wherever it is, docked included. To show it a particular way:
+
+    beaglectl browser present --panel <id> modal   # a large overlay over the desktop; also tile | dock | front
+
 ## Watch a panel as it runs
 
 `console` and `network` read what already happened. `browser watch` pushes what happens next, one JSON

@@ -39,6 +39,7 @@ import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { identityFromPayload } from '$lib/utils/editor-file';
 import { recordDiagnostic } from '$lib/utils/client-diagnostics';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+import { isViewProcess } from '$lib/types/desktop';
 import type { Execution } from '$lib/types';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type {
@@ -483,6 +484,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
             // (overlay-manager applyAgentRestore) — until then its pane says the chat is not
             // attached. It never takes the foreground here: the foreground is restore's anchor for
             // agent records nobody else can claim, and a chat connects no session to claim them with.
+            // A browser panel is the view of a page: nothing to connect or verify. Its page loads
+            // from the row's command (its address) below; like a chat it never takes the
+            // foreground here, and takes the front back once its page is up.
+            if (p.type === 'browser') {
+              if (p.isForeground) agentFront = p.id;
+              return {
+                id: p.id, sessionId: undefined, type: 'browser' as const,
+                name: p.name, command: p.command ?? '', state: 'running' as const,
+                startedAt: new Date().toISOString()
+              } satisfies DesktopProcess;
+            }
             if (p.type === 'agent') {
               if (p.isForeground) agentFront = p.id;
               return {
@@ -609,6 +621,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const transcriptClaimed = new Set<string>();
 
     const targets = only ? uniqueDesktops.filter((d: any) => d.id === only) : uniqueDesktops;
+    // A browser panel is an address: nothing to verify, nothing that can be "gone". Its page loads
+    // from its process row (the command is its address); a panel the user left in front comes back
+    // in front once its page is up — the rule a chat follows.
+    for (const d of targets) restoreBrowserPages(d.id);
     for (const d of targets) {
       const attachments: DesktopAttachmentWire[] = Array.isArray(d.attachments) ? d.attachments : [];
       if (attachments.length === 0) continue;
@@ -641,8 +657,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           : undefined
       );
 
-      // A browser panel is an address: nothing to verify, nothing that can be "gone".
-      browserPanelStore.restore(d.id, attachments);
+      // Browser rows from before panels were processes: each becomes one, once.
+      browserPanelStore.adoptLegacy(d.id, attachments);
 
       // The pane layout is a binding over process ids: nothing to verify; a pane whose process
       // did not come back is pruned when the layout is read.
@@ -745,8 +761,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
   ): Promise<string | null> {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     const p = desktop?.processes.find((x) => x.id === processId);
-    // An agent process (a chat) has no session to connect; its chat rides its owner's.
-    if (!desktop || !p || p.type === 'agent') return Promise.resolve(null);
+    // An agent process (a chat) or a browser panel has no session to connect; a chat rides its owner's.
+    if (!desktop || !p || isViewProcess(p)) return Promise.resolve(null);
 
     const src = p.source;
     const isRemote = !!(src && src.kind !== 'local' && src.uri);
@@ -1080,8 +1096,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           throughHost(p, () => bringBackDesktopPty(desktop.id, p.id));
           continue;
         }
-        // An agent process has no session of its own; its chat's link is its owner's.
-        if (p.type === 'agent') continue;
+        // An agent process or a browser panel has no session of its own.
+        if (isViewProcess(p)) continue;
         // Shared with an exec retry's rebind for the same process — see rebindProcessOnce.
         throughHost(p, () => rebindProcessOnce(desktop.id, p.id, transcriptClaimed));
       }
@@ -1218,8 +1234,21 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * through {@link connectProcess}; a PTY tile only when its record carries a daemon process to
    * verify or args to spawn — a legacy pre-linkage tile has no session to ask.
    */
+  /** Loads the page of every browser panel process a restored desktop holds. */
+  function restoreBrowserPages(desktopId: string): void {
+    for (const p of ctx.getDesktops().find((x) => x.id === desktopId)?.processes ?? []) {
+      if (p.type !== 'browser') continue;
+      void browserPanelStore.restore(p.id, p.command).then((page) => {
+        const desktop = ctx.getDesktops().find((x) => x.id === desktopId);
+        if (page && agentProcesses.takeRestoredFront(desktopId, p.id, desktop?.foregroundProcessId ?? null)) {
+          flushSync(() => ctx.setForeground(desktopId, p.id));
+        }
+      });
+    }
+  }
+
   function processRestoresAgents(p: DesktopProcess): boolean {
-    if (p.type === 'agent') return false;
+    if (isViewProcess(p)) return false;
     return p.type !== 'pty' || !!p.daemonProcessId || Array.isArray(p.args);
   }
 
