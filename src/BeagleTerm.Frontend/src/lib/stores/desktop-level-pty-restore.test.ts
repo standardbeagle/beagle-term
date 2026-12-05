@@ -93,6 +93,9 @@ function ptyBlocks() {
     .filter((e) => !e.lostSessionId && e.outputs.some((o) => o.type === 'pty'));
 }
 
+import { READONLY_LOST_DETAIL, READONLY_TAG } from '$lib/utils/readonly-terminal';
+import { lostSessionAction } from '$lib/utils/process-resume';
+import { readonlyTerminals } from './readonly-terminals.svelte';
 import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
 import { ptyReattach } from './pty-reattach';
@@ -107,6 +110,8 @@ function restoreDesktopWithPtyTile(linkage: {
   args?: string[];
   /** The directory the tile was started in, as persisted on the row. */
   cwd?: string | null;
+  /** The tags the daemon mirrored onto the row (`beagle:readonly` marks a read-only terminal). */
+  tags?: string[];
 } = {}, attachments: unknown[] = []) {
   emit('desktop:restored', {
     desktops: [{
@@ -138,6 +143,7 @@ describe('desktop-level PTY restore', () => {
     mockCreateSessionManager.mockClear();
     mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-tile' });
     interruptions.reset();
+    readonlyTerminals.reset();
     ptyReattach.reset();
     desktopStore.cleanup();
     desktopStore.initialize();
@@ -428,6 +434,65 @@ describe('desktop-level PTY restore', () => {
 
     expect(sent('desktop:removeProcess')).toContainEqual(expect.objectContaining({ processId: 'tile' }));
     expect(tile()).toBeUndefined();
+  });
+
+  it('a READ-ONLY tile lost to a restart offers no Restart or Resume: its feed ended, and only Dismiss is left', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    // The command a read-only terminal records is its title: running it would start a program named "web".
+    restoreDesktopWithPtyTile({
+      daemonProcessId: 'p-feed', daemonInstanceId: 'daemon-A', sessionKey: 'tile',
+      command: 'web', args: [], tags: ['team:dev', READONLY_TAG]
+    });
+    await settle();
+    expect(tile()?.readonly).toBe(true);
+
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-feed': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } },
+      // Even a resume the host somehow reported for it is not offered.
+      resumable: { 'p-feed': { argv: ['web'], cwd: '/work' } }
+    });
+
+    const entry = interruptions.entryFor('p-feed');
+    expect(interruptions.reasonFor('p-feed')).toBe('daemon-restarted');
+    expect(entry?.restart).toBeUndefined();
+    expect(entry?.resume).toBeUndefined();
+    expect(entry?.restartNeedsCwd).toBeUndefined();
+    expect(entry?.detail).toBe(READONLY_LOST_DETAIL);
+    expect(lostSessionAction(entry && { ...entry, reason: 'daemon-restarted' }, 'p-feed')).toBeNull();
+
+    // The tombstone says what happened to it, where the terminal was.
+    const executions = desktopStore.executionsForDesktop('d1');
+    expect(executions.map((e) => e.lostSessionId)).toEqual(['p-feed']);
+    expect(JSON.stringify(executions[0])).toContain('feed ended with the daemon restart');
+    expect(sent('process:spawn')).toHaveLength(0);
+
+    // Dismiss retires the tile, as for any casualty.
+    desktopStore.dismissLostSession('p-feed');
+    expect(sent('desktop:removeProcess')).toContainEqual(expect.objectContaining({ processId: 'tile' }));
+    expect(tile()).toBeUndefined();
+  });
+
+  it('a tile whose row has no read-only tag keeps its Restart', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile', tags: ['team:dev'] });
+    await settle();
+    expect(tile()?.readonly).toBeUndefined();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-htop': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
+    expect(interruptions.entryFor('p-htop')?.restart).toBeDefined();
+  });
+
+  it('a live read-only tile is marked read-only as it reattaches', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-A' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-feed', daemonInstanceId: 'daemon-A', sessionKey: 'tile', command: 'web', args: [], tags: [READONLY_TAG] });
+    await settle();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A', processes: [{ id: 'p-feed', state: 'running' }]
+    });
+    expect(readonlyTerminals.stateOf('p-feed')).toBe('live');
   });
 
   it('keeps a legacy record with no daemon linkage as an inert detached tile', async () => {

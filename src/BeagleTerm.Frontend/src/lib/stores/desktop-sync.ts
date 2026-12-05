@@ -35,6 +35,7 @@ import { attentionStore } from './attention.svelte';
 import { centerFocus } from './center-focus.svelte';
 import { applyWindowCommand } from './window-commands';
 import { sessionManagerStore } from './session-manager.svelte';
+import { readonlyTerminals } from './readonly-terminals.svelte';
 import { unplacedStore } from './unplaced.svelte';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 
@@ -104,6 +105,8 @@ export interface PlaceRequested extends Resolved {
   command?: string;
   args?: string[];
   title?: string | null;
+  /** Always true today: only read-only terminals are placed this way (process.createReadonly). */
+  readonly?: boolean;
 }
 
 /** What desktop-sync needs from the rest of the app — the stores by default, fakes in tests. */
@@ -358,9 +361,10 @@ export function startDesktopSync(): () => void {
         : undefined;
       const shown = desktopStore.adoptTerminal(desktopId, {
         processId: r.process!, sessionManagerId: r.sessionManagerId, command: r.command,
-        args: r.args ?? [], title: r.title ?? null
+        args: r.args ?? [], title: r.title ?? null, ...(r.readonly ? { readonly: true } : {})
       }, source);
       if (!shown) return `could not show ${r.process}`;
+      if (r.readonly) readonlyTerminals.note(r.process!);
       unplacedStore.forget(r.process!);
       return undefined;
     }

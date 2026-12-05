@@ -36,6 +36,15 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>What a read-only terminal's listing calls its program when no title is given.</summary>
     internal const string ReadonlyCommand = "readonly";
 
+    /// <summary>
+    /// The tag every read-only terminal carries, set by the daemon and refused from clients
+    /// (<see cref="IsReservedTag"/>). It is how a read-only terminal is still known as one after the
+    /// daemon that fed it is gone: tags are mirrored onto the desktop row bound to the process, and the
+    /// row outlives the daemon, so restore can tell a tombstoned read-only tile from one it could
+    /// restart (there is nothing to re-run, and its feeder owns it).
+    /// </summary>
+    internal const string ReadonlyTag = "beagle:readonly";
+
     /// <summary>Who created a read-only terminal, and what its end does.</summary>
     private sealed record Feeder(string ClientId, string? ProcessId, bool CloseOnEnd);
 
@@ -138,7 +147,7 @@ internal sealed partial class ProcessRpcHandler
         _panes.Bind(managed.Id, pane, window: pane, title: title);
         _feeders[managed.Id] = new Feeder(client.Id, CallerIdentity.Of(client, request).ProcessId, onEnd == "close");
         _processIndex.TryAdd(managed.Id, managed);
-        SetInitialTags(managed.Id, tags);
+        SetInitialTags(managed.Id, [ReadonlyTag, .. tags.Take(MaxTags - 1)]);
         WireIndexed(managed);
         // Nobody holds it yet: the creator feeds, it does not read. A window that shows it attaches, and
         // the bytes fed meanwhile are on the screen it paints.

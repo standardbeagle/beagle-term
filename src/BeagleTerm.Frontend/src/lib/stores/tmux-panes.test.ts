@@ -406,6 +406,14 @@ describe('tmux panes: adopt (the dock\'s Unplaced section)', () => {
     expect(ctx.setForeground).toHaveBeenLastCalledWith('d1', 't');
   });
 
+  it('a read-only terminal\'s tile says so, so a restart casualty of it never offers to run it again', () => {
+    const { panes, find } = setup([desktop('d1', [proc('lead', { type: 'pty' })])]);
+    expect(panes.adopt('d1', pane('d-web', { title: 'web', command: 'web', args: [], readonly: true }))).toBe(true);
+    expect(find('d1').processes.find((p) => p.id === 'tile-1')).toMatchObject({ daemonProcessId: 'd-web', readonly: true });
+    expect(panes.adopt('d1', pane('d-top', { command: 'top' }))).toBe(true);
+    expect(find('d1').processes.find((p) => p.daemonProcessId === 'd-top')?.readonly).toBeUndefined();
+  });
+
   it('refuses a terminal with no session manager to attach through', () => {
     const { panes, find } = setup([desktop('d1', [proc('lead')])]);
     expect(panes.adopt('d1', pane('d-y', { sessionManagerId: undefined }))).toBe(false);

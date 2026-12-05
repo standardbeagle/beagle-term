@@ -420,6 +420,91 @@ public sealed class ReadonlyTerminalTests : IDisposable
         Assert.False(shell.IsReadOnly);
     }
 
+    // ---- known after a restart: the daemon's reserved tag ----------------------------------------------
+
+    [Fact]
+    public async Task EveryReadonlyTerminal_CarriesTheReservedTag_WhichNoClientMaySetOrRemove()
+    {
+        var feeder = Connect();
+        var id = await CreateAsync(feeder, new { tags = new[] { "team:dev" } });
+        Assert.Equal(new[] { ProcessRpcHandler.ReadonlyTag, "team:dev" }, _handler.TagsOf(id));
+
+        // The tag is the daemon's statement; a client can neither take it off nor put it on.
+        var other = Connect();
+        Assert.Equal("bad-tags", Reason(await CallAsync(other, "process.tag", new { processId = id, remove = new[] { ProcessRpcHandler.ReadonlyTag } })));
+        Assert.Equal("bad-tags", Reason(await CallAsync(feeder, "process.createReadonly",
+            new { sessionManagerId = "sm-cli", tags = new[] { ProcessRpcHandler.ReadonlyTag } })));
+
+        // `clear` takes the client's tags and leaves the daemon's.
+        var cleared = await CallAsync(other, "process.tag", new { processId = id, clear = true, add = new[] { "role:web" } });
+        Assert.Equal(new[] { ProcessRpcHandler.ReadonlyTag, "role:web" },
+            cleared.GetProperty("result").GetProperty("tags").EnumerateArray().Select(t => t.GetString()).ToArray());
+
+        // A desktop row bound to it gives back what it recorded, and the reserved tag stays.
+        _handler.AdoptRecordedTags(id, ["team:dev"]);
+        Assert.Contains(ProcessRpcHandler.ReadonlyTag, _handler.TagsOf(id));
+    }
+
+    [Fact]
+    public async Task ARowOnceBoundToAReadonlyTerminal_NeverMarksARealOne()
+    {
+        var model = new ProcessModel
+        {
+            Id = "shell-" + Guid.NewGuid().ToString("N")[..8], SessionManagerId = "sm", Kind = ProcessKind.Pty,
+            Command = "sh", Name = "sh", StartedAt = DateTime.UtcNow, Cols = 40, Rows = 6,
+        };
+        var shell = new ManagedProcess(model, new QuietPty(), onExited: null, hasScreen: true);
+        lock (_made) _made.Add(shell);
+        _handler.SeedProcessForTest(shell);
+        var c = Connect();
+        Assert.Equal("bad-tags", Reason(await CallAsync(c, "process.tag", new { processId = shell.Id, add = new[] { ProcessRpcHandler.ReadonlyTag } })));
+
+        // A restart's new process bound to the row a read-only terminal left: the row's other tags come back, that one never.
+        _handler.AdoptRecordedTags(shell.Id, [ProcessRpcHandler.ReadonlyTag, "team:dev"]);
+        Assert.Equal(new[] { "team:dev" }, _handler.TagsOf(shell.Id));
+        await Task.CompletedTask;
+    }
+
+    // ---- the window is told -------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task TheWindowHearsItIsReadonly_BeforeItDrawsAnything_AndThenThatItsFeedEnded()
+    {
+        var window = Connect();
+        Assert.True(window.Client.TryDeclareWindow());
+        var feeder = Connect();
+        var id = await CreateAsync(feeder);
+        using var publisher = new ActivityPublisher(_handler, TimeSpan.FromHours(1));
+
+        publisher.Poll(DateTime.UtcNow);
+        var first = await ActivityForAsync(window, id, 1);
+        Assert.True(first.GetProperty("readonly").GetBoolean());
+        Assert.False(first.TryGetProperty("ended", out var e0) && e0.ValueKind == JsonValueKind.True);
+
+        _handler.CleanupClient(feeder.Client.Id);
+        publisher.Poll(DateTime.UtcNow);
+        var second = await ActivityForAsync(window, id, 2);
+        Assert.True(second.GetProperty("readonly").GetBoolean());
+        Assert.True(second.GetProperty("ended").GetBoolean());
+        Assert.Equal(ManagedProcess.FeedEndedEvidence, second.GetProperty("evidence").GetString());
+    }
+
+    /// <summary>The <paramref name="nth"/> <c>process.activity</c> the client heard about <paramref name="id"/>.</summary>
+    private static async Task<JsonElement> ActivityForAsync(Conn c, string id, int nth)
+    {
+        var deadline = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
+        while (true)
+        {
+            var heard = c.Lines().Select(l => JsonDocument.Parse(l).RootElement)
+                .Where(r => r.TryGetProperty("method", out var m) && m.GetString() == "process.activity")
+                .Select(r => r.GetProperty("params"))
+                .Where(p => p.GetProperty("processId").GetString() == id).ToList();
+            if (heard.Count >= nth) return heard[nth - 1];
+            if (Environment.TickCount64 > deadline) throw new Xunit.Sdk.XunitException($"heard {heard.Count} process.activity for {id}, wanted {nth}");
+            await Task.Delay(10);
+        }
+    }
+
     private sealed class QuietPty : Porta.Pty.IPtyConnection
     {
         public Stream ReaderStream { get; } = new MemoryStream();

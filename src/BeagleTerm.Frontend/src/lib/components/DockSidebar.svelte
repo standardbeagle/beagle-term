@@ -40,6 +40,8 @@
   import { processTitle } from '$lib/stores/process-title';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import StateRing from './StateRing.svelte';
+  import { readonlyTerminals } from '$lib/stores/readonly-terminals.svelte';
+  import { FEED_ENDED_EVIDENCE } from '$lib/utils/readonly-terminal';
   import { unplacedStore, unplacedLabel, type UnplacedHost, type UnplacedProcess } from '$lib/stores/unplaced.svelte';
   import { fleetLeaseStore, fleetHolderLabel, fleetAge, leaseReleaseQuestion, type FleetLease } from '$lib/stores/fleet-leases.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -148,8 +150,9 @@
       ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
     const shown = desktopStore.adoptTerminal(desktop.id, {
       processId: p.processId, sessionManagerId: p.sessionManagerId, command: p.command,
-      args: p.args ?? [], title: p.title ?? null
+      args: p.args ?? [], title: p.title ?? null, ...(p.readonly ? { readonly: true } : {})
     }, source);
+    if (shown && p.readonly) readonlyTerminals.note(p.processId, p.evidence === FEED_ENDED_EVIDENCE);
     if (shown) unplacedStore.forget(p.processId);
   }
 

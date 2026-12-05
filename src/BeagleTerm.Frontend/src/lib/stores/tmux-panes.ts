@@ -42,6 +42,8 @@ export interface TmuxPaneWire {
   args?: string[];
   cwd?: string | null;
   title?: string | null;
+  /** The daemon says it is a read-only terminal (process.createReadonly). */
+  readonly?: boolean;
 }
 
 /** How split-window placed the pane: -h/-v, -b, -p/-l (as a share of the target), -f. */
@@ -203,6 +205,7 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
       daemonInstanceId: deps.daemonInstanceOf(sessionManagerId),
       sessionKey: owner ? (owner.sessionKey ?? owner.id) : undefined,
       ...(pane.cwd ? { startCwd: pane.cwd } : {}),
+      ...(pane.readonly ? { readonly: true } : {}),
       // On the leader's host: a teammate of a WSL or SSH terminal is a WSL or SSH tile.
       ...(owner?.source ? { source: { ...owner.source } } : {})
     };

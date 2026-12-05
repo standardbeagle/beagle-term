@@ -85,6 +85,9 @@ but nothing can type into it: input from anyone, the window included, is refused
   With `--close-on-eof` it exits instead, once everything piped in is on its screen.
 - Only the command that created it can feed it. A fast producer is slowed to the speed the terminal
   draws, never buffered without bound. A process token in the stream is masked like any terminal's.
+- It carries the tag `beagle:readonly`, which only the daemon sets (`beaglectl tag` cannot add or remove
+  it). A daemon restart ends the feed; the window then shows "feed ended with the daemon restart" with
+  Dismiss only - nothing re-runs it, so stream again to get a new terminal.
 - Programs that hold a connection to the daemon can do the same over JSON-RPC:
   `process.createReadonly`, then `process.feed {processId, data: <base64>, eof?}` - send each chunk
   after the previous reply (docs/features/readonly-terminals.md).

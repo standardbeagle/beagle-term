@@ -24,8 +24,27 @@ instead of a PTY. The fed bytes go through the same `PtyOutputPump` as any progr
 
 Nothing can write to it. `TerminalInputWriter` refuses every input with `read-only` before any policy
 check — the user's window, `term send`, `msg send --typed`, tmux `send-keys`, the mailbox ping — and the
-connection's input stream refuses as a backstop. Window keystrokes are notifications, so they are dropped
-silently; a `process.input` request is answered `read-only`.
+connection's input stream refuses as a backstop. A `process.input` request is answered `read-only`.
+
+## In the window
+
+`process:activity` carries `readonly: true` (and `ended: true` once the feed has ended) for these
+terminals — announced before the terminal draws anything — and the placement and Unplaced rows carry
+`readonly` too. The window keeps that word in `readonly-terminals.svelte.ts` and:
+
+- marks the block's header `read-only`, or `feed ended` once the feeder is done;
+- draws the cursor as a still underline that vanishes when unfocused;
+- sends nothing at all from the terminal (keys, pastes, xterm's own replies to queries in the feed), and
+  answers a key the user typed with one brief hint on the block ("input is not sent anywhere") — one per
+  terminal while keys keep coming, never a toast per key.
+
+## Known after a restart: the reserved tag
+
+Every read-only terminal carries the tag `beagle:readonly`, set by the daemon and refused from every client
+(`process.tag` cannot add or remove it, `clear` leaves it, `process.spawn`/`createReadonly` cannot pass it).
+Tags are mirrored onto the desktop row bound to the process, and the row outlives the daemon, so restore
+knows a tombstoned tile was read-only after the daemon that fed it is gone. A row's recorded copy is never
+inherited by a real process bound to it later (`AdoptRecordedTags`).
 
 ## Wire
 
@@ -87,8 +106,11 @@ When the creating connection goes away, or a feed carries `eof`, the feed ends:
 
 ## Limits
 
-- It lives in the daemon's memory. A daemon restart loses it, and a desktop that showed it gets the usual
-  restart tombstone; its Restart button would try to run the recorded command (`readonly` or the title),
-  which is not a program.
-- The window does not mark the tile read-only; typing into it simply does nothing.
+- It lives in the daemon's memory. A daemon restart loses it. A desktop that showed it gets a tombstone
+  saying the feed ended with the daemon restart, with Dismiss and no Restart or Resume: there is nothing
+  to re-run (its recorded command is its title), and its feeder owns it — a feeder that streams again
+  makes a new terminal.
+- The reserved tag reaches a desktop row through the daemon that owns both. A read-only terminal on one
+  host shown on a desktop another host owns is marked live, but its row carries no tag, so after a restart
+  it would offer Restart like any tile.
 - No MCP tool: an agent has no byte stream to pipe through a tool call. It can run the CLI from its shell.

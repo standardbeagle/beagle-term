@@ -14,6 +14,8 @@
   import { checksStore } from '$lib/stores/checks.svelte';
   import { countsLabel } from '$lib/utils/checks';
   import { openChecksPanel } from '$lib/utils/checks-open';
+  import { readonlyTerminals } from '$lib/stores/readonly-terminals.svelte';
+  import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
 
   let copyLabel = $state('Copy');
 
@@ -90,6 +92,17 @@
     if (!host && !cwd && !title) return null;
     return { host, cwd, rawCwd, title };
   });
+
+  /**
+   * A read-only terminal (docs/features/readonly-terminals.md) says so in its header — `read-only`,
+   * or `feed ended` once its feeder is done — and a refused key shows one brief hint here.
+   */
+  const ptyProcessId = $derived.by(() => {
+    const pty = execution.outputs.find(o => o.type === 'pty');
+    return liveSessionId ?? (pty && pty.type === 'pty' ? pty.attachSessionId : undefined);
+  });
+  const readonlyState = $derived(readonlyTerminals.stateOf(ptyProcessId));
+  const readonlyHint = $derived(readonlyTerminals.hinting(ptyProcessId));
 
   const showNoOutput = $derived(
     !!execution.endTime && execution.outputs.length === 0 && !execution.backgrounded && !execution.dismissed
@@ -179,6 +192,19 @@
         data-testid="recovered-execution"
         title="Recovered from the previous session daemon's transcript — this ran before the daemon restarted"
       >recovered</span>
+    {/if}
+    {#if readonlyState}
+      <span
+        class="badge readonly"
+        data-testid="readonly-badge"
+        data-state={readonlyState}
+        title={readonlyState === 'ended'
+          ? 'Read-only terminal whose feed has ended: its last screen is kept. Close it when you are done.'
+          : 'Read-only terminal: a program streams into it, and nothing you type is sent'}
+      >{readonlyState === 'ended' ? FEED_ENDED_LABEL : READONLY_LABEL}</span>
+    {/if}
+    {#if readonlyHint}
+      <span class="readonly-hint" role="status" data-testid="readonly-hint">{READONLY_KEY_HINT}</span>
     {/if}
     {#if ptyContext}
       <span class="pty-context" data-testid="pty-context">
@@ -477,6 +503,24 @@
     border: 1px dashed var(--fg-muted);
     border-radius: 3px;
     letter-spacing: 0.02em;
+  }
+
+  .badge.readonly {
+    color: var(--fg-muted);
+    font-size: 0.75em;
+    padding: 0 0.4em;
+    border: 1px solid var(--fg-muted);
+    border-radius: 3px;
+    letter-spacing: 0.02em;
+  }
+
+  .badge.readonly[data-state='ended'] {
+    border-style: dashed;
+  }
+
+  .readonly-hint {
+    font-size: 0.75em;
+    color: var(--intent-warning, #b58900);
   }
 
   .execution-block.recovered {

@@ -20,6 +20,8 @@ export interface UnplacedProcess {
   startedAt: string;
   lastOutputAt?: string | null;
   title?: string | null;
+  /** A read-only terminal (process.createReadonly): its feeder streams into it; nobody types. */
+  readonly?: boolean;
 }
 
 /**
