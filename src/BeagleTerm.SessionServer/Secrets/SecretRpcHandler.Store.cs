@@ -35,7 +35,8 @@ internal sealed partial class SecretRpcHandler
     private readonly ConcurrentDictionary<string, ServerClient>? _clients;
     private readonly ConcurrentDictionary<string, PendingStore> _pendingStores = new(StringComparer.Ordinal);
 
-    private sealed record StoreItem(string Name, string Value, string? EnvName, string? Description, string? Delivery,
+    /// <param name="Aliases">Normalised, the legacy <c>envName</c> folded in (<see cref="SecretVariables"/>).</param>
+    private sealed record StoreItem(string Name, string Value, IReadOnlyList<string> Aliases, string? Description, string? Delivery,
         IReadOnlyList<string>? Scopes);
 
     private sealed class PendingStore(IReadOnlyList<StoreItem> items, bool replace, string callerId)
@@ -80,7 +81,7 @@ internal sealed partial class SecretRpcHandler
             {
                 // All or nothing: a refusal on the third item must not leave the first two stored
                 // behind an error that says nothing was.
-                vault.PutAll(items.Select(i => new SecretVault.PutItem(i.Name, i.Value, i.EnvName, i.Description,
+                vault.PutAll(items.Select(i => new SecretVault.PutItem(i.Name, i.Value, i.Aliases, i.Description,
                     i.Delivery, i.Scopes)).ToList());
             }
             catch (ArgumentException ex)
@@ -113,7 +114,7 @@ internal sealed partial class SecretRpcHandler
             {
                 storeId = id,
                 replace,
-                secrets = items.Select(i => new { name = i.Name, envName = i.EnvName ?? i.Name, description = i.Description,
+                secrets = items.Select(i => new { name = i.Name, aliases = i.Aliases, description = i.Description,
                     delivery = i.Delivery, scopes = i.Scopes }),
             });
             var delivered = 0;
@@ -206,7 +207,9 @@ internal sealed partial class SecretRpcHandler
         await client.ReplyAsync(request, new
         {
             replace = pending.Replace,
-            secrets = pending.Items.Select(i => new { name = i.Name, value = i.Value, envName = i.EnvName, description = i.Description,
+            // `envName` for a GUI from before aliases, which relays only that.
+            secrets = pending.Items.Select(i => new { name = i.Name, value = i.Value, aliases = i.Aliases,
+                envName = i.Aliases.Count > 0 ? i.Aliases[0] : null, description = i.Description,
                 delivery = i.Delivery, scopes = i.Scopes }),
         }, ct);
     }
@@ -277,6 +280,20 @@ internal sealed partial class SecretRpcHandler
                 problem = $"{name}: envName must be a valid environment variable name";
                 return null;
             }
+            // `aliases`, plus an older beaglectl's single `envName` (`--env VAR`).
+            IReadOnlyList<string> aliases;
+            try
+            {
+                var given = el.TryGetProperty("aliases", out var al) && al.ValueKind == JsonValueKind.Array
+                    ? al.EnumerateArray().Select(a => a.ValueKind == JsonValueKind.String ? a.GetString() : null).ToList()
+                    : [];
+                aliases = SecretVariables.Normalize(name!, [.. given, .. SecretVariables.FromLegacyEnvName(name!, envName)]);
+            }
+            catch (ArgumentException ex)
+            {
+                problem = $"{name}: {ex.Message}";
+                return null;
+            }
             var description = Str("description");
             if (description is { Length: > SecretRules.MaxDescriptionChars })
             {
@@ -293,7 +310,7 @@ internal sealed partial class SecretRpcHandler
                     return null;
                 }
             }
-            items.Add(new StoreItem(name!, value!, envName, description, Str("delivery"), scopes));
+            items.Add(new StoreItem(name!, value!, aliases, description, Str("delivery"), scopes));
         }
         return items;
     }

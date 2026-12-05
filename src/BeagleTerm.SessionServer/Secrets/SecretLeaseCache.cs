@@ -26,6 +26,8 @@ internal sealed class SecretLeaseCache
     private readonly TimeProvider _time;
     private Dictionary<string, SecretLease> _leases = new(StringComparer.Ordinal);
     private RedactionSet _redaction = RedactionSet.Empty;
+    private IReadOnlyDictionary<string, SecretLease> _byVariable = new Dictionary<string, SecretLease>(StringComparer.Ordinal);
+    private IReadOnlyList<SecretVariableConflict> _conflicts = [];
     private long _version;
 
     public SecretLeaseCache(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
@@ -83,8 +85,9 @@ internal sealed class SecretLeaseCache
     }
 
     /// <summary>
-    /// What a new terminal on this host starts with: every unexpired <c>auto</c> secret, by its
-    /// environment name.
+    /// What a new terminal on this host starts with: every unexpired <c>auto</c> secret, under its name
+    /// and each of its aliases. A variable two held secrets set is in it under neither — never a pick —
+    /// and is in <see cref="Conflicts"/> (and the daemon log) instead.
     /// </summary>
     public IReadOnlyDictionary<string, string> AutoEnvironment()
     {
@@ -92,29 +95,68 @@ internal sealed class SecretLeaseCache
         {
             PruneLocked();
             var env = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var lease in _leases.Values)
-                if (lease.Delivery == SecretDelivery.Auto) env[lease.EnvName] = lease.Value;
+            foreach (var (variable, lease) in _byVariable)
+                if (lease.Delivery == SecretDelivery.Auto) env[variable] = lease.Value;
             return env;
         }
     }
 
-    /// <summary>What is held, for <c>secret.status</c>: names and expiry, never values.</summary>
+    /// <summary>The variables two held secrets would both set (<see cref="SecretVariables"/>): names only.</summary>
+    public IReadOnlyList<SecretVariableConflict> Conflicts
+    {
+        get
+        {
+            lock (_gate)
+            {
+                PruneLocked();
+                return _conflicts;
+            }
+        }
+    }
+
+    /// <summary>The variables <paramref name="lease"/> is set as on this host now: its own, less any contested one.</summary>
+    public IReadOnlyList<string> DeliveredVariables(SecretLease lease)
+    {
+        lock (_gate)
+        {
+            PruneLocked();
+            return lease.Variables.Where(v => _byVariable.TryGetValue(v, out var owner) && owner.Name == lease.Name).ToList();
+        }
+    }
+
     /// <summary>
-    /// The held leases for <paramref name="names"/>, each matched by secret name or else by the
-    /// variable it is set as, and the names nothing held matches. One lookup for every caller that
-    /// resolves names (<c>secret.resolve</c>, <c>process.spawn {secrets}</c>).
+    /// The held leases for <paramref name="names"/>, each matched by secret name or else by an alias
+    /// (<see cref="SecretVariables.Find"/>), the names nothing held matches, and the conflicts: an alias two
+    /// held secrets share, or two of the found secrets that would set the same variable. One lookup for
+    /// every caller that resolves names (<c>secret.resolve</c>, <c>process.spawn {secrets}</c>); a caller
+    /// that delivers must refuse when <c>Conflicts</c> is not empty.
     /// </summary>
-    public (IReadOnlyList<SecretLease> Found, IReadOnlyList<string> Missing) Resolve(IEnumerable<string> names)
+    public (IReadOnlyList<SecretLease> Found, IReadOnlyList<string> Missing, IReadOnlyList<SecretVariableConflict> Conflicts)
+        Resolve(IEnumerable<string> names)
     {
         var held = Snapshot();
         var found = new List<SecretLease>();
         var missing = new List<string>();
+        var conflicts = new List<SecretVariableConflict>();
         foreach (var name in names.Distinct(StringComparer.Ordinal))
         {
-            var lease = held.FirstOrDefault(l => l.Name == name) ?? held.FirstOrDefault(l => l.EnvName == name);
-            if (lease is null) missing.Add(name); else found.Add(lease);
+            var (lease, conflict) = SecretVariables.Find(held, name);
+            if (conflict is not null) conflicts.Add(conflict);
+            else if (lease is null) missing.Add(name);
+            else if (!found.Contains(lease)) found.Add(lease);
         }
-        return (found, missing);
+        conflicts.AddRange(SecretVariables.Conflicts(found.Select(l => (l.Name, l.Variables))));
+        return (found, missing, conflicts);
+    }
+
+    /// <summary>Every held lease, and the conflicts among them — what <c>secret.resolve</c> with no names delivers.</summary>
+    public (IReadOnlyList<SecretLease> Found, IReadOnlyList<SecretVariableConflict> Conflicts) ResolveAll()
+    {
+        lock (_gate)
+        {
+            PruneLocked();
+            return (_leases.Values.OrderBy(l => l.Name, StringComparer.Ordinal).ToList(), _conflicts);
+        }
     }
 
     /// <summary>
@@ -153,6 +195,12 @@ internal sealed class SecretLeaseCache
         if (force)
         {
             _redaction = RedactionSet.From(_leases.Values);
+            var (byVariable, conflicts) = SecretVariables.Plan(_leases.Values);
+            _byVariable = byVariable;
+            // Said once per change of the held set, not per terminal: names and the variable, no value.
+            foreach (var c in conflicts.Where(c => !_conflicts.Contains(c)))
+                ServerLog.Log($"[secrets] {c.Secret} and {c.Other} both set {c.Variable}; it is set as neither");
+            _conflicts = conflicts;
             _version++;
         }
     }

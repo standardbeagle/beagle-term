@@ -160,7 +160,7 @@ describe('Settings → Secrets on the collection editor', () => {
   });
 
   it('flags a bad name as you type and a duplicate before sending', async () => {
-    h.vault = [{ name: 'TAKEN', envName: 'TAKEN', delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
+    h.vault = [{ name: 'TAKEN', aliases: [], delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
     await openSecrets();
     button('+ Add secret').click();
     await settle();
@@ -206,7 +206,7 @@ describe('Settings → Secrets on the collection editor', () => {
   });
 
   it('edits in place: name fixed, value kept unless replaced, Save only once something changed', async () => {
-    h.vault = [{ name: 'DEV_KEY', envName: 'DEV_KEY', delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
+    h.vault = [{ name: 'DEV_KEY', aliases: [], delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
     await openSecrets();
     button('Edit').click();
     await settle();
@@ -226,7 +226,7 @@ describe('Settings → Secrets on the collection editor', () => {
 
   it('leads an edit with the hidden stored value and a primary Replace value that focuses the new field', async () => {
     const threeDaysAgo = new Date(Date.now() - 3 * 86_400_000 - 60_000).toISOString();
-    h.vault = [{ name: 'DEV_KEY', envName: 'DEV_KEY', delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true, createdAt: threeDaysAgo, updatedAt: threeDaysAgo }];
+    h.vault = [{ name: 'DEV_KEY', aliases: [], delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true, createdAt: threeDaysAgo, updatedAt: threeDaysAgo }];
     await openSecrets();
     button('Edit').click();
     await settle();
@@ -252,7 +252,7 @@ describe('Settings → Secrets on the collection editor', () => {
   });
 
   it('Keep current value hides the field, puts focus back on Replace value, and sends no value', async () => {
-    h.vault = [{ name: 'DEV_KEY', envName: 'DEV_KEY', delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
+    h.vault = [{ name: 'DEV_KEY', aliases: [], delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
     await openSecrets();
     button('Edit').click();
     await settle();
@@ -276,8 +276,55 @@ describe('Settings → Secrets on the collection editor', () => {
     expect(h.calls.some((c) => c.method === 'secret:put')).toBe(false);
   });
 
+  it('edits aliases as chips: Enter adds, × removes, typed text is kept on save, and they go out as a list', async () => {
+    h.vault = [{ name: 'ANTHROPIC_API_KEY', aliases: ['OLD_NAME'], delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
+    await openSecrets();
+    expect(host.textContent).toContain('OLD_NAME');
+    button('Edit').click();
+    await settle();
+    expect(byText('label', /^Variable name/)).toBeUndefined();
+    expect(host.textContent).toContain('Also set as these environment variables, for projects that expect a different name.');
+    const box = field('Aliases');
+    type(box, 'CLAUDE_API_KEY');
+    key(box, 'Enter');
+    await settle();
+    expect(q('[aria-label="Remove alias CLAUDE_API_KEY"]')).not.toBeNull();
+    expect(box.value).toBe('');
+    // Enter adds the alias; it does not submit the editor.
+    expect(h.calls.some((c) => c.method === 'secret:update')).toBe(false);
+
+    q<HTMLButtonElement>('[aria-label="Remove alias OLD_NAME"]')!.click();
+    await settle();
+    expect(q('[aria-label="Remove alias OLD_NAME"]')).toBeNull();
+
+    // Typed but not yet added when Save is pressed: kept, not dropped.
+    type(field('Aliases'), 'ANTHROPIC_KEY');
+    await settle();
+    button('Save changes').click();
+    await settle();
+    const update = h.calls.find((c) => c.method === 'secret:update');
+    expect(update?.payload).toMatchObject({ name: 'ANTHROPIC_API_KEY', aliases: ['CLAUDE_API_KEY', 'ANTHROPIC_KEY'] });
+    expect(update?.payload).not.toHaveProperty('envName');
+  });
+
+  it('flags an alias that is not a variable name before sending', async () => {
+    await openSecrets();
+    button('+ Add secret').click();
+    await settle();
+    type(field('Name'), 'K_NAME');
+    type(field('Value'), 'sk-test-1234567890');
+    const box = field('Aliases');
+    type(box, '1BAD');
+    key(box, 'Enter');
+    await settle();
+    button('Add secret').click();
+    await settle();
+    expect(host.textContent).toContain('Not a valid environment variable name: 1BAD.');
+    expect(h.calls.some((c) => c.method === 'secret:put')).toBe(false);
+  });
+
   it('asks before deleting, with focus on Keep, then deletes', async () => {
-    h.vault = [{ name: 'DEV_KEY', envName: 'DEV_KEY', delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
+    h.vault = [{ name: 'DEV_KEY', aliases: [], delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
     await openSecrets();
     button('Delete').click();
     await settle();

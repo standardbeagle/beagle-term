@@ -69,11 +69,11 @@ public sealed class SecretVaultTests : IDisposable
     {
         var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-11-01T00:00:00Z"));
         var vault = Open(time);
-        vault.Put("TOKEN", Canary, envName: "MY_TOKEN", scopes: ["hosts:*"]);
+        vault.Put("TOKEN", Canary, aliases: ["MY_TOKEN"], scopes: ["hosts:*"]);
         time.Advance(TimeSpan.FromDays(1));
         var rotated = vault.Put("TOKEN", "rotated-value-abcdef");
 
-        Assert.Equal("MY_TOKEN", rotated.EnvName);
+        Assert.Equal(["MY_TOKEN"], rotated.Aliases);
         Assert.Equal(["hosts:*"], rotated.Scopes);
         Assert.Equal(time.GetUtcNow(), rotated.RotatedAt);
         Assert.Equal("rotated-value-abcdef", Assert.Single(vault.LeasesFor("h", DateTimeOffset.MaxValue)).Value);
@@ -166,7 +166,7 @@ public sealed class SecretLeaseCacheTests
         var cache = new SecretLeaseCache();
         var (v0, _) = cache.VersionedSnapshot();
         Assert.Equal(v0, cache.VersionedSnapshot().Version);
-        cache.Lease([new SecretLease("K", "K", "value-dddddddd", SecretDelivery.Auto, DateTimeOffset.UtcNow.AddHours(1))], replace: true);
+        cache.Lease([new SecretLease("K", [], "value-dddddddd", SecretDelivery.Auto, DateTimeOffset.UtcNow.AddHours(1))], replace: true);
         var (v1, held) = cache.VersionedSnapshot();
         Assert.NotEqual(v0, v1);
         Assert.Equal("value-dddddddd", Assert.Single(held).Value);
@@ -179,28 +179,29 @@ public sealed class SecretLeaseCacheTests
     public void PtyEnvironment_GivesAPipesProcessNoAutoSecrets()
     {
         var cache = new SecretLeaseCache();
-        cache.Lease([new SecretLease("DEV_KEY", "DEV_KEY", "value-cccccccc", SecretDelivery.Auto, DateTimeOffset.UtcNow.AddHours(1))], replace: true);
+        cache.Lease([new SecretLease("DEV_KEY", [], "value-cccccccc", SecretDelivery.Auto, DateTimeOffset.UtcNow.AddHours(1))], replace: true);
         var parent = new System.Collections.Hashtable();
         Assert.Equal("value-cccccccc", PtyEnvironment.Build(80, 24, parent: parent, secrets: cache)["DEV_KEY"]);
         Assert.False(PtyEnvironment.Build(80, 24, parent: parent, secrets: cache, autoSecrets: false).ContainsKey("DEV_KEY"));
     }
 
     [Fact]
-    public void Resolve_MatchesByNameThenVariable_AndListsTheRest()
+    public void Resolve_MatchesByNameThenAlias_AndListsTheRest()
     {
         var cache = new SecretLeaseCache();
         cache.Lease([
-            new SecretLease("DEV_KEY", "OPENAI_API_KEY", "value-aaaaaaaa", SecretDelivery.OnRequest, DateTimeOffset.UtcNow.AddHours(1)),
-            new SecretLease("OPENAI_API_KEY", "OTHER_VAR", "value-bbbbbbbb", SecretDelivery.Auto, DateTimeOffset.UtcNow.AddHours(1)),
+            new SecretLease("DEV_KEY", ["OPENAI_API_KEY"], "value-aaaaaaaa", SecretDelivery.OnRequest, DateTimeOffset.UtcNow.AddHours(1)),
+            new SecretLease("OTHER", ["OTHER_VAR"], "value-bbbbbbbb", SecretDelivery.Auto, DateTimeOffset.UtcNow.AddHours(1)),
         ], replace: true);
 
-        var (found, missing) = cache.Resolve(["OPENAI_API_KEY", "DEV_KEY", "NOPE", "NOPE"]);
-        Assert.Equal(["OPENAI_API_KEY", "DEV_KEY"], found.Select(l => l.Name));
+        var (found, missing, conflicts) = cache.Resolve(["OTHER", "OPENAI_API_KEY", "DEV_KEY", "NOPE", "NOPE"]);
+        Assert.Equal(["OTHER", "DEV_KEY"], found.Select(l => l.Name));
         Assert.Equal(["NOPE"], missing);
+        Assert.Empty(conflicts);
     }
 
     private static SecretLease L(string name, string value, DateTimeOffset expires, string delivery = SecretDelivery.Auto) =>
-        new(name, name, value, delivery, expires);
+        new(name, [], value, delivery, expires);
 
     [Fact]
     public void AutoEnvironment_HasOnlyUnexpiredAutoSecrets()
@@ -253,7 +254,7 @@ public sealed class SecretRedactorTests
     private const string Value = "sk-live-0123456789abcdef";
 
     private static RedactionSet Set(params string[] values) =>
-        RedactionSet.From(values.Select((v, i) => new SecretLease($"S{i}", $"S{i}", v, SecretDelivery.Auto, DateTimeOffset.MaxValue)));
+        RedactionSet.From(values.Select((v, i) => new SecretLease($"S{i}", [], v, SecretDelivery.Auto, DateTimeOffset.MaxValue)));
 
     private static string Run(RedactionSet set, params string[] chunks)
     {

@@ -55,6 +55,26 @@ internal static class SecretPolicy
     public static bool AllowsExplicitly(IEnumerable<string> scopes, string? connectionKey) =>
         Allows(scopes.Where(s => s != AllHosts), connectionKey);
 
+    /// <summary>
+    /// Whether some host could be given a secret with <paramref name="a"/> AND one with <paramref name="b"/>
+    /// — where two secrets setting the same variable would collide (<see cref="SecretVariables"/>).
+    /// <c>hosts:*</c> meets every remote host, so it overlaps <c>hosts:*</c> and any <c>host:</c> scope.
+    /// </summary>
+    public static bool Overlaps(IReadOnlyCollection<string> a, IReadOnlyCollection<string> b)
+    {
+        if (a.Contains(Local) && b.Contains(Local)) return true;
+        var aAll = a.Contains(AllHosts);
+        var bAll = b.Contains(AllHosts);
+        if (aAll && bAll) return true;
+        static IEnumerable<string> Hosts(IEnumerable<string> scopes) =>
+            scopes.Where(s => s.StartsWith(HostPrefix, StringComparison.Ordinal)).Select(s => s[HostPrefix.Length..]);
+        var aHosts = Hosts(a).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var bHosts = Hosts(b).ToList();
+        if (aAll && bHosts.Count > 0) return true;
+        if (bAll && aHosts.Count > 0) return true;
+        return bHosts.Any(aHosts.Contains);
+    }
+
     /// <summary>The scope that names exactly one host.</summary>
     public static string ForHost(string connectionKey) =>
         string.Equals(connectionKey, LocalConnectionKey, StringComparison.OrdinalIgnoreCase)

@@ -28,7 +28,8 @@ internal sealed class SecretMessageHandler : IMessageHandler
     };
 
     /// <summary>The request fields each method takes. Anything else in the payload stays here.</summary>
-    private static readonly string[] Fields = ["name", "value", "envName", "description", "delivery", "scopes"];
+    /// <remarks><c>envName</c> stays for a page from before aliases; the daemon reads it as one alias.</remarks>
+    private static readonly string[] Fields = ["name", "value", "aliases", "envName", "description", "delivery", "scopes"];
 
     /// <summary>Daemon error reasons whose message is written for the user (SecretRpcHandler); others are not shown.</summary>
     private static readonly HashSet<string> UserFacingReasons = ["bad-request", "not-found", "no-vault"];

@@ -105,6 +105,10 @@ internal sealed class SecretStoreRelay
             {
                 name = Str(v, "name"),
                 value = Str(v, "value"),
+                // A host from before aliases sends only envName; the vault folds it in as one alias.
+                aliases = v.TryGetProperty("aliases", out var al) && al.ValueKind == JsonValueKind.Array
+                    ? al.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToArray()
+                    : null,
                 envName = Str(v, "envName"),
                 description = Str(v, "description"),
                 delivery = Str(v, "delivery"),
@@ -122,7 +126,7 @@ internal sealed class SecretStoreRelay
             }
             if (items.Any(i => i.asked > i.scopes.Length))
                 DiagnosticLog.Log($"[SecretStoreRelay] {connectionKey} asked for wider scopes than this computer and itself; narrowed");
-            var toStore = items.Select(i => new { i.name, i.value, i.envName, i.description, i.delivery,
+            var toStore = items.Select(i => new { i.name, i.value, i.aliases, i.envName, i.description, i.delivery,
                 scopes = i.scopes.Length == 0 ? origin : i.scopes }).ToList();
 
             var stored = await vault.SendRequestAsync("secret.store", new { secrets = toStore, replace }, CancellationToken.None);

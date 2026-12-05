@@ -31,7 +31,7 @@ public class PipesTranscriptRedactionTests
         const string name = "PIPES_TRANSCRIPT_REDACTION_TEST";
         var canary = "sk-canary-" + Guid.NewGuid().ToString("N");
         SecretLeaseCache.Process.Lease(
-            [new SecretLease(name, name, canary, SecretDelivery.Auto, DateTimeOffset.MaxValue)], replace: false);
+            [new SecretLease(name, [], canary, SecretDelivery.Auto, DateTimeOffset.MaxValue)], replace: false);
 
         var root = Path.Combine(Path.GetTempPath(), $"beagle-pipes-redact-{Guid.NewGuid():N}");
         var pty = new OnceThenOpenPty(Encoding.UTF8.GetBytes($"{{\"type\":\"x\",\"key\":\"{canary}\"}}\n"));

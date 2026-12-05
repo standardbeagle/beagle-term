@@ -436,9 +436,17 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 }
                 names.Add(name);
             }
-            var (found, missing) = Secrets.SecretLeaseCache.Process.Resolve(names);
+            var (found, missing, conflicts) = Secrets.SecretLeaseCache.Process.Resolve(names);
+            if (conflicts.Count > 0)
+            {
+                // Two named secrets would set one variable (or a name is an alias two share): refuse,
+                // naming both, rather than start the command with whichever came last.
+                await Secrets.SecretRpcHandler.ConflictAsync(client, request, conflicts, cancellationToken);
+                return;
+            }
             foreach (var lease in found)
-                (extraEnv ??= new Dictionary<string, string>())[lease.EnvName] = lease.Value;
+                foreach (var variable in lease.Variables)
+                    (extraEnv ??= new Dictionary<string, string>())[variable] = lease.Value;
             if (missing.Count > 0)
             {
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,

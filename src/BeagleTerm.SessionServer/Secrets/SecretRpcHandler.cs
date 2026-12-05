@@ -90,20 +90,22 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
 
     internal static void InstallRunspaceLookup(SecretLeaseCache cache)
     {
+        // A name or an alias; an alias two held secrets share is an error naming both, never a pick.
         BeagleTerm.PowerShell.Secrets.SecretService.Resolver = name =>
         {
-            var held = cache.Snapshot();
-            var lease = held.FirstOrDefault(l => l.Name == name) ?? held.FirstOrDefault(l => l.EnvName == name);
-            return lease is null ? null : (lease.Name, lease.EnvName, lease.Value);
+            var (lease, conflict) = SecretVariables.Find(cache.Snapshot(), name);
+            if (conflict is not null) throw new InvalidOperationException(conflict.Message);
+            return lease is null ? null : (lease.Name, lease.Aliases, lease.Value);
         };
         BeagleTerm.PowerShell.Secrets.SecretService.Lister = () =>
-            [.. cache.Snapshot().OrderBy(l => l.Name, StringComparer.Ordinal).Select(l => (l.Name, l.EnvName, l.Delivery))];
-        // The session runspaces' own view (SPEC §5.4): $KEY / $env:KEY / the secret: drive.
+            [.. cache.Snapshot().OrderBy(l => l.Name, StringComparer.Ordinal).Select(l => (l.Name, l.Aliases, l.Delivery))];
+        // The session runspaces' own view (SPEC §5.4): $KEY / $env:KEY / the secret: drive. Each secret
+        // carries the variables it is set as HERE — a contested one is left out (SecretVariables).
         BeagleTerm.PowerShell.SessionSecretSource.Current = () =>
         {
             var (version, held) = cache.VersionedSnapshot();
             return (version, [.. held.Select(l => new BeagleTerm.PowerShell.HeldSessionSecret(
-                l.Name, l.EnvName, l.Value, l.Delivery == SecretDelivery.Auto))]);
+                l.Name, cache.DeliveredVariables(l), l.Value, l.Delivery == SecretDelivery.Auto))]);
         };
     }
 
@@ -130,6 +132,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
             protection = vault.Protector.Kind,
             osProtected = vault.Protector.IsOsProtected,
             secrets = vault.List().Select(Describe),
+            conflicts = vault.Conflicts().Select(WireConflict),
         }, ct);
     }
 
@@ -145,8 +148,8 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         }
         try
         {
-            var meta = vault.Put(name, value, request.GetStringParam("envName"), request.GetStringParam("description"),
-                request.GetStringParam("delivery"), StringList(request, "scopes"));
+            var meta = vault.Put(name, value, StringList(request, "aliases"), request.GetStringParam("description"),
+                request.GetStringParam("delivery"), StringList(request, "scopes"), legacyEnvName: request.GetStringParam("envName"));
             LendToSelf();
             await client.ReplyAsync(request, new { secret = Describe(meta) }, ct);
         }
@@ -166,8 +169,8 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         }
         try
         {
-            var meta = vault.Update(name, request.GetStringParam("envName"), request.GetStringParam("description"),
-                request.GetStringParam("delivery"), StringList(request, "scopes"));
+            var meta = vault.Update(name, StringList(request, "aliases"), request.GetStringParam("description"),
+                request.GetStringParam("delivery"), StringList(request, "scopes"), legacyEnvName: request.GetStringParam("envName"));
             if (meta is null)
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such secret", new { reason = "not-found" }, ct);
             else
@@ -267,10 +270,12 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
             held = _cache.Snapshot().Select(l => new
             {
                 name = l.Name,
-                envName = l.EnvName,
+                aliases = l.Aliases,
+                envName = l.LegacyEnvName,
                 delivery = l.Delivery,
                 expiresAt = l.ExpiresAt == DateTimeOffset.MaxValue ? (DateTimeOffset?)null : l.ExpiresAt,
             }),
+            conflicts = _cache.Conflicts.Select(WireConflict),
         }, ct);
     }
 
@@ -283,13 +288,24 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
     private async Task HandleResolve(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var names = StringList(request, "names");
-        var (chosen, missing) = names is null || names.Count == 0
-            ? (_cache.Snapshot(), Array.Empty<string>())
-            : _cache.Resolve(names);
+        IReadOnlyList<SecretLease> chosen;
+        IReadOnlyList<string> missing = [];
+        IReadOnlyList<SecretVariableConflict> conflicts;
+        if (names is null || names.Count == 0) (chosen, conflicts) = _cache.ResolveAll();
+        else (chosen, missing, conflicts) = _cache.Resolve(names);
+        if (conflicts.Count > 0)
+        {
+            // Two secrets would set one variable: refuse rather than hand the caller either value.
+            ServerLog.Log($"[secrets] refused to resolve: {conflicts.Count} variable conflict(s)");
+            await ConflictAsync(client, request, conflicts, ct);
+            return;
+        }
         ServerLog.Log($"[secrets] resolved {chosen.Count} secret(s) for a local caller ({missing.Count} not held)");
         await client.ReplyAsync(request, new
         {
-            values = chosen.Select(l => new { name = l.Name, envName = l.EnvName, value = l.Value }),
+            // `variables`: exactly what to set (name, then aliases). `envName` is for a beaglectl from
+            // before aliases, which sets that one variable.
+            values = chosen.Select(l => new { name = l.Name, aliases = l.Aliases, variables = l.Variables, envName = l.LegacyEnvName, value = l.Value }),
             missing,
         }, ct);
     }
@@ -313,10 +329,23 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
 
     // --- Shapes ---------------------------------------------------------------------------------
 
+    /// <summary>
+    /// A conflict refused at the point of use: every pair named in the message and in
+    /// <c>data.conflicts</c>, names and variables only.
+    /// </summary>
+    internal static Task ConflictAsync(ServerClient client, JsonRpcRequest request, IReadOnlyList<SecretVariableConflict> conflicts,
+        CancellationToken ct) =>
+        client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, string.Join("; ", conflicts.Select(c => c.Message)),
+            new { reason = "secret-conflict", conflicts = conflicts.Select(WireConflict) }, ct);
+
+    internal static object WireConflict(SecretVariableConflict c) => new { variable = c.Variable, secrets = new[] { c.Secret, c.Other } };
+
     private static object Describe(SecretMetadata m) => new
     {
         name = m.Name,
-        envName = m.EnvName,
+        aliases = m.Aliases,
+        // For a GUI from before aliases (one release): the secret is always set as its name now.
+        envName = m.Name,
         description = m.Description,
         delivery = m.Delivery,
         scopes = m.Scopes,
@@ -328,10 +357,12 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         redacted = m.ValueLength >= SecretRules.MinRedactedLength,
     };
 
+    // A lease carries `envName` for a host daemon from before aliases: it sets that one variable.
     private static object WireGrant(SecretLease l) => new
     {
         name = l.Name,
-        envName = l.EnvName,
+        aliases = l.Aliases,
+        envName = l.LegacyEnvName,
         value = l.Value,
         delivery = l.Delivery,
         expiresAt = l.ExpiresAt,
@@ -341,7 +372,8 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
     private static object WireLease(SecretLease l) => new
     {
         name = l.Name,
-        envName = l.EnvName,
+        aliases = l.Aliases,
+        envName = l.LegacyEnvName,
         value = l.Value,
         delivery = l.Delivery,
         expiresAt = l.ExpiresAt,
@@ -352,12 +384,24 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         if (el.ValueKind != JsonValueKind.Object) return null;
         string? Str(string n) => el.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
         var name = Str("name");
-        var envName = Str("envName") ?? name;
+        var envName = Str("envName");
         var value = Str("value");
         var delivery = Str("delivery") ?? SecretDelivery.Auto;
-        if (!SecretRules.IsValidName(name) || !SecretRules.IsValidName(envName)
+        if (!SecretRules.IsValidName(name) || (envName is not null && !SecretRules.IsValidName(envName))
             || SecretRules.ValueProblem(value) is not null || !SecretDelivery.IsValid(delivery))
             return null;
+        // `aliases` from a current vault; a vault from before aliases sends only `envName`.
+        IReadOnlyList<string> aliases;
+        try
+        {
+            aliases = el.TryGetProperty("aliases", out var al) && al.ValueKind == JsonValueKind.Array
+                ? SecretVariables.Normalize(name!, al.EnumerateArray().Select(a => a.ValueKind == JsonValueKind.String ? a.GetString() : null))
+                : SecretVariables.FromLegacyEnvName(name!, envName);
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
         var expiresAt = now + DefaultLeaseLifetime;
         if (el.TryGetProperty("expiresAt", out var exp) && exp.ValueKind == JsonValueKind.String
             && DateTimeOffset.TryParse(exp.GetString(), out var parsed))
@@ -365,7 +409,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         // A lease never outlives the cap, whatever the sender asked for: an unrenewed host forgets.
         if (expiresAt > now + MaxLeaseLifetime) expiresAt = now + MaxLeaseLifetime;
         if (expiresAt <= now) return null;
-        return new SecretLease(name!, envName!, value!, delivery, expiresAt);
+        return new SecretLease(name!, aliases, value!, delivery, expiresAt);
     }
 
     private static TimeSpan LeaseLifetime(JsonRpcRequest request)
