@@ -150,6 +150,28 @@ internal sealed class WindowCallRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
+    /// A window call addressed to one window when it can take it (<paramref name="preferWindow"/>, else
+    /// the caller's window, else the newest), with its own deadline. The answer names the window that
+    /// took it (<see cref="WindowRequests.Answer.Window"/>), so a caller that must keep talking to that
+    /// one window — <c>browser.watch</c> renewing its lease — can tell when another answered instead.
+    /// </summary>
+    internal async Task<WindowRequests.Answer> CallWindowAsync(string domain, string cmd, object args, string? preferWindow,
+        string? callerProcessId, TimeSpan timeout, CancellationToken ct)
+    {
+        if (!_feed.HasWindow) return new WindowRequests.Answer(false, null, "no-window");
+        var prefer = preferWindow ?? (callerProcessId is { } pid ? HolderOf?.Invoke(pid) : null);
+        var answer = await _calls.SendAsync("window.callRequested", callId => new
+        {
+            callId, domain, cmd, args, callerProcessId,
+            timeoutMs = (long)timeout.TotalMilliseconds,
+        }, timeout, prefer, ct).ConfigureAwait(false);
+        return answer ?? new WindowRequests.Answer(false, null, "no-window");
+    }
+
+    /// <summary>Whether <paramref name="clientId"/> declared itself a window (<c>desktop.subscribe {window: true}</c>).</summary>
+    internal bool IsWindow(string clientId) => _feed.IsWindow(clientId);
+
+    /// <summary>
     /// <c>window.callResult {callId, ok, result?, reason?, detail?}</c> → <c>{settled}</c>. Only the
     /// window the call was handed to settles it. A reason outside the set, or a result over the cap,
     /// settles it as <c>failed</c> rather than leaving the caller to its deadline.

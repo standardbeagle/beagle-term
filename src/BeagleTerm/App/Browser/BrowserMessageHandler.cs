@@ -29,6 +29,8 @@ internal sealed class BrowserMessageHandler : IMessageHandler
         // The page's answer to a window.call (WindowHub.CallAsync); same round trip, its own message pair.
         register("window:callResult", p => { _hub.Windows.Complete(p); return Task.CompletedTask; });
         register("browser:openExternal", p => { HandleOpenExternal(p); return Task.CompletedTask; });
+        // What a watched panel's page collected (console, errors, network, navigations), for the daemons watching it.
+        register("browser:telemetry", p => { _hub.Telemetry.OnTelemetry(p); return Task.CompletedTask; });
     }
 
     /// <summary>Longest address handed to the system browser (mirrors the daemon's process.openUrl cap).</summary>

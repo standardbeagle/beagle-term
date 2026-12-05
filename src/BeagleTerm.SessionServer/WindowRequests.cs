@@ -28,7 +28,11 @@ internal sealed class WindowRequests(DesktopChangeFeed feed, int maxPending)
     /// What the window answered. <see cref="Reason"/> is a word from the use's own fixed set;
     /// <see cref="Owner"/> is desktop.forward's, <see cref="Detail"/> window.call's.
     /// </summary>
-    internal sealed record Answer(bool Ok, JsonElement? Result, string? Reason, string? Owner = null, string? Detail = null);
+    internal sealed record Answer(bool Ok, JsonElement? Result, string? Reason, string? Owner = null, string? Detail = null)
+    {
+        /// <summary>The client id of the window the request was handed to (null when none took it).</summary>
+        public string? Window { get; init; }
+    }
 
     private sealed record Pending(string Window, TaskCompletionSource<Answer> Done);
 
@@ -61,11 +65,11 @@ internal sealed class WindowRequests(DesktopChangeFeed feed, int maxPending)
             if (window is null) return null;
             try
             {
-                return await done.Task.WaitAsync(timeout, ct).ConfigureAwait(false);
+                return (await done.Task.WaitAsync(timeout, ct).ConfigureAwait(false)) with { Window = window };
             }
             catch (TimeoutException)
             {
-                return new Answer(false, null, "timeout");
+                return new Answer(false, null, "timeout") { Window = window };
             }
         }
         finally

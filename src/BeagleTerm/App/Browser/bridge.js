@@ -7,6 +7,10 @@
  *   parent -> page   { id, cmd, args }
  *   page   -> parent { id, ok: true, result } | { id, ok: false, error }     (the reply)
  *   page   -> parent { event: 'ready' | 'url' | 'navigate', ... }            (unsolicited)
+ *   page   -> parent { event: 'telemetry', events: [...], dropped }        (batched, at most every 100ms)
+ * Telemetry (console, uncaught errors, network, navigations) is what `beaglectl browser watch` streams; the
+ * window forwards it only while the panel is watched. Headers and bodies are captured only after the
+ * window sends `telemetry {bodies: true}`; cookies and form values are never read.
  * The page only accepts commands whose source is its parent frame.
  */
 (function () {
@@ -44,6 +48,54 @@
     return out.length > MAX_RESULT ? out.slice(0, MAX_RESULT) + '…[truncated]' : out;
   }
 
+  // ---- telemetry: what `browser watch` streams, pushed to the panel in bounded batches -------------
+  var TELE_MAX = 300;        // events held between flushes; past it they are counted, not kept
+  var TELE_FLUSH_MS = 100;
+  var BODY_MAX = 8192;
+  var tele = [];
+  var teleDropped = 0;
+  var teleTimer = null;
+  var captureBodies = false; // set by the window (telemetry {bodies}); headers and bodies only then
+  var reqSeq = 0;
+  function emit(ev) {
+    try {
+      ev.at = Date.now();
+      if (tele.length >= TELE_MAX) { teleDropped++; return; }
+      tele.push(ev);
+      if (!teleTimer) teleTimer = setTimeout(flushTele, TELE_FLUSH_MS);
+    } catch (e) { /* never break the page */ }
+  }
+  function flushTele() {
+    if (teleTimer) { clearTimeout(teleTimer); teleTimer = null; }
+    if (!tele.length && !teleDropped) return;
+    var batch = tele, dropped = teleDropped;
+    tele = []; teleDropped = 0;
+    post({ event: 'telemetry', events: batch, dropped: dropped });
+  }
+  function absUrl(u) { try { return new URL(String(u), location.href).href; } catch (e) { return String(u); } }
+  function ownUrl(u) { try { return new URL(String(u), location.href).pathname.indexOf('/__beagle/') === 0; } catch (e) { return false; } }
+  function clip(s) {
+    s = String(s);
+    return s.length > BODY_MAX ? { text: s.slice(0, BODY_MAX), cut: true } : { text: s, cut: false };
+  }
+  function textual(mime) { return !mime || /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|[a-z.+-]*\+(json|xml)))/i.test(mime); }
+  function headerObject(h) {
+    var o = {};
+    try {
+      if (!h) return o;
+      if (typeof Headers !== 'undefined' && h instanceof Headers) h.forEach(function (v, k) { o[k] = v; });
+      else if (Array.isArray(h)) h.forEach(function (p) { if (p && p.length === 2) o[String(p[0])] = String(p[1]); });
+      else if (typeof h === 'object') Object.keys(h).forEach(function (k) { o[k] = String(h[k]); });
+    } catch (e) { /* unreadable headers are left out */ }
+    return o;
+  }
+  function requestBody(b) {
+    if (b == null) return undefined;
+    if (typeof b === 'string') return b;
+    if (typeof URLSearchParams !== 'undefined' && b instanceof URLSearchParams) return b.toString();
+    return '[' + (b.constructor && b.constructor.name || typeof b) + ' body]';
+  }
+
   // ---- console and network capture -------------------------------------------------------------
   var MAX_LOG = 500;
   var logs = [];
@@ -54,15 +106,24 @@
   ['log', 'info', 'warn', 'error', 'debug'].forEach(function (level) {
     var orig = console[level];
     console[level] = function () {
-      try { pushLog(level, Array.prototype.map.call(arguments, fmt).join(' ')); } catch (e) { /* never break the page */ }
+      try {
+        var text = Array.prototype.map.call(arguments, fmt).join(' ');
+        pushLog(level, text);
+        emit({ type: 'console', level: level, text: String(text).slice(0, 4000) });
+      } catch (e) { /* never break the page */ }
       return orig.apply(this, arguments);
     };
   });
   window.addEventListener('error', function (e) {
     pushLog('error', e.message + (e.filename ? ' (' + e.filename + ':' + e.lineno + ')' : ''));
+    emit({ type: 'error', kind: 'error', message: String(e.message || 'Script error'),
+      source: e.filename ? { url: absUrl(e.filename), line: e.lineno, col: e.colno } : undefined,
+      stack: e.error && e.error.stack ? String(e.error.stack).slice(0, 8000) : undefined });
   });
   window.addEventListener('unhandledrejection', function (e) {
     pushLog('error', 'Unhandled rejection: ' + fmt(e.reason));
+    emit({ type: 'error', kind: 'unhandledrejection', message: String(fmt(e.reason)).slice(0, 4000),
+      stack: e.reason && e.reason.stack ? String(e.reason.stack).slice(0, 8000) : undefined });
   });
 
   var MAX_NET = 300;
@@ -74,29 +135,119 @@
       var url = typeof input === 'string' ? input : (input && input.url) || String(input);
       var method = (init && init.method) || (input && input.method) || 'GET';
       var rec = pushReq({ kind: 'fetch', method: String(method).toUpperCase(), url: url, t: Date.now(), status: null });
+      var id = null, full = absUrl(url), mine = ownUrl(url);
+      try {
+        if (!mine) {
+          id = 'r' + (++reqSeq);
+          var req = { type: 'request', id: id, method: rec.method, url: full, initiator: 'fetch' };
+          if (captureBodies) {
+            req.headers = headerObject((init && init.headers) || (input && input.headers));
+            var rb = requestBody(init && init.body);
+            if (rb !== undefined) { var c = clip(rb); req.body = c.text; if (c.cut) req.bodyTruncated = true; }
+          }
+          emit(req);
+        }
+      } catch (e) { /* never break the page */ }
       return origFetch.apply(this, arguments).then(function (res) {
-        rec.status = res.status; rec.ms = Date.now() - rec.t; return res;
+        rec.status = res.status; rec.ms = Date.now() - rec.t;
+        if (id) {
+          try {
+            var mime = res.headers.get('content-type') || undefined;
+            var len = res.headers.get('content-length');
+            var out = { type: 'response', id: id, method: rec.method, url: full, initiator: 'fetch', status: res.status,
+              durationMs: rec.ms, size: len ? Number(len) : undefined, mimeType: mime };
+            if (captureBodies) {
+              out.headers = headerObject(res.headers);
+              if (textual(mime)) {
+                res.clone().text().then(function (t) {
+                  var c = clip(t); out.body = c.text; if (c.cut) out.bodyTruncated = true; emit(out);
+                }, function () { emit(out); });
+                return res;
+              }
+            }
+            emit(out);
+          } catch (e) { /* never break the page */ }
+        }
+        return res;
       }, function (err) {
-        rec.status = 0; rec.error = String(err); rec.ms = Date.now() - rec.t; throw err;
+        rec.status = 0; rec.error = String(err); rec.ms = Date.now() - rec.t;
+        if (id) emit({ type: 'response', id: id, method: rec.method, url: full, initiator: 'fetch', status: 0,
+          durationMs: rec.ms, error: String(err).slice(0, 500) });
+        throw err;
       });
     };
   }
   if (window.XMLHttpRequest) {
     var origOpen = XMLHttpRequest.prototype.open;
     var origSend = XMLHttpRequest.prototype.send;
+    var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
     XMLHttpRequest.prototype.open = function (method, url) {
       this.__btRec = { kind: 'xhr', method: String(method).toUpperCase(), url: String(url), t: 0, status: null };
+      this.__btHeaders = {};
       return origOpen.apply(this, arguments);
     };
-    XMLHttpRequest.prototype.send = function () {
+    XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+      try { if (captureBodies && this.__btHeaders) this.__btHeaders[String(name)] = String(value); } catch (e) { /* ignore */ }
+      return origSetHeader.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function (body) {
       var rec = this.__btRec;
       if (rec) {
         rec.t = Date.now(); pushReq(rec);
-        this.addEventListener('loadend', function () { rec.status = this.status; rec.ms = Date.now() - rec.t; });
+        var xhr = this, id = null, full = absUrl(rec.url);
+        try {
+          if (!ownUrl(rec.url)) {
+            id = 'r' + (++reqSeq);
+            var req = { type: 'request', id: id, method: rec.method, url: full, initiator: 'xhr' };
+            if (captureBodies) {
+              req.headers = xhr.__btHeaders || {};
+              var rb = requestBody(body);
+              if (rb !== undefined) { var c = clip(rb); req.body = c.text; if (c.cut) req.bodyTruncated = true; }
+            }
+            emit(req);
+          }
+        } catch (e) { /* never break the page */ }
+        this.addEventListener('loadend', function () {
+          rec.status = this.status; rec.ms = Date.now() - rec.t;
+          if (!id) return;
+          try {
+            var mime = xhr.getResponseHeader('content-type') || undefined;
+            var len = xhr.getResponseHeader('content-length');
+            var out = { type: 'response', id: id, method: rec.method, url: full, initiator: 'xhr', status: xhr.status,
+              durationMs: rec.ms, size: len ? Number(len) : undefined, mimeType: mime };
+            if (xhr.status === 0) out.error = 'network error';
+            if (captureBodies) {
+              var hs = {};
+              String(xhr.getAllResponseHeaders() || '').split(/\r?\n/).forEach(function (line) {
+                var i = line.indexOf(':'); if (i > 0) hs[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+              });
+              out.headers = hs;
+              if (textual(mime) && (xhr.responseType === '' || xhr.responseType === 'text' || xhr.responseType === 'json')) {
+                var t = xhr.responseType === 'json' ? JSON.stringify(xhr.response) : xhr.responseText;
+                if (t != null) { var c2 = clip(t); out.body = c2.text; if (c2.cut) out.bodyTruncated = true; }
+              }
+            }
+            emit(out);
+          } catch (e) { /* never break the page */ }
+        });
       }
       return origSend.apply(this, arguments);
     };
   }
+  // Everything else the page loads (scripts, styles, images, frames): one response line each, from the
+  // resource timing the browser keeps anyway. fetch and XHR are reported above, with their methods.
+  try {
+    if (typeof PerformanceObserver !== 'undefined') {
+      new PerformanceObserver(function (list) {
+        list.getEntries().forEach(function (e) {
+          if (e.initiatorType === 'fetch' || e.initiatorType === 'xmlhttprequest' || ownUrl(e.name)) return;
+          emit({ type: 'response', id: 'r' + (++reqSeq), method: 'GET', url: e.name, initiator: e.initiatorType || 'other',
+            status: e.responseStatus || undefined, durationMs: Math.round(e.duration * 10) / 10,
+            size: e.transferSize || e.encodedBodySize || undefined });
+        });
+      }).observe({ type: 'resource', buffered: true });
+    }
+  } catch (e) { /* no resource timing here */ }
 
   // ---- the accessibility-style snapshot --------------------------------------------------------
   var refs = new Map();
@@ -323,6 +474,10 @@
         })();
       });
     },
+    telemetry: function (a) {
+      captureBodies = !!(a && a.bodies);
+      return { bodies: captureBodies, readyState: document.readyState };
+    },
     back: function () { setTimeout(function () { history.back(); }, 0); return { ok: true }; },
     forward: function () { setTimeout(function () { history.forward(); }, 0); return { ok: true }; },
     reload: function () { setTimeout(function () { location.reload(); }, 0); return { ok: true }; }
@@ -344,15 +499,33 @@
 
   // ---- keeping the panel's address bar honest and leaving the proxied origin ------------------
   function announce(event) { post({ event: event, url: location.href, title: document.title }); }
+  function navTele(kind) { emit({ type: 'nav', kind: kind, url: location.href, title: document.title }); }
+  function loadTele(state) {
+    var ev = { type: 'load', state: state, url: location.href, title: document.title };
+    try {
+      var nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+      if (nav && nav.responseStatus) ev.status = nav.responseStatus;
+    } catch (e) { /* no navigation timing */ }
+    emit(ev);
+  }
+  navTele('load');
+  loadTele(document.readyState);
   ['pushState', 'replaceState'].forEach(function (name) {
     var orig = history[name];
-    history[name] = function () { var r = orig.apply(this, arguments); announce('url'); return r; };
+    history[name] = function () {
+      var r = orig.apply(this, arguments);
+      announce('url');
+      navTele(name === 'pushState' ? 'push' : 'replace');
+      return r;
+    };
   });
-  window.addEventListener('popstate', function () { announce('url'); });
-  window.addEventListener('hashchange', function () { announce('url'); });
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { announce('ready'); });
+  window.addEventListener('popstate', function () { announce('url'); navTele('pop'); });
+  window.addEventListener('hashchange', function () { announce('url'); navTele('hash'); });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { announce('ready'); loadTele('interactive'); });
   else announce('ready');
-  window.addEventListener('load', function () { announce('ready'); });
+  window.addEventListener('load', function () { announce('ready'); loadTele('complete'); });
+  // The document is going: what is batched goes now, or it goes with the page.
+  window.addEventListener('pagehide', function () { navTele('leave'); flushTele(); });
 
   // The proxy serves ONE origin. A link to another origin would load directly and usually be refused
   // inside a frame, so hand it to the panel, which opens a proxy for that origin.

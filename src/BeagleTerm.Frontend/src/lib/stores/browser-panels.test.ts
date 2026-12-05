@@ -203,6 +203,92 @@ describe('browser commands from the backend', () => {
   });
 });
 
+describe('browser panel telemetry (browser watch)', () => {
+  function telemetry() {
+    return mockSend.mock.calls.filter(([t]) => t === 'browser:telemetry').map(([, p]) => p as Record<string, unknown>);
+  }
+
+  it('forwards a page batch only while the panel is watched, with real addresses and no bridge requests', async () => {
+    const p = await browserPanelStore.open(D1, 'http://localhost:3000/');
+    const batch = {
+      event: 'telemetry',
+      dropped: 2,
+      events: [
+        { type: 'console', level: 'log', text: 'hi' },
+        { type: 'response', id: 'r1', url: 'http://127.0.0.1:50000/api?x=1', status: 200 },
+        { type: 'error', message: 'boom', source: { url: 'http://127.0.0.1:50000/app.js', line: 1 } },
+        'not an event'
+      ]
+    };
+    browserPanelStore.onPageEvent(p.id, batch);
+    expect(telemetry()).toEqual([]);
+
+    const answer = (await browserPanelStore.execute({ cmd: 'watch', panelId: p.id, args: { bodies: false } })) as Record<string, unknown>;
+    expect(answer).toMatchObject({ panelId: p.id, url: 'http://localhost:3000/', watching: false, loadState: 'complete' });
+    browserPanelStore.onPageEvent(p.id, batch);
+    const [sent] = telemetry();
+    expect(sent.panelId).toBe(p.id);
+    expect(sent.dropped).toBe(2);
+    const events = sent.events as Record<string, unknown>[];
+    expect(events).toHaveLength(3);
+    expect(events[1].url).toBe('http://localhost:3000/api?x=1');
+    expect((events[2].source as Record<string, unknown>).url).toBe('http://localhost:3000/app.js');
+
+    // A renewal says the window was already reporting.
+    const again = (await browserPanelStore.execute({ cmd: 'watch', panelId: p.id, args: {} })) as Record<string, unknown>;
+    expect(again.watching).toBe(true);
+
+    await browserPanelStore.execute({ cmd: 'unwatch', panelId: p.id, args: {} });
+    mockSend.mockClear();
+    browserPanelStore.onPageEvent(p.id, batch);
+    expect(telemetry()).toEqual([]);
+  });
+
+  it('reports the load state the page last told it', async () => {
+    const p = await browserPanelStore.open(D1, 'http://localhost:3000/');
+    browserPanelStore.onPageEvent(p.id, { event: 'telemetry', events: [{ type: 'load', state: 'interactive', url: 'http://127.0.0.1:50000/' }] });
+    const answer = (await browserPanelStore.execute({ cmd: 'watch', panelId: p.id, args: {} })) as Record<string, unknown>;
+    expect(answer.loadState).toBe('interactive');
+  });
+
+  it('a watch of a panel that does not exist says so in the words the backend maps to not-found', async () => {
+    await expect(browserPanelStore.execute({ cmd: 'watch', panelId: 'browser-nope', args: {} })).rejects.toThrow(/^No browser panel/);
+  });
+
+  it('tells the page to capture bodies only when the watch asked, and again when a new document loads', async () => {
+    const p = await browserPanelStore.open(D1, 'http://localhost:3000/');
+    const calls: [string, Record<string, unknown>][] = [];
+    browserPanelStore.registerCaller(p.id, async (cmd, args) => {
+      calls.push([cmd, args]);
+      return {};
+    });
+    await browserPanelStore.execute({ cmd: 'watch', panelId: p.id, args: { bodies: true } });
+    expect(calls).toEqual([['telemetry', { bodies: true }]]);
+    browserPanelStore.onPageEvent(p.id, { event: 'ready', url: 'http://127.0.0.1:50000/next' });
+    expect(calls).toEqual([['telemetry', { bodies: true }], ['telemetry', { bodies: true }]]);
+    await browserPanelStore.execute({ cmd: 'unwatch', panelId: p.id, args: {} });
+    expect(calls.at(-1)).toEqual(['telemetry', { bodies: false }]);
+  });
+
+  it('closing a watched panel tells its watchers once; closing its desktop says so', async () => {
+    const a = await browserPanelStore.open(D1, 'http://localhost:3000/');
+    const b = await browserPanelStore.open(D2, 'http://localhost:4000/');
+    const c = await browserPanelStore.open(D2, 'http://localhost:5000/');
+    await browserPanelStore.execute({ cmd: 'watch', panelId: a.id, args: {} });
+    await browserPanelStore.execute({ cmd: 'watch', panelId: b.id, args: {} });
+    mockSend.mockClear();
+
+    browserPanelStore.close(a.id);
+    browserPanelStore.close(a.id);
+    browserPanelStore.closeDesktop(D2);
+    expect(telemetry()).toEqual([
+      { panelId: a.id, events: [{ type: 'closed', reason: 'panel-closed' }], dropped: 0 },
+      { panelId: b.id, events: [{ type: 'closed', reason: 'desktop-closed' }], dropped: 0 }
+    ]);
+    expect(telemetry().some((t) => t.panelId === c.id)).toBe(false);
+  });
+});
+
 describe('browser commands from a terminal (window.call with a proven caller)', () => {
   let stopPlacement: () => void = () => {};
   const reach = vi.fn();

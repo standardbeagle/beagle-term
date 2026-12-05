@@ -280,6 +280,10 @@ internal static class DispatchOrdering
         // Window calls (WindowCallRpcHandler): a request to the window that waits up to 120s for its
         // answer and owns no stream of this daemon's; its answer must never queue behind it.
         Add(Unordered, "window.call", "window.callResult");
+        // Browser panel watches (BrowserWatchRpcHandler): a watch waits on a window call and owns no stream of
+        // this daemon's. A window's telemetry for one panel must land in the order it was sent: one chain per panel.
+        Add(Unordered, "browser.watch", "browser.unwatch");
+        Add((r, _) => Scoped("browser-panel", r.GetStringParam("panelId")), "browser.telemetry");
         // Process messaging (MessageRpcHandler). A sender's messages stay in the order it sent them, one
         // chain per sender; different senders never wait on each other. A typed delivery writes the target's
         // terminal directly — never through the target's own process chain, which belongs to the client

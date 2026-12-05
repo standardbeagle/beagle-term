@@ -80,7 +80,19 @@ export interface CallerPlacement {
 }
 
 /** The commands that are about panels rather than pages. */
-const PANEL_COMMANDS = new Set(['open', 'list', 'navigate', 'close', 'focus']);
+const PANEL_COMMANDS = new Set(['open', 'list', 'navigate', 'close', 'focus', 'watch', 'unwatch']);
+
+/** Most events forwarded in one `browser:telemetry`; the page batches at most every 100ms. */
+const MAX_TELEMETRY_BATCH = 500;
+
+/** A panel some daemon watches (`beaglectl browser watch`): its telemetry is forwarded, else dropped. */
+interface Watch {
+  bodies: boolean;
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
 
 let counter = 0;
 function newPanelId(): string {
@@ -123,6 +135,9 @@ function createBrowserPanelStore() {
   let byDesktop = $state<Map<string, BrowserPanel[]>>(new Map());
   // Mounted iframes. Plain Map: a caller is a live handle, not state anything renders from.
   const callers = new Map<string, PageCaller>();
+  // Watched panels and their last load state. Plain Maps: nothing renders from them.
+  const watching = new Map<string, Watch>();
+  const loadStates = new Map<string, string>();
   let activeDesktop: () => string | null = () => null;
   let placement: CallerPlacement | null = null;
   let unsubscribeCommand: (() => void) | null = null;
@@ -200,11 +215,61 @@ function createBrowserPanelStore() {
     return found.panel;
   }
 
+  /**
+   * The page's telemetry, forwarded for the daemons watching the panel — only while one does. Addresses
+   * the page saw on the loopback proxy are turned back into the real ones, and the bridge's own requests
+   * are left out. Everything else (what may cross, redaction) is the backend's decision.
+   */
+  function forwardTelemetry(panel: BrowserPanel, event: BridgeEvent): void {
+    const id = panel.id;
+    const raw = Array.isArray(event.events) ? event.events : [];
+    for (const e of raw) {
+      if (isRecord(e) && e.type === 'load' && typeof e.state === 'string') loadStates.set(id, e.state);
+    }
+    if (!watching.has(id)) return;
+    const real = (u: unknown) => (typeof u === 'string' ? toTargetUrl(u, panel.proxyBase, panel.targetOrigin) : u);
+    const events: Record<string, unknown>[] = [];
+    let dropped = typeof event.dropped === 'number' && event.dropped > 0 ? event.dropped : 0;
+    for (const e of raw) {
+      if (!isRecord(e) || typeof e.type !== 'string') continue;
+      if (events.length >= MAX_TELEMETRY_BATCH) {
+        dropped += 1;
+        continue;
+      }
+      const out: Record<string, unknown> = { ...e };
+      if ('url' in out) out.url = real(out.url);
+      if (isRecord(out.source)) out.source = { ...out.source, url: real(out.source.url) };
+      events.push(out);
+    }
+    if (events.length === 0 && dropped === 0) return;
+    send('browser:telemetry', { panelId: id, events, dropped });
+  }
+
+  /** A watched panel went away: its watchers are told, once, and the watch ends here. */
+  function endWatch(panelId: string, reason: 'panel-closed' | 'desktop-closed'): void {
+    loadStates.delete(panelId);
+    if (!watching.delete(panelId)) return;
+    send('browser:telemetry', { panelId, events: [{ type: 'closed', reason }], dropped: 0 });
+  }
+
+  /** Tells a showing page whether to capture headers and bodies; a hidden one is told when it next loads. */
+  function tellPage(panelId: string): void {
+    const call = callers.get(panelId);
+    if (!call) return;
+    void call('telemetry', { bodies: watching.get(panelId)?.bodies ?? false }).catch(() => {});
+  }
+
   /** The page told us where it is (every navigation inside the proxied origin). */
   function onPageEvent(panelId: string, event: BridgeEvent): void {
     const found = locate(panelId);
     if (!found) return;
     const { panel, desktopId } = found;
+    if (event.event === 'telemetry') {
+      forwardTelemetry(panel, event);
+      return;
+    }
+    // A fresh document starts without bodies capture; a watch that asked for them says so again.
+    if (event.event === 'ready' && watching.get(panelId)?.bodies) tellPage(panelId);
     if (event.event === 'navigate' && event.url) {
       // The page is leaving the proxied origin: hand it to a proxy for the new one.
       void navigate(panelId, event.url).catch((e) => {
@@ -227,6 +292,7 @@ function createBrowserPanelStore() {
   function close(panelId: string): void {
     const found = locate(panelId);
     if (!found) return;
+    endWatch(panelId, 'panel-closed');
     callers.delete(panelId);
     replace(found.desktopId, panelsFor(found.desktopId).filter((p) => p.id !== panelId));
     flushSync();
@@ -318,6 +384,24 @@ function createBrowserPanelStore() {
     if (cmd === 'focus') {
       return summarise(panel);
     }
+    if (cmd === 'watch') {
+      // A daemon's lease (renewed while it watches). `watching` says whether this window was already
+      // reporting the panel: false after a reload, so the watchers learn what they missed.
+      const was = watching.has(panel.id);
+      watching.set(panel.id, { bodies: args.bodies === true });
+      tellPage(panel.id);
+      return {
+        ...summarise(panel),
+        panelId: panel.id,
+        loadState: loadStates.get(panel.id) ?? 'complete',
+        watching: was
+      };
+    }
+    if (cmd === 'unwatch') {
+      watching.delete(panel.id);
+      tellPage(panel.id);
+      return { unwatched: panel.id };
+    }
 
     if (PANEL_COMMANDS.has(cmd)) throw new Error(`${cmd} is not supported`);
 
@@ -363,7 +447,10 @@ function createBrowserPanelStore() {
 
   /** The desktop went away; its attachment rows are removed by the layout. */
   function closeDesktop(desktopId: string): void {
-    for (const p of panelsFor(desktopId)) callers.delete(p.id);
+    for (const p of panelsFor(desktopId)) {
+      endWatch(p.id, 'desktop-closed');
+      callers.delete(p.id);
+    }
     replace(desktopId, []);
     flushSync();
   }
@@ -371,6 +458,8 @@ function createBrowserPanelStore() {
   /** Teardown, not closing: a reload must not erase what is persisted. */
   function reset(): void {
     callers.clear();
+    watching.clear();
+    loadStates.clear();
     byDesktop = new Map();
     flushSync();
   }

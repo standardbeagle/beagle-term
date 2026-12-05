@@ -87,6 +87,7 @@ func uiHelp(domain string) string {
 			for _, v := range browserVerbs {
 				b.WriteString(" " + uiVerbSig(v.name, v.fields, v.require, false, v.panel, v.ro, v.name == "close"))
 			}
+			b.WriteString(" " + uiBrowserWatchSig)
 		} else {
 			for _, v := range windowVerbs {
 				if v.domain == d {
@@ -107,7 +108,7 @@ var uiNotes = map[string]string{
 	"editor":  "write leaves the buffer unsaved; close refuses unsaved changes (dirty)",
 	"panel":   "kind: one of kinds",
 	"chat":    "kind: acp|copilot|claude",
-	"browser": "click needs ref or selector; panel: id from list/open, omit for newest",
+	"browser": "click needs ref or selector; panel: id from list/open, omit for newest; watch long-polls lines since the last call",
 	"window":  "screenshot returns the window as an image",
 }
 
@@ -187,6 +188,9 @@ func uiHandle(s *mcpServer, a map[string]any) (string, error) {
 	}
 	timeoutMs := numArg(a, "timeoutMs", 0)
 
+	if domain == "browser" && cmd == "watch" {
+		return uiBrowserWatch(s, a, args)
+	}
 	if domain == "browser" {
 		v := findBrowserVerb(cmd)
 		if v == nil {

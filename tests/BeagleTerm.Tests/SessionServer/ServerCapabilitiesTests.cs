@@ -34,6 +34,9 @@ public sealed class ServerCapabilitiesTests
             Assert.Contains("process.createReadonly", reply.Methods);
             Assert.Contains("process.feed", reply.Methods);
             Assert.Contains("process.createReadonly.feed", reply.Features);
+            // Browser watch: browser.watch streams a panel's telemetry; bodies is its opt-in.
+            Assert.Contains("browser.watch", reply.Methods);
+            Assert.Contains("browser.watch.bodies", reply.Features);
 
             // Exactly the dispatch table: nothing added, nothing missing, sorted and unique.
             Assert.Equal(methods.Order(StringComparer.Ordinal), reply.Methods);

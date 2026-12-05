@@ -9,9 +9,13 @@
  */
 
 export interface BridgeEvent {
-  event: 'ready' | 'url' | 'navigate' | string;
+  event: 'ready' | 'url' | 'navigate' | 'telemetry' | string;
   url?: string;
   title?: string;
+  /** `telemetry` only: what the page collected since its last batch (see bridge.js). */
+  events?: unknown[];
+  /** `telemetry` only: events the page could not hold since its last batch. */
+  dropped?: number;
 }
 
 export interface BridgeClient {
@@ -70,7 +74,13 @@ export function createBridgeClient(
         onEvent({
           event: m.event,
           url: typeof m.url === 'string' ? m.url : undefined,
-          title: typeof m.title === 'string' ? m.title : undefined
+          title: typeof m.title === 'string' ? m.title : undefined,
+          ...(m.event === 'telemetry'
+            ? {
+                events: Array.isArray(m.events) ? m.events : [],
+                dropped: typeof m.dropped === 'number' && m.dropped > 0 ? m.dropped : 0
+              }
+            : {})
         });
       }
       return true;

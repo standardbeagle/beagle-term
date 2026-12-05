@@ -44,6 +44,10 @@ var cliFeatures = []cliFeature{
 		desc: "beaglectl activity report --badge k=v [--badge-action k=id]: status badges on the terminal's dock card and desktop row; a click is a process.badgeClicked event"},
 	{name: "term.readonly", verb: "term", method: "process.createReadonly", daemonFeature: "process.createReadonly.feed",
 		desc: "beaglectl term create --readonly --from-stdin [--title T] [--desktop D]: a terminal that shows a piped stream, refuses input, and keeps its last screen when the feed ends"},
+	{name: "browser.watch", verb: "browser", method: "browser.watch",
+		desc: "beaglectl browser watch --panel <id> --json: stream a browser panel's console, uncaught errors, network and navigations (no cookies, headers or bodies)"},
+	{name: "browser.watch.bodies", verb: "browser", method: "browser.watch", daemonFeature: "browser.watch.bodies",
+		desc: "beaglectl browser watch --bodies: also request/response headers and text bodies, credential headers and keys redacted"},
 	{name: "events.watch", verb: "events", method: "events.subscribe",
 		desc: "beaglectl events watch: the daemon's event stream (terminals, messages, operations, desktops)"},
 }

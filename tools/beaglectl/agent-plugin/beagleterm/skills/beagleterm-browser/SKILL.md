@@ -1,6 +1,6 @@
 ---
 name: beagleterm-browser
-description: Open web pages and files from any BeagleTerm host in the user's own browser or in a browser panel inside the BeagleTerm window, with a remote localhost port forwarded automatically, then drive that panel (snapshot, click, type, eval, console, network). Use when you started a dev server on a WSL/SSH host and want the user to see it, need a login or OAuth page opened, or want to test a page in the window's browser panel.
+description: Open web pages and files from any BeagleTerm host in the user's own browser or in a browser panel inside the BeagleTerm window, with a remote localhost port forwarded automatically, then drive that panel (snapshot, click, type, eval, console, network) or watch its console, errors, network and navigations as they happen. Use when you started a dev server on a WSL/SSH host and want the user to see it, need a login or OAuth page opened, or want to test a page in the window's browser panel.
 ---
 
 # Pages, the user's browser and browser panels
@@ -68,6 +68,28 @@ newest panel unless you add `--panel <id>`.
 Take a fresh `snapshot` after the page changes; refs from an old one go stale. Prefer refs to CSS
 selectors.
 
+## Watch a panel as it runs
+
+`console` and `network` read what already happened. `browser watch` pushes what happens next, one JSON
+line each: console messages, uncaught errors, requests and responses (method, URL, status, timing,
+size), navigations and load states, and the panel closing.
+
+    beaglectl browser watch --panel <id> --json                  # every line as JSON, until the panel closes
+    beaglectl browser watch --types console,errors               # or network, nav; default all
+    beaglectl browser watch --json --count 50 --timeout 60       # stop after 50 lines or 60 seconds
+    beaglectl browser watch --bodies --json                      # add headers and text bodies (8 KB)
+
+Every line has `type`, `seq` and `at`. Types: `start`, `console` (`level`, `text`, `repeat`), `error`
+(`kind`, `message`, `source`, `stack`), `request` / `response` (`id` pairs them; `status`,
+`durationMs`, `size`), `nav` (`kind`: load, push, replace, pop, hash, leave), `load` (`state`), `resync`
+and `closed` (`reason`; the last line). A jump in `seq` is always followed by a `resync` line carrying
+`lost` and where the page is now: you fell behind, or the page dropped events.
+
+What crosses: never cookies, form values or URL credentials; credential parameters in URLs (an OAuth
+`code`, `access_token` …) and bearer tokens or JWTs in text are replaced with `[redacted]`. Headers and
+bodies only with `--bodies`, and even then `Authorization`, `Cookie`, API-key headers and password or
+token fields in JSON and form bodies are redacted. A panel reports only while its desktop is showing.
+
 ## As MCP tools
 
 The `beagleterm` MCP server exposes the panel verbs through its one `ui` tool, domain `browser`:
@@ -78,3 +100,9 @@ The `beagleterm` MCP server exposes the panel verbs through its one `ui` tool, d
     ui {domain: "browser", cmd: "click", args: {ref: "e7", panel: "<id>"}}
 
 `args` are the CLI flags without `--`; `panel` picks a panel (omit for the newest).
+
+`ui {domain: "browser", cmd: "watch"}` is the watch as a long-poll: the first call starts it and returns the `start` line;
+each later call with the same `panel`, `types` and `bodies` returns every line since the last call,
+waiting up to `wait_seconds` (default 30) when there is none.
+
+    ui {domain: "browser", cmd: "watch", args: {panel: "<id>", types: ["console", "network"], wait_seconds: 30}}

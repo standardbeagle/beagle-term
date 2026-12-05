@@ -238,3 +238,18 @@ func TestCapabilitiesTextSaysWhatIsReachable(t *testing.T) {
 		t.Fatalf("text = %s", b.String())
 	}
 }
+
+// browser watch is available with the daemon's method; its --bodies opt-in only when the daemon declares it.
+func TestCapabilitiesBrowserWatchAndItsBodiesOption(t *testing.T) {
+	c := &scriptedCaller{results: map[string]string{"server.capabilities": `{"version":"1","instanceId":"i","instance":"default","pid":1,
+		"window":true,"methods":["browser.watch","server.capabilities"],"features":[]}`}}
+	r := buildCapabilities(c, nil, "")
+	if !r.Features["browser.watch"] || r.Features["browser.watch.bodies"] {
+		t.Errorf("method without the bodies feature: %v", r.Features)
+	}
+	c = &scriptedCaller{results: map[string]string{"server.capabilities": `{"version":"1","instanceId":"i","instance":"default","pid":1,
+		"window":true,"methods":["browser.watch","server.capabilities"],"features":["browser.watch.bodies"]}`}}
+	if r = buildCapabilities(c, nil, ""); !r.Features["browser.watch.bodies"] {
+		t.Errorf("declared bodies feature not reported: %v", r.Features)
+	}
+}

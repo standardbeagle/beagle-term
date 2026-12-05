@@ -369,6 +369,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
 
     private readonly WindowHub? _windows;
 
+    /// <summary>Browser panel telemetry leases (<c>browser watch</c>); set by the router, null in tests that do not watch.</summary>
+    internal Browser.BrowserTelemetryRelay? TelemetryRelay { get; set; }
+
     /// <summary>
     /// A daemon's <c>window.call</c>: performed in the page (<see cref="WindowHub.CallAsync"/>, which
     /// sends <c>window:call</c> with <c>host</c> = the host whose bridge asked, so a path names a file
@@ -407,8 +410,15 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                 JsonElement? args = p.TryGetProperty("args", out var a) && a.ValueKind == JsonValueKind.Object ? a : null;
                 TimeSpan? timeout = p.TryGetProperty("timeoutMs", out var t) && t.ValueKind == JsonValueKind.Number
                     && t.TryGetDouble(out var ms) && ms > 0 ? TimeSpan.FromMilliseconds(ms) : null;
-                answer = await _windows.CallAsync(domain, cmd!, args, Str(p, "callerProcessId"), WindowHostKey(host), timeout, CancellationToken.None)
-                    .ConfigureAwait(false);
+                // A browser watch is a lease held by THIS bridge (the daemon that asked), so the relay, not the
+                // page round trip alone, answers it: the page's telemetry is then forwarded on this bridge.
+                if (domain == "browser" && cmd is "watch" or "unwatch" && TelemetryRelay is { } relay)
+                    answer = cmd == "watch"
+                        ? await relay.WatchAsync(from, args, timeout, CancellationToken.None).ConfigureAwait(false)
+                        : await relay.UnwatchAsync(from, args, timeout, CancellationToken.None).ConfigureAwait(false);
+                else
+                    answer = await _windows.CallAsync(domain, cmd!, args, Str(p, "callerProcessId"), WindowHostKey(host), timeout, CancellationToken.None)
+                        .ConfigureAwait(false);
             }
         }
         catch (Exception ex)
