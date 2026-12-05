@@ -8,7 +8,7 @@ namespace BeagleTerm.SessionServer;
 /// <see cref="SessionRpcHandler.SpawnPtyAsync"/>) default to it, so a test that replaces a seam still
 /// sees the argv it was given, and only the spawn itself writes it as a Windows command line
 /// (<see cref="WindowsCommandLine.ForPortaPty"/>: Porta.Pty's own joining split and merged arguments),
-/// and nothing else is needed around Porta.Pty's own spawn.
+/// and only the spawn decides the Unix I/O mode (<see cref="PtyAsyncIo"/>).
 /// </summary>
 /// <remarks>
 /// What this no longer has to do, since Porta.Pty 2.x: close the master on dispose (2.0 closes it;
@@ -27,6 +27,7 @@ internal static class PortaPtySpawn
             options.CommandLine = commandLine;
             options.VerbatimCommandLine = verbatim;
         }
+        if (!OperatingSystem.IsWindows()) options.UseAsyncIo = PtyAsyncIo.Enabled;
         return PtyProvider.SpawnAsync(options, ct);
     }
 }

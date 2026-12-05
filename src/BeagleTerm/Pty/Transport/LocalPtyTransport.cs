@@ -61,6 +61,8 @@ public sealed class LocalPtyTransport : IPtyTransport
             Cwd = ResolveStartDirectory(options.Cwd),
             Name = $"beagle-term-{Guid.NewGuid():N}",
             Environment = options.Environment,
+            // Unix: the non-blocking controller, so disposing releases the master even under a parked read (PtyAsyncIo).
+            UseAsyncIo = !OperatingSystem.IsWindows() && PtyAsyncIo.Enabled,
         };
 
         _connection = await PtyProvider.SpawnAsync(portaOptions, ct);

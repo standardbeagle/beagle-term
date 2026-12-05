@@ -1252,7 +1252,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                         _connection.ReaderStream, buffer, cancellationToken);
                 }
                 catch (OperationCanceledException) { break; }
-                catch (IOException) { break; }
+                // A dispose that lands on a parked read (UseAsyncIo) is the end of the stream, like EOF.
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException) { break; }
 
                 if (bytesRead == 0) break;
 
