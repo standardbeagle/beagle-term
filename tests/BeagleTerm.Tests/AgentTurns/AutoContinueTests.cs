@@ -1,0 +1,491 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Surfaces;
+using BeagleTerm.Sessions;
+using BeagleTerm.Terminal;
+using Microsoft.Extensions.Time.Testing;
+using Porta.Pty;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+using Outcome = BeagleTerm.SessionServer.AutoContinue.Outcome;
+
+namespace BeagleTerm.Tests.AgentTurns;
+
+/// <summary>
+/// <see cref="AutoContinue"/>: the daemon types "continue" into an agent whose turn a restart cut, once it is
+/// settled at its prompt — once per cut, only for an open (or API-error) turn, never at needs-input, never after
+/// anyone typed, never over the user's draft, at most <see cref="AutoContinue.CapCount"/> per window.
+/// </summary>
+public class AutoContinueTests
+{
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
+
+    private sealed class FakeTarget : IAutoContinueTarget
+    {
+        private readonly FakeTimeProvider _time;
+        private TaskCompletionSource _changed = New();
+        public FakeTarget(FakeTimeProvider time, string id = "p1")
+        {
+            _time = time;
+            Id = id;
+            LastOutputAt = time.GetUtcNow().UtcDateTime - TimeSpan.FromSeconds(30);
+        }
+        public string Id { get; }
+        public volatile bool Live = true;
+        public bool IsLive => Live;
+        public volatile ActivityClassifier.Verdict? Verdict = new(ActivityClassifier.Idle);
+        public ActivityClassifier.Verdict? Activity(DateTime utcNow) => Live ? Verdict : null;
+        public bool HasPromptRules { get; set; } = true;
+        public DateTime? LastOutputAt { get; set; }
+        public long UserInputSeq { get; set; }
+        public long OtherInputSeq { get; set; }
+        public int DraftLength { get; set; }
+        public Task NextChange() { lock (this) return _changed.Task; }
+        public void Changed() { TaskCompletionSource old; lock (this) { old = _changed; _changed = New(); } old.TrySetResult(); }
+        public readonly ConcurrentQueue<string> Typed = new();
+        public Func<InputOutcome> Result = () => new InputOutcome(true) { Submitted = true, EnterPresses = 1 };
+        public Task<InputOutcome> WriteAsync(string line, CancellationToken ct)
+        {
+            Typed.Enqueue(line);
+            return Task.FromResult(Result());
+        }
+        private static TaskCompletionSource New() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private static readonly AutoContinueRequest Ask = new("continue", "daemon-A");
+    private static CutEvidence Cut(TurnAtCut turn = TurnAtCut.Open, string key = "claude:s1") => new(turn, key, "test");
+
+    private static (AutoContinue Coordinator, FakeTimeProvider Time, List<AutoContinue.Report> Reports) New()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-05T12:00:00Z"));
+        var reports = new List<AutoContinue.Report>();
+        var c = new AutoContinue(time) { Enabled = true };
+        c.Reported = r => { lock (reports) reports.Add(r); };
+        return (c, time, reports);
+    }
+
+    /// <summary>Lets the coordinator's loop reach its wait, then advances the fake clock and wakes it.</summary>
+    private static async Task StepAsync(FakeTimeProvider time, FakeTarget target, TimeSpan by)
+    {
+        await Task.Delay(20);
+        time.Advance(by);
+        target.Changed();
+    }
+
+    [Fact]
+    public async Task ASettledIdleAgent_IsTypedIntoOnce_AndTheReportSaysSo()
+    {
+        var (c, time, reports) = New();
+        var target = new FakeTarget(time);
+        Assert.Equal(Outcome.Fired, await c.Arm(target, Ask, Cut()).WaitAsync(Bound));
+        Assert.Equal(["continue"], target.Typed);
+        var report = Assert.Single(reports);
+        Assert.Equal(Outcome.Fired, report.Outcome);
+        Assert.Equal("p1", report.ProcessId);
+    }
+
+    [Fact]
+    public async Task TheSameCut_NeverFiresTwice_EvenForANewProcessOfTheSameConversation()
+    {
+        var (c, time, _) = New();
+        await c.Arm(new FakeTarget(time, "p1"), Ask, Cut()).WaitAsync(Bound);
+        var second = new FakeTarget(time, "p2");
+        Assert.Equal(Outcome.AlreadyDone, await c.Arm(second, Ask, Cut()).WaitAsync(Bound));
+        Assert.Empty(second.Typed);
+        // A later cut of the same conversation is a new cut.
+        Assert.Equal(Outcome.Fired, await c.Arm(second, Ask with { Cut = "daemon-B" }, Cut()).WaitAsync(Bound));
+    }
+
+    [Theory]
+    // Ints, not the enums: they are internal, and a public theory cannot take them.
+    [InlineData((int)TurnAtCut.Ended, (int)Outcome.TurnNotOpen)]
+    [InlineData((int)TurnAtCut.UserInterrupted, (int)Outcome.UserInterrupted)]
+    [InlineData((int)TurnAtCut.Unknown, (int)Outcome.UnknownTurn)]
+    public async Task OnlyAnOpenTurn_IsContinued(int turnValue, int expectedValue)
+    {
+        var turn = (TurnAtCut)turnValue;
+        var expected = (Outcome)expectedValue;
+        var (c, time, reports) = New();
+        var target = new FakeTarget(time);
+        Assert.Equal(expected, await c.Arm(target, Ask, Cut(turn)).WaitAsync(Bound));
+        Assert.Empty(target.Typed);
+        Assert.Empty(reports);
+    }
+
+    [Fact]
+    public async Task ATurnThatEndedOnAnApiError_IsContinued()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time);
+        Assert.Equal(Outcome.Fired, await c.Arm(target, Ask, Cut(TurnAtCut.EndedError)).WaitAsync(Bound));
+    }
+
+    [Fact]
+    public async Task AKeyOfTheUsers_Disarms()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working) };
+        var run = c.Arm(target, Ask, Cut());
+        await Task.Delay(20);
+        target.UserInputSeq++;
+        target.Verdict = new(ActivityClassifier.Idle);
+        target.Changed();
+        Assert.Equal(Outcome.UserTyped, await run.WaitAsync(Bound));
+        Assert.Empty(target.Typed);
+    }
+
+    [Fact]
+    public async Task AnotherClientsInput_Disarms()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working) };
+        var run = c.Arm(target, Ask, Cut());
+        await Task.Delay(20);
+        target.OtherInputSeq++;
+        target.Verdict = new(ActivityClassifier.Idle);
+        target.Changed();
+        Assert.Equal(Outcome.OtherInput, await run.WaitAsync(Bound));
+        Assert.Empty(target.Typed);
+    }
+
+    [Fact]
+    public async Task NeedsInput_Disarms_AndNothingIsEverTypedIntoIt()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.NeedsInput, "Do you trust the files in this folder?") };
+        Assert.Equal(Outcome.NeedsInput, await c.Arm(target, Ask, Cut()).WaitAsync(Bound));
+        Assert.Empty(target.Typed);
+    }
+
+    [Fact]
+    public async Task TheAgentWorkingOnItsOwn_Disarms()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working, Busy: true) };
+        Assert.Equal(Outcome.AgentWorking, await c.Arm(target, Ask, Cut()).WaitAsync(Bound));
+        Assert.Empty(target.Typed);
+    }
+
+    [Fact]
+    public async Task StartupOutput_IsWaitedThrough_UntilTheAgentIsQuietPastIdlePlusTheSettle()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working) };
+        target.LastOutputAt = time.GetUtcNow().UtcDateTime;
+        var run = c.Arm(target, Ask, Cut());
+
+        // Idle, but only just quiet: not yet.
+        target.Verdict = new(ActivityClassifier.Idle);
+        await StepAsync(time, target, ActivityClassifier.QuietBeforeIdle);
+        await Task.Delay(50);
+        Assert.False(run.IsCompleted);
+        Assert.Empty(target.Typed);
+
+        await StepAsync(time, target, AutoContinue.Settle);
+        Assert.Equal(Outcome.Fired, await run.WaitAsync(Bound));
+    }
+
+    [Fact]
+    public async Task AGenericIdleOrAnAgentWithoutPromptRules_IsNeverTypedInto()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Idle, Generic: true) };
+        var run = c.Arm(target, Ask, Cut());
+        await StepAsync(time, target, TimeSpan.FromSeconds(30));
+        target.Verdict = new(ActivityClassifier.Idle);
+        target.HasPromptRules = false;
+        await StepAsync(time, target, AutoContinue.ArmWait);
+        Assert.Equal(Outcome.TimedOut, await run.WaitAsync(Bound));
+        Assert.Empty(target.Typed);
+    }
+
+    [Fact]
+    public async Task AnAgentThatNeverSettles_TimesOut()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working) };
+        var run = c.Arm(target, Ask, Cut());
+        await StepAsync(time, target, AutoContinue.ArmWait - TimeSpan.FromSeconds(1));
+        await Task.Delay(50);
+        Assert.False(run.IsCompleted);
+        await StepAsync(time, target, TimeSpan.FromSeconds(2));
+        Assert.Equal(Outcome.TimedOut, await run.WaitAsync(Bound));
+    }
+
+    [Fact]
+    public async Task APendingDraft_Skips()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { DraftLength = 5 };
+        Assert.Equal(Outcome.DraftPresent, await c.Arm(target, Ask, Cut()).WaitAsync(Bound));
+        Assert.Empty(target.Typed);
+    }
+
+    [Fact]
+    public async Task AProcessThatExits_StandsDown()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { Live = false };
+        Assert.Equal(Outcome.Exited, await c.Arm(target, Ask, Cut()).WaitAsync(Bound));
+    }
+
+    [Fact]
+    public async Task TheDaemonWideCap_Holds_ThenFreesUpAfterTheWindow()
+    {
+        var (c, time, _) = New();
+        for (var i = 0; i < AutoContinue.CapCount; i++)
+            Assert.Equal(Outcome.Fired, await c.Arm(new FakeTarget(time, "p" + i), Ask, Cut(key: "k" + i)).WaitAsync(Bound));
+        var over = new FakeTarget(time, "over");
+        Assert.Equal(Outcome.RateLimited, await c.Arm(over, Ask, Cut(key: "over")).WaitAsync(Bound));
+        Assert.Empty(over.Typed);
+
+        time.Advance(AutoContinue.CapWindow);
+        Assert.Equal(Outcome.Fired, await c.Arm(new FakeTarget(time, "later"), Ask, Cut(key: "later")).WaitAsync(Bound));
+    }
+
+    [Fact]
+    public async Task TurnOff_StandsDownAnArmedRequest_AndTheConversationIsNotArmedAgain()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working) };
+        var run = c.Arm(target, Ask, Cut());
+        await Task.Delay(20);
+        Assert.True(c.TurnOff("p1"));
+        Assert.Equal(Outcome.TurnedOff, await run.WaitAsync(Bound));
+        Assert.Equal(Outcome.TurnedOff, await c.Arm(new FakeTarget(time, "p2"), Ask with { Cut = "daemon-B" }, Cut()).WaitAsync(Bound));
+        Assert.Empty(target.Typed);
+    }
+
+    [Fact]
+    public async Task ALineTypedButNotSubmitted_IsReportedHonestly()
+    {
+        var (c, time, reports) = New();
+        var target = new FakeTarget(time) { Result = () => new InputOutcome(true, InputOutcome.NotSubmitted) { Submitted = false, EnterPresses = 4 } };
+        Assert.Equal(Outcome.NotSubmitted, await c.Arm(target, Ask, Cut()).WaitAsync(Bound));
+        Assert.Equal(Outcome.NotSubmitted, Assert.Single(reports).Outcome);
+    }
+
+    [Fact]
+    public async Task SwitchedOffForTheDaemon_NothingArms()
+    {
+        var (c, time, _) = New();
+        c.Enabled = false;
+        var target = new FakeTarget(time);
+        Assert.Equal(Outcome.Off, await c.Arm(target, Ask, Cut()).WaitAsync(Bound));
+        Assert.Empty(target.Typed);
+    }
+
+    [Fact]
+    public async Task ASecondArmOfTheSameProcess_IsRefusedWhileTheFirstWaits()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working) };
+        var first = c.Arm(target, Ask, Cut());
+        Assert.Equal(Outcome.AlreadyArmed, await c.Arm(target, Ask with { Cut = "daemon-B" }, Cut(key: "other")).WaitAsync(Bound));
+        c.Forget("p1");
+        Assert.Equal(Outcome.TurnedOff, await first.WaitAsync(Bound));
+    }
+
+    [Theory]
+    [InlineData("""{"text":"continue","cut":"abc"}""", "continue")]
+    [InlineData("""{"text":"go\non\tplease\u001b[2J","cut":"abc"}""", "go on please[2J")]
+    public void Parse_TakesOneSafeLine(string json, string expected)
+    {
+        var r = AutoContinue.Parse(JsonDocument.Parse(json).RootElement);
+        Assert.Equal(expected, r!.Text);
+        Assert.Equal("abc", r.Cut);
+    }
+
+    [Theory]
+    [InlineData("""{"text":"continue"}""")]
+    [InlineData("""{"cut":"abc"}""")]
+    [InlineData("""{"text":"   ","cut":"abc"}""")]
+    [InlineData("""{"text":"continue","cut":""}""")]
+    [InlineData("""{"text":"continue","cut":"a\u0001b"}""")]
+    [InlineData("\"continue\"")]
+    public void Parse_RefusesWhatIsMalformed(string json) => Assert.Null(AutoContinue.Parse(JsonDocument.Parse(json).RootElement));
+
+    [Fact]
+    public void Parse_CapsTheText()
+    {
+        var r = AutoContinue.Parse(JsonDocument.Parse($$"""{"text":"{{new string('a', 500)}}","cut":"c"}""").RootElement);
+        Assert.Equal(AutoContinue.MaxTextChars, r!.Text.Length);
+    }
+
+    [Fact]
+    public void Evidence_KeysOnTheClaudeSessionId_ElseOnTheCommandLineAndDirectory()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "bt-ac-ev-" + Guid.NewGuid().ToString("N"));
+        var dir = Path.Combine(root, "p");
+        Directory.CreateDirectory(dir);
+        const string sid = "0f8b3c1e-6a2d-4e5f-9b7a-1c2d3e4f5a6b";
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, sid + ".jsonl"),
+                """{"type":"user","message":{"role":"user","content":"go"}}""" + "\n");
+            var ev = AutoContinue.Evidence(root, "claude", ["--resume", sid.ToUpperInvariant()], "/w", DateTime.UtcNow);
+            // FromArgv holds the id to a UUID; the file name decides the key's case.
+            Assert.Equal(TurnAtCut.Open, ev.Turn);
+            Assert.Equal("claude:" + sid, ev.ConversationKey);
+
+            var other = AutoContinue.Evidence(root, "codex", ["resume"], "/w", DateTime.UtcNow);
+            Assert.Equal(TurnAtCut.Unknown, other.Turn);
+            Assert.StartsWith("argv:", other.ConversationKey);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+}
+
+/// <summary>
+/// The real terminal side: <see cref="ManagedProcessTarget"/> types through <see cref="InputPolicy.AutoContinue"/>,
+/// the draft's input sequence numbers tell a user's key from a terminal's reply, and the note is posted and its
+/// [Turn off for this agent] action turns it off.
+/// </summary>
+public class AutoContinueTerminalTests
+{
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
+
+    private sealed class QuietPty : IPtyConnection
+    {
+        private readonly TaskCompletionSource _killed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly MemoryStream _writes = new();
+        public QuietPty() => ReaderStream = new Reader(_killed.Task);
+        public Stream ReaderStream { get; }
+        public Stream WriterStream => _writes;
+        public string Typed { get { lock (_writes) return Encoding.UTF8.GetString(_writes.ToArray()); } }
+        public int Pid => 0;
+        public int ExitCode => 0;
+#pragma warning disable CS0067
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+#pragma warning restore CS0067
+        public bool WaitForExit(int ms) => _killed.Task.IsCompleted;
+        public void Kill() => _killed.TrySetResult();
+        public void Resize(int c, int r) { }
+        public void Dispose() => _killed.TrySetResult();
+
+        private sealed class Reader(Task killed) : Stream
+        {
+            public override async ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct = default)
+            {
+                await killed.WaitAsync(ct);
+                return 0;
+            }
+            public override int Read(byte[] b, int o, int c) => ReadAsync(b.AsMemory(o, c)).AsTask().GetAwaiter().GetResult();
+            public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
+            public override long Length => 0; public override long Position { get => 0; set { } }
+            public override void Flush() { } public override long Seek(long o, SeekOrigin w) => 0;
+            public override void SetLength(long v) { } public override void Write(byte[] b, int o, int c) { }
+        }
+    }
+
+    private static (ProcessRpcHandler Processes, ManagedProcess Process, QuietPty Pty) Rig(string id, string command = "claude")
+    {
+        var processes = new ProcessRpcHandler(new(), new ConcurrentDictionary<string, ServerClient>());
+        var pty = new QuietPty();
+        var process = new ManagedProcess(new ProcessModel
+        {
+            Id = id, SessionManagerId = "sm-ac", Kind = ProcessKind.Pty, Command = command, Name = command,
+            StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+        }, pty, onExited: null);
+        process.AttachAndStartReading(null);
+        processes.SeedProcessForTest(process);
+        ProcessTokens.Issue(id);
+        return (processes, process, pty);
+    }
+
+    [Fact]
+    public async Task AnIdleClaude_IsTypedIntoThroughTheAutoContinuePolicy()
+    {
+        var id = "p-ac-" + Guid.NewGuid().ToString("N")[..8];
+        var (processes, process, pty) = Rig(id);
+        process.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var c = new AutoContinue { Enabled = true };
+        var outcome = await c.Arm(new ManagedProcessTarget(processes, process), new("continue", "cut-1"),
+            new CutEvidence(TurnAtCut.Open, "claude:" + id, "test")).WaitAsync(Bound);
+        Assert.Equal(AutoContinue.Outcome.Fired, outcome);
+        Assert.StartsWith("continue", pty.Typed);
+        Assert.Contains("\r", pty.Typed);
+    }
+
+    [Fact]
+    public void ThePolicy_RefusesAPlainShell_AndNeedsInput()
+    {
+        var (_, shell, _) = Rig("p-ac-sh-" + Guid.NewGuid().ToString("N")[..8], "bash");
+        shell.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        Assert.Equal(InputOutcome.NotAnAgent, TerminalInputWriter.Precheck(shell, InputPolicy.AutoContinue)?.Reason);
+
+        var (_, claude, _) = Rig("p-ac-ni-" + Guid.NewGuid().ToString("N")[..8]);
+        claude.ReportActivity(ActivityClassifier.NeedsInput, "Trust this folder?", DateTime.UtcNow);
+        Assert.Equal(InputOutcome.Busy, TerminalInputWriter.Precheck(claude, InputPolicy.AutoContinue)?.Reason);
+        claude.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        Assert.Null(TerminalInputWriter.Precheck(claude, InputPolicy.AutoContinue));
+    }
+
+    [Fact]
+    public void UserInputSeq_CountsKeys_NotTerminalReplies()
+    {
+        var draft = new UserDraft(new FakeTimeProvider());
+        draft.ObserveUser("\u001b[12;40R"u8);            // cursor position report
+        draft.ObserveUser("\u001b[?1;2c"u8);             // device attributes
+        draft.ObserveUser("\u001b]11;rgb:0000/0000/0000\u001b\\"u8); // background colour reply
+        draft.ObserveUser("\u001b[I"u8);                 // focus in
+        Assert.Equal(0, draft.UserInputSeq);
+        draft.ObserveUser("y"u8);
+        Assert.True(draft.UserInputSeq > 0);
+    }
+
+    [Fact]
+    public void OtherInputSeq_CountsEveryWrite_EnterOrNot()
+    {
+        var draft = new UserDraft(new FakeTimeProvider());
+        draft.ObserveOther("abc"u8);
+        Assert.Equal(1, draft.OtherInputSeq);
+        draft.ObserveOther("\r"u8);
+        Assert.Equal(2, draft.OtherInputSeq);
+        Assert.Equal(0, draft.UserInputSeq);
+    }
+
+    [Fact]
+    public async Task TheNote_IsPinnedOnTheTerminal_AndTurnOffTurnsItOffForTheAgent()
+    {
+        var id = "p-ac-note-" + Guid.NewGuid().ToString("N")[..8];
+        var (processes, _, _) = Rig(id);
+        var surfaces = new SurfaceRpcHandler(_ => null);
+        var c = new AutoContinue { Enabled = true };
+        using var registration = processes.WireAutoContinue(c, surfaces);
+
+        // Known to the coordinator (as an armed process would be), then reported fired.
+        _ = c.Arm(new NeverReady(id), new("continue", "cut-1"), new CutEvidence(TurnAtCut.Open, "claude:" + id, "test"));
+        c.Reported!(new AutoContinue.Report(id, "claude:" + id, "cut-1", "continue", AutoContinue.Outcome.Fired, null));
+
+        var note = Assert.Single(surfaces.Store.List(), r => r.OwnerProcessId == id);
+        Assert.Equal("pinned", note.Placement);
+        Assert.Equal(UserConsent.Carrier, note.Carrier);
+        Assert.StartsWith(ProcessRpcHandler.AutoContinueNotePrefix, note.Id);
+        Assert.Equal(ProcessRpcHandler.AutoContinueTurnOffAction, Assert.Single(note.Actions).Id);
+
+        Assert.True(processes.AnswerAutoContinueNoteForTest(id, note.Id, ProcessRpcHandler.AutoContinueTurnOffAction));
+        Assert.Equal(AutoContinue.Outcome.TurnedOff, await c.Arm(new NeverReady(id), new("continue", "cut-2"),
+            new CutEvidence(TurnAtCut.Open, "claude:" + id, "test")).WaitAsync(Bound));
+        var after = Assert.Single(surfaces.Store.List(), r => r.OwnerProcessId == id);
+        Assert.Empty(after.Actions);
+        Assert.Contains("off", after.Title!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>A target that never settles (working), so an armed request stays armed.</summary>
+    private sealed class NeverReady(string id) : IAutoContinueTarget
+    {
+        public string Id => id;
+        public bool IsLive => true;
+        public ActivityClassifier.Verdict? Activity(DateTime utcNow) => new(ActivityClassifier.Working);
+        public bool HasPromptRules => true;
+        public DateTime? LastOutputAt => DateTime.UtcNow;
+        public long UserInputSeq => 0;
+        public long OtherInputSeq => 0;
+        public int DraftLength => 0;
+        public Task NextChange() => Task.Delay(TimeSpan.FromSeconds(1));
+        public Task<InputOutcome> WriteAsync(string line, CancellationToken ct) => throw new InvalidOperationException("never ready");
+    }
+}
