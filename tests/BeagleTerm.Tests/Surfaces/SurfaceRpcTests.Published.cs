@@ -129,14 +129,25 @@ public partial class SurfaceRpcTests
         await CallAsync(rig, rig.Gui, "surface.list", new { subscribe = true, window = true });
         Result(await CallAsync(rig, rig.Cli, "surface.publish", Incidents(rows: 2)));
         var first = rig.Handler.Store.Get("p-agent", "agnt.incidents")!.Seq;
-        rig.Gui.Sink.SetLength(0);
         Result(await CallAsync(rig, rig.Cli, "surface.publish", Incidents(rows: 3, status: "warn")));
 
         var now = Assert.Single(rig.Handler.Store.List());
         Assert.True(now.Seq > first);
         Assert.Equal(3, now.Data.GetProperty("rows").GetArrayLength());
-        // One changed frame for the same key, and no removal in between: the window swaps the card's data.
-        var changed = (await NotificationAsync(rig.Gui, "surface.changed")).GetProperty("surface");
+        // A changed frame for the same key carrying the new rows, and no removal in between: the window
+        // swaps the card's data rather than dropping and re-adding it.
+        var deadline = DateTime.UtcNow + Bound;
+        JsonElement changed;
+        while (true)
+        {
+            changed = Frames(rig.Gui)
+                .Where(f => f.TryGetProperty("method", out var m) && m.GetString() == "surface.changed")
+                .Select(f => f.GetProperty("params").GetProperty("surface"))
+                .FirstOrDefault(x => x.GetProperty("seq").GetInt64() == now.Seq);
+            if (changed.ValueKind != JsonValueKind.Undefined) break;
+            if (DateTime.UtcNow > deadline) throw new Xunit.Sdk.XunitException("no surface.changed for the republish");
+            await Task.Delay(10);
+        }
         Assert.Equal("agnt.incidents", changed.GetProperty("id").GetString());
         Assert.Equal("warn", changed.GetProperty("data").GetProperty("rows")[0].GetProperty("status").GetString());
         Assert.DoesNotContain(Frames(rig.Gui), f => f.TryGetProperty("method", out var m) && m.GetString() == "surface.removed");
