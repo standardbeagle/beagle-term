@@ -117,4 +117,11 @@ function createReadonlyTerminals() {
 }
 
 export const readonlyTerminals = createReadonlyTerminals();
-readonlyTerminals.start();
+try {
+  readonlyTerminals.start();
+} catch (err) {
+  // No message bus in this context (a unit test that stubs the module before its own state exists).
+  // The store still works for `note`; only the daemon's live word is unavailable. Logged, not swallowed.
+  // eslint-disable-next-line no-console
+  console.warn('[readonly-terminals] could not subscribe to process:activity', err);
+}

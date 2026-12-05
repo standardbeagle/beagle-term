@@ -19,10 +19,6 @@ vi.mock('./OutputBlock.svelte', () => ({ default: () => {} }));
 vi.mock('./SlotStartAgain.svelte', () => ({ default: () => {} }));
 vi.mock('$lib/stores/checks.svelte', () => ({ checksStore: { forBlock: () => undefined } }));
 vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: () => undefined } }));
-vi.mock('$lib/stores/messages', () => ({
-  on: vi.fn(() => () => {}), send: vi.fn(), discardQueued: vi.fn(), onConnectionChange: vi.fn(() => () => {})
-}));
-
 import { mount, unmount, tick, flushSync } from 'svelte';
 import ExecutionBlock from './ExecutionBlock.svelte';
 import { readonlyTerminals } from '$lib/stores/readonly-terminals.svelte';
