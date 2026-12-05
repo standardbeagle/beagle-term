@@ -311,9 +311,12 @@ public partial class MessageRpcTests
         await ShowAsync(agent, pty, pty.Typed);
         await AdvanceUntil(time, () => send.IsCompleted, "the retries run out");
 
+        // Typed, so delivered: the text is in the box, and a sender told otherwise would type it again.
         var d = Delivery(await send.WaitAsync(Bound), agent.Model.Id);
-        Assert.False(d.GetProperty("delivered").GetBoolean());
+        Assert.True(d.GetProperty("delivered").GetBoolean());
+        Assert.True(d.GetProperty("typed").GetBoolean());
         Assert.Equal(InputOutcome.NotSubmitted, d.GetProperty("reason").GetString());
+        Assert.Contains("do not resend", d.GetProperty("note").GetString());
         Assert.Equal(1 + TerminalInputWriter.DefaultEnterRetries, d.GetProperty("enterPresses").GetInt32());
         Assert.False(d.GetProperty("submitted").GetBoolean());
     }

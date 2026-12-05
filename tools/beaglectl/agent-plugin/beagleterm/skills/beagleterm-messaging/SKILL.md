@@ -18,8 +18,16 @@ reconnecting. It does not survive a restart of the session server: mailboxes liv
 - **Typed** (`--typed`, `mode: "typed"`) types one line `[from %3 lead | m12] text` into the
   recipient's terminal and presses Enter. Use it only for a program that reads nothing but its own
   screen (an idle agent is already told it has mail: see the idle ping below). It is refused unless
-  the target is idle or waiting on input (`--interrupt` overrides; `--when-ready` waits for it, see
-  below), and for pipes processes that have no terminal.
+  the target is at its prompt — idle, waiting on input, or working only in the background (its turn
+  is over and only subagents, shells or monitors it started are still running: the prompt takes a
+  line then) — (`--interrupt` overrides; `--when-ready` waits for it, see below), and for pipes
+  processes that have no terminal.
+- **Its Enter is sent on its own and confirmed**, for every typed message: an agent's input box reads
+  a line and its Enter arriving together as a paste, and the Enter becomes a newline in the box. So
+  the line goes in, Enter follows once the box shows it, and while the box still holds the line Enter
+  is pressed again (up to 3 more times). The result says `enterPresses` and `submitted` (absent when
+  there was no input box to read, e.g. a shell). `submitted: false` (reason `not-submitted`) is still
+  `delivered`: the text IS in the box. Do not resend it; ask the user to press Enter.
 - **Typed waits for the user's draft.** If the user is halfway through typing in that terminal,
   the send is held (even with `--interrupt`) until they press Enter or clear the line, or until a
   minute has passed since their last key. Then it goes in after their unsent text. `msg send`
@@ -39,18 +47,20 @@ next idle or waiting on input and the user has no unsent line there:
 - If the target is ready now it is typed now, and the result is the usual delivered one. Otherwise
   the answer is immediate: `queued` (`"queued": true`, `"reason": "queued"`). You do not have to stay
   connected; the server types it later.
-- Its Enter is confirmed: the line goes in, Enter follows on its own, and while the agent's input box
-  still shows the line Enter is pressed again (up to 3 more times). The result says `enterPresses`
-  and `submitted` (absent when there was no input box to read, e.g. a shell).
+- Its Enter is confirmed as above.
 - Every typed rule is checked again at the moment it is typed: who holds the terminal, the user's
-  Allow (`--force user` asks them then), the user's own unsent line.
+  Allow, the user's own unsent line. **The user's Allow question appears only then, when the target
+  is ready — not when you send.** A queued result for a terminal the user's window holds says so
+  (`"asksUser": true`); tell the user to expect the question later, not now.
 - It is bounded: `--timeout` (default 30m, at most 24h; MCP `timeout_seconds`), 16 waiting per target
   (`queue-full`). Messages to one target are typed in the order you sent them.
 - The outcome is never silent. Every held message ends in one `message.typed` event (watch it with
-  `beaglectl events watch --type message.typed`), and if it was not typed you get a note in your own
-  mailbox from `beagleterm` saying why: `timed-out`, `exited` (the target ended first),
-  `draft-present` (the user's unsent line was there the whole time), `not-submitted` (typed, but it
-  stayed in the input box), `held`, `user-held`, `user-declined`, `user-no-answer`, `no-terminal`.
+  `beaglectl events watch --type message.typed`): `outcome` is `typed` once the text went in — never a
+  refusal after that — with `submit` `submitted`, `not-submitted` or `unconfirmed`. Unless it was typed
+  and submitted you get a note in your own mailbox from `beagleterm` saying what happened: typed but
+  not submitted (do not resend it), or not typed because `timed-out`, `exited` (the target ended
+  first), `draft-present` (the user's unsent line was there the whole time), `held`, `user-held`,
+  `user-declined`, `user-no-answer`, `no-terminal`.
 - It lives in the session server's memory, like a mailbox: a restart of the server drops it.
 
 ## The idle ping: "[beagleterm] N unread messages"
@@ -101,8 +111,9 @@ A typed message into a pane of your own tmux session or the terminal you report 
 whoever holds it. Anything else that another client holds is refused, never retried for you:
 - `held` names another agent's client id. Tell the user before repeating with
   `--force <clientId>` (MCP: `force`), or use the mailbox.
-- `user-held` means the user's window holds it. Use the mailbox, or ask the user; `--force user`
-  only shows them an Allow / Deny question in the window.
+- `user-held` means the user's window holds it. Use the mailbox, or resend with `--force user`
+  (MCP: `force: "user"`), which only shows them an Allow / Deny question in the window (60s to
+  answer). Every typed result carries a `note` saying this, in words.
 
 ## In tmux
 

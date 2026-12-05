@@ -44,12 +44,16 @@ func messagingMCPTools() []mcpTool {
 				"right choice for anything that runs beaglectl or these tools. mode \"typed\" types one line " +
 				"`[from %3 you | m12] text` into the recipient's terminal and presses Enter: use it only for a program " +
 				"that reads nothing but its own screen (another agent's prompt), or to tell an agent to check its " +
-				"mailbox. Typed is refused unless the target is idle or needs-input (interrupt=true overrides) and " +
+				"mailbox. Typed is refused unless the target is at its prompt: idle, needs-input, or working only in the background " +
+				"(its turn over, only subagents/shells it started still running) (interrupt=true overrides), and " +
 				"for pipes processes. While the user has an unfinished line in that terminal, typed waits (even with " +
 				"interrupt) until they send or clear it, or up to a minute after their last key; the result's " +
 				"waitedForDraftMs says it held, draftExpired that it went in after their unsent line. A terminal of your own team (same tmux session, report-to link) takes it whoever holds it; " +
 				"one another agent holds is refused naming that holder (force: its id, only after telling the user), and one " +
-				"the user's window holds needs the user's Allow (force \"user\"). " +
+				"the user's window holds needs the user's Allow (force \"user\"; with when_ready the question appears only once " +
+				"the target is ready, and a queued result says asksUser=true). The Enter is sent on its own and confirmed " +
+				"(pressed again while the agent's input box still holds the line): submitted=false (reason not-submitted) is " +
+				"still delivered, the text is in the box, so never resend it. Each result's note says what happened in words. " +
 				"to: %N, a processId, @N (every pane in that window except you), \"*\" (everyone but you), or a " +
 				"unique name. Reply with reply_to (to may then be omitted: it goes to the original sender). " +
 				"Each recipient's result says delivered or why not. A mailbox message to an agent that is idle at its prompt " +
