@@ -97,6 +97,26 @@ describe('activity clock', () => {
     release();
   });
 
+  it('a release and acquire in one turn (a holder re-running) does not write the clock', async () => {
+    // The pulse's condition is derived from `now`: a write on its re-acquire invalidated it again,
+    // and it looped until Svelte threw effect_update_depth_exceeded.
+    const clock = createActivityClock(1000);
+    const first = clock.acquire();
+    const t = clock.now;
+    vi.setSystemTime(Date.now() + 7);
+    first();
+    const again = clock.acquire();
+    expect(clock.now).toBe(t);
+    expect(vi.getTimerCount()).toBe(1);
+    again();
+    // A stop that outlives the turn is a real one: the next acquire jumps to the present.
+    await Promise.resolve();
+    vi.setSystemTime(Date.now() + 5000);
+    const later = clock.acquire();
+    expect(clock.now).toBe(Date.now());
+    later();
+  });
+
   it('restarts after it has stopped', () => {
     const clock = createActivityClock(1000);
     clock.acquire()();
