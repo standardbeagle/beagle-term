@@ -37,8 +37,10 @@ public sealed class ProjectConfigParserTests
         Assert.Empty(p.Errors);
         var r = Assert.Single(p.Recognizers);
         Assert.Equal("kw", r.Name);
-        Assert.Equal(["kw", "check|build|diff|verify"], r.Matches.Single());
+        var m = r.Matches.Single();
+        Assert.Equal(["kw", "check|build|diff|verify"], m.Words);
         Assert.Equal("test", r.Kind);
+        Assert.Equal("test", m.Kind);
         Assert.Equal("kw", r.Tool);
         Assert.Equal(RecognizerParser.Exec, r.Parser.Type);
         Assert.Equal(["kw", "beagle-check"], r.Parser.Argv);
@@ -117,6 +119,85 @@ public sealed class ProjectConfigParserTests
     {
         var p = Parse(("x.kdl", text));
         Assert.Contains(p.Errors, e => e.File == "x.kdl" && e.Line == line && e.Message.Contains(message, StringComparison.Ordinal));
+        Assert.Empty(p.Recognizers);
+    }
+
+    // ---- per-match kinds: kind= on a match line overrides the recognizer's kind for runs matching that line ----
+
+    [Fact]
+    public void A_match_line_can_carry_its_own_kind_and_then_the_recognizer_needs_none()
+    {
+        var p = Parse(("kw.kdl", """
+            recognizer "kw" {
+                match "kw" "build"          kind="build"
+                match "kw" "verify"         kind="test"
+                match "kw" "check|diff"     kind="lint"
+                tool "kw"
+                parser "exec" "kw" "beagle-check"
+            }
+            """));
+        Assert.Empty(p.Errors);
+        var r = Assert.Single(p.Recognizers);
+        Assert.Null(r.Kind);
+        Assert.Equal([["kw", "build"], ["kw", "verify"], ["kw", "check|diff"]], r.Matches.Select(m => m.Words.ToArray()));
+        Assert.Equal(["build", "test", "lint"], r.Matches.Select(m => m.Kind));
+    }
+
+    [Fact]
+    public void A_match_line_without_kind_takes_the_recognizers()
+    {
+        var p = Parse(("kw.kdl", """
+            recognizer "kw" {
+                match "kw" "build" kind="build"
+                match "kw" "verify|check"
+                kind "test"
+                parser "generic"
+            }
+            """));
+        Assert.Empty(p.Errors);
+        var r = Assert.Single(p.Recognizers);
+        Assert.Equal("test", r.Kind);
+        Assert.Equal(["build", "test"], r.Matches.Select(m => m.Kind));
+    }
+
+    [Fact]
+    public void Per_match_kinds_are_on_the_wire_beside_the_patterns()
+    {
+        var p = Parse(("kw.kdl", "recognizer \"kw\" {\n  match \"kw\" \"build\" kind=\"build\"\n  match \"kw\" \"verify\"\n  kind \"test\"\n  parser \"generic\"\n}\n"));
+        var wire = JsonSerializer.SerializeToElement(Assert.Single(p.Recognizers).Wire("project"));
+        Assert.Equal(["kw build", "kw verify"], wire.GetProperty("matches").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal(["build", "test"], wire.GetProperty("matchKinds").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal("test", wire.GetProperty("kind").GetString());
+
+        var none = Parse(("kw.kdl", "recognizer \"kw\" {\n  match \"kw\" \"build\" kind=\"build\"\n  parser \"generic\"\n}\n"));
+        Assert.Equal(JsonValueKind.Null, JsonSerializer.SerializeToElement(Assert.Single(none.Recognizers).Wire("project")).GetProperty("kind").ValueKind);
+    }
+
+    [Theory]
+    // No kind anywhere: the recognizer's kind is what is missing.
+    [InlineData("recognizer \"kw\" {\n  match \"kw\" \"build\"\n  parser \"go\"\n}\n", 1, "recognizer \"kw\" has no kind (build, test or lint); it is required unless every match line gives kind=")]
+    // Some match lines carry one: the message names the lines that do not.
+    [InlineData("recognizer \"kw\" {\n  match \"kw\" \"build\" kind=\"build\"\n  match \"kw\" \"verify\"\n  match \"kw\" \"diff\"\n  parser \"go\"\n}\n", 1, "recognizer \"kw\" has no kind, and the match lines at x.kdl:3, 4 give no kind=")]
+    public void A_missing_kind_says_whether_the_recognizer_or_its_match_lines_lack_it(string text, int line, string message)
+    {
+        var p = Parse(("x.kdl", text));
+        var e = Assert.Single(p.Errors);
+        Assert.Equal(("x.kdl", line), (e.File, e.Line));
+        Assert.Contains(message, e.Message, StringComparison.Ordinal);
+        Assert.Empty(p.Recognizers);
+    }
+
+    [Theory]
+    [InlineData("recognizer \"kw\" {\n  match \"kw\" \"check\"\n  match \"kw\" \"build\" kind=\"deploy\"\n  kind \"test\"\n  parser \"go\"\n}\n", 3, "match: kind=\"deploy\" is not a kind (build, test or lint)")]
+    [InlineData("recognizer \"kw\" {\n  match \"kw\" \"build\" kind=1\n  kind \"test\"\n  parser \"go\"\n}\n", 2, "match: kind= takes build, test or lint")]
+    [InlineData("recognizer \"kw\" {\n  match \"kw\" \"build\" tool=\"x\"\n  kind \"test\"\n  parser \"go\"\n}\n", 2, "match: unknown property \"tool\" (only kind= is allowed)")]
+    public void A_bad_kind_on_a_match_line_is_an_error_at_that_line(string text, int line, string message)
+    {
+        var p = Parse(("x.kdl", text));
+        var e = Assert.Single(p.Errors);
+        Assert.Equal(("x.kdl", line), (e.File, e.Line));
+        Assert.Contains(message, e.Message, StringComparison.Ordinal);
+        Assert.StartsWith($"x.kdl:{line}: ", e.ToString());
         Assert.Empty(p.Recognizers);
     }
 

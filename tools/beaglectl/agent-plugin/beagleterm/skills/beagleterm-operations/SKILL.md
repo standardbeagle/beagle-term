@@ -103,7 +103,9 @@ changed byte asks again. You cannot trust a config for the user. Check what the 
 The same schema in `~/.beagleterm/config/*.kdl` is the user's own config and applies without a
 question. Recognizers are tried in a fixed order: trusted project, then user, then built-in. A
 `recognizer` maps an argv pattern (`match "kw" "check|verify"`) to a kind, a tool and a parser: a
-built-in family, `json-lines` with a field map, or `exec <adapter>`. An exec adapter reads the run's
+built-in family, `json-lines` with a field map, or `exec <adapter>`. A `match` line can name its own
+kind (`match "kw" "build" kind="build"`), which wins over the recognizer's `kind` for runs that match
+it; the recognizer's `kind` is then needed only for match lines without one. An exec adapter reads the run's
 output on stdin and prints one `beagle-json` check record, the same record `check report --format
 beagle-json` takes. If the adapter fails, the run's `adapterError` says why.
 

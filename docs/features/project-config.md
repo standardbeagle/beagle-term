@@ -57,10 +57,18 @@ reads the files again only when a name, size or modification time changed.
 version 1                                   // optional; a newer version is an error
 
 recognizer "kw" {
-    match "kw" "check|build|diff|verify"    // an argv pattern; repeat match for more
-    kind "test"                             // build | test | lint
+    match "kw" "build"      kind="build"    // an argv pattern; repeat match for more
+    match "kw" "verify"     kind="test"     // kind= files runs of this line under that kind
+    match "kw" "check|diff" kind="lint"
     tool "kw"                               // the name on the Checks chip (default: the recognizer's name)
     parser "exec" "kw" "beagle-check"       // see "Parsers"
+}
+
+recognizer "mk" {
+    match "make" "check"                    // no kind=: takes the recognizer's kind
+    match "make" "build" kind="build"
+    kind "test"                             // build | test | lint; needed while any match line has no kind=
+    parser "generic"
 }
 
 panel "kw-model" {                          // reserved: stored, not used yet
@@ -80,13 +88,18 @@ KDL here is the subset the daemon's reader takes: node names, quoted strings, nu
 | Entry | Meaning |
 | --- | --- |
 | `recognizer "<name>" { … }` | One entry. The name is letters, digits, `-`, `_` and `.`, at most 64. A name defined twice is an error, and the first definition applies. At most 64 recognizers. |
-| `match "<program>" "<word>"…` | An argv pattern, 1 to 8 words, at most 16 `match` lines. The first word is the program's bare name: the path and `.exe`/`.cmd`/`.sh` are dropped and case is ignored. Each further word must equal the next **non-flag** argument, in order. `a\|b` gives alternatives, and `*` is any one word. Arguments after the pattern are allowed. The program cannot be `*`. |
-| `kind "<kind>"` | `build`, `test` or `lint`. Required. |
+| `match "<program>" "<word>"… [kind="<kind>"]` | An argv pattern, 1 to 8 words, at most 16 `match` lines. The first word is the program's bare name: the path and `.exe`/`.cmd`/`.sh` are dropped and case is ignored. Each further word must equal the next **non-flag** argument, in order. `a\|b` gives alternatives, and `*` is any one word. Arguments after the pattern are allowed. The program cannot be `*`. The optional `kind=` (`build`, `test` or `lint`) is the kind of a run that matches this line, and wins over the recognizer's `kind`. It is the only property a `match` line takes. |
+| `kind "<kind>"` | `build`, `test` or `lint`: the kind of a run whose matching line has no `kind=`. Required unless every `match` line has a `kind=`. |
 | `tool "<name>"` | The tool name the run is filed under. Defaults to the recognizer's name. |
 | `parser …` | Required. One of the three forms below. |
 
 `match "kw" "check|verify"` matches `kw check`, `kw check --json src/` and `kw --quiet verify`. It
 does not match `kw build` or `kwc check`.
+
+**The kind a run gets is the kind of the line it matched.** With the `kw` recognizer above, `kw build`
+is a build, `kw verify` a test and `kw check` a lint. That kind is what the Checks chip shows, what
+`beaglectl check list|get` and `checks_get` report, and what an exec adapter is given as
+`BEAGLE_CHECK_KIND`. The lines are tried in order, and the first that matches decides.
 
 ### Parsers
 
@@ -134,6 +147,9 @@ skipped. Every error names its file and line:
 ```
 kw.kdl:3: unknown section "recogniser" (expected version, recognizer, panel, notify)
 kw.kdl:7: unknown entry "shell" in recognizer "kw" (expected match, kind, tool, parser)
+kw.kdl:9: match: kind="deploy" is not a kind (build, test or lint)
+kw.kdl:4: recognizer "kw" has no kind (build, test or lint); it is required unless every match line gives kind=
+kw.kdl:4: recognizer "kw" has no kind, and the match line at kw.kdl:6 gives no kind=; add kind "build|test|lint" to the recognizer, or kind= to each match line
 kw.kdl:12: not valid KDL: unclosed '{'
 ```
 
@@ -207,7 +223,8 @@ repository. Asking raises the trust question for a config nobody has answered fo
     "hash": "3f2a…", "trust": "untrusted", "applies": false,
     "errors": [{ "file": "kw.kdl", "line": 7, "message": "…", "text": "kw.kdl:7: …" }],
     "recognizers": [{ "name": "kw", "source": "project", "file": "kw.kdl", "line": 3,
-                      "matches": ["kw check|build|diff|verify"], "kind": "test", "tool": "kw",
+                      "matches": ["kw build", "kw verify", "kw check|diff"],
+                      "matchKinds": ["build", "test", "lint"], "kind": null, "tool": "kw",
                       "parser": { "type": "exec", "argv": ["kw", "beagle-check"] } }],
     "reserved": [{ "section": "panel", "name": "kw-model", "file": "kw.kdl", "line": 10, "body": { } }]
   },
@@ -216,6 +233,10 @@ repository. Asking raises the trust question for a config nobody has answered fo
   "daemonInstanceId": "…"
 }
 ```
+
+In a recognizer, `matchKinds` runs parallel to `matches`: the kind a run matching that line is filed
+under, its own `kind=` or else the recognizer's. `kind` is the recognizer's own and is `null` when every
+`match` line names one.
 
 A path outside any repository answers `{repoRoot: null, trust: "none", reason: "no-repo"}`, still with
 `user` and `effective`. A
@@ -229,8 +250,9 @@ beaglectl project config [--repo <dir>] [--ask-again] [--json] [--host <uri>]
 ```
 
 It prints the repository, the files and the hash, the trust state, every error as `file:line`, the
-user's config, the recognizers in effect in the order they are tried (with where each is defined), and
-the sections stored for later.
+user's config, the recognizers in effect in the order they are tried (with where each is defined, and
+a match line whose kind differs from its recognizer's shown with it: `kw build (build)`), and the
+sections stored for later.
 `--repo` defaults to the current directory. There is no `trust` verb: trusting is the notice's button.
 
 ## Not covered

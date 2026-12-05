@@ -58,7 +58,7 @@ internal static class CheckRecognizer
     }
 
     /// <summary>
-    /// The first configured recognizer one of whose <c>match</c> patterns fits: after leading assignments and
+    /// The first configured recognizer one of whose <c>match</c> patterns fits, filed under that line's kind: after leading assignments and
     /// <c>env</c>/<c>time</c>/<c>nice</c>/<c>sudo</c> (as the table skips them), the program's bare name must be
     /// one of the first word's alternatives (case ignored), and each further pattern word must equal the next
     /// non-flag argument in order (<c>*</c>: any). Arguments past the pattern are allowed.
@@ -72,9 +72,9 @@ internal static class CheckRecognizer
         var prog = ProgramName(words[i]);
         var positional = words.Skip(i + 1).Where(w => !w.StartsWith('-')).ToList();
         foreach (var c in configured)
-            foreach (var pattern in c.Spec.Matches)
-                if (Fits(pattern, prog, positional))
-                    return new Recognition(c.Spec.Kind, c.Spec.Tool, FamiliesOf(c.Spec.Parser), c);
+            foreach (var match in c.Spec.Matches)
+                if (Fits(match.Words, prog, positional))
+                    return new Recognition(match.Kind, c.Spec.Tool, FamiliesOf(c.Spec.Parser), c);
         return null;
     }
 

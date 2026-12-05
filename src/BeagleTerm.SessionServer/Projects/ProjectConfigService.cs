@@ -275,7 +275,7 @@ internal sealed partial class ProjectConfigService
             sb.Append("**Commands it would run** after a matching check ends — as you, on this host, never through a shell:\n\n");
             foreach (var r in execs.Take(MaxListed))
                 sb.Append("- `").Append(Code(string.Join(' ', r.Parser.Argv))).Append("` (recognizer ").Append(Code(r.Name))
-                  .Append(", for `").Append(Code(string.Join(" or ", r.Matches.Select(m => string.Join(' ', m))))).Append("`)\n");
+                  .Append(", for `").Append(Code(string.Join(" or ", r.Matches.Select(m => m.Pattern)))).Append("`)\n");
             sb.Append('\n');
         }
         var others = view.Parsed.Recognizers.Where(r => r.Parser.Type != RecognizerParser.Exec).ToList();
