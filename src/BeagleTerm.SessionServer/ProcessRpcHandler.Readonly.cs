@@ -200,7 +200,8 @@ internal sealed partial class ProcessRpcHandler
         if (!_processIndex.TryGetValue(processId, out var managed))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                $"Process '{processId}' not found", ProcessNotFoundData(processId), ct);
+                $"Process '{processId}' not found",
+                new { processId, daemonInstanceId = SessionServer.InstanceId, reason = "not-found" }, ct);
             return;
         }
         if (managed.Feed is not { } feed || !_feeders.TryGetValue(processId, out var feeder))
