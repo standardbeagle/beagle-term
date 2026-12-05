@@ -164,7 +164,6 @@
   // tail. It is NEVER scaled to the terminal's width: a 200-column terminal shrunk into a ~250px card
   // is ~1px text. The text stays at the card's readable size and the card clips the columns that do
   // not fit (the left-hand edge, where lines start), so nothing is wider than the card.
-  const MINI_MAX_HEIGHT_PX = 220;
   const miniature = $derived.by(() => {
     const s = preview?.screen;
     if (!s || !(s.cols > 0) || !(s.rows > 0) || s.lines.length !== s.rows) return null;
