@@ -108,12 +108,33 @@ if (-not (Test-Path (Join-Path $Path 'agent-plugin/beagleterm/.claude-plugin/plu
     $problems += 'missing agent-plugin/beagleterm'
 }
 
+# The third-party notices (Porta.Pty, ConPTY, XTerm.NET are MIT-licensed on condition they travel).
+if (-not (Test-Path (Join-Path $Path 'NOTICE'))) { $problems += 'missing NOTICE' }
+if ((Test-Path (Join-Path $Path 'NOTICE')) -and -not (Select-String -Path (Join-Path $Path 'NOTICE') -Pattern 'Porta.Pty' -Quiet)) {
+    $problems += 'NOTICE does not name Porta.Pty'
+}
+
+# Porta.Pty 2.x on Windows drives ConPTY out-of-band: conpty.dll beside the app, and the
+# OpenConsole.exe host it launches in x64\ (staged by Porta.Pty.targets for a RID-specific
+# publish). Without the host conpty.dll falls back to the in-box conhost SILENTLY, so the
+# terminal still works and quietly loses what bundling it was for; without conpty.dll Porta
+# does the same. Either way nothing fails, so it is checked here.
+if ($Rid -like 'win-*') {
+    foreach ($f in @('conpty.dll', 'x64/OpenConsole.exe')) {
+        if (-not (Test-Path (Join-Path $Path $f))) { $problems += "missing $f (Porta.Pty's bundled ConPTY)" }
+    }
+} elseif ($Rid -like 'linux-*') {
+    if (-not (Test-Path (Join-Path $Path 'libporta_pty.so'))) { $problems += 'missing libporta_pty.so (Porta.Pty native)' }
+} elseif ($Rid -like 'osx-*') {
+    if (-not (Test-Path (Join-Path $Path 'libporta_pty.dylib'))) { $problems += 'missing libporta_pty.dylib (Porta.Pty native)' }
+}
+
 # Native SQLite must ride along or db.connect degrades to CapabilityUnavailable on the
 # remote with nothing explaining why.
 foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     $dir = Join-Path $Path "session-server/$variant"
     if (Test-Path $dir) {
-        foreach ($lib in @('libe_sqlite3.so', 'Microsoft.Data.Sqlite.dll')) {
+        foreach ($lib in @('libe_sqlite3.so', 'libporta_pty.so', 'Microsoft.Data.Sqlite.dll', 'NOTICE')) {
             if (-not (Test-Path (Join-Path $dir $lib))) { $problems += "session-server/$variant missing $lib" }
         }
     }

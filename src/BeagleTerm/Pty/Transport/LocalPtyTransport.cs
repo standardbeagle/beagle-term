@@ -60,19 +60,20 @@ public sealed class LocalPtyTransport : IPtyTransport
             Rows = options.Rows,
             Cwd = ResolveStartDirectory(options.Cwd),
             Name = $"beagle-term-{Guid.NewGuid():N}",
-            Environment = options.Environment
+            Environment = options.Environment,
+            // Unix: the non-blocking controller, so disposing releases the master even under a parked read (PtyAsyncIo).
+            UseAsyncIo = !OperatingSystem.IsWindows() && PtyAsyncIo.Enabled,
         };
 
         _connection = await PtyProvider.SpawnAsync(portaOptions, ct);
-        // Porta.Pty leaves the master fd inheritable; mark it CLOEXEC so it does
-        // not leak into shells forked by future sessions (see PtyCloexec).
-        BeagleTerm.Utilities.PtyCloexec.TryMarkCloexec(_connection.ReaderStream);
         _connection.ProcessExited += OnProcessExited;
     }
 
     public void Resize(int cols, int rows)
     {
         if (_connection == null) throw new InvalidOperationException("Transport not started");
+        // Porta.Pty 2.2.4 resizes by the raw fd number even after Dispose (tomlm/Porta.Pty#38): never after ours.
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
         _connection.Resize(cols, rows);
     }
 

@@ -322,9 +322,9 @@ public sealed class PtySession : IDisposable
                 {
                     break;
                 }
-                catch (IOException)
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException)
                 {
-                    // Stream closed, process likely exited
+                    // Stream closed, process likely exited (Porta.Pty 2.x reports an exit as a read of 0 instead)
                     break;
                 }
 

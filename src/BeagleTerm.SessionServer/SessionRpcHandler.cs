@@ -223,20 +223,27 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
                 new { command, reason = "spawn-failed" }, cancellationToken);
             return;
         }
-        // Mark the PTY master fd CLOEXEC so it is not inherited by shells forked
-        // for other sessions (Porta.Pty omits this — see PtyCloexec).
-        BeagleTerm.Utilities.PtyCloexec.TryMarkCloexec(ptyConnection.ReaderStream);
-
         ServerLog.Log($"PTY spawned pid={ptyConnection.Pid} session={sessionId}");
 
         // Same cols/rows the PTY was spawned with: the session's screen is laid out at this
         // width, so a mismatch shows as wrongly-wrapped text in the first painted snapshot.
-        var session = new ManagedSession(
-            sessionId, name, command, cwd, ptyConnection, cols.Value, rows.Value);
-        session.Exited += OnSessionExited;
-        // expectPaint: false — a brand-new session has nothing on its screen to paint, and no
-        // ReplayBufferedOutputAsync call follows this one to release the hold.
-        session.Attach(client, expectPaint: false);
+        ManagedSession session;
+        try
+        {
+            session = new ManagedSession(
+                sessionId, name, command, cwd, ptyConnection, cols.Value, rows.Value);
+            session.Exited += OnSessionExited;
+            // expectPaint: false — a brand-new session has nothing on its screen to paint, and no
+            // ReplayBufferedOutputAsync call follows this one to release the hold.
+            session.Attach(client, expectPaint: false);
+        }
+        catch
+        {
+            // Nothing holds the terminal yet: a failure here would strand its child and its master.
+            try { ptyConnection.Kill(); } catch { }
+            ptyConnection.Dispose();
+            throw;
+        }
         ServerLog.Log($"Client {client.Id[..8]} attached to session {sessionId}");
 
         if (!_sessions.TryAdd(sessionId, session))

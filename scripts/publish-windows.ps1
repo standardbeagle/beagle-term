@@ -100,6 +100,14 @@ function Copy-AgentPlugin {
         Copy-Item -Destination $target -Recurse -Force
 }
 
+# The third-party notices (NOTICE) travel with every package and payload.
+function Copy-Notice {
+    param([Parameter(Mandatory)][string]$Destination)
+    $notice = Join-Path $repo 'NOTICE'
+    if (-not (Test-Path $notice)) { throw "NOTICE missing at the repository root - refusing to ship without it." }
+    Copy-Item -Force $notice (Join-Path $Destination 'NOTICE')
+}
+
 $rid        = 'win-x64'
 $publishDir = Join-Path $repo "publish\$rid"
 $project    = Join-Path $repo 'src\BeagleTerm\BeagleTerm.csproj'
@@ -187,6 +195,7 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     Copy-Item -Force (Join-Path $dst 'beaglectl') (Join-Path $dst 'tmux-shim\tmux')
     # ...and its agent plugin, which the daemon names in CLAUDE_CODE_PLUGIN_DIRS (AgentPluginEnvironment).
     Copy-AgentPlugin -Destination $dst
+    Copy-Notice -Destination $dst
 
     # tar.gz + .hash alongside the directory
     $tar  = "$dst.tar.gz"
@@ -246,6 +255,7 @@ Build-Beaglectl -Goos 'windows' -Output (Join-Path $publishDir 'beaglectl.exe')
 New-Item -ItemType Directory -Force -Path (Join-Path $publishDir 'tmux-shim') | Out-Null
 Copy-Item -Force (Join-Path $publishDir 'beaglectl.exe') (Join-Path $publishDir 'tmux-shim\tmux.exe')
 Copy-AgentPlugin -Destination $publishDir
+Copy-Notice -Destination $publishDir
 
 # --- package verification ----------------------------------------------------------
 # Delegated to scripts/verify-package.ps1 so the "is this shippable" rules live in one

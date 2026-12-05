@@ -285,9 +285,11 @@ internal sealed class ManagedSession : IExitedPtyHolder
                         _connection.ReaderStream, buffer, cancellationToken);
                 }
                 catch (OperationCanceledException) { break; }
-                catch (IOException ex)
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException)
                 {
-                    ServerLog.Log($"Session {Id} IOException during read: {ex.Message}");
+                    // Porta.Pty 2.x reports a child's exit as a read of 0; an IOException (or, under UseAsyncIo,
+                    // a dispose that lands on the read) still ends the loop the same way.
+                    ServerLog.Log($"Session {Id} {ex.GetType().Name} during read: {ex.Message}");
                     break;
                 }
 
