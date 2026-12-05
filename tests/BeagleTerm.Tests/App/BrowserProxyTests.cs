@@ -83,6 +83,21 @@ public sealed class BrowserProxyTests : IAsyncLifetime
                 res.RedirectLocation = $"http://127.0.0.1:{_targetPort}/app.js?x=1";
                 res.Close();
                 break;
+            case "/clip.webm":
+                // Python's http.server: the whole file, a length, and no notion of Range.
+                WriteBytes(res, "video/webm", Clip);
+                break;
+            case "/ranged.webm":
+                ServeRanged(c.Request, res);
+                break;
+            case "/truncated.webm":
+                // Promises the whole clip, sends half, and drops the connection.
+                res.ContentType = "video/webm";
+                res.ContentLength64 = Clip.Length;
+                res.OutputStream.Write(Clip, 0, Clip.Length / 2);
+                res.OutputStream.Flush();
+                res.Abort();
+                break;
             case "/away":
                 res.StatusCode = 302;
                 res.RedirectLocation = "https://example.test/login";
@@ -102,6 +117,35 @@ public sealed class BrowserProxyTests : IAsyncLifetime
         res.ContentLength64 = bytes.Length;
         res.OutputStream.Write(bytes);
         res.Close();
+    }
+
+    /// <summary>A binary "video": larger than any one buffer, and every byte position distinct enough to check.</summary>
+    private static readonly byte[] Clip = Enumerable.Range(0, 300_000).Select(i => (byte)(i * 31 + (i >> 8))).ToArray();
+
+    private static void WriteBytes(HttpListenerResponse res, string type, byte[] bytes)
+    {
+        res.ContentType = type;
+        res.ContentLength64 = bytes.Length;
+        res.OutputStream.Write(bytes);
+        res.Close();
+    }
+
+    // A server that honours a single byte range, as a media server or most static servers do.
+    private static void ServeRanged(HttpListenerRequest req, HttpListenerResponse res)
+    {
+        res.Headers["Accept-Ranges"] = "bytes";
+        var range = req.Headers["Range"];
+        if (range is null || !range.StartsWith("bytes=", StringComparison.Ordinal))
+        {
+            WriteBytes(res, "video/webm", Clip);
+            return;
+        }
+        var parts = range["bytes=".Length..].Split('-');
+        var first = long.Parse(parts[0]);
+        var last = parts[1].Length > 0 ? Math.Min(long.Parse(parts[1]), Clip.Length - 1) : Clip.Length - 1;
+        res.StatusCode = 206;
+        res.Headers["Content-Range"] = $"bytes {first}-{last}/{Clip.Length}";
+        WriteBytes(res, "video/webm", Clip[(int)first..((int)last + 1)]);
     }
 
     private static async Task EchoSocket(HttpListenerContext c)
@@ -166,6 +210,82 @@ public sealed class BrowserProxyTests : IAsyncLifetime
     {
         using var res = await Get("/app.js");
         Assert.Equal("console.log('x')", await res.Content.ReadAsStringAsync());
+    }
+
+    // A <video> reads its resource with Range requests and needs its size to seek and to know when it
+    // has it all. The proxy used to send every non-HTML body chunked with no Content-Length (the
+    // length is only unknown when the client decompressed it), so a media element got neither.
+
+    [Fact]
+    public async Task Media_FromAServerWithoutRanges_KeepsItsLength_AndIsNotChunked()
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, _proxy.BaseUrl + "/clip.webm");
+        req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, null); // what a media element sends first
+        using var res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead); // headers as sent, not as buffered
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal(Clip.Length, res.Content.Headers.ContentLength);
+        Assert.NotEqual(true, res.Headers.TransferEncodingChunked);
+        Assert.Equal("video/webm", res.Content.Headers.ContentType!.MediaType);
+        Assert.Equal(Clip, await res.Content.ReadAsByteArrayAsync());
+    }
+
+    [Fact]
+    public async Task Media_FromAServerWithRanges_PassesThe206Through_WithTheRightBytes()
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, _proxy.BaseUrl + "/ranged.webm");
+        req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(1000, 1999);
+        using var res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead); // headers as sent, not as buffered
+
+        Assert.Equal(HttpStatusCode.PartialContent, res.StatusCode);
+        Assert.Equal("bytes", Assert.Single(res.Headers.AcceptRanges));
+        Assert.Equal($"bytes 1000-1999/{Clip.Length}", res.Content.Headers.ContentRange!.ToString());
+        Assert.Equal(1000, res.Content.Headers.ContentLength);
+        Assert.NotEqual(true, res.Headers.TransferEncodingChunked);
+        Assert.Equal(Clip[1000..2000], await res.Content.ReadAsByteArrayAsync());
+    }
+
+    [Fact]
+    public async Task Media_OpenEndedRange_ToTheEnd_GetsTheTail()
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, _proxy.BaseUrl + "/ranged.webm");
+        req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(Clip.Length - 4096, null); // a WebM's Cues are at the end
+        using var res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead); // headers as sent, not as buffered
+
+        Assert.Equal(HttpStatusCode.PartialContent, res.StatusCode);
+        Assert.Equal(4096, res.Content.Headers.ContentLength);
+        Assert.NotEqual(true, res.Headers.TransferEncodingChunked);
+        Assert.Equal(Clip[^4096..], await res.Content.ReadAsByteArrayAsync());
+    }
+
+    [Fact]
+    public async Task Media_WithoutRange_FromARangeServer_AdvertisesRanges()
+    {
+        using var res = await _http.GetAsync(_proxy.BaseUrl + "/ranged.webm", HttpCompletionOption.ResponseHeadersRead);
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal("bytes", Assert.Single(res.Headers.AcceptRanges));
+        Assert.Equal(Clip.Length, res.Content.Headers.ContentLength);
+        Assert.NotEqual(true, res.Headers.TransferEncodingChunked);
+        Assert.Equal(Clip, await res.Content.ReadAsByteArrayAsync());
+    }
+
+    // A target that fails after the response has begun cannot be turned into an error page: its status
+    // and headers are already the browser's. The proxy used to try, fail, and leave the response open,
+    // so the browser waited on a body that would never end, holding a connection to the proxy.
+    [Fact]
+    public async Task TargetDroppingMidBody_FailsTheResponse_RatherThanLeavingItOpen()
+    {
+        // Reached only if the response is never ended: the proxy was left holding it open.
+        using var deadline = TestTimeouts.HangToken();
+        var failure = await Record.ExceptionAsync(async () =>
+        {
+            using var res = await _http.GetAsync(_proxy.BaseUrl + "/truncated.webm", HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            await res.Content.ReadAsByteArrayAsync(deadline.Token);
+        });
+
+        Assert.NotNull(failure);
+        Assert.False(deadline.IsCancellationRequested, "the proxied response was left open instead of failing");
+        Assert.IsNotAssignableFrom<OperationCanceledException>(failure);
     }
 
     [Fact]

@@ -39,7 +39,9 @@ internal sealed class BrowserProxy : IDisposable
         "Transfer-Encoding", "Upgrade", "Host",
     };
 
-    // Headers that stop a page being framed or let it run without the injected script.
+    // Headers that stop a page being framed or let it run without the injected script. Content-Length
+    // is not copied as a header: the listener frames the body itself (ContentLength64 or chunked), see
+    // ProxyAsync. Content-Encoding goes because the client decodes what it decompressed.
     private static readonly HashSet<string> Stripped = new(StringComparer.OrdinalIgnoreCase)
     {
         "X-Frame-Options", "Content-Security-Policy", "Content-Security-Policy-Report-Only",
@@ -171,7 +173,12 @@ internal sealed class BrowserProxy : IDisposable
         catch (Exception)
         {
             // Never the exception text: it carries internals. The panel shows this line.
-            try { await WriteTextAsync(ctx, 502, $"BeagleTerm could not reach {_targetOrigin}"); } catch { /* client gone */ }
+            try { await WriteTextAsync(ctx, 502, $"BeagleTerm could not reach {_targetOrigin}"); }
+            catch
+            {
+                // The response could not be written (client gone, or already begun): never leave it open.
+                try { ctx.Response.Abort(); } catch { /* already gone */ }
+            }
         }
     }
 
@@ -201,6 +208,23 @@ internal sealed class BrowserProxy : IDisposable
 
         using var inbound = await _client.SendAsync(outbound, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         var res = ctx.Response;
+        try
+        {
+            await RelayResponseAsync(req, inbound, res, ct).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // The response has begun: its status and headers are the target's, and they may already
+            // be on the wire, so no error page can follow. Abort the connection so the browser sees a
+            // failed load. Left open, the browser waits on a body that will never end, on one of the
+            // six connections Chromium allows per host, so later requests to the proxy queue behind it.
+            try { res.Abort(); } catch { /* already gone */ }
+        }
+    }
+
+    private async Task RelayResponseAsync(HttpListenerRequest req, HttpResponseMessage inbound,
+        HttpListenerResponse res, CancellationToken ct)
+    {
         res.StatusCode = (int)inbound.StatusCode;
 
         foreach (var h in inbound.Headers.Concat(inbound.Content.Headers))
@@ -228,10 +252,29 @@ internal sealed class BrowserProxy : IDisposable
         }
         else
         {
-            res.SendChunked = true; // length is unknown once decompressed
+            if (BodyLength(req.HttpMethod, inbound) is { } length) res.ContentLength64 = length;
+            else res.SendChunked = true;
             await body.CopyToAsync(res.OutputStream, ct).ConfigureAwait(false);
         }
         res.Close();
+    }
+
+    /// <summary>
+    /// The length of the body as it will be relayed, or null when it is not known and the response
+    /// must be chunked. The client decompresses (<see cref="DecompressionMethods.All"/>), and a body
+    /// it decoded carries no Content-Length any more; a body that was not encoded keeps the target's.
+    /// That matters most for media: a <c>&lt;video&gt;</c> needs the length (and a 206's framing) to
+    /// know the resource's size and seek in it, and every non-HTML response used to go out chunked,
+    /// even when nothing had been decompressed. A response that has no body (HEAD, 204, 304, 1xx) keeps
+    /// the old framing.
+    /// </summary>
+    private static long? BodyLength(string method, HttpResponseMessage inbound)
+    {
+        var status = (int)inbound.StatusCode;
+        if (method.Equals("HEAD", StringComparison.OrdinalIgnoreCase) || status < 200 || status is 204 or 304)
+            return null;
+        if (inbound.Content.Headers.ContentEncoding.Count > 0) return null; // still encoded: not the length relayed
+        return inbound.Content.Headers.ContentLength;
     }
 
     /// <summary>Adds the bridge to an HTML page and drops a meta-tag content security policy.</summary>

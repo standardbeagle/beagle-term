@@ -139,6 +139,34 @@ public sealed class BrowserHubTests : IDisposable
         Assert.EndsWith("/docs?a=1", reply.GetProperty("proxyUrl").GetString());
     }
 
+    // The dispatcher runs a handler's synchronous prefix on the transport's read thread, and the first
+    // address on an origin starts a proxy (1.8s logged on a Windows window). Held there, it delayed
+    // every later message, the page's browser:result answers among them.
+    [Fact]
+    public async Task ProxyRequest_DoesNotStartTheProxyOnTheCallersThread()
+    {
+        using var gate = new ManualResetEventSlim();
+        var sender = new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        using var hub = new BrowserHub(sender, uri =>
+        {
+            gate.Wait(Bound); // a slow listener start
+            return BrowserProxy.Start(uri);
+        });
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        new BrowserMessageHandler(sender, hub).Register((type, fn) => routes[type] = fn);
+
+        var handled = routes["browser:proxy"](JsonDocument.Parse("{\"correlationId\":\"slow\",\"url\":\"http://127.0.0.1:9/\"}").RootElement.Clone());
+
+        // Returned while the proxy is still starting: the start is not on this thread.
+        Assert.False(handled.IsCompleted, "browser:proxy started the proxy on the dispatching thread");
+        Assert.DoesNotContain(_transport.Sent, m => m.GetProperty("type").GetString() == "browser:proxy:result");
+
+        gate.Set();
+        await handled.WaitAsync(Bound);
+        var reply = await NextSentAsync("browser:proxy:result");
+        Assert.Equal("slow", reply.GetProperty("correlationId").GetString());
+    }
+
     [Fact]
     public void Resolve_SameOriginTwice_SharesOneProxy()
     {
