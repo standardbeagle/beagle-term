@@ -16,6 +16,7 @@
     staleProcesses,
     orphanedUsage,
     processCount,
+    valueSetText,
     type SecretInfo,
     type SecretDelivery,
   } from '$lib/stores/secrets.svelte';
@@ -41,6 +42,13 @@
   let hostDraft = $state('');
   let hostProblem = $state<string | null>(null);
   let hostNote = $state<string | null>(null);
+  /** "Keep current value" was pressed: focus goes back to the Replace value button it hid. */
+  let focusReplace = $state(false);
+
+  /** Focus an element as it appears, when asked to (the field Replace value reveals, and back). */
+  function focusIf(node: HTMLElement, when: boolean) {
+    if (when) queueMicrotask(() => node.focus());
+  }
 
   onMount(() => {
     void secretsStore.refresh();
@@ -61,6 +69,7 @@
     hostDraft = '';
     hostProblem = null;
     hostNote = null;
+    focusReplace = false;
   }
 
   function createDraft(): SecretDraft {
@@ -198,7 +207,50 @@
   {/if}
 {/snippet}
 
-{#snippet secretEditor({ draft: d, errors, mode }: { draft: SecretDraft; errors: Record<string, string>; mode: 'create' | 'edit' })}
+{#snippet newValueField(d: SecretDraft, errors: Record<string, string>, mode: 'create' | 'edit')}
+  <Field label={mode === 'edit' ? 'New value' : 'Value'} error={errors.value}
+    hint={mode === 'edit' ? 'Replaces the stored value when you save. Running processes keep the old one until restarted.' : 'Stored encrypted; it is never shown again after you save.'}>
+    {#snippet children({ id, describedBy, invalid })}
+      <div class="value-line">
+        <!-- In edit mode this field appears because Replace value was pressed: typing goes here. -->
+        <input {id} class="sk-input mono" type={showValue ? 'text' : 'password'} bind:value={d.value}
+          use:focusIf={mode === 'edit'}
+          autocomplete="new-password" spellcheck="false" aria-describedby={describedBy} aria-invalid={invalid} />
+        <button type="button" class="sk-btn sk-btn-quiet" aria-pressed={showValue} aria-controls={id}
+          onclick={() => (showValue = !showValue)}>{showValue ? 'Hide' : 'Show'}</button>
+        {#if mode === 'edit'}
+          <button type="button" class="sk-btn sk-btn-quiet"
+            onclick={() => { d.replaceValue = false; d.value = ''; showValue = false; focusReplace = true; }}>Keep current value</button>
+        {/if}
+      </div>
+    {/snippet}
+  </Field>
+{/snippet}
+
+{#snippet secretEditor({ draft: d, errors, mode, item }: { draft: SecretDraft; errors: Record<string, string>; mode: 'create' | 'edit'; item: SecretInfo | null })}
+  {#if mode === 'edit'}
+    <!-- Replacing the value is what an edit is usually for, so it leads the panel. -->
+    <div class="value-block">
+      {#if d.replaceValue}
+        {@render newValueField(d, errors, mode)}
+      {:else}
+        {@const setText = item ? valueSetText(item) : ''}
+        <Field label="Value" hint="The stored value is never shown. To change it, replace it with a new one.">
+          {#snippet children({ id, describedBy })}
+            <div class="value-line">
+              <output {id} class="stored" aria-describedby={describedBy}>
+                <span class="dots" aria-hidden="true">••••••••</span>
+                <span>Stored{setText ? `, ${setText}` : ''}</span>
+              </output>
+              <button type="button" class="sk-btn sk-btn-primary replace" use:focusIf={focusReplace}
+                onclick={() => { focusReplace = false; d.replaceValue = true; }}>Replace value</button>
+            </div>
+          {/snippet}
+        </Field>
+      {/if}
+    </div>
+  {/if}
+
   <div class="editor-grid">
     <Field label="Name" error={errors.name}
       hint={mode === 'edit' ? 'A name cannot be changed. To rename, add a new secret and delete this one.' : 'The environment variable it is set as, unless you choose another below.'}>
@@ -208,30 +260,8 @@
       {/snippet}
     </Field>
 
-    {#if d.replaceValue}
-      <Field label={mode === 'edit' ? 'New value' : 'Value'} error={errors.value}
-        hint={mode === 'edit' ? 'Replaces the stored value. Running processes keep the old one until restarted.' : 'Stored encrypted; it is never shown again after you save.'}>
-        {#snippet children({ id, describedBy, invalid })}
-          <div class="value-line">
-            <input {id} class="sk-input mono" type={showValue ? 'text' : 'password'} bind:value={d.value}
-              autocomplete="new-password" spellcheck="false" aria-describedby={describedBy} aria-invalid={invalid} />
-            <button type="button" class="sk-btn sk-btn-quiet" aria-pressed={showValue} aria-controls={id}
-              onclick={() => (showValue = !showValue)}>{showValue ? 'Hide' : 'Show'}</button>
-            {#if mode === 'edit'}
-              <button type="button" class="sk-btn sk-btn-quiet" onclick={() => { d.replaceValue = false; d.value = ''; showValue = false; }}>Keep current value</button>
-            {/if}
-          </div>
-        {/snippet}
-      </Field>
-    {:else}
-      <Field label="Value" hint="The stored value is kept. It is never shown.">
-        {#snippet children({ id, describedBy })}
-          <div class="value-line">
-            <input {id} class="sk-input mono" value="••••••••••••" disabled aria-describedby={describedBy} />
-            <button type="button" class="sk-btn" onclick={() => (d.replaceValue = true)}>Replace value…</button>
-          </div>
-        {/snippet}
-      </Field>
+    {#if mode === 'create'}
+      {@render newValueField(d, errors, mode)}
     {/if}
 
     <Field label="Variable name" optional error={errors.envName} hint="Set it under a different variable name than the secret's own.">
@@ -338,6 +368,24 @@
   .editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0 18px; }
   .value-line { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .value-line :global(.sk-input) { flex: 1; min-width: 10rem; }
+  .value-block {
+    padding: 10px 12px 2px;
+    margin-bottom: 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background-color: color-mix(in srgb, var(--accent) 5%, transparent);
+  }
+  .stored {
+    flex: 1;
+    min-width: 10rem;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 0.9em;
+    color: var(--text-muted);
+  }
+  .stored .dots { font-family: var(--font-mono, monospace); letter-spacing: 2px; color: var(--text-primary); }
+  .replace { flex-shrink: 0; }
   .scopes { display: flex; flex-direction: column; gap: 4px; }
   .check { display: flex; align-items: center; gap: 8px; font-size: 0.9em; cursor: pointer; }
   .check input { accent-color: var(--accent); }
