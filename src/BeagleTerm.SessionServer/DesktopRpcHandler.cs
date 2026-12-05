@@ -645,7 +645,8 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             daemonProcessId: Text(r, "daemonProcessId", MaxFieldChars),
             daemonInstanceId: Text(r, "daemonInstanceId", MaxFieldChars),
             sessionKey: Text(r, "sessionKey", MaxFieldChars),
-            name: Text(r, "name", MaxNameChars));
+            name: Text(r, "name", MaxNameChars),
+            command: Text(r, "command", MaxFieldChars));
         return Done(ForDesktop(DesktopOfProcess(processId), ProcessField(processId)));
     }
 

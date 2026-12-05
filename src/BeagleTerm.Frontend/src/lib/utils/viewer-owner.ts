@@ -1,4 +1,5 @@
 import type { DesktopProcess } from '$lib/types/desktop';
+import { isViewProcess } from '$lib/types/desktop';
 
 /**
  * Whether a viewer may ask for its file yet. A viewer reads through its OWNER's session — the host
@@ -20,7 +21,7 @@ export function viewerOwnerState(
 ): ViewerOwnerState {
   if (!ownerProcessId) return { kind: 'ready', sessionId: null };
   const owner = processes?.find((p) => p.id === ownerProcessId);
-  if (!owner || owner.type === 'agent') return { kind: 'ready', sessionId: null };
+  if (!owner || isViewProcess(owner)) return { kind: 'ready', sessionId: null };
   if (owner.sessionManagerId) return { kind: 'ready', sessionId: owner.sessionManagerId };
   return { kind: 'waiting', ownerName: owner.name || 'its terminal' };
 }

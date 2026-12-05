@@ -846,7 +846,7 @@ public sealed class LayoutService
     public void UpdateProcess(
         string processId, string? state = null, int? pid = null, string? cwd = null,
         string? daemonProcessId = null, string? daemonInstanceId = null, string? sessionKey = null,
-        string? name = null)
+        string? name = null, string? command = null)
     {
         (string DaemonProcessId, IReadOnlyList<string>? Tags)? bound = null;
         lock (_lock)
@@ -876,6 +876,9 @@ public sealed class LayoutService
                             ? null
                             : p.DaemonInstanceId),
                     SessionKey = sessionKey ?? p.SessionKey,
+                    // What the process shows changes under it only for a view process: a browser
+                    // tile's row command is the address it is on, and follows every navigation.
+                    Command = string.IsNullOrEmpty(command) ? p.Command : command,
                 };
                 PersistLocked(d.Id);
                 break;

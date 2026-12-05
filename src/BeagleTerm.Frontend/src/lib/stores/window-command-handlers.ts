@@ -20,6 +20,7 @@
  * resolution and every main path are unit-tested with fakes.
  */
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+import { isViewProcess } from '$lib/types/desktop';
 import type { DesktopOverlayState, AgentChatSlot } from './desktop-overlay.svelte';
 import type { OverlayManager, PtyRequestEvent } from './overlay-manager.svelte';
 import type { EditorController } from '$lib/utils/editor-file';
@@ -140,7 +141,7 @@ export function locateProcess(deps: WindowCommandDeps, id: string | null | undef
   const sm = deps.sessionManagerOfDaemonProcess(id);
   if (!sm) return undefined;
   for (const desktop of deps.desktops()) {
-    const process = desktop.processes.find((p) => p.type !== 'agent' && p.sessionManagerId === sm);
+    const process = desktop.processes.find((p) => !isViewProcess(p) && p.sessionManagerId === sm);
     if (process) return { desktop, process };
   }
   return undefined;
@@ -185,7 +186,7 @@ function listedDesktops(deps: WindowCommandDeps, args: Record<string, unknown>):
 export function sessionOnHost(
   deps: WindowCommandDeps, desktop: Desktop, args: Record<string, unknown>, ctx: WindowCallContext
 ): DesktopProcess {
-  const onHost = (p: DesktopProcess) => p.type !== 'agent' && deps.hostOf(p) === ctx.host;
+  const onHost = (p: DesktopProcess) => !isViewProcess(p) && deps.hostOf(p) === ctx.host;
   const named = str(args.process);
   if (named) {
     const found = locateProcess(deps, named);

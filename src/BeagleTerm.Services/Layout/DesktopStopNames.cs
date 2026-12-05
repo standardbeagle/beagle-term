@@ -84,7 +84,16 @@ public static class DesktopStopNames
         var newSessionWork = (current.Attachments ?? []).Any(a =>
             DesktopAttachmentKinds.IsSession(a.Kind) && !expectedAttachments.Any(e => e.Id == a.Id));
         return newSessionWork || current.Processes.Any(p => !expected.Processes.Any(e => e.Id == p.Id
-            && e.Type == p.Type && e.Command == p.Command
+            && e.Type == p.Type && (e.Command == p.Command || IsBrowser(p))
             && e.SourceKind == p.SourceKind && e.SourceUri == p.SourceUri));
     }
+
+    /// <summary>
+    /// A browser tile: the view of a page, never work. Its row's command is the address it shows and
+    /// follows every navigation, so a page that moved on is not a process that changed identity.
+    /// </summary>
+    public static bool IsBrowser(ProcessSnapshot p) => p.Type == BrowserProcessType;
+
+    /// <summary>The process type of a browser tile (the frontend's <c>ProcessType</c> 'browser').</summary>
+    public const string BrowserProcessType = "browser";
 }

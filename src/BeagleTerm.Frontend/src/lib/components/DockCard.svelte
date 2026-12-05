@@ -11,7 +11,7 @@
    * busy/stale/stuck before it existed, and they disagreed.
    */
   import { processTitle } from '$lib/stores/process-title';
-  import type { DesktopProcess } from '$lib/types/desktop';
+  import { isViewProcess, type DesktopProcess } from '$lib/types/desktop';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
@@ -180,8 +180,8 @@
     };
   });
   $effect(() => {
-    // A chat has no daemon screen to poll.
-    if (!showPreview || process.type === 'agent') return;
+    // A chat and a page have no daemon screen to poll.
+    if (!showPreview || isViewProcess(process)) return;
     return processPreview.watch(previewId, process.sessionManagerId);
   });
 
@@ -276,7 +276,7 @@
     data-testid="dock-mark"
     data-agent={identity.agent}
     data-mark={identity.mark}
-    data-kind={process.type === 'agent' ? 'agent' : sourceKind}
+    data-kind={process.type === 'agent' ? 'agent' : process.type === 'browser' ? 'browser' : sourceKind}
     aria-hidden="true"
   ></span>
 
@@ -294,7 +294,10 @@
           {#if identity.task}<span class="dock-task">{identity.task}</span>{/if}
         </span>
       {/if}
-      {#if process.type === 'agent'}
+      {#if process.type === 'browser'}
+        <!-- A page's card: its title is the lead; its address is what the miniature is for a terminal. -->
+        <span class="dock-detail browser-url" data-testid="dock-browser-url" title={process.command}>{process.command}</span>
+      {:else if process.type === 'agent'}
         {#if !chat}
           <span class="dock-detail interrupted">chat not attached</span>
         {:else if chat.session.status}
@@ -392,7 +395,7 @@
 
   {#if showPreview && chatLines.length > 0}
     <pre class="dock-preview" aria-hidden="true" data-testid="dock-preview">{chatLines.join('\n')}</pre>
-  {:else if showPreview && process.type !== 'agent' && preview && preview.lines.some((l) => l.trim() !== '')}
+  {:else if showPreview && !isViewProcess(process) && preview && preview.lines.some((l) => l.trim() !== '')}
     {#if miniature}
       <!--
         The panel's rows at a fixed, readable size, clipped to the card's width: the card never

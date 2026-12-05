@@ -178,6 +178,23 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
         Assert.Contains("d1", await DesktopIds());
     }
 
+    /// <summary>
+    /// A browser tile is a page in the window, recorded as a desktop process so it splits, moves and
+    /// docks like a terminal. A shutdown has nothing to stop for it, and must not refuse it as an
+    /// unknown kind of process — that kept every desktop with a browser panel forever.
+    /// </summary>
+    [Fact]
+    public async Task Shutdown_OfADesktopWithABrowserTile_StopsNothingForIt_AndForgetsTheRows()
+    {
+        await Desktop("desktop.create", new { id = "d1", name = "Web" });
+        await AddProcess("d1", new { id = "browser-1", name = "localhost:5173", type = "browser", command = "http://localhost:5173/" });
+
+        var reply = await Desktop("desktop.shutdown", new { id = "d1" });
+
+        Assert.False(reply.TryGetProperty("error", out _), reply.ToString());
+        Assert.DoesNotContain("d1", await DesktopIds());
+    }
+
     [Fact]
     public async Task Shutdown_OfARecordOnAnotherHost_KeepsTheDesktop_UnlessTheCallerEndedIt()
     {

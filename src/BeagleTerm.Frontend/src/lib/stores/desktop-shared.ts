@@ -6,6 +6,7 @@
  * and write shared state without owning Svelte 5 runes directly.
  */
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+import { isViewProcess } from '$lib/types/desktop';
 import type { Execution, HistoryEntry } from '$lib/types';
 import type { EditorFileIdentity } from '$lib/utils/editor-file';
 import { turnIndex, type EndReason } from './turn-index.svelte';
@@ -116,7 +117,7 @@ export function backgroundExecution(e: Execution): void {
 /**
  * The process a desktop falls back to when it has no foreground: a PowerShell process first,
  * because it is the one that takes typed commands, then a terminal tile, and an agent chat only
- * when it is all the desktop has. A chat is never restore's anchor for agent records while any
+ * (or a browser panel) when it is all the desktop has. A chat is never restore's anchor for agent records while any
  * other process could be (desktop-restore `agentsForProcess`): it connects no session of its own.
  *
  * The ONE rule, for restore (a persisted foreground that did not come back) and for removing the
@@ -127,7 +128,7 @@ export function fallbackForegroundProcessId(
   processes: readonly Pick<DesktopProcess, 'id' | 'type'>[]
 ): string | null {
   return (processes.find((p) => p.type === 'powershell')
-    ?? processes.find((p) => p.type !== 'agent')
+    ?? processes.find((p) => !isViewProcess(p))
     ?? processes[0])?.id ?? null;
 }
 

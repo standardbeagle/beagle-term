@@ -1,0 +1,160 @@
+/**
+ * A browser panel is placed like a terminal tile: it opens as a pane beside what is in front, docks
+ * into the drawer (a card with its title and address) and comes back, floats as a modal and is
+ * dismissed, moves to another desktop — and every one of those survives a reload. An agent drives
+ * its page wherever it is, docked included.
+ *
+ * The unit layers pin each seam: the page store over a fake layout (browser-panels.test.ts), the
+ * placement acts (pane-actions.test.ts), the row the daemon keeps (BrowserProcessRowTests) and a
+ * shutdown that has nothing to stop for it (DesktopShutdownRpcTests). Only this proves the page is
+ * laid over the pane that hosts it, that a dock or a modal never reloads it, and that a reload
+ * brings the tile back where the layout has it.
+ *
+ * The page comes from a server this spec starts on 127.0.0.1, which the panel's loopback proxy can
+ * reach. A second desktop exists throughout (`.claude/rules/test-multi-desktop.md`).
+ */
+
+import { test, expect, type Page } from '@playwright/test';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { closeAllSessions, textarea, tabs, addDesktop } from '../fixtures';
+
+const active = '.desktop-content:not(.hidden)';
+const dock = (page: Page) => page.locator('aside.dock-sidebar');
+const slot = (page: Page, id: string) => page.locator(`${active} [data-testid="browser-slot"][data-panel-id="${id}"]`);
+const pane = (page: Page, id: string) => page.locator(`${active} [data-testid="layout-pane"][data-process-id="${id}"]`);
+const card = (page: Page, id: string) => dock(page).locator(`[data-testid="dock-card"][data-process-id="${id}"]`);
+
+async function openDock(page: Page): Promise<void> {
+  if (!(await dock(page).isVisible())) await page.locator('.status-btn.dock-toggle').click();
+  await expect(dock(page)).toBeVisible({ timeout: 5_000 });
+}
+
+/** Opens a panel on the active desktop through the store the window's commands use. Returns its id. */
+async function openPanel(page: Page, url: string): Promise<string> {
+  return page.evaluate(async (address) => {
+    const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { activeDesktopId: string | null } };
+    const bp = (await import('/src/lib/stores/browser-panels.svelte.ts' as string)) as {
+      browserPanelStore: { open(desktopId: string, url: string): Promise<{ id: string }> };
+    };
+    const desktopId = ds.desktopStore.activeDesktopId;
+    if (!desktopId) throw new Error('no active desktop');
+    return (await bp.browserPanelStore.open(desktopId, address)).id;
+  }, url);
+}
+
+/** Runs a page command the way `beaglectl browser <cmd>` does. */
+async function drive(page: Page, panelId: string, cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
+  return page.evaluate(async ({ id, c, a }) => {
+    const bp = (await import('/src/lib/stores/browser-panels.svelte.ts' as string)) as {
+      browserPanelStore: { execute(command: { panelId: string; cmd: string; args: Record<string, unknown> }): Promise<unknown> };
+    };
+    return bp.browserPanelStore.execute({ panelId: id, cmd: c, args: a });
+  }, { id: panelId, c: cmd, a: args });
+}
+
+/** A value the page keeps in memory: gone if the iframe is ever reloaded. */
+const mark = (page: Page, id: string) => drive(page, id, 'eval', { expression: 'window.__mark = (window.__mark ?? 0) + 1' });
+const markOf = async (page: Page, id: string) =>
+  ((await drive(page, id, 'eval', { expression: 'window.__mark ?? 0' })) as { value?: unknown }).value;
+
+test.describe('a browser panel is placed like a terminal tile', () => {
+  test.setTimeout(240_000);
+
+  let server: Server;
+  let port = 0;
+
+  test.beforeAll(async () => {
+    server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><title>Placed page</title><h1>placed page</h1>');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    port = (server.address() as AddressInfo).port;
+  });
+
+  test.afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  test('pane, dock, modal and another desktop, each surviving a reload, drivable throughout', async ({ page }) => {
+    const url = `http://127.0.0.1:${port}/`;
+    try {
+      await closeAllSessions();
+      await page.goto('/?auto-session');
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      const mainTab = (await tabs(page).count()) - 1;
+      await addDesktop(page);
+      const otherTab = (await tabs(page).count()) - 1;
+      await tabs(page).nth(mainTab).click();
+      await expect(tabs(page).nth(mainTab)).toHaveClass(/active/, { timeout: 10_000 });
+
+      // ---- opens as a pane beside the shell, which keeps the keyboard -------------------------
+      const id = await openPanel(page, url);
+      await expect(pane(page, id)).toBeVisible({ timeout: 30_000 });
+      await expect(slot(page, id)).toHaveAttribute('data-placement', 'pane');
+      await expect(slot(page, id).frameLocator('iframe.page').getByRole('heading', { name: 'placed page' })).toBeVisible({ timeout: 30_000 });
+      await mark(page, id);
+
+      // ---- docks: a card with its title and address; still driven; never reloaded ---------------
+      await slot(page, id).getByTestId('pane-dock').click();
+      await openDock(page);
+      await expect(card(page, id)).toBeVisible({ timeout: 10_000 });
+      await expect(card(page, id).getByTestId('dock-browser-url')).toHaveText(url);
+      await expect(card(page, id).getByTestId('dock-lead')).toHaveText('Placed page', { timeout: 10_000 });
+      await expect(slot(page, id)).toHaveAttribute('data-placement', 'park');
+      await expect(pane(page, id)).toHaveCount(0);
+      expect(await drive(page, id, 'text', { selector: 'h1' })).toMatchObject({ panelId: id });
+      expect(await markOf(page, id)).toBe(1);
+
+      // ---- docked survives a reload ----------------------------------------------------------
+      await page.reload();
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      await openDock(page);
+      await expect(card(page, id)).toBeVisible({ timeout: 30_000 });
+      await expect.poll(() => drive(page, id, 'text', { selector: 'h1' }).then(() => true, () => false), { timeout: 30_000 }).toBe(true);
+
+      // ---- back from the dock as a pane -------------------------------------------------------
+      await card(page, id).locator('.dock-restore').click();
+      await expect(slot(page, id)).toHaveAttribute('data-placement', 'pane', { timeout: 10_000 });
+      await expect(pane(page, id)).toBeVisible();
+      await mark(page, id);
+
+      // ---- a modal over the desktop: the pane holds its place; Escape takes it back -----------
+      await slot(page, id).getByTestId('pane-modal').click();
+      await expect(page.locator(`${active} [data-testid="browser-modal"]`)).toBeVisible();
+      await expect(slot(page, id)).toHaveAttribute('data-placement', 'modal');
+      await expect(page.locator(`${active} [data-testid="browser-modal-placeholder"]`)).toBeVisible();
+      await page.locator(`${active} [data-testid="browser-modal"]`).click({ position: { x: 5, y: 5 } });
+      await expect(slot(page, id)).toHaveAttribute('data-placement', 'pane');
+      expect(await markOf(page, id)).toBe(1);
+
+      // ---- split off: a tab of its own, in front --------------------------------------------
+      await slot(page, id).getByTestId('pane-split').click();
+      await expect(page.locator(`${active} [data-testid="split-panes"]`)).toHaveCount(0);
+      await expect(slot(page, id)).toHaveAttribute('data-placement', 'pane');
+      await slot(page, id).getByTestId('pane-split').click();
+      await expect(pane(page, id)).toBeVisible({ timeout: 10_000 });
+
+      // ---- moves to the other desktop, and stays there across a reload -------------------------
+      await slot(page, id).getByTestId('pane-move').selectOption({ index: 1 });
+      await expect(slot(page, id)).toHaveCount(0, { timeout: 10_000 });
+      await tabs(page).nth(otherTab).click();
+      await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });
+      await expect(slot(page, id)).toHaveCount(1, { timeout: 30_000 });
+      await page.reload();
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      await tabs(page).nth(otherTab).click();
+      await expect(slot(page, id)).toHaveCount(1, { timeout: 30_000 });
+      await tabs(page).nth(mainTab).click();
+      await expect(slot(page, id)).toHaveCount(0);
+
+      // ---- tidy ------------------------------------------------------------------------------
+      await tabs(page).nth(otherTab).click();
+      await slot(page, id).getByRole('button', { name: 'Close panel' }).click();
+      await expect(slot(page, id)).toHaveCount(0);
+    } finally {
+      await closeAllSessions().catch(() => {});
+    }
+  });
+});

@@ -10,7 +10,26 @@ import type { RepoIdentity } from './terminal';
  * (DesktopOverlayState's slot whose `processId` is this process); what runs is the agent, in the
  * session server — the process row is the view of it, never its lifetime.
  */
-export type ProcessType = 'powershell' | 'pty' | 'agent';
+export type ProcessType = 'powershell' | 'pty' | 'agent' | 'browser';
+
+/**
+ * `browser` is a browser panel presented as a desktop process, the way `agent` presents a chat: a
+ * tab, a pane, a split partner, a dock card. Its row's `command` is the address the page is on
+ * (kept current as it navigates) and its `name` the page's title. What it shows is the page, mounted
+ * in OverlayStack and moved into the pane that hosts it (BrowserHost), so the iframe is never
+ * reloaded by a split or a dock; the page state lives in browser-panels, keyed by the process id,
+ * which is also the panel id agents address it by.
+ */
+export const BROWSER_PROCESS_TYPE = 'browser' satisfies ProcessType;
+
+/**
+ * True for a process that is the VIEW of something else — an agent chat, a web page — rather than a
+ * session of its own: nothing to connect, verify, spawn or stop in a session manager, and never
+ * restore's anchor for records another process could claim.
+ */
+export function isViewProcess(p: { type: ProcessType | string } | null | undefined): boolean {
+  return p?.type === 'agent' || p?.type === 'browser';
+}
 /** The agent chat providers an `agent` process can present. */
 export type AgentProcessKind = 'acp' | 'copilot' | 'claude';
 export type ProcessState = 'running' | 'backgrounded' | 'suspended' | 'detached' | 'exited';

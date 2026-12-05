@@ -144,6 +144,14 @@ export interface DockIdentity {
 }
 
 export function dockIdentity(input: DockIdentityInput): DockIdentity {
+  // A browser panel: a page, not a program. Its lead is the page's title (the process name follows
+  // it), and its address is drawn under it by the card itself.
+  if (input.type === 'browser') {
+    return {
+      agent: null, who: 'Browser', mark: 'Wb', color: null,
+      lead: input.displayName || input.command || 'Browser', leadKind: 'name', branch: null, task: null
+    };
+  }
   const program = input.type === 'powershell' ? 'powershell' : programOf(input.command);
   const agent = input.type === 'agent'
     ? (input.agentKind ? CHAT_AGENT[input.agentKind] : 'acp')
