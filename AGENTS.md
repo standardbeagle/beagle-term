@@ -573,6 +573,16 @@ lines) rather than by the ring's byte budget. The emulator is vendored at `third
 — see its README for provenance and re-sync, and **`EMULATOR-GAPS.md` in the fork for what it does
 not implement**. Most gaps fail silently, so read that before debugging a rendering problem.
 
+**A read-only terminal is a process with a screen and no child** (`beaglectl term create --readonly
+--from-stdin`, docs/features/readonly-terminals.md). It is a `ManagedProcess` over a `FeedConnection`
+instead of a PTY, so the fed bytes take the pump's path — ring, screen, redaction, attach painting,
+`term read`/`watch` — and nothing in that path knows the difference. What differs is decided in three
+places only: `TerminalInputWriter` refuses every input (`read-only`) before any policy, `process.feed`
+accepts bytes only from the creating connection or the terminal its token proves, and the feed's end
+keeps the terminal live with its final screen (idle, "feed ended") unless it was created to close. Never
+give it a pid (`Pid` is 0/null, and every signalling path skips that), and never let a feed buffer grow:
+a chunk waits while `FeedConnection.PauseBytes` are unread.
+
 **Inline images survive a reattach while they are on screen.** A sixel (`DCS q`) or iTerm2 image
 (`OSC 1337;File=…;inline=1`) moves the window's cursor (@xterm/addon-image) by its height in rows,
 so a screen that ignored it painted everything after the image that many rows too high on

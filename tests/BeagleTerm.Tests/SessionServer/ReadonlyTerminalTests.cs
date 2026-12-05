@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
 
