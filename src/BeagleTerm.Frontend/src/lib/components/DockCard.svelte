@@ -160,12 +160,10 @@
   const preview = $derived(processPreview.get(previewId));
   const showPreview = $derived(!collapsed && process.state !== 'exited');
 
-  // Monospace cell proportions (advance ≈ 0.6em, line ≈ 1.2em): what lets the box be sized from the
-  // terminal's cols x rows before any text is laid out. The miniature is only drawn for a screen the
-  // daemon described; anything else keeps the plain tail.
-  const MINI_CHAR_W = 0.6;
-  const MINI_LINE_H = 1.2;
-  const MINI_MAX_HEIGHT_PX = 220;
+  // The miniature is only drawn for a screen the daemon described; anything else keeps the plain
+  // tail. It is NEVER scaled to the terminal's width: a 200-column terminal shrunk into a ~250px card
+  // is ~1px text. The text stays at the card's readable size and the card clips the columns that do
+  // not fit (the left-hand edge, where lines start), so nothing is wider than the card.
   const miniature = $derived.by(() => {
     const s = preview?.screen;
     if (!s || !(s.cols > 0) || !(s.rows > 0) || s.lines.length !== s.rows) return null;
@@ -175,7 +173,6 @@
     const bg = previewColor(s.bg);
     return {
       ...s,
-      ratio: (s.cols * MINI_CHAR_W) / (s.rows * MINI_LINE_H),
       runs: usableRuns(s.runs, s.rows),
       fg,
       bg,
@@ -398,22 +395,20 @@
   {:else if showPreview && process.type !== 'agent' && preview && preview.lines.some((l) => l.trim() !== '')}
     {#if miniature}
       <!--
-        A miniature of the full panel: the SAME cols x rows, scaled down. The box takes the
-        terminal's aspect ratio and the font is sized from the box's own width, so nothing
-        reflows or crops differently from the real terminal — only smaller.
+        The panel's rows at a fixed, readable size, clipped to the card's width: the card never
+        scrolls sideways and never scales a wide terminal down to illegibility. The bottom rows
+        (where the prompt is) win when the card is shorter than the screen.
       -->
       <div
         class="dock-mini"
         aria-hidden="true"
         data-testid="dock-mini"
-        style:aspect-ratio={`${miniature.cols * MINI_CHAR_W} / ${miniature.rows * MINI_LINE_H}`}
-        style:width={`min(100%, ${MINI_MAX_HEIGHT_PX * miniature.ratio}px)`}
+        data-cols={miniature.cols}
         style:background-color={miniature.bg}
       >
         <pre
           class="dock-preview dock-preview-mini"
           data-testid="dock-preview"
-          style:font-size={`calc(100cqw / ${miniature.cols * MINI_CHAR_W})`}
           style:color={miniature.fg}
         >{#if miniature.runs}{#each miniature.runs as row, i}{#each row as run}<span style={runStyle(run, miniature.defaults)}>{run.t}</span>{/each}{#if i < miniature.runs.length - 1}{'\n'}{/if}{/each}{:else}{miniature.lines.join('\n')}{/if}</pre>
       </div>
@@ -523,20 +518,25 @@
     pointer-events: none;
   }
 
-  /* The miniature's frame: sized by aspect-ratio, and a size container so the text can scale with it. */
+  /* The miniature's frame: exactly the card's width, so a wide terminal is clipped, never scaled or scrolled. */
   .dock-mini {
-    flex: 0 0 auto;
-    margin: 0 auto;
-    container-type: inline-size;
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: 100%;
+    max-height: 220px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end; /* a short card keeps the bottom rows */
     overflow: hidden;
     border-radius: 3px;
     background-color: var(--term-bg, rgba(0, 0, 0, 0.35));
   }
 
   .dock-preview-mini {
-    padding: 0;
-    height: 100%;
+    flex: none;
+    padding: 0 6px;
     max-height: none;
+    max-width: 100%;
     border-radius: 0;
     line-height: 1.2;
     background: transparent;

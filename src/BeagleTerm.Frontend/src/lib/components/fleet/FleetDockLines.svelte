@@ -73,18 +73,19 @@
 </script>
 
 <div class="fleet-lines" data-testid="dock-fleet-lines">
-  <div class="head">
-    <span class="title">Fleet</span>
-    {#if lines.length > 0}
-      <span class="col cpu" aria-hidden="true">cpu</span>
-      <span class="col mem" aria-hidden="true">mem</span>
-      <span class="col agents" aria-hidden="true" title="Agent slots in use of the budget">agt</span>
-      <span class="col work" aria-hidden="true" title="Builds (B), tests (T), CI (C) and other runs (O) running; +waiting and the longest wait">work</span>
-      <span class="col runs" aria-hidden="true" title="Runs running · waiting">runs</span>
-    {/if}
-    <button type="button" class="open" onclick={() => onOpen()} data-testid="dock-fleet-open"
-      title="Machines, bookings, agents and leases across the fleet">Open</button>
+  <div class="title-row">
+    <button type="button" class="title" onclick={() => onOpen()} data-testid="dock-fleet-open"
+      aria-label="Open the Fleet panel" title="Open the Fleet panel: machines, bookings, agents and leases across the fleet">Fleet <span aria-hidden="true">›</span></button>
   </div>
+  {#if lines.length > 0}
+    <!-- Same grid template (--fleet-cols / --fleet-areas) as every .line, so a heading sits over its column. -->
+    <div class="head" data-testid="dock-fleet-head" aria-hidden="true">
+      <span class="col cpu" data-col="cpu">cpu</span>
+      <span class="col mem" data-col="mem">mem</span>
+      <span class="col work" data-col="work" title="Agent slots in use of the budget (A), builds (B), tests (T), CI (C) and other runs (O) running; +waiting and the longest wait">work</span>
+      <span class="col runs" data-col="runs" title="Runs running · waiting">runs</span>
+    </div>
+  {/if}
   {#if lines.length === 0}
     <div class="none" data-testid="dock-fleet-line">No machines yet</div>
   {:else}
@@ -107,32 +108,34 @@
             data-attention={line.work?.attention ?? ''}
             aria-label="{label}. Open the Fleet panel at {line.name}" title={label} onclick={() => onOpen(line.name)}>
             <span class="mark state-{line.state}" aria-hidden="true">{MARK[line.state]}</span>
-            <span class="name">{line.name}</span>
+            <span class="id"><span class="name">{line.name}</span>
             {#if line.work?.attention === 'stalled'}
               <span class="ring-dot" data-testid="dock-fleet-stalled" aria-hidden="true">
                 <StateRing state="stalled" announce={false} label="A run has waited longer than {line.work.stalledAfterMinutes} minutes" />
               </span>
             {/if}
-            {#if line.state !== 'ok'}<span class="state-word state-{line.state}">{STATE_WORD[line.state]}</span>{/if}
+            {#if line.state !== 'ok'}<span class="state-word state-{line.state}">{STATE_WORD[line.state]}</span>{/if}</span>
             {#if line.usage}
-              <span class="col cpu">
+              <span class="col cpu" data-col="cpu">
                 <FleetSparkline values={line.usage.cpu} label="CPU" now={line.usage.cpuNow} {partial} />
                 <span class="pct" class:partial>{percentText(line.usage.cpuNow)}{#if partial}<span class="star" data-testid="dock-fleet-partial">*</span>{/if}</span>
               </span>
-              <span class="col mem">
+              <span class="col mem" data-col="mem">
                 <FleetSparkline values={line.usage.mem} label="Memory" now={line.usage.memNow} {partial} />
                 <span class="pct" class:partial>{percentText(line.usage.memNow)}{#if partial}<span class="star">*</span>{/if}</span>
               </span>
             {:else}
-              <span class="col cpu nodata"></span>
-              <span class="col mem nodata"></span>
+              <span class="col cpu nodata" data-col="cpu"></span>
+              <span class="col mem nodata" data-col="mem"></span>
             {/if}
-            <span class="col agents" data-testid="dock-fleet-agents">{line.agents ? `${line.agents.used}/${line.agents.budget}` : ''}</span>
-            <span class="col work" data-testid="dock-fleet-work" title={workText(line.work, now)}>
-              {#each runningGroups(line.work) as [group, n] (group)}<span class="g g-{group}">{RUN_GROUP_LETTER[group]}{n}</span>{/each}
-              {#if waiting > 0}<span class="waiting" data-testid="dock-fleet-waiting">+{waiting}{#if line.work?.oldestWaitSince !== undefined}&nbsp;{ageText(line.work.oldestWaitSince, now)}{/if}</span>{/if}
+            <span class="col work" data-col="work">
+              {#if line.agents}<span class="g g-agent" title="Agent slots in use of the budget"><span aria-hidden="true">A</span><span data-testid="dock-fleet-agents">{line.agents.used}/{line.agents.budget}</span></span>{/if}
+              <span class="work-runs" data-testid="dock-fleet-work" title={workText(line.work, now)}>
+                {#each runningGroups(line.work) as [group, n] (group)}<span class="g g-{group}">{RUN_GROUP_LETTER[group]}{n}</span>{/each}
+                {#if waiting > 0}<span class="waiting" data-testid="dock-fleet-waiting">+{waiting}{#if line.work?.oldestWaitSince !== undefined}&nbsp;{ageText(line.work.oldestWaitSince, now)}{/if}</span>{/if}
+              </span>
             </span>
-            <span class="col runs" data-testid="dock-fleet-runs">{line.running}{#if line.waiting > 0}<span class="waiting">·{line.waiting}</span>{/if}</span>
+            <span class="col runs" data-col="runs" data-testid="dock-fleet-runs">{line.running}{#if line.waiting > 0}<span class="waiting">·{line.waiting}</span>{/if}</span>
           </button>
           </div>
           {#if expanded}
@@ -165,17 +168,46 @@
     font-size: 11px;
   }
 
+  /*
+   * ONE column definition for the heading row and every host line: both are grids over the same
+   * --fleet-cols / --fleet-areas, so a heading cannot drift from its column. The head is inset by the
+   * expand button (14px) plus the line's own padding (4px) to start where a line's grid starts, and
+   * the line's mark column is an empty area in the head. Container queries below swap the two variables.
+   */
+  .fleet-lines {
+    --fleet-gap: 6px;
+    --fleet-cols: 9px minmax(3em, 1fr) 67px 67px 96px 28px;
+    --fleet-areas: 'mark id cpu mem work runs';
+  }
+
   .head,
   .line {
-    display: flex;
+    display: grid;
+    grid-template-columns: var(--fleet-cols);
+    grid-template-areas: var(--fleet-areas);
     align-items: center;
-    gap: 6px;
+    column-gap: var(--fleet-gap);
     min-width: 0;
     white-space: nowrap;
   }
 
   .head {
     padding: 0 4px 2px 18px;
+  }
+
+  .title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 4px 2px 18px;
+  }
+
+  .id {
+    grid-area: id;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
   }
 
   .host-row {
@@ -212,8 +244,6 @@
     border-radius: 50%;
   }
 
-  .work { width: 64px; gap: 2px; overflow: hidden; }
-  .head .work { justify-content: flex-start; }
   .g {
     font-variant-numeric: tabular-nums;
     font-size: 10px;
@@ -260,33 +290,27 @@
   }
   .when.waiting { color: var(--tx-warn); }
 
+  /* The title is the way in: a button styled as the heading, with a hover and a focus ring. */
   .title {
-    flex: 1;
-    min-width: 0;
+    background: none;
+    border: none;
+    border-radius: 3px;
+    padding: 0 4px;
+    margin-left: -4px;
+    font: inherit;
     font-size: 10px;
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--fg-muted);
+    cursor: pointer;
   }
+  .title:hover { color: inherit; background-color: var(--bg-hover, rgba(255, 255, 255, 0.06)); }
+  .title:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 
   .head .col {
     font-size: 9px;
     color: var(--fg-muted);
-    text-align: left;
   }
-
-  .open {
-    background: none;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    color: inherit;
-    cursor: pointer;
-    font-size: 10px;
-    padding: 1px 6px;
-    opacity: 0.8;
-  }
-
-  .open:hover { opacity: 1; background-color: var(--bg-hover, rgba(255, 255, 255, 0.06)); }
 
   .lines {
     list-style: none;
@@ -309,10 +333,10 @@
   .line:hover { background-color: var(--bg-hover, rgba(255, 255, 255, 0.06)); }
   .line:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 
-  .mark { flex: none; width: 9px; font-size: 9px; text-align: center; }
+  .mark { grid-area: mark; width: 9px; font-size: 9px; text-align: center; }
   .name {
-    flex: 1 1 auto;
-    min-width: 3em;
+    flex: 0 1 auto;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -323,38 +347,51 @@
   .state-unreachable { color: var(--tx-error); }
   .state-no-tman, .state-unknown { color: var(--text-muted); }
 
-  /* Fixed columns, the same in the head and every line, so the figures line up. */
-  .col { flex: none; display: inline-flex; align-items: center; gap: 3px; }
-  .cpu, .mem { width: 67px; }
-  .agents { width: 26px; justify-content: flex-end; }
-  .runs { width: 28px; justify-content: flex-end; }
-  .head .agents, .head .runs { justify-content: flex-end; }
+  /* Every column is a grid area; numeric ones right-align, heading and value alike. */
+  .col { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; min-width: 0; }
+  .col.cpu { grid-area: cpu; }
+  .col.mem { grid-area: mem; }
+    .col.work { grid-area: work; justify-content: flex-start; gap: 2px; overflow: hidden; }
+  .col.runs { grid-area: runs; }
   .pct {
-    width: 28px;
+    min-width: 28px;
     text-align: right;
     font-variant-numeric: tabular-nums;
     color: var(--fg-muted);
   }
-  .agents, .runs { font-variant-numeric: tabular-nums; }
+  .runs, .g-agent { font-variant-numeric: tabular-nums; }
+  .work-runs { display: inline-flex; gap: 2px; min-width: 0; align-items: center; }
   /* The figure leaves out unbooked load on a surface tman cannot measure: the tooltip says which. */
   .star { color: var(--tx-warn); }
   .waiting { color: var(--tx-warn); }
 
   .none { padding: 2px 4px; color: var(--fg-muted); }
 
-  /* Narrower docks: give way from the right, keeping each host on one line. */
-  @container (max-width: 350px) {
+  /*
+   * Narrower docks. The NUMBERS are what a host line is for, so the sparklines give way first, then
+   * the less important columns from the right; cpu and mem percentages are never hidden or squeezed
+   * (their columns size to the figure, not to a sparkline).
+   */
+  @container (max-width: 399px) {
+    .head, .line { --fleet-cols: 9px minmax(3em, 1fr) 34px 34px 96px 28px; }
+    .col :global(.spark) { display: none; }
+  }
+  @container (max-width: 329px) {
+    .head, .line {
+      --fleet-cols: 9px minmax(3em, 1fr) 34px 34px 96px;
+      --fleet-areas: 'mark id cpu mem work';
+    }
     .runs { display: none; }
   }
-  @container (max-width: 290px) {
-    .pct { display: none; }
-    .cpu, .mem { width: 36px; }
-  }
-  @container (max-width: 240px) {
+  @container (max-width: 289px) {
+    .head, .line {
+      --fleet-cols: 9px minmax(3em, 1fr) 34px 34px;
+      --fleet-areas: 'mark id cpu mem';
+    }
     .work, .cost { display: none; }
   }
-  @container (max-width: 200px) {
-    .mem, .agents, .repo { display: none; }
+  @container (max-width: 239px) {
+    .repo { display: none; }
   }
 
   @media (forced-colors: active) {
