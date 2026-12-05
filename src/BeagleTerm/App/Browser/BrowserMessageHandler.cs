@@ -24,7 +24,10 @@ internal sealed class BrowserMessageHandler : IMessageHandler
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("browser:proxy", p => { HandleProxy(p); return Task.CompletedTask; });
+        // Off the transport's read thread: the first address on an origin starts its proxy (a listener
+        // bind, which took 1.8s on a Windows window), and a handler's synchronous prefix holds every
+        // later message — the page's browser:result answers included — until it returns.
+        register("browser:proxy", p => Task.Run(() => HandleProxy(p)));
         register("browser:result", p => { _hub.Complete(p); return Task.CompletedTask; });
         // The page's answer to a window.call (WindowHub.CallAsync); same round trip, its own message pair.
         register("window:callResult", p => { _hub.Windows.Complete(p); return Task.CompletedTask; });
