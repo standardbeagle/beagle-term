@@ -151,6 +151,7 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly SessionStore _desktopStore;
     private readonly MessageRpcHandler _messageHandler;
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
+    private IDisposable? _autoContinueRegistration;
     private readonly Projects.ProjectRpcHandler _projectHandler;
     private readonly Projects.NoticeRpcHandler _noticeHandler;
     private readonly SmRpcHandler _smHandler;
@@ -548,6 +549,8 @@ public sealed class SessionServer : IAsyncDisposable
         _desktopHandler.Feed.Bus = _events;
         WireChecks();
         WireFleet();
+        // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
+        _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
         // onto the rows bound to the process, and a row bound to a new process gives its tags back.
         _processHandler.MirrorTagsOnto(_desktopHandler.Layout);
@@ -1824,6 +1827,7 @@ public sealed class SessionServer : IAsyncDisposable
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
         _activityPublisher?.Dispose();
+        _autoContinueRegistration?.Dispose();
         _fleetHandler?.Dispose();
         _idleTimer?.Dispose();
         _idleTrim?.Dispose();

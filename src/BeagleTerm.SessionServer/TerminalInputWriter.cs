@@ -557,6 +557,15 @@ internal sealed record InputPolicy(
     /// <summary>The idle mailbox ping: an idle agent at its prompt, never over the user's unsent text.</summary>
     public static readonly InputPolicy MailboxPing = new(true, ActivityGate.IdleOnly, true, false, DraftRule.WaitThenSkip,
         EnterRetries: TerminalInputWriter.DefaultEnterRetries);
+
+    /// <summary>
+    /// Auto-continue (<see cref="AutoContinue"/>): the line BeagleTerm types into an agent resumed after its turn
+    /// was cut by a daemon restart. A screen, idle only (never needs-input, where Enter answers a question — a
+    /// trust prompt included), an agent CLI at its prompt with prompt rules, no holder check (the user armed it,
+    /// and the window that holds it is theirs), never over the user's unsent text, its Enter confirmed.
+    /// </summary>
+    public static readonly InputPolicy AutoContinue = new(true, ActivityGate.IdleOnly, true, false, DraftRule.WaitThenSkip,
+        LogName: "input.autoContinue", EnterRetries: TerminalInputWriter.DefaultEnterRetries);
 }
 
 /// <summary>What is written: raw base64 bytes, or one line made safe here.</summary>

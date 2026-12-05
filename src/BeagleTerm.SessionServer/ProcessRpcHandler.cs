@@ -136,6 +136,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         EndChildrenOf(processId);
         _provenParent.TryRemove(processId, out _);
         ForgetLineage(processId);
+        AutoContinue?.Forget(processId);
         try { ProcessGone?.Invoke(processId); }
         catch (Exception ex) { ServerLog.Log($"process.gone: {processId} subscriber failed: {ex.GetType().Name}"); }
     }
@@ -341,6 +342,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // this daemon kept (RefusedSpawns), with this request's own correlation id, geometry, caller and
         // session manager (looked up first, so a refusal for a manager this daemon
         // lost keeps the record for the resend) — and from here it is an ordinary spawn, so it waits for a slot again.
+        // Read from the request as sent: a respawn's recorded params never carry it.
+        var autoContinueAsk = request;
         if (request.GetStringParam("respawnOf") is { } respawnOf)
         {
             if (respawnOf.Length > 64 || RefusedSpawns.Take(respawnOf, client.Id, request.Params) is not { } recorded)
@@ -493,6 +496,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         // Fleet allocation (docs/features/fleet-allocation.md): an agent program waits for an agent slot
         // in this host's tman BEFORE it starts; a launcher-started command runs under `tman run`.
+        // Auto-continue's evidence (the conversation's turn at the cut), read before the program can write.
+        var autoContinue = AutoContinueBeforeSpawn(autoContinueAsk, command, args, cwd);
+
         var admission = await AdmitThroughFleetAsync(client, request, sessionManagerId, command, args, extraEnv, cancellationToken);
         if (admission.Refused) return;
         var bound = false;
@@ -595,10 +601,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 _processOwners.TryRemove(managed.Id, out _);
                 ServerLog.Log($"process.spawn: reply to {client.Id} failed; {managed.Id} left unattached");
                 managed.AttachAndStartReading(null);
+                ArmAutoContinue(managed, autoContinue);
                 return;
             }
 
             managed.AttachAndStartReading(client);
+            ArmAutoContinue(managed, autoContinue);
 
             // The spawn can outlast the disconnect drain, so this client's cleanup may already
             // have walked the owners and detached its processes — and this one was claimed for a

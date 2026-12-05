@@ -77,6 +77,11 @@ internal sealed class UserDraft
     private bool _replyAfterEsc;
     private int _replyCount;
     private DateTimeOffset? _replyLastKey;
+    private long _replyKeySeq;
+
+    // ---- input sequence numbers (auto-continue's "has anyone typed since") ----
+    private long _keySeq;
+    private long _otherSeq;
 
     private static readonly System.Buffers.SearchValues<byte> EndsDraft =
         System.Buffers.SearchValues.Create([(byte)'\r', (byte)'\n', 0x03, 0x15]);
@@ -87,6 +92,16 @@ internal sealed class UserDraft
 
     /// <summary>How many characters the user's unfinished line holds (0: none). Test seam.</summary>
     internal int Length { get { lock (_lock) return _count; } }
+
+    /// <summary>
+    /// Bumped on every key of the user's that types or edits (each <see cref="Touch"/>); a terminal's reply
+    /// (cursor position, device attributes, colours), a mouse report or a focus event does not bump it.
+    /// What auto-continue reads to know the user acted in the terminal since it armed.
+    /// </summary>
+    internal long UserInputSeq { get { lock (_lock) return _keySeq; } }
+
+    /// <summary>Bumped on every write anyone but the user's window makes (<see cref="ObserveOther"/>), Enter or not.</summary>
+    internal long OtherInputSeq { get { lock (_lock) return _otherSeq; } }
 
     /// <summary>Completes at the next change to the draft (a key of the user's, or an Enter / Ctrl-C / Ctrl-U from anyone).</summary>
     internal Task NextChange() { lock (_lock) return _changed.Task; }
@@ -120,10 +135,16 @@ internal sealed class UserDraft
     /// <summary>Bytes anyone else wrote (an agent's send, send-keys, a typed message).</summary>
     public void ObserveOther(ReadOnlySpan<byte> bytes)
     {
-        if (bytes.IndexOfAny(EndsDraft) < 0) return;
+        if (bytes.IsEmpty) return;
+        if (bytes.IndexOfAny(EndsDraft) < 0)
+        {
+            lock (_lock) _otherSeq++;
+            return;
+        }
         TaskCompletionSource signal;
         lock (_lock)
         {
+            _otherSeq++;
             _count = 0;
             _replyOpen = false;
             signal = Swap();
@@ -221,6 +242,7 @@ internal sealed class UserDraft
     {
         _count = _replyCount;
         _lastKey = _replyLastKey;
+        _keySeq = _replyKeySeq;
         _replyOpen = false;
         _mode = Mode.Ground;
         _csi.Clear();
@@ -242,6 +264,7 @@ internal sealed class UserDraft
                 _replyAfterEsc = false;
                 _replyCount = _count;
                 _replyLastKey = _lastKey;
+                _replyKeySeq = _keySeq;
                 Touch();
                 return;
             case 0x1b:
@@ -378,7 +401,11 @@ internal sealed class UserDraft
         else if (_count < before && _count > 0) _count = Math.Max(0, _count - (repeat - 1));
     }
 
-    private void Touch() => _lastKey = _time.GetUtcNow();
+    private void Touch()
+    {
+        _lastKey = _time.GetUtcNow();
+        _keySeq++;
+    }
 }
 
 /// <summary>
