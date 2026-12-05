@@ -27,6 +27,9 @@ public sealed class ServerCapabilitiesTests
             Assert.Contains("window.call", reply.Methods);
             Assert.Contains("msg.send", reply.Methods);
             Assert.Contains("msg.send.whenReady", reply.Features);
+            // Status badges: set on process.reportActivity, pressed through process.pressBadge.
+            Assert.Contains("process.pressBadge", reply.Methods);
+            Assert.Contains("process.reportActivity.badges", reply.Features);
 
             // Exactly the dispatch table: nothing added, nothing missing, sorted and unique.
             Assert.Equal(methods.Order(StringComparer.Ordinal), reply.Methods);

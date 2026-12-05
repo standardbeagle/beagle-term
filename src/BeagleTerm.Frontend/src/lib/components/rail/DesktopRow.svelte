@@ -37,6 +37,8 @@
   import HostTag from './HostTag.svelte';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import RailIcon from './rail-icons.svelte';
+  import ActivityBadges from '../ActivityBadges.svelte';
+  import { badgeText, type OwnedBadge } from '$lib/terminal/activity-badges';
 
   interface Props {
     desktop: Desktop;
@@ -62,6 +64,11 @@
     tabStop?: boolean;
     /** The desktop's children, counted (rail graph). */
     aggregate?: NodeAggregate;
+    /**
+     * Status badges its terminals' programs set (`key=value`, activity-badges.ts): shown under the
+     * name, pressable on mousedown like the row's other buttons. Never attention — no class, no badge.
+     */
+    badges?: OwnedBadge[];
     expanded?: boolean;
     /** The id of the children group this row owns while expanded. */
     groupId?: string;
@@ -99,6 +106,7 @@
     renameRequested = false,
     tabStop = false,
     aggregate = EMPTY_AGGREGATE,
+    badges = [],
     expanded = false,
     groupId,
     posinset,
@@ -168,6 +176,7 @@
       ...phrases.map((p) => p.text),
       badgeLabel && !((badge === 'needs' && aggregate.needs > 0) || (badge === 'working' && aggregate.working > 0)) ? badgeLabel : null,
       ...counts,
+      ...badges.map(badgeText),
       'Enter to open',
       canClose ? 'Delete to close' : null
     ].filter(Boolean).join(', ')
@@ -292,6 +301,9 @@
         {/if}
       </span>
       <MetaLine {phrases} lead={host ? hostLead : undefined} />
+      {#if badges.length > 0}
+        <ActivityBadges {badges} inert />
+      {/if}
     </span>
 
     <!--

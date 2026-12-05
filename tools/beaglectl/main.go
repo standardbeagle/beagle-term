@@ -160,6 +160,9 @@ Usage:
                                 failed tests (beaglectl check help)
   beaglectl activity list [--needs-input]   Every live process and what it is doing (waiting on you / working / idle)
   beaglectl activity report --state <s>     From an agent hook: say what this terminal is doing (uses BEAGLE_PROCESS_ID)
+  beaglectl activity report --badge k=v     Show a status badge (k=v) on this terminal's dock card and desktop row;
+                                            --badge-action k=<id> makes it clickable (a process.badgeClicked event),
+                                            --clear-badge k / --clear-badges removes them (at most 4; only your own)
   beaglectl open [--panel [--new]|--system] [--json] <url>   Open a page on the machine the window is on, where
                                 Settings > General > "Open web pages in" says (the system browser unless changed);
                                 --panel always opens a BeagleTerm browser panel (reusing one showing the same

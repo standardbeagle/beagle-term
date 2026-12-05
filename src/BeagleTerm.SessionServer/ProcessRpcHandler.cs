@@ -281,6 +281,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.listActivity", HandleListActivity);
         Register("process.waitActivity", HandleWaitActivity);
         Register("process.settleOutcome", HandleSettleOutcome);
+        Register("process.pressBadge", HandlePressBadge);
+        // process.reportActivity {badges, clearBadges}: a terminal's own status badges (ProcessBadges), pressed
+        // through process.pressBadge and delivered as process.badgeClicked.
+        Feature("process.reportActivity.badges");
         Register("process.preview", HandlePreview);
         RegisterWatchMethods();
         RegisterPaneMethods();
@@ -720,6 +724,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             background = ActivityPublisher.BackgroundPayload(verdict?.Background),
             lastOutputAt = managed.LastOutputAt?.ToString("O"),
             tags = TagsOf(m.Id) is { Count: > 0 } tags ? tags : null,
+            badges = ProcessBadges.Wire(managed.Badges),
         };
     }
 
@@ -822,10 +827,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var progressState = request.GetStringParam("progressState");
         var hasNotify = request.GetParam("notify") is { ValueKind: JsonValueKind.Object };
         var background = request.GetParam("background") is { ValueKind: JsonValueKind.Object } bg ? bg : (JsonElement?)null;
+        var (badgeChange, badgeError) = ProcessBadges.Read(request.GetParam("badges"), request.GetParam("clearBadges"));
         string? error = null;
         if (string.IsNullOrEmpty(processId)) error = "Missing required 'processId' parameter";
-        else if (state is null && status is null && progressState is null && !hasNotify && background is null)
-            error = "Nothing to report: pass 'state', 'status', 'progressState', 'notify' or 'background'";
+        else if (badgeError is not null) error = badgeError;
+        else if (state is null && status is null && progressState is null && !hasNotify && background is null && badgeChange is null)
+            error = "Nothing to report: pass 'state', 'status', 'progressState', 'notify', 'background', 'badges' or 'clearBadges'";
         else if (background is { } b && !(b.TryGetProperty("tasks", out var tl) && tl.ValueKind == JsonValueKind.Array))
             error = "'background' must carry a 'tasks' array";
         else if (state is not null && state is not (ActivityClassifier.NeedsInput or ActivityClassifier.Working or ActivityClassifier.Idle))
@@ -844,6 +851,28 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 $"Process '{processId}' not found", ProcessNotFoundData(processId!), cancellationToken);
             return;
+        }
+
+        if (badgeChange is not null)
+        {
+            // A badge is the terminal's own word in the window's chrome, and a click on it is delivered to
+            // it: only the terminal itself, proven by its token, may set or clear its badges (AGENTS.md §6).
+            // Checked before anything else in the request lands, so a refused report changes nothing.
+            var caller = CallerIdentity.Of(client, request).ProcessId;
+            if (caller != processId)
+            {
+                var refusal = caller is null ? CallerIdentity.NoIdentity : CallerIdentity.NotYou;
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refusal.Message,
+                    new { reason = refusal.Reason }, cancellationToken);
+                return;
+            }
+            if (managed.ApplyBadges(badgeChange) is { } tooMany)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, tooMany,
+                    new { reason = "too-many-badges", max = ProcessBadges.MaxBadges }, cancellationToken);
+                return;
+            }
+            ActivityNudge?.Invoke();
         }
 
         if (background is { } reported)
@@ -883,7 +912,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 managed.Notify(title ?? "", body ?? "");
         }
 
-        await client.ReplyAsync(request, new { processId, state }, cancellationToken);
+        await client.ReplyAsync(request, badgeChange is null
+            ? new { processId, state }
+            : (object)new { processId, state, badges = ProcessBadges.Wire(managed.Badges) }, cancellationToken);
     }
 
     /// <summary>The tasks of a <c>process.reportActivity {background}</c>, bounded; what is past the bound counts as other work.</summary>

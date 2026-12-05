@@ -40,6 +40,8 @@ var cliFeatures = []cliFeature{
 		desc: "beaglectl open --panel <url> prints {panelId, url, originalUrl, reused, forwarded}"},
 	{name: "browser.navigate", verb: "browser", method: "window.call",
 		desc: "beaglectl browser navigate --panel <id> <url>: point an existing panel at a new address, forwarded"},
+	{name: "activity.badges", verb: "activity", method: "process.pressBadge", daemonFeature: "process.reportActivity.badges",
+		desc: "beaglectl activity report --badge k=v [--badge-action k=id]: status badges on the terminal's dock card and desktop row; a click is a process.badgeClicked event"},
 	{name: "events.watch", verb: "events", method: "events.subscribe",
 		desc: "beaglectl events watch: the daemon's event stream (terminals, messages, operations, desktops)"},
 }
