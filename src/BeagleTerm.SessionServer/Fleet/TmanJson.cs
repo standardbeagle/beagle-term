@@ -27,7 +27,8 @@ internal sealed record TmanEntry(
     string? AgentSession,
     int? Pid,
     double? CurrentCores = null,   // cores the run's process tree kept busy over tman's latest 1s sample
-    double? CpuSeconds = null);    // cpu the tree used since its first sample (ls --json); the mean over a poll interval is its delta
+    double? CpuSeconds = null,     // cpu the tree used since its first sample (ls --json); the mean over a poll interval is its delta
+    string? Repo = null);          // the run's repository: its `repo` label, else the last segment of its project root or cwd
 
 internal sealed record TmanQueue(
     string Name,
@@ -202,7 +203,22 @@ internal static class TmanJson
             Bound(Str(e, "agentSession"), 128),
             Int(e, "pid") is int pid and > 0 ? pid : null,
             Num(e, "currentCores") is { } cc and >= 0 ? cc : null,
-            Num(e, "cpuSeconds") is { } cs and >= 0 ? cs : null);
+            Num(e, "cpuSeconds") is { } cs and >= 0 ? cs : null,
+            RepoOf(labels, Str(e, "projectRoot") ?? Str(e, "cwd")));
+    }
+
+    /// <summary>
+    /// A run's repository for the window: its <c>repo</c> label (fleet-run and CI set one), else the last
+    /// segment of its project root or working directory — a name, never the path.
+    /// </summary>
+    internal static string? RepoOf(IReadOnlyDictionary<string, string> labels, string? projectRoot)
+    {
+        if (labels.TryGetValue("repo", out var repo) && repo.Length > 0) return Bound(repo, 128);
+        if (string.IsNullOrWhiteSpace(projectRoot)) return null;
+        var trimmed = projectRoot.TrimEnd('/', '\\');
+        var cut = trimmed.LastIndexOfAny(['/', '\\']);
+        var name = cut >= 0 ? trimmed[(cut + 1)..] : trimmed;
+        return name.Length > 0 ? Bound(name, 128) : null;
     }
 
     /// <summary>The executable a command line starts with, without directory or extension.</summary>

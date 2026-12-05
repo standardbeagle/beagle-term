@@ -119,6 +119,26 @@ func fleetMCPTools() []mcpTool {
 			},
 		},
 		{
+			Name: "fleet_stats",
+			Description: "The fleet's builds, tests and CI over time, per host per day: runs by kind, failures, cpu-hours, booked " +
+				"core-hours, median and p90 queue wait, utilisation of the cores, and the trend (are we doing more work at the " +
+				"same or a lower wait). The daemon reads every machine's tman records into an hourly history.",
+			InputSchema: noHost(map[string]map[string]any{
+				"days": num("Days to cover, ending today (1-400, default 14)."),
+			}),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return own(s, func(c *Client) (string, error) {
+					p := map[string]any{}
+					if d := numArg(a, "days", 0); d > 0 {
+						p["days"] = int(d)
+					}
+					r, err := c.Call("fleet.stats", p)
+					return string(r), err
+				})
+			},
+		},
+		{
 			Name: "fleet_reserve",
 			Description: "Book capacity in a machine's tman for this terminal (default: this host) before heavy work - a kind " +
 				"(agent, subagent, build, test, e2e, review, lint, other) and optionally cores / mem_mb / slots. Waits up to " +

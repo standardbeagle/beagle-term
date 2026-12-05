@@ -21,7 +21,8 @@ internal sealed record FleetMachineWire(
     FleetCostWire? Capacity, FleetCostWire? UserReserve,
     List<FleetQueueWire> Queues, List<FleetLeaseResourceWire>? Leases, int? AgentSlots = null);
 
-internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces);
+internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
+    FleetHostRunsWire? Runs = null);
 
 internal sealed record FleetOwnerWire(string Host, string? ProcessId, string? Name);
 
@@ -35,7 +36,10 @@ internal sealed record FleetAllocationWire(
     double? CurrentCores = null,
     // The over-use check's input, not the panel's: it moves every poll, and the snapshot's content (what bumps rev) must not.
     [property: System.Text.Json.Serialization.JsonIgnore] double? CpuSeconds = null,
-    FleetOveruseWire? Overuse = null);
+    FleetOveruseWire? Overuse = null,
+    // A run's group (build | test | ci | other) and its wait's attention state (FleetLiveRuns); absent on what is not a run.
+    string? Group = null, string? Attention = null,
+    string? Repo = null);
 
 /// <summary>
 /// A run using well over what it booked (<see cref="FleetOveruse"/>): since when, booked vs measured cores,
@@ -70,7 +74,8 @@ internal sealed record FleetFacts(
     IReadOnlyList<FleetAgentFact> Agents,
     IReadOnlyDictionary<string, string> WrappedRuns,  // btop label → this daemon's process id
     string? InventoryProblem = null,
-    FleetUsageHistory? Usage = null);    // recent use per machine (FleetUsage.cs); the snapshot buckets it per minute
+    FleetUsageHistory? Usage = null,     // recent use per machine (FleetUsage.cs); the snapshot buckets it per minute
+    TimeSpan? StalledAfter = null);      // how long a run waits before it is `stalled` (FleetLiveRuns.StalledAfter when null)
 
 /// <summary>
 /// Builds the <c>FleetSnapshot</c> from facts — a pure function, so the merge rules are tested
@@ -123,7 +128,7 @@ internal static class FleetAggregator
                     e.Cores, e.MemMb, e.Slots, e.PeakCores, e.PeakMemMb,
                     e.QueuedAt?.ToUnixTimeMilliseconds(), e.AdmittedAt?.ToUnixTimeMilliseconds(), e.Position,
                     e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: e.State == "exited" ? null : ["cancel"],
-                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds));
+                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo));
             }
         }
 
@@ -143,13 +148,20 @@ internal static class FleetAggregator
         }
         if (allocations.Count > MaxAllocations) allocations = allocations.Take(MaxAllocations).ToList();
 
+        // Builds, tests and CI: each run's group and wait state, summed per host (FleetLiveRuns).
+        var hostOfMachine = machines.GroupBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Host, StringComparer.OrdinalIgnoreCase);
+        var (marked, runsByHost) = FleetLiveRuns.Apply(allocations, m => hostOfMachine.GetValueOrDefault(m), f.At, f.StalledAfter ?? FleetLiveRuns.StalledAfter);
+        allocations = marked;
+
         var agents = BuildAgents(f, allocations);
         var hosts = machines.GroupBy(m => m.Host, StringComparer.OrdinalIgnoreCase)
             .Select(g => new FleetHostWire(g.Key,
                 g.Max(m => m.Capacity?.Cores),
                 g.Max(m => m.Capacity?.MemMb),
                 g.OrderBy(m => m.Surface == "native" ? 0 : 1).Select(m => m.UserReserve).FirstOrDefault(x => x is not null),
-                g.Select(m => m.Name).ToList()))
+                g.Select(m => m.Name).ToList(),
+                runsByHost.GetValueOrDefault(g.Key)))
             .ToList();
 
         return new FleetSnapshotWire(rev, f.At.ToUnixTimeMilliseconds(), f.InstanceId, hosts, machines, allocations, agents, f.InventoryProblem,
@@ -229,7 +241,7 @@ internal static class FleetAggregator
 
     /// <summary>A booking's kind: its <c>kind</c> label when it is one of the vocabulary, else <c>other</c>.</summary>
     internal static string KindOf(TmanEntry e) =>
-        e.Labels.TryGetValue("kind", out var k) && FleetKinds.All.Contains(k) ? k : "other";
+        e.Labels.TryGetValue("kind", out var k) && FleetKinds.Shown.Contains(k) ? k : "other";
 
     private static TmanEntry Merge(TmanEntry fromQueue, TmanEntry fromLs) => fromQueue with
     {
@@ -241,6 +253,7 @@ internal static class FleetAggregator
         PeakMemMb = fromQueue.PeakMemMb ?? fromLs.PeakMemMb,
         CurrentCores = fromQueue.CurrentCores ?? fromLs.CurrentCores,
         CpuSeconds = fromQueue.CpuSeconds ?? fromLs.CpuSeconds,
+        Repo = fromQueue.Repo ?? fromLs.Repo,
         QueuedAt = fromQueue.QueuedAt ?? fromLs.QueuedAt,
         AdmittedAt = fromQueue.AdmittedAt ?? fromLs.AdmittedAt,
         Labels = fromQueue.Labels.Count > 0 ? fromQueue.Labels : fromLs.Labels,
@@ -264,6 +277,13 @@ internal static class FleetKinds
 {
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
         { "agent", "subagent", "build", "test", "review", "lint", "e2e", "other" };
+
+    /// <summary>
+    /// The kinds a run is SHOWN as: the vocabulary above plus the two only other tools book — <c>ci</c> (a CI
+    /// job's <c>fleet-run hold</c>) and <c>job</c> (fleet-run hold's default: a site update's step). They are
+    /// never booked from BeagleTerm, so <see cref="All"/> (what a reservation may ask for) does not hold them.
+    /// </summary>
+    public static readonly IReadOnlySet<string> Shown = new HashSet<string>(All, StringComparer.Ordinal) { "ci", "job" };
 
     /// <summary>
     /// The kind of a command started by a launcher (op start, a template, a Checks rerun), inferred

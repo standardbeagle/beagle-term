@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const fleetUsage = `Usage: beaglectl fleet <lease|renew|release|status|resources|top|reserve|unreserve|cancel> ...
+const fleetUsage = `Usage: beaglectl fleet <lease|renew|release|status|resources|top|stats|reserve|unreserve|cancel> ...
 
 Take turns on shared machines (the Windows E2E boxes, a mac, ...). The lease table lives in the
 session server beside the BeagleTerm window; from a WSL/SSH terminal the request goes through the
@@ -38,6 +38,9 @@ when nobody renews it within its TTL. Nobody else can release it except the user
 
 Allocation - what every machine's tman runs, and the holds BeagleTerm takes for agents:
   beaglectl fleet top [--json] [--watch]          Machines, their queues, and every allocation
+  beaglectl fleet stats [--days N] [--json]       Builds, tests and CI per host per day (default 14 days):
+      runs, cpu-hours, booked core-hours, median and p90 queue wait, utilisation of the cores, and
+      whether the fleet is doing more work at the same or a lower wait (the trend)
   beaglectl fleet reserve --kind <kind> [--machine m] [--queue q] [--cores N] [--mem 2G] [--slots N]
                           [--reason r] [--wait [--timeout 10m]] [--json]
       Book capacity in a machine's tman for THIS terminal (default: this host). It ends on
@@ -175,6 +178,8 @@ func (f *fleetCLI) run(args []string) int {
 		return f.resources(rest)
 	case "top":
 		return f.top(rest)
+	case "stats":
+		return f.stats(rest)
 	case "reserve":
 		return f.reserve(rest)
 	case "unreserve":

@@ -1,0 +1,137 @@
+<script lang="ts">
+  /**
+   * The Fleet panel's efficiency view: the fleet's builds, tests and CI per day — runs as bars, the p90
+   * queue wait as a line — the daemon's trend verdict, and a row per host (runs a day, cpu-hours, median
+   * and p90 wait, how much of its cores tman's runs used). Asked of the daemon as `fleet:stats`, which
+   * computes every figure from its hourly run history (FleetRunStats.cs); this only draws the answer.
+   */
+  import { onMount } from 'svelte';
+  import { tryRequest } from '$lib/stores/rpc';
+  import type { FleetRunStats } from '$lib/types/fleet';
+  import { TREND_TEXT, shareText, statsChart, waitText } from '$lib/utils/fleet-view';
+
+  interface Props {
+    /** Days to show, ending today. */
+    days?: number;
+  }
+
+  let { days = 14 }: Props = $props();
+
+  let stats = $state<FleetRunStats | null>(null);
+  let error = $state<string | null>(null);
+  let loading = $state(true);
+  let destroyed = false;
+
+  const WIDTH = 280;
+  const HEIGHT = 56;
+
+  async function load() {
+    loading = true;
+    const outcome = await tryRequest<FleetRunStats>('fleet:stats', { days });
+    if (destroyed) return;
+    loading = false;
+    if (!outcome.ok) { error = outcome.error.message; return; }
+    const value = outcome.value;
+    // An answer without days (an older daemon, a relay that dropped it) is said, never drawn half.
+    if (!value || !Array.isArray(value.hosts) || !value.fleet || !Array.isArray(value.fleet.days) || !value.trend) {
+      error = 'the daemon sent no run history';
+      return;
+    }
+    error = null;
+    stats = value;
+  }
+
+  onMount(() => {
+    void load();
+    return () => { destroyed = true; };
+  });
+
+  const chart = $derived(stats ? statsChart(stats.fleet.days, WIDTH, HEIGHT) : null);
+  const problems = $derived((stats?.collection ?? []).filter((c) => c.error).map((c) => `${c.machine}: ${c.error}`));
+
+  function perDay(n: number, of: number): string {
+    return of > 0 ? String(Math.round((n / of) * 10) / 10) : '0';
+  }
+</script>
+
+<section class="stats" data-testid="fleet-stats" aria-label="Builds, tests and CI over time">
+  <div class="head">
+    <h3>Efficiency</h3>
+    {#if stats}<span class="range">{stats.from} – {stats.to}</span>{/if}
+    <button type="button" class="refresh" onclick={() => void load()} disabled={loading}>Refresh</button>
+  </div>
+  {#if error}
+    <p class="note" role="status">Could not read the run history: {error}</p>
+  {:else if !stats}
+    <p class="note">Reading the run history…</p>
+  {:else}
+    <p class="trend" data-testid="fleet-stats-trend" data-verdict={stats.trend.verdict}>
+      {TREND_TEXT[stats.trend.verdict] ?? stats.trend.verdict}
+      {#if stats.trend.runsPerDayBefore !== undefined && stats.trend.runsPerDayRecent !== undefined}
+        <span class="detail">— runs a day {stats.trend.runsPerDayBefore} → {stats.trend.runsPerDayRecent},
+          p90 wait {waitText(stats.trend.waitP90Before)} → {waitText(stats.trend.waitP90Recent)}
+          (last {stats.trend.windowDays} complete days against the {stats.trend.windowDays} before)</span>
+      {/if}
+    </p>
+    {#if chart}
+      <svg class="chart" viewBox="0 0 {WIDTH} {HEIGHT}" width={WIDTH} height={HEIGHT} role="img" data-testid="fleet-stats-chart"
+        aria-label="Runs a day, up to {chart.maxRuns}, with the p90 queue wait, up to {waitText(chart.maxWait)}">
+        {#each chart.bars as b (b.date)}
+          <rect class="bar" x={b.x} y={b.y} width={b.width} height={b.height}><title>{b.date}: {b.runs} runs</title></rect>
+        {/each}
+        {#if chart.waitPath}<path class="wait" d={chart.waitPath} />{/if}
+      </svg>
+      <div class="legend"><span class="key bar-key"></span>runs a day <span class="key wait-key"></span>p90 queue wait</div>
+    {/if}
+    <table class="hosts" data-testid="fleet-stats-hosts">
+      <thead>
+        <tr><th>Host</th><th>Runs/day</th><th>CPU-h</th><th>p50</th><th>p90</th><th title="CPU used by tman's runs, of the host's cores">Used</th><th>Failed</th></tr>
+      </thead>
+      <tbody>
+        {#each [...stats.hosts, stats.fleet] as h, i (i === stats.hosts.length ? "\u0000fleet" : h.host)}
+          <tr data-testid="fleet-stats-host" data-host={h.host} class:total={h === stats.fleet}>
+            <td>{h === stats.fleet ? 'All hosts' : h.host}</td>
+            <td>{perDay(h.total.runs, stats.days)}</td>
+            <td>{h.total.cpuHours}</td>
+            <td>{waitText(h.total.waitP50Seconds)}</td>
+            <td>{waitText(h.total.waitP90Seconds)}</td>
+            <td>{shareText(h.total.utilisation)}</td>
+            <td>{h.total.failures}</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+    <p class="note">{stats.storedHours} hours of history, kept {stats.retentionDays} days.{#if problems.length > 0} Not read: {problems.join('; ')}.{/if}</p>
+  {/if}
+</section>
+
+<style>
+  .stats { font-size: var(--fs-meta, 11px); }
+  .head { display: flex; align-items: baseline; gap: 8px; }
+  h3 { margin: 0; font-size: 12px; }
+  .range { color: var(--fg-muted); flex: 1; }
+  .refresh {
+    background: none;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
+    font-size: 10px;
+    padding: 1px 6px;
+  }
+  .trend { margin: 4px 0; }
+  .detail { color: var(--fg-muted); }
+  .chart { display: block; max-width: 100%; }
+  .bar { fill: color-mix(in srgb, var(--accent-blue, #4a8fe7) 60%, transparent); }
+  .wait { fill: none; stroke: var(--tx-warn, #d4a017); stroke-width: 1.5; }
+  .legend { display: flex; align-items: center; gap: 4px; color: var(--fg-muted); font-size: 10px; }
+  .key { display: inline-block; width: 10px; height: 6px; margin-left: 6px; }
+  .bar-key { background: color-mix(in srgb, var(--accent-blue, #4a8fe7) 60%, transparent); }
+  .wait-key { height: 2px; background: var(--tx-warn, #d4a017); }
+  .hosts { border-collapse: collapse; margin-top: 6px; width: 100%; }
+  .hosts th, .hosts td { text-align: right; padding: 1px 6px; font-variant-numeric: tabular-nums; }
+  .hosts th:first-child, .hosts td:first-child { text-align: left; }
+  .hosts th { color: var(--fg-muted); font-weight: normal; }
+  .total td { border-top: 1px solid var(--border-color); }
+  .note { color: var(--fg-muted); margin: 4px 0; }
+</style>

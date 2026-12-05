@@ -36,6 +36,7 @@ import { mount, unmount, tick, flushSync } from 'svelte';
 import FleetPanel from './FleetPanel.svelte';
 import FleetHostCard from './FleetHostCard.svelte';
 import FleetDockLines from './FleetDockLines.svelte';
+import FleetStats from './FleetStats.svelte';
 import { fixtureSnapshot, NOW } from './fleet-fixtures';
 import { fleetAllocationStore } from '$lib/stores/fleet-allocation.svelte';
 import { fleetLeaseStore } from '$lib/stores/fleet-leases.svelte';
@@ -354,10 +355,94 @@ describe('FleetDockLines (the dock\'s fleet section)', () => {
     expect(onOpen).toHaveBeenLastCalledWith();
   });
 
+  it("shows each host's builds, tests and CI, rings a stalled wait, and lists the runs when expanded", async () => {
+    const base = fixtureSnapshot({ usage });
+    const snapshot = {
+      ...base,
+      hosts: (base.hosts ?? []).map((h) => h.name === 'hub' ? {
+        ...h,
+        runs: {
+          running: { build: 0, test: 1, ci: 0, other: 0, total: 1 },
+          waiting: { build: 1, test: 0, ci: 0, other: 0, total: 1 },
+          oldestWaitSince: Date.now() - 20 * 60_000, attention: 'stalled' as const, stalledAfterMinutes: 15
+        }
+      } : h),
+      allocations: base.allocations.map((a) =>
+        a.id === 'r1' ? { ...a, group: 'test' as const, repo: 'beagle-term' }
+        : a.id === 'r2' ? { ...a, group: 'build' as const, attention: 'stalled' as const, queuedAt: Date.now() - 20 * 60_000 }
+        : a)
+    };
+    render(FleetDockLines, { snapshot, onOpen: vi.fn() });
+    await settle();
+    const hub = q('[data-testid="dock-fleet-host"][data-host="hub"]');
+    expect(hub.dataset.attention).toBe('stalled');
+    expect(hub.querySelector('[data-testid="dock-fleet-stalled"] .state-ring')!.getAttribute('data-state')).toBe('stalled');
+    expect(hub.querySelector('[data-testid="dock-fleet-work"]')!.textContent!.replace(/\s+/g, '')).toBe('T1+120m');   // T1 running; +1 waiting, the longest 20m
+    expect(hub.getAttribute('aria-label')).toContain('builds, tests and CI: 1 test running; 1 build waiting, the longest 20m');
+    // basebox has no runs the daemon grouped: no disclosure, no ring.
+    const ab = q('[data-testid="dock-fleet-host"][data-host="basebox"]');
+    expect(ab.dataset.attention).toBe('');
+    expect(host!.querySelectorAll('[data-testid="dock-fleet-expand"]')).toHaveLength(1);
+    expect(host!.querySelector('[data-testid="dock-fleet-runlist"]')).toBeNull();
+
+    const expand = q<HTMLButtonElement>('[data-testid="dock-fleet-expand"]');
+    expect(expand.getAttribute('aria-expanded')).toBe('false');
+    expand.click();
+    await settle();
+    expect(expand.getAttribute('aria-expanded')).toBe('true');
+    const runs = [...host!.querySelectorAll<HTMLElement>('[data-testid="dock-fleet-run"]')];
+    expect(runs.map((r) => [r.dataset.run, r.dataset.state, r.dataset.group, r.dataset.attention])).toEqual([
+      ['r2', 'waiting', 'build', 'stalled'], ['r1', 'running', 'test', '']
+    ]);
+    expect(runs[0].querySelector('.when')!.textContent).toBe('waiting 20m');
+    expect(runs[1].querySelector('.run-label')!.textContent).toBe('fleet-panel');
+    expect(runs[1].querySelector('.repo')!.textContent).toBe('beagle-term');
+    expect(runs[1].querySelector('.cost')!.textContent).toBe('4c 6.0 GB');
+    expand.click();
+    await settle();
+    expect(host!.querySelector('[data-testid="dock-fleet-runlist"]')).toBeNull();
+  });
+
   it('says so when the snapshot has no machines', async () => {
     render(FleetDockLines, { snapshot: fixtureSnapshot({ machines: [], hosts: [] }), onOpen: vi.fn() });
     await settle();
     expect(q('[data-testid="dock-fleet-line"]').textContent).toBe('No machines yet');
+  });
+});
+
+describe('FleetStats (the efficiency view)', () => {
+  const day = (date: string, runs: number, p90?: number) => ({
+    date, runs, kinds: { build: runs }, failures: 0, cpuHours: runs, wallHours: runs, bookedCoreHours: runs * 2,
+    waited: runs, waitP50Seconds: p90 === undefined ? undefined : 0, waitP90Seconds: p90, capacityCores: 32, usedCores: 1, utilisation: 0.25
+  });
+  const total = { ...day('', 30, 600), date: '' };
+
+  it("asks the daemon for its days and draws its answer: the trend, the chart and a row per host", async () => {
+    answers['fleet:stats'] = async () => ({ ok: true, value: {
+      days: 2, from: '2026-12-03', to: '2026-12-04', timeZone: 'UTC', at: NOW,
+      hosts: [{ host: 'build3', machines: ['build3'], capacityCores: 32, days: [day('2026-12-03', 10, 60), day('2026-12-04', 20, 600)], total }],
+      fleet: { host: 'fleet', machines: ['build3'], capacityCores: 32, days: [day('2026-12-03', 10, 60), day('2026-12-04', 20, 600)], total },
+      trend: { verdict: 'not-enough-data', windowDays: 0 },
+      collection: [{ machine: 'build3', attemptedAt: NOW, error: 'tman: unknown flag --all', counted: 0 }],
+      storedHours: 12, retentionDays: 400
+    } });
+    render(FleetStats, { days: 2 });
+    await settle();
+    expect(asked.find((a) => a.type === 'fleet:stats')!.payload).toEqual({ days: 2 });
+    expect(q('[data-testid="fleet-stats-trend"]').dataset.verdict).toBe('not-enough-data');
+    expect(q('[data-testid="fleet-stats-chart"]').querySelectorAll('rect.bar')).toHaveLength(2);
+    const rows = [...host!.querySelectorAll<HTMLElement>('[data-testid="fleet-stats-host"]')];
+    expect(rows.map((r) => [...r.querySelectorAll('td')].map((td) => td.textContent))).toEqual([
+      ['build3', '15', '30', '0s', '10m', '25%', '0'],
+      ['All hosts', '15', '30', '0s', '10m', '25%', '0']
+    ]);
+    expect(host!.textContent).toContain('Not read: build3: tman: unknown flag --all');
+  });
+
+  it('says so when the answer carries no history (an older daemon)', async () => {
+    render(FleetStats, {});
+    await settle();
+    expect(host!.textContent).toContain('Could not read the run history: the daemon sent no run history');
   });
 });
 

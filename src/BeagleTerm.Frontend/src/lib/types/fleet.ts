@@ -98,6 +98,8 @@ export interface FleetHost {
   userReserve?: FleetCapacity | null;
   /** Machine names, in the order the daemon gives them. */
   surfaces: string[];
+  /** Its builds, tests and CI right now, as the daemon summed them; absent when it has none. */
+  runs?: FleetHostRuns;
 }
 
 export interface FleetOwner {
@@ -144,6 +146,15 @@ export interface FleetAllocation {
   reason?: string;
   /** What the window may do to it, when the daemon says. See `allocationActions`. */
   actions?: FleetAction[];
+  /**
+   * When this allocation is a run (a build, test, CI job or other work — not an agent's slot, a service or a
+   * lease), the group the daemon put it in; absent otherwise (FleetLiveRuns.cs).
+   */
+  group?: FleetRunGroup;
+  /** `stalled` once a waiting run has waited past the daemon's threshold (the activity-state vocabulary). */
+  attention?: 'stalled';
+  /** The run's repository: its `repo` label, else its project root's last segment. */
+  repo?: string;
 }
 
 /** A run using well over what it booked (the daemon's `FleetOveruse`). */
@@ -184,6 +195,90 @@ export interface FleetSnapshot {
   inventoryProblem?: string;
   /** Recent use per host and machine, for the dock's sparklines; absent from an older daemon. */
   usage?: FleetUsage;
+}
+
+/** What a run is shown as in the dock: the daemon's grouping of tman's kinds. */
+export type FleetRunGroup = 'build' | 'test' | 'ci' | 'other';
+export const FLEET_RUN_GROUPS: readonly FleetRunGroup[] = ['build', 'test', 'ci', 'other'];
+
+export interface FleetRunCounts {
+  build: number;
+  test: number;
+  ci: number;
+  other: number;
+  total: number;
+}
+
+/** A host's work right now (FleetHostRunsWire). */
+export interface FleetHostRuns {
+  running: FleetRunCounts;
+  waiting: FleetRunCounts;
+  /** When the longest waiter started waiting. */
+  oldestWaitSince?: FleetTime;
+  /** `stalled` when any run has waited past `stalledAfterMinutes`. */
+  attention?: 'stalled';
+  stalledAfterMinutes: number;
+}
+
+/** One day of a host's (or the fleet's) runs, as `fleet:stats` answers it (FleetRunStats.cs). */
+export interface FleetRunDay {
+  date: string;
+  runs: number;
+  kinds: Record<string, number>;
+  failures: number;
+  cpuHours: number;
+  wallHours: number;
+  bookedCoreHours: number;
+  waited: number;
+  waitP50Seconds?: number;
+  waitP90Seconds?: number;
+  waitMaxSeconds?: number;
+  capacityCores?: number;
+  usedCores?: number;
+  utilisation?: number;
+}
+
+export interface FleetRunHostStats {
+  host: string;
+  machines: string[];
+  capacityCores?: number;
+  days: FleetRunDay[];
+  total: FleetRunDay;
+}
+
+export type FleetRunTrendVerdict = 'more-efficient' | 'less-efficient' | 'mixed' | 'steady' | 'not-enough-data';
+
+export interface FleetRunTrend {
+  verdict: FleetRunTrendVerdict | string;
+  windowDays: number;
+  runsPerDayBefore?: number;
+  runsPerDayRecent?: number;
+  cpuHoursPerDayBefore?: number;
+  cpuHoursPerDayRecent?: number;
+  waitP90Before?: number;
+  waitP90Recent?: number;
+}
+
+export interface FleetRunCollection {
+  machine: string;
+  collectedAt?: number;
+  attemptedAt?: number;
+  error?: string;
+  counted: number;
+}
+
+export interface FleetRunStats {
+  days: number;
+  from: string;
+  to: string;
+  timeZone: string;
+  at: number;
+  hosts: FleetRunHostStats[];
+  fleet: FleetRunHostStats;
+  trend: FleetRunTrend;
+  collection: FleetRunCollection[];
+  storedHours: number;
+  retentionDays: number;
 }
 
 export interface FleetAllocationChanged {

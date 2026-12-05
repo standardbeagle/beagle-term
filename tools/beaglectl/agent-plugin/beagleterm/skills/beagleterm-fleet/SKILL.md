@@ -1,6 +1,6 @@
 ---
 name: beagleterm-fleet
-description: Take turns on shared machines with other agents - beaglectl fleet lease waits for a named machine or the first free one of a kind (the Windows E2E boxes, a mac), holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what and who is waiting; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_reserve, fleet_unreserve and fleet_cancel MCP tools. Use when you are about to run E2E, a build or anything heavy on a machine other agents also use, before touching a shared Windows E2E machine, or when a shared box seems busy or broken by someone else's run.
+description: Take turns on shared machines with other agents - beaglectl fleet lease waits for a named machine or the first free one of a kind (the Windows E2E boxes, a mac), holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what and who is waiting; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; fleet stats shows the fleet's builds, tests and CI per host per day (runs, cpu-hours, queue waits, utilisation, trend); also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_stats, fleet_reserve, fleet_unreserve and fleet_cancel MCP tools. Use when you are about to run E2E, a build or anything heavy on a machine other agents also use, before touching a shared Windows E2E machine, or when a shared box seems busy or broken by someone else's run.
 ---
 
 # Fleet leases
@@ -81,6 +81,24 @@ wait_seconds), `fleet_unreserve` and `fleet_cancel`.
 
 Subagents: with `BEAGLE_FLEET_SUBAGENTS=1` set, the beagleterm plugin's hooks take a subagent slot
 before each Agent/Task call and give it back when the subagent stops. Off by default.
+
+## Builds, tests and CI: now and over time
+
+`beaglectl fleet top` (and the dock's FLEET section) shows each host's builds, tests and CI right now:
+what is running by group (build, test, CI, other), what is waiting and for how long. A run that has
+waited longer than the threshold (15 minutes by default) is marked `stalled` - the machine is full; pick
+another one (`fleet-run --host`) rather than queue behind it.
+
+BeagleTerm also keeps the history: every machine's finished tman runs, rolled up per hour and kept for
+400 days. Ask it whether the fleet is taking on work faster:
+
+    beaglectl fleet stats                 # last 14 days: per day and per host
+    beaglectl fleet stats --days 30 --json
+
+Per day: runs by kind, failures, cpu-hours, booked core-hours, median and p90 queue wait, and
+utilisation (the cpu tman's runs used, of the host's cores). The trend line compares the recent complete
+days with the ones before: more work done at the same or a lower wait is more efficient. MCP:
+`fleet_stats` (days).
 
 ## Use only what you book
 

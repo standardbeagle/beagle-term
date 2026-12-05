@@ -4,8 +4,9 @@
  * daemon's snapshot — the daemon measured the use, bucketed it and decided the host's share of its
  * surfaces (FleetUsage.cs); nothing here re-derives a figure.
  */
-import type { FleetSnapshot, FleetUsageSeries } from '$lib/types/fleet';
-import { groupHosts, machineRunCounts, surfaceBooked, surfaceBudget } from './fleet-view';
+import type { FleetAllocation, FleetHostRuns, FleetRunGroup, FleetSnapshot, FleetUsageSeries } from '$lib/types/fleet';
+import { FLEET_RUN_GROUPS } from '$lib/types/fleet';
+import { ageText, groupHosts, machineRunCounts, surfaceBooked, surfaceBudget, toMs } from './fleet-view';
 
 /** A host's state: its worst surface's, so one surface down is never hidden behind one that is fine. */
 export type DockHostState = 'ok' | 'stale' | 'unreachable' | 'no-tman' | 'unknown';
@@ -28,6 +29,88 @@ export interface DockHostLine {
   agents: { used: number; budget: number } | null;
   running: number;
   waiting: number;
+  /** Its builds, tests and CI right now, as the daemon summed them (FleetLiveRuns.cs); null when it has none. */
+  work: FleetHostRuns | null;
+  /** Those runs, one row each, for the expanded line: waiting first (longest wait first), then running. */
+  runs: DockRunRow[];
+}
+
+/** One build, test, CI job or other run under an expanded host line. */
+export interface DockRunRow {
+  id: string;
+  machine: string;
+  /** Who it is for: a CI job's name, else its agent, else its own name. */
+  label: string;
+  repo: string | null;
+  group: FleetRunGroup;
+  state: 'running' | 'waiting';
+  /** When it started waiting (a waiter) or was admitted (a runner), ms. */
+  since: number | null;
+  cores: number | null;
+  memMb: number | null;
+  /** The daemon's attention state for it: `stalled` when it has waited past the threshold. */
+  attention: 'stalled' | null;
+}
+
+/** The rows of one host's runs, from the allocations the daemon marked with a group. */
+export function dockRunRows(snapshot: FleetSnapshot, surfaces: readonly string[]): DockRunRow[] {
+  const on = new Set(surfaces);
+  const rows: DockRunRow[] = [];
+  for (const a of snapshot.allocations) {
+    if (!a.group || !on.has(a.machine)) continue;
+    const waiting = a.state === 'waiting';
+    rows.push({
+      id: a.id,
+      machine: a.machine,
+      label: runLabel(a),
+      repo: a.repo || null,
+      group: (FLEET_RUN_GROUPS as readonly string[]).includes(a.group) ? a.group : 'other',
+      state: waiting ? 'waiting' : 'running',
+      since: toMs(waiting ? a.queuedAt : (a.admittedAt ?? a.queuedAt)) ?? null,
+      cores: typeof a.cores === 'number' ? a.cores : null,
+      memMb: typeof a.memMb === 'number' ? a.memMb : null,
+      attention: a.attention === 'stalled' ? 'stalled' : null
+    });
+  }
+  const order = (r: DockRunRow) => (r.state === 'waiting' ? 0 : 1);
+  return rows.sort((x, y) => order(x) - order(y) || (x.since ?? Infinity) - (y.since ?? Infinity) || x.id.localeCompare(y.id));
+}
+
+function runLabel(a: FleetAllocation): string {
+  return a.labels?.job || a.agentLabel || a.labels?.agent || a.name || a.program || a.id;
+}
+
+/** The letter each group is drawn with in the dock's work column. */
+export const RUN_GROUP_LETTER: Record<FleetRunGroup, string> = { build: 'B', test: 'T', ci: 'C', other: 'O' };
+const RUN_GROUP_WORD: Record<FleetRunGroup, [string, string]> = {
+  build: ['build', 'builds'], test: ['test', 'tests'], ci: ['CI job', 'CI jobs'], other: ['other run', 'other runs']
+};
+
+/** The groups with something running, in order: [group, count]. */
+export function runningGroups(work: FleetHostRuns | null): Array<[FleetRunGroup, number]> {
+  if (!work) return [];
+  return FLEET_RUN_GROUPS.filter((g) => (work.running[g] ?? 0) > 0).map((g) => [g, work.running[g]]);
+}
+
+/** Runs waiting on the host. */
+export function waitingTotal(work: FleetHostRuns | null): number {
+  return work ? FLEET_RUN_GROUPS.reduce((n, g) => n + (work.waiting[g] ?? 0), 0) : 0;
+}
+
+/** "2 builds, 1 CI job running; 3 waiting, the longest 12m" — the work column in words. */
+export function workText(work: FleetHostRuns | null, now: number): string {
+  if (!work) return 'no builds, tests or CI';
+  const words = (counts: FleetHostRuns['running']) =>
+    FLEET_RUN_GROUPS.filter((g) => (counts[g] ?? 0) > 0).map((g) => `${counts[g]} ${RUN_GROUP_WORD[g][counts[g] === 1 ? 0 : 1]}`);
+  const running = words(work.running);
+  const parts = [running.length > 0 ? `${running.join(', ')} running` : 'nothing running'];
+  const waiting = waitingTotal(work);
+  if (waiting > 0) {
+    const longest = ageText(work.oldestWaitSince, now);
+    parts.push(`${words(work.waiting).join(', ')} waiting${longest ? `, the longest ${longest}` : ''}`);
+    if (work.attention === 'stalled') parts.push(`waiting longer than ${work.stalledAfterMinutes} minutes`);
+  }
+  return parts.join('; ');
 }
 
 function asState(s: string | undefined): DockHostState {
@@ -37,6 +120,8 @@ function asState(s: string | undefined): DockHostState {
 /** One line per host, in the Fleet panel's order (where its first surface is in the inventory). */
 export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
   if (!snapshot) return [];
+  const work = new Map<string, FleetHostRuns>();
+  for (const h of snapshot.hosts ?? []) if (h.runs) work.set(h.name, h.runs);
   const usage = new Map<string, FleetUsageSeries>();
   // A host's own series; a machine standing alone (no host in the snapshot) answers under its own name.
   for (const m of snapshot.usage?.machines ?? []) usage.set(m.name, m);
@@ -70,7 +155,9 @@ export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
       unmeasured: g.surfaces.filter((m) => bookedOnly.has(m.name)).map((m) => m.name),
       agents: budget > 0 ? { used, budget } : null,
       running,
-      waiting
+      waiting,
+      work: work.get(g.name) ?? null,
+      runs: dockRunRows(snapshot, g.surfaces.map((m) => m.name))
     };
   });
 }
@@ -86,7 +173,7 @@ export function usageIncomplete(line: DockHostLine): boolean {
 }
 
 /** The line in words: its accessible name and tooltip. */
-export function dockHostLineLabel(line: DockHostLine): string {
+export function dockHostLineLabel(line: DockHostLine, now: number = Date.now()): string {
   const parts = [line.name, line.state === 'ok' ? 'ok' : line.state];
   if (line.usage) {
     const booked = line.usage.bookedOnly ? ' booked' : '';
@@ -94,6 +181,7 @@ export function dockHostLineLabel(line: DockHostLine): string {
   }
   if (line.agents) parts.push(`agents ${line.agents.used} of ${line.agents.budget}`);
   parts.push(`${line.running} running`, `${line.waiting} waiting`);
+  if (line.work) parts.push(`builds, tests and CI: ${workText(line.work, now)}`);
   const notes = [...line.problems];
   if (usageIncomplete(line)) {
     const where = line.unmeasured.length > 0 ? line.unmeasured.join(', ') : line.name;

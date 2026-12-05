@@ -19,6 +19,7 @@
   import FleetHostCard from './FleetHostCard.svelte';
   import FleetAllocations from './FleetAllocations.svelte';
   import FleetAgentTree from './FleetAgentTree.svelte';
+  import FleetStats from './FleetStats.svelte';
   import SurfaceStrip from '../surfaces/SurfaceStrip.svelte';
   import { FLEET_OVERUSE_OWNER } from '$lib/types/fleet';
 
@@ -186,6 +187,8 @@
             <FleetAgentTree {roots} onFocus={onFocusAgent} />
           </section>
         </div>
+
+        <FleetStats />
       {/if}
 
       <section aria-labelledby="fleet-leases">

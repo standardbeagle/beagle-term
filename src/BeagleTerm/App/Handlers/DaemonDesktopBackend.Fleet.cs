@@ -13,7 +13,7 @@ internal sealed partial class DaemonDesktopBackend
     /// <summary>The methods a remote daemon may have this window perform; nothing else is relayed.</summary>
     private static readonly HashSet<string> FleetForwardable =
         ["fleet.lease", "fleet.renew", "fleet.release", "fleet.status", "fleet.resources", "fleet.addResource", "fleet.removeResource",
-         "fleet.allocation", "fleet.reserve", "fleet.unreserve", "fleet.cancel"];
+         "fleet.allocation", "fleet.reserve", "fleet.unreserve", "fleet.cancel", "fleet.stats"];
 
     /// <summary>The reasons a forward answer may carry back; the daemon's own fixed set, nothing else.</summary>
     private static readonly HashSet<string> FleetReasons =

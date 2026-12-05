@@ -72,6 +72,9 @@ type fleetAllocation struct {
 	Source     string          `json:"source"`
 	Reason     string          `json:"reason"`
 	Actions    []string        `json:"actions"`
+	Group      string          `json:"group"`
+	Attention  string          `json:"attention"`
+	Repo       string          `json:"repo"`
 }
 
 type fleetSnapshot struct {
@@ -173,6 +176,9 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 			}
 		}
 		what := firstNonEmpty(a.AgentLabel, a.Name, a.Program, a.Reason)
+		if a.Repo != "" {
+			what += " " + a.Repo
+		}
 		who := ""
 		if a.Owner != nil {
 			who = firstNonEmpty(a.Owner.Name, a.Owner.ProcessID) + "@" + a.Owner.Host
@@ -187,6 +193,10 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		state := a.State
 		if a.State == "waiting" && a.Position != nil {
 			state = fmt.Sprintf("wait#%d", *a.Position)
+		}
+		if a.Attention != "" {
+			// The daemon's verdict: this run has waited past the threshold (activity state "stalled").
+			who += " " + a.Attention
 		}
 		fmt.Fprintf(w, "%-22s %-16s %-9s %-9s %-10s %-24s %s\n", a.ID, a.Machine, a.Kind, state, cost, clipCell(what, 24), strings.TrimSpace(who))
 	}
@@ -470,4 +480,191 @@ func (f *fleetCLI) hook(event string, in io.Reader) int {
 		}
 	}
 	return 0
+}
+
+// ---- fleet stats: the efficiency view of the fleet's builds, tests and CI (docs/features/fleet-allocation.md,
+// "Run history"). The daemon that aggregates the fleet reads every machine's tman records, keeps an hourly
+// rollup and sums it per host per day; this prints what it answered and decides nothing.
+
+type fleetRunDay struct {
+	Date            string         `json:"date"`
+	Runs            int            `json:"runs"`
+	Kinds           map[string]int `json:"kinds"`
+	Failures        int            `json:"failures"`
+	CPUHours        float64        `json:"cpuHours"`
+	WallHours       float64        `json:"wallHours"`
+	BookedCoreHours float64        `json:"bookedCoreHours"`
+	Waited          int            `json:"waited"`
+	WaitP50Seconds  *float64       `json:"waitP50Seconds"`
+	WaitP90Seconds  *float64       `json:"waitP90Seconds"`
+	WaitMaxSeconds  *float64       `json:"waitMaxSeconds"`
+	CapacityCores   *float64       `json:"capacityCores"`
+	UsedCores       *float64       `json:"usedCores"`
+	Utilisation     *float64       `json:"utilisation"`
+}
+
+type fleetRunHostStats struct {
+	Host          string        `json:"host"`
+	Machines      []string      `json:"machines"`
+	CapacityCores *float64      `json:"capacityCores"`
+	Days          []fleetRunDay `json:"days"`
+	Total         fleetRunDay   `json:"total"`
+}
+
+type fleetRunTrend struct {
+	Verdict              string   `json:"verdict"`
+	WindowDays           int      `json:"windowDays"`
+	RunsPerDayBefore     *float64 `json:"runsPerDayBefore"`
+	RunsPerDayRecent     *float64 `json:"runsPerDayRecent"`
+	CPUHoursPerDayBefore *float64 `json:"cpuHoursPerDayBefore"`
+	CPUHoursPerDayRecent *float64 `json:"cpuHoursPerDayRecent"`
+	WaitP90Before        *float64 `json:"waitP90Before"`
+	WaitP90Recent        *float64 `json:"waitP90Recent"`
+}
+
+type fleetRunCollection struct {
+	Machine     string `json:"machine"`
+	CollectedAt *int64 `json:"collectedAt"`
+	Error       string `json:"error"`
+	Counted     int    `json:"counted"`
+}
+
+type fleetRunStats struct {
+	Days          int                  `json:"days"`
+	From          string               `json:"from"`
+	To            string               `json:"to"`
+	TimeZone      string               `json:"timeZone"`
+	Hosts         []fleetRunHostStats  `json:"hosts"`
+	Fleet         fleetRunHostStats    `json:"fleet"`
+	Trend         fleetRunTrend        `json:"trend"`
+	Collection    []fleetRunCollection `json:"collection"`
+	StoredHours   int                  `json:"storedHours"`
+	RetentionDays int                  `json:"retentionDays"`
+}
+
+// stats prints the daemon's efficiency view: per day for the fleet, then per host.
+func (f *fleetCLI) stats(args []string) int {
+	params := map[string]any{}
+	if v := flagValue(args, "--days"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return f.fail("stats: --days takes a number of days (1-400), not %q", v)
+		}
+		params["days"] = n
+	}
+	raw, err := f.c.Call("fleet.stats", params)
+	if err != nil {
+		return f.failRPC("stats", err)
+	}
+	if hasFlag(args, "--json") {
+		fmt.Fprintln(f.out, strings.TrimSpace(string(raw)))
+		return 0
+	}
+	var s fleetRunStats
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return f.fail("unexpected reply: %.200s", string(raw))
+	}
+	renderFleetStats(f.out, s)
+	return 0
+}
+
+// trendWords says the daemon's verdict for a person.
+var trendWords = map[string]string{
+	"more-efficient":  "more efficient: more work done at the same or a lower wait",
+	"less-efficient":  "less efficient: less work done, or longer waits for the same work",
+	"mixed":           "mixed: more work but longer waits, or less work with shorter waits",
+	"steady":          "steady: about the same work at about the same wait",
+	"not-enough-data": "not enough history yet (two complete days with runs on each side)",
+}
+
+func renderFleetStats(w io.Writer, s fleetRunStats) {
+	fmt.Fprintf(w, "Fleet runs %s .. %s (%s)\n\n", s.From, s.To, s.TimeZone)
+	renderStatsDays(w, "fleet", s.Fleet)
+	t := s.Trend
+	fmt.Fprintf(w, "\nTrend: %s\n", firstNonEmpty(trendWords[t.Verdict], t.Verdict))
+	if t.RunsPerDayBefore != nil && t.RunsPerDayRecent != nil {
+		fmt.Fprintf(w, "  last %d complete days vs the %d before: runs/day %s -> %s, cpu-h/day %s -> %s, p90 wait %s -> %s\n",
+			t.WindowDays, t.WindowDays, statsNum(t.RunsPerDayBefore), statsNum(t.RunsPerDayRecent),
+			statsNum(t.CPUHoursPerDayBefore), statsNum(t.CPUHoursPerDayRecent), statsSecs(t.WaitP90Before), statsSecs(t.WaitP90Recent))
+	}
+	hosts := append([]fleetRunHostStats(nil), s.Hosts...)
+	sort.SliceStable(hosts, func(i, j int) bool { return hosts[i].Host < hosts[j].Host })
+	for _, h := range hosts {
+		fmt.Fprintln(w)
+		renderStatsDays(w, h.Host, h)
+	}
+	var problems []string
+	for _, c := range s.Collection {
+		switch {
+		case c.Error != "":
+			problems = append(problems, fmt.Sprintf("%s: %s", c.Machine, c.Error))
+		case c.CollectedAt == nil:
+			problems = append(problems, fmt.Sprintf("%s: not read yet", c.Machine))
+		}
+	}
+	fmt.Fprintf(w, "\n%d stored hours, kept %d days.", s.StoredHours, s.RetentionDays)
+	if len(problems) > 0 {
+		fmt.Fprintf(w, " Not read: %s.", strings.Join(problems, "; "))
+	}
+	fmt.Fprintln(w)
+}
+
+func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
+	cores := ""
+	if h.CapacityCores != nil {
+		cores = fmt.Sprintf(" (%s cores)", trimFloat(*h.CapacityCores))
+	}
+	fmt.Fprintf(w, "%s%s\n", strings.ToUpper(title), cores)
+	fmt.Fprintf(w, "  %-10s %5s %4s %8s %8s %8s %8s %6s  %s\n", "DAY", "RUNS", "FAIL", "CPU-H", "BOOKED-H", "P50", "P90", "UTIL", "KINDS")
+	row := func(label string, d fleetRunDay) {
+		fmt.Fprintf(w, "  %-10s %5d %4d %8s %8s %8s %8s %6s  %s\n", label, d.Runs, d.Failures,
+			trimFloat(d.CPUHours), trimFloat(d.BookedCoreHours), statsSecs(d.WaitP50Seconds), statsSecs(d.WaitP90Seconds), statsPct(d.Utilisation), statsKinds(d.Kinds))
+	}
+	for _, d := range h.Days {
+		row(d.Date, d)
+	}
+	row("total", h.Total)
+}
+
+func statsKinds(k map[string]int) string {
+	names := make([]string, 0, len(k))
+	for n := range k {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, n := range names {
+		parts = append(parts, fmt.Sprintf("%s %d", n, k[n]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func statsNum(v *float64) string {
+	if v == nil {
+		return "-"
+	}
+	return trimFloat(*v)
+}
+
+func statsPct(v *float64) string {
+	if v == nil {
+		return "-"
+	}
+	return fmt.Sprintf("%.0f%%", *v*100)
+}
+
+// secs words a wait: 0s, 42s, 5m, 1h08m.
+func statsSecs(v *float64) string {
+	if v == nil {
+		return "-"
+	}
+	d := time.Duration(*v * float64(time.Second))
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%.0fs", d.Seconds())
+	case d < time.Hour:
+		return fmt.Sprintf("%.0fm", d.Minutes())
+	default:
+		return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+	}
 }

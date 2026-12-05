@@ -119,3 +119,46 @@ func TestFleetHook_OffUnlessOptedIn(t *testing.T) {
 		t.Fatal("hooks acted without BEAGLE_FLEET_SUBAGENTS")
 	}
 }
+
+const statsReply = `{"days":2,"from":"2026-12-03","to":"2026-12-04","timeZone":"UTC","at":1764849600000,
+ "hosts":[{"host":"build3","machines":["build3"],"capacityCores":32,
+   "days":[{"date":"2026-12-03","runs":15,"kinds":{"build":10,"test":5},"failures":1,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15,"waitP50Seconds":0,"waitP90Seconds":300,"capacityCores":32,"usedCores":4,"utilisation":0.126},
+           {"date":"2026-12-04","runs":0,"kinds":{},"failures":0,"cpuHours":0,"wallHours":0,"bookedCoreHours":0,"waited":0,"capacityCores":32,"usedCores":0,"utilisation":0}],
+   "total":{"date":"total","runs":15,"kinds":{"build":10,"test":5},"failures":1,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15,"waitP50Seconds":0,"waitP90Seconds":300,"utilisation":0.0833}}],
+ "fleet":{"host":"fleet","machines":["build3"],"capacityCores":32,"days":[],"total":{"date":"total","runs":15,"kinds":{},"failures":1,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15}},
+ "trend":{"verdict":"not-enough-data","windowDays":0},
+ "collection":[{"machine":"build3","collectedAt":1764849000000,"attemptedAt":1764849000000,"counted":3},{"machine":"mac","attemptedAt":1764849000000,"error":"tman: unknown flag --all","counted":0}],
+ "storedHours":2,"retentionDays":400}`
+
+func TestFleetStats_PrintsEachHostsDays_TheTrend_AndWhatWasNotRead(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.stats": {statsReply}}}
+	cli, out, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"stats", "--days", "2"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if f.calls[0] != "fleet.stats" || f.params[0]["days"] != float64(2) {
+		t.Fatalf("asked %v %v", f.calls, f.params)
+	}
+	s := out.String()
+	for _, want := range []string{"BUILD3 (32 cores)", "2026-12-03", "build 10, test 5", "13%", "5m", "not enough history yet",
+		"2 stored hours, kept 400 days.", "mac: tman: unknown flag --all"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("stats lacks %q:\n%s", want, s)
+		}
+	}
+}
+
+func TestFleetStats_Json_IsTheDaemonsAnswer_AndABadDaysIsRefused(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.stats": {statsReply}}}
+	cli, out, _ := newFleetCLI(f)
+	if code := cli.run([]string{"stats", "--json"}); code != 0 || !strings.Contains(out.String(), `"retentionDays":400`) {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if len(f.params[0]) != 0 {
+		t.Fatalf("no --days sends no days (the daemon's default): %v", f.params[0])
+	}
+	cli, _, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"stats", "--days", "soon"}); code == 0 || !strings.Contains(errOut.String(), "--days") {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+}
