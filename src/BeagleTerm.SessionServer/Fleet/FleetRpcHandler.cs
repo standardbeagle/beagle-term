@@ -71,7 +71,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
 
     /// <summary>The fields a forwarded request may carry; anything else (a token, an onBehalfOf, force) stays here.</summary>
     private static readonly string[] ForwardFields = ["target", "reason", "ttlMs", "waitMs", "leaseId", "all", "name", "kind", "capacity",
-        "machine", "allocationId", "queue", "cores", "memMb", "slots", "wait", "agentSession", "agentLabel", "parent"];
+        "machine", "allocationId", "queue", "cores", "memMb", "slots", "wait", "agentSession", "agentLabel", "parent", "days"];
 
     /// <summary>The longest a reservation waits inside one request (heartbeats keep the request alive meanwhile).</summary>
     internal static readonly TimeSpan MaxReserveWait = TimeSpan.FromHours(1);
@@ -141,6 +141,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         Register("fleet.unreserve", (c, r, ct) => RouteAllocation(c, r, "fleet.unreserve", ct));
         Register("fleet.cancel", (c, r, ct) => RouteAllocation(c, r, "fleet.cancel", ct));
         Register("fleet.retry", (c, r, ct) => RouteAllocation(c, r, "fleet.retry", ct));
+        Register("fleet.stats", (c, r, ct) => RouteAllocation(c, r, "fleet.stats", ct));
     }
 
     public void Dispose()

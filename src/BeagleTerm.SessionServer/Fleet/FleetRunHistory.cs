@@ -1,0 +1,275 @@
+namespace BeagleTerm.SessionServer.Fleet;
+
+/// <summary>A run counted into an hour, kept while that hour can still gain runs: the dedupe key and its wait.</summary>
+internal sealed record FleetRunSeen(string Id, double? Wait);
+
+/// <summary>
+/// One machine's finished runs in one hour (UTC, by when each run ENDED): the history's unit. Everything a
+/// day's efficiency is made of is a sum, except the queue-wait percentiles — so the waits are also kept as
+/// a histogram (<see cref="FleetRunWaits"/>), which merges into a day's p50/p90 exactly to its bucket.
+/// <see cref="Open"/> lists the runs counted while the hour may still gain one (see <see cref="FleetRunHistory.AcceptWindow"/>);
+/// it is what makes a re-read count nothing twice, and it is dropped once the hour can no longer change.
+/// </summary>
+internal sealed class FleetRunHour
+{
+    public string Machine { get; set; } = "";
+    public string Host { get; set; } = "";
+    /// <summary>The hour's start, Unix ms (UTC).</summary>
+    public long Hour { get; set; }
+    public int Runs { get; set; }
+    /// <summary>Runs per kind label (<c>build</c>, <c>test</c>, <c>lint</c>, <c>e2e</c>, <c>review</c>, <c>ci</c>, <c>job</c>, <c>other</c>).</summary>
+    public Dictionary<string, int> Kinds { get; set; } = new(StringComparer.Ordinal);
+    public int Failures { get; set; }
+    public double CpuSeconds { get; set; }
+    public double WallSeconds { get; set; }
+    /// <summary>Σ booked cores × wall: what the runs held, against <see cref="CpuSeconds"/>, what they used.</summary>
+    public double BookedCoreSeconds { get; set; }
+    /// <summary>The machine's cores when it was last read (tman's <c>host.cores</c>).</summary>
+    public double? CapacityCores { get; set; }
+    /// <summary>Runs that queued (have a wait); the percentiles are over these.</summary>
+    public int Waited { get; set; }
+    public int[] WaitHist { get; set; } = new int[FleetRunWaits.Buckets];
+    public double WaitP50 { get; set; }
+    public double WaitP90 { get; set; }
+    public double WaitMax { get; set; }
+    public List<FleetRunSeen>? Open { get; set; }
+
+    public FleetRunHour Copy()
+    {
+        var c = (FleetRunHour)MemberwiseClone();
+        c.Kinds = new Dictionary<string, int>(Kinds, StringComparer.Ordinal);
+        c.WaitHist = (int[])WaitHist.Clone();
+        c.Open = Open?.ToList();
+        return c;
+    }
+}
+
+/// <summary>Queue-wait statistics: exact nearest-rank percentiles, and the fixed histogram a day's are merged from.</summary>
+internal static class FleetRunWaits
+{
+    /// <summary>Upper bounds (seconds, exclusive) of every bucket but the last; bucket 0 is "no wait" (under half a second).</summary>
+    public static readonly double[] Edges = [0.5, 5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200];
+    public static int Buckets => Edges.Length + 1;
+
+    public static int BucketOf(double wait)
+    {
+        for (var i = 0; i < Edges.Length; i++) if (wait < Edges[i]) return i;
+        return Edges.Length;
+    }
+
+    /// <summary>The nearest-rank <paramref name="p"/>th percentile of sorted values (0 for none).</summary>
+    public static double Percentile(IReadOnlyList<double> sorted, double p)
+    {
+        if (sorted.Count == 0) return 0;
+        var rank = (int)Math.Ceiling(p / 100.0 * sorted.Count);
+        return sorted[Math.Clamp(rank - 1, 0, sorted.Count - 1)];
+    }
+
+    /// <summary>
+    /// The <paramref name="p"/>th percentile from a histogram: the nearest-rank bucket, interpolated linearly
+    /// inside it and never above <paramref name="max"/> (the largest wait seen). Bucket 0 reads as 0 — no wait.
+    /// </summary>
+    public static double Percentile(IReadOnlyList<int> hist, double p, double max)
+    {
+        long total = 0;
+        foreach (var n in hist) total += n;
+        if (total == 0) return 0;
+        var rank = Math.Max(1, (long)Math.Ceiling(p / 100.0 * total));
+        long cum = 0;
+        for (var b = 0; b < hist.Count; b++)
+        {
+            if (hist[b] == 0) continue;
+            if (cum + hist[b] >= rank)
+            {
+                if (b == 0) return 0;
+                var lo = Edges[b - 1];
+                var hi = b < Edges.Length ? Math.Min(Edges[b], Math.Max(lo, max)) : Math.Max(lo, max);
+                var v = lo + (double)(rank - cum) / hist[b] * (hi - lo);
+                return Math.Min(v, Math.Max(max, 0));
+            }
+            cum += hist[b];
+        }
+        return max;
+    }
+}
+
+/// <summary>
+/// The daemon's history of the fleet's builds, tests and CI (docs/features/fleet-allocation.md, "Run history"):
+/// one <see cref="FleetRunHour"/> per machine per hour, filled from each machine's tman records by
+/// <see cref="Ingest"/> and bounded in age and count. Only the aggregating daemon keeps it.
+/// <para>
+/// <b>Idempotent by run id.</b> tman keeps its records about a day, and they are read again every few
+/// minutes. A run is counted once: into the hour it ended in, whose <see cref="FleetRunHour.Open"/> list
+/// names it. A record that ended before <see cref="AcceptWindow"/> ago is never counted — by then its hour
+/// has dropped its list — so a tman that keeps records longer (a hub keeps weeks) cannot be counted twice,
+/// and one that pruned a record already counted changes nothing: counting only adds.
+/// </para>
+/// <para>
+/// <b>What is a run:</b> a finished tman run or hold that is work — not an agent's slot (<c>agent</c>/<c>subagent</c>
+/// kinds, the <c>agents</c> queue), not a service (a dev server is not a build), and not nested inside
+/// another tman run (its cpu is its parent's already). A failure: a nonzero exit, or an end tman imposed
+/// (<c>max-time</c>, <c>stall</c>, <c>mem</c>, <c>cpu</c>, <c>queue-timeout</c>, <c>killed</c>, <c>start-failed</c>).
+/// </para>
+/// </summary>
+internal sealed class FleetRunHistory
+{
+    /// <summary>How old a finished run may be and still be counted; also how long an hour keeps its run ids.</summary>
+    internal static readonly TimeSpan AcceptWindow = TimeSpan.FromDays(7);
+    /// <summary>A record that claims to end this far after our clock is a broken clock, not a run.</summary>
+    internal static readonly TimeSpan ClockSkew = TimeSpan.FromHours(1);
+    /// <summary>How long hours are kept.</summary>
+    internal static readonly TimeSpan Retention = TimeSpan.FromDays(400);
+    /// <summary>Hours kept at most, whatever their age (64 machines busy every hour for 400 days is under it).</summary>
+    internal const int MaxRows = 100_000;
+    /// <summary>Runs one machine-hour counts at most; past it a run is skipped (and said), never half-counted.</summary>
+    internal const int MaxRunsPerHour = 5_000;
+
+    internal static readonly IReadOnlySet<string> FailureReasons = new HashSet<string>(StringComparer.Ordinal)
+        { "max-time", "stall", "mem", "cpu", "queue-timeout", "killed", "start-failed" };
+
+    private readonly object _gate = new();
+    private readonly Dictionary<string, FleetRunHour> _rows = new(StringComparer.Ordinal);
+
+    /// <summary>What one <see cref="Ingest"/> did.</summary>
+    internal readonly record struct IngestResult(int Added, int AlreadyCounted, int TooOld, int Skipped)
+    {
+        public bool Changed => Added > 0;
+    }
+
+    private static string Key(string machine, long hour) => machine.ToLowerInvariant() + "|" + hour;
+
+    internal static long HourOf(DateTimeOffset t)
+    {
+        var ms = t.ToUnixTimeMilliseconds();
+        const long hourMs = 3_600_000;
+        return ms - (((ms % hourMs) + hourMs) % hourMs);
+    }
+
+    /// <summary>Whether a finished record is work the history counts.</summary>
+    internal static bool Counts(TmanRunRecord r) =>
+        !r.Service && !r.Nested && r.Kind is not ("agent" or "subagent") && r.Queue != FleetAllocations.AgentsQueue;
+
+    internal static bool Failed(TmanRunRecord r) =>
+        r.ExitCode is { } c && c != 0 || r.EndReason is { } why && FailureReasons.Contains(why);
+
+    /// <summary>The kind a run is counted under: its kind label when it is one shown, <c>ci</c> for a CI runner's, else <c>other</c>.</summary>
+    internal static string KindKey(TmanRunRecord r)
+    {
+        if (FleetLiveRuns.GroupOfKind(r.Kind, r.Labels) == "ci") return "ci";
+        return r.Kind is { } k && FleetKinds.Shown.Contains(k) && k is not ("agent" or "subagent") ? k : "other";
+    }
+
+    /// <summary>
+    /// Counts the finished runs of one machine's listing that are not counted yet. <paramref name="capacityCores"/>
+    /// is the machine's cores now (recorded on each hour it touches). Then closes hours past the window and
+    /// applies the bounds.
+    /// </summary>
+    public IngestResult Ingest(string machine, string host, double? capacityCores, IReadOnlyList<TmanRunRecord> records, DateTimeOffset now)
+    {
+        var horizon = now - AcceptWindow;
+        int added = 0, already = 0, old = 0, skipped = 0;
+        lock (_gate)
+        {
+            var touched = new HashSet<FleetRunHour>();
+            var seen = new Dictionary<FleetRunHour, HashSet<string>>();
+            foreach (var r in records)
+            {
+                if (!Counts(r)) continue;
+                if (r.EndedAt <= horizon || r.EndedAt > now + ClockSkew) { old++; continue; }
+                var hour = HourOf(r.EndedAt);
+                var key = Key(machine, hour);
+                if (!_rows.TryGetValue(key, out var row))
+                {
+                    row = new FleetRunHour { Machine = machine, Host = host, Hour = hour, Open = [] };
+                    _rows[key] = row;
+                }
+                if (row.Open is null) { old++; continue; }
+                if (!seen.TryGetValue(row, out var ids)) seen[row] = ids = new HashSet<string>(row.Open.Select(o => o.Id), StringComparer.Ordinal);
+                if (ids.Contains(r.Id)) { already++; continue; }
+                if (row.Open.Count >= MaxRunsPerHour) { skipped++; continue; }
+
+                var wait = r.WaitSeconds;
+                ids.Add(r.Id);
+                row.Open.Add(new FleetRunSeen(r.Id, wait is { } w ? Math.Round(w, 3) : null));
+                row.Runs++;
+                var kind = KindKey(r);
+                row.Kinds[kind] = row.Kinds.GetValueOrDefault(kind) + 1;
+                if (Failed(r)) row.Failures++;
+                var wall = r.Wall;
+                row.CpuSeconds += r.CpuSeconds;
+                row.WallSeconds += wall;
+                row.BookedCoreSeconds += (r.AdmittedCores is { } c && c > 0 ? c : 0) * wall;
+                if (wait is { } wv)
+                {
+                    row.Waited++;
+                    row.WaitHist[FleetRunWaits.BucketOf(wv)]++;
+                }
+                row.Host = host;
+                if (capacityCores is { } cap && cap > 0) row.CapacityCores = cap;
+                touched.Add(row);
+                added++;
+            }
+            foreach (var row in touched) Recompute(row);
+            // A row made for runs that were all already counted elsewhere cannot exist: rows are only made when a run is added.
+            foreach (var (key, row) in _rows.Where(kv => kv.Value.Runs == 0).ToList()) _rows.Remove(key);
+            MaintainLocked(now);
+        }
+        return new IngestResult(added, already, old, skipped);
+    }
+
+    // The exact percentiles of an hour, from the waits it still lists; an hour that dropped its list keeps what it had.
+    private static void Recompute(FleetRunHour row)
+    {
+        if (row.Open is null) return;
+        var waits = row.Open.Where(o => o.Wait is not null).Select(o => o.Wait!.Value).OrderBy(w => w).ToList();
+        row.WaitP50 = Math.Round(FleetRunWaits.Percentile(waits, 50), 3);
+        row.WaitP90 = Math.Round(FleetRunWaits.Percentile(waits, 90), 3);
+        row.WaitMax = waits.Count > 0 ? waits[^1] : 0;
+    }
+
+    /// <summary>Closes hours that can no longer gain a run, and drops hours past <see cref="Retention"/> or over <see cref="MaxRows"/>.</summary>
+    public void Maintain(DateTimeOffset now)
+    {
+        lock (_gate) MaintainLocked(now);
+    }
+
+    private void MaintainLocked(DateTimeOffset now)
+    {
+        // An hour whose END is at or before the horizon can gain nothing more: every run in it is too old to count.
+        var closeBefore = (now - AcceptWindow).ToUnixTimeMilliseconds() - 3_600_000;
+        var dropBefore = (now - Retention).ToUnixTimeMilliseconds();
+        foreach (var (key, row) in _rows.ToList())
+        {
+            if (row.Hour < dropBefore) { _rows.Remove(key); continue; }
+            if (row.Open is not null && row.Hour <= closeBefore) row.Open = null;
+        }
+        if (_rows.Count > MaxRows)
+            foreach (var (key, _) in _rows.OrderBy(kv => kv.Value.Hour).Take(_rows.Count - MaxRows).ToList()) _rows.Remove(key);
+    }
+
+    /// <summary>A copy of every hour, oldest first (what is saved, and what the stats read).</summary>
+    public List<FleetRunHour> Rows()
+    {
+        lock (_gate) return _rows.Values.OrderBy(r => r.Hour).ThenBy(r => r.Machine, StringComparer.OrdinalIgnoreCase).Select(r => r.Copy()).ToList();
+    }
+
+    /// <summary>Replaces the history with saved hours (the daemon's start), then applies the bounds.</summary>
+    public void Load(IEnumerable<FleetRunHour> rows, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            _rows.Clear();
+            foreach (var r in rows)
+            {
+                if (string.IsNullOrEmpty(r.Machine) || r.WaitHist.Length != FleetRunWaits.Buckets) continue;
+                _rows[Key(r.Machine, r.Hour)] = r.Copy();
+            }
+            MaintainLocked(now);
+        }
+    }
+
+    public int Count
+    {
+        get { lock (_gate) return _rows.Count; }
+    }
+}

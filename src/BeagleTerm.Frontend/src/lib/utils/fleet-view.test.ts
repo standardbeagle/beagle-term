@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
   agentTree, ageText, allocationActions, barDescription, bytesText, cancelQuestion, filterAllocations, fleetSummary,
-  groupHosts, hostBar, memText, sortAllocations, toMs
+  groupHosts, hostBar, memText, shareText, sortAllocations, statsChart, toMs, waitText
 } from './fleet-view';
 import { fixtureSnapshot, NOW } from '$lib/components/fleet/fleet-fixtures';
-import type { FleetAllocation } from '$lib/types/fleet';
+import type { FleetAllocation, FleetRunDay } from '$lib/types/fleet';
 
 const seg = (bar: ReturnType<typeof hostBar>) => bar!.segments.map((s) => [s.kind, s.label, s.value]);
 
@@ -162,5 +162,27 @@ describe('summary and units', () => {
     expect(memText(512)).toBe('512 MB');
     expect(memText(6144)).toBe('6.0 GB');
     expect(bytesText(1_500_000_000)).toBe('1.4 GB');
+  });
+});
+
+describe('the efficiency view', () => {
+  const day = (date: string, runs: number, waitP90Seconds?: number): FleetRunDay => ({
+    date, runs, kinds: {}, failures: 0, cpuHours: 0, wallHours: 0, bookedCoreHours: 0, waited: runs, waitP90Seconds
+  });
+
+  it('says waits and shares in words', () => {
+    expect([waitText(0), waitText(42.4), waitText(300), waitText(4080), waitText(undefined), waitText(null)])
+      .toEqual(['0s', '42s', '5m', '1h 8m', '–', '–']);
+    expect([shareText(0.234), shareText(0), shareText(undefined)]).toEqual(['23%', '0%', '–']);
+  });
+
+  it('draws a bar per day scaled to the busiest, and the p90 wait as a line broken where a day had none', () => {
+    const c = statsChart([day('d1', 10, 60), day('d2', 20, 120), day('d3', 0), day('d4', 5, 30)], 104, 54, 2);
+    expect(c.maxRuns).toBe(20);
+    expect(c.maxWait).toBe(120);
+    expect(c.bars.map((b) => [b.date, b.height, b.y])).toEqual([['d1', 25, 27], ['d2', 50, 2], ['d3', 0, 52], ['d4', 12.5, 39.5]]);
+    expect(c.bars.every((b) => b.width === 17.5)).toBe(true);
+    expect(c.waitPath).toBe('M14.5 27L39.5 2M89.5 39.5');
+    expect(statsChart([], 100, 50)).toEqual({ bars: [], waitPath: '', maxRuns: 1, maxWait: 1 });
   });
 });

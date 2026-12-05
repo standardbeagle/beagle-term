@@ -1,0 +1,203 @@
+using System.Globalization;
+using BeagleTerm.SessionServer.Fleet;
+using Xunit;
+
+namespace BeagleTerm.Tests.Fleet;
+
+/// <summary>
+/// The live view of the fleet's builds, tests and CI (<see cref="FleetLiveRuns"/>) and the efficiency view
+/// (<see cref="FleetRunStats"/>): which allocations are runs, their groups, when a wait is <c>stalled</c>,
+/// and the history summed per host per day with its trend.
+/// </summary>
+public sealed class FleetLiveRunsTests
+{
+    private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-12-04T12:00:00Z", CultureInfo.InvariantCulture);
+    private static readonly TimeSpan Stall = TimeSpan.FromMinutes(15);
+
+    private static FleetAllocationWire A(string id, string machine, string kind, string state, int waitedMinutes = 0,
+        string source = "tman", string? queue = "default", bool service = false, Dictionary<string, string>? labels = null)
+    {
+        long? queued = Now.AddMinutes(-waitedMinutes - 1).ToUnixTimeMilliseconds();
+        long? admitted = state == "waiting" ? null : Now.AddMinutes(-1).ToUnixTimeMilliseconds();
+        if (state == "waiting") queued = Now.AddMinutes(-waitedMinutes).ToUnixTimeMilliseconds();
+        return new FleetAllocationWire(id, machine, queue, kind, state, null, null, labels ?? new Dictionary<string, string> { ["kind"] = kind },
+            null, "agent-" + id, null, null, 2, 2048, null, null, null, queued, admitted, null,
+            Hold: false, Service: service, Exclusive: false, source);
+    }
+
+    private static string? HostOf(string machine) => machine switch
+    {
+        "box-win" or "box-wsl" => "box",
+        "build3" => "build3",
+        _ => null,
+    };
+
+    [Fact]
+    public void Runs_AreGroupedBuildTestCiOther_AndSummedPerHost()
+    {
+        var (allocations, hosts) = FleetLiveRuns.Apply([
+            A("b1", "build3", "build", "running"),
+            A("t1", "build3", "test", "running"),
+            A("l1", "build3", "lint", "running"),
+            A("e1", "box-win", "e2e", "held"),
+            A("c1", "box-wsl", "ci", "running"),
+            A("j1", "box-wsl", "job", "waiting", 3, labels: new() { ["kind"] = "job", ["runner"] = "box-1", ["job"] = "org/repo:build" }),
+            A("o1", "box-wsl", "other", "waiting", 1),
+        ], HostOf, Now, Stall);
+
+        string? G(string id) => allocations.Single(a => a.Id == id).Group;
+        Assert.Equal(["build", "test", "test", "test", "ci", "ci", "other"], new[] { "b1", "t1", "l1", "e1", "c1", "j1", "o1" }.Select(G));
+
+        var b3 = hosts["build3"];
+        Assert.Equal(new FleetRunCountsWire(Build: 1, Test: 2), b3.Running);
+        Assert.Equal(0, b3.Waiting.Total);
+        Assert.Null(b3.OldestWaitSince);
+
+        var box = hosts["box"];
+        Assert.Equal(new FleetRunCountsWire(Test: 1, Ci: 1), box.Running);
+        Assert.Equal(new FleetRunCountsWire(Ci: 1, Other: 1), box.Waiting);
+        Assert.Equal(Now.AddMinutes(-3).ToUnixTimeMilliseconds(), box.OldestWaitSince);
+        Assert.Null(box.Attention);
+        Assert.Equal(15, box.StalledAfterMinutes);
+    }
+
+    [Fact]
+    public void AgentSlots_Leases_Services_AndEndedRuns_AreNotRuns()
+    {
+        var (allocations, hosts) = FleetLiveRuns.Apply([
+            A("agent", "build3", "agent", "held", source: "beagleterm", queue: "agents"),
+            A("sub", "build3", "subagent", "waiting", 30, source: "beagleterm"),
+            A("slot", "build3", "other", "waiting", 30, queue: "agents"),
+            A("lease", "build3", "e2e", "held", source: "lease", queue: null),
+            A("dev", "build3", "other", "running", service: true),
+            A("gone", "build3", "build", "exited"),
+        ], HostOf, Now, Stall);
+        Assert.All(allocations, a => { Assert.Null(a.Group); Assert.Null(a.Attention); });
+        Assert.Empty(hosts);
+    }
+
+    [Fact]
+    public void AWaitPastTheThreshold_IsStalled_OnTheRunAndItsHost()
+    {
+        var (allocations, hosts) = FleetLiveRuns.Apply([
+            A("young", "build3", "test", "waiting", 14),
+            A("old", "build3", "build", "waiting", 40),
+            A("running", "build3", "build", "running", 90),   // waited long once, runs now: not stalled
+        ], HostOf, Now, Stall);
+        Assert.Null(allocations.Single(a => a.Id == "young").Attention);
+        Assert.Equal("stalled", allocations.Single(a => a.Id == "old").Attention);
+        Assert.Null(allocations.Single(a => a.Id == "running").Attention);
+        Assert.Equal("stalled", hosts["build3"].Attention);
+        Assert.Equal(Now.AddMinutes(-40).ToUnixTimeMilliseconds(), hosts["build3"].OldestWaitSince);
+    }
+
+    [Fact]
+    public void TheSnapshot_CarriesTheGroupsAndEachHostsRuns()
+    {
+        var snap = FleetSnapshotContractTests.Build();
+        Assert.Equal("test", snap.Allocations.Single(a => a.Id == "r-test").Group);
+        Assert.Null(snap.Allocations.Single(a => a.Id == "fa-gate000001").Group);
+        var desk = snap.Hosts.Single(h => h.Name == "desk").Runs!;
+        Assert.Equal(2, desk.Running.Total);
+        Assert.Null(snap.Hosts.Single(h => h.Name == "basebox").Runs);   // only a lease there
+    }
+
+    [Fact]
+    public void ARunsRepo_IsItsLabel_ElseItsProjectRootsLastSegment()
+    {
+        Assert.Equal("beagle-term", TmanJson.RepoOf(new Dictionary<string, string> { ["repo"] = "beagle-term" }, "/x/y"));
+        Assert.Equal("dev-setup", TmanJson.RepoOf(new Dictionary<string, string>(), "/home/u/work/core/dev-setup/"));
+        Assert.Equal("proj", TmanJson.RepoOf(new Dictionary<string, string>(), @"C:\src\proj"));
+        Assert.Null(TmanJson.RepoOf(new Dictionary<string, string>(), null));
+    }
+
+    // ---- the efficiency view ---------------------------------------------------------------------------
+
+    private static FleetRunHour Hour(string machine, string host, DateTimeOffset hour, int runs, double cpuHours, double cap,
+        double waitSeconds = 0, int failures = 0)
+    {
+        var h = new FleetRunHour
+        {
+            Machine = machine, Host = host, Hour = FleetRunHistory.HourOf(hour), Runs = runs, Failures = failures,
+            CpuSeconds = cpuHours * 3600, WallSeconds = runs * 60, BookedCoreSeconds = cpuHours * 7200, CapacityCores = cap,
+            Waited = runs, WaitMax = waitSeconds, WaitP50 = waitSeconds, WaitP90 = waitSeconds,
+        };
+        h.Kinds["build"] = runs;
+        h.WaitHist[FleetRunWaits.BucketOf(waitSeconds)] = runs;
+        return h;
+    }
+
+    [Fact]
+    public void Stats_SumEachHostsDays_InTheDaemonsZone_WithUtilisationOfItsCores()
+    {
+        var rows = new List<FleetRunHour>
+        {
+            Hour("build3", "build3", Now.AddDays(-1).AddHours(-2), runs: 10, cpuHours: 48, cap: 32),   // yesterday 10:00Z
+            Hour("build3", "build3", Now.AddDays(-1).AddHours(1), runs: 5, cpuHours: 48, cap: 32),     // yesterday 13:00Z
+            Hour("box-wsl", "box", Now.AddHours(-1), runs: 4, cpuHours: 6, cap: 12, waitSeconds: 600),
+            Hour("box-win", "box", Now.AddHours(-1), runs: 2, cpuHours: 0, cap: 12),
+        };
+        var s = FleetRunStats.Build(rows, 2, Now, TimeZoneInfo.Utc);
+        Assert.Equal("2026-12-03", s.From);
+        Assert.Equal("2026-12-04", s.To);
+
+        var b3 = s.Hosts.Single(h => h.Host == "build3");
+        Assert.Equal(["2026-12-03", "2026-12-04"], b3.Days.Select(d => d.Date));
+        Assert.Equal(15, b3.Days[0].Runs);
+        Assert.Equal(96, b3.Days[0].CpuHours);
+        Assert.Equal(4, b3.Days[0].UsedCores);                 // 96 cpu-hours over 24 hours
+        Assert.Equal(0.125, b3.Days[0].Utilisation);           // of 32 cores
+        Assert.Equal(0, b3.Days[1].Runs);
+        Assert.Equal(32, b3.Days[1].CapacityCores);            // an idle day still had its cores
+        Assert.Equal(0, b3.Days[1].Utilisation);
+
+        var box = s.Hosts.Single(h => h.Host == "box");
+        Assert.Equal(["box-win", "box-wsl"], box.Machines);
+        Assert.Equal(12, box.CapacityCores);                   // the WSL distro and Windows share the cores: not 24
+        Assert.Equal(6, box.Days[1].Runs);
+        Assert.Equal(0.5, box.Days[1].UsedCores);              // 6 cpu-hours over the 12 hours of today so far
+        Assert.Equal(6, box.Days[1].Waited);
+        Assert.Equal(600, box.Days[1].WaitP50Seconds);         // two did not wait, four waited 10 minutes: the median waited
+        Assert.Equal(600, box.Days[1].WaitP90Seconds);
+        Assert.Equal(600, box.Days[1].WaitMaxSeconds);
+
+        Assert.Equal(21, s.Fleet.Total.Runs);
+        Assert.Equal(44, s.Fleet.CapacityCores);
+        Assert.Equal(44, s.Fleet.Days[0].CapacityCores);
+        Assert.Equal(4, s.StoredHours);
+    }
+
+    [Fact]
+    public void TheTrend_IsMoreEfficient_WhenMoreWorkIsDoneAtTheSameWait()
+    {
+        var rows = new List<FleetRunHour>();
+        for (var d = 1; d <= 6; d++)
+            rows.Add(Hour("build3", "build3", Now.AddDays(-d), runs: d <= 3 ? 40 : 20, cpuHours: 10, cap: 32, waitSeconds: 30));
+        var s = FleetRunStats.Build(rows, 7, Now, TimeZoneInfo.Utc);
+        Assert.Equal("more-efficient", s.Trend.Verdict);
+        Assert.Equal(3, s.Trend.WindowDays);
+        Assert.Equal(20, s.Trend.RunsPerDayBefore);
+        Assert.Equal(40, s.Trend.RunsPerDayRecent);
+
+        var worse = rows.Select(r => r.Copy()).ToList();
+        foreach (var r in worse.Where(r => r.Runs == 40))
+        {
+            r.Runs = 10;
+            Array.Clear(r.WaitHist);
+            r.WaitHist[FleetRunWaits.BucketOf(3000)] = 10;
+            r.WaitMax = 3000;
+        }
+        Assert.Equal("less-efficient", FleetRunStats.Build(worse, 7, Now, TimeZoneInfo.Utc).Trend.Verdict);
+    }
+
+    [Fact]
+    public void TheTrend_SaysWhenThereIsNotEnoughHistory()
+    {
+        var s = FleetRunStats.Build([Hour("build3", "build3", Now.AddDays(-1), 10, 1, 32)], 14, Now, TimeZoneInfo.Utc);
+        Assert.Equal("not-enough-data", s.Trend.Verdict);
+        Assert.Equal(14, s.Fleet.Days.Count);
+        Assert.Equal(400, FleetRunStats.ClampDays(5000));
+        Assert.Equal(1, FleetRunStats.ClampDays(0));
+        Assert.Equal(14, FleetRunStats.ClampDays(null));
+    }
+}

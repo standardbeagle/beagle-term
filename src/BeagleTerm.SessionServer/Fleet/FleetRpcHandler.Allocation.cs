@@ -6,7 +6,7 @@ namespace BeagleTerm.SessionServer.Fleet;
 
 /// <summary>
 /// <c>fleet.allocation</c>, <c>fleet.subscribe</c>, <c>fleet.reserve</c>, <c>fleet.unreserve</c>,
-/// <c>fleet.cancel</c>, <c>fleet.retry</c> (docs/features/fleet-allocation.md), with the identity rules of the lease
+/// <c>fleet.cancel</c>, <c>fleet.retry</c>, <c>fleet.stats</c> (docs/features/fleet-allocation.md), with the identity rules of the lease
 /// methods: a caller is the process its token proves (or a remote process a window speaks for); the
 /// window acts as the user, and something that is not the caller's own is cancelled only by the
 /// window with <c>force: "user"</c>, after the window's confirm.
@@ -77,6 +77,16 @@ internal sealed partial class FleetRpcHandler
                 else await ForwardFromHereAsync(client, request, method, needsHolder: false, ct);
                 return;
             }
+
+            case "fleet.stats":
+                // The run history lives with the aggregator (FleetRunCollector); another daemon asks through a window.
+                if (alloc.Aggregates && alloc.Runs is { } runs)
+                {
+                    int? days = request.GetParam("days") is { ValueKind: JsonValueKind.Number } d && d.TryGetInt32(out var n) ? n : null;
+                    await client.ReplyAsync(request, runs.Stats(FleetRunStats.ClampDays(days)), ct);
+                }
+                else await ForwardFromHereAsync(client, request, method, needsHolder: false, ct);
+                return;
 
             case "fleet.retry":
                 // A hold lives on the daemon that took it (the spawn gate's, on its terminal's host):

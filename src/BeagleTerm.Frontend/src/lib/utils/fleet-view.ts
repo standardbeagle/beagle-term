@@ -8,7 +8,7 @@
  */
 import type {
   FleetAgent, FleetAllocation, FleetAction, FleetCapacity, FleetHost, FleetMachine, FleetQueue,
-  FleetSnapshot, FleetTime
+  FleetRunDay, FleetSnapshot, FleetTime
 } from '$lib/types/fleet';
 
 /**
@@ -455,4 +455,77 @@ export function machineRunCounts(snapshot: FleetSnapshot, machine: string): { ru
     else if (WAITING.has(a.state)) waiting++;
   }
   return { running, waiting };
+}
+
+// --- Run history (fleet:stats) -------------------------------------------------------------------
+
+/** The daemon's trend verdict in words (FleetRunStats.Trend decides it). */
+export const TREND_TEXT: Record<string, string> = {
+  'more-efficient': 'More efficient: more work done at the same or a lower wait',
+  'less-efficient': 'Less efficient: less work done, or longer waits for the same work',
+  mixed: 'Mixed: more work but longer waits, or less work with shorter waits',
+  steady: 'Steady: about the same work at about the same wait',
+  'not-enough-data': 'Not enough history yet to call a trend'
+};
+
+/** A wait in seconds as "0s", "42s", "5m", "1h 8m"; "–" when there was none. */
+export function waitText(seconds: number | undefined | null): string {
+  if (seconds === undefined || seconds === null || !Number.isFinite(seconds)) return '–';
+  const s = Math.round(seconds);
+  if (s < 60) return `${s}s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+/** 0.234 → "23%"; "–" when unknown. */
+export function shareText(v: number | undefined | null): string {
+  return v === undefined || v === null || !Number.isFinite(v) ? '–' : `${Math.round(v * 100)}%`;
+}
+
+export interface StatsChartBar {
+  date: string;
+  x: number;
+  width: number;
+  /** The runs bar: its top and height. */
+  y: number;
+  height: number;
+  runs: number;
+}
+
+export interface StatsChart {
+  bars: StatsChartBar[];
+  /** The p90 wait as a polyline over the bars' centres (`M…L…`, broken where a day had no wait). */
+  waitPath: string;
+  maxRuns: number;
+  maxWait: number;
+}
+
+/**
+ * The efficiency chart's geometry, `width` × `height`: one bar per day for its runs (scaled to the busiest
+ * day), and the day's p90 queue wait as a line on its own scale. Pure arrangement of the daemon's days.
+ */
+export function statsChart(days: readonly FleetRunDay[], width: number, height: number, pad = 2): StatsChart {
+  const n = days.length;
+  const maxRuns = Math.max(1, ...days.map((d) => d.runs));
+  const maxWait = Math.max(1, ...days.map((d) => d.waitP90Seconds ?? 0));
+  if (n === 0) return { bars: [], waitPath: '', maxRuns, maxWait };
+  const slot = (width - 2 * pad) / n;
+  const inner = height - 2 * pad;
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  const bars = days.map((d, i) => {
+    const h = (d.runs / maxRuns) * inner;
+    return { date: d.date, x: r1(pad + i * slot + slot * 0.15), width: r1(slot * 0.7), y: r1(height - pad - h), height: r1(h), runs: d.runs };
+  });
+  let waitPath = '';
+  let drawing = false;
+  days.forEach((d, i) => {
+    const w = d.waitP90Seconds;
+    if (w === undefined || w === null) { drawing = false; return; }
+    const x = r1(pad + (i + 0.5) * slot);
+    const y = r1(height - pad - (w / maxWait) * inner);
+    waitPath += `${drawing ? 'L' : 'M'}${x} ${y}`;
+    drawing = true;
+  });
+  return { bars, waitPath, maxRuns, maxWait };
 }

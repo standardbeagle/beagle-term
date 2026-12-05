@@ -1,0 +1,396 @@
+using System.Globalization;
+using System.Text;
+using BeagleTerm.SessionServer.Fleet;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Fleet;
+
+/// <summary>
+/// The fleet's run history (<see cref="FleetRunHistory"/>, <see cref="TmanRunRecords"/>, <see cref="FleetRunWaits"/>):
+/// tman's finished runs read into an hourly rollup that counts each run once however often it is read,
+/// whatever tman has pruned, and that keeps to its age bounds.
+/// </summary>
+public sealed class FleetRunHistoryTests
+{
+    internal static readonly DateTimeOffset T0 = DateTimeOffset.Parse("2026-12-04T12:00:00Z", CultureInfo.InvariantCulture);
+
+    /// <summary>A finished run as <c>tman ls --all --json</c> prints it.</summary>
+    internal static string Run(string id, DateTimeOffset ended, string kind = "build", double wait = 0, double wall = 60, double cpu = 30,
+        double cores = 2, int exit = 0, string endReason = "exit", string queue = "default", bool service = false, string? parentId = null,
+        string? extraLabels = null, string state = "exited")
+    {
+        var queued = ended.AddSeconds(-(wall + wait));
+        var admitted = queued.AddSeconds(wait);
+        string T(DateTimeOffset t) => t.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
+        var labels = $"\"kind\":\"{kind}\",\"agent\":\"a-{id}\"" + (extraLabels is null ? "" : "," + extraLabels);
+        return FormattableString.Invariant($$"""
+            {"id":"{{id}}","state":"{{state}}","labels":{{{labels}}},"queue":"{{queue}}","command":"dotnet","args":["test","--token=SECRET"],
+             "queuedAt":"{{T(queued)}}","admittedAt":"{{T(admitted)}}","startedAt":"{{T(admitted)}}","endedAt":"{{T(ended)}}",
+             "queuedSeconds":{{wait}},"wallSeconds":{{wall}},"cpuSeconds":{{cpu}},"admittedCores":{{cores}},"exitCode":{{exit}},
+             "endReason":"{{endReason}}","hold":false,"service":{{(service ? "true" : "false")}},"parentId":{{(parentId is null ? "null" : $"\"{parentId}\"")}}}
+            """);
+    }
+
+    internal static string Listing(params string[] runs) => "{\"schema\":1,\"runs\":[" + string.Join(",", runs) + "]}";
+
+    internal static IReadOnlyList<TmanRunRecord> Records(params string[] runs) => TmanRunRecords.Parse(Listing(runs))!;
+
+    private static FleetRunHour Only(FleetRunHistory h) => Assert.Single(h.Rows());
+
+    // ---- reading tman's records ----------------------------------------------------------------------
+
+    [Fact]
+    public void AListing_YieldsOnlyFinishedRuns_WithTheirWaitWallAndCpu()
+    {
+        var records = Records(
+            Run("r1", T0, wait: 12.5, wall: 100, cpu: 250, cores: 4),
+            Run("live", T0, state: "running"));
+        var r = Assert.Single(records);
+        Assert.Equal("r1", r.Id);
+        Assert.Equal(12.5, r.WaitSeconds);
+        Assert.Equal(100, r.Wall);
+        Assert.Equal(250, r.CpuSeconds);
+        Assert.Equal(4, r.AdmittedCores);
+        Assert.Equal("build", r.Kind);
+    }
+
+    [Fact]
+    public void TmansOwnRecordFile_Schema2PascalCase_ReadsTheSame()
+    {
+        // A hold's record: no wall, no endedAt — its end is its last heartbeat, its wall started → heartbeat.
+        const string file = """
+            [{"Schema":2,"Id":"8ece3875dd24b819","Labels":{"agent":"wp-update:site:check","kind":"job"},"Queue":"default",
+              "StartedUtc":"2026-12-04T11:00:15Z","HeartbeatUtc":"2026-12-04T11:01:21Z","QueuedUtc":"2026-12-04T11:00:15Z",
+              "AdmittedUtc":"2026-12-04T11:00:16Z","QueuedSeconds":0.04,"WallSeconds":null,"CpuSeconds":0,"ExitCode":0,
+              "AdmittedCores":1,"Hold":true,"Service":false,"IsNested":false,"IsFinished":true,"State":1}]
+            """;
+        var r = Assert.Single(TmanRunRecords.Parse(file)!);
+        Assert.Equal("job", r.Kind);
+        Assert.Equal(DateTimeOffset.Parse("2026-12-04T11:01:21Z", CultureInfo.InvariantCulture), r.EndedAt);
+        Assert.Equal(66, r.Wall);
+        Assert.Equal(0.04, r.WaitSeconds);
+        Assert.True(r.Hold);
+    }
+
+    [Fact]
+    public void SomethingThatIsNotAListing_IsNull()
+    {
+        Assert.Null(TmanRunRecords.Parse("usage: tman list [--all]"));
+        Assert.Null(TmanRunRecords.Parse(""));
+        Assert.Empty(TmanRunRecords.Parse("{\"schema\":1,\"runs\":[]}")!);
+    }
+
+    // ---- percentiles ------------------------------------------------------------------------------------
+
+    [Fact]
+    public void ExactPercentiles_AreNearestRank()
+    {
+        var waits = new List<double> { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+        Assert.Equal(5, FleetRunWaits.Percentile(waits, 50));
+        Assert.Equal(9, FleetRunWaits.Percentile(waits, 90));
+        Assert.Equal(10, FleetRunWaits.Percentile(waits, 100));
+        Assert.Equal(1, FleetRunWaits.Percentile(waits, 1));
+        Assert.Equal(7, FleetRunWaits.Percentile([7], 90));
+        Assert.Equal(0, FleetRunWaits.Percentile([], 50));
+    }
+
+    [Fact]
+    public void HistogramPercentiles_LandInTheRightBucket_NeverAboveTheMax()
+    {
+        // Nine runs that did not wait and one that waited 40 minutes.
+        var hist = new int[FleetRunWaits.Buckets];
+        hist[FleetRunWaits.BucketOf(0)] += 9;
+        hist[FleetRunWaits.BucketOf(2400)] += 1;
+        Assert.Equal(0, FleetRunWaits.Percentile(hist, 50, 2400));
+        Assert.Equal(0, FleetRunWaits.Percentile(hist, 90, 2400));
+        var p95 = FleetRunWaits.Percentile(hist, 95, 2400);
+        Assert.InRange(p95, 1800, 2400);                 // the 30m-1h bucket, capped at the 40m seen
+        Assert.Equal(0, FleetRunWaits.Percentile(new int[FleetRunWaits.Buckets], 50, 0));
+
+        // Spread evenly in one bucket: interpolated across it.
+        var even = new int[FleetRunWaits.Buckets];
+        even[FleetRunWaits.BucketOf(400)] = 10;          // 300-600s
+        Assert.Equal(450, FleetRunWaits.Percentile(even, 50, 600));
+        Assert.Equal(570, FleetRunWaits.Percentile(even, 90, 600));
+    }
+
+    // ---- the rollup ----------------------------------------------------------------------------------
+
+    [Fact]
+    public void AnHour_SumsItsRuns_ByKindWithFailuresAndBookedVersusUsed()
+    {
+        var h = new FleetRunHistory();
+        var hour = T0.AddMinutes(-30);
+        var result = h.Ingest("build3", "build3", 32, Records(
+            Run("b1", hour, kind: "build", wait: 0, wall: 600, cpu: 1200, cores: 4),
+            Run("t1", hour.AddMinutes(5), kind: "test", wait: 300, wall: 300, cpu: 600, cores: 2, exit: 1),
+            Run("c1", hour.AddMinutes(10), kind: "ci", wait: 60, wall: 100, cpu: 50, cores: 1),
+            Run("j1", hour.AddMinutes(11), kind: "job", extraLabels: "\"runner\":\"build3-1\",\"job\":\"build\""),
+            Run("k1", hour.AddMinutes(12), kind: "lint", endReason: "max-time", exit: 0)), T0);
+        Assert.Equal(5, result.Added);
+        var row = Only(h);
+        Assert.Equal(FleetRunHistory.HourOf(hour), row.Hour);
+        Assert.Equal(5, row.Runs);
+        Assert.Equal(new Dictionary<string, int> { ["build"] = 1, ["test"] = 1, ["ci"] = 2, ["lint"] = 1 }, row.Kinds);
+        Assert.Equal(2, row.Failures);                     // t1 exit 1, k1 ended by max-time
+        Assert.Equal(1200 + 600 + 50 + 30 + 30, row.CpuSeconds);
+        Assert.Equal(600 * 4 + 300 * 2 + 100 * 1 + 60 * 2 + 60 * 2, row.BookedCoreSeconds);
+        Assert.Equal(32, row.CapacityCores);
+        Assert.Equal(5, row.Waited);
+        Assert.Equal(0, row.WaitP50);                       // waits 0, 0, 0, 60, 300 → nearest rank 3 = 0
+        Assert.Equal(300, row.WaitP90);
+        Assert.Equal(300, row.WaitMax);
+    }
+
+    [Fact]
+    public void AgentSlots_Services_TheAgentsQueue_AndNestedRuns_AreNotWork()
+    {
+        var h = new FleetRunHistory();
+        var result = h.Ingest("hub", "hub", 8, Records(
+            Run("agent", T0.AddMinutes(-5), kind: "agent"),
+            Run("sub", T0.AddMinutes(-5), kind: "subagent"),
+            Run("slot", T0.AddMinutes(-5), kind: "other", queue: "agents"),
+            Run("dev", T0.AddMinutes(-5), service: true),
+            Run("inner", T0.AddMinutes(-5), parentId: "outer"),
+            Run("work", T0.AddMinutes(-5))), T0);
+        Assert.Equal(1, result.Added);
+        Assert.Equal(1, Only(h).Runs);
+    }
+
+    [Fact]
+    public void ReadingTheSameRecordsAgain_CountsNothingTwice()
+    {
+        var h = new FleetRunHistory();
+        var listing = Records(Run("r1", T0.AddMinutes(-50)), Run("r2", T0.AddMinutes(-40), cpu: 90), Run("r3", T0.AddMinutes(-10)));
+        Assert.Equal(3, h.Ingest("build3", "build3", 32, listing, T0).Added);
+        var before = h.Rows();
+
+        var again = h.Ingest("build3", "build3", 32, listing, T0.AddMinutes(10));
+        Assert.Equal(0, again.Added);
+        Assert.Equal(3, again.AlreadyCounted);
+        Assert.False(again.Changed);
+        var after = h.Rows();
+        Assert.Equal(before.Sum(r => r.Runs), after.Sum(r => r.Runs));
+        Assert.Equal(before.Sum(r => r.CpuSeconds), after.Sum(r => r.CpuSeconds));
+    }
+
+    [Fact]
+    public void RecordsTmanPruned_KeepTheirCount_AndNewOnesAreAdded()
+    {
+        var h = new FleetRunHistory();
+        h.Ingest("build3", "build3", 32, Records(Run("old1", T0.AddMinutes(-50)), Run("old2", T0.AddMinutes(-45)), Run("kept", T0.AddMinutes(-20))), T0);
+
+        // tman pruned old1 and old2; kept is listed again beside a new run.
+        var result = h.Ingest("build3", "build3", 32, Records(Run("kept", T0.AddMinutes(-20)), Run("new", T0.AddMinutes(5))), T0.AddMinutes(10));
+        Assert.Equal(1, result.Added);
+        Assert.Equal(4, h.Rows().Sum(r => r.Runs));
+    }
+
+    [Fact]
+    public void ARunTooOldToCount_IsNeverCounted_EvenWhenATmanKeepsItForWeeks()
+    {
+        var h = new FleetRunHistory();
+        var ended = T0.AddHours(-2);
+        Assert.Equal(1, h.Ingest("hub", "hub", 8, Records(Run("r1", ended)), T0).Added);
+        Assert.NotNull(Only(h).Open);
+
+        // Eight days later the hour has dropped its ids: the same record, still listed, is too old to count.
+        var later = T0.AddDays(8);
+        var result = h.Ingest("hub", "hub", 8, Records(Run("r1", ended)), later);
+        Assert.Equal(0, result.Added);
+        Assert.Equal(1, result.TooOld);
+        var row = Only(h);
+        Assert.Equal(1, row.Runs);
+        Assert.Null(row.Open);
+        // A record that first shows up past the window is not counted either.
+        Assert.Equal(0, h.Ingest("hub", "hub", 8, Records(Run("late", T0.AddDays(-1))), later).Added);
+    }
+
+    [Fact]
+    public void ARunFromABrokenClock_FarInTheFuture_IsNotCounted()
+    {
+        var h = new FleetRunHistory();
+        Assert.Equal(0, h.Ingest("hub", "hub", 8, Records(Run("r1", T0.AddHours(3))), T0).Added);
+        Assert.Equal(0, h.Count);
+    }
+
+    [Fact]
+    public void ALateRun_ReopensNothing_ButJoinsItsOpenHour_AndItsPercentilesAreRecomputed()
+    {
+        var h = new FleetRunHistory();
+        var hour = T0.AddHours(-3);
+        h.Ingest("hub", "hub", 8, Records(Run("a", hour, wait: 10), Run("b", hour.AddSeconds(1), wait: 20)), T0);
+        Assert.Equal(20, Only(h).WaitP90);
+        // The daemon was away; the run that ended in that hour is read hours later.
+        h.Ingest("hub", "hub", 8, Records(Run("c", hour.AddSeconds(2), wait: 900)), T0.AddHours(5));
+        var row = Only(h);
+        Assert.Equal(3, row.Runs);
+        Assert.Equal(900, row.WaitP90);
+        Assert.Equal(900, row.WaitMax);
+        Assert.Equal(20, row.WaitP50);
+    }
+
+    [Fact]
+    public void HoursPastRetention_AreDropped()
+    {
+        var h = new FleetRunHistory();
+        h.Ingest("hub", "hub", 8, Records(Run("r1", T0.AddMinutes(-5))), T0);
+        h.Maintain(T0.AddDays(399));
+        Assert.Equal(1, h.Count);
+        h.Maintain(T0.AddDays(401));
+        Assert.Equal(0, h.Count);
+    }
+
+    [Fact]
+    public void Load_KeepsTheSavedHours_AndDropsMalformedOnes()
+    {
+        var h = new FleetRunHistory();
+        h.Ingest("hub", "hub", 8, Records(Run("r1", T0.AddMinutes(-5))), T0);
+        var rows = h.Rows();
+        rows.Add(new FleetRunHour { Machine = "", Hour = 1 });
+        rows.Add(new FleetRunHour { Machine = "bad", Hour = 2, WaitHist = new int[3] });
+        var loaded = new FleetRunHistory();
+        loaded.Load(rows, T0);
+        Assert.Equal(1, loaded.Count);
+        // And it still knows what it counted.
+        Assert.Equal(0, loaded.Ingest("hub", "hub", 8, Records(Run("r1", T0.AddMinutes(-5))), T0).Added);
+    }
+}
+
+/// <summary>The run history on disk (<see cref="FleetRunHistoryFile"/>): staged, verified, bounded, and never lost to a bad read.</summary>
+public sealed class FleetRunHistoryFileTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-fleet-history-" + Guid.NewGuid().ToString("N"));
+    private string PathOf => Path.Combine(_dir, "fleet-run-history.json");
+
+    private static List<FleetRunHour> SomeHours()
+    {
+        var h = new FleetRunHistory();
+        h.Ingest("build3", "build3", 32, FleetRunHistoryTests.Records(
+            FleetRunHistoryTests.Run("r1", FleetRunHistoryTests.T0.AddMinutes(-70), wait: 5),
+            FleetRunHistoryTests.Run("r2", FleetRunHistoryTests.T0.AddMinutes(-10), kind: "ci", wait: 120)), FleetRunHistoryTests.T0);
+        return h.Rows();
+    }
+
+    [Fact]
+    public void SavedHours_LoadBack_WithTheRunsTheyCounted()
+    {
+        var file = new FleetRunHistoryFile(PathOf, _ => long.MaxValue);
+        var hours = SomeHours();
+        Assert.True(file.Save(hours));
+        Assert.False(File.Exists(PathOf + ".tmp"));
+        var loaded = new FleetRunHistoryFile(PathOf, _ => long.MaxValue).Load();
+        Assert.Equal(2, loaded.Count);
+        Assert.Equal(hours.Select(h => (h.Machine, h.Hour, h.Runs, h.WaitP90)), loaded.Select(h => (h.Machine, h.Hour, h.Runs, h.WaitP90)));
+        Assert.Equal(["r1"], loaded[0].Open!.Select(o => o.Id));
+        Assert.Equal(hours[1].WaitHist, loaded[1].WaitHist);
+        Assert.DoesNotContain("SECRET", File.ReadAllText(PathOf), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BelowTheFreeSpaceFloor_NothingIsWritten_AndTheOldFileStays()
+    {
+        Assert.True(new FleetRunHistoryFile(PathOf, _ => long.MaxValue).Save(SomeHours()));
+        var before = File.ReadAllText(PathOf);
+        var low = new FleetRunHistoryFile(PathOf, _ => 1);
+        Assert.False(low.Save([]));
+        Assert.Equal(before, File.ReadAllText(PathOf));
+        Assert.False(File.Exists(PathOf + ".tmp"));
+    }
+
+    [Fact]
+    public void AFileThatCannotBeRead_IsMovedAside_NotOverwritten()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(PathOf, "{ not json", Encoding.UTF8);
+        File.WriteAllText(PathOf + ".tmp", "left by a crash", Encoding.UTF8);
+        var file = new FleetRunHistoryFile(PathOf, _ => long.MaxValue);
+        Assert.Empty(file.Load());
+        Assert.Equal("{ not json", File.ReadAllText(PathOf + ".unreadable"));
+        Assert.False(File.Exists(PathOf));
+        Assert.False(File.Exists(PathOf + ".tmp"));
+    }
+
+    [Fact]
+    public void AFileOfAnotherVersion_IsSetAside()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(PathOf, "{\"version\":99,\"hours\":[]}", Encoding.UTF8);
+        Assert.Empty(new FleetRunHistoryFile(PathOf, _ => long.MaxValue).Load());
+        Assert.True(File.Exists(PathOf + ".unreadable"));
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+}
+
+/// <summary>Reading a machine's records (<see cref="FleetRunCollector"/>): counted once, saved, a failure said and not counted.</summary>
+public sealed class FleetRunCollectorTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-fleet-collect-" + Guid.NewGuid().ToString("N"));
+
+    private sealed class Transport(string machine) : ITmanTransport
+    {
+        public string Machine { get; } = machine;
+        public bool ViaSsh => true;
+        public (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs) => ("tman", tmanArgs);
+    }
+
+    [Fact]
+    public async Task ACollection_CountsAndSaves_AndAReadAgainCountsNothing()
+    {
+        var time = new FakeTimeProvider(FleetRunHistoryTests.T0);
+        var path = Path.Combine(_dir, "h.json");
+        var asked = new List<string>();
+        var listing = FleetRunHistoryTests.Listing(
+            FleetRunHistoryTests.Run("r1", FleetRunHistoryTests.T0.AddMinutes(-30)),
+            FleetRunHistoryTests.Run("r2", FleetRunHistoryTests.T0.AddMinutes(-20)));
+        using var c = new FleetRunCollector(new FleetRunHistoryFile(path, _ => long.MaxValue), time)
+        {
+            Run = (_, args, _, _) => { asked.Add(string.Join(' ', args)); return Task.FromResult(new TmanResult(0, listing, "", false, false)); },
+        };
+        Assert.Equal(2, await c.CollectAsync("build3", "build3", new Transport("build3"), 32, CancellationToken.None));
+        Assert.Equal("ls --all --json", Assert.Single(asked));
+        Assert.True(File.Exists(path));
+        time.Advance(TimeSpan.FromMinutes(10));
+        Assert.Equal(0, await c.CollectAsync("build3", "build3", new Transport("build3"), 32, CancellationToken.None));
+
+        // A new daemon reads the file back and knows what was counted.
+        using var restarted = new FleetRunCollector(new FleetRunHistoryFile(path, _ => long.MaxValue), time)
+        {
+            Run = (_, _, _, _) => Task.FromResult(new TmanResult(0, listing, "", false, false)),
+        };
+        Assert.Equal(0, await restarted.CollectAsync("build3", "build3", new Transport("build3"), 32, CancellationToken.None));
+        var stats = restarted.Stats(1, TimeZoneInfo.Utc);
+        Assert.Equal(2, stats.Fleet.Total.Runs);
+        var col = Assert.Single(stats.Collection);
+        Assert.Null(col.Error);
+        Assert.NotNull(col.CollectedAt);
+    }
+
+    [Fact]
+    public async Task AMachineThatCannotList_IsSaid_AndNothingIsCounted()
+    {
+        var time = new FakeTimeProvider(FleetRunHistoryTests.T0);
+        using var c = new FleetRunCollector(null, time)
+        {
+            Run = (_, _, _, _) => Task.FromResult(new TmanResult(2, "", "tman: unknown flag --all", false, false)),
+        };
+        Assert.Equal(0, await c.CollectAsync("old", "old", new Transport("old"), 8, CancellationToken.None));
+        var col = Assert.Single(c.Collection());
+        Assert.Equal("tman: unknown flag --all", col.Error);
+        Assert.Null(col.CollectedAt);
+
+        c.Run = (_, _, _, _) => Task.FromResult(new TmanResult(0, "not json", "", false, false));
+        await c.CollectAsync("old", "old", new Transport("old"), 8, CancellationToken.None);
+        Assert.Equal("tman answered something that is not a run listing", Assert.Single(c.Collection()).Error);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+}

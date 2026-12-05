@@ -15,7 +15,24 @@
       "surfaces": [
         "e2e-hub",
         "desk-wsl"
-      ]
+      ],
+      "runs": {
+        "running": {
+          "build": 1,
+          "test": 1,
+          "ci": 0,
+          "other": 0,
+          "total": 2
+        },
+        "waiting": {
+          "build": 0,
+          "test": 0,
+          "ci": 0,
+          "other": 0,
+          "total": 0
+        },
+        "stalledAfterMinutes": 15
+      }
     },
     {
       "name": "buildhost3",
@@ -256,7 +273,8 @@
       "tmanId": "r-test",
       "actions": [
         "cancel"
-      ]
+      ],
+      "group": "test"
     },
     {
       "id": "fa-gate000001",
@@ -322,7 +340,8 @@
       "actions": [
         "unreserve",
         "cancel"
-      ]
+      ],
+      "group": "build"
     },
     {
       "id": "lease-1",

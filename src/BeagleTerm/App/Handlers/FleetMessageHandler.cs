@@ -47,6 +47,8 @@ internal sealed class FleetMessageHandler : IMessageHandler
                 new Dictionary<string, object?> { ["leaseId"] = leaseId, ["force"] = "user" }, payload);
         });
         register("fleet:allocation", payload => RelayAsync("fleet:allocation", "fleet.allocation", new Dictionary<string, object?>(), payload));
+        // The efficiency view (run history per host per day): computed by the aggregating daemon, drawn by the panel.
+        register("fleet:stats", payload => RelayAsync("fleet:stats", "fleet.stats", Pick(payload, "days"), payload));
         register("fleet:cancel", payload => RelayAsync("fleet:cancel", "fleet.cancel", new Dictionary<string, object?>
         {
             ["allocationId"] = JsonPayload.String(payload, "allocationId") ?? JsonPayload.String(payload, "id"),

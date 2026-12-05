@@ -119,15 +119,21 @@ internal static class TmanExec
     }
 
     /// <summary>Runs <c>tman &lt;args&gt;</c> through <paramref name="transport"/>; never throws for the program's own failure.</summary>
-    public static async Task<TmanResult> RunAsync(ITmanTransport transport, IReadOnlyList<string> tmanArgs, TimeSpan timeout, CancellationToken ct)
+    public static Task<TmanResult> RunAsync(ITmanTransport transport, IReadOnlyList<string> tmanArgs, TimeSpan timeout, CancellationToken ct) =>
+        RunAsync(transport, tmanArgs, timeout, ct, MaxOutputChars);
+
+    /// <summary>As above, keeping up to <paramref name="maxOutputChars"/> of each stream (a run listing is larger than a queue report).</summary>
+    public static async Task<TmanResult> RunAsync(ITmanTransport transport, IReadOnlyList<string> tmanArgs, TimeSpan timeout, CancellationToken ct,
+        int maxOutputChars)
     {
         (string File, IReadOnlyList<string> Args) cmd;
         try { cmd = transport.CommandFor(tmanArgs); }
         catch (ArgumentException) { return new TmanResult(-1, "", "argument refused", false, true); }
-        return await RunProcessAsync(cmd.File, cmd.Args, timeout, ct).ConfigureAwait(false);
+        return await RunProcessAsync(cmd.File, cmd.Args, timeout, ct, maxOutputChars).ConfigureAwait(false);
     }
 
-    internal static async Task<TmanResult> RunProcessAsync(string file, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct)
+    internal static async Task<TmanResult> RunProcessAsync(string file, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct,
+        int maxOutputChars = MaxOutputChars)
     {
         var psi = new ProcessStartInfo(file)
         {
@@ -152,8 +158,8 @@ internal static class TmanExec
         using (process)
         {
             try { process.StandardInput.Close(); } catch (IOException) { }
-            var stdout = ReadBoundedAsync(process.StandardOutput);
-            var stderr = ReadBoundedAsync(process.StandardError);
+            var stdout = ReadBoundedAsync(process.StandardOutput, maxOutputChars);
+            var stderr = ReadBoundedAsync(process.StandardError, maxOutputChars);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeout);
             var timedOut = false;
@@ -179,13 +185,13 @@ internal static class TmanExec
         }
     }
 
-    private static async Task<string> ReadBoundedAsync(StreamReader reader)
+    private static async Task<string> ReadBoundedAsync(StreamReader reader, int maxChars)
     {
         var sb = new StringBuilder();
         var buf = new char[8192];
         int n;
         while ((n = await reader.ReadAsync(buf.AsMemory()).ConfigureAwait(false)) > 0)
-            if (sb.Length < MaxOutputChars) sb.Append(buf, 0, Math.Min(n, MaxOutputChars - sb.Length));
+            if (sb.Length < maxChars) sb.Append(buf, 0, Math.Min(n, maxChars - sb.Length));
         return sb.ToString();
     }
 }

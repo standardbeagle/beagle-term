@@ -56,6 +56,18 @@ internal sealed class FleetAllocations : IDisposable
     /// <summary>What each polled machine had in use, recently (only the aggregator records it).</summary>
     internal FleetUsageHistory Usage { get; } = new();
 
+    /// <summary>
+    /// The history of every machine's builds, tests and CI (FleetRunCollector, FleetRunHistory): only the aggregator
+    /// keeps it, read from each machine's tman records on the back of its polls. Null on any other daemon.
+    /// </summary>
+    internal FleetRunCollector? Runs { get; }
+
+    /// <summary>
+    /// Where the aggregator keeps the run history: beside the lease table's resources, in this instance's data
+    /// directory, so an E2E or dev instance keeps its own. Bounded (FleetRunHistory, FleetRunHistoryFile).
+    /// </summary>
+    internal static string DefaultRunHistoryPath => Path.Combine(BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, "fleet-run-history.json");
+
     /// <summary>The name of this daemon's own machine in the snapshot (its inventory name once the inventory is read).</summary>
     public string LocalMachine => _localMachine;
     private volatile string _localMachine;
@@ -113,10 +125,13 @@ internal sealed class FleetAllocations : IDisposable
     /// <param name="isMe">Whether an ssh destination is this machine; by address when null (<see cref="FleetLocality"/>).</param>
     public FleetAllocations(bool aggregates, string? inventoryPath, IHoldLauncher? launcher = null,
         Func<FleetMachineSpec, ITmanTransport?>? transportOf = null, TimeProvider? time = null, bool startPolling = true,
-        string? localName = null, Func<string, bool>? isMe = null)
+        string? localName = null, Func<string, bool>? isMe = null, string? runHistoryPath = null)
     {
         _time = time ?? TimeProvider.System;
         Aggregates = aggregates;
+        // The run history is kept on disk only by a real daemon: a test that drives its own polls passes a path or keeps it in memory.
+        var historyPath = runHistoryPath ?? (startPolling ? DefaultRunHistoryPath : null);
+        if (aggregates) Runs = new FleetRunCollector(historyPath is null ? null : new FleetRunHistoryFile(historyPath), _time);
         _startPolling = startPolling;
         _transportOf = transportOf ?? DefaultTransport;
         var name = localName ?? FleetInventory.HostOfName(Environment.MachineName);
@@ -208,7 +223,12 @@ internal sealed class FleetAllocations : IDisposable
         poller = new FleetMachinePoller(transport, interval, _time)
         {
             Active = () => spec.Reach == "local" || Interested,
-            Polled = p => { if (Aggregates && Usage.Record(spec.Name, p)) MarkDirty(); },
+            Polled = p =>
+            {
+                if (!Aggregates) return;
+                if (Usage.Record(spec.Name, p)) MarkDirty();
+                if (_startPolling) Runs?.OnPolled(spec, transport, p);
+            },
             Changed = () =>
             {
                 if (poller!.Last.Queue is { } report) Holds?.ApplyReport(spec.Name, report);
@@ -500,6 +520,7 @@ internal sealed class FleetAllocations : IDisposable
     {
         _overuseQuestions?.Dispose();
         _overuse?.Dispose();
+        Runs?.Dispose();
         _push?.Dispose();
         Holds.Dispose();
         foreach (var p in _pollers.Values.Distinct()) p.Dispose();

@@ -18,10 +18,13 @@ one kind of allocation in the snapshot, not a parallel system.
 | Spawns kept for "Start again" | `Fleet/RefusedSpawns.cs` |
 | Snapshot (pure) | `Fleet/FleetAggregator.cs` |
 | Recent use per machine and host (the dock's sparklines) | `Fleet/FleetUsage.cs`; dock: `FleetDockLines.svelte`, `fleet-dock-lines.ts` |
+| Builds, tests and CI now (groups, waits, `stalled`) | `Fleet/FleetLiveRuns.cs`; dock: `FleetDockLines.svelte` (work column, expanded run list) |
+| Run history (tman records → hourly rollup, stored) | `Fleet/FleetRunRecord.cs`, `FleetRunHistory.cs`, `FleetRunHistoryFile.cs`, `FleetRunCollector.cs` |
+| Efficiency view (`fleet.stats`) | `Fleet/FleetRunStats.cs`; panel: `FleetStats.svelte`; CLI: `beaglectl fleet stats` |
 | Per-daemon owner, gate, wrap, push | `Fleet/FleetAllocations.cs` |
 | RPCs | `Fleet/FleetRpcHandler.Allocation.cs` |
 | Spawn gate and queue wrap | `ProcessRpcHandler.Fleet.cs` |
-| Window relay | `FleetMessageHandler` (`fleet:allocation`, `fleet:cancel`, `fleet:retry`, `fleet:reserve`, `fleet:unreserve`), `DaemonDesktopBackend.Fleet.cs` (`fleet:allocationChanged`); `ProcessHandler` carries `process:slotWaiting {retaken}`, `respawnOf` and the refusal's `respawnId` |
+| Window relay | `FleetMessageHandler` (`fleet:allocation`, `fleet:stats`, `fleet:cancel`, `fleet:retry`, `fleet:reserve`, `fleet:unreserve`), `DaemonDesktopBackend.Fleet.cs` (`fleet:allocationChanged`); `ProcessHandler` carries `process:slotWaiting {retaken}`, `respawnOf` and the refusal's `respawnId` |
 | CLI, MCP, hooks | `tools/beaglectl/fleet_alloc.go`, `fleet_mcp.go`, `agent-plugin/beagleterm/hooks/hooks.json` |
 
 ## Who does what
@@ -62,11 +65,11 @@ subscriber, or a snapshot read in the last two minutes) and every 5 minutes othe
 `fleet.allocation` answers the snapshot itself; `fleet.subscribe` answers `{rev, snapshot}` and then
 pushes `fleet.allocationChanged {rev, snapshot}` at most once a second when the content (clock aside)
 changed. `rev` is monotonic per daemon process; `instanceId` says which process. Timestamps are epoch
-ms. Fields: `hosts [{name, cores, memMb, userReserve, surfaces}]`; `machines [{name, role, reach,
+ms. Fields: `hosts [{name, cores, memMb, userReserve, surfaces, runs}]`; `machines [{name, role, reach,
 state, error, polledAt, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
 leases}]`; `allocations [{id, machine, queue, kind, state, name, program, labels, agentSession,
 agentLabel, parent, owner, cores, memMb, slots, currentCores, overuse, queuedAt, admittedAt, position, source, tmanId,
-reason, actions}]`; `agents`. `host` is the physical host's name: a Windows box and its WSL distro
+reason, actions, group, attention, repo}]`; `agents`. `host` is the physical host's name: a Windows box and its WSL distro
 are one host with two surfaces. `userReserve` is absolute (a percentage in the inventory is resolved
 against capacity). `program` is a program NAME, never its arguments (they can carry tokens).
 
@@ -88,6 +91,72 @@ its own load) plus the bookings of the surfaces tman cannot measure. Such a host
 marks its figures (`*`, a dashed line, the tooltip naming the surface): unbooked work there — CI runners,
 a browser, a site's jobs — is not in them, and a saturated machine must never read as idle. About 250 bytes a series; a host
 line in the dock is one series per host.
+
+## Runs: builds, tests and CI now
+
+The snapshot marks every allocation that is **work** with its `group` — `build`; `test` (test, lint, e2e,
+review); `ci` (kind `ci`, or labelled `runner`/`job` by a CI runner's `fleet-run hold`); `other` (`job`, `other`,
+unlabelled) — and its `repo` (the `repo` label, else the last segment of the run's project root). Work is a
+tman run or hold, or a reservation, of any kind but `agent`/`subagent`, outside the `agents` queue, that is
+not a service (a dev server is not a build) and not a lease. The kinds `ci` and `job` are shown but never
+booked from BeagleTerm (`FleetKinds.Shown` vs `FleetKinds.All`).
+
+Each host carries `runs {running, waiting, oldestWaitSince?, attention?, stalledAfterMinutes}`, with
+`running`/`waiting` counted per group (`{build, test, ci, other, total}`); absent on a host with none. A
+waiting run past `BEAGLE_FLEET_WAIT_STALLED_MINUTES` (default 15) is `attention: "stalled"` on the run
+and on its host — the shared activity vocabulary (`lib/utils/activity-state.ts`): it has gone quiet, and
+the user should see it, but nobody has to answer it. The daemon decides it from the snapshot's clock,
+so it lands with the next snapshot after the crossing.
+
+The dock draws it: a **work** column beside the agents column (`B2 T1 C3` running, `+4 1h 8m` waiting
+and the longest wait), a ring on a host with a stalled run, and a disclosure per host that lists the runs —
+who each is for (a CI job's name, else its agent), repo, group, how long it has run or waited, what it
+booked — waiting first, longest wait first.
+
+## Run history
+
+The aggregating daemon keeps a history of every machine's finished runs, so the fleet's efficiency can
+be measured over time. tman keeps a record per run in `~/.tman/runs` for about a day; on the back of a
+poll that answered, at most every 10 minutes per machine, the daemon reads them with `tman ls --all
+--json` over the same path its polls take (local, ssh, wsl.exe; 60s bound, 32 MB cap) — well inside
+that day, so nothing is pruned before it is read.
+
+It is rolled up per **machine per hour** (UTC, by when each run ENDED; `FleetRunHour`): runs by kind,
+failures (a nonzero exit, or an end tman imposed: `max-time`, `stall`, `mem`, `cpu`, `queue-timeout`,
+`killed`, `start-failed`), cpu-seconds, wall-seconds, booked core-seconds (booked cores × wall, against
+cpu: booked vs used), the machine's cores, and the queue wait — exact nearest-rank p50/p90/max for the
+hour, plus a fixed histogram (`FleetRunWaits`: 0 / 5s / 15s / … / 2h buckets) that a day's percentiles are
+merged from. Counted: runs and holds that are work (not agent slots, services, or runs nested inside
+another tman run, whose cpu is their parent's).
+
+**Idempotent by run id.** Each hour lists the ids it counted while it can still gain a run; a re-read
+skips them. A record that ended more than 7 days ago (`AcceptWindow`) is never counted, and an hour
+drops its id list once it is older than that, so a tman that keeps records for weeks cannot be counted
+twice and one that pruned a counted record changes nothing (counting only adds). One machine-hour counts
+at most 5000 runs; more is skipped and logged, never half-counted.
+
+**Stored and bounded.** `fleet-run-history.json` in the daemon's data directory (per instance), written
+whole after a read that counted something: staged to a temp file, flushed, read back and parsed, then
+renamed over the old one; skipped (logged) below the daemon's free-disk floor (`BEAGLE_MIN_FREE_DISK_MB`);
+every failure logged with the old file kept and no temp left. Bounds: hours older than 400 days are
+dropped, at most 100,000 hours, at most 32 MB (the oldest hours go first). A file that cannot be read is
+moved aside to `.unreadable` and logged, never overwritten in place. Each hour is ~250 bytes, so a fleet
+of four busy machines is a few MB a year.
+
+## Efficiency: `fleet.stats`
+
+`fleet.stats {days?}` (1-400, default 14; forwarded through the window from another daemon) answers
+the history summed per host per day in the daemon's time zone: `hosts [{host, machines, capacityCores,
+days [...], total}]` and the same for the whole `fleet`, each day `{date, runs, kinds, failures, cpuHours,
+wallHours, bookedCoreHours, waited, waitP50Seconds, waitP90Seconds, waitMaxSeconds, capacityCores,
+usedCores, utilisation}` (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
+over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,
+runsPerDayBefore/Recent, cpuHoursPerDayBefore/Recent, waitP90Before/Recent}` — the later half of the
+complete days against the earlier: `more-efficient` (more work at the same or lower p90 wait, or the
+same work at a clearly lower one), `less-efficient`, `mixed`, `steady`, or `not-enough-data`; and
+`collection [{machine, collectedAt, attemptedAt, error, counted}]`, when each machine was last read.
+`beaglectl fleet stats [--days N] [--json]`, the `fleet_stats` MCP tool and the Fleet panel's
+Efficiency section (`fleet:stats`) render it.
 
 ## Enforcement
 
@@ -237,7 +306,7 @@ connection to the daemon and ends when that connection does.
 cores?, memMb?, slots?, reason?, wait?, waitMs?}` → `{allocation}`, `fleet.unreserve {allocationId |
 all}` → `{released}`, `fleet.cancel {allocationId, machine?, force?}` → `{cancelled}`, `fleet.retry
 {allocationId}` → `{retaken, why, position?, freeSlots?, needSlots?}` (a hold of this daemon only; never
-forwarded). Identity is the
+forwarded), `fleet.stats {days?}` → the efficiency view (above). Identity is the
 token, as for leases; `force: "user"` counts only from the window. New reasons: `force-required`,
 `no-tman`, `not-here`, `refused`, `cancelled`. Bus events: `fleet.waiting`, `fleet.admitted`,
 `fleet.ended`, `fleet.cancelled` ([events.md](events.md)).

@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { dockHostLines, dockHostLineLabel, percentText, sparklineGeometry, usageIncomplete } from './fleet-dock-lines';
-import { fixtureSnapshot } from '$lib/components/fleet/fleet-fixtures';
-import type { FleetUsage } from '$lib/types/fleet';
+import {
+  dockHostLines, dockHostLineLabel, dockRunRows, percentText, runningGroups, sparklineGeometry, usageIncomplete, waitingTotal, workText
+} from './fleet-dock-lines';
+import { fixtureSnapshot, NOW } from '$lib/components/fleet/fleet-fixtures';
+import type { FleetHostRuns, FleetSnapshot, FleetUsage } from '$lib/types/fleet';
 
 const gaps = (n: number) => Array<number | null>(n).fill(null);
 
@@ -95,6 +97,65 @@ describe('dockHostLines', () => {
     expect(dockHostLineLabel(lines.find((l) => l.name === 'buildhost3')!))
       .toBe('buildhost3, unreachable, 0 running, 0 waiting. buildhost3: ssh: connect to host buildhost3 port 22: timed out');
     expect(dockHostLineLabel(lines.find((l) => l.name === 'mac')!)).toContain('CPU – booked');
+  });
+});
+
+/** The fixture as a daemon that groups runs sends it: groups on the runs, a summary on each host. */
+function withRuns(): FleetSnapshot {
+  const base = fixtureSnapshot();
+  const groups: Record<string, { group: 'build' | 'test' | 'ci' | 'other'; attention?: 'stalled'; repo?: string }> = {
+    r1: { group: 'test', repo: 'beagle-term' },
+    r2: { group: 'build', attention: 'stalled' },
+    r3: { group: 'test' }
+  };
+  const hub: FleetHostRuns = {
+    running: { build: 0, test: 1, ci: 0, other: 0, total: 1 },
+    waiting: { build: 1, test: 0, ci: 0, other: 0, total: 1 },
+    oldestWaitSince: NOW - 30_000,
+    attention: 'stalled',
+    stalledAfterMinutes: 15
+  };
+  return {
+    ...base,
+    hosts: (base.hosts ?? []).map((h) => (h.name === 'hub' ? { ...h, runs: hub } : h)),
+    allocations: [
+      ...base.allocations.map((a) => (groups[a.id] ? { ...a, ...groups[a.id] } : a)),
+      { id: 'ci1', machine: 'basebox', queue: 'default', kind: 'ci', state: 'running', group: 'ci',
+        labels: { kind: 'ci', runner: 'basebox-1', job: 'org/app:build' }, agentLabel: 'ci:basebox-1:org/app:build',
+        cores: 2, memMb: 2048, admittedAt: NOW - 300_000, hold: true, service: false, exclusive: false, source: 'tman' }
+    ]
+  };
+}
+
+describe('the work of each host (builds, tests, CI)', () => {
+  it("takes the host's summary from the daemon and lists only the runs it grouped, waiting first", () => {
+    const lines = dockHostLines(withRuns());
+    const hub = lines.find((l) => l.name === 'hub')!;
+    expect(hub.work?.attention).toBe('stalled');
+    // a1 (an agent slot) and r4 (exited) carry no group: they are not runs.
+    expect(hub.runs.map((r) => [r.id, r.state, r.group, r.attention])).toEqual([
+      ['r2', 'waiting', 'build', 'stalled'],
+      ['r1', 'running', 'test', null]
+    ]);
+    expect(hub.runs[1]).toMatchObject({ label: 'fleet-panel', repo: 'beagle-term', cores: 4, memMb: 6144, since: NOW - 120_000 });
+    expect(hub.runs[0].since).toBe(NOW - 30_000);
+
+    // A CI job is named by its job label; a host's runs come from every surface it has.
+    const ab = lines.find((l) => l.name === 'basebox')!;
+    expect(ab.runs.map((r) => [r.id, r.label])).toEqual([['ci1', 'org/app:build'], ['r3', 'daemon']]);   // running: the longest first
+    expect(ab.work).toBeNull();   // the daemon sent no summary for it: nothing is re-derived here
+
+    expect(dockRunRows(fixtureSnapshot(), ['hub'])).toEqual([]);   // an older daemon groups nothing
+  });
+
+  it('says the work in a column and in words', () => {
+    const hub = dockHostLines(withRuns()).find((l) => l.name === 'hub')!;
+    expect(runningGroups(hub.work)).toEqual([['test', 1]]);
+    expect(waitingTotal(hub.work)).toBe(1);
+    expect(workText(hub.work, NOW)).toBe('1 test running; 1 build waiting, the longest 30s; waiting longer than 15 minutes');
+    expect(dockHostLineLabel(hub, NOW)).toContain('builds, tests and CI: 1 test running; 1 build waiting');
+    expect(workText(null, NOW)).toBe('no builds, tests or CI');
+    expect(runningGroups(null)).toEqual([]);
   });
 });
 
