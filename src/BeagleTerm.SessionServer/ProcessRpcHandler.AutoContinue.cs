@@ -42,9 +42,31 @@ internal sealed partial class ProcessRpcHandler
 
     private void ArmAutoContinue(ManagedProcess managed, (AutoContinueRequest Request, CutEvidence Evidence)? armed)
     {
-        if (armed is not { } a || AutoContinue is not { } coordinator || !managed.HasScreen) return;
-        _ = coordinator.Arm(new ManagedProcessTarget(this, managed), a.Request, a.Evidence);
+        if (armed is not { } a || AutoContinue is not { } coordinator) return;
+        if (managed.HasScreen)
+        {
+            _ = coordinator.Arm(new ManagedProcessTarget(this, managed), a.Request, a.Evidence);
+            return;
+        }
+        // A /claude pipe (stream-json): no screen to wait on. The claim is the guardrail, the prompt a turn start.
+        if (coordinator.TryClaim(a.Evidence.ConversationKey, a.Request.Cut,
+                a.Evidence.Turn is TurnAtCut.Open or TurnAtCut.EndedError) is not null) return;
+        _ = Task.Run(async () =>
+        {
+            var outcome = await Input.WriteAsync(managed, InputPayload.Raw(StreamJsonPrompt(a.Request.Text), turnStart: true),
+                InputPolicy.AutoContinuePipe, caller: null, CancellationToken.None).ConfigureAwait(false);
+            if (outcome.Written)
+                Notify(managed.Id, "Auto-continued", "Sent \"" + a.Request.Text + "\" after a restart", "auto-continued");
+        });
     }
+
+    /// <summary>One Claude Code stream-json user message carrying <paramref name="text"/>, base64, newline-terminated.</summary>
+    internal static string StreamJsonPrompt(string text) =>
+        Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            type = "user",
+            message = new { role = "user", content = new[] { new { type = "text", text } } },
+        }) + "\n"));
 
     /// <summary>
     /// Wires the coordinator's reports to the terminal: the pinned note (in <paramref name="surfaces"/>, whose

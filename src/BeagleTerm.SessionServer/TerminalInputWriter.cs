@@ -566,6 +566,13 @@ internal sealed record InputPolicy(
     /// </summary>
     public static readonly InputPolicy AutoContinue = new(true, ActivityGate.IdleOnly, true, false, DraftRule.WaitThenSkip,
         LogName: "input.autoContinue", EnterRetries: TerminalInputWriter.DefaultEnterRetries);
+
+    /// <summary>
+    /// Auto-continue into a <c>/claude</c> pipe: one stream-json user message, as a turn start. A pipe has no screen,
+    /// no prompt and no draft to guard; the line protocol queues a prompt the agent reads when it is ready.
+    /// </summary>
+    public static readonly InputPolicy AutoContinuePipe = new(false, ActivityGate.Unchecked, false, false, DraftRule.None,
+        LogName: "input.autoContinue");
 }
 
 /// <summary>What is written: raw base64 bytes, or one line made safe here.</summary>

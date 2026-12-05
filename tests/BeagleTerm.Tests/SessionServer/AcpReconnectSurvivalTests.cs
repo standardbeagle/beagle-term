@@ -206,6 +206,86 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         Assert.Equal(providerId, (await store.LoadAsync("acp", "recovered-resume"))!.Header.AgentSessionId);
     }
 
+    /// <summary>
+    /// Auto-continue (AC2): a recovered chat whose transcript ends inside a turn (its last marker an
+    /// <c>acp.turnBegan</c>) is reported <c>cutMidTurn</c>, and a resume carrying <c>autoContinue</c> sends the
+    /// prompt after the load, behind an <c>acp.system</c> entry; one that ended (<c>acp.idle</c>) is left alone.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RecoveredCreate_WithAutoContinue_ContinuesOnlyACutTurn(bool cut)
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        await using var owner = await ConnectAsync();
+        var source = "ac-source-" + cut;
+        await RequestAsync(owner, "acp.create", new { sessionId = source, command, cwd = AppContext.BaseDirectory });
+        // The mock keeps a conversation only once it has an exchange; session/load refuses an empty one.
+        await RequestAsync(owner, "acp.input", new { sessionId = source, content = "before-cut" });
+        await ReadUntilAsync(owner, "acp.idle");
+        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
+        Assert.True(journal.TryGet(source, out var live));
+        var providerId = live.AgentSessionId;
+        Assert.NotNull(providerId);
+        var store = GetPrivate<TranscriptStore>(journal, "_store");
+        var id = "ac-recovered-" + cut;
+        var last = cut
+            ? JsonRpcProtocol.SerializeNotification("acp.turnBegan", new { sessionId = id })
+            : JsonRpcProtocol.SerializeNotification("acp.idle", new { sessionId = id });
+        store.Reset("acp", id, new TranscriptHeader
+        {
+            Command = command, Cwd = AppContext.BaseDirectory, AgentSessionId = providerId, DaemonInstanceId = "previous-daemon",
+        }, [JsonRpcProtocol.SerializeNotification("acp.turnBegan", new { sessionId = id }), last]);
+        await store.FlushAsync();
+        Assert.Equal(1, journal.RecoverFromStore());
+
+        var list = await RequestAsync(owner, "acp.list");
+        var listed = list.GetProperty("result").GetProperty("sessions").EnumerateArray()
+            .Single(s => s.GetProperty("sessionId").GetString() == id);
+        Assert.Equal(cut, listed.GetProperty("cutMidTurn").GetBoolean());
+
+        await using var resumed = await ConnectAsync();
+        var response = await RequestAsync(resumed, "acp.create", new
+        {
+            sessionId = id, command, cwd = AppContext.BaseDirectory, resumeAgentSessionId = providerId,
+            correlationId = "ac-correlation", autoContinue = new { text = "continue", cut = "previous-daemon" },
+        });
+        Assert.False(response.TryGetProperty("error", out _));
+        if (cut)
+        {
+            // The load's replay ends in an idle of its own; the continue comes after it.
+            var notifications = await ReadUntilAsync(resumed, "acp.system");
+            var system = Assert.Single(notifications, n => n.GetProperty("method").GetString() == "acp.system");
+            Assert.Equal("auto-continued", system.GetProperty("params").GetProperty("reason").GetString());
+            using var timeout = TestTimeouts.HangToken();
+            while (!Deltas(resumed.Notifications).Any(d => d.Contains("Echo: continue", StringComparison.Ordinal)))
+            {
+                var line = await resumed.Reader.ReadLineAsync(timeout.Token);
+                Assert.NotNull(line);
+                var el = JsonDocument.Parse(line!).RootElement.Clone();
+                if (el.TryGetProperty("method", out _) && !IsProgress(el)) resumed.Notifications.Add(el);
+            }
+            Assert.Single(resumed.Notifications, n => n.GetProperty("method").GetString() == "acp.system");
+        }
+        else
+        {
+            await ReadUntilAsync(resumed, "acp.created");
+            // A probe turn of the test's own: had the daemon continued, its acp.system would precede this turn's idle.
+            await RequestAsync(resumed, "acp.input", new { sessionId = id, content = "probe" });
+            using var timeout = TestTimeouts.HangToken();
+            while (!Deltas(resumed.Notifications).Any(d => d.Contains("Echo: probe", StringComparison.Ordinal)))
+            {
+                var line = await resumed.Reader.ReadLineAsync(timeout.Token);
+                Assert.NotNull(line);
+                var el = JsonDocument.Parse(line!).RootElement.Clone();
+                if (el.TryGetProperty("method", out _) && !IsProgress(el)) resumed.Notifications.Add(el);
+            }
+            Assert.DoesNotContain(resumed.Notifications, n => n.GetProperty("method").GetString() == "acp.system");
+        }
+    }
+
     private async Task<JsonElement> RequestAsync(Conn conn, string method, object? parameters = null)
     {
         var id = Interlocked.Increment(ref _requestId);

@@ -1236,6 +1236,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             lastActivity = transcript.LastWriteUtc.ToString("O"),
             recoveredFromDaemonInstanceId = transcript.Header.DaemonInstanceId,
             daemonInstanceId = SessionServer.InstanceId,
+            // Auto-continue: written by a previous daemon, and its last turn had output but no result.
+            cutMidTurn = transcript.Header.DaemonInstanceId != SessionServer.InstanceId && PipesTurnTail.CutMidTurn(transcript.Lines),
             // The ring's own encoding: base64 per chunk, in order, so a client feeds them
             // through the same decoder a live process.output goes through.
             chunks = transcript.Lines,

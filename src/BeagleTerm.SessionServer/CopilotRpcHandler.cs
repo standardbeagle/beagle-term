@@ -180,6 +180,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         _surface.BeginCreate(sessionId, correlationId);
 
         CopilotSession? session = null;
+        // The SDK resumed the conversation (a refused resume falls through to a fresh one: nothing to continue).
+        var resumed = false;
         // Rollback below undoes only what THIS create did. Both maps are keyed by a
         // client-chosen id, so a create that reuses a live session's id and then fails late
         // (client start, CreateSessionAsync) must not tear down the OTHER session's entries:
@@ -213,6 +215,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                 {
                     session = await _client!.ResumeSessionAsync(resumeSessionId,
                         BuildResumeConfig(model, onPermission, onUserInput)).ConfigureAwait(false);
+                    resumed = true;
                     ServerLog.Log($"Copilot session resumed: sdk={resumeSessionId} as id={sessionId}");
                 }
                 catch (Exception ex)
@@ -313,6 +316,17 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                     ServerLog.Log($"Copilot: one-shot {sessionId} outlived {lifetime.TotalMinutes:0.#} min; ending it");
                 await EndFinishedOneShotAsync(sessionId, oneShot).ConfigureAwait(false);
             });
+        }
+
+        // Auto-continue: a resumed chat whose turn the daemon's cut left open gets the prompt as its initial
+        // prompt, after a system entry saying why. Never a one-shot, never over a prompt the caller sent.
+        if (string.IsNullOrWhiteSpace(initialPrompt) && !ephemeral && resumed
+            && AutoContinue.Parse(request.GetParam("autoContinue")) is { } ask
+            && AutoContinueCoordinator is { } coordinator
+            && coordinator.TryClaim("copilot:" + request.GetStringParam("resumeSessionId"), ask.Cut, previous?.CutMidTurn == true) is null)
+        {
+            _surface.Send(sessionId, "copilot.system", new { sessionId, reason = "auto-continued", text = ask.Text });
+            initialPrompt = ask.Text;
         }
 
         // The session exists and the client has been answered, so a failing initial prompt is a
@@ -1048,6 +1062,9 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
     internal AgentTurnSnapshot? TurnStateForTest(string sessionId)
         => _sessions.TryGetValue(sessionId, out var w) ? w.Turns.Snapshot() : null;
 
+    /// <summary>Auto-continue's guardrails (<see cref="AutoContinue.TryClaim"/>), once wired; null never continues.</summary>
+    internal AutoContinue? AutoContinueCoordinator { get; set; }
+
     /// <summary>Lists every Copilot session on this host, attached or detached.</summary>
     private async Task HandleList(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -1066,6 +1083,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             droppedNotifications = s.DroppedNotifications,
             recovered = s.Recovered,
             transcriptKept = s.TranscriptKept,
+            // Auto-continue: a recovered conversation whose turn the restart cut.
+            cutMidTurn = s.CutMidTurn,
             recoveredFromDaemonInstanceId = s.RecoveredFromDaemonInstanceId,
             agentSessionId = s.AgentSessionId,
             // B11. Null when no live session backs the entry (exited, recovered).
@@ -1121,6 +1140,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                     exited = now.Exited,
                     recovered = now.Recovered,
                     recoveredFromDaemonInstanceId = now.RecoveredFromDaemonInstanceId,
+                    cutMidTurn = now.CutMidTurn,
                     // A turn the reattaching window did not start is still a turn: without these the
                     // composer opened mid-answer, with no Stop, and took a second prompt (acp.attached
                     // has carried the same pair since its own version of this bug).

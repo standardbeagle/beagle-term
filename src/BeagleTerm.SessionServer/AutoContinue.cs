@@ -241,6 +241,42 @@ internal sealed class AutoContinue
     }
 
     /// <summary>
+    /// A one-shot auto-continue that needs no waiting — a chat (<c>acp.create</c> / <c>copilot.create</c>) whose load
+    /// or resume succeeded, or a <c>/claude</c> pipe — claims its (conversation, cut) under the same guardrails: on,
+    /// not turned off, once per cut, the daemon-wide cap. Null: go ahead (the claim and the cap are taken). Otherwise
+    /// why not.
+    /// </summary>
+    internal Outcome? TryClaim(string conversationKey, string cut, bool turnOpen)
+    {
+        Outcome? refused;
+        lock (_lock)
+        {
+            var now = _time.GetUtcNow();
+            while (_fires.Count > 0 && now - _fires.Peek() >= CapWindow) _fires.Dequeue();
+            var key = DoneKey(conversationKey, cut);
+            refused = !Enabled ? Outcome.Off
+                : _off.Contains(conversationKey) ? Outcome.TurnedOff
+                : _done.Contains(key) ? Outcome.AlreadyDone
+                : !turnOpen ? Outcome.TurnNotOpen
+                : _fires.Count >= CapCount ? Outcome.RateLimited
+                : null;
+            if (refused is null)
+            {
+                Remember(_done, _doneOrder, key);
+                _fires.Enqueue(now);
+            }
+        }
+        ServerLog.Log(refused is { } r ? $"autoContinue: chat not continued: {r}" : "autoContinue: chat continued");
+        return refused;
+    }
+
+    /// <summary>Turns auto-continue off for a conversation by key (a chat's own setting, from its window).</summary>
+    internal void TurnOffConversation(string conversationKey)
+    {
+        lock (_lock) Remember(_off, _offOrder, conversationKey);
+    }
+
+    /// <summary>
     /// The user turned auto-continue off for the agent in <paramref name="processId"/> (the note's action): an armed
     /// request stands down, and the conversation is not armed again by this daemon. False when nothing is known of it.
     /// </summary>

@@ -265,6 +265,19 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             // effort options — now that the GUI has a session to attach them to.
             _surface.MarkCreated(sessionId);
 
+            // Auto-continue: a restart of a chat whose turn the daemon's cut left open, whose agent loaded the
+            // conversation (session/load answered under the id asked for — a fallback new session has nothing
+            // to continue). The prompt goes in as the initial prompt would, after a system entry saying why.
+            if (string.IsNullOrEmpty(initialPrompt) && AutoContinue.Parse(request.GetParam("autoContinue")) is { } ask
+                && !string.IsNullOrEmpty(resumeAgentSessionId)
+                && _acp.AgentSessionIdOf(sessionId) == resumeAgentSessionId
+                && AutoContinueCoordinator is { } coordinator
+                && coordinator.TryClaim("acp:" + resumeAgentSessionId, ask.Cut, previous?.CutMidTurn == true) is null)
+            {
+                _surface.Send(sessionId, "acp.system", new { sessionId, reason = "auto-continued", text = ask.Text });
+                initialPrompt = ask.Text;
+            }
+
             if (!string.IsNullOrEmpty(initialPrompt))
             {
                 try { _ = _acp.StartTurn(sessionId, initialPrompt); }
@@ -355,6 +368,9 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         _journal.MarkExited(sessionId);
         _surface.SendGated(sessionId, "acp.exited", new { sessionId, correlationId });
     }
+
+    /// <summary>Auto-continue's guardrails (<see cref="AutoContinue.TryClaim"/>), once wired; null never continues.</summary>
+    internal AutoContinue? AutoContinueCoordinator { get; set; }
 
     /// <summary>The surface (send chain, created-gate, attach), for tests.</summary>
     internal AgentSurface SurfaceForTest => _surface;
@@ -526,6 +542,8 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             droppedNotifications = s.DroppedNotifications,
             recovered = s.Recovered,
             transcriptKept = s.TranscriptKept,
+            // Auto-continue: a recovered conversation whose turn the restart cut.
+            cutMidTurn = s.CutMidTurn,
             recoveredFromDaemonInstanceId = s.RecoveredFromDaemonInstanceId,
             agentSessionId = s.AgentSessionId,
             // B11. Null for a recovered conversation: its agent is gone and so are its turns.
@@ -590,6 +608,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 // exited, it never ran on this one; the chat renders read-only and says so.
                 recovered = v.Summary.Recovered,
                 recoveredFromDaemonInstanceId = v.Summary.RecoveredFromDaemonInstanceId,
+                cutMidTurn = v.Summary.CutMidTurn,
                 // What a restart needs: the agent as launched, where, and the agent's own id.
                 command = v.Summary.Command,
                 cwd = v.Summary.Cwd,

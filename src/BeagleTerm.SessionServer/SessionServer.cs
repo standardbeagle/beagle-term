@@ -550,7 +550,11 @@ public sealed class SessionServer : IAsyncDisposable
         WireChecks();
         WireFleet();
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
-        _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
+        var autoContinue = new AutoContinue();
+        _autoContinueRegistration = _processHandler.WireAutoContinue(autoContinue, _surfaceHandler);
+        // The chats claim their (conversation, cut) under the same guardrails and cap.
+        _acpHandler.AutoContinueCoordinator = autoContinue;
+        _copilotHandler.AutoContinueCoordinator = autoContinue;
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
         // onto the rows bound to the process, and a row bound to a new process gives its tags back.
         _processHandler.MirrorTagsOnto(_desktopHandler.Layout);

@@ -42,6 +42,8 @@ internal static class AgentTranscriptLimits
 /// and its conversation is kept on disk (recovered, or exited with a persisting store). Such a chat
 /// reopens read-only; an exit never forgets it — only the user's Close (<c>acp.close</c>,
 /// <c>copilot.kill</c>) does. The GUI restores on this rather than deciding per surface.</param>
+/// <param name="CutMidTurn">A recovered conversation whose last turn was still open when the daemon that
+/// ran it went away (<see cref="AgentSessionEntry.CutMidTurnOf"/>): what auto-continue resumes.</param>
 internal readonly record struct AgentSessionSummary(
     string SessionId,
     string? Command,
@@ -55,7 +57,8 @@ internal readonly record struct AgentSessionSummary(
     bool Recovered = false,
     string? RecoveredFromDaemonInstanceId = null,
     string? AgentSessionId = null,
-    bool TranscriptKept = false);
+    bool TranscriptKept = false,
+    bool CutMidTurn = false);
 
 /// <summary>
 /// Detach/attach bookkeeping and transcript buffering for agent chat sessions — ACP, Claude
@@ -760,6 +763,37 @@ internal sealed class AgentSessionEntry
     /// <summary>The provider's own id for the conversation, when it can be resumed by one.</summary>
     public string? AgentSessionId { get; set; }
 
+    /// <summary>Recovered with its last turn still open (<see cref="CutMidTurnOf"/>). False for a live entry.</summary>
+    public bool CutMidTurn { get; private init; }
+
+    /// <summary>How many transcript lines, from the end, are looked at for the last turn marker.</summary>
+    internal const int CutScanLines = 2000;
+
+    /// <summary>
+    /// Whether a chat's transcript ends inside a turn: its last turn marker (B11's <c>*.turnBegan</c> /
+    /// <c>*.idle</c>, which ACP and Copilot both announce) is a begin. A transcript with no marker at all
+    /// (written before B11) says nothing and is not cut. Lines are the JSON-RPC notifications as recorded.
+    /// </summary>
+    internal static bool CutMidTurnOf(IReadOnlyList<string> lines)
+    {
+        for (int i = lines.Count - 1, seen = 0; i >= 0 && seen < CutScanLines; i--, seen++)
+        {
+            string? method;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(lines[i]);
+                method = doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+                         && doc.RootElement.TryGetProperty("method", out var m) && m.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? m.GetString() : null;
+            }
+            catch (System.Text.Json.JsonException) { continue; }
+            if (method is null) continue;
+            if (method.EndsWith(".turnBegan", StringComparison.Ordinal)) return true;
+            if (method.EndsWith(".idle", StringComparison.Ordinal) || method.EndsWith(".exited", StringComparison.Ordinal)) return false;
+        }
+        return false;
+    }
+
     /// <summary>
     /// Rebuilds an entry from a persisted transcript: detached, exited as of the transcript's
     /// last write, and holding its lines (under the same caps a live one has) ready for replay.
@@ -772,6 +806,8 @@ internal sealed class AgentSessionEntry
             Recovered = true,
             RecoveredFromDaemonInstanceId = transcript.Header.DaemonInstanceId,
             AgentSessionId = transcript.Header.AgentSessionId,
+            // Only a transcript a PREVIOUS daemon wrote can have been cut: this daemon's own were ended here.
+            CutMidTurn = transcript.Header.DaemonInstanceId != SessionServer.InstanceId && CutMidTurnOf(transcript.Lines),
         };
         foreach (var line in transcript.Lines) entry.Append(line);
         entry.LastActivity = transcript.LastWriteUtc;
@@ -798,6 +834,7 @@ internal sealed class AgentSessionEntry
                 // The transcript header names this daemon, and a restart would report it.
                 RecoveredFromDaemonInstanceId = SessionServer.InstanceId,
                 AgentSessionId = AgentSessionId,
+                CutMidTurn = CutMidTurn,
             };
             foreach (var (_, json, _) in _transcript) recovered.Append(json);
             recovered._dropped += _dropped;
@@ -1034,7 +1071,8 @@ internal sealed class AgentSessionEntry
                 BufferedNotifications: _transcript.Count,
                 DroppedNotifications: _dropped,
                 Recovered, RecoveredFromDaemonInstanceId, AgentSessionId,
-                TranscriptKept: Recovered || (ExitedAt is not null && Persist is not null));
+                TranscriptKept: Recovered || (ExitedAt is not null && Persist is not null),
+                CutMidTurn: CutMidTurn);
         }
     }
 }
