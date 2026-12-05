@@ -89,7 +89,7 @@ public class ServerShutdownRpcTests
 
         var none = (await caller.RequestAsync("server.shutdownStatus")).GetProperty("result");
         Assert.False(none.GetProperty("pending").GetBoolean());
-        Assert.Equal(System.Text.Json.JsonValueKind.Null, none.GetProperty("plan").ValueKind);
+        Assert.False(none.TryGetProperty("plan", out var plan) && plan.ValueKind == System.Text.Json.JsonValueKind.Object);
 
         var announced = (await caller.RequestAsync("server.announceShutdown", new { action = "replace", reason = "newer build" })).GetProperty("result");
         Assert.True(announced.GetProperty("proceeding").GetBoolean());
@@ -107,7 +107,7 @@ public class ServerShutdownRpcTests
         var client = await harness.ConnectAsync();
 
         var health = (await client.RequestAsync("health")).GetProperty("result");
-        Assert.Equal(System.Text.Json.JsonValueKind.Null, health.GetProperty("shutdown").ValueKind);
+        Assert.False(health.TryGetProperty("shutdown", out var flag) && flag.ValueKind == System.Text.Json.JsonValueKind.Object);
 
         await client.RequestAsync("server.shutdown", new { reason = "stop", graceSeconds = 5 });
         Assert.Equal("stop", await harness.WaitForHookAsync());

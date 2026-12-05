@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -31,7 +32,7 @@ public sealed class ShutdownNegotiationTests
             time.Advance(TimeSpan.FromSeconds(1));
             await Task.Yield();
         }
-        return await task.WaitAsync(TimeSpan.FromSeconds(30));
+        return await task.WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]
@@ -67,7 +68,7 @@ public sealed class ShutdownNegotiationTests
         var d = new Daemon(
             Ok("""{"pending":true,"remainingMs":30000}"""),
             Ok("""{"pending":true,"plan":{"remainingMs":20000}}"""),
-            Ok("""{"pending":false,"proceeding":false,"plan":null}"""));
+            Ok("""{"pending":false,"proceeding":false}"""));
         Assert.False(await Run(d, new FakeTimeProvider()));
     }
 

@@ -59,8 +59,9 @@ internal static class ShutdownNegotiation
             catch (Exception ex) when (ex is not OperationCanceledException) { return true; }
             if (status.IsError || status.Result is not { } s) return true;
             // No plan any more: it was cancelled (or never took). Anything else that is not pending is the go-ahead.
-            if (s.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Null
-                && !(s.TryGetProperty("proceeding", out var p) && p.ValueKind == JsonValueKind.True))
+            // (The wire omits nulls, so "no plan" is a missing property as often as a null one.)
+            var hasPlan = s.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object;
+            if (!hasPlan && !(s.TryGetProperty("proceeding", out var p) && p.ValueKind == JsonValueKind.True))
             {
                 log?.Invoke("the shutdown was cancelled; the session server stays");
                 return false;
