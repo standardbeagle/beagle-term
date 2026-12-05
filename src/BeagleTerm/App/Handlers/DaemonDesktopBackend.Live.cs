@@ -13,7 +13,7 @@ namespace BeagleTerm.App.Handlers;
 /// The live half of <see cref="DaemonDesktopBackend"/>: every bridge it reaches is subscribed to
 /// <c>desktop.changed</c> as a <b>window</b>, and what the daemons announce reaches the frontend —
 /// <c>desktop:changed</c> (a write some client made, with its resulting rows), and the requests only
-/// a window can act on, <c>desktop:focusRequested</c> / <c>desktop:splitRequested</c>.
+/// a window can act on, <c>desktop:focusRequested</c> / <c>desktop:splitRequested</c> / <c>desktop:placeRequested</c>.
 ///
 /// <para>
 /// It is also the window's end of cross-host forwarding. A daemon that is asked to edit a desktop
@@ -164,6 +164,10 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                     break;
                 case "desktop.splitRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = RelayResolvedAsync("desktop:splitRequested", p.Clone(), host);
+                    break;
+                // `beaglectl term create --readonly --desktop D`: show a new terminal on a desktop.
+                case "desktop.placeRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
+                    _ = RelayResolvedAsync("desktop:placeRequested", p.Clone(), host);
                     break;
                 case "desktop.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformForwardAsync(bridge, p.Clone());

@@ -214,7 +214,10 @@ internal static class DispatchOrdering
         Add(Unordered, "sm.remoteSessions");
 
         // PTY processes (ProcessRpcHandler).
-        Add(SpawnInto, "process.spawn", "process.list");
+        Add(SpawnInto, "process.spawn", "process.list", "process.createReadonly");
+        // A read-only terminal's feed: its chunks stay in order, and a feed throttled behind a full buffer
+        // holds only that terminal's feed chain — never the process chain its attach and kill ride.
+        Add((r, _) => Scoped("feed", r.GetStringParam("processId")), "process.feed");
         Add(Process,
             "process.transcript", "process.kill", "process.input", "process.resize",
             "process.background", "process.foreground", "process.detach", "process.attach",

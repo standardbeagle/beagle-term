@@ -1,6 +1,6 @@
 ---
 name: beagleterm-terminals
-description: List, read, watch, type into, wait on, rename, split and kill BeagleTerm terminals with beaglectl term or the terminal_* MCP tools. Use when you need to see what another terminal or agent is doing, follow its screen as it changes, answer a prompt in it, wait until it needs input or goes idle, or show it beside yours, locally or on a WSL/SSH host.
+description: List, read, watch, type into, wait on, rename, split and kill BeagleTerm terminals, and create read-only terminals that show a piped stream, with beaglectl term or the terminal_* MCP tools. Use when you need to see what another terminal or agent is doing, follow its screen as it changes, show a server's or log's output in its own pane, answer a prompt in it, wait until it needs input or goes idle, or show it beside yours, locally or on a WSL/SSH host.
 ---
 
 # BeagleTerm terminals
@@ -65,6 +65,29 @@ Rebuild the screen from the last `snapshot` plus the deltas after it. A jump in 
 followed by a `snapshot` with `reason` `gap`. Exits 124 on `--timeout`, 125 when there is no such
 live terminal. A terminal cannot watch itself (`reason: self`): each line it printed would redraw
 the screen it watches. A pipes process (a `/claude` chat's stream) has no screen to watch.
+
+## Show a stream in a read-only terminal
+
+    some-server 2>&1 | beaglectl term create --readonly --from-stdin --title web
+    tail -f build.log | beaglectl term create --readonly --from-stdin --title build --desktop Dev
+    ./job.sh | beaglectl term create --readonly --from-stdin --close-on-eof
+
+`term create --readonly --from-stdin` makes a terminal that runs nothing: it shows the bytes piped in
+(colours, cursor moves and full-screen redraws included) and prints its id as a JSON line
+(`processId`, `readonly: true`). It is a terminal to everyone who reads it - `term list` (with
+`readonly: true`), `term read`, `term watch`, the dock, a tile that repaints its screen on reattach -
+but nothing can type into it: input from anyone, the window included, is refused with `read-only`.
+
+- `--desktop D` asks the window to show it on that desktop; without it, it waits in the dock's
+  Unplaced list. `--title` names its tab. `--cols` / `--rows` size its screen (default 120x40).
+- When stdin ends, or this command dies, the feed ends. The terminal keeps its last screen and reads
+  `idle` with evidence `feed ended` until someone closes it (`term kill <id>`, or closing its tile).
+  With `--close-on-eof` it exits instead, once everything piped in is on its screen.
+- Only the command that created it can feed it. A fast producer is slowed to the speed the terminal
+  draws, never buffered without bound. A process token in the stream is masked like any terminal's.
+- Programs that hold a connection to the daemon can do the same over JSON-RPC:
+  `process.createReadonly`, then `process.feed {processId, data: <base64>, eof?}` - send each chunk
+  after the previous reply (docs/features/readonly-terminals.md).
 
 ## Arrange it in the window
 

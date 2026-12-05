@@ -49,6 +49,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     public ProcessModel Model { get; }
     public string Id => Model.Id;
+
+    /// <summary>
+    /// The byte feed behind a read-only terminal (<see cref="FeedConnection"/>), or null for a terminal
+    /// with a real child. A read-only terminal refuses every input (<c>read-only</c>) and is fed only by
+    /// the client that created it (<c>process.feed</c>).
+    /// </summary>
+    internal FeedConnection? Feed => _connection as FeedConnection;
+
+    /// <summary>Fed by a client rather than run: nothing typed into it goes anywhere.</summary>
+    internal bool IsReadOnly => _connection is FeedConnection;
     public bool IsRunning => Model.State == ProcessModelState.Running;
 
     /// <summary>
@@ -277,6 +287,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
     }
 
+    /// <summary>The activity evidence of a read-only terminal whose feeder has ended.</summary>
+    internal const string FeedEndedEvidence = "feed ended";
+
     internal const int MaxReportedEvidenceChars = 200;
     // Output within this long of a report is the program drawing the very prompt it reported.
     private static readonly TimeSpan ReportGrace = TimeSpan.FromSeconds(1);
@@ -359,6 +372,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal ActivityClassifier.Verdict? CurrentActivity(DateTime utcNow)
     {
         if (Model.State == ProcessModelState.Exited) return null;
+        // A read-only terminal whose feeder is done is over in every sense but its screen, which stays
+        // for the user to read until they close it: idle, saying why.
+        if (Feed is { IsEnded: true }) return Handed(new ActivityClassifier.Verdict(ActivityClassifier.Idle, FeedEndedEvidence));
         var last = _pump.LastOutputAt;
         lock (_activityLock)
         {
@@ -439,7 +455,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _connection.ProcessExited += OnProcessExited;
         // Which secrets it starts with (SPEC §5.5/§8.2): names only, for the key badge and the
         // "still running with the old value" list. Forgotten on exit and dispose.
-        SecretNames = hasScreen ? Secrets.SecretUsage.AutoNamesNow() : [];
+        // A read-only terminal has no environment, so it holds no secret.
+        SecretNames = hasScreen && connection is not FeedConnection ? Secrets.SecretUsage.AutoNamesNow() : [];
         Secrets.SecretUsage.Process.Track(id, SecretNames, new DateTimeOffset(DateTime.SpecifyKind(model.StartedAt, DateTimeKind.Utc)));
         if (hasScreen) _pump.OscObserver = OnOsc;
         else
@@ -812,6 +829,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The checks that refuse an input before any byte reaches the program.</summary>
     private byte[] DecodeInput(string base64Data)
     {
+        // A read-only terminal takes nothing, from anyone (TerminalInputWriter refuses it first).
+        if (IsReadOnly) throw new ReadOnlyTerminalException();
+
         // The user answered: whatever the program reported it was waiting for is over.
         lock (_activityLock) _reported = null;
 

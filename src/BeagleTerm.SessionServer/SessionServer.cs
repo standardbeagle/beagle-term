@@ -297,6 +297,8 @@ public sealed class SessionServer : IAsyncDisposable
             _fleetHandler?.OnProcessGone(pid);
         };
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
+        // `beaglectl term create --readonly --desktop D`: the windows place the new terminal (desktop.placeRequested).
+        _processHandler.NotifyWindows = _desktopHandler.Feed.NotifyWindows;
         // A test daemon reads templates from its own temp root, never the developer's config.
         if (_isolatedStateRoot is { } templatesRoot)
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
@@ -386,6 +388,8 @@ public sealed class SessionServer : IAsyncDisposable
             _fleetHandler?.OnProcessGone(pid);
         };
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
+        // `beaglectl term create --readonly --desktop D`: the windows place the new terminal (desktop.placeRequested).
+        _processHandler.NotifyWindows = _desktopHandler.Feed.NotifyWindows;
         // A test daemon reads templates from its own temp root, never the developer's config.
         if (_isolatedStateRoot is { } templatesRoot)
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));

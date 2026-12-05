@@ -34,7 +34,9 @@ import { dockStore } from './dock.svelte';
 import { attentionStore } from './attention.svelte';
 import { centerFocus } from './center-focus.svelte';
 import { applyWindowCommand } from './window-commands';
-import type { Desktop } from '$lib/types/desktop';
+import { sessionManagerStore } from './session-manager.svelte';
+import { unplacedStore } from './unplaced.svelte';
+import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 
 interface Row {
   id: string;
@@ -88,6 +90,22 @@ export interface SplitRequested extends Resolved {
   off?: boolean;
 }
 
+/**
+ * `beaglectl term create --readonly --desktop D` (docs/features/readonly-terminals.md): a terminal the
+ * daemon just made, no desktop shows yet, to be shown on `desktop`. The process facts come with it, as the
+ * dock's Unplaced entry carries them, because no desktop row names the process yet.
+ */
+export interface PlaceRequested extends Resolved {
+  host?: string | null;
+  /** The daemon's process id. */
+  process?: string;
+  desktop?: string;
+  sessionManagerId?: string;
+  command?: string;
+  args?: string[];
+  title?: string | null;
+}
+
 /** What desktop-sync needs from the rest of the app — the stores by default, fakes in tests. */
 export interface DesktopSyncDeps {
   desktops(): readonly Desktop[];
@@ -98,6 +116,8 @@ export interface DesktopSyncDeps {
   light(desktopId: string, reason: string, desktopName: string): void;
   list(host: string | null): Promise<Row[] | null>;
   split(req: SplitRequested): string | undefined;
+  /** Shows a terminal no desktop shows on `desktopId`; a reason when it could not. */
+  place(desktopId: string, req: PlaceRequested): string | undefined;
 }
 
 const hostKey = (host: string | null | undefined) => host ?? '';
@@ -264,6 +284,20 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     flushSync();
   }
 
+  function onPlaceRequested(r: PlaceRequested): void {
+    // Already shown somewhere (the backend resolved the process to a tab's row): nothing to place.
+    if (r.processId) return;
+    const why = !r.process
+      ? 'no terminal named'
+      : !r.desktopId
+        ? `${r.ambiguous?.includes('desktop') ? 'more than one desktop matches' : 'no desktop matches'} ${r.desktop ?? ''}`
+        : !deps.desktops().some((d) => d.id === r.desktopId)
+          ? `desktop ${r.desktop ?? r.desktopId} is not open in this window`
+          : deps.place(r.desktopId, r);
+    if (why) console.warn('[desktop:placeRequested]', why);
+    flushSync();
+  }
+
   function onSubscribed(s: { host?: string | null; daemonInstanceId?: string | null; rev?: number }): void {
     const key = hostKey(s.host);
     const prev = seen.get(key);
@@ -275,7 +309,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     if (prev && (prev.instance !== instance || prev.rev !== rev)) void relist(s.host ?? null);
   }
 
-  return { onChanged, onFocusRequested, onSplitRequested, onSubscribed, relist };
+  return { onChanged, onFocusRequested, onSplitRequested, onPlaceRequested, onSubscribed, relist };
 }
 
 /** Wires desktop-sync to the bus and the real stores. Returns the unsubscribe. */
@@ -313,12 +347,29 @@ export function startDesktopSync(): () => void {
           closeSplit: desktopStore.closeSplit,
           openReport: () => {}
         }
-      )
+      ),
+    place: (desktopId, r) => {
+      // On its own host, the way the dock's "Show here" puts it (DockSidebar.showHere): a terminal on another
+      // host needs the window's own session manager for it, or a request would reach this computer's daemon.
+      const sm = r.sessionManagerId ? sessionManagerStore.getSessionManager(r.sessionManagerId) : undefined;
+      if (r.host && !sm) return `not connected to the session that holds ${r.process}`;
+      const source = sm?.connectionKind && sm.connectionKind !== 'local' && sm.connectionUri
+        ? ({ kind: sm.connectionKind, uri: sm.connectionUri } as DesktopProcess['source'])
+        : undefined;
+      const shown = desktopStore.adoptTerminal(desktopId, {
+        processId: r.process!, sessionManagerId: r.sessionManagerId, command: r.command,
+        args: r.args ?? [], title: r.title ?? null
+      }, source);
+      if (!shown) return `could not show ${r.process}`;
+      unplacedStore.forget(r.process!);
+      return undefined;
+    }
   });
   const unsubs = [
     on<DesktopChanged>('desktop:changed', (c) => void sync.onChanged(c)),
     on<FocusRequested>('desktop:focusRequested', (r) => sync.onFocusRequested(r)),
     on<SplitRequested>('desktop:splitRequested', (r) => sync.onSplitRequested(r)),
+    on<PlaceRequested>('desktop:placeRequested', (r) => sync.onPlaceRequested(r)),
     on<{ host?: string | null; daemonInstanceId?: string | null; rev?: number }>('desktop:subscribed', (s) => sync.onSubscribed(s))
   ];
   return () => unsubs.forEach((u) => u());
