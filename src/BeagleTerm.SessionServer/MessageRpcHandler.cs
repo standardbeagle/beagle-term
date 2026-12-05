@@ -199,13 +199,21 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
 
     /// <param name="Queued">When-ready: held in the daemon, to be typed when the target is ready (reason <c>queued</c>).</param>
     /// <param name="TimeoutMs">When-ready and queued: how long it will be held at most.</param>
-    /// <param name="EnterPresses">When-ready and typed: how many Enters it took.</param>
-    /// <param name="Submitted">When-ready and typed: the input box let go of it (null: no box to read).</param>
+    /// <param name="EnterPresses">Typed: how many Enters it took.</param>
+    /// <param name="Submitted">
+    /// Typed: the input box let go of it (true), still held it after every Enter (false, reason
+    /// <c>not-submitted</c> — the text IS in the terminal, so it is delivered and must not be resent), or there
+    /// was no box to read (null).
+    /// </param>
     /// <param name="WaitedMs">When-ready: how long it was held before the outcome.</param>
+    /// <param name="Typed">Typed mode: the text reached the terminal. Never true on a refusal.</param>
+    /// <param name="AsksUser">Queued: the user's window holds the target, and the user will be asked to allow it once it is ready.</param>
+    /// <param name="Note">What happened and what the sender can do, in words, for a refusal or a hold.</param>
     internal sealed record Delivery(string Address, string ProcessId, bool Delivered, string Mode,
         string? Reason = null, string? State = null, string? HolderClientId = null,
         long? WaitedForDraftMs = null, bool? DraftExpired = null,
-        bool? Queued = null, long? TimeoutMs = null, int? EnterPresses = null, bool? Submitted = null, long? WaitedMs = null);
+        bool? Queued = null, long? TimeoutMs = null, int? EnterPresses = null, bool? Submitted = null, long? WaitedMs = null,
+        bool? Typed = null, bool? AsksUser = null, string? Note = null);
 
     // ---- msg.directory ------------------------------------------------------------------------
 
@@ -440,14 +448,18 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         // The when-ready mode's own facts: how long it was held, and what its Enter did.
         if (o.Queued) delivery = delivery with { WaitedMs = (long)o.WaitedForReady.TotalMilliseconds };
         if (o.EnterPresses > 0) delivery = delivery with { EnterPresses = o.EnterPresses, Submitted = o.Submitted };
+        if (mode == "typed") delivery = delivery with { Typed = o.Written };
+        if (delivery.Reason is { } reason) delivery = delivery with { Note = RefusalNote(peer.Address, reason, delivery) };
         return delivery;
     }
 
     private static Delivery DeliveryOf(Peer peer, string mode, InputOutcome o, long? waitedMs)
     {
-        if (o.Written && o.Reason != InputOutcome.NotSubmitted)
-            return new(peer.Address, peer.Id, true, mode, State: o.State, WaitedForDraftMs: waitedMs,
-                DraftExpired: o.Draft.Expired ? true : null);
+        // Written is delivered, whatever its Enter did: the text is in the terminal, and a sender told
+        // otherwise resends it (not-submitted keeps its reason, so the sender knows to ask for an Enter).
+        if (o.Written)
+            return new(peer.Address, peer.Id, true, mode, o.Reason == InputOutcome.NotSubmitted ? o.Reason : null,
+                State: o.State, WaitedForDraftMs: waitedMs, DraftExpired: o.Draft.Expired ? true : null);
         return o.Reason switch
         {
             InputOutcome.NoTerminal => new(peer.Address, peer.Id, false, mode, "no-terminal"),
@@ -455,7 +467,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
             InputOutcome.Busy => new(peer.Address, peer.Id, false, mode, "busy", o.State, WaitedForDraftMs: waitedMs),
             InputOutcome.Held => new(peer.Address, peer.Id, false, mode, "held", o.State, o.HolderClientId),
             InputOutcome.UserHeld or "user-declined" or "user-no-answer" => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),
-            InputOutcome.TimedOut or InputOutcome.DraftPresent or InputOutcome.NotSubmitted =>
+            InputOutcome.TimedOut or InputOutcome.DraftPresent =>
                 new(peer.Address, peer.Id, false, mode, o.Reason, o.State, WaitedForDraftMs: waitedMs),
             _ => new(peer.Address, peer.Id, false, mode, "exited", WaitedForDraftMs: waitedMs),
         };
@@ -498,8 +510,9 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         var caller = new InputCaller(client, request, senderPeer?.Id, forced, new OwnershipGuard.Subject(peer.Id, peer.Name));
         // The reply: the outcome, or "queued" — whichever is decided first, once (RunWhenReadyAsync).
         var reply = new TaskCompletionSource<Delivery>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Delivery Queued(string? state) => new(peer.Address, peer.Id, false, "typed", "queued", state,
-            Queued: true, TimeoutMs: (long)timeout.TotalMilliseconds);
+        Delivery Queued(string? state, bool asksUser) => new(peer.Address, peer.Id, false, "typed", "queued", state,
+            Queued: true, TimeoutMs: (long)timeout.TotalMilliseconds, Typed: false, AsksUser: asksUser ? true : null,
+            Note: QueuedNote(peer.Address, timeout, asksUser));
         Task previous;
         lock (_whenReadyLock)
         {
@@ -510,16 +523,18 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
             _whenReadyTotal++;
             previous = _whenReadyTail.TryGetValue(peer.Id, out var tail) ? tail.Run : Task.CompletedTask;
             var run = Task.Run(() => RunWhenReadyAsync(previous, peer, message, sanitized, caller, senderPeer, submit, timeout,
-                state => reply.TrySetResult(Queued(state)), reply));
+                q => reply.TrySetResult(Queued(q.State, q.AsksUser)), reply));
             if (!run.IsCompleted) _whenReadyTail[peer.Id] = (message.Id, run);
         }
         // Behind another message for the same terminal: queued already.
-        if (!previous.IsCompleted) reply.TrySetResult(Queued(peer.Process.CurrentActivity(DateTime.UtcNow)?.State));
+        if (!previous.IsCompleted)
+            reply.TrySetResult(Queued(peer.Process.CurrentActivity(DateTime.UtcNow)?.State,
+                caller.Forced.Contains(OwnershipGuard.ForceUser) && OwnershipGuard.IsUserHeld(peer.Process.AttachedClientId, client)));
         return await reply.Task.ConfigureAwait(false);
     }
 
     private async Task RunWhenReadyAsync(Task previous, Peer peer, ProcessMailboxes.Message message, string sanitized,
-        InputCaller caller, Peer? senderPeer, bool submit, TimeSpan timeout, Action<string?> queued,
+        InputCaller caller, Peer? senderPeer, bool submit, TimeSpan timeout, Action<WhenReadyQueued> queued,
         TaskCompletionSource<Delivery> reply)
     {
         var input = _processes.Input;
@@ -565,19 +580,27 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
             // Exactly one of: the sender's reply carries this outcome, or it already said "queued" and the
             // outcome is told here.
             var wasQueued = !reply.TrySetResult(delivery);
-            var said = delivery.Delivered ? "typed" : delivery.Reason ?? "failed";
+            // Typed is typed: once the text is in the terminal the outcome says so, and says what the Enter did.
+            var said = outcome.Written ? "typed" : delivery.Reason ?? "failed";
+            var submitted = !outcome.Written ? null : outcome.Submitted switch
+            {
+                true => "submitted",
+                false => "not-submitted",
+                null => "unconfirmed",
+            };
             Bus?.Emit(TypedEventType, new Events.EventSubject(ProcessId: peer.Id, PaneId: peer.PaneId), new
             {
                 messageId = message.Id,
                 from = message.From.Address,
                 outcome = said,
+                submit = submitted,
                 state = delivery.State,
                 queued = wasQueued,
                 waitedMs = (long)waited.TotalMilliseconds,
                 enterPresses = outcome.EnterPresses > 0 ? outcome.EnterPresses : (int?)null,
                 submitted = outcome.Submitted,
             });
-            ServerLog.Log($"msg.whenReady: {message.Id} -> {peer.Address} {said}" + (wasQueued ? $" after {(long)waited.TotalMilliseconds}ms queued" : ""));
+            ServerLog.Log($"msg.whenReady: {message.Id} -> {peer.Address} {said}" + (submitted is { } sb ? $" ({sb})" : "") + (wasQueued ? $" after {(long)waited.TotalMilliseconds}ms queued" : ""));
             if (!wasQueued) return;
             if (delivery.Delivered)
             {
@@ -585,32 +608,65 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
                 Bus?.Emit(Events.EventTypes.MessageReceived, new Events.EventSubject(ProcessId: peer.Id, PaneId: peer.PaneId),
                     new { messageId = message.Id, thread = message.Thread, from = message.From.Address, mode = "typed" });
             }
-            else if (senderPeer is not null && Resolve(senderPeer.Id) is { } sender && sender.Id == senderPeer.Id)
+            // The sender is told unless it went in and was submitted (or could not be confirmed either way).
+            if ((!delivery.Delivered || outcome.Submitted == false)
+                && senderPeer is not null && Resolve(senderPeer.Id) is { } sender && sender.Id == senderPeer.Id)
                 MailFromDaemon(sender, "beagleterm", WhenReadyNote(message.Id, peer.Address, said, delivery, timeout));
         }
     }
 
-    /// <summary>The note a sender terminal gets when its queued typed message was not typed.</summary>
+    /// <summary>
+    /// The note a sender terminal gets when its queued typed message was not typed — or was typed and its Enter
+    /// did not take, which is said as exactly that: the text is in the target's input box, and resending it
+    /// would put it there twice.
+    /// </summary>
     internal static string WhenReadyNote(string messageId, string to, string outcome, Delivery d, TimeSpan timeout)
     {
-        var why = outcome switch
-        {
-            InputOutcome.TimedOut => $"it was not idle or waiting on input within {Describe(timeout)} (last {d.State ?? "unknown"})",
-            "exited" => "it exited first",
-            InputOutcome.DraftPresent => $"the user had an unsent line in it for the whole {Describe(timeout)}",
-            InputOutcome.NotSubmitted => $"it was typed, but was still in its input box after {d.EnterPresses} Enter presses",
-            "held" => $"another client holds it ({d.HolderClientId}); --force {d.HolderClientId} to type anyway",
-            "user-held" => "the user's window holds it (force \"user\" asks them)",
-            "user-declined" => "the user declined",
-            "user-no-answer" => "the user did not answer",
-            "no-terminal" => "it has no terminal to type into",
-            _ => outcome,
-        };
-        return $"[beagleterm] your typed message {messageId} to {to} was not typed: {outcome}: {why}";
-
-        static string Describe(TimeSpan t) =>
-            t.TotalHours >= 1 ? $"{t.TotalHours:0.#}h" : t.TotalMinutes >= 1 ? $"{t.TotalMinutes:0.#}m" : $"{t.TotalSeconds:0.#}s";
+        if (d.Typed == true || outcome == "typed")
+            return d.Submitted == false
+                ? $"[beagleterm] your typed message {messageId} to {to} was typed, but not submitted: it was still in its " +
+                  $"input box after {d.EnterPresses} Enter presses. Do not resend it; ask the user (or send one Enter) to submit it."
+                : $"[beagleterm] your typed message {messageId} to {to} was typed";
+        return $"[beagleterm] your typed message {messageId} to {to} was not typed: {outcome}: {Why(outcome, to, d, timeout)}";
     }
+
+    /// <summary>A typed refusal's reason, in words, with what the sender can do about it.</summary>
+    private static string Why(string reason, string to, Delivery d, TimeSpan? timeout) => reason switch
+    {
+        InputOutcome.TimedOut => $"it was not at its prompt within {Describe(timeout ?? TimeSpan.Zero)} (last {d.State ?? "unknown"}); nothing was typed",
+        "exited" => "it exited first",
+        InputOutcome.DraftPresent => timeout is { } t
+            ? $"the user had an unsent line in it for the whole {Describe(t)}"
+            : "the user has an unsent line in it",
+        "held" => $"another client holds it ({d.HolderClientId}); --force {d.HolderClientId} to type anyway",
+        "user-held" => $"the user's window holds {to}; resend with force \"user\" to ask the user to allow it (they are asked " +
+                       "in the window, and have 60s to answer), or send it to the mailbox",
+        "user-declined" => "the user declined",
+        "user-no-answer" => "the user did not answer the Allow question in time",
+        "no-terminal" => "it has no terminal to type into; send it to the mailbox",
+        "busy" => $"it is busy ({d.State}); add when_ready to have it typed when it is next at its prompt, or send it to the mailbox",
+        _ => reason,
+    };
+
+    private static string Describe(TimeSpan t) =>
+        t.TotalHours >= 1 ? $"{t.TotalHours:0.#}h" : t.TotalMinutes >= 1 ? $"{t.TotalMinutes:0.#}m" : $"{t.TotalSeconds:0.#}s";
+
+    /// <summary>The <see cref="Delivery.Note"/> of a typed result with a reason.</summary>
+    private static string? RefusalNote(string to, string reason, Delivery d) => reason switch
+    {
+        InputOutcome.NotSubmitted => $"typed into {to}, but still in its input box after {d.EnterPresses} Enter presses: " +
+                                     "do not resend it; ask the user (or send one Enter) to submit it",
+        "queued" => null,
+        _ => $"not typed: {Why(reason, to, d, null)}",
+    };
+
+    /// <summary>The <see cref="Delivery.Note"/> of a held when-ready message.</summary>
+    internal static string QueuedNote(string to, TimeSpan timeout, bool asksUser) =>
+        $"queued: waiting for {to} to be at its prompt (up to {Describe(timeout)})" +
+        (asksUser
+            ? "; the user's window holds it, so the user will be asked to allow it then (not now)"
+            : "") +
+        "; the outcome comes as a message.typed event, and in your mailbox unless it is typed and submitted";
 
     /// <summary>The line typed into a terminal: <c>[from %3 lead | m12 re m9] text</c>.</summary>
     internal static string TypedLine(ProcessMailboxes.Message m, string sanitized)

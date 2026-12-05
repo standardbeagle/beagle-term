@@ -32,7 +32,7 @@ and similar) use `CollectionEditor`, which owns create, read, update and delete:
 | Server refusal | Shown next to Save. The editor stays open. Sensitive input (a secret value) is cleared. |
 | Delete | Asks in place, names the item, says what cannot be undone, and puts focus on **Keep**. A list that can restore an item deletes at once and offers **Undo** instead. |
 | Escape | Cancels the editor or the confirmation it is in, never the whole screen. |
-| Unsaved changes | Closing Settings, Escape, clicking the backdrop or switching page with typed changes asks first (`unsaved`). An untouched editor just closes. |
+| Unsaved changes | Closing Settings (× or Escape) or switching page with typed changes asks first (`unsaved`). An untouched editor just closes. A click on the backdrop does nothing: it never closes a screen that holds typed input. |
 | Search | Appears once a list is long enough to need it (6 items). |
 | Feedback | "Saved X" / "Deleted X" is announced on a polite live region, and focus returns to where the user was. |
 

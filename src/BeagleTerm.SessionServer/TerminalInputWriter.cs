@@ -55,13 +55,23 @@ namespace BeagleTerm.SessionServer;
 /// draft. A holder refusal that waiting cannot change is given at once.
 /// </para>
 /// <para>
-/// <b>Confirmed submit</b> (<see cref="InputPolicy.EnterRetries"/>): the line goes in, then its Enter on its
-/// own after <see cref="EnterGap"/> (an agent CLI reads a line and its Enter arriving as one burst as a
-/// paste, and the Enter lands in its box as a newline). After <see cref="SubmitCheck"/> the input box is
-/// read (<see cref="ManagedProcess.InputBoxText"/>): still holding the line, Enter is pressed again, up to
-/// the retries, then <c>not-submitted</c>; empty, or the agent's busy marker up, it was submitted; no box
-/// on screen to read, it is typed but unconfirmed, and no further Enter is pressed — an Enter into
-/// something the daemon cannot see may answer a question.
+/// <b>Confirmed submit</b> (<see cref="InputPolicy.EnterRetries"/>, every typed message): the line goes in, and
+/// its Enter goes in ON ITS OWN, never in the same write. An agent CLI (Claude Code's Ink input) reads a line
+/// and its Enter arriving as one burst as a paste, and the Enter lands in its box as a newline: measured
+/// against Claude Code, a single write stuck every time, two back-to-back writes merged and stuck, and the
+/// text then a lone CR 1-500 ms later submitted every time. So, as agnt's overlay does
+/// (<c>sendEntersUntilActivity</c>): after the line, the input box (<see cref="ManagedProcess.InputBoxText"/>)
+/// is polled every <see cref="EchoPoll"/> for up to <see cref="EchoWait"/> until it shows the line (its start,
+/// its last letters and digits, or a paste placeholder); then one Enter; then the box is read after
+/// <see cref="EnterSettle"/>, and again after each of <see cref="EnterRetryDelays"/>, pressing Enter again
+/// while it still holds the line, up to the retries (<c>not-submitted</c>, the text still typed). The line
+/// was submitted when the box, having shown it, no longer does, or when the agent's busy marker is up. A box
+/// that never showed it (an echo slower than the probe) proves nothing by being empty: silence is then the
+/// only signal, every retry is pressed unless the agent goes busy, and the result is unconfirmed. No box on
+/// screen at all — a shell, or an agent drawn without one — is typed but unconfirmed, and no further Enter
+/// is pressed: an Enter into something the daemon cannot see may answer a question. Each terminal takes one
+/// confirmed injection at a time (<see cref="InjectionLock"/>): two lines typed into one box at once would
+/// submit as one.
 /// </para>
 /// <para>
 /// Logging: a policy with a <see cref="InputPolicy.LogName"/> logs each outcome by process id and
@@ -72,10 +82,15 @@ internal sealed class TerminalInputWriter
 {
     /// <summary>How often a when-ready wait looks again with no change signalled (the activity tick's own pace).</summary>
     internal static readonly TimeSpan ReadyRecheck = TimeSpan.FromSeconds(1);
-    /// <summary>Between a confirmed-submit line and its Enter.</summary>
-    internal static readonly TimeSpan EnterGap = TimeSpan.FromMilliseconds(150);
-    /// <summary>After an Enter, before the input box is read to see whether it took.</summary>
-    internal static readonly TimeSpan SubmitCheck = TimeSpan.FromMilliseconds(1500);
+    /// <summary>How often the input box is read for the typed line's echo before its Enter.</summary>
+    internal static readonly TimeSpan EchoPoll = TimeSpan.FromMilliseconds(20);
+    /// <summary>The longest the Enter waits for the line's echo. At least one <see cref="EchoPoll"/> always passes first.</summary>
+    internal static readonly TimeSpan EchoWait = TimeSpan.FromMilliseconds(300);
+    /// <summary>After the first Enter, before the input box is read to see whether it took.</summary>
+    internal static readonly TimeSpan EnterSettle = TimeSpan.FromMilliseconds(1100);
+    /// <summary>After each further Enter, before the box is read again (agnt's 1.5 s / 2 s / 3 s).</summary>
+    internal static readonly TimeSpan[] EnterRetryDelays =
+        [TimeSpan.FromMilliseconds(1500), TimeSpan.FromMilliseconds(2000), TimeSpan.FromMilliseconds(3000)];
     /// <summary>Further Enters pressed while the input box still holds the line.</summary>
     internal const int DefaultEnterRetries = 3;
 
@@ -91,12 +106,13 @@ internal sealed class TerminalInputWriter
     /// <summary>Writes <paramref name="payload"/> into <paramref name="target"/> under <paramref name="policy"/>.</summary>
     /// <param name="caller">The request on whose behalf it is written; null for the daemon's own writes.</param>
     /// <param name="queued">
-    /// When-ready only: called once, with the activity state, when the write has to wait — the moment a
-    /// caller can say "queued" and stop waiting for the outcome.
+    /// When-ready only: called once, when the write has to wait — the moment a caller can say "queued" and
+    /// stop waiting for the outcome — with the activity state and whether the user will be asked to allow it
+    /// once the terminal is ready (<see cref="WhenReadyQueued.AsksUser"/>).
     /// </param>
     /// <exception cref="OperationCanceledException">The draft wait or the consent question was cancelled.</exception>
     public Task<InputOutcome> WriteAsync(ManagedProcess target, InputPayload payload, InputPolicy policy,
-        InputCaller? caller, CancellationToken ct, Action<string?>? queued = null) =>
+        InputCaller? caller, CancellationToken ct, Action<WhenReadyQueued>? queued = null) =>
         WriteAsync(target, () => payload, payload.Submits, payload.IsTurnStart, policy, caller, ct, queued);
 
     /// <summary>
@@ -112,7 +128,7 @@ internal sealed class TerminalInputWriter
     public static InputOutcome? Precheck(ManagedProcess target, InputPolicy policy) => Gate(target, policy, out _);
 
     private async Task<InputOutcome> WriteAsync(ManagedProcess target, Func<InputPayload?> payload, bool submits,
-        bool turnStart, InputPolicy policy, InputCaller? caller, CancellationToken ct, Action<string?>? queued)
+        bool turnStart, InputPolicy policy, InputCaller? caller, CancellationToken ct, Action<WhenReadyQueued>? queued)
     {
         var outcome = policy.ReadyWait is { } readyWait
             ? await WhenReadyAsync(target, payload, submits, turnStart, policy, readyWait, caller, queued, ct).ConfigureAwait(false)
@@ -131,7 +147,7 @@ internal sealed class TerminalInputWriter
     /// then runs every guard as usual. Refusals waiting cannot change are given at once.
     /// </summary>
     private async Task<InputOutcome> WhenReadyAsync(ManagedProcess target, Func<InputPayload?> makePayload, bool submits,
-        bool turnStart, InputPolicy policy, TimeSpan readyWait, InputCaller? caller, Action<string?>? queued, CancellationToken ct)
+        bool turnStart, InputPolicy policy, TimeSpan readyWait, InputCaller? caller, Action<WhenReadyQueued>? queued, CancellationToken ct)
     {
         var start = Time.GetTimestamp();
         var deadline = Time.GetUtcNow() + readyWait;
@@ -164,7 +180,10 @@ internal sealed class TerminalInputWriter
             if (!announced)
             {
                 announced = true;
-                try { queued?.Invoke(state); }
+                // The consent question is put when the line is about to go in, never now: say so, or the
+                // user waits for a question that cannot appear until the terminal is ready.
+                var asksUser = policy.CheckOwnership && caller is { } who && WouldAskUser(target, who);
+                try { queued?.Invoke(new WhenReadyQueued(state, asksUser)); }
                 catch (Exception ex) { ServerLog.Log($"input.whenReady: queued callback failed: {ex.GetType().Name}"); }
             }
             var left = deadline - Time.GetUtcNow();
@@ -190,6 +209,17 @@ internal sealed class TerminalInputWriter
     /// a sender whose process has gone is related to nothing. <paramref name="ask"/>: put the consent
     /// question to the user when the caller forced "user"; false only reports what would refuse anyway.
     /// </summary>
+    /// <summary>Whether the holder rule would put the consent question to the user for <paramref name="c"/> now.</summary>
+    private bool WouldAskUser(ManagedProcess target, InputCaller c)
+    {
+        var holder = target.AttachedClientId;
+        if (string.IsNullOrEmpty(holder) || holder == c.Client.Id) return false;
+        var callerPid = c.CallerProcessId is { } pid && ProcessTokens.IsIssued(pid) ? pid : null;
+        if (_processes.IsRelated(callerPid, target.Id)) return false;
+        return OwnershipGuard.IsUserHeld(holder, c.Client)
+               && (c.Forced.Contains(OwnershipGuard.ForceUser) || c.Forced.Contains(holder));
+    }
+
     private async Task<InputOutcome?> OwnershipAsync(ManagedProcess target, InputCaller c, string? state, bool ask, CancellationToken ct)
     {
         var holder = target.AttachedClientId;
@@ -262,58 +292,136 @@ internal sealed class TerminalInputWriter
             InputOutcome.Refused(reason, state) with { Draft = draft, Fault = ex };
     }
 
+    /// <summary>One confirmed injection per terminal at a time (see the class remarks).</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ManagedProcess, SemaphoreSlim> InjectionLocks = new();
+
+    /// <summary>The lock a terminal's confirmed injections take. Test seam.</summary>
+    internal static SemaphoreSlim InjectionLock(ManagedProcess target) => InjectionLocks.GetValue(target, _ => new SemaphoreSlim(1, 1));
+
     /// <summary>
-    /// The line, its Enter on its own, then the input box read until the line has left it (see the class
-    /// remarks). Write failures propagate to the caller's catch.
+    /// The line, its Enter on its own once the box shows it, then the input box read until the line has left
+    /// it (see the class remarks). Write failures propagate to the caller's catch. Once the line is written
+    /// the outcome is always <see cref="InputOutcome.Written"/>: nothing after this point may report it untyped.
     /// </summary>
     private async Task<InputOutcome> TypeAndConfirmAsync(ManagedProcess target, string line, InputPolicy policy,
         string? state, DraftWaitResult draft, CancellationToken ct)
     {
-        target.WriteInput(Convert.ToBase64String(Encoding.UTF8.GetBytes(line)), policy.FromUser);
-        await Task.Delay(EnterGap, Time, ct).ConfigureAwait(false);
+        var gate = InjectionLock(target);
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            target.WriteInput(Convert.ToBase64String(Encoding.UTF8.GetBytes(line)), policy.FromUser);
+            var written = new InputOutcome(true, State: state, Draft: draft);
+            // From here the text is in the terminal. A cancellation, or an Enter that cannot be written (the
+            // program exited under it), must not turn that into "not typed": the sender would type it again.
+            try { return await ConfirmAsync(target, line, policy, written, ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or IOException
+                                           or ObjectDisposedException or InputDeliveryUncertainException)
+            {
+                return written with { Detail = "enter: " + ex.GetType().Name };
+            }
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<InputOutcome> ConfirmAsync(ManagedProcess target, string line, InputPolicy policy,
+        InputOutcome written, CancellationToken ct)
+    {
+        // The echo: never an Enter in the same burst as the line, and not before the box shows it if it will.
+        var shown = false;
+        var box = (string?)null;
+        for (var waited = TimeSpan.Zero; ;)
+        {
+            await Task.Delay(EchoPoll, Time, ct).ConfigureAwait(false);
+            waited += EchoPoll;
+            box = target.InputBoxText();
+            if (box is not null && HoldsLine(box, line)) { shown = true; break; }
+            if (box is null || waited >= EchoWait) break;
+        }
+        // Nothing to read on this terminal (not an agent, or no box): one Enter, and nothing to confirm.
+        if (box is null && target.DetectedAgent is null)
+        {
+            target.WriteInput(Enter, policy.FromUser);
+            return written with { EnterPresses = 1 };
+        }
+
         var presses = 0;
         while (true)
         {
             target.WriteInput(Enter, policy.FromUser);
             presses++;
-            await Task.Delay(SubmitCheck, Time, ct).ConfigureAwait(false);
+            var wait = presses == 1 ? EnterSettle : EnterRetryDelays[Math.Min(presses - 2, EnterRetryDelays.Length - 1)];
+            await Task.Delay(wait, Time, ct).ConfigureAwait(false);
             var verdict = target.CurrentActivity(DateTime.UtcNow);
-            var check = verdict is null ? SubmitCheckResult.Unknown : JudgeSubmit(target.InputBoxText(), verdict.Busy, line);
-            var written = new InputOutcome(true, State: state, Draft: draft) { EnterPresses = presses };
+            var check = verdict is null ? SubmitCheckResult.Unknown : JudgeSubmit(target.InputBoxText(), verdict.Busy, line, shown);
+            var now = written with { EnterPresses = presses };
             switch (check)
             {
-                case SubmitCheckResult.Submitted: return written with { Submitted = true };
-                case SubmitCheckResult.Unknown: return written;
+                case SubmitCheckResult.Submitted: return now with { Submitted = true };
+                case SubmitCheckResult.Unknown: return now;
             }
-            // Still in the box. Another Enter — unless the retries are spent, or the user has started
-            // typing beside it, whose line an Enter would send.
+            // Still in the box, or nothing proves it left. Another Enter — unless the retries are spent, or the
+            // user has started typing beside it, whose line an Enter would send.
             if (presses > policy.EnterRetries || target.Draft.Length > 0)
-                return written with { Submitted = false, Reason = InputOutcome.NotSubmitted };
+                return check == SubmitCheckResult.Silent
+                    ? now
+                    : now with { Submitted = false, Reason = InputOutcome.NotSubmitted };
         }
     }
 
-    internal enum SubmitCheckResult { Submitted, NotYet, Unknown }
+    /// <summary>Not yet / submitted / no box to read / a box that never showed the line, so its emptiness proves nothing.</summary>
+    internal enum SubmitCheckResult { Submitted, NotYet, Unknown, Silent }
 
     /// <summary>How much of the line, whitespace removed, the box must still show to hold it (a box wraps and scrolls).</summary>
     internal const int SubmitHeadChars = 32;
 
+    /// <summary>How many of the line's last letters and digits stand for its end (agnt's <c>inputTailRunes</c>).</summary>
+    internal const int SubmitTailChars = 12;
+
     /// <summary>
     /// Whether an Enter submitted <paramref name="line"/>: the agent's input box (<paramref name="box"/>, null
-    /// when none is on screen) still showing the line's start — or a paste placeholder standing in for it — is
-    /// not yet; a box without it is submitted; with no box, the agent's own busy marker is proof, and anything
-    /// else is unknown.
+    /// when none is on screen) still showing the line — or a paste placeholder standing in for it — is not yet;
+    /// a box without it is submitted when the box showed it before the Enter (<paramref name="shown"/>), and
+    /// proves nothing when it never did (<see cref="SubmitCheckResult.Silent"/>); the agent's own busy marker is
+    /// proof either way; with no box and no marker, unknown.
     /// </summary>
-    internal static SubmitCheckResult JudgeSubmit(string? box, bool busyMarker, string line)
+    internal static SubmitCheckResult JudgeSubmit(string? box, bool busyMarker, string line, bool shown = true)
     {
-        if (box is null) return busyMarker ? SubmitCheckResult.Submitted : SubmitCheckResult.Unknown;
+        if (box is not null && HoldsLine(box, line)) return SubmitCheckResult.NotYet;
+        if (busyMarker) return SubmitCheckResult.Submitted;
+        if (box is null) return SubmitCheckResult.Unknown;
+        return shown ? SubmitCheckResult.Submitted : SubmitCheckResult.Silent;
+    }
+
+    /// <summary>The box shows the line: its start or its last letters and digits (a long line wraps and scrolls), or a paste placeholder.</summary>
+    internal static bool HoldsLine(string box, string line)
+    {
+        if (box.Contains("[Pasted text", StringComparison.OrdinalIgnoreCase)) return true;
+        var squashed = Squash(box);
         var head = Squash(line);
         if (head.Length > SubmitHeadChars) head = head[..SubmitHeadChars];
-        var held = (head.Length > 0 && Squash(box).Contains(head, StringComparison.Ordinal))
-                   || box.Contains("[Pasted text", StringComparison.OrdinalIgnoreCase);
-        return held ? SubmitCheckResult.NotYet : SubmitCheckResult.Submitted;
+        if (head.Length > 0 && squashed.Contains(head, StringComparison.Ordinal)) return true;
+        var tail = Alnum(line);
+        if (tail.Length > SubmitTailChars) tail = tail[^SubmitTailChars..];
+        return tail.Length >= 4 && Alnum(box).Contains(tail, StringComparison.Ordinal);
 
         static string Squash(string s) => string.Concat(s.Where(ch => !char.IsWhiteSpace(ch)));
+        static string Alnum(string s) => string.Concat(s.Where(char.IsLetterOrDigit));
     }
+
+    /// <summary>
+    /// Whether <paramref name="verdict"/> is a program waiting at its prompt for typed input — the activity
+    /// model's own reading, not a second heuristic: idle, needs-input, or working ONLY in the background
+    /// (<see cref="ActivityClassifier.Verdict.InBackground"/>: the turn is over and the agent's busy marker is
+    /// down, but work it started — a subagent, a shell, a monitor — is still running and will wake it). The
+    /// last is "working" to the user (nothing is owed by them yet), but the prompt itself is idle at its input
+    /// box and takes a line exactly as an idle one does: Claude Code queues it as the next prompt. Refusing it
+    /// held a when-ready message for the whole of a long background run.
+    /// </summary>
+    internal static bool AtPrompt(ActivityClassifier.Verdict verdict, bool needsInputCounts) =>
+        verdict.State == ActivityClassifier.Idle
+        || (needsInputCounts && verdict.State == ActivityClassifier.NeedsInput)
+        || (verdict is { State: ActivityClassifier.Working, InBackground: true, Busy: false });
 
     /// <summary>The terminal, activity and agent-prompt checks. Null when the write may go ahead.</summary>
     private static InputOutcome? Gate(ManagedProcess target, InputPolicy policy, out string? state)
@@ -339,7 +447,7 @@ internal sealed class TerminalInputWriter
         var allowed = policy.Activity switch
         {
             ActivityGate.IdleOnly => state == ActivityClassifier.Idle,
-            ActivityGate.IdleOrNeedsInput => state is ActivityClassifier.Idle or ActivityClassifier.NeedsInput,
+            ActivityGate.IdleOrNeedsInput => AtPrompt(verdict, needsInputCounts: true),
             _ => true,
         };
         return allowed ? null : InputOutcome.Refused(InputOutcome.Busy, state);
@@ -368,7 +476,10 @@ internal enum ActivityGate
     Unchecked,
     /// <summary>Read (an exited process refuses), any state allowed: a typed send with <c>interrupt</c>.</summary>
     Any,
-    /// <summary>Idle or waiting on input: a typed message.</summary>
+    /// <summary>
+    /// At its prompt: idle, waiting on input, or working only in the background with its turn over
+    /// (<see cref="TerminalInputWriter.AtPrompt"/>): a typed message.
+    /// </summary>
     IdleOrNeedsInput,
     /// <summary>Idle only — never needs-input, where Enter would answer the highlighted choice.</summary>
     IdleOnly,
@@ -434,15 +545,18 @@ internal sealed record InputPolicy(
     /// <summary><c>process.input</c> from anyone else (send-keys, term send): an Enter waits for the user's line.</summary>
     public static readonly InputPolicy AgentKeys = new(false, ActivityGate.Unchecked, false, true, DraftRule.WaitIfSubmits);
 
-    /// <summary>A typed <c>msg.send</c>: idle or needs-input (any state with <paramref name="interrupt"/>).</summary>
+    /// <summary>A typed <c>msg.send</c>: at its prompt (any state with <paramref name="interrupt"/>), its Enter sent on its own and confirmed.</summary>
     public static InputPolicy TypedMessage(bool interrupt) =>
-        new(true, interrupt ? ActivityGate.Any : ActivityGate.IdleOrNeedsInput, false, true, DraftRule.WaitThenType);
+        new(true, interrupt ? ActivityGate.Any : ActivityGate.IdleOrNeedsInput, false, true, DraftRule.WaitThenType,
+            EnterRetries: TerminalInputWriter.DefaultEnterRetries);
 
     /// <summary>A typed note from BeagleTerm itself, on the user's behalf: idle only, no holder check.</summary>
-    public static readonly InputPolicy DaemonNote = new(true, ActivityGate.IdleOnly, false, false, DraftRule.WaitThenType, LogName: "input.daemonNote");
+    public static readonly InputPolicy DaemonNote = new(true, ActivityGate.IdleOnly, false, false, DraftRule.WaitThenType, LogName: "input.daemonNote",
+        EnterRetries: TerminalInputWriter.DefaultEnterRetries);
 
     /// <summary>The idle mailbox ping: an idle agent at its prompt, never over the user's unsent text.</summary>
-    public static readonly InputPolicy MailboxPing = new(true, ActivityGate.IdleOnly, true, false, DraftRule.WaitThenSkip);
+    public static readonly InputPolicy MailboxPing = new(true, ActivityGate.IdleOnly, true, false, DraftRule.WaitThenSkip,
+        EnterRetries: TerminalInputWriter.DefaultEnterRetries);
 }
 
 /// <summary>What is written: raw base64 bytes, or one line made safe here.</summary>
@@ -470,6 +584,9 @@ internal sealed record InputPayload(string Base64, bool Submits, bool IsTurnStar
         catch (FormatException) { return false; }
     }
 }
+
+/// <summary>A when-ready write that has to wait: the activity state it waits in, and whether the user will be asked once it is ready.</summary>
+internal readonly record struct WhenReadyQueued(string? State, bool AsksUser);
 
 /// <summary>The request a write is made for: who asks, what they forced, and what a consent question shows.</summary>
 internal sealed record InputCaller(ServerClient Client, JsonRpcRequest Request, string? CallerProcessId,

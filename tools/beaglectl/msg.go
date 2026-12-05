@@ -79,6 +79,12 @@ type msgDelivery struct {
 	EnterPresses int   `json:"enterPresses,omitempty"`
 	Submitted    *bool `json:"submitted,omitempty"`
 	WaitedMs     int64 `json:"waitedMs,omitempty"`
+	// Typed mode: the text reached the terminal (true even when its Enter did not take).
+	Typed *bool `json:"typed,omitempty"`
+	// Queued: the user's window holds the target, and the user is asked to allow it once it is ready.
+	AsksUser bool `json:"asksUser,omitempty"`
+	// The daemon's own words for a refusal or a hold, with what the sender can do.
+	Note string `json:"note,omitempty"`
 }
 
 // accepted is a delivery that needs nothing more from the sender: delivered, or queued to be typed when ready.
@@ -253,8 +259,12 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 			continue
 		}
 		if d.Queued {
-			fmt.Fprintf(out, "%s -> %s queued: typed when it is idle or waiting on input (up to %s)\n",
-				r.MessageID, d.Address, time.Duration(d.TimeoutMs)*time.Millisecond)
+			asks := ""
+			if d.AsksUser {
+				asks = "; the user's window holds it, so the user will be asked to allow it then (not now)"
+			}
+			fmt.Fprintf(out, "%s -> %s queued: typed when it is idle or waiting on input (up to %s)%s\n",
+				r.MessageID, d.Address, time.Duration(d.TimeoutMs)*time.Millisecond, asks)
 			continue
 		}
 		ok = false
@@ -275,20 +285,22 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 		case "held":
 			detail = "held by client " + d.HolderClientID + "; to type into it anyway: --force " + d.HolderClientID
 		case "user-held":
-			detail = "the user's window holds it; ask the user (force \"user\" asks them in the window)"
+			detail = "the user's window holds it; resend with force \"user\" to ask the user to allow it in the window, or use the mailbox"
 		}
 		fmt.Fprintf(errOut, "%s -> %s refused: %s%s\n", r.MessageID, d.Address, detail, draftNote(d))
 	}
 	return ok
 }
 
-// submitNote says how a --when-ready message's Enter went.
+// submitNote says how a typed message's Enter went.
 func submitNote(d msgDelivery) string {
 	switch {
 	case d.EnterPresses == 0:
 		return ""
 	case d.Submitted == nil:
 		return " [submitted unconfirmed: no input box to read]"
+	case !*d.Submitted:
+		return fmt.Sprintf(" [typed, but NOT submitted: still in its input box after %d Enter presses; do not resend it, ask the user to press Enter]", d.EnterPresses)
 	case d.EnterPresses > 1:
 		return fmt.Sprintf(" [submitted after %d Enter presses]", d.EnterPresses)
 	}
