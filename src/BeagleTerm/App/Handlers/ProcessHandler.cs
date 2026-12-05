@@ -100,6 +100,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:preview", HandleProcessPreviewAsync);
         register("process:resolve-path", HandleResolvePathAsync);
         register("process:settle-outcome", HandleSettleOutcomeAsync);
+        register("process:press-badge", HandlePressBadgeAsync);
     }
 
     /// <summary>
@@ -712,6 +713,51 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId });
+    }
+
+    /// <summary>Longest badge key relayed; the daemon holds the real rule (<c>ProcessBadges</c>).</summary>
+    private const int MaxBadgeKeyChars = 64;
+
+    /// <summary>
+    /// The user clicked one of a terminal's status badges. Relayed to the daemon that holds the terminal,
+    /// as the window (<c>window: true</c>) — only a window may press a badge — and the daemon delivers it
+    /// to the terminal as a <c>process.badgeClicked</c> event. The daemon's refusal reason passes through.
+    /// </summary>
+    private async Task HandlePressBadgeAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:press-badge", ids);
+        var processId = ProcessIdOf(payload);
+        var key = payload.TryGetProperty("key", out var k) && k.ValueKind == JsonValueKind.String
+            && k.GetString() is { Length: > 0 and <= MaxBadgeKeyChars } s ? s : null;
+        if (processId is null || key is null)
+        {
+            scope.Error("Missing 'processId' or 'key'", "bad-request");
+            return;
+        }
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.pressBadge",
+            new Dictionary<string, object?> { ["processId"] = processId, ["key"] = key, ["window"] = true }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            var refusal = reply.Refusal!;
+            if (refusal.Code == -32601)
+            {
+                scope.Error("This host does not support badges yet", "unsupported");
+                return;
+            }
+            var reason = refusal.Data is { ValueKind: JsonValueKind.Object } data
+                && data.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String
+                && r.GetString() is { Length: > 0 and <= 32 } why ? why : null;
+            scope.Error(refusal.Message ?? "process.pressBadge failed", reason);
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId, ["key"] = key, ["delivered"] = true,
+        });
     }
 
     private static Dictionary<string, object?> Fields(params (string Name, object? Value)[] fields)

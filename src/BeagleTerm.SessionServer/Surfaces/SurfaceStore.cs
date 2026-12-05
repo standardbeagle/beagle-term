@@ -16,6 +16,9 @@ internal sealed record SurfaceEmitter(string ProcessId, string Name, string? Pan
 /// <summary>
 /// One surface: something a program asked BeagleTerm to show beside its terminal or chat.
 /// Immutable; an update replaces the record and bumps <see cref="Seq"/>.
+/// <para><see cref="Published"/>: a published widget (<see cref="PublishedWidget"/>) — its data was
+/// validated and rebuilt by the daemon, only a republish changes it, and it outlives its owner as an
+/// ended record the way a pin does.</para>
 /// </summary>
 internal sealed record SurfaceRecord(
     string Id,
@@ -31,7 +34,8 @@ internal sealed record SurfaceRecord(
     long Seq,
     DateTime UpdatedAt,
     int Bytes,
-    SurfaceReview? Review = null)
+    SurfaceReview? Review = null,
+    bool Published = false)
 {
     public string Key => SurfaceStore.KeyOf(OwnerProcessId, Id);
 }
@@ -67,7 +71,7 @@ internal sealed record SurfaceEvent(
 /// In memory and bounded, the way <see cref="ProcessMailboxes"/> is: every limit is checked before
 /// anything is stored, and a post over a limit is REFUSED with a reason — the emitter learns its
 /// surface did not land rather than an older one silently vanishing. A surface lives as long as its
-/// owner process, except a pinned one, which outlives it as a closed, read-only record until the
+/// owner process, except a pinned one or a published widget, which outlives it as a closed, read-only record until the
 /// user dismisses it (<see cref="OwnerGone"/>). A daemon restart takes every surface with it, but it
 /// also takes every owner; the GUI keeps its own copy of what it pinned.
 /// </para>
@@ -82,6 +86,8 @@ internal sealed record SurfaceEvent(
 internal sealed class SurfaceStore
 {
     internal const int MaxPayloadBytes = 64 * 1024;
+    /// <summary>A published widget's cap: a typed table of up to 500 rows is bigger than a note.</summary>
+    internal const int MaxPublishedBytes = 256 * 1024;
     internal const int MaxFrameBytes = 512 * 1024;
     internal const int MaxPerOwner = 32;
     internal const long MaxTotalBytes = 8L * 1024 * 1024;
@@ -141,7 +147,7 @@ internal sealed class SurfaceStore
     /// </summary>
     public (PutResult Result, SurfaceRecord Stored) PutAndGet(SurfaceRecord record, bool byUser = false)
     {
-        var limit = record.Kind == "frame" ? MaxFrameBytes : MaxPayloadBytes;
+        var limit = record.Kind == "frame" ? MaxFrameBytes : record.Published ? MaxPublishedBytes : MaxPayloadBytes;
         if (record.Bytes > limit) return (PutResult.TooLarge, record);
         List<SurfaceRecord> expired = [];
         PutResult result;
@@ -294,8 +300,8 @@ internal sealed class SurfaceStore
     }
 
     /// <summary>
-    /// The owner process has exited. Its unpinned surfaces go; pinned ones stay as closed,
-    /// read-only records. Its queued events go too, and a waiter is woken so it returns rather than
+    /// The owner process has exited. Its unpinned surfaces go; pinned ones and published widgets stay
+    /// as closed, read-only records (bounded as every ended record is: <see cref="MaxEnded"/>, <see cref="EndedTtl"/>). Its queued events go too, and a waiter is woken so it returns rather than
     /// sleeping out its timeout.
     /// </summary>
     public void OwnerGone(string ownerProcessId)
@@ -310,7 +316,7 @@ internal sealed class SurfaceStore
             wake = owner.Arrived;
             foreach (var r in owner.Surfaces.Values.ToList())
             {
-                if (r.Placement == "pinned")
+                if (r.Placement == "pinned" || r.Published)
                 {
                     // Nothing is waiting on an ended record: the handler archived a pending review first.
                     var c = r with { State = "closed", Actions = [], Seq = NextSeq(), UpdatedAt = _now(), Review = null };

@@ -205,3 +205,22 @@ describe('a desktop row is a tree item (spec §5.3)', () => {
     expect(onActivate).not.toHaveBeenCalled();
   });
 });
+
+describe('a desktop row shows its terminals\' status badges', () => {
+  const badges = [{ key: 'proxy', value: ':3000', action: 'open', processId: 'dp-1' }, { key: 'errors', value: '2', processId: 'dp-1' }];
+
+  it('renders them under the name, inert inside the treeitem, named in its label, and raises no attention', async () => {
+    const row = await rowFor({ badges });
+    const chips = [...row.querySelectorAll<HTMLElement>('[data-testid="activity-badge"]')];
+    expect(chips.map((c) => c.textContent)).toEqual(['proxy=:3000', 'errors=2']);
+    expect(row.querySelector('[data-testid="activity-badges"] button')).toBeNull();
+    expect(row.getAttribute('aria-label')).toContain('proxy=:3000');
+    expect(row.classList.contains('needs-input')).toBe(false);
+    expect(orb(row)).toBeNull();
+  });
+
+  it('shows none when collapsed', async () => {
+    const row = await rowFor({ badges, collapsed: true });
+    expect(row.querySelector('[data-testid="activity-badges"]')).toBeNull();
+  });
+});

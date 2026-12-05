@@ -194,7 +194,7 @@ internal static class DispatchOrdering
         }
 
         // Daemon-level. auth is ordered pre-auth by KeyFor itself; once authenticated it is a no-op.
-        Add(Unordered, "health", "auth", "server.shutdown");
+        Add(Unordered, "health", "auth", "server.shutdown", ServerCapabilities.Method);
 
         // Session managers (SmRpcHandler, SmRuntimeRpcHandler, PsRpcHandler).
         Add(Connect, "sm.connect");
@@ -248,6 +248,8 @@ internal static class DispatchOrdering
         Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel", "operation.subscribe",
             // Stateless label on a process: must not queue behind that process's own input chain.
             "process.reportActivity", "process.listActivity", "process.preview", "process.settleOutcome",
+            // The user pressed a badge: an event on the bus, nothing of the process's stream.
+            "process.pressBadge",
             // A watch is a registration: its lines go out through the watcher's own writer task, so it
             // must never sit on the process's chain (an input or attach queued there would wait on it).
             "process.watch", "process.unwatch",
@@ -286,7 +288,7 @@ internal static class DispatchOrdering
         Add((r, _) => Scoped("msg-from", r.GetStringParam("from")), "msg.send");
         // An emitter's posts apply in order; a wait never holds anything up.
         Add((r, _) => Scoped("surface-owner", r.GetStringParam("as") ?? r.GetStringParam("ownerProcessId")),
-            "surface.post", "surface.update", "surface.close");
+            "surface.post", "surface.publish", "surface.update", "surface.close");
         // check.*: reads and reports against the check store, which locks for itself; no stream to order.
         Add(Unordered, "check.list", "check.get", "check.report");
         Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.archiveList", "surface.archiveGet");

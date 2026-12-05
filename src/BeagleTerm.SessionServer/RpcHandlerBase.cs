@@ -32,6 +32,19 @@ internal abstract class RpcHandlerBase : IRpcHandler
     /// <summary>Every method this handler serves (the dispatch-ordering coverage test reads it).</summary>
     internal IEnumerable<string> RegisteredMethods => _methods.Keys;
 
+    private readonly HashSet<string> _features = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Declares an option-level feature of a method this handler serves (<c>msg.send.whenReady</c>):
+    /// something a client cannot learn from the method's name alone. Declared next to the
+    /// <see cref="Register"/> call of the method that implements it, so the daemon's
+    /// <c>server.capabilities</c> answer is what the code does, never a list kept beside it.
+    /// </summary>
+    protected void Feature(string name) => _features.Add(name);
+
+    /// <summary>The features this handler declared (<see cref="Feature"/>).</summary>
+    internal IEnumerable<string> RegisteredFeatures => _features;
+
     /// <inheritdoc />
     public async Task HandleAsync(string method, ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)

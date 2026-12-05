@@ -1,6 +1,6 @@
 ---
 name: beagleterm-operations
-description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), read build/test/lint results with file:line diagnostics and failed tests instead of scraping a screen (beaglectl check list|get|report, checks_get and check_report MCP tools), report or watch activity states - needs-input, working, idle - for terminals and agents, and watch the daemon's event stream (beaglectl events watch|query|emit, events_watch and events_emit MCP tools) instead of polling. Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them or on whatever happens next across terminals, and when an agent's state should show in BeagleTerm's dock.
+description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), read build/test/lint results with file:line diagnostics and failed tests instead of scraping a screen (beaglectl check list|get|report, checks_get and check_report MCP tools), report or watch activity states - needs-input, working, idle - and clickable status badges (key=value on the dock card and desktop row; activity_report MCP tool) for terminals and agents, and watch the daemon's event stream (beaglectl events watch|query|emit, events_watch and events_emit MCP tools) instead of polling. Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them or on whatever happens next across terminals, and when an agent's state should show in BeagleTerm's dock.
 ---
 
 # Operations and activity
@@ -131,6 +131,28 @@ wake it. This plugin's Stop and SubagentStop hooks report that work for Claude C
 (`beaglectl activity hook stop|subagent-stop`, reading the hook's JSON on stdin); `term wait --until
 idle` therefore waits for the background work too.
 
+### Status badges
+
+A terminal can show up to four short `key=value` badges on its dock card and its desktop's row in
+the rail (ellipsized, full text on hover), so a tool needs no status row of its own:
+
+    beaglectl activity report --badge proxy=:3000 --badge-action proxy=open-proxy --badge errors=2
+    beaglectl activity report --clear-badge errors          # remove one; --clear-badges removes all
+    beaglectl events watch --select process:$BEAGLE_PROCESS_ID --type process.badgeClicked --json
+
+A badge is your terminal's own: the daemon checks your terminal's token, so no other terminal can set
+or clear it. It is cleaned and bounded: a key is a letter then letters, digits, `_ . -`, up to 24;
+a value is up to 48 characters, without control characters or markup. Badges go when the terminal
+exits. Setting a key again replaces the badge in place. Clears are applied before sets, so
+`--clear-badges --badge a=1` replaces the whole set. A badge with `--badge-action key=<id>` is
+clickable, and only the user's window can press it. Each click arrives as one `process.badgeClicked`
+event about your terminal, with `data: {key, action, value}`. Wait for it with `events watch` as
+above, or with the MCP tool `events_watch`. A badge never asks for attention. If you need the user,
+report `--state needs-input`.
+
+MCP: `activity_report` takes `state`, `evidence`, `status`, `badges` (`[{key, value, action?}]`),
+`clear_badges` (keys) and `clear_all_badges`, about the terminal the MCP server runs in.
+
 `beaglectl hooks install claude|codex|gemini [--project] [--dry-run]` merges ready-made hooks
 into that CLI's settings so its state is reported automatically (it backs up the file first;
 `hooks print` shows them).
@@ -138,7 +160,7 @@ into that CLI's settings so its state is reported automatically (it backs up the
 ## Events: wait for whatever happens next
 
 Each daemon reports what happens on its host as events: `process.started`, `process.state`
-(needs-input / working / idle), `process.turnEnded`, `process.notify`, `process.exited`,
+(needs-input / working / idle), `process.turnEnded`, `process.notify`, `process.badgeClicked`, `process.exited`,
 `message.received`, `message.typed` (a `--when-ready` typed message's outcome), `operation.finished`, `desktop.changed`, `pane.opened`, `pane.closed`, and
 `custom`. They are facts about terminals, never their output (use `term read` for a screen).
 

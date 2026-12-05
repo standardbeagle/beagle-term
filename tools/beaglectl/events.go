@@ -28,7 +28,7 @@ const eventsUsage = `beaglectl events — what happens on this host's daemon, as
         own terminal when run inside one.
 
   Selectors (any may match): *  process:<id>  pane:%N  sm:<sessionManagerId>  desktop:<id>
-  Types (any may match): process.started process.state process.turnEnded process.notify process.exited
+  Types (any may match): process.started process.state process.turnEnded process.notify process.badgeClicked process.exited
         message.received message.typed operation.finished desktop.changed pane.opened pane.closed
         check.started check.updated check.finished custom,
         a prefix like process.*, or *

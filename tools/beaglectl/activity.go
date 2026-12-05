@@ -13,7 +13,8 @@ import (
 //
 //	list   [--needs-input] [--host URI]   every live process on the daemon with what it is doing
 //	report [--state S] [--evidence T] [--status T] [--progress N] [--notify T [--notify-title T]] [--process ID]
-//	                                      an agent's own hook saying what it is doing
+//	       [--badge KEY=VALUE]... [--badge-action KEY=ACTION]... [--clear-badge KEY]... [--clear-badges]
+//	                                      an agent's own hook saying what it is doing, and its status badges
 //	hook stop|subagent-stop               Claude Code's Stop / SubagentStop hook: reads the hook's JSON on
 //	                                      stdin and reports the background work still running behind the
 //	                                      turn, so a turn paused on its own work is not called finished
@@ -22,7 +23,7 @@ import (
 // id in BEAGLE_PROCESS_ID, so a hook needs no arguments beyond the state.
 func cmdActivity(args []string) {
 	if len(args) == 0 {
-		fatal("activity requires a subcommand\nUsage: beaglectl activity list [--needs-input] [--host URI] | report --state needs-input|working|idle [--evidence TEXT] [--process ID]")
+		fatal("activity requires a subcommand\nUsage: beaglectl activity list [--needs-input] [--host URI] | report --state needs-input|working|idle [--evidence TEXT] [--badge KEY=VALUE [--badge-action KEY=ACTION]] [--clear-badge KEY | --clear-badges] [--process ID]")
 	}
 	sub, rest := args[0], args[1:]
 	if sub == "hook" {
@@ -49,8 +50,12 @@ func cmdActivity(args []string) {
 		progress := flagValue(remaining, "--progress")
 		notifyTitle := flagValue(remaining, "--notify-title")
 		notifyBody := flagValue(remaining, "--notify")
-		if state == "" && status == "" && progress == "" && notifyTitle == "" && notifyBody == "" {
-			fatal("activity report needs something to say: --state needs-input|working|idle, --status TEXT, --progress 0-100|clear|indeterminate, or --notify TEXT [--notify-title T]")
+		badges, clearBadges, berr := badgeParams(remaining)
+		if berr != nil {
+			fatal(berr.Error())
+		}
+		if state == "" && status == "" && progress == "" && notifyTitle == "" && notifyBody == "" && badges == nil && clearBadges == nil {
+			fatal("activity report needs something to say: --state needs-input|working|idle, --status TEXT, --progress 0-100|clear|indeterminate, --notify TEXT [--notify-title T], --badge KEY=VALUE, --clear-badge KEY or --clear-badges")
 		}
 		if process == "" {
 			fatal("activity report needs a process: pass --process, or run it inside a terminal BeagleTerm started (BEAGLE_PROCESS_ID)")
@@ -79,6 +84,12 @@ func cmdActivity(args []string) {
 		}
 		if notifyTitle != "" || notifyBody != "" {
 			params["notify"] = map[string]any{"title": notifyTitle, "body": notifyBody}
+		}
+		if badges != nil {
+			params["badges"] = badges
+		}
+		if clearBadges != nil {
+			params["clearBadges"] = clearBadges
 		}
 		parent := os.Getenv(reportToEnv)
 		runActivityCall(host, func(c *Client) (json.RawMessage, error) {
@@ -110,6 +121,75 @@ func runActivityCall(host string, call func(*Client) (json.RawMessage, error), p
 		fatal(err.Error())
 	}
 	outputJSON(result, pretty)
+}
+
+// flagValues reads every `--name value` / `--name=value`, in order; nil when absent.
+func flagValues(args []string, name string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == name && i+1 < len(args) {
+			out = append(out, args[i+1])
+			i++
+		} else if strings.HasPrefix(a, name+"=") {
+			out = append(out, strings.TrimPrefix(a, name+"="))
+		}
+	}
+	return out
+}
+
+// splitBadge splits KEY=VALUE at the first '='. The key must be non-empty; the daemon owns the rest
+// of the rules (ProcessBadges: identifier keys, bounded and sanitized values, four per terminal).
+func splitBadge(flag, kv string) (string, string, error) {
+	k, v, ok := strings.Cut(kv, "=")
+	if !ok || k == "" {
+		return "", "", fmt.Errorf("%s takes KEY=VALUE, got %q", flag, kv)
+	}
+	return k, v, nil
+}
+
+// badgeParams reads `--badge KEY=VALUE`, `--badge-action KEY=ACTION`, `--clear-badge KEY` and
+// `--clear-badges` into process.reportActivity's `badges` ([{key, value, action?}], in order) and
+// `clearBadges` ([key…], or true for all). Both nil when none was given. An action names a badge the
+// same command sets: a badge's action is part of the badge, never a separate record.
+func badgeParams(args []string) ([]map[string]any, any, error) {
+	var badges []map[string]any
+	index := map[string]int{}
+	for _, kv := range flagValues(args, "--badge") {
+		k, v, err := splitBadge("--badge", kv)
+		if err != nil {
+			return nil, nil, err
+		}
+		if v == "" {
+			return nil, nil, fmt.Errorf("--badge %s= has no value: use --clear-badge %s to remove it", k, k)
+		}
+		if i, seen := index[k]; seen {
+			badges[i]["value"] = v
+			continue
+		}
+		index[k] = len(badges)
+		badges = append(badges, map[string]any{"key": k, "value": v})
+	}
+	for _, kv := range flagValues(args, "--badge-action") {
+		k, action, err := splitBadge("--badge-action", kv)
+		if err != nil {
+			return nil, nil, err
+		}
+		i, seen := index[k]
+		if !seen {
+			return nil, nil, fmt.Errorf("--badge-action %s: no --badge %s=VALUE in this command (an action belongs to a badge)", k, k)
+		}
+		if action != "" {
+			badges[i]["action"] = action
+		}
+	}
+	var clear any
+	if hasFlag(args, "--clear-badges") {
+		clear = true
+	} else if keys := flagValues(args, "--clear-badge"); len(keys) > 0 {
+		clear = keys
+	}
+	return badges, clear, nil
 }
 
 // flagValue reads `--name value` or `--name=value`; "" when absent.

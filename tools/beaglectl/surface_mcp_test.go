@@ -23,7 +23,7 @@ func surfaceDaemon(t *testing.T, answer string) (string, func() []map[string]any
 		id, _ := json.Marshal(req["id"])
 		result := `{}`
 		switch method {
-		case "surface.post", "surface.update":
+		case "surface.post", "surface.update", "surface.publish":
 			posted = true
 			result = `{"surface":{"id":"x"}}`
 		case "surface.close":

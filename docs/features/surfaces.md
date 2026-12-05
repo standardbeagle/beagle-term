@@ -24,14 +24,16 @@ survive GUI reloads and reconnects but not a daemon restart.
 | Drawing | `src/BeagleTerm.Frontend/src/lib/components/surfaces/` (`SurfaceStrip`, `SurfaceCard`, `SurfaceChart`, `SurfaceFrame`) |
 | Chart geometry | `src/BeagleTerm.Frontend/src/lib/utils/surface-chart.ts` |
 | Strict markdown | `renderSurfaceMarkdown` in `src/BeagleTerm.Frontend/src/lib/utils/markdown.ts` |
-| MCP tools | `tools/beaglectl/surface_mcp.go` |
-| CLI | `tools/beaglectl/surface_cli.go` (`beaglectl surface`) |
+| MCP tools | `tools/beaglectl/surface_mcp.go`, `tools/beaglectl/widget_mcp.go` (`widget_publish`, `widget_remove`) |
+| CLI | `tools/beaglectl/surface_cli.go` (`beaglectl surface`), `tools/beaglectl/widget_cli.go` (`beaglectl widget publish/remove/list`) |
+| Published widget documents: schema, caps, sanitising | `src/BeagleTerm.SessionServer/Surfaces/PublishedWidget.cs` |
+| Table rows (plain or typed) | `src/BeagleTerm.Frontend/src/lib/components/surfaces/surface-table.ts` |
 | Apps on surfaces | `tools/beaglectl/docs.go` (`beaglectl docs`), `tools/beaglectl/top.go` + `procstat.go` (`beaglectl top`) |
 
 ## The record
 
     {id, ownerProcessId, emitter{processId,name,paneId}, carrier, kind, title, placement,
-     data, actions[{id,label,key,style,effect{type,target,command}}], state, seq, updatedAt}
+     data, actions[{id,label,key,style,effect{type,target,command}}], state, seq, updatedAt, published}
 
 - `id` is the emitter's own (1–64 of `A-Za-z0-9-_.:`). Posting the same id again replaces the
   surface, and its `seq` increases. The frontend never lets a frame with a lower `seq` overwrite one
@@ -49,7 +51,7 @@ survive GUI reloads and reconnects but not a daemon restart.
 | kind | required data | notes |
 |---|---|---|
 | markdown | `markdown` | raw HTML shows as text; no image loads; no heading ids |
-| table | `rows[]` | `columns[{key,label}]` optional (else the first row's keys); 500 rows drawn |
+| table | `rows[]` | `columns[{key,label,align?}]` optional (else the first row's keys); 500 rows drawn. A row is a record of cells, or `{id?, status?, cells}` (what a published widget always is) |
 | chart | `series[{name, points}]` | `type` line, area or bar; string x values are categories; 12 series × 2000 points |
 | form | `fields[{name, …}]` | text, textarea, select, checkbox, number; the values ride an event action |
 | list | `items[]` | `{id, label, detail?, badge?}` |
@@ -101,7 +103,7 @@ pushed to it.
 
 | Limit | Value | Refusal reason |
 |---|---|---|
-| Payload | 64 KiB (frame 512 KiB) | `too-large` |
+| Payload | 64 KiB (frame 512 KiB, published widget 256 KiB) | `too-large` |
 | Surfaces per owner | 32 | `too-many` |
 | Store total | 8 MiB | `store-full` |
 | Posts per owner | 5/s, burst 20 | `rate-limited` |
@@ -115,10 +117,63 @@ Every refusal is an `InvalidParams` reply with `{reason}`. The GUI relay passes 
 `code`. A daemon from before surfaces answers `-32601`, which the relay reports as `unsupported`; the
 frontend treats that host as having no surfaces.
 
+## Published widgets
+
+A **published widget** is a named table, list or chart another program keeps in the window and
+republishes as its data changes — agnt's incident list, proxy table and process table. It is a
+surface, not a second system: the same store, owner rule, bounds, broadcast, placement (`panel`,
+above the publisher's terminal output, so on its desktop or its dock card) and card. What publishing
+adds is a **typed document** and a **lifetime past the publisher**.
+
+    surface.publish {as?, name, document, carrier?}   → {surface}     (beaglectl widget publish, widget_publish)
+    surface.close   {as?, id: name}                   → {closed}      (beaglectl widget remove, widget_remove)
+    surface.list                                       → published: true on each widget (beaglectl widget list)
+
+The **name** is the surface id (`A-Za-z0-9-_.:`, ≤ 64). Publishing it again replaces the record in
+place: `seq` rises, the window gets one `surface.changed` for the same key and no removal, and the
+card keeps its DOM — rows are keyed by their `id`, so a row that stays is updated rather than
+redrawn. The **owner** is the process the caller's token proves (security requirement 6): a
+token-less caller is `no-identity`, a claimed `as` for another process is `not-you`, and another
+terminal publishing the same name gets its own widget beside yours. A name already used by an
+ordinary surface of the same owner is `name-taken`, and `surface.post` / `surface.update` cannot
+overwrite a published one (`published`) — so the stored data is always a document the daemon
+accepted.
+
+The **document** (`PublishedWidget.Sanitize`) is validated against one schema per kind and rebuilt
+from what was accepted; anything else is refused as `bad-document` with a message naming the row,
+column or field:
+
+| kind | document | caps |
+|---|---|---|
+| table | `columns[{key, label?, align?: left/right/center}]` (or key strings), `rows[{id?, status?, cells{key: value}}]` | 1–24 columns, 500 rows |
+| list | `items[{id?, label, detail?, badge?, status?}]` | 500 items |
+| chart | `type: line/area/bar`, `x?{label}`, `y?{label}`, `series[{name, points[[x, y] or {x, y}]}]` | 1–12 series × 2000 points |
+
+All kinds take `title` (≤ 200), `caption` (≤ 500) and `actions` (the surface action list, its own
+bounds). `status` is `ok`, `info`, `warn`, `error` or `muted`, else refused. Cells are strings,
+finite numbers, booleans or null; an object or array cell is refused, a cell no column shows is
+dropped. Text loses control characters (newlines and tabs become spaces) and is cut to length
+(cells and details 500, labels 80). Row ids are 1–128 printable characters and unique within the
+document. Unknown fields at every level are dropped. Array lengths are checked before anything is
+built, and the rebuilt document is held to `SurfaceStore.MaxPublishedBytes` (256 KiB, `too-large`)
+inside the store's 8 MiB total. The window only draws it (`SurfaceCard`, `surface-table.ts`).
+
+When the publisher exits, the widget is kept as an **ended** record (`state: "closed"`, no actions),
+like a pin: still drawn where its terminal is, and listed in the rail's "Ended" section once the
+terminal is gone. Ended records are bounded together — `MaxEnded` (64), `EndedTtl` (24h), oldest
+first, each removal logged and announced — and anyone may close a gone owner's widget.
+
+**Why a layer over surfaces and not a new verb.** Everything item 9 asked for but the typed document
+and the lifetime already existed for surfaces and was already token-proven, bounded, broadcast and
+drawn. A separate `widget.*` store would have duplicated the owner rule, the window subscription, the
+ended-record bounds and the renderer, and the two would drift. The CLI keeps the name a publisher
+looks for (`beaglectl widget publish`), and `beaglectl widget <id>` still reads a drawn widget's data
+from the window.
+
 ## Lifetime
 
 - When the owner exits, its unpinned surfaces are removed (`surface.removed {reason:"owner-exited"}`).
-  Pinned ones stay as `state:"closed"` with no actions until the user dismisses them. Queued events
+  Pinned ones and published widgets stay as `state:"closed"` with no actions until the user dismisses them. Queued events
   are dropped and any waiter is woken.
 - GUIs subscribe per host with `surface.list {subscribe:true}` on every `sm:connected`. A client's
   subscription ends with its connection. On reconnect the GUI re-lists rather than trusting what it held.

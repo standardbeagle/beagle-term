@@ -63,6 +63,8 @@ internal sealed partial class ProcessRpcHandler
     {
         Register("process.createReadonly", HandleCreateReadonly);
         Register("process.feed", HandleFeed);
+        // Its terminals are fed with process.feed, refuse input, and carry the daemon's beagle:readonly tag.
+        Feature("process.createReadonly.feed");
     }
 
     /// <summary>Whether <paramref name="processId"/> is a read-only terminal this daemon still holds a feeder for.</summary>

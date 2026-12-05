@@ -51,6 +51,12 @@ export interface Surface {
    * the strip until the emitter publishes it again. Absent for anything nobody is waiting on.
    */
   review?: SurfaceReview;
+  /**
+   * A published widget (`beaglectl widget publish`, `surface.publish`): its data was validated and
+   * rebuilt by the daemon — a table's rows are `{id?, status?, cells}` — and it stays, ended, after its
+   * publisher exits. Republishing the same name replaces it in place.
+   */
+  published?: boolean;
   /** Which host's daemon holds it. Stamped here, never by the daemon. */
   sessionManagerId: string;
 }
@@ -129,6 +135,7 @@ export function parseSurface(raw: unknown, sessionManagerId: string): Surface | 
     seq: typeof r.seq === 'number' ? r.seq : 0,
     updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : undefined,
     review: parseReview(r.review),
+    published: r.published === true,
     sessionManagerId
   };
 }
@@ -288,8 +295,8 @@ function createSurfacesStore() {
       return outcome.ok ? null : outcome.error.message;
     },
     /**
-     * Surfaces whose terminal has exited (state `closed`: the daemon keeps a gone owner's pins,
-     * read-only, until someone closes them or they age out). Their terminal's strip is gone with
+     * Surfaces whose terminal has exited (state `closed`: the daemon keeps a gone owner's pins and
+     * published widgets, read-only, until someone closes them or they age out). Their terminal's strip is gone with
      * the terminal, so the rail lists them, newest first, to be dismissed.
      */
     get ended(): Surface[] {

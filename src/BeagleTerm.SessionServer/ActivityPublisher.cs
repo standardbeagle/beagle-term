@@ -256,6 +256,9 @@ internal sealed class ActivityPublisher : IDisposable
                     // feed has ended (its screen kept). Absent for every other terminal.
                     @readonly = process.IsReadOnly ? true : (bool?)null,
                     ended = ended ? true : (bool?)null,
+                    // The program's own status badges (ProcessBadges): bounded, sanitized display text; a
+                    // badge with an action is pressable (process.pressBadge). Never an attention state.
+                    badges = ProcessBadges.Wire(surface.Badges),
                     background = BackgroundPayload(verdict.Background),
                     outcome = outcome is null ? null : new
                     {

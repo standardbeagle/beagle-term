@@ -82,24 +82,29 @@ public sealed class SessionServer : IAsyncDisposable
     /// <summary>How many "kept abandoned" lines the sweep has emitted in total. Test seam.</summary>
     internal int KeptAbandonedLogEmissions { get; private set; }
 
+    /// <summary>The daemon's own methods, dispatched in <see cref="DispatchAsync"/> rather than by a handler.</summary>
+    private static readonly string[] OwnMethods = ["health", "auth", "server.shutdown", ServerCapabilities.Method];
+
+    private RpcHandlerBase[] Handlers() =>
+    [
+        _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
+        _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
+        _projectHandler, _noticeHandler,
+        _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
+        _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
+    ];
+
     /// <summary>
     /// Every method this daemon dispatches: its own (<c>health</c>, <c>auth</c>,
-    /// <c>server.shutdown</c>) and every handler's. Test seam — the dispatch-ordering coverage
-    /// test holds <see cref="DispatchOrdering"/> to it.
+    /// <c>server.shutdown</c>, <c>server.capabilities</c>) and every handler's. The dispatch-ordering
+    /// coverage test holds <see cref="DispatchOrdering"/> to it, and <c>server.capabilities</c>
+    /// answers with it.
     /// </summary>
-    internal IEnumerable<string> RegisteredMethodsForTest()
-    {
-        RpcHandlerBase[] handlers =
-        [
-            _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
-            _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
-            _projectHandler, _noticeHandler,
-            _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
-            _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        ];
-        return new[] { "health", "auth", "server.shutdown" }
-            .Concat(handlers.SelectMany(h => h.RegisteredMethods));
-    }
+    internal IEnumerable<string> RegisteredMethods() =>
+        OwnMethods.Concat(Handlers().SelectMany(h => h.RegisteredMethods));
+
+    /// <summary>Every option-level feature a handler declared (<see cref="RpcHandlerBase.RegisteredFeatures"/>).</summary>
+    internal IEnumerable<string> RegisteredFeatures() => Handlers().SelectMany(h => h.RegisteredFeatures);
 
     // Idle self-shutdown: when the client count has been 0 continuously for _idleShutdown, the
     // server invokes _onIdleShutdown (cancels the run loop) and exits. Guards a persistent local
@@ -1513,6 +1518,12 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case "server.shutdown":
                     await HandleServerShutdown(client, request, cancellationToken);
+                    break;
+                case ServerCapabilities.Method:
+                    if (!request.IsNotification)
+                        await client.WriteResponseAsync(request.Id,
+                            ServerCapabilities.Build(RegisteredMethods(), RegisteredFeatures(),
+                                _desktopHandler.Feed.HasWindow, InstanceId), cancellationToken);
                     break;
                 case var m when m.StartsWith("session."):
                     await _sessionHandler.HandleAsync(m, client, request, cancellationToken);

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"strings"
@@ -45,26 +46,122 @@ const (
 	openPanel   = "panel"
 )
 
-// parseOpenArgs reads `open [--panel | --system] <url>`.
-func parseOpenArgs(args []string) (target, address string, err error) {
-	target = openDefault
+// openOptions is one `open` invocation.
+type openOptions struct {
+	target  string // openDefault, openSystem or openPanel
+	address string
+	asJSON  bool // print the result as one JSON line (always, with --panel)
+	fresh   bool // --new: a panel of its own, even when one already shows the site
+	help    bool
+}
+
+const openUsage = `Usage: beaglectl open [--panel [--new] | --system] [--json] <url>
+
+Open a page on the machine the BeagleTerm window is on. A localhost port of this host (WSL, SSH) is
+forwarded first, so the page loads where the user is.
+
+  (no flag)   where Settings > General > "Open web pages in" says (the system browser unless changed)
+  --system    always the user's own browser
+  --panel     always a BeagleTerm browser panel, on this terminal's desktop. A panel there already
+              showing the same site (same origin) takes the page and reloads, instead of a second
+              panel; --new always opens another. Prints one JSON line:
+                {"target":"panel","panelId":"browser-…","url":"<what the panel loaded>",
+                 "originalUrl":"<the address given>","reused":false,"forwarded":true,
+                 "desktopId":"…","title":"","notes":["Port 5173 is forwarded from the host."]}
+              url differs from originalUrl when the host's port was forwarded to another local port.
+              Point the panel somewhere else later: beaglectl browser navigate --panel <panelId> <url>
+  --json      print the result for the other targets too: {"target":"system","originalUrl":"…","delivered":1}
+
+Exits 1, printing the address on stderr, when no window took it (a $BROWSER list then tries its next entry).
+Terminals get BROWSER=beaglectl on Linux hosts, so "beaglectl <url>" is a bare open.`
+
+// parseOpenArgs reads `open [--panel [--new] | --system] [--json] <url>`.
+func parseOpenArgs(args []string) (openOptions, error) {
+	o := openOptions{target: openDefault}
 	for _, a := range args {
 		switch {
+		case a == "--help" || a == "-h" || a == "help" && o.address == "":
+			o.help = true
+			return o, nil
 		case a == "--panel" || a == "--system":
 			want := strings.TrimPrefix(a, "--")
-			if target != openDefault && target != want {
-				return "", "", errors.New("open takes --panel or --system, not both")
+			if o.target != openDefault && o.target != want {
+				return o, errors.New("open takes --panel or --system, not both")
 			}
-			target = want
+			o.target = want
+		case a == "--json":
+			o.asJSON = true
+		case a == "--new":
+			o.fresh = true
 		case strings.HasPrefix(a, "--"):
-			return "", "", fmt.Errorf("open does not take %s", a)
-		case address == "":
-			address = a
+			return o, fmt.Errorf("open does not take %s (beaglectl open --help)", a)
+		case o.address == "":
+			o.address = a
 		default:
-			return "", "", errors.New("open takes one address")
+			return o, errors.New("open takes one address")
 		}
 	}
-	return target, address, validOpenURL(address)
+	if o.fresh && o.target != openPanel {
+		return o, errors.New("--new is for --panel")
+	}
+	return o, validOpenURL(o.address)
+}
+
+// openResult is what `open` prints. For a panel every field is the window's answer; a field the window
+// did not give (an older window or session server) is null rather than guessed.
+type openResult struct {
+	Target      string   `json:"target"`
+	PanelID     *string  `json:"panelId,omitempty"`
+	URL         *string  `json:"url,omitempty"`
+	OriginalURL string   `json:"originalUrl"`
+	Reused      *bool    `json:"reused,omitempty"`
+	Forwarded   *bool    `json:"forwarded,omitempty"`
+	DesktopID   *string  `json:"desktopId,omitempty"`
+	Title       *string  `json:"title,omitempty"`
+	Notes       []string `json:"notes,omitempty"`
+	Delivered   *int     `json:"delivered,omitempty"`
+}
+
+// panelResult reads the window's answer to `browser open` into what `open --panel` prints. The panel
+// keys are always present (null when the window did not say), so a client can read them unconditionally.
+func panelResult(original string, raw json.RawMessage) openResult {
+	var w struct {
+		ID          *string  `json:"id"`
+		PanelID     *string  `json:"panelId"`
+		URL         *string  `json:"url"`
+		OriginalURL *string  `json:"originalUrl"`
+		Reused      *bool    `json:"reused"`
+		Forwarded   *bool    `json:"forwarded"`
+		DesktopID   *string  `json:"desktopId"`
+		Title       *string  `json:"title"`
+		Notes       []string `json:"notes"`
+	}
+	_ = json.Unmarshal(raw, &w)
+	r := openResult{Target: openPanel, OriginalURL: original, PanelID: w.PanelID, URL: w.URL, Reused: w.Reused,
+		Forwarded: w.Forwarded, DesktopID: w.DesktopID, Title: w.Title, Notes: w.Notes}
+	if r.PanelID == nil {
+		r.PanelID = w.ID
+	}
+	if w.OriginalURL != nil && *w.OriginalURL != "" {
+		r.OriginalURL = *w.OriginalURL
+	}
+	return r
+}
+
+// writeOpenResult prints r as one JSON line. A panel's identifying keys are printed as null when unknown.
+func writeOpenResult(out io.Writer, r openResult) {
+	data, _ := json.Marshal(r)
+	if r.Target == openPanel {
+		var m map[string]any
+		_ = json.Unmarshal(data, &m)
+		for _, k := range []string{"panelId", "url", "reused", "forwarded"} {
+			if _, ok := m[k]; !ok {
+				m[k] = nil
+			}
+		}
+		data, _ = json.Marshal(m)
+	}
+	fmt.Fprintln(out, string(data))
 }
 
 // daemonOpenURL asks the daemon to hand the address to the window holding this terminal.
@@ -74,6 +171,10 @@ func daemonOpenURL(address, target string) (json.RawMessage, error) {
 		return nil, err
 	}
 	defer c.Close()
+	return openURLCall(c, address, target)
+}
+
+func openURLCall(c caller, address, target string) (json.RawMessage, error) {
 	params := map[string]any{"url": address, "target": target}
 	if id := os.Getenv("BEAGLE_PROCESS_ID"); id != "" {
 		params["processId"] = id
@@ -81,18 +182,80 @@ func daemonOpenURL(address, target string) (json.RawMessage, error) {
 	return c.Call("process.openUrl", params)
 }
 
-// cmdOpen implements `beaglectl open [--panel | --system] <url>` and the bare `beaglectl <url>`. Without
-// a flag the page opens where the window's setting says (the system browser unless the user chose the
-// BeagleTerm browser); --panel and --system always open there. It exits nonzero
-// when no window took the address, printing it, so a $BROWSER list falls through to its next entry and
-// a person can still open it by hand.
+// openPanelTimeoutMs is how long the window may take: forwarding an SSH host's port is a round trip
+// of its own (forward:ensure allows 30 s) before the panel loads.
+const openPanelTimeoutMs = 60000
+
+// runOpen performs an open through c (this host's daemon) and prints the result. A panel goes through
+// window.call {domain:"browser"}: the daemon proves which terminal asked (its token), the window opens
+// the panel on that terminal's desktop, forwards the host's port, and answers with the panel. A
+// session server too old for window.call (or with no window subscribed) takes the address the old way
+// (process.openUrl), which answers nothing about the panel: those keys print as null.
+func runOpen(c caller, o openOptions, out, errOut io.Writer) int {
+	failed := func(err error) int {
+		fmt.Fprintf(errOut, "beaglectl: no BeagleTerm window took the address (%s)\nOpen it yourself: %s\n", openErrorText(err), o.address)
+		return 1
+	}
+	if o.target == openPanel {
+		raw, err := windowCall(c, "browser", "open", map[string]any{"url": o.address, "reuse": !o.fresh}, openPanelTimeoutMs)
+		// A session server without window.call, or one no window subscribed to, may still reach the
+		// terminal's window the old way.
+		if err != nil && browserFallsBack(err) {
+			if _, oerr := openURLCall(c, o.address, openPanel); oerr == nil {
+				writeOpenResult(out, openResult{Target: openPanel, OriginalURL: o.address})
+				return 0
+			}
+		}
+		if err != nil {
+			return failed(err)
+		}
+		writeOpenResult(out, panelResult(o.address, raw))
+		return 0
+	}
+	raw, err := openURLCall(c, o.address, o.target)
+	if err != nil {
+		return failed(err)
+	}
+	if o.asJSON {
+		var reply struct {
+			Delivered *int `json:"delivered"`
+		}
+		_ = json.Unmarshal(raw, &reply)
+		writeOpenResult(out, openResult{Target: o.target, OriginalURL: o.address, Delivered: reply.Delivered})
+	}
+	return 0
+}
+
+// openErrorText is a refusal as the daemon said it (window.call's fixed text and reason).
+func openErrorText(err error) string {
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) {
+		msg, _ := describeWindowError(err)
+		return msg
+	}
+	return err.Error()
+}
+
+// cmdOpen implements `beaglectl open [--panel [--new] | --system] [--json] <url>` and the bare
+// `beaglectl <url>`. Without a flag the page opens where the window's setting says (the system browser
+// unless the user chose the BeagleTerm browser); --panel and --system always open there. It exits
+// nonzero when no window took the address, printing it, so a $BROWSER list falls through to its next
+// entry and a person can still open it by hand.
 func cmdOpen(args []string) {
-	target, address, err := parseOpenArgs(args)
+	o, err := parseOpenArgs(args)
+	if o.help {
+		fmt.Println(openUsage)
+		return
+	}
 	if err != nil {
 		fatal(err.Error())
 	}
-	if _, err := daemonOpenURL(address, target); err != nil {
-		fmt.Fprintf(os.Stderr, "beaglectl: no BeagleTerm window took the address (%s)\nOpen it yourself: %s\n", err, address)
+	c, err := ConnectDaemon()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "beaglectl: no BeagleTerm window took the address (%s)\nOpen it yourself: %s\n", err, o.address)
 		os.Exit(1)
 	}
+	code := runOpen(c, o, os.Stdout, os.Stderr)
+	c.Close()
+	os.Exit(code)
 }
