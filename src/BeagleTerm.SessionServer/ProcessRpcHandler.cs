@@ -282,6 +282,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.waitActivity", HandleWaitActivity);
         Register("process.settleOutcome", HandleSettleOutcome);
         Register("process.pressBadge", HandlePressBadge);
+        // process.reportActivity {badges, clearBadges}: a terminal's own status badges (ProcessBadges), pressed
+        // through process.pressBadge and delivered as process.badgeClicked.
+        Feature("process.reportActivity.badges");
         Register("process.preview", HandlePreview);
         RegisterWatchMethods();
         RegisterPaneMethods();

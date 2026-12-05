@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"os"
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -178,14 +176,19 @@ func TestSecretRunAskpassSetsThePromptersNotTheValue(t *testing.T) {
 	}
 }
 
+// Every verb beaglectl dispatches is a command to askpassMode, never a prompt to answer.
 func TestKnownCommandsCoverEveryVerbMainDispatches(t *testing.T) {
-	src, err := os.ReadFile("main.go")
-	if err != nil {
-		t.Fatal(err)
+	env := func(k string) string {
+		if k == askpassSecretVar {
+			return "X"
+		}
+		return ""
 	}
-	for _, m := range regexp.MustCompile(`case "([a-z]+)"`).FindAllStringSubmatch(string(src), -1) {
-		if !knownCommands[m[1]] {
-			t.Errorf("main.go dispatches %q but askpassMode does not know it", m[1])
+	for _, c := range commands {
+		for _, v := range append([]string{c.name}, c.aliases...) {
+			if askpassMode([]string{"beaglectl", v}, env) {
+				t.Errorf("askpassMode takes the verb %q for a prompt", v)
+			}
 		}
 	}
 }

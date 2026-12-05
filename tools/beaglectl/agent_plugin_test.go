@@ -164,23 +164,22 @@ func TestSkillTextIsThePluginsOverviewSkill(t *testing.T) {
 var pendingVerbs = map[string]string{}
 var pendingMCPTools = map[string]string{}
 
-// Every `beaglectl <verb>` a skill teaches is a command main.go dispatches, and every MCP tool it
+// Every `beaglectl <verb>` a skill teaches is a command beaglectl dispatches (the commands table), and every MCP tool it
 // names is one `beaglectl mcp` lists: the skills are instructions an agent follows literally.
 func TestSkillsTeachOnlyCommandsAndToolsThatExist(t *testing.T) {
-	src, err := os.ReadFile("main.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	commands := map[string]bool{}
-	for _, m := range regexp.MustCompile(`case "([a-z]+)"`).FindAllStringSubmatch(string(src), -1) {
-		commands[m[1]] = true
+	verbs := map[string]bool{}
+	for _, c := range commands {
+		verbs[c.name] = true
+		for _, a := range c.aliases {
+			verbs[a] = true
+		}
 	}
 	tools := map[string]bool{}
 	for _, tool := range mcpTools() {
 		tools[tool.Name] = true
 	}
 	for verb := range pendingVerbs {
-		if commands[verb] {
+		if verbs[verb] {
 			t.Errorf("beaglectl %s exists now: remove it from pendingVerbs", verb)
 		}
 	}
@@ -193,7 +192,7 @@ func TestSkillsTeachOnlyCommandsAndToolsThatExist(t *testing.T) {
 	// Commands are taught in code: indented code lines and `inline code`, never prose.
 	codeSpan := regexp.MustCompile("`([^`]+)`")
 	verbRe := regexp.MustCompile(`(?:^|\s)beaglectl ([a-z][a-z-]*)`)
-	toolRe := regexp.MustCompile("`((?:terminal|operation|browser|powershell|widget|gui|run|process|message|surface|note|secret|desktop|interview|editor|viewer|panel|chat|overlay|dock|events|fleet|http|check|checks|templates|notice|activity)_[a-z_]+)`")
+	toolRe := regexp.MustCompile("`((?:beagleterm|terminal|operation|browser|powershell|widget|gui|run|process|message|surface|note|secret|desktop|interview|editor|viewer|panel|chat|overlay|dock|events|fleet|http|check|checks|templates|notice|activity)_[a-z_]+)`")
 	skills, err := pluginSkills()
 	if err != nil {
 		t.Fatal(err)
@@ -211,8 +210,8 @@ func TestSkillsTeachOnlyCommandsAndToolsThatExist(t *testing.T) {
 		}
 		for _, snippet := range code {
 			for _, m := range verbRe.FindAllStringSubmatch(snippet, -1) {
-				if v := m[1]; !commands[v] && pendingVerbs[v] == "" {
-					t.Errorf("%s teaches `beaglectl %s`, which main.go does not dispatch", s.rel, v)
+				if v := m[1]; !verbs[v] && pendingVerbs[v] == "" {
+					t.Errorf("%s teaches `beaglectl %s`, which beaglectl does not dispatch", s.rel, v)
 				}
 			}
 		}

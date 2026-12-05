@@ -137,3 +137,16 @@ func TestActivityReportToolOutsideATerminalSaysSo(t *testing.T) {
 		t.Fatalf("%q %v", text, isErr)
 	}
 }
+
+// capabilities says badges work only against a daemon that serves process.pressBadge AND declares the
+// badges option of process.reportActivity.
+func TestCapabilitiesReportsActivityBadgesFromTheDaemon(t *testing.T) {
+	with := &scriptedCaller{results: map[string]string{"server.capabilities": `{"methods":["process.pressBadge","process.reportActivity"],"features":["process.reportActivity.badges"]}`}}
+	if !buildCapabilities(with, nil, "").Features["activity.badges"] {
+		t.Fatal("activity.badges must be true when the daemon serves and declares it")
+	}
+	without := &scriptedCaller{results: map[string]string{"server.capabilities": `{"methods":["process.pressBadge","process.reportActivity"],"features":[]}`}}
+	if buildCapabilities(without, nil, "").Features["activity.badges"] {
+		t.Fatal("activity.badges must be false without the daemon's process.reportActivity.badges feature")
+	}
+}

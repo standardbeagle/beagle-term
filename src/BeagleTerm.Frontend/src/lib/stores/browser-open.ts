@@ -143,23 +143,39 @@ export function resolveOpenTarget(requested: string | undefined | null, deps: Pi
   return deps.defaultTarget?.() === 'panel' ? 'panel' : 'system';
 }
 
-export async function handleUrlRequested(payload: UrlRequestedPayload, deps: BrowserOpenDeps): Promise<void> {
-  const original = typeof payload.url === 'string' ? payload.url : '';
-  if (!isWebUrl(parse(original))) return;
-  const panel = resolveOpenTarget(payload.target, deps, original) === 'panel';
-  const source = payload.sourceId || payload.processId || null;
-  const sessionManagerId = payload.sessionManagerId || payload.sessionId
-    || (source ? deps.sessionManagerOf?.(source) : undefined) || null;
-  const { page, redirects } = loopbackTargets(original);
+/** Where an address can be reached from this machine, and what it took to get there. */
+export interface Reached {
+  /** The address to load here: the original, with its port moved when the host's port landed elsewhere. */
+  url: string;
+  /** Whether the page's own port had to be tunnelled from the host. */
+  forwarded: boolean;
+  /** What the user should know: a forward made, a port that could not be, a sign-in that cannot return. */
+  notes: string[];
+  /** Whether any note is a problem rather than news. */
+  trouble: boolean;
+}
 
+/**
+ * Makes an address on a host reachable from here: each loopback port it names is asked of the backend
+ * (`forward:ensure`) for that host's session manager, and the page's own address is moved onto the
+ * local port. A redirect port inside the query is forwarded but never rewritten (see the module note).
+ * Without a session manager the address is taken as one on this machine and returned as it is.
+ * Shared by `$BROWSER` opens (`handleUrlRequested`) and a terminal's `beaglectl open --panel` /
+ * `browser open|navigate` (browser-panels), so the two cannot disagree about where a page is.
+ */
+export async function reachUrl(original: string, sessionManagerId: string | null | undefined,
+  ensurePort: BrowserOpenDeps['ensurePort']): Promise<Reached> {
   let url = original;
+  let forwarded = false;
   const notes: string[] = [];
   if (sessionManagerId) {
+    const { page, redirects } = loopbackTargets(original);
     if (page !== null) {
       try {
-        const ensured = await deps.ensurePort(sessionManagerId, page);
+        const ensured = await ensurePort(sessionManagerId, page);
         if (ensured.localPort !== page) url = withPort(original, ensured.localPort);
         if (ensured.forwarded) {
+          forwarded = true;
           notes.push(ensured.localPort === page
             ? `Port ${page} is forwarded from the host.`
             : `Port ${page} on the host is forwarded to local port ${ensured.localPort}.`);
@@ -170,7 +186,7 @@ export async function handleUrlRequested(payload: UrlRequestedPayload, deps: Bro
     }
     for (const port of redirects) {
       try {
-        const ensured = await deps.ensurePort(sessionManagerId, port);
+        const ensured = await ensurePort(sessionManagerId, port);
         if (ensured.localPort !== port) {
           notes.push(`The sign-in returns to port ${port}, which is busy on this machine (forwarded to ${ensured.localPort} instead); the sign-in will not complete until port ${port} is free here.`);
         } else if (ensured.forwarded) {
@@ -181,8 +197,18 @@ export async function handleUrlRequested(payload: UrlRequestedPayload, deps: Bro
       }
     }
   }
+  return { url, forwarded, notes, trouble: notes.some((n) => /could not|will not|busy/.test(n)) };
+}
 
-  const trouble = notes.some((n) => /could not|will not|busy/.test(n));
+export async function handleUrlRequested(payload: UrlRequestedPayload, deps: BrowserOpenDeps): Promise<void> {
+  const original = typeof payload.url === 'string' ? payload.url : '';
+  if (!isWebUrl(parse(original))) return;
+  const panel = resolveOpenTarget(payload.target, deps, original) === 'panel';
+  const source = payload.sourceId || payload.processId || null;
+  const sessionManagerId = payload.sessionManagerId || payload.sessionId
+    || (source ? deps.sessionManagerOf?.(source) : undefined) || null;
+
+  const { url, notes, trouble } = await reachUrl(original, sessionManagerId, deps.ensurePort);
   try {
     if (panel) {
       const desktopId = deps.desktopFor(payload.processId);

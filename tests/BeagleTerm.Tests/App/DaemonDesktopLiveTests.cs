@@ -476,6 +476,20 @@ public sealed class DaemonDesktopLiveTests
     }
 
     [Fact]
+    public async Task ABrowserWindowCall_CarriesTheProvenCaller_SoThePageOpensBesideItAndForwardsItsPort()
+    {
+        var (backend, remote, page, _) = MakeWithWindow();
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+
+        remote.Raise("window.callRequested", """{"callId":"b2","domain":"browser","cmd":"open","args":{"url":"http://localhost:5173/","reuse":true},"callerProcessId":"proc-7"}""");
+        await Until(() => page.Find("browser:command") is not null);
+        var cmd = page.Find("browser:command")!.Value;
+        Assert.Equal("open", cmd.GetProperty("cmd").GetString());
+        Assert.Equal("proc-7", cmd.GetProperty("callerProcessId").GetString());
+        Assert.True(cmd.GetProperty("args").GetProperty("reuse").GetBoolean());
+    }
+
+    [Fact]
     public async Task AWindowCall_WithNoPage_IsAnsweredNoWindow()
     {
         var (backend, local, remote, _) = Make();
