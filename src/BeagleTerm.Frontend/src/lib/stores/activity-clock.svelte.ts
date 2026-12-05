@@ -32,11 +32,21 @@ export function createActivityClock(intervalMs = 1000, visibility: VisibilitySou
   let timer: ReturnType<typeof setInterval> | null = null;
   let unsubscribe: (() => void) | null = null;
 
+  /**
+   * The last holder let go in this same turn. A holder acquires from an `$effect` and releases in
+   * its teardown, so an effect that RE-RUNS releases and acquires back to back; that is not a stop.
+   */
+  let justStopped = false;
+
   function run() {
     if (timer !== null || holders === 0 || !visibility.isVisible()) return;
     // The clock was stopped, so `now` may be arbitrarily old: bring it to the present at once
-    // rather than one interval late.
-    now = Date.now();
+    // rather than one interval late — unless it stopped this turn, when it is as fresh as a running
+    // clock's. Writing it then is what looped: a holder whose condition reads `now` (the pulse's
+    // Inbox count is derived from it) is invalidated by its own acquire, re-runs, releases (the
+    // clock stops), acquires (it starts, `now` is written again) — once per millisecond the re-run
+    // takes, until Svelte throws effect_update_depth_exceeded and the rail stops drawing.
+    if (!justStopped) now = Date.now();
     timer = setInterval(() => { now = Date.now(); }, intervalMs);
   }
 
@@ -56,6 +66,10 @@ export function createActivityClock(intervalMs = 1000, visibility: VisibilitySou
       released = true;
       holders--;
       if (holders === 0) {
+        if (!justStopped) {
+          justStopped = true;
+          queueMicrotask(() => { justStopped = false; });
+        }
         halt();
         unsubscribe?.();
         unsubscribe = null;

@@ -27,8 +27,11 @@
   );
   const first = $derived(eligible[0]);
 
+  // Held while anything needs you: a boolean, so the effect re-runs when that flips and not on every
+  // Inbox rebuild (the Inbox is derived from the clock itself, so `eligible` is new on every tick).
+  const anyEligible = $derived(eligible.length > 0);
   $effect(() => {
-    if (eligible.length === 0) return;
+    if (!anyEligible) return;
     return railClock.acquire();
   });
   const age = $derived(oldest !== undefined ? shortAge(oldest, railClock.now) : null);

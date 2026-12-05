@@ -100,8 +100,10 @@
     void projects.load(lifetime.signal);
     return () => lifetime.abort();
   });
+  // A boolean, so a rows rebuild that leaves it true does not release and re-acquire the clock.
+  const hasLeaf = $derived(rows.some((r) => r.kind === 'leaf'));
   $effect(() => {
-    if (!rows.some((r) => r.kind === 'leaf')) return;
+    if (!hasLeaf) return;
     return railClock.acquire();
   });
 

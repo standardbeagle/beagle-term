@@ -358,4 +358,51 @@ describe('Recent projects (the registry)', () => {
     expect(panel.getAttribute('aria-label')).toBe('Notices for docs');
     expect(panel.querySelector('[data-testid="project-notice"]')?.textContent).toContain('Why the build failed');
   });
+
+  /**
+   * The rail went dark with effect_update_depth_exceeded when a notice was opened from the Inbox: the
+   * queue's focus effect read `open` and assigned a new Set to it, so every run invalidated itself.
+   * Opening a notice by id, then the host's notice.changed (read) and project.changed that follow,
+   * must leave the queue rendered with that notice open and read.
+   */
+  it('opening a notice from the Inbox reads it once and the rail keeps rendering', async () => {
+    const errors: unknown[] = [];
+    const consoleError = vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args); });
+    const project = {
+      key: 'origin:github.com/acme/docs', kind: 'git', name: 'docs', originUrl: 'github.com/acme/docs',
+      checkouts: [{ root: '/w/docs', lastActive: '2026-11-01T00:00:00Z' }], firstSeen: '', lastActive: '2026-11-01T00:00:00Z', pinned: true };
+    const notice = {
+      id: 'n1', projectKey: project.key, projectName: 'docs', kind: 'answer', severity: 'info',
+      title: 'Why the build failed', body: 'The lockfile.', actions: [], from: { processId: 'p9', name: 'claude', agent: 'claude' },
+      createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z', readAt: null };
+    try {
+      adopt('sm1');
+      restore([]);
+      emit('project:changed', { sessionManagerId: 'sm1', project });
+      emit('notice:changed', { sessionManagerId: 'sm1', notice });
+      await render();
+      const step = async (act: () => void) => {
+        try { act(); await settle(); } catch (e) { errors.push(e); }
+      };
+
+      // The Inbox's open-notices act.
+      await step(() => notices.openPanel(project.key, 'n1'));
+      // The daemon's answer to notice.read, and the registry's re-identify after it.
+      await step(() => emit('notice:changed', { sessionManagerId: 'sm1', notice: { ...notice, readAt: '2026-12-01T09:01:00Z', updatedAt: '2026-12-01T09:01:00Z' } }));
+      await step(() => emit('project:changed', { sessionManagerId: 'sm1', project: { ...project, lastActive: '2026-12-01T09:01:00Z' } }));
+
+      expect(errors.map(String).join('\n')).not.toMatch(/effect_update_depth_exceeded/);
+      expect(errors).toEqual([]);
+      const reads = mockSend.mock.calls.filter(([t]) => t === 'notice:read');
+      expect(reads).toHaveLength(1);
+      const panel = host!.querySelector<HTMLElement>('[data-testid="project-notices"]')!;
+      expect(panel).not.toBeNull();
+      const item = panel.querySelector<HTMLElement>('[data-notice="n1"]')!;
+      expect(item.classList.contains('unread')).toBe(false);
+      expect(item.querySelector('.head')?.getAttribute('aria-expanded')).toBe('true');
+      expect(host!.querySelector('[role="tree"][aria-label="Projects"] [data-kind="project"]')).not.toBeNull();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
 });
