@@ -15,7 +15,7 @@ Output is JSON unless a command says otherwise; the exit status carries the outc
 
 Prints `{"version", "verbs", "mcpTools", "daemon": {"reachable", "version", "instanceId", "instance", "pid",
 "methods", "features", "error"}, "window": {"reachable"}, "features": {"term.watch": true, "msg.send.whenReady": true,
-"open.panel.json": true, "browser.navigate": true, "events.watch": true}}`. The session server answers from its own
+"open.panel.json": true, "browser.navigate": true, "term.readonly": true, "events.watch": true}}`. The session server answers from its own
 dispatch table, so a feature is true only where it works; exit 0 even when `daemon.reachable` is false. MCP:
 `beagleterm_capabilities`.
 

@@ -89,6 +89,7 @@ internal sealed partial class ProcessRpcHandler
                 startedAt = m.StartedAt.ToString("O"),
                 lastOutputAt = managed.LastOutputAt?.ToString("O"),
                 title = _panes.TryGet(m.Id, out var pane) ? pane.Title : null,
+                @readonly = ReadonlyFlag(managed),
             });
         }
         await client.WriteResponseAsync(request.Id,

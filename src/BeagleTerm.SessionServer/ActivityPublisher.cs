@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -212,9 +212,13 @@ internal sealed class ActivityPublisher : IDisposable
                 catch (Exception ex) { ServerLog.Log($"Mailbox ping observe failed: {ex.GetType().Name}"); }
                 var audience = Audience(owner);
                 var had = _sent.TryGetValue(id, out var previous);
+                // A read-only terminal's feed ending is news even when its state was already idle.
+                var ended = process.Feed is { IsEnded: true };
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
-                    && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent;
-                if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface && agent is null) continue;
+                    && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent
+                    && previous.Ended == ended;
+                // A read-only terminal is announced before it draws anything: the window marks it read-only.
+                if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface && agent is null && !process.IsReadOnly) continue;
                 List<ServerClient> targets;
                 if (same)
                 {
@@ -226,7 +230,7 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
                 var notification = JsonRpcProtocol.SerializeNotification("process.activity", new
@@ -248,6 +252,10 @@ internal sealed class ActivityPublisher : IDisposable
                     agent,
                     // OSC 1337 SetUserVar, kept by the daemon (UserVarMap): display-only text.
                     userVars = surface.UserVars,
+                    // A read-only terminal (process.createReadonly): input is refused, and `ended` once its
+                    // feed has ended (its screen kept). Absent for every other terminal.
+                    @readonly = process.IsReadOnly ? true : (bool?)null,
+                    ended = ended ? true : (bool?)null,
                     // The program's own status badges (ProcessBadges): bounded, sanitized display text; a
                     // badge with an action is pressable (process.pressBadge). Never an attention state.
                     badges = ProcessBadges.Wire(surface.Badges),

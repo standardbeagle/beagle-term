@@ -291,6 +291,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         RegisterUnplacedMethods();
         RegisterResolvePathMethods();
         RegisterTagMethods();
+        RegisterReadonlyMethods();
         _panes.Changed = (processId, pane, opened) => Bus?.Emit(
             opened ? Events.EventTypes.PaneOpened : Events.EventTypes.PaneClosed,
             new Events.EventSubject(ProcessId: processId, PaneId: PaneRegistry.PaneId(pane.Number),
@@ -669,6 +670,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 // B11: a pipes process's turn state (fields only; never waits on a write). Absent for a PTY.
                 turnState = managed.Turns?.Snapshot().ToWire(),
                 secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                @readonly = ReadonlyFlag(managed),
+                ended = FeedEndedFlag(managed),
             });
         }
 
@@ -724,6 +727,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             background = ActivityPublisher.BackgroundPayload(verdict?.Background),
             lastOutputAt = managed.LastOutputAt?.ToString("O"),
             tags = TagsOf(m.Id) is { Count: > 0 } tags ? tags : null,
+            // A read-only terminal (process.createReadonly), and whether its feed has ended.
+            @readonly = ReadonlyFlag(managed),
+            ended = FeedEndedFlag(managed),
             badges = ProcessBadges.Wire(managed.Badges),
         };
     }
@@ -1320,6 +1326,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         {
             case null:
                 break;
+            case InputOutcome.ReadOnly:
+                // Keystrokes from the window are notifications and get no reply; a request is told why.
+                if (!request.IsNotification)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                        "This terminal is read-only", new { processId, code = InputOutcome.ReadOnly, reason = InputOutcome.ReadOnly },
+                        cancellationToken);
+                return;
             case InputOutcome.BadInput:
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                     outcome.Fault!.Message, cancellationToken);
@@ -1780,6 +1793,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)
     {
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}");
+        _feeders.TryRemove(processId, out _);
 
         // Record the outcome BEFORE the index entry goes: the screen tail is read from the process,
         // and once it is unresolvable there is nothing left to read it from. A pipes process has no
@@ -1827,6 +1841,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     public void CleanupClient(string clientId)
     {
         CleanupWatches(clientId);
+        // Read-only terminals it was feeding keep their screens; their feeds end (ProcessRpcHandler.Readonly).
+        EndFeedsOf(clientId);
         foreach (var (processId, ownerId) in _processOwners)
         {
             if (ownerId != clientId) continue;

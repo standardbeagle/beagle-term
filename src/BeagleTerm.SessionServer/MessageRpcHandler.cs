@@ -451,6 +451,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         return o.Reason switch
         {
             InputOutcome.NoTerminal => new(peer.Address, peer.Id, false, mode, "no-terminal"),
+            InputOutcome.ReadOnly => new(peer.Address, peer.Id, false, mode, InputOutcome.ReadOnly),
             InputOutcome.Busy => new(peer.Address, peer.Id, false, mode, "busy", o.State, WaitedForDraftMs: waitedMs),
             InputOutcome.Held => new(peer.Address, peer.Id, false, mode, "held", o.State, o.HolderClientId),
             InputOutcome.UserHeld or "user-declined" or "user-no-answer" => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),

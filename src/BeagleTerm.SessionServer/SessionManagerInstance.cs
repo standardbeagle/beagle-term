@@ -1442,6 +1442,41 @@ internal sealed class SessionManagerInstance : IDisposable
     }
 
     /// <summary>
+    /// A read-only terminal (docs/features/readonly-terminals.md): a process entry with a screen and no
+    /// child, fed by the client that asked for it (<see cref="FeedConnection"/>). Published in this
+    /// manager's process map like any terminal, so it is listed, attached, reaped and disposed by the same
+    /// paths; nothing is started, so it takes neither the spawn gate nor an environment.
+    /// </summary>
+    /// <param name="command">What it reads as in a listing (its program name); never run.</param>
+    public ManagedProcess CreateFeedProcess(string command, int cols, int rows, Action<string, string, int>? onExited)
+    {
+        var processId = Guid.NewGuid().ToString("N");
+        var model = new ProcessModel
+        {
+            Id = processId,
+            SessionManagerId = Id,
+            Pid = null,
+            Kind = ProcessKind.Pty,
+            Command = command,
+            Args = [],
+            Name = command,
+            Cols = cols,
+            Rows = rows,
+            StartedAt = DateTime.UtcNow
+        };
+        var managed = new ManagedProcess(model, new FeedConnection(), onExited, hasScreen: true);
+        lock (_processAdmission)
+        {
+            if (_stopping || Volatile.Read(ref _disposed) != 0 || !_processes.TryAdd(processId, managed))
+            {
+                managed.Dispose();
+                throw new InvalidOperationException(StoppingMessage);
+            }
+        }
+        return managed;
+    }
+
+    /// <summary>
     /// Another attempt at children a failed spawn could not clean up. Called under
     /// <see cref="_processGate"/>, where the unpublished lists hold only such orphans (a spawn in
     /// flight holds the gate). Failures are logged and the orphan kept for the next attempt —

@@ -49,6 +49,8 @@ import type { OpenSessionRequest } from './process-session';
 import { fallbackForegroundProcessId, endingOf, processPresence, endExecution, type EndReason } from './desktop-shared';
 import { rememberAgentLaunch } from './agent-attachment';
 import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
+import { readonlyTerminals } from './readonly-terminals.svelte';
+import { isReadonlyRow, READONLY_LOST_DETAIL, readonlyLostText } from '$lib/utils/readonly-terminal';
 import { mergeRules, parseResumable, planTileRestart, recordArgv, type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeCommand, type ResumeRule } from '$lib/utils/process-resume';
 import { tileArgv } from '$lib/utils/desktop-pty-tile';
 import { restartNeedsChoice, startCwdFor, type StartCwd, type StartCwdDeps } from './restart-cwd';
@@ -522,7 +524,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
                     daemonProcessId: p.daemonProcessId as string,
                     daemonInstanceId: (p.daemonInstanceId ?? undefined) as string | undefined
                   }
-                : {})
+                : {}),
+              // A read-only terminal, by the daemon's tag on the row: its loss offers no Restart.
+              ...(isPty && isReadonlyRow(p.tags) ? { readonly: true } : {})
             };
           });
 
@@ -2302,6 +2306,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           // Adopt before rendering, as for an inline PTY: this page never spawned the process,
           // so without an entry its input/resize/kill route to the default session manager.
           processStore.adoptProcess(daemonProcessId, sessionManagerId, command);
+          // A read-only tile is marked before its first activity arrives (readonly-terminals.svelte.ts).
+          if (p.readonly) readonlyTerminals.note(daemonProcessId);
           ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
           // Idempotent on attachSessionId, so a re-verify after a reconnect rebinds, never doubles.
           const executionId = exec.createDesktopPtyTerminal(processId, tileCommand, {
@@ -2368,6 +2374,36 @@ export function createDesktopRestore(deps: RestoreDeps) {
           return;
         }
 
+        // Dismissing retires the record — here the desktop process row itself — so the same loss is
+        // not reported again on every reload against a daemon id that stays different.
+        const retireTile = (sessionId: string) => {
+          const still = ctx.getDesktops().find((d) => d.id === desktopId)
+            ?.processes.find((x) => x.id === processId);
+          if (!still || still.daemonProcessId !== sessionId) return;
+          ctx.removeProcess(desktopId, processId);
+          releaseFor(sessionManagerId, desktopId, p);
+          flushSync();
+        };
+
+        if (p.readonly) {
+          // A read-only terminal lost to the restart: its feed ended with the daemon. There is no
+          // command to re-run and its feeder owns it, so the reporter offers no Restart or Resume —
+          // only Dismiss, which retires the tile. Running the recorded command (the title it was
+          // given) is exactly what must never happen.
+          exec.createLostSessionExecution(processId, command || '(read-only)', readonlyLostText(p.name || command), daemonProcessId);
+          interruptions.report({
+            sessionManagerId,
+            sessionIds: [daemonProcessId],
+            reason: 'daemon-restarted',
+            what: 'read-only terminal',
+            ownerProcessId: processId,
+            detail: READONLY_LOST_DETAIL,
+            retire: retireTile
+          });
+          flushSync();
+          return;
+        }
+
         // A restart casualty. Kept, and the loss is drawn where the terminal was.
         exec.createLostSessionExecution(
           processId,
@@ -2386,16 +2422,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
           reason: 'daemon-restarted',
           what: 'terminal',
           ownerProcessId: processId,
-          // Dismissing retires the record — here the desktop process row itself — so the same
-          // loss is not reported again on every reload against a daemon id that stays different.
+          // Not after a restart: the tile now holds the new process.
           retire: (sessionId) => {
             if (restarted) return;
-            const still = ctx.getDesktops().find((d) => d.id === desktopId)
-              ?.processes.find((x) => x.id === processId);
-            if (!still || still.daemonProcessId !== sessionId) return;
-            ctx.removeProcess(desktopId, processId);
-            releaseFor(sessionManagerId, desktopId, p);
-            flushSync();
+            retireTile(sessionId);
           },
           // A fresh PTY in the same tile, same session, from the recorded command and args —
           // never a whitespace split of a joined line, which loses a quoted argument. Its spawn

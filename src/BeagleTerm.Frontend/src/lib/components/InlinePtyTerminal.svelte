@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { readonlyTerminals } from '$lib/stores/readonly-terminals.svelte';
   /**
    * InlinePtyTerminal — renders a PTY session inline within an ExecutionBlock.
    *
@@ -203,6 +204,19 @@
   let slotCorrelationId = $state<string | null>(null);
   const slotWaiting = $derived(!exited && !completed && !spawnFailure && !!slotWaitStore.get(slotCorrelationId));
   let focused = $state(false);
+
+  /**
+   * `live` / `ended` for a read-only terminal (the daemon's word, readonly-terminals.svelte.ts). Its
+   * cursor is drawn as a still underline that vanishes when unfocused: nothing typed here goes anywhere.
+   */
+  const readonlyState = $derived(readonlyTerminals.stateOf(processId));
+  $effect(() => {
+    if (!readonlyState || !pty) return;
+    const options = pty.terminal.options;
+    options.cursorBlink = false;
+    options.cursorStyle = 'underline';
+    options.cursorInactiveStyle = 'none';
+  });
   let cellWidth = 0;
   let cellHeight = 0;
   let lastCols = 0;
@@ -1335,6 +1349,10 @@
           pendingInput.hold(data);
           return;
         }
+        // A read-only terminal (fed by a client, docs/features/readonly-terminals.md) sends nothing
+        // anywhere — not keys, not xterm's own replies to queries in the feed. A key the user typed
+        // raises one brief hint on the block instead of vanishing silently.
+        if (readonlyTerminals.swallowInput(processId, focused && isUserTyping())) return;
         // Stamp before the send so "fe.pty.echo" covers the whole round trip the user
         // feels: serialize → socket → backend → transport → shell → echo back → paint.
         perfInputSent(processId);
@@ -1539,7 +1557,8 @@
       <span class="pty-waiting-label">{waitLabel}</span>
     </div>
   {/if}
-  <div class="pty-container" class:behind-text={textShown} bind:this={containerRef}></div>
+  <div class="pty-container" class:behind-text={textShown} class:readonly={!!readonlyState}
+    data-readonly={readonlyState} bind:this={containerRef}></div>
   {#if textShown && textRows}
     <!-- One terminal row per line; the breaks are text nodes so a selection's text has them. A break
          the terminal made by wrapping is marked, so a copy rejoins the line (block-copy.ts). -->
@@ -1700,6 +1719,11 @@
     min-height: 0;
     overflow-x: clip;
     overflow-y: visible;
+  }
+
+  /* Read-only: the pointer says so too (selection and scrolling still work). */
+  .pty-container.readonly :global(.xterm-screen) {
+    cursor: default;
   }
 
   .pty-container {

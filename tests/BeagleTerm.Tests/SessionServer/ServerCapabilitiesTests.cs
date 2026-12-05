@@ -30,6 +30,10 @@ public sealed class ServerCapabilitiesTests
             // Status badges: set on process.reportActivity, pressed through process.pressBadge.
             Assert.Contains("process.pressBadge", reply.Methods);
             Assert.Contains("process.reportActivity.badges", reply.Features);
+            // Read-only terminals: made with process.createReadonly, fed with process.feed.
+            Assert.Contains("process.createReadonly", reply.Methods);
+            Assert.Contains("process.feed", reply.Methods);
+            Assert.Contains("process.createReadonly.feed", reply.Features);
 
             // Exactly the dispatch table: nothing added, nothing missing, sorted and unique.
             Assert.Equal(methods.Order(StringComparer.Ordinal), reply.Methods);

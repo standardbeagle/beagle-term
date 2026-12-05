@@ -42,6 +42,8 @@ var cliFeatures = []cliFeature{
 		desc: "beaglectl browser navigate --panel <id> <url>: point an existing panel at a new address, forwarded"},
 	{name: "activity.badges", verb: "activity", method: "process.pressBadge", daemonFeature: "process.reportActivity.badges",
 		desc: "beaglectl activity report --badge k=v [--badge-action k=id]: status badges on the terminal's dock card and desktop row; a click is a process.badgeClicked event"},
+	{name: "term.readonly", verb: "term", method: "process.createReadonly", daemonFeature: "process.createReadonly.feed",
+		desc: "beaglectl term create --readonly --from-stdin [--title T] [--desktop D]: a terminal that shows a piped stream, refuses input, and keeps its last screen when the feed ends"},
 	{name: "events.watch", verb: "events", method: "events.subscribe",
 		desc: "beaglectl events watch: the daemon's event stream (terminals, messages, operations, desktops)"},
 }

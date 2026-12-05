@@ -61,8 +61,11 @@ internal sealed partial class ProcessRpcHandler
 
     internal void AdoptRecordedTags(string processId, IReadOnlyList<string>? recorded)
     {
-        if (!TryGetLiveProcess(processId, out _)) return;
-        var valid = (recorded ?? []).Where(t => t is not null && TagPattern.IsMatch(t)).ToArray();
+        if (!TryGetLiveProcess(processId, out var live)) return;
+        // The reserved tag is the daemon's statement about THIS process, never inherited from a row:
+        // a row once bound to a read-only terminal and now bound to a real one must not mark it.
+        var valid = (recorded ?? []).Where(t => t is not null && TagPattern.IsMatch(t) && !IsReservedTag(t))
+            .Concat(live.IsReadOnly ? [ReadonlyTag] : []).ToArray();
         var result = _tags.AddOrUpdate(processId,
             _ => valid.Distinct().Take(MaxTags).ToArray(),
             (_, had) => had.Concat(valid).Distinct().Take(MaxTags).ToArray());
@@ -82,6 +85,8 @@ internal sealed partial class ProcessRpcHandler
             var tag = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
             if (tag is null || !TagPattern.IsMatch(tag))
                 return (null, $"A tag is 1-{MaxTagChars} letters, digits, '.', '_', ':' or '-' (e.g. team:refactor)");
+            if (IsReservedTag(tag))
+                return (null, $"'{tag}' is set by the daemon, never by a client");
             if (!list.Contains(tag)) list.Add(tag);
             if (list.Count > MaxTags) return (null, $"At most {MaxTags} tags");
         }
@@ -122,7 +127,8 @@ internal sealed partial class ProcessRpcHandler
         while (true)
         {
             var had = _tags.TryGetValue(processId, out var current) ? current : null;
-            var next = (clear ? [] : (had ?? [])).Where(t => !remove.Contains(t)).ToList();
+            // `clear` takes the client's tags; the daemon's own (ReadonlyTag) stay, as no client set them.
+            var next = (clear ? (had ?? []).Where(IsReservedTag) : (had ?? [])).Where(t => !remove.Contains(t)).ToList();
             foreach (var t in add)
                 if (!next.Contains(t)) next.Add(t);
             if (next.Count > MaxTags)
@@ -142,6 +148,9 @@ internal sealed partial class ProcessRpcHandler
         else ReportTags(processId, result);
         await client.WriteResponseAsync(request.Id, new { processId, tags = result }, ct);
     }
+
+    /// <summary>A tag only the daemon sets (<see cref="ReadonlyTag"/>): refused from every client.</summary>
+    internal static bool IsReservedTag(string tag) => string.Equals(tag, ReadonlyTag, StringComparison.Ordinal);
 
     private static string EventsText(string? s) => Events.EventTypes.Bound(s, 64) ?? "";
 }

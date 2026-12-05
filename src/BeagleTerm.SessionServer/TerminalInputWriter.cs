@@ -20,6 +20,8 @@ namespace BeagleTerm.SessionServer;
 /// </para>
 /// <para>The guards, in the order they are applied:</para>
 /// <list type="number">
+/// <item><b>Read-only</b>: a terminal fed from a stream (<c>process.createReadonly</c>) refuses every write,
+/// the user's window included (<c>read-only</c>).</item>
 /// <item><b>Terminal</b>: a policy that types a line needs a screen (<c>no-terminal</c>) and a live
 /// process (<c>exited</c>).</item>
 /// <item><b>Activity</b> (<see cref="ActivityGate"/>): any state, idle or needs-input, or idle only
@@ -317,6 +319,8 @@ internal sealed class TerminalInputWriter
     private static InputOutcome? Gate(ManagedProcess target, InputPolicy policy, out string? state)
     {
         state = null;
+        // A read-only terminal (process.createReadonly) takes nothing from anyone, whatever the policy.
+        if (target.IsReadOnly) return InputOutcome.Refused(InputOutcome.ReadOnly);
         if (policy.RequireScreen && !target.HasScreen) return InputOutcome.Refused(InputOutcome.NoTerminal);
         if (policy.RequireAgentPrompt && !ProcessTokens.IsIssued(target.Model.Id))
             return InputOutcome.Refused(InputOutcome.NotAnAgent);
@@ -499,6 +503,8 @@ internal sealed record InputOutcome(bool Written, string? Reason = null, string?
 
     public const string NothingToWrite = "nothing-to-write";
     public const string NoTerminal = "no-terminal";
+    /// <summary>A read-only terminal: fed by its creator, never typed into.</summary>
+    public const string ReadOnly = "read-only";
     public const string Exited = "exited";
     public const string Busy = "busy";
     public const string NotAnAgent = "not-an-agent";
