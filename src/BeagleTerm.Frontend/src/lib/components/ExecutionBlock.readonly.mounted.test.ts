@@ -10,6 +10,14 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
+// The store keeps SvelteMaps: they must be the client build too, or nothing re-renders on a change.
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
+
 // The terminal itself drags in xterm, which no unit test may import (AGENTS.md); the header is what
 // is under test here, so the children render nothing.
 vi.mock('./InlinePtyTerminal.svelte', () => ({ default: () => {} }));
