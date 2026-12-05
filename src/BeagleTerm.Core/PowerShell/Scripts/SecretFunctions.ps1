@@ -4,8 +4,8 @@ function Get-BeagleSecret {
     A key the user stored in BeagleTerm (Settings > Secrets) and allowed on this host.
 
     .DESCRIPTION
-    With no name, lists what this host holds (names and variables, never values). With a name -
-    the secret's own name or the variable it is set as - returns its value as a SecureString, or
+    With no name, lists what this host holds (names and aliases, never values). With a name -
+    the secret's own name or any of its aliases - returns its value as a SecureString, or
     as text with -AsPlainText. Output shown in BeagleTerm is masked as <secret:NAME> either way.
     To run a program with keys in its environment, use: beaglectl secret run NAME -- program
 
@@ -18,7 +18,7 @@ function Get-BeagleSecret {
         [ArgumentCompleter({
             param($cmd, $param, $word)
             $global:__BeagleSecretService.List() |
-                ForEach-Object { $_.Name; if ($_.Variable -ne $_.Name) { $_.Variable } } |
+                ForEach-Object { $_.Name; $_.Aliases } |
                 Where-Object { $_ -like "$word*" } | Sort-Object -Unique
         })]
         [string]$Name,

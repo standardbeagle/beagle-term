@@ -577,7 +577,7 @@ func terminalMCPTools() []mcpTool {
 		},
 		{
 			Name: "secret_list",
-			Description: "The keys the user stored in BeagleTerm (Settings > Secrets) that this host holds: name, environment variable, delivery, expiry. " +
+			Description: "The keys the user stored in BeagleTerm (Settings > Secrets) that this host holds: name, aliases (it is set as its name and every alias), delivery, expiry, and any variable two held secrets both set (set as neither). " +
 				"Never values. Pass names to run_command's secrets to run a command with them; never ask the user to paste a key.",
 			InputSchema: schema(nil),
 			Annotations: readOnly,

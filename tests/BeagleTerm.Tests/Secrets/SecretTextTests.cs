@@ -13,7 +13,7 @@ public sealed class SecretTextTests
     private const string Canary = "canary-value-55aa77bb99cc";
 
     private static RedactionSet Set(params string[] values) =>
-        RedactionSet.From(values.Select((v, i) => new SecretLease($"S{i}", $"S{i}", v, SecretDelivery.Auto, DateTimeOffset.MaxValue)));
+        RedactionSet.From(values.Select((v, i) => new SecretLease($"S{i}", [], v, SecretDelivery.Auto, DateTimeOffset.MaxValue)));
 
     [Fact]
     public void Redact_ReplacesThePlainAndUrlEncodedForms()
@@ -95,7 +95,7 @@ public sealed class GetBeagleSecretTests : IDisposable
     public GetBeagleSecretTests()
     {
         var cache = new SecretLeaseCache();
-        cache.Lease([new SecretLease("DEV_KEY", "OPENAI_API_KEY", Canary, SecretDelivery.OnRequest, DateTimeOffset.MaxValue)], replace: true);
+        cache.Lease([new SecretLease("DEV_KEY", ["OPENAI_API_KEY"], Canary, SecretDelivery.OnRequest, DateTimeOffset.MaxValue)], replace: true);
         SecretRpcHandler.InstallRunspaceLookup(cache);
         _host = new PowerShellHost("GetBeagleSecretTest", converters: BeagleServices.Converters, services: BeagleServices.Registrations);
     }
@@ -127,7 +127,7 @@ public sealed class GetBeagleSecretTests : IDisposable
     [Fact]
     public async Task ListsWithoutValues_AndSaysWhatIsNotHeld()
     {
-        var list = await Run("Get-BeagleSecret | ForEach-Object { \"$($_.Name)|$($_.Variable)|$($_.Delivery)\" }");
+        var list = await Run("Get-BeagleSecret | ForEach-Object { \"$($_.Name)|$($_.Aliases -join ',')|$($_.Delivery)\" }");
         Assert.Contains("DEV_KEY|OPENAI_API_KEY|on-request", list.Text);
         Assert.DoesNotContain(Canary, list.Text);
 

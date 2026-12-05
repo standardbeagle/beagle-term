@@ -25,17 +25,20 @@ import (
 
 const secretUsage = `beaglectl secret — use and add the keys the user stores in BeagleTerm (Settings > Secrets)
 
-  beaglectl secret list [--json]                  what this host holds: names, variables, delivery, expiry — never values
-  beaglectl secret has <name>                     exit 0 if held here, 1 if not (by secret name or variable name)
+  beaglectl secret list [--json]                  what this host holds: names, aliases, delivery, expiry — never values
+  beaglectl secret has <name>                     exit 0 if held here, 1 if not (by secret name or alias)
   beaglectl secret run [<name>...] [--allow-missing] -- <cmd> [args]
-                                                  run <cmd> with those secrets set (all held ones when none are named);
-                                                  exits with <cmd>'s exit code, 2 if a named one is not held
+                                                  run <cmd> with those secrets set, each under its name and every alias
+                                                  (all held ones when none are named); exits with <cmd>'s exit code,
+                                                  2 if a named one is not held, 1 if two would set the same variable
   beaglectl secret run --askpass <name> [--askpass-user <u>] -- <cmd> [args]
                                                   answer <cmd>'s ssh / sudo -A / git password prompts with <name>
                                                   instead of putting it in the environment
-  beaglectl secret set <name> [--from-env VAR] [--env VAR] [--description d] [--delivery auto|on-request]
+  beaglectl secret set <name> [--from-env VAR] [--alias VAR]... [--description d] [--delivery auto|on-request]
                     [--hosts scope,...] [--replace]
-                                                  add a secret to the vault; the value comes from VAR, a pipe on stdin, or a
+                                                  add a secret to the vault; it is set as <name> and as each --alias (for
+                                                  projects that expect another name; --env VAR is the old spelling of one).
+                                                  The value comes from VAR, a pipe on stdin, or a
                                                   prompt that does not echo — never an argument. On a WSL/SSH host the
                                                   BeagleTerm window asks you to approve it, and it is allowed on this computer
                                                   and that host unless --hosts says otherwise (local, host:<key>, hosts:*)
@@ -71,24 +74,67 @@ func cmdSecret(args []string) {
 }
 
 type heldSecret struct {
-	Name      string  `json:"name"`
-	EnvName   string  `json:"envName"`
-	Delivery  string  `json:"delivery"`
-	ExpiresAt *string `json:"expiresAt"`
+	Name string `json:"name"`
+	// Aliases are the other variables it is set as. A daemon from before aliases sends none, only
+	// EnvName: the one variable it sets.
+	Aliases   []string `json:"aliases"`
+	EnvName   string   `json:"envName"`
+	Delivery  string   `json:"delivery"`
+	ExpiresAt *string  `json:"expiresAt"`
+}
+
+// aliases is what h is set as besides its name, from either kind of daemon.
+func (h heldSecret) aliases() []string {
+	if h.Aliases != nil {
+		return h.Aliases
+	}
+	if h.EnvName != "" && h.EnvName != h.Name {
+		return []string{h.EnvName}
+	}
+	return nil
+}
+
+// resolvedValue is one secret.resolve answer: a value and the variables to set it as.
+type resolvedValue struct {
+	Name      string   `json:"name"`
+	Variables []string `json:"variables"`
+	EnvName   string   `json:"envName"`
+	Value     string   `json:"value"`
+}
+
+// variables to set: what the daemon says, or — a daemon from before aliases — its one envName.
+func (v resolvedValue) variables() []string {
+	if len(v.Variables) > 0 {
+		return v.Variables
+	}
+	if v.EnvName != "" {
+		return []string{v.EnvName}
+	}
+	return []string{v.Name}
 }
 
 type secretStatus struct {
-	HasVault bool         `json:"hasVault"`
-	Held     []heldSecret `json:"held"`
+	HasVault  bool             `json:"hasVault"`
+	Held      []heldSecret     `json:"held"`
+	Conflicts []secretConflict `json:"conflicts"`
+}
+
+// secretConflict is a variable two held secrets would both set; the daemon sets it as neither.
+type secretConflict struct {
+	Variable string   `json:"variable"`
+	Secrets  []string `json:"secrets"`
+}
+
+func (c secretConflict) secret(i int) string {
+	if i < len(c.Secrets) {
+		return c.Secrets[i]
+	}
+	return "?"
 }
 
 type resolvedSecrets struct {
-	Values []struct {
-		Name    string `json:"name"`
-		EnvName string `json:"envName"`
-		Value   string `json:"value"`
-	} `json:"values"`
-	Missing []string `json:"missing"`
+	Values  []resolvedValue `json:"values"`
+	Missing []string        `json:"missing"`
 }
 
 // childRunner starts argv with env added to this process's environment and returns its exit code.
@@ -125,15 +171,23 @@ func runSecret(c caller, sub string, args []string, run childRunner, out, errOut
 		}
 		sort.Slice(st.Held, func(i, j int) bool { return st.Held[i].Name < st.Held[j].Name })
 		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "NAME\tVARIABLE\tDELIVERY\tEXPIRES")
+		fmt.Fprintln(tw, "NAME\tALIASES\tDELIVERY\tEXPIRES")
 		for _, h := range st.Held {
 			exp := "never (this computer)"
 			if h.ExpiresAt != nil {
 				exp = *h.ExpiresAt
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", h.Name, h.EnvName, h.Delivery, exp)
+			aliases := strings.Join(h.aliases(), ",")
+			if aliases == "" {
+				aliases = "-"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", h.Name, aliases, h.Delivery, exp)
 		}
 		_ = tw.Flush()
+		for _, c := range st.Conflicts {
+			fmt.Fprintf(errOut, "beaglectl: %s and %s both set %s; it is set as neither (fix it in Settings > Secrets)\n",
+				c.secret(0), c.secret(1), c.Variable)
+		}
 		return 0
 
 	case "has":
@@ -145,8 +199,15 @@ func runSecret(c caller, sub string, args []string, run childRunner, out, errOut
 			return fail(1, "%v", err)
 		}
 		for _, h := range st.Held {
-			if h.Name == args[0] || h.EnvName == args[0] {
+			if h.Name == args[0] {
 				return 0
+			}
+		}
+		for _, h := range st.Held {
+			for _, a := range h.aliases() {
+				if a == args[0] {
+					return 0
+				}
 			}
 		}
 		return 1
@@ -204,7 +265,9 @@ func runSecret(c caller, sub string, args []string, run childRunner, out, errOut
 			}
 		}
 		for _, v := range res.Values {
-			env[v.EnvName] = v.Value
+			for _, name := range v.variables() {
+				env[name] = v.Value
+			}
 		}
 		code, err := run(argv, env)
 		if err != nil {

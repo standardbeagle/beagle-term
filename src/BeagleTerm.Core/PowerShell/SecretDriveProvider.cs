@@ -7,7 +7,7 @@ namespace BeagleTerm.PowerShell;
 
 /// <summary>
 /// The <c>secret:</c> drive (docs/design/secrets/SPEC.md §5.3): the secrets this host holds by lease,
-/// read by the secret's name or by its variable name. <c>$secret:OPENAI_API_KEY</c> and
+/// read by the secret's name or by any of its aliases. <c>$secret:OPENAI_API_KEY</c> and
 /// <c>Get-Content secret:OPENAI_API_KEY</c> are the value; <c>Get-ChildItem secret:</c> and
 /// <c>Get-Item secret:NAME</c> are the entries, which carry no value. Read-only: a secret is changed in
 /// Settings &gt; Secrets, never from a shell.
@@ -29,7 +29,7 @@ public sealed class SecretDriveProvider : ContainerCmdletProvider, IContentCmdle
     {
         var item = new PSObject();
         item.Properties.Add(new PSNoteProperty("Name", secret.Name));
-        item.Properties.Add(new PSNoteProperty("Variable", secret.EnvName));
+        item.Properties.Add(new PSNoteProperty("Variables", secret.Variables.ToArray()));
         item.Properties.Add(new PSNoteProperty("Delivery", secret.Auto ? "auto" : "on-request"));
         item.TypeNames.Insert(0, "BeagleTerm.HeldSecret");
         return item;

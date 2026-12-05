@@ -115,8 +115,8 @@ instances never see the installed app's vault.
 
 ```
 Secret
-  name          OPENAI_API_KEY        unique; the default env var name
-  envName?      OPENAI_KEY            when the variable a tool reads differs from the name
+  name          OPENAI_API_KEY        unique; always set as this variable
+  aliases       [OPENAI_KEY]          also set as these (at most 8, valid variable names, not the name)
   description?  "personal key, $20 cap"
   scopes        Scope[]               where it may be delivered (§6.1); empty = local only
   delivery      auto | on-request     §5.3
@@ -124,6 +124,35 @@ Secret
   lastUsed      { connectionKey -> epoch }   shown in the UI, never the value
   value         (ciphertext)
 ```
+
+**Aliases.** A secret is delivered under its own name AND every alias — the same key under the
+different names projects expect (`ANTHROPIC_API_KEY` / `CLAUDE_API_KEY`). Every lookup by name
+(`secret has/run`, `secret.resolve`, `--askpass`, `Get-BeagleSecret`, the `secret:` drive) takes the
+name or any alias; a secret's own name wins over another secret's alias. One rule decides which
+variables a secret sets and when two collide (`SecretVariables`, in the local daemon's model):
+
+- At save time the vault refuses a secret whose name or alias is another secret's name or alias
+  when their scopes overlap (`SecretPolicy.Overlaps`: both `local`, a shared `host:`, or `hosts:*`
+  against any remote scope). The error names both secrets and the variable.
+- At the point of use a host that holds two secrets setting one variable anyway (a vault from
+  before aliases, leases from elsewhere) never picks one: the variable is in no terminal's
+  environment and no session runspace, `secret.status` / `secret.list` report it under
+  `conflicts`, and `secret.resolve` / `process.spawn {secrets}` asked for both, or for an alias two
+  secrets share, fail with `reason: secret-conflict` naming both.
+
+Format 1 of `vault.json` carried one `envName` (default: the name), and delivery set only it. Format
+2 replaces it with `aliases`. Opening a format 1 vault migrates it once: an `envName` that differs
+from the name becomes the one alias (so the old variable is still set, and the name now is too),
+the file is staged and renamed over the old one, read back and compared field for field (every
+sealed value byte-identical), and any failure restores the original bytes. Format 1 stays readable
+forever — a rolled-back migration leaves one — and the next save writes format 2. A build from
+before aliases refuses a format 2 vault rather than misreading it.
+
+Older clients: every RPC that takes `aliases` also takes a legacy `envName` as one alias (added,
+never replacing the list). Replies keep `envName` for one release: `secret.list` sends the name
+(what an older GUI shows), and the value-bearing wires (`secret.lease`, `secret.resolve`,
+`secret.status`) send the first alias, else the name — the one variable an older daemon or
+`beaglectl` sets.
 
 ## 5. Getting a secret to a session
 
@@ -141,10 +170,11 @@ daemon and sends them over that bridge (§4.1):
 
 ```
 secret.leasesFor { connectionKey, leaseSeconds? } -> { leases[] }   GUI backend -> local daemon
-secret.lease { leases[{name, envName, value, delivery, expiresAt}], replace }
+secret.lease { leases[{name, aliases, envName, value, delivery, expiresAt}], replace }
                                                                     GUI backend -> remote daemon
 secret.revoke { names[] | all }                                     GUI backend -> remote daemon
-secret.status -> { hasVault, held[{name, envName, delivery, expiresAt}] }   any daemon, no values
+secret.status -> { hasVault, held[{name, aliases, envName, delivery, expiresAt}], conflicts[{variable, secrets}] }
+                                                                    any daemon, no values
 ```
 
 Every send is the host's whole answer (`replace: true`), so a narrowed scope or a delete is
@@ -164,7 +194,7 @@ working), it stops renewal. Shutting down a desktop, or the user's own Revoke, r
 
 **auto — into the environment of new terminals.** For a secret with `delivery: auto` and a scope
 that covers the host, every NEW PTY, `process.spawn` and session runspace on that host starts with
-`envName=value`. This is the "it just works" mode and the default for API keys. The daemon applies
+`name=value` and `alias=value` for each alias. This is the "it just works" mode and the default for API keys. The daemon applies
 it itself in `PtyEnvironment.Build` from its lease cache — the spawn request does not carry it.
 
 `process.spawn`'s `env` parameter stays `BEAGLE_*`-only, as it is today. Secrets get their own
@@ -182,7 +212,7 @@ every process's environment (a cloud admin key), nothing is injected. A program 
 - `beaglectl secret run [NAME...] -- cmd args` — runs `cmd` with the variables set (every held
   secret when none is named), and nothing else gets them; exit status is `cmd`'s, 2 when a named
   secret is not held. This is the form scripts, docs and agents use (built: the daemon's
-  `secret.resolve`, by secret or variable name). `secret list` / `secret has NAME` say what the
+  `secret.resolve`, by secret name or alias). `secret list` / `secret has NAME` say what the
   host holds without values.
 - No `secret get`. A verb that prints the value is the one an agent would reach for, and its
   output is the agent's transcript; `run` covers every case `$(...)` would, without the value ever
@@ -337,7 +367,7 @@ it comes, it re-prompts the OS (Windows Hello / the login password) first.
 | Message | Payload | Reply |
 | --- | --- | --- |
 | `secret:list` | — | names + metadata |
-| `secret:put` | name, value, envName?, description?, delivery, scopes | metadata (no value) |
+| `secret:put` | name, value, aliases?, description?, delivery, scopes | metadata (no value) |
 | `secret:update` | name, metadata changes (no value) | metadata |
 | `secret:rotate` | name, value | metadata + "still running with old" list |
 | `secret:allow` / `secret:revoke` | name, connectionKey | metadata |

@@ -50,8 +50,8 @@ public sealed class SessionShellSecretsTests : IDisposable
 
     private static IReadOnlyList<HeldSessionSecret> Both(string auto = AutoValue) =>
     [
-        new("AUTO_KEY", AutoName, auto, Auto: true),
-        new("ONREQ_KEY", RequestName, RequestValue, Auto: false),
+        new("AUTO_KEY", ["AUTO_KEY", AutoName], auto, Auto: true),
+        new("ONREQ_KEY", ["ONREQ_KEY", RequestName], RequestValue, Auto: false),
     ];
 
     private static PowerShellHost NewHost(string name) =>

@@ -3,14 +3,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockTryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
 
-import { secretsStore, isValidSecretName, describeScope, hostScope, groupUsage, staleProcesses, orphanedUsage, processCount, resolveHostKey, valueSetText } from './secrets.svelte';
+import { secretsStore, commitAliases, isValidSecretName, describeScope, hostScope, groupUsage, staleProcesses, orphanedUsage, processCount, resolveHostKey, valueSetText } from './secrets.svelte';
 
 const listReply = {
   ok: true,
   value: {
     protection: 'dpapi',
     osProtected: true,
-    secrets: [{ name: 'DEV_KEY', envName: 'DEV_KEY', delivery: 'auto', scopes: ['hosts:*'], lastUsed: {}, redacted: true }],
+    secrets: [{ name: 'DEV_KEY', aliases: [], delivery: 'auto', scopes: ['hosts:*'], lastUsed: {}, redacted: true }],
   },
 };
 
@@ -47,6 +47,34 @@ describe('secrets store', () => {
     mockTryRequest.mockClear();
     await secretsStore.save({ name: 'DEV_KEY', value: 'rotated-value', scopes: ['local'] }, true);
     expect(mockTryRequest.mock.calls[0][0]).toBe('secret:put');
+  });
+
+  it('sends aliases as a list, and reads an older daemon\'s envName as one alias', async () => {
+    mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+    await secretsStore.save({ name: 'ANTHROPIC_API_KEY', aliases: ['CLAUDE_API_KEY'], scopes: ['local'] }, true);
+    expect(mockTryRequest.mock.calls[0][1]).toEqual({ name: 'ANTHROPIC_API_KEY', aliases: ['CLAUDE_API_KEY'], scopes: ['local'] });
+    expect(mockTryRequest.mock.calls[0][1]).not.toHaveProperty('envName');
+
+    mockTryRequest.mockReset();
+    mockTryRequest.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        secrets: [
+          { name: 'OLD', envName: 'OLD_VAR', delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true },
+          { name: 'SAME', envName: 'SAME', delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true },
+        ],
+        conflicts: [{ variable: 'X', secrets: ['A', 'B'] }],
+      },
+    });
+    mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+    await secretsStore.refresh();
+    expect(secretsStore.secrets.map((s) => s.aliases)).toEqual([['OLD_VAR'], []]);
+    expect(secretsStore.conflicts).toEqual([{ variable: 'X', secrets: ['A', 'B'] }]);
+  });
+
+  it('commits typed aliases with the chips: trimmed, each once, never the name', () => {
+    expect(commitAliases('KEY', ['A', 'B'], ' C, A KEY ')).toEqual(['A', 'B', 'C']);
+    expect(commitAliases('KEY', [], '')).toEqual([]);
   });
 
   it('reports the backend message on failure', async () => {
@@ -107,7 +135,7 @@ describe('secret helpers', () => {
 
 describe('secret usage (SPEC §5.5)', () => {
   const secret = (name: string, rotatedAt?: string) =>
-    ({ name, envName: name, delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true, createdAt: '', updatedAt: '', rotatedAt }) as never;
+    ({ name, aliases: [], delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true, createdAt: '', updatedAt: '', rotatedAt }) as never;
 
   it('groups every host by secret name', () => {
     const usage = groupUsage({

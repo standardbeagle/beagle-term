@@ -14,6 +14,8 @@
     SCOPE_LOCAL,
     SCOPE_ALL_HOSTS,
     staleProcesses,
+    commitAliases,
+    MAX_ALIASES,
     orphanedUsage,
     processCount,
     valueSetText,
@@ -25,13 +27,17 @@
   import CollectionEditor from './kit/CollectionEditor.svelte';
   import Field from './kit/Field.svelte';
   import RadioList from './kit/RadioList.svelte';
+  import TagListInput from './kit/TagListInput.svelte';
 
   interface SecretDraft {
     name: string;
     /** Typed value; required to create, and to edit only once "Replace the value" is chosen. */
     value: string;
     replaceValue: boolean;
-    envName: string;
+    /** The other variables it is set as, besides its name. */
+    aliases: string[];
+    /** Typed in the alias box but not yet added; Save keeps it. */
+    aliasText: string;
     description: string;
     delivery: SecretDelivery;
     scopes: string[];
@@ -74,7 +80,7 @@
 
   function createDraft(): SecretDraft {
     resetEditorUi();
-    return { name: '', value: '', replaceValue: true, envName: '', description: '', delivery: 'auto', scopes: [SCOPE_LOCAL] };
+    return { name: '', value: '', replaceValue: true, aliases: [], aliasText: '', description: '', delivery: 'auto', scopes: [SCOPE_LOCAL] };
   }
 
   function editDraft(s: SecretInfo): SecretDraft {
@@ -83,7 +89,8 @@
       name: s.name,
       value: '',
       replaceValue: false,
-      envName: s.envName === s.name ? '' : s.envName,
+      aliases: [...(s.aliases ?? [])],
+      aliasText: '',
       description: s.description ?? '',
       delivery: s.delivery,
       scopes: [...s.scopes],
@@ -98,7 +105,10 @@
       else if (secretsStore.secrets.some((s) => s.name === d.name)) e.name = `${d.name} already exists — edit it instead.`;
     }
     if (d.replaceValue && !d.value && ctx.submitted) e.value = ctx.mode === 'create' ? 'Paste the value.' : 'Paste the new value, or keep the current one.';
-    if (d.envName && !isValidSecretName(d.envName)) e.envName = 'Not a valid environment variable name.';
+    const aliases = commitAliases(d.name, d.aliases, d.aliasText);
+    const bad = aliases.filter((a) => !isValidSecretName(a));
+    if (bad.length > 0) e.aliases = `Not a valid environment variable name: ${bad.join(', ')}.`;
+    else if (aliases.length > MAX_ALIASES) e.aliases = `At most ${MAX_ALIASES} aliases.`;
     if (d.scopes.length === 0) e.scopes = 'Choose at least one place it may be used.';
     return e;
   }
@@ -108,7 +118,7 @@
       {
         name: d.name,
         value: d.replaceValue && d.value ? d.value : undefined,
-        envName: d.envName || d.name,
+        aliases: commitAliases(d.name, d.aliases, d.aliasText),
         description: d.description,
         delivery: d.delivery,
         scopes: d.scopes,
@@ -146,6 +156,11 @@
       ? null
       : `Added ${r.key}. BeagleTerm has not connected to it yet; it gets the key once you connect with exactly that user, host and port.`);
     hostDraft = '';
+  }
+
+  /** The vault's own conflicts (it decides them) that involve this secret. */
+  function conflictsOf(s: SecretInfo) {
+    return secretsStore.conflicts.filter((c) => c.secrets.includes(s.name));
   }
 
   function lastUsedText(s: SecretInfo): string {
@@ -190,12 +205,15 @@
 {#snippet secretRow(s: SecretInfo)}
   {@const stale = staleProcesses(s, secretsStore.usage)}
   <div class="name-line">
-    <code class="var">{s.envName}</code>
-    {#if s.envName !== s.name}<span class="sk-muted">({s.name})</span>{/if}
+    <code class="var">{s.name}</code>
+    {#each s.aliases ?? [] as alias (alias)}<code class="var alias" title="Also set as {alias}">{alias}</code>{/each}
     <span class="sk-badge">{s.delivery === 'on-request' ? 'only when asked' : 'every new terminal'}</span>
     {#if !s.redacted}<span class="sk-badge warn" title="Values under 8 characters are not masked in terminal output">not masked</span>{/if}
   </div>
   {#if s.description}<div class="sk-muted">{s.description}</div>{/if}
+  {#each conflictsOf(s) as c (c.variable)}
+    <div class="sk-warn">{c.secrets.join(' and ')} both set <code>{c.variable}</code>, so it is set as neither. Remove it from one of them.</div>
+  {/each}
   <div class="chips" aria-label="Allowed on">
     {#each s.scopes as scope (scope)}<span class="sk-chip">{describeScope(scope)}</span>{/each}
   </div>
@@ -253,7 +271,7 @@
 
   <div class="editor-grid">
     <Field label="Name" error={errors.name}
-      hint={mode === 'edit' ? 'A name cannot be changed. To rename, add a new secret and delete this one.' : 'The environment variable it is set as, unless you choose another below.'}>
+      hint={mode === 'edit' ? 'A name cannot be changed. To rename, add a new secret and delete this one.' : 'The environment variable it is set as.'}>
       {#snippet children({ id, describedBy, invalid })}
         <input {id} class="sk-input mono" bind:value={d.name} disabled={mode === 'edit'} autocomplete="off" spellcheck="false"
           placeholder="OPENAI_API_KEY" aria-describedby={describedBy} aria-invalid={invalid} />
@@ -264,10 +282,10 @@
       {@render newValueField(d, errors, mode)}
     {/if}
 
-    <Field label="Variable name" optional error={errors.envName} hint="Set it under a different variable name than the secret's own.">
+    <Field label="Aliases" optional error={errors.aliases} hint="Also set as these environment variables, for projects that expect a different name.">
       {#snippet children({ id, describedBy, invalid })}
-        <input {id} class="sk-input mono" bind:value={d.envName} placeholder={d.name || 'Same as the name'} autocomplete="off"
-          spellcheck="false" aria-describedby={describedBy} aria-invalid={invalid} />
+        <TagListInput bind:values={d.aliases} bind:pending={d.aliasText} {id} {describedBy} {invalid} noun="alias"
+          max={MAX_ALIASES} placeholder="CLAUDE_API_KEY" />
       {/snippet}
     </Field>
 
@@ -337,8 +355,8 @@
       items={secretsStore.secrets}
       getKey={(s) => s.name}
       noun="secret"
-      itemLabel={(s) => s.envName}
-      searchText={(s) => `${s.name} ${s.envName} ${s.description ?? ''} ${s.scopes.join(' ')}`}
+      itemLabel={(s) => s.name}
+      searchText={(s) => `${s.name} ${(s.aliases ?? []).join(' ')} ${s.description ?? ''} ${s.scopes.join(' ')}`}
       empty={emptyState}
       loading={secretsStore.loading}
       {createDraft}
@@ -364,6 +382,7 @@
   .how p { margin: 6px 0 0; }
   .name-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .var { font-size: 0.92em; }
+  .var.alias { color: var(--text-muted); }
   .chips { display: flex; flex-wrap: wrap; gap: 4px; }
   .editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0 18px; }
   .value-line { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }

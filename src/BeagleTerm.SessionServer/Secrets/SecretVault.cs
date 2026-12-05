@@ -24,7 +24,14 @@ namespace BeagleTerm.SessionServer.Secrets;
 internal sealed class SecretVault
 {
     private const string FileName = "vault.json";
-    private const int FormatVersion = 1;
+
+    /// <summary>
+    /// 2: a secret carries <c>aliases</c>. 1 carried one <c>envName</c>; a version 1 file is still read
+    /// (forever — a rolled-back migration leaves one on disk) and is rewritten as 2 when opened.
+    /// </summary>
+    internal const int FormatVersion = 2;
+
+    private const int LegacyFormatVersion = 1;
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -40,24 +47,49 @@ internal sealed class SecretVault
     private readonly TimeProvider _time;
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
 
+    private readonly Func<byte[], byte[]>? _migrationWriteFilter;
+
     public ISecretKeyProtector Protector { get; }
 
-    private SecretVault(string directory, ISecretKeyProtector protector, byte[] key, TimeProvider time)
+    private SecretVault(string directory, ISecretKeyProtector protector, byte[] key, TimeProvider time,
+        Func<byte[], byte[]>? migrationWriteFilter)
     {
         _directory = directory;
         _path = Path.Combine(directory, FileName);
         Protector = protector;
         _key = key;
         _time = time;
+        _migrationWriteFilter = migrationWriteFilter;
     }
 
     /// <summary>Opens (or creates) the vault in <paramref name="directory"/>, owner-only.</summary>
-    public static SecretVault Open(string directory, ISecretKeyProtector protector, TimeProvider? time = null)
+    /// <param name="migrationWriteFilter">
+    /// Tests only: what the format migration writes passes through it, so a test can make the write fail
+    /// or come back different and see the migration roll back.
+    /// </param>
+    public static SecretVault Open(string directory, ISecretKeyProtector protector, TimeProvider? time = null,
+        Func<byte[], byte[]>? migrationWriteFilter = null)
     {
         BeagleTerm.Utilities.PrivateDirectory.Ensure(directory);
-        var vault = new SecretVault(directory, protector, protector.LoadOrCreateKey(directory), time ?? TimeProvider.System);
+        var vault = new SecretVault(directory, protector, protector.LoadOrCreateKey(directory), time ?? TimeProvider.System,
+            migrationWriteFilter);
         vault.Load();
         return vault;
+    }
+
+    /// <summary>What the last <see cref="Open"/> did about the file's format (tests, and the log).</summary>
+    internal MigrationOutcome Migration { get; private set; } = MigrationOutcome.None;
+
+    internal enum MigrationOutcome { None, Migrated, RolledBack, Deferred }
+
+    /// <summary>
+    /// Every pair of stored secrets that would set the same variable on a host both are allowed on.
+    /// Saving refuses to make one; a vault from before aliases can hold one (a secret whose old
+    /// variable was another's name), and this is how Settings shows it.
+    /// </summary>
+    public IReadOnlyList<SecretVariableConflict> Conflicts()
+    {
+        lock (_gate) return ConflictsLocked(_entries.Values, changed: null);
     }
 
     public IReadOnlyList<SecretMetadata> List()
@@ -74,13 +106,15 @@ internal sealed class SecretVault
     /// Creates a secret, or replaces an existing one's value (a rotation) and any metadata given.
     /// Throws <see cref="ArgumentException"/> for input the rules refuse; the message names the field.
     /// </summary>
-    public SecretMetadata Put(string name, string value, string? envName = null, string? description = null,
-        string? delivery = null, IReadOnlyList<string>? scopes = null)
-        => PutAll([new PutItem(name, value, envName, description, delivery, scopes)])[0];
+    /// <param name="aliases">The other variables it is set as; null keeps an existing secret's.</param>
+    /// <param name="legacyEnvName">An older client's single <c>envName</c>: added as an alias unless it is the name.</param>
+    public SecretMetadata Put(string name, string value, IReadOnlyList<string>? aliases = null, string? description = null,
+        string? delivery = null, IReadOnlyList<string>? scopes = null, string? legacyEnvName = null)
+        => PutAll([new PutItem(name, value, aliases, description, delivery, scopes, legacyEnvName)])[0];
 
     /// <summary>One secret for <see cref="PutAll"/>.</summary>
-    public sealed record PutItem(string Name, string Value, string? EnvName = null, string? Description = null,
-        string? Delivery = null, IReadOnlyList<string>? Scopes = null);
+    public sealed record PutItem(string Name, string Value, IReadOnlyList<string>? Aliases = null, string? Description = null,
+        string? Delivery = null, IReadOnlyList<string>? Scopes = null, string? LegacyEnvName = null);
 
     /// <summary>
     /// Stores every item or none: each is validated before anything changes, the changes are made
@@ -94,7 +128,7 @@ internal sealed class SecretVault
         {
             if (!SecretRules.IsValidName(i.Name)) throw new ArgumentException("name must be a valid environment variable name");
             if (SecretRules.ValueProblem(i.Value) is { } problem) throw new ArgumentException(problem);
-            Validate(i.EnvName, i.Description, i.Delivery, i.Scopes);
+            Validate(i.Name, i.Aliases, i.LegacyEnvName, i.Description, i.Delivery, i.Scopes);
         }
 
         lock (_gate)
@@ -113,14 +147,15 @@ internal sealed class SecretVault
                         entry.Seal(_key, i.Value);
                         entry.UpdatedAt = now;
                         entry.RotatedAt = now;
-                        Apply(entry, i.EnvName, i.Description, i.Delivery, i.Scopes);
+                        Apply(entry, i.Aliases, i.LegacyEnvName, i.Description, i.Delivery, i.Scopes);
                     }
                     else
                     {
                         entry = new Entry
                         {
                             Name = i.Name,
-                            EnvName = i.EnvName ?? i.Name,
+                            Aliases = [.. SecretVariables.Normalize(i.Name,
+                                [.. i.Aliases ?? [], .. SecretVariables.FromLegacyEnvName(i.Name, i.LegacyEnvName)])],
                             Description = string.IsNullOrWhiteSpace(i.Description) ? null : i.Description,
                             Delivery = i.Delivery ?? SecretDelivery.Auto,
                             Scopes = (i.Scopes ?? [SecretPolicy.Local]).Distinct(StringComparer.Ordinal).ToList(),
@@ -131,6 +166,7 @@ internal sealed class SecretVault
                     }
                     _entries[i.Name] = entry;
                 }
+                ThrowOnNewConflictLocked(before.Values, items.Select(i => i.Name));
                 SaveLocked();
             }
             catch
@@ -143,19 +179,33 @@ internal sealed class SecretVault
         }
     }
 
-    /// <summary>Changes metadata only. Null leaves a field as it is; the value is untouched.</summary>
-    public SecretMetadata? Update(string name, string? envName = null, string? description = null,
-        string? delivery = null, IReadOnlyList<string>? scopes = null)
+    /// <summary>
+    /// Changes metadata only. Null leaves a field as it is; the value is untouched. A change that would
+    /// make two secrets set one variable on a shared host is refused, and nothing changes.
+    /// </summary>
+    public SecretMetadata? Update(string name, IReadOnlyList<string>? aliases = null, string? description = null,
+        string? delivery = null, IReadOnlyList<string>? scopes = null, string? legacyEnvName = null)
     {
-        Validate(envName, description, delivery, scopes);
+        Validate(name, aliases, legacyEnvName, description, delivery, scopes);
         lock (_gate)
         {
-            if (!_entries.TryGetValue(name, out var entry)) return null;
-            Apply(entry, envName, description, delivery, scopes);
+            if (!_entries.TryGetValue(name, out var existing)) return null;
+            var entry = existing.Copy();
+            Apply(entry, aliases, legacyEnvName, description, delivery, scopes);
             entry.UpdatedAt = _time.GetUtcNow();
-            SaveLocked();
-            var result = entry.ToMetadata();
-            return result;
+            var before = _entries.Values.ToList();
+            _entries[name] = entry;
+            try
+            {
+                ThrowOnNewConflictLocked(before, [name]);
+                SaveLocked();
+            }
+            catch
+            {
+                _entries[name] = existing;
+                throw;
+            }
+            return entry.ToMetadata();
         }
     }
 
@@ -192,7 +242,7 @@ internal sealed class SecretVault
             {
                 if (!SecretPolicy.Allows(entry.Scopes, connectionKey)) continue;
                 grants.Add(new SecretGrant(
-                    new SecretLease(entry.Name, entry.EnvName, entry.Open(_key), entry.Delivery, expiresAt),
+                    new SecretLease(entry.Name, [.. entry.Aliases ?? []], entry.Open(_key), entry.Delivery, expiresAt),
                     !SecretPolicy.AllowsExplicitly(entry.Scopes, connectionKey)));
                 entry.LastUsed[connectionKey] = now;
             }
@@ -221,9 +271,11 @@ internal sealed class SecretVault
         }
     }
 
-    private static void Validate(string? envName, string? description, string? delivery, IReadOnlyList<string>? scopes)
+    private static void Validate(string name, IReadOnlyList<string>? aliases, string? legacyEnvName, string? description,
+        string? delivery, IReadOnlyList<string>? scopes)
     {
-        if (envName is not null && !SecretRules.IsValidName(envName)) throw new ArgumentException("envName must be a valid environment variable name");
+        if (aliases is not null) SecretVariables.Normalize(name, aliases);
+        if (legacyEnvName is not null && !SecretRules.IsValidName(legacyEnvName)) throw new ArgumentException("envName must be a valid environment variable name");
         if (description is { Length: > SecretRules.MaxDescriptionChars }) throw new ArgumentException("description is too long");
         if (delivery is not null && !SecretDelivery.IsValid(delivery)) throw new ArgumentException("delivery must be 'auto' or 'on-request'");
         if (scopes is not null)
@@ -234,30 +286,151 @@ internal sealed class SecretVault
         }
     }
 
-    private static void Apply(Entry entry, string? envName, string? description, string? delivery, IReadOnlyList<string>? scopes)
+    private static void Apply(Entry entry, IReadOnlyList<string>? aliases, string? legacyEnvName, string? description,
+        string? delivery, IReadOnlyList<string>? scopes)
     {
-        if (envName is not null) entry.EnvName = envName;
+        // An older client's envName adds itself: replacing the list with it would drop aliases the user
+        // set in a newer window, and saving an unchanged form must not lose anything.
+        if (aliases is not null || legacyEnvName is not null)
+            entry.Aliases = [.. SecretVariables.Normalize(entry.Name,
+                [.. aliases ?? entry.Aliases ?? [], .. SecretVariables.FromLegacyEnvName(entry.Name, legacyEnvName)])];
         if (description is not null) entry.Description = string.IsNullOrWhiteSpace(description) ? null : description;
         if (delivery is not null) entry.Delivery = delivery;
         if (scopes is not null) entry.Scopes = scopes.Distinct(StringComparer.Ordinal).ToList();
     }
 
+    /// <summary>The conflicts among <paramref name="entries"/>, or only those involving <paramref name="changed"/>.</summary>
+    private static List<SecretVariableConflict> ConflictsLocked(IEnumerable<Entry> entries, IReadOnlySet<string>? changed)
+    {
+        var list = entries.OrderBy(e => e.Name, StringComparer.Ordinal).ToList();
+        var conflicts = new List<SecretVariableConflict>();
+        for (var i = 0; i < list.Count; i++)
+            for (var j = i + 1; j < list.Count; j++)
+            {
+                var (a, b) = (list[i], list[j]);
+                if (changed is not null && !changed.Contains(a.Name) && !changed.Contains(b.Name)) continue;
+                if (!SecretPolicy.Overlaps(a.Scopes, b.Scopes)) continue;
+                conflicts.AddRange(SecretVariables.Conflicts([
+                    (a.Name, SecretVariables.Of(a.Name, a.Aliases ?? [])),
+                    (b.Name, SecretVariables.Of(b.Name, b.Aliases ?? [])),
+                ]));
+            }
+        return conflicts;
+    }
+
+    /// <summary>
+    /// Save-time half of the rule (<see cref="SecretVariables"/>): a change may not make a secret set a
+    /// variable another secret sets on a host both are allowed on. A conflict that was already there
+    /// before the change — a vault from before aliases — does not block it; the user can still edit
+    /// either secret (to fix it, or anything else), only not add a collision.
+    /// </summary>
+    private void ThrowOnNewConflictLocked(IEnumerable<Entry> before, IEnumerable<string> changed)
+    {
+        var set = changed.ToHashSet(StringComparer.Ordinal);
+        var existing = ConflictsLocked(before, set).ToHashSet();
+        if (ConflictsLocked(_entries.Values, set).FirstOrDefault(c => !existing.Contains(c)) is { } c)
+            throw new ArgumentException($"{c.Secret} and {c.Other} would both set {c.Variable} on a host both are allowed on");
+    }
+
     private void Load()
     {
         if (!File.Exists(_path)) return;
-        var file = JsonSerializer.Deserialize<VaultFile>(File.ReadAllBytes(_path), Json)
+        var original = File.ReadAllBytes(_path);
+        var file = JsonSerializer.Deserialize<VaultFile>(original, Json)
             ?? throw new InvalidDataException("vault file is empty");
-        if (file.Version != FormatVersion) throw new InvalidDataException($"vault format {file.Version} is not supported");
+        if (file.Version is not (FormatVersion or LegacyFormatVersion))
+            throw new InvalidDataException($"vault format {file.Version} is not supported");
         foreach (var entry in file.Secrets ?? [])
-            if (SecretRules.IsValidName(entry.Name)) _entries[entry.Name] = entry;
+        {
+            if (!SecretRules.IsValidName(entry.Name)) continue;
+            entry.Upgrade();
+            _entries[entry.Name] = entry;
+        }
+        if (file.Version == LegacyFormatVersion) MigrateLocked(original);
     }
 
-    private void SaveLocked()
+    /// <summary>
+    /// Rewrites a version 1 file as version 2 (an <c>envName</c> that differs from the name becomes the
+    /// one alias). Stage, verify, swap, roll back: the new file is written beside the old and renamed
+    /// over it, read back and compared field for field with what was migrated — every sealed value
+    /// byte-identical, every name and alias as expected — and anything else puts the original bytes
+    /// back. Any failure leaves the secrets in memory migrated and the file as it was; it is read the
+    /// same way next time, and the next save writes version 2. Nothing is left behind.
+    /// </summary>
+    private void MigrateLocked(byte[] original)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(
-            new VaultFile { Version = FormatVersion, Protection = Protector.Kind, Secrets = [.. _entries.Values] }, Json);
-        SecretKeyProtectors.WriteAtomically(_path, bytes);
+        var tmp = _path + ".tmp";
+        try
+        {
+            // Room for the staged copy beside the original (the copy is about the original's size).
+            var free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(_path))!).AvailableFreeSpace;
+            if (free < original.Length * 2L + 64 * 1024)
+            {
+                Migration = MigrationOutcome.Deferred;
+                ServerLog.Log($"[secrets] vault migration to format {FormatVersion} deferred: too little free space");
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Cannot say how much room there is; the write below fails cleanly if there is none.
+            ServerLog.Log($"[secrets] could not check free space before the vault migration: {ex.GetType().Name}");
+        }
+
+        try
+        {
+            var bytes = Serialize();
+            SecretKeyProtectors.WriteAtomically(_path, _migrationWriteFilter?.Invoke(bytes) ?? bytes);
+            VerifyMigrated(File.ReadAllBytes(_path));
+            Migration = MigrationOutcome.Migrated;
+            ServerLog.Log($"[secrets] vault migrated to format {FormatVersion} ({_entries.Count} secret(s))");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Migration = MigrationOutcome.RolledBack;
+            ServerLog.Log($"[secrets] vault migration to format {FormatVersion} failed, rolling back: {ex.GetType().Name}");
+            try
+            {
+                if (!File.Exists(_path) || !File.ReadAllBytes(_path).AsSpan().SequenceEqual(original))
+                    SecretKeyProtectors.WriteAtomically(_path, original);
+            }
+            catch (Exception rollback) when (rollback is not OutOfMemoryException)
+            {
+                ServerLog.Log($"[secrets] vault migration rollback FAILED: {rollback.GetType().Name}");
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ServerLog.Log($"[secrets] could not remove the vault's staging file: {ex.GetType().Name}");
+            }
+        }
     }
+
+    /// <summary>Throws unless <paramref name="written"/> is exactly the migrated vault.</summary>
+    private void VerifyMigrated(byte[] written)
+    {
+        var file = JsonSerializer.Deserialize<VaultFile>(written, Json) ?? throw new InvalidDataException("migrated vault is empty");
+        if (file.Version != FormatVersion) throw new InvalidDataException("migrated vault has the wrong format");
+        var back = (file.Secrets ?? []).ToDictionary(e => e.Name, StringComparer.Ordinal);
+        if (back.Count != _entries.Count) throw new InvalidDataException("migrated vault lost a secret");
+        foreach (var e in _entries.Values)
+        {
+            if (!back.TryGetValue(e.Name, out var b)
+                || b.Nonce != e.Nonce || b.Cipher != e.Cipher || b.Tag != e.Tag || b.ValueLength != e.ValueLength
+                || !(b.Aliases ?? []).SequenceEqual(e.Aliases ?? [], StringComparer.Ordinal)
+                || b.EnvName is not null
+                || !b.Scopes.SequenceEqual(e.Scopes, StringComparer.Ordinal))
+                throw new InvalidDataException("migrated vault differs from what was migrated");
+        }
+    }
+
+    private void SaveLocked() => SecretKeyProtectors.WriteAtomically(_path, Serialize());
+
+    private byte[] Serialize() => JsonSerializer.SerializeToUtf8Bytes(
+        new VaultFile { Version = FormatVersion, Protection = Protector.Kind, Secrets = [.. _entries.Values] }, Json);
 
     /// <summary>Bookkeeping only (<c>lastUsed</c>): a failed write must not fail the delivery it records.</summary>
     private void TrySaveLocked()
@@ -277,7 +450,12 @@ internal sealed class SecretVault
     private sealed class Entry
     {
         public string Name { get; set; } = "";
-        public string EnvName { get; set; } = "";
+
+        /// <summary>The other variables it is set as (format 2). Null only in a format 1 record before <see cref="Upgrade"/>.</summary>
+        public List<string>? Aliases { get; set; }
+
+        /// <summary>Format 1's one variable. Read, folded into <see cref="Aliases"/>, and never written again.</summary>
+        public string? EnvName { get; set; }
         public string? Description { get; set; }
         public string Delivery { get; set; } = SecretDelivery.Auto;
         public List<string> Scopes { get; set; } = [];
@@ -295,6 +473,7 @@ internal sealed class SecretVault
         {
             var c = (Entry)MemberwiseClone();
             c.Scopes = [.. Scopes];
+            c.Aliases = [.. Aliases ?? []];
             c.LastUsed = new Dictionary<string, DateTimeOffset>(LastUsed, StringComparer.OrdinalIgnoreCase);
             return c;
         }
@@ -337,7 +516,20 @@ internal sealed class SecretVault
             }
         }
 
-        public SecretMetadata ToMetadata() => new(Name, EnvName, Description, Delivery, Scopes.ToList(),
+        /// <summary>
+        /// A record as read, in format 2's shape: a format 1 <c>envName</c> that differs from the name is
+        /// the one alias — what it always set stays set, and the name is set as well. Aliases a newer file
+        /// carries that no longer pass the rules are dropped rather than refusing the whole vault.
+        /// </summary>
+        public void Upgrade()
+        {
+            var aliases = Aliases ?? [.. SecretVariables.FromLegacyEnvName(Name, EnvName)];
+            Aliases = aliases.Where(SecretRules.IsValidName).Where(a => a != Name).Distinct(StringComparer.Ordinal)
+                .Take(SecretVariables.MaxAliases).ToList();
+            EnvName = null;
+        }
+
+        public SecretMetadata ToMetadata() => new(Name, [.. Aliases ?? []], Description, Delivery, Scopes.ToList(),
             CreatedAt, UpdatedAt, RotatedAt, new Dictionary<string, DateTimeOffset>(LastUsed), ValueLength);
     }
 }

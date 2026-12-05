@@ -5,9 +5,12 @@ namespace BeagleTerm.PowerShell;
 
 /// <summary>One secret this host's session server holds by lease (docs/design/secrets/SPEC.md §5.2).</summary>
 /// <param name="Name">The secret's own name.</param>
-/// <param name="EnvName">The variable it is set as.</param>
+/// <param name="Variables">
+/// The variables it is set as on this host: its name and its aliases, as the session server decided
+/// (a variable two held secrets would both set is in neither's list — never a pick).
+/// </param>
 /// <param name="Auto"><c>auto</c> delivery: every program the session starts gets it. Otherwise <c>on-request</c>.</param>
-public sealed record HeldSessionSecret(string Name, string EnvName, string Value, bool Auto);
+public sealed record HeldSessionSecret(string Name, IReadOnlyList<string> Variables, string Value, bool Auto);
 
 /// <summary>
 /// What a session runspace reads its secrets from. The session server owns the lease cache and installs
@@ -21,12 +24,16 @@ public static class SessionSecretSource
     internal static (long Version, IReadOnlyList<HeldSessionSecret> Held) Read() =>
         Current?.Invoke() ?? (0, []);
 
-    /// <summary>A held secret by its name, else by its variable name; null when this host holds neither.</summary>
+    /// <summary>
+    /// A held secret by its name, else by a variable it is set as (an alias); null when this host holds
+    /// neither, or when the variable would name more than one.
+    /// </summary>
     public static HeldSessionSecret? Find(string name)
     {
         var held = Read().Held;
-        return held.FirstOrDefault(s => s.Name == name)
-            ?? held.FirstOrDefault(s => SessionEnvironment.NameComparer.Equals(s.EnvName, name));
+        if (held.FirstOrDefault(s => s.Name == name) is { } byName) return byName;
+        var byVariable = held.Where(s => s.Variables.Contains(name, SessionEnvironment.NameComparer)).Take(2).ToList();
+        return byVariable.Count == 1 ? byVariable[0] : null;
     }
 }
 
@@ -134,10 +141,13 @@ internal sealed class SessionSecrets : IDisposable
             _version = version;
             var now = new HashSet<string>(SessionEnvironment.NameComparer);
             foreach (var secret in held)
-            {
-                if (!now.Add(secret.EnvName)) continue;
-                _set(secret.EnvName, secret.Value, secret.Auto);
-            }
+                foreach (var variable in secret.Variables)
+                {
+                    // The server already left out contested variables; a twin that differs only in
+                    // case (Windows) is set by neither rather than by whichever came first.
+                    if (!now.Add(variable)) { _remove(variable); continue; }
+                    _set(variable, secret.Value, secret.Auto);
+                }
             foreach (var gone in _given.Where(n => !now.Contains(n)).ToList())
                 _remove(gone);
             // A name a script assigned to (TryAssign keeps it) but the host no longer holds is dropped too.

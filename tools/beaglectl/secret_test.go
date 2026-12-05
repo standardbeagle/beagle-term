@@ -199,3 +199,55 @@ func TestOpStartTakesSecretNames(t *testing.T) {
 		t.Fatalf("%v %v", o.secrets, err)
 	}
 }
+
+const aliasStatusReply = `{"hasVault":true,"held":[
+ {"name":"ANTHROPIC_API_KEY","aliases":["CLAUDE_API_KEY","ANTHROPIC_KEY"],"envName":"CLAUDE_API_KEY","delivery":"auto","expiresAt":null},
+ {"name":"PLAIN","aliases":[],"envName":"PLAIN","delivery":"on-request","expiresAt":null}],
+ "conflicts":[{"variable":"SHARED","secrets":["A_KEY","B_KEY"]}]}`
+
+func TestSecretListShowsAliases_AndConflicts(t *testing.T) {
+	d := &fakeSecretDaemon{replies: map[string]string{"secret.status": aliasStatusReply}}
+	var out, errOut bytes.Buffer
+	if code := runSecret(d, "list", nil, nil, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "ALIASES") || !strings.Contains(out.String(), "CLAUDE_API_KEY,ANTHROPIC_KEY") {
+		t.Fatalf("list output: %s", out.String())
+	}
+	if !strings.Contains(errOut.String(), "A_KEY and B_KEY both set SHARED") {
+		t.Fatalf("conflict not reported: %q", errOut.String())
+	}
+}
+
+func TestSecretHasMatchesAnyAlias(t *testing.T) {
+	d := &fakeSecretDaemon{replies: map[string]string{"secret.status": aliasStatusReply}}
+	var out, errOut bytes.Buffer
+	for name, want := range map[string]int{"ANTHROPIC_API_KEY": 0, "CLAUDE_API_KEY": 0, "ANTHROPIC_KEY": 0, "PLAIN": 0, "SHARED": 1} {
+		if code := runSecret(d, "has", []string{name}, nil, &out, &errOut); code != want {
+			t.Errorf("has %s = %d, want %d", name, code, want)
+		}
+	}
+}
+
+func TestSecretRunSetsTheNameAndEveryAlias(t *testing.T) {
+	d := &fakeSecretDaemon{replies: map[string]string{
+		"secret.resolve": `{"values":[{"name":"ANTHROPIC_API_KEY","aliases":["CLAUDE_API_KEY"],"variables":["ANTHROPIC_API_KEY","CLAUDE_API_KEY"],"envName":"CLAUDE_API_KEY","value":"canary-alias-1"}],"missing":[]}`,
+	}}
+	var gotEnv map[string]string
+	run := func(argv []string, env map[string]string) (int, error) { gotEnv = env; return 0, nil }
+	var out, errOut bytes.Buffer
+	if code := runSecret(d, "run", []string{"CLAUDE_API_KEY", "--", "claude"}, run, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	if gotEnv["ANTHROPIC_API_KEY"] != "canary-alias-1" || gotEnv["CLAUDE_API_KEY"] != "canary-alias-1" || len(gotEnv) != 2 {
+		t.Fatalf("env keys = %v", keysOf(gotEnv))
+	}
+}
+
+func keysOf(m map[string]string) []string {
+	var keys []string
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
+}

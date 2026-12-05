@@ -13,7 +13,8 @@ export type SecretDelivery = 'auto' | 'on-request';
 
 export interface SecretInfo {
   name: string;
-  envName: string;
+  /** The other variables it is set as; it is always set as its name too. */
+  aliases: string[];
   description?: string | null;
   delivery: SecretDelivery;
   /** `local`, `hosts:*`, or `host:<connection key>`. */
@@ -31,7 +32,8 @@ export interface SecretInput {
   name: string;
   /** Required to create; to rotate, send a new one. Omitted on a metadata-only update. */
   value?: string;
-  envName?: string;
+  /** Replaces the aliases; omitted leaves them as they are. */
+  aliases?: string[];
   description?: string;
   delivery?: SecretDelivery;
   scopes?: string[];
@@ -40,6 +42,32 @@ export interface SecretInput {
 export const SCOPE_LOCAL = 'local';
 export const SCOPE_ALL_HOSTS = 'hosts:*';
 export const hostScope = (connectionKey: string) => `host:${connectionKey}`;
+
+/** Two stored secrets that would set one variable on a host both are allowed on (the vault decides). */
+export interface SecretConflict {
+  variable: string;
+  secrets: string[];
+}
+
+/** The daemon's cap (`SecretVariables.MaxAliases`); it refuses more, this only says so sooner. */
+export const MAX_ALIASES = 8;
+
+/**
+ * The aliases a draft means: the chips plus anything still typed in the box, trimmed, in order, each
+ * once and never the secret's own name. Validity is checked separately (and again by the daemon).
+ */
+export function commitAliases(name: string, aliases: string[], typed = ''): string[] {
+  const out: string[] = [];
+  for (const raw of [...aliases, ...typed.split(/[\s,]+/)]) {
+    const a = raw.trim();
+    if (a && a !== name && !out.includes(a)) out.push(a);
+  }
+  return out;
+}
+
+function legacyAliases(s: SecretInfo & { envName?: string }): string[] {
+  return s.envName && s.envName !== s.name ? [s.envName] : [];
+}
 
 /** Same rule the daemon applies (`SecretRules.IsValidName`): a portable environment variable name. */
 export function isValidSecretName(name: string): boolean {
@@ -140,10 +168,13 @@ interface ListReply {
   protection?: string;
   osProtected?: boolean;
   secrets?: SecretInfo[];
+  conflicts?: SecretConflict[];
 }
 
 class SecretsStore {
   secrets = $state<SecretInfo[]>([]);
+  /** Variables two stored secrets would both set; such a variable is set as neither until fixed. */
+  conflicts = $state<SecretConflict[]>([]);
   /** `dpapi` / `keychain` / `libsecret` / `file`, so Settings can say how the vault is protected at rest. */
   protection = $state<string | null>(null);
   osProtected = $state(false);
@@ -172,7 +203,9 @@ class SecretsStore {
     }
     this.unavailable = false;
     this.error = null;
-    this.secrets = outcome.value.secrets ?? [];
+    // A daemon from before aliases sends none; its secret is set as its old envName, an alias now.
+    this.secrets = (outcome.value.secrets ?? []).map((s) => ({ ...s, aliases: s.aliases ?? legacyAliases(s) }));
+    this.conflicts = outcome.value.conflicts ?? [];
     this.protection = outcome.value.protection ?? null;
     this.osProtected = outcome.value.osProtected ?? false;
     await this.refreshUsage();
@@ -183,7 +216,7 @@ class SecretsStore {
     const method = existing && !input.value ? 'secret:update' : 'secret:put';
     const payload: Record<string, unknown> = { name: input.name };
     if (input.value) payload.value = input.value;
-    if (input.envName) payload.envName = input.envName;
+    if (input.aliases) payload.aliases = input.aliases;
     if (input.description !== undefined) payload.description = input.description;
     if (input.delivery) payload.delivery = input.delivery;
     if (input.scopes) payload.scopes = input.scopes;

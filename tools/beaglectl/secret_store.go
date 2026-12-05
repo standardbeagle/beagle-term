@@ -71,10 +71,18 @@ func takeStoreOptions(args []string) (storeOptions, []string, error) {
 	return o, args, nil
 }
 
-func (o storeOptions) item(name, envName, value string) map[string]any {
+func (o storeOptions) item(name string, aliases []string, value string) map[string]any {
 	it := map[string]any{"name": name, "value": value}
-	if envName != "" && envName != name {
-		it["envName"] = envName
+	var keep []string
+	for _, a := range aliases {
+		if a != name {
+			keep = append(keep, a)
+		}
+	}
+	if len(keep) > 0 {
+		it["aliases"] = keep
+		// A daemon from before aliases reads one envName; a current one folds it into aliases.
+		it["envName"] = keep[0]
 	}
 	if o.description != "" {
 		it["description"] = o.description
@@ -101,8 +109,12 @@ func runSecretStore(c caller, sub string, args []string, in storeInput, out, err
 
 	switch sub {
 	case "set":
-		var envName, fromEnv string
-		envName, args = takeStringFlag(args, "--env")
+		var aliases, legacy []string
+		var fromEnv string
+		aliases, args = takeAllFlag(args, "--alias")
+		// --env VAR is the spelling from before aliases: one more alias.
+		legacy, args = takeAllFlag(args, "--env")
+		aliases = append(aliases, legacy...)
 		fromEnv, args = takeStringFlag(args, "--from-env")
 		for _, a := range args {
 			if strings.HasPrefix(a, "-") {
@@ -114,7 +126,7 @@ func runSecretStore(c caller, sub string, args []string, in storeInput, out, err
 				return fail(1, "secret set: the value is never an argument (it would be in shell history and the process list); "+
 					"pipe it on stdin, name a variable with --from-env, or type it at the prompt")
 			}
-			return fail(1, "usage: beaglectl secret set <name> [--from-env VAR] [--env VAR] [--description d] [--hosts scope,...] [--replace]")
+			return fail(1, "usage: beaglectl secret set <name> [--from-env VAR] [--alias VAR]... [--description d] [--hosts scope,...] [--replace]")
 		}
 		name := args[0]
 		var value string
@@ -137,7 +149,7 @@ func runSecretStore(c caller, sub string, args []string, in storeInput, out, err
 		if value == "" {
 			return fail(1, "secret set: the value is empty; nothing stored")
 		}
-		items = append(items, opts.item(name, envName, value))
+		items = append(items, opts.item(name, aliases, value))
 
 	case "import":
 		var missing []string
@@ -150,7 +162,7 @@ func runSecretStore(c caller, sub string, args []string, in storeInput, out, err
 				missing = append(missing, a)
 				continue
 			}
-			items = append(items, opts.item(a, "", v))
+			items = append(items, opts.item(a, nil, v))
 		}
 		if len(args) == 0 {
 			return fail(1, "usage: beaglectl secret import <VAR>... [--description d] [--hosts scope,...] [--replace]\n"+

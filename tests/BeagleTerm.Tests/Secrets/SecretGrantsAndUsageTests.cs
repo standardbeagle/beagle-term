@@ -73,9 +73,9 @@ public sealed class SecretGrantsAndUsageTests : IDisposable
     {
         var cache = new SecretLeaseCache();
         cache.Lease([
-            new SecretLease("Z_AUTO", "Z", "value-z-1234567", SecretDelivery.Auto, DateTimeOffset.MaxValue),
-            new SecretLease("A_AUTO", "A", "value-a-1234567", SecretDelivery.Auto, DateTimeOffset.MaxValue),
-            new SecretLease("ASKED", "Q", "value-q-1234567", SecretDelivery.OnRequest, DateTimeOffset.MaxValue),
+            new SecretLease("Z_AUTO", ["Z"], "value-z-1234567", SecretDelivery.Auto, DateTimeOffset.MaxValue),
+            new SecretLease("A_AUTO", ["A"], "value-a-1234567", SecretDelivery.Auto, DateTimeOffset.MaxValue),
+            new SecretLease("ASKED", ["Q"], "value-q-1234567", SecretDelivery.OnRequest, DateTimeOffset.MaxValue),
         ], replace: true);
         Assert.Equal(["A_AUTO", "Z_AUTO"], SecretUsage.AutoNamesNow(cache));
     }

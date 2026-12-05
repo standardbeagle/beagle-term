@@ -12,9 +12,14 @@ command line: send them to Settings > Secrets instead.
 
 ## See what this host has
 
-    beaglectl secret list                 # NAME, VARIABLE, DELIVERY, EXPIRES - never a value
+    beaglectl secret list                 # NAME, ALIASES, DELIVERY, EXPIRES - never a value
     beaglectl secret list --json
-    beaglectl secret has OPENAI_API_KEY   # exit 0 held, 1 not (by secret name or variable name)
+    beaglectl secret has OPENAI_API_KEY   # exit 0 held, 1 not (by secret name or any alias)
+
+A secret is set as its own name and as each of its aliases (the same key under the names different
+projects expect, e.g. ANTHROPIC_API_KEY and CLAUDE_API_KEY). If two held secrets would set the same
+variable, `secret list` says so, that variable is set as neither, and `secret run` naming both
+fails with an error that names them: tell the user to remove the alias from one in Settings > Secrets.
 
 Delivery `auto` means the variable is already set in every terminal started after the key reached
 this host. A terminal opened before that, and every `on-request` secret, needs `secret run`.
@@ -27,7 +32,7 @@ this host. A terminal opened before that, and every `on-request` secret, needs `
     beaglectl secret run DB_PASSWORD --allow-missing -- make test
 
 Everything after `--` is the command, run in the foreground with your terminal; the exit status is
-the command's. Name a secret by its name or by the variable it is set as. If a named one is not
+the command's. Name a secret by its name or by any alias; it is set under all of them. If a named one is not
 held here, nothing runs and the exit status is 2: tell the user which one and that it must be added
 or allowed for this host in Settings > Secrets.
 
@@ -56,8 +61,10 @@ print to a terminal: never run them by hand.
     devkey run b2 -- beaglectl secret import B2_APPLICATION_KEY_ID B2_APPLICATION_KEY
     beaglectl secret set OPENAI_API_KEY --from-env OPENAI_API_KEY --description "evals"
     pass show deploy/token | beaglectl secret set DEPLOY_TOKEN
+    beaglectl secret set ANTHROPIC_API_KEY --from-env ANTHROPIC_API_KEY --alias CLAUDE_API_KEY
 
-`import` stores each variable of its environment under its own name; `set` reads the value from
+`import` stores each variable of its environment under its own name; `set` takes `--alias VAR`
+(repeatable; `--env VAR` is the old spelling) for the other names it should also be set as, and reads the value from
 `--from-env`, a pipe, or a prompt that does not echo — never an argument, which it refuses. On a
 WSL/SSH host the user must press Store in the BeagleTerm window (exit 4 if they decline or do not
 answer); the key is then allowed on this computer and that host unless `--hosts` says otherwise.

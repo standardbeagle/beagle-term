@@ -103,7 +103,7 @@ func TestSecretSetReadsAPipeOrPromptsWhenStdinIsATerminal(t *testing.T) {
 	if code := runSecretStore(d, "set", []string{"TOKEN", "--env", "GH_TOKEN"}, piped, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
-	if it := storedItems(t, d)[0]; it["value"] != "piped-canary" || it["envName"] != "GH_TOKEN" {
+	if it := storedItems(t, d)[0]; it["value"] != "piped-canary" || strings.Join(it["aliases"].([]string), ",") != "GH_TOKEN" {
 		t.Fatalf("item = %v", it)
 	}
 
@@ -138,6 +138,40 @@ func TestSecretSetMapsRefusalsToExitCodes(t *testing.T) {
 		in := storeInput{getenv: env(map[string]string{"T": "tttttttt"})}
 		if code := runSecretStore(d, "set", []string{"T", "--from-env", "T"}, in, &out, &errOut); code != want {
 			t.Errorf("%s: exit %d, want %d", reason, code, want)
+		}
+	}
+}
+
+func TestSecretSetTakesRepeatableAliases_AndEnvAsTheirOldSpelling(t *testing.T) {
+	piped := storeInput{readStdin: func() (string, error) { return "alias-canary", nil }}
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"ANTHROPIC_API_KEY", "--alias", "CLAUDE_API_KEY", "--alias=ANTHROPIC_KEY"}, []string{"CLAUDE_API_KEY", "ANTHROPIC_KEY"}},
+		{[]string{"TOKEN", "--env", "GH_TOKEN"}, []string{"GH_TOKEN"}},
+		{[]string{"TOKEN", "--alias", "A_TOKEN", "--env", "GH_TOKEN"}, []string{"A_TOKEN", "GH_TOKEN"}},
+		{[]string{"TOKEN", "--alias", "TOKEN"}, nil}, // its own name is not an alias
+	} {
+		d := newStoreDaemon(true)
+		var out, errOut bytes.Buffer
+		if code := runSecretStore(d, "set", tc.args, piped, &out, &errOut); code != 0 {
+			t.Fatalf("%v: exit %d: %s", tc.args, code, errOut.String())
+		}
+		it := storedItems(t, d)[0]
+		got, _ := it["aliases"].([]string)
+		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			t.Errorf("%v: aliases = %v, want %v", tc.args, it["aliases"], tc.want)
+		}
+		// A daemon from before aliases reads envName: the first alias, so it keeps setting that one.
+		if len(tc.want) > 0 && it["envName"] != tc.want[0] {
+			t.Errorf("%v: envName = %v", tc.args, it["envName"])
+		}
+		if len(tc.want) == 0 && it["envName"] != nil {
+			t.Errorf("%v: envName = %v, want none", tc.args, it["envName"])
+		}
+		if strings.Contains(out.String()+errOut.String(), "canary") {
+			t.Fatal("a value was printed")
 		}
 	}
 }

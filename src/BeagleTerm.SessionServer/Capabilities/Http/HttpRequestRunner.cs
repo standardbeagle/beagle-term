@@ -50,7 +50,9 @@ internal sealed partial class HttpRequestRunner : IDisposable
         _api = api ?? new ApiService();
         _secrets = secrets ?? (name =>
         {
-            var (found, _) = Secrets.SecretLeaseCache.Process.Resolve([name]);
+            // Only the value is used here, so no variable can collide; an alias two secrets share is
+            // in neither list and reads as not held.
+            var (found, _, _) = Secrets.SecretLeaseCache.Process.Resolve([name]);
             return found.Count > 0 ? found[0].Value : null;
         });
         _redactHeld = redactHeld ?? Secrets.SecretText.Redact;
