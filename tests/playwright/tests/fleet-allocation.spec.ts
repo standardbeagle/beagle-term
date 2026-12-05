@@ -114,7 +114,7 @@ test.describe('fleet allocation (fake tman)', () => {
     // sparklines draw what the fake reports in use (booked 2 + 0.5 unattributed of 8 cores).
     await openDockRail(page);
     const line = page.locator('[data-testid="dock-fleet-host"][data-host="e2e-box"]');
-    await expect(line.getByTestId('dock-fleet-agents')).toHaveText('1/1', { timeout: POLL_BUDGET });
+    await expect(line.getByTestId('dock-fleet-agents')).toHaveText('1', { timeout: POLL_BUDGET });
     await expect(line).toHaveAttribute('data-state', 'ok');
     await expect(line.getByTestId('fleet-sparkline').first()).toHaveAttribute('aria-label', /^CPU \d+% now; last 30 min$/, { timeout: POLL_BUDGET });
     await page.getByTestId('dock-fleet-lines').screenshot({ path: test.info().outputPath('dock-fleet-lines.png') });
@@ -164,7 +164,7 @@ test.describe('fleet allocation (fake tman)', () => {
     // The gate reads the last poll: wait until the daemon has seen the full queue.
     await openDockRail(page);
     await expect(page.locator('[data-testid="dock-fleet-host"][data-host="e2e-box"] [data-testid="dock-fleet-agents"]'))
-      .toHaveText('1/1', { timeout: POLL_BUDGET });
+      .toHaveText('1', { timeout: POLL_BUDGET });
 
     const before = await page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`).count();
     await textarea(page).fill('/x claude');

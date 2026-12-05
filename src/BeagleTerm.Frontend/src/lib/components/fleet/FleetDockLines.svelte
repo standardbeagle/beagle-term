@@ -82,7 +82,7 @@
     <div class="head" data-testid="dock-fleet-head" aria-hidden="true">
       <span class="col cpu" data-col="cpu">cpu</span>
       <span class="col mem" data-col="mem">mem</span>
-      <span class="col work" data-col="work" title="Agent slots in use of the budget (A), builds (B), tests (T), CI (C) and other runs (O) running; +waiting and the longest wait">work</span>
+      <span class="col work" data-col="work" title="Agents (A), builds (B), tests (T), CI (C) and other runs (O) running; +waiting and the longest wait">work</span>
       <span class="col runs" data-col="runs" title="Runs running · waiting">runs</span>
     </div>
   {/if}
@@ -129,7 +129,7 @@
               <span class="col mem nodata" data-col="mem"></span>
             {/if}
             <span class="col work" data-col="work">
-              {#if line.agents}<span class="g g-agent" title="Agent slots in use of the budget"><span aria-hidden="true">A</span><span data-testid="dock-fleet-agents">{line.agents.used}/{line.agents.budget}</span></span>{/if}
+              {#if line.agents?.used}<span class="g g-agent" title="Agents running (they share the machine's pool with every other run)"><span aria-hidden="true">A</span><span data-testid="dock-fleet-agents">{line.agents.used}</span></span>{/if}
               <span class="work-runs" data-testid="dock-fleet-work" title={workText(line.work, now)}>
                 {#each runningGroups(line.work) as [group, n] (group)}<span class="g g-{group}">{RUN_GROUP_LETTER[group]}{n}</span>{/each}
                 {#if waiting > 0}<span class="waiting" data-testid="dock-fleet-waiting">+{waiting}{#if line.work?.oldestWaitSince !== undefined}&nbsp;{ageText(line.work.oldestWaitSince, now)}{/if}</span>{/if}
