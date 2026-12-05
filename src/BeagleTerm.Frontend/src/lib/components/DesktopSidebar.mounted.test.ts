@@ -26,8 +26,7 @@ vi.mock('svelte/reactivity', async () => {
   return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
 });
 
-const { handlers, mockSend, startSessionRunning } = vi.hoisted(() => ({
-  startSessionRunning: vi.fn(async () => ({ ok: true, desktopId: 'dNew' })),
+const { handlers, mockSend } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn()
 }));
@@ -110,9 +109,20 @@ describe('the rail over a project notice the user has read', () => {
     notices.openPanel(project.key, 'n1');
     flushSync();
 
-    // Every render takes time: each call to the clock finds it a millisecond later.
+    // Every render takes time: each call to the clock finds it a millisecond later (bounded, so a
+    // loop that settles only when time stands still ends here and is counted, never hangs the run).
     let t = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => ++t);
+    let calls = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => (++calls < 2000 ? ++t : t));
+    // Each restart of the stopped clock is a setInterval: a holder re-running in a loop starts it
+    // over and over. Settled, the rail starts it once.
+    // Past a bound the spy throws, so a loop that never settles fails the test instead of hanging it.
+    const realSetInterval = globalThis.setInterval;
+    let clockStarts = 0;
+    const starts = vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms === 30_000 && ++clockStarts > 200) throw new Error(`the rail clock was restarted ${clockStarts} times`);
+      return realSetInterval(fn, ms);
+    }) as typeof setInterval);
     const errors: unknown[] = [];
     vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args); });
 
@@ -131,6 +141,7 @@ describe('the rail over a project notice the user has read', () => {
 
     expect(errors.map((e) => String(Array.isArray(e) ? e.join(' ') : e)).join('\n')).not.toMatch(/effect_update_depth_exceeded/);
     expect(errors).toEqual([]);
+    expect(starts.mock.calls.filter(([, ms]) => ms === 30_000).length).toBeLessThanOrEqual(2);
     const queue = host.querySelector<HTMLElement>('[data-testid="project-notices"]');
     expect(queue?.getAttribute('aria-label')).toBe('Notices for docs');
     expect(queue?.querySelector('[data-notice="n1"]')?.classList.contains('unread')).toBe(false);
