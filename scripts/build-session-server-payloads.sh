@@ -55,7 +55,12 @@ publish_variant() {
     # Same guard scripts/build.sh applies: the db capability is dead without the native
     # provider beside the managed one, and it fails at db.connect on the remote rather than
     # here. Refuse to ship the payload instead.
-    for required in libe_sqlite3.so Microsoft.Data.Sqlite.dll BeagleTerm.SessionServer.dll; do
+    # The third-party notices ride in every payload (Porta.Pty, ConPTY, XTerm.NET are MIT on that condition).
+    [ -f "$REPO_ROOT/NOTICE" ] || { echo "ERROR: NOTICE missing at the repository root - refusing to publish without it." >&2; exit 1; }
+    cp -f "$REPO_ROOT/NOTICE" "$outdir/NOTICE"
+
+    # libporta_pty.so is Porta.Pty's native shim: without it every PTY spawn on the host fails.
+    for required in libe_sqlite3.so libporta_pty.so Microsoft.Data.Sqlite.dll BeagleTerm.SessionServer.dll NOTICE; do
         if [ ! -f "$outdir/$required" ]; then
             echo "ERROR: $outdir/$required missing — refusing to publish an incomplete payload." >&2
             exit 1
