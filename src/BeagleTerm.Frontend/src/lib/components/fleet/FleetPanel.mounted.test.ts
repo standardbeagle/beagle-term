@@ -327,7 +327,7 @@ describe('FleetDockLines (the dock\'s fleet section)', () => {
     const path = hub.querySelector('[data-testid="fleet-sparkline"] path')!.getAttribute('d')!;
     expect(path.split('M').filter(Boolean)).toHaveLength(1);
     expect(hub.querySelectorAll('[data-testid="fleet-sparkline"]')[0].querySelectorAll('circle.lone')).toHaveLength(1);
-    expect(hub.querySelector('[data-testid="dock-fleet-agents"]')!.textContent).toBe('3/4');
+    expect(hub.querySelector('[data-testid="dock-fleet-agents"]')!.textContent).toBe('3');
     expect(hub.querySelector('[data-testid="dock-fleet-runs"]')!.textContent).toBe('2·1');
     expect(hub.getAttribute('aria-label')).toBe('hub, ok, CPU 40%, memory 50%, agents 3 of 4, 2 running, 1 waiting. Open the Fleet panel at hub');
 
@@ -354,9 +354,10 @@ describe('FleetDockLines (the dock\'s fleet section)', () => {
       expect([...line.querySelectorAll<HTMLElement>(':scope > [data-col]')].map((c) => c.dataset.col)).toEqual(headCols);
     }
     // The percentages are text in their own cell, independent of the sparkline beside them.
-    // Agent slots are a chip in the work cell, in the same style as the run-kind chips.
+    // Agents are a chip in the work cell like the run-kind chips: a count, no budget, since they run
+    // from the same pool as every other run.
     const chip = q('[data-testid="dock-fleet-host"][data-host="hub"] [data-col="work"] .g-agent');
-    expect(chip.textContent!.replace(/\s/g, '')).toBe('A3/4');
+    expect(chip.textContent!.replace(/\s/g, '')).toBe('A3');
     expect(host!.querySelector('[data-col="agents"]')).toBeNull();
     const pct = q('[data-testid="dock-fleet-host"][data-host="hub"] .cpu .pct');
     expect(pct.textContent).toBe('40%');
