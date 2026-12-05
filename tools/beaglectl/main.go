@@ -34,103 +34,106 @@ func main() {
 		return
 	}
 
-	switch cmd {
-	case "open":
-		cmdOpen(args)
-	case "exec":
-		cmdExec(args)
-	case "var":
-		cmdVar(args)
-	case "list":
-		cmdList(args)
-	case "status":
-		cmdStatus(args)
-	case "widget":
-		cmdWidget(args)
-	case "report":
-		cmdReport()
-	case "send":
-		cmdSend(args)
-	case "wait":
-		// The GUI control socket never had exec.wait. Waiting is an operation on the daemon now.
-		fatal("wait was replaced by: beaglectl op wait <operation-id> (see beaglectl help)")
-	case "hooks":
-		cmdHooks(args)
-	case "skill":
-		cmdSkill(args)
-	case "plugin":
-		cmdPlugin(args)
-	case "agents":
-		cmdAgents(args)
-	case "activity":
-		cmdActivity(args)
-	case "op":
-		cmdOp(args)
-	case "check":
-		cmdCheck(args)
-	case "templates", "template":
-		cmdTemplates(args)
-	case "term":
-		cmdTerm(args)
-	case "desktop":
-		cmdDesktop(args)
-	case "browser":
-		cmdBrowser(args)
-	case "editor":
-		cmdWindow(cmd, args)
-	case "viewer":
-		cmdWindow(cmd, args)
-	case "panel":
-		cmdWindow(cmd, args)
-	case "chat":
-		cmdWindow(cmd, args)
-	case "overlay":
-		cmdWindow(cmd, args)
-	case "dock":
-		cmdWindow(cmd, args)
-	case "window":
-		cmdWindow(cmd, args)
-	case "screenshot":
-		cmdWindow("window", append([]string{"screenshot"}, args...))
-	case "http":
-		cmdHTTP(args)
-	case "mcp":
-		cmdMCP(args)
-	case "tmux":
-		os.Exit(tmuxMain(args))
-	case "msg":
-		cmdMsg(args)
-	case "events":
-		cmdEvents(args)
-	case "tag":
-		cmdTag(args)
-	case "secret":
-		cmdSecret(args)
-	case "fleet":
-		cmdFleet(args)
-	case "paths":
-		cmdPaths(args)
-	case "surface":
-		cmdSurface(args)
-	case "notice":
-		cmdNotice(args)
-	case "project":
-		cmdProject(args)
-	case "docs":
-		cmdDocs(args)
-	case "top":
-		cmdTop(args)
-	case "interview":
-		cmdInterview(args)
-	case "version":
-		fmt.Println(version)
-	case "help", "--help", "-h":
-		printUsage()
-	default:
-		fmt.Fprintf(os.Stderr, "beaglectl: unknown command %q\n", cmd)
-		printUsage()
-		os.Exit(1)
+	if c := findCommand(cmd); c != nil {
+		c.run(args)
+		return
 	}
+	fmt.Fprintf(os.Stderr, "beaglectl: unknown command %q\n", cmd)
+	printUsage()
+	os.Exit(1)
+}
+
+// command is one `beaglectl <verb>`. The table below is the dispatch itself, so the verbs
+// `beaglectl capabilities` reports and the skills' drift test reads are exactly the ones that run.
+type command struct {
+	name    string
+	aliases []string
+	hidden  bool // still dispatched (to say what replaced it), never reported as a verb
+	run     func(args []string)
+}
+
+// commands is filled in init: cmdCapabilities reads it, which a package-level initializer could not.
+var commands []command
+
+func init() {
+	window := func(domain string) func([]string) { return func(a []string) { cmdWindow(domain, a) } }
+	commands = []command{
+		{name: "open", run: cmdOpen},
+		{name: "exec", run: cmdExec},
+		{name: "var", run: cmdVar},
+		{name: "list", run: cmdList},
+		{name: "status", run: cmdStatus},
+		{name: "widget", run: cmdWidget},
+		{name: "report", run: func([]string) { cmdReport() }},
+		{name: "send", run: cmdSend},
+		// The GUI control socket never had exec.wait. Waiting is an operation on the daemon now.
+		{name: "wait", hidden: true, run: func([]string) {
+			fatal("wait was replaced by: beaglectl op wait <operation-id> (see beaglectl help)")
+		}},
+		{name: "hooks", run: cmdHooks},
+		{name: "skill", run: cmdSkill},
+		{name: "plugin", run: cmdPlugin},
+		{name: "agents", run: cmdAgents},
+		{name: "activity", run: cmdActivity},
+		{name: "op", run: cmdOp},
+		{name: "check", run: cmdCheck},
+		{name: "templates", aliases: []string{"template"}, run: cmdTemplates},
+		{name: "term", run: cmdTerm},
+		{name: "desktop", run: cmdDesktop},
+		{name: "browser", run: cmdBrowser},
+		{name: "editor", run: window("editor")},
+		{name: "viewer", run: window("viewer")},
+		{name: "panel", run: window("panel")},
+		{name: "chat", run: window("chat")},
+		{name: "overlay", run: window("overlay")},
+		{name: "dock", run: window("dock")},
+		{name: "window", run: window("window")},
+		{name: "screenshot", run: func(a []string) { cmdWindow("window", append([]string{"screenshot"}, a...)) }},
+		{name: "http", run: cmdHTTP},
+		{name: "mcp", run: cmdMCP},
+		{name: "tmux", run: func(a []string) { os.Exit(tmuxMain(a)) }},
+		{name: "msg", run: cmdMsg},
+		{name: "events", run: cmdEvents},
+		{name: "tag", run: cmdTag},
+		{name: "secret", run: cmdSecret},
+		{name: "fleet", run: cmdFleet},
+		{name: "paths", run: cmdPaths},
+		{name: "surface", run: cmdSurface},
+		{name: "notice", run: cmdNotice},
+		{name: "project", run: cmdProject},
+		{name: "docs", run: cmdDocs},
+		{name: "top", run: cmdTop},
+		{name: "interview", run: cmdInterview},
+		{name: "capabilities", run: cmdCapabilities},
+		{name: "version", run: func([]string) { fmt.Println(version) }},
+		{name: "help", aliases: []string{"--help", "-h"}, run: func([]string) { printUsage() }},
+	}
+}
+
+// findCommand is the command a verb (or one of its aliases) names, or nil.
+func findCommand(verb string) *command {
+	for i := range commands {
+		if commands[i].name == verb {
+			return &commands[i]
+		}
+		for _, a := range commands[i].aliases {
+			if a == verb {
+				return &commands[i]
+			}
+		}
+	}
+	return nil
+}
+
+// commandNames is every verb beaglectl dispatches and reports, in dispatch order (no aliases, nothing hidden).
+func commandNames() []string {
+	var names []string
+	for _, c := range commands {
+		if !c.hidden {
+			names = append(names, c.name)
+		}
+	}
+	return names
 }
 
 func printUsage() {
@@ -155,11 +158,13 @@ Usage:
                                 failed tests (beaglectl check help)
   beaglectl activity list [--needs-input]   Every live process and what it is doing (waiting on you / working / idle)
   beaglectl activity report --state <s>     From an agent hook: say what this terminal is doing (uses BEAGLE_PROCESS_ID)
-  beaglectl open [--panel|--system] <url>   Open a page on the machine the window is on, where Settings >
-                                General > "Open web pages in" says (the system browser unless changed);
-                                --panel always opens a BeagleTerm browser panel, --system always the system
-                                browser. A localhost port of this host is forwarded first. Terminals get
-                                BROWSER=beaglectl on Linux hosts, so "beaglectl <url>" does the same.
+  beaglectl open [--panel [--new]|--system] [--json] <url>   Open a page on the machine the window is on, where
+                                Settings > General > "Open web pages in" says (the system browser unless changed);
+                                --panel always opens a BeagleTerm browser panel (reusing one showing the same
+                                site unless --new) and prints {"panelId","url","originalUrl","reused",...} as JSON,
+                                --system always the system browser. A localhost port of this host is forwarded
+                                first. Terminals get BROWSER=beaglectl on Linux hosts, so "beaglectl <url>" does
+                                the same (beaglectl open --help)
   beaglectl browser <verb> [value]  Drive a browser panel in the running window: open, snapshot, click, type, eval, console, network …
                                 (beaglectl browser help lists the verbs; add --panel <id> to pick one). Goes
                                 through this host's daemon, so it works from WSL/SSH terminals too
@@ -245,6 +250,9 @@ Usage:
                                 kill-pane, display-message -p … against this terminal's panes. Terminals
                                 find it as "tmux" (TMUX is set), so tmux-driving agents open their panes here.
   beaglectl paths                   Where BeagleTerm keeps things, and the daemon beaglectl finds
+  beaglectl capabilities [--json] [--host <uri>]   This beaglectl's version and verbs, the session server's
+                                version, instance, methods and features, whether a window is reachable, and
+                                which features (term watch, msg send --when-ready …) work here
   beaglectl version                 Print version
   beaglectl help                   Show this help
 

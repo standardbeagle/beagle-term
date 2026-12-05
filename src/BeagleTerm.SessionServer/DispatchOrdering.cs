@@ -194,7 +194,7 @@ internal static class DispatchOrdering
         }
 
         // Daemon-level. auth is ordered pre-auth by KeyFor itself; once authenticated it is a no-op.
-        Add(Unordered, "health", "auth", "server.shutdown");
+        Add(Unordered, "health", "auth", "server.shutdown", ServerCapabilities.Method);
 
         // Session managers (SmRpcHandler, SmRuntimeRpcHandler, PsRpcHandler).
         Add(Connect, "sm.connect");

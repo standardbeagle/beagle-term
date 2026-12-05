@@ -24,7 +24,7 @@ public sealed class DispatchOrderingPolicyTests
         var server = IsolatedDaemon.Create();
         try
         {
-            var registered = server.RegisteredMethodsForTest().ToHashSet(StringComparer.Ordinal);
+            var registered = server.RegisteredMethods().ToHashSet(StringComparer.Ordinal);
             Assert.NotEmpty(registered);
 
             var missing = registered.Where(m => !DispatchOrdering.HasPolicy(m)).Order().ToArray();
