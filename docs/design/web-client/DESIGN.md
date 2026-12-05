@@ -128,3 +128,22 @@ Paths are relative to the repository root.
   - `InputPolicy.RemoteUserKeys` carries `HolderMustBeNamed`: a held terminal takes a remote window's keys only with the holder named in `force`. There is no related-terminal pass and no consent question.
   - The GUI side of `remote: true` (the backend sites that send `window: true`) lands with W2's `MessageRouterOptions.RemoteWindow`, the only thing that knows a backend is a web host.
 - `WindowAuthorityInvariantTests` lists every window check and whether it needs the local window. A new check fails it until someone decides which it is.
+
+### W2 (web host)
+
+- **Spike result: Kestrel.** The managed `HttpListener` matches prefixes on the Host header. With prefix
+  `http://127.0.0.1:<port>/` it answered `Host: box.tailnet.ts.net` and `…:8443` with 404 (it served
+  `127.0.0.1:<port>` and `localhost:<port>`). The only prefixes that accept any name, `+` and `*`, bind every
+  interface. Kestrel bound to `IPAddress.Loopback` served the forwarded Host, and `WebRequestPolicy` checks it.
+  Cost: `BeagleTerm.csproj` now has `FrameworkReference Microsoft.AspNetCore.App`, so the framework-dependent
+  app needs the ASP.NET Core runtime beside the .NET runtime **to launch at all**, the window included.
+- **No router in W2.** Every WebSocket gets 403, so `--serve` builds no `MessageRouter`. A router would start
+  the local bridge and serve nothing. `WebHost.RouterOptions` (no control socket, remote window, `WebHost.Gate`
+  with an empty list) is what W3 builds it with.
+- **Host allowlist is exact:** `127.0.0.1:<port>` plus each `--allow-host name[:port]`, written as the browser
+  sends it. `localhost` is not accepted. Origin must be `http://127.0.0.1:<port>` or `https://<configured name>`.
+  Only GET/HEAD of static files is served.
+- **GUI-side declarations** go through `WindowDeclaration` (`window: true`, plus `remote: true` from the web host).
+  `WindowDeclarationTests` fails on a hand-written `window = true` in the GUI backend.
+- **Static containment fix:** `PackagedResourceServer.ResolveStaticFile` compared case-insensitively on every
+  platform. It now compares ordinally on Linux and refuses NUL and backslash.

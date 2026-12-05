@@ -27,7 +27,9 @@ public sealed class MessageRouter : IDisposable
     private UpdateHandler? _updateHandler;
     private readonly PtyEventCoordinator _ptyCoordinator;
     private readonly EventBridge _eventBridge;
-    private readonly ControlSocketHandler _controlSocketHandler;
+    private readonly ControlSocketHandler? _controlSocketHandler;
+    private readonly MessageRouterOptions _options;
+    private readonly WindowDeclaration _window;
     private readonly Browser.BrowserHub _browserHub;
     private readonly SessionManager _sessionManager;
     private readonly SessionTransportRegistry _sessionTransportRegistry;
@@ -39,13 +41,19 @@ public sealed class MessageRouter : IDisposable
     /// built without a window — tests, and any non-Photino host — still works; the handler is
     /// simply not registered and the frontend's attention messages fall through harmlessly.
     /// </param>
+    /// <param name="options">
+    /// What kind of backend this is (<see cref="MessageRouterOptions"/>): the desktop window by default; the
+    /// web host owns no control socket, declares itself a remote window and gates every inbound type.
+    /// </param>
     public MessageRouter(IMessageTransport transport, SessionManager sessionManager,
-        WindowAttention? attention = null)
+        WindowAttention? attention = null, MessageRouterOptions? options = null)
     {
         _sessionManager = sessionManager;
         _attention = attention;
-        _dispatcher = new MessageDispatcher(transport);
-        _services = new ServiceContainer(sessionManager);
+        _options = options ?? MessageRouterOptions.DesktopWindow;
+        _window = WindowDeclaration.For(_options.RemoteWindow);
+        _dispatcher = new MessageDispatcher(transport, _options.Gate);
+        _services = new ServiceContainer(sessionManager, controlSocket: _options.ControlSocket);
 
         _ptyCoordinator = new PtyEventCoordinator(
             _services.PtySessionManager,
@@ -59,13 +67,18 @@ public sealed class MessageRouter : IDisposable
         _eventBridge.WireAll();
 
         _browserHub = new Browser.BrowserHub(_dispatcher.Sender);
-        _controlSocketHandler = new ControlSocketHandler(
-            _services,
-            _dispatcher.Sender,
-            _browserHub);
+        // Only the desktop window owns the control socket: binding it unlinks the window's, and even
+        // disposing an unstarted one deletes the socket path and the discovery file beaglectl reads.
+        if (_services.ControlSocket is not null)
+        {
+            _controlSocketHandler = new ControlSocketHandler(
+                _services,
+                _dispatcher.Sender,
+                _browserHub);
 
-        WireControlSocket();
-        _ = StartControlSocketAsync();
+            WireControlSocket();
+            _ = StartControlSocketAsync();
+        }
 
         RegisterDomainHandlers();
         RegisterCredentialHandlers();
@@ -109,7 +122,7 @@ public sealed class MessageRouter : IDisposable
 
     private void WireControlSocket()
     {
-        _controlSocketHandler.Wire();
+        _controlSocketHandler?.Wire();
     }
 
     /// <summary>
@@ -122,11 +135,12 @@ public sealed class MessageRouter : IDisposable
     /// </summary>
     private async Task StartControlSocketAsync()
     {
+        if (_services.ControlSocket is not { } controlSocket) return;
         try
         {
-            await _services.ControlSocket.StartAsync();
+            await controlSocket.StartAsync();
 
-            if (!_services.ControlSocket.IsListening)
+            if (!controlSocket.IsListening)
             {
                 DiagnosticLog.Log(
                     "[MessageRouter] Control socket did not start — not advertising " +
@@ -135,9 +149,9 @@ public sealed class MessageRouter : IDisposable
             }
 
             Environment.SetEnvironmentVariable(
-                "BEAGLE_CONTROL_SOCKET", _services.ControlSocket.SocketPath);
+                "BEAGLE_CONTROL_SOCKET", controlSocket.SocketPath);
             Environment.SetEnvironmentVariable(
-                "BEAGLE_CONTROL_KEY", _services.ControlSocket.AuthKey);
+                "BEAGLE_CONTROL_KEY", controlSocket.AuthKey);
         }
         catch (Exception ex)
         {
@@ -181,7 +195,10 @@ public sealed class MessageRouter : IDisposable
         _secretConsent = new Secrets.SecretConsentService(_dispatcher.Sender);
         _secretBroker = new Secrets.SecretBroker(VaultBridgeAsync, _secretConsent);
         _smHandler.BridgeConnected = _secretBroker.OnBridgeConnected;
-        _processHandler = new ProcessHandler(_dispatcher.Sender, _services.LocalBridgeManager, _sessionTransportRegistry, transportResolver);
+        _processHandler = new ProcessHandler(_dispatcher.Sender, _services.LocalBridgeManager, _sessionTransportRegistry, transportResolver)
+        {
+            Window = _window,
+        };
         // Jobs and modules are a session manager's own state: ask the host that owns it.
         var runtimeResolver = new SessionManagerBridgeResolver(
             _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry);
@@ -205,7 +222,10 @@ public sealed class MessageRouter : IDisposable
         notify: (type, payload) => _dispatcher.Sender.Send(type, payload),
         // A daemon's window.call is performed in this page through the same round trip the
         // control socket's browser / window methods use.
-        windows: _browserHub.Windows);
+        windows: _browserHub.Windows)
+        {
+            Window = _window,
+        };
         _desktopBackend = desktopBackend;
         // A daemon's browser watch is a lease on the bridge it came by (BrowserTelemetryRelay).
         desktopBackend.TelemetryRelay = _browserHub.Telemetry;
@@ -228,18 +248,18 @@ public sealed class MessageRouter : IDisposable
             _smHandler,
 
             new SecretMessageHandler(_dispatcher.Sender, VaultBridgeAsync, _secretBroker, _secretConsent),
-            new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
+            new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
             _processHandler,
             new SurfaceMessageHandler(_dispatcher.Sender,
                 new BridgeRequestPipeline(runtimeResolver,
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(SurfaceMessageHandler)),
-                () => _sessionTransportRegistry.DefaultSessionManagerId),
+                () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
             new ProjectMessageHandler(_dispatcher.Sender,
                 new BridgeRequestPipeline(runtimeResolver,
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(ProjectMessageHandler)),
-                () => _sessionTransportRegistry.DefaultSessionManagerId),
+                () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
             new CheckMessageHandler(_dispatcher.Sender,
                 new BridgeRequestPipeline(runtimeResolver,
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
@@ -460,7 +480,7 @@ public sealed class MessageRouter : IDisposable
         _processWatchHandler?.Dispose();
         // Subscribed to every bridge it reached (desktop.changed); the bridges outlive this router.
         _desktopBackend?.Dispose();
-        _services.ControlSocket.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        _services.ControlSocket?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _services.Dispose();
     }
 

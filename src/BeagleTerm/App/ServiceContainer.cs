@@ -27,7 +27,12 @@ internal sealed class ServiceContainer : IDisposable
     /// one: two of them did not, and every gate run therefore opened the developer's live
     /// database and migrated it — invisible until a migration first dropped a table.
     /// </param>
-    public ServiceContainer(SessionManager sessionManager, SessionStore? sessionStore = null)
+    /// <param name="controlSocket">
+    /// Whether to create the GUI control socket. Only the desktop window's backend does
+    /// (<see cref="MessageRouterOptions.ControlSocket"/>): even an unstarted one deletes the per-instance
+    /// socket path and discovery file when it is disposed.
+    /// </param>
+    public ServiceContainer(SessionManager sessionManager, SessionStore? sessionStore = null, bool controlSocket = true)
     {
         _sessionManager = sessionManager;
         BackgroundManager = new BackgroundProcessManager();
@@ -37,7 +42,7 @@ internal sealed class ServiceContainer : IDisposable
         NotificationService = new NotificationService(BackgroundManager, PtySessionManager, sessionManager.JobManager);
         PluginService = new PluginService();
         PluginService.ScanPlugins();
-        ControlSocket = new ControlSocket();
+        ControlSocket = controlSocket ? new ControlSocket() : null;
         SessionStore = sessionStore ?? new SessionStore();
         // Only a store this container created is a store it may dispose.
         _ownsSessionStore = sessionStore is null;
@@ -62,7 +67,8 @@ internal sealed class ServiceContainer : IDisposable
     public Acp.AcpService AcpService { get; }
     public NotificationService NotificationService { get; }
     public PluginService PluginService { get; }
-    public ControlSocket ControlSocket { get; }
+    /// <summary>The GUI control socket; null for a backend that must not own it (the web host).</summary>
+    public ControlSocket? ControlSocket { get; }
     public SessionStore SessionStore { get; }
     public SessionContextManager SessionContextManager { get; }
     public ConnectionProfileService ConnectionProfileService { get; }

@@ -50,7 +50,7 @@ internal sealed partial class DaemonDesktopBackend
     {
         try
         {
-            var r = await bridge.SendRequestAsync("fleet.subscribe", new { window = true }).ConfigureAwait(false);
+            var r = await bridge.SendRequestAsync("fleet.subscribe", Window.Params()).ConfigureAwait(false);
             if (r.IsError) { DiagnosticLog.Log($"[DaemonDesktopBackend] fleet allocation not subscribed: {r.Error?.Code}"); return; }
             if (r.Result is { ValueKind: JsonValueKind.Object } first) OnFleetAllocationChanged(first);
         }
@@ -109,10 +109,10 @@ internal sealed partial class DaemonDesktopBackend
                 var args = new Dictionary<string, object?>(StringComparer.Ordinal);
                 if (p.TryGetProperty("params", out var ps) && ps.ValueKind == JsonValueKind.Object)
                     foreach (var prop in ps.EnumerateObject())
-                        if (prop.Name is not ("onBehalfOf" or "window" or "force" or "callerToken")) args[prop.Name] = prop.Value.Clone();
+                        if (prop.Name is not ("onBehalfOf" or "window" or "remote" or "force" or "callerToken")) args[prop.Name] = prop.Value.Clone();
                 if (Str(p, "processId") is { } pid)
                     args["onBehalfOf"] = new { host = hostKey, processId = pid, name = Str(p, "processName") };
-                args["window"] = true;
+                Window.Into(args);
 
                 TimeSpan budget = p.TryGetProperty("timeoutMs", out var t) && t.TryGetDouble(out var ms) && ms > 0
                     ? TimeSpan.FromMilliseconds(Math.Min(ms, 120_000))

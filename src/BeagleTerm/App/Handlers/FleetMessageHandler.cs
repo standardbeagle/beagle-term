@@ -29,6 +29,9 @@ internal sealed class FleetMessageHandler : IMessageHandler
     /// tab's on the WSL daemon), and only that daemon can end the wait; everything else is the local
     /// daemon's.
     /// </param>
+    /// <summary>How this backend declares itself a window to a session server (local, or the web host's remote).</summary>
+    public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
+
     public FleetMessageHandler(MessageSender sender, Func<CancellationToken, Task<ISessionBridge>> localBridge,
         SessionManagerBridgeResolver? routes = null)
     {
@@ -102,7 +105,7 @@ internal sealed class FleetMessageHandler : IMessageHandler
         var ids = RequestIds.From(payload);
         try
         {
-            args["window"] = true;
+            Window.Into(args);
             var bridge = await BridgeForAsync(sessionManagerId);
             var response = await bridge.SendRequestAsync(method, args);
             if (response.Error is { } error)

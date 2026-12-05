@@ -26,6 +26,9 @@ namespace BeagleTerm.App.Handlers;
 /// </summary>
 internal sealed partial class DaemonDesktopBackend : IDisposable
 {
+    /// <summary>How this backend declares itself a window to a session server (local, or the web host's remote).</summary>
+    public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
+
     private const string LocalKey = "local";
     private static readonly TimeSpan DirectoryDebounce = TimeSpan.FromMilliseconds(500);
 
@@ -91,7 +94,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
     {
         try
         {
-            var r = await bridge.SendRequestAsync("desktop.subscribe", new { window = true }).ConfigureAwait(false);
+            var r = await bridge.SendRequestAsync("desktop.subscribe", Window.Params()).ConfigureAwait(false);
             // An older daemon has no live updates: it keeps working exactly as before, unannounced.
             if (r.IsError) { DiagnosticLog.Log($"[DaemonDesktopBackend] desktop.subscribe refused by {host ?? LocalKey}: {r.Error?.Code}"); return; }
             // A fresh subscription may have missed changes: the frontend re-lists that host on the

@@ -28,7 +28,7 @@ public sealed class ControlSocketSessionListTests
         var sender = new MessageSender(new CreateSessionDispatchTests.RecordingTransport(), new JsonSerializerOptions());
         new ControlSocketHandler(container, sender).Wire();
 
-        var sessions = container.ControlSocket.SessionListHandler!();
+        var sessions = container.ControlSocket!.SessionListHandler!();
 
         Assert.Equal(["tab-1", "wsl-sm"], sessions.Select(s => s.Id).Order().ToArray());
         Assert.Contains(sessions, s => s.Id == "tab-1" && s.Name == "local");

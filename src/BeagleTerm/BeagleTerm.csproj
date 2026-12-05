@@ -18,6 +18,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Kestrel, for the web host (the serve mode, App/Web/WebHost.cs). HttpListener matches its prefixes on the
+         Host header and refused the forwarded `Host: <name>.ts.net` that `tailscale serve` sends to 127.0.0.1;
+         Kestrel binds loopback and leaves Host to the web host's own allowlist. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Also copied beside the binary, not only embedded: Photino draws its own title bar and
          loads the window icon from a FILE at runtime (see AppHost). -->
     <None Include="beagle-term.ico" CopyToOutputDirectory="PreserveNewest" />

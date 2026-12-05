@@ -37,15 +37,18 @@ internal sealed class ProjectMessageHandler : IMessageHandler
         _defaultSessionManagerId = defaultSessionManagerId;
     }
 
+    /// <summary>How this backend declares itself a window to a session server (local, or the web host's remote).</summary>
+    public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
+
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         register("project:list", p => RelayAsync("project:list", "project.list", p,
-            _ => new Dictionary<string, object?> { ["subscribe"] = true, ["window"] = true }));
+            _ => Window.Into(new Dictionary<string, object?> { ["subscribe"] = true })));
         register("project:identify", p => RelayAsync("project:identify", "project.identify", p, IdentifyArgs));
         register("project:pin", p => RelayAsync("project:pin", "project.pin", p, PinArgs));
         register("project:forget", p => RelayAsync("project:forget", "project.forget", p, ForgetArgs));
         register("notice:list", p => RelayAsync("notice:list", "notice.list", p,
-            _ => new Dictionary<string, object?> { ["subscribe"] = true, ["window"] = true }));
+            _ => Window.Into(new Dictionary<string, object?> { ["subscribe"] = true })));
         register("notice:get", p => RelayAsync("notice:get", "notice.get", p,
             q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null));
         register("notice:read", p => RelayAsync("notice:read", "notice.read", p, NoticeSetArgs));

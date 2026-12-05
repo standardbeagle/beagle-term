@@ -16,11 +16,13 @@ internal sealed class MessageDispatcher : IDisposable
     private readonly Dictionary<string, Func<JsonElement, Task>> _handlers = new();
     private readonly MessageSender _messageSender;
     private readonly GuiRequestCancellation _cancellations = new();
+    private readonly MessageGate _gate;
     private Func<string, JsonElement, Task>? _fallbackHandler;
 
-    public MessageDispatcher(IMessageTransport transport)
+    public MessageDispatcher(IMessageTransport transport, MessageGate? gate = null)
     {
         _transport = transport;
+        _gate = gate ?? MessageGate.AllowAll;
         _jsonOptions = new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -119,6 +121,15 @@ internal sealed class MessageDispatcher : IDisposable
             // Parse is done; everything after this is the synchronous prefix of the handler.
             if (PerfTrace.IsEnabled) PerfTrace.RecordSince("msg.parse", dispatchStart, PerfKey(type));
 
+            // The gate comes before everything that can act on a message: rpc:cancel, the registered
+            // handlers and the fallback (which takes plugin:* and anything unclaimed). See MessageGate.
+            if (!_gate.Allows(type))
+            {
+                DiagnosticLog.Log($"[MessageDispatcher] refused by the gate: {LoggableType(type)}");
+                SendError("Not allowed", "forbidden", RequestIds.From(payload), requestId);
+                return;
+            }
+
             // Handled here, on the read thread, and answered with nothing: the frontend has
             // already settled the request it abandons. See GuiRequestCancellation.
             if (type == GuiRequestCancellation.CancelType)
@@ -159,6 +170,16 @@ internal sealed class MessageDispatcher : IDisposable
         {
             if (PerfTrace.IsEnabled) PerfTrace.RecordSince("msg.dispatch", dispatchStart);
         }
+    }
+
+    /// <summary>
+    /// A client-supplied type as it may be logged: at most 64 characters, letters, digits and <c>:._-</c>
+    /// only, so a refused message cannot write anything else into the log.
+    /// </summary>
+    internal static string LoggableType(string type)
+    {
+        var clean = new string(type.Take(64).Select(c => char.IsAsciiLetterOrDigit(c) || c is ':' or '.' or '_' or '-' ? c : '?').ToArray());
+        return type.Length > 64 ? clean + "…" : clean;
     }
 
     /// <summary>The perf bucket key for every message type no handler is registered for.</summary>

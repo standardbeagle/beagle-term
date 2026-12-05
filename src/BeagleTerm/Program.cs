@@ -130,6 +130,37 @@ public static class Program
         if (GetStringArg(args, "--crash-test") is { } crashTest)
             throw CrashTest(crashTest);
 
+        if (HasFlag(args, "--serve"))
+        {
+            // The headless web host (App/Web/WebHost.cs): loopback only, static frontend only in this
+            // release, one per instance. `beaglectl web start` runs this.
+            var hosts = new List<string>();
+            for (var i = 0; i < args.Length - 1; i++)
+                if (args[i] == "--allow-host") hosts.Add(args[i + 1]);
+            var options = new App.Web.WebHostOptions(
+                GetIntArg(args, "--port") ?? App.Web.WebHostOptions.DefaultPort,
+                hosts,
+                GetStringArg(args, "--wwwroot") ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"));
+            using var cts = new CancellationTokenSource();
+            Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+            using var term = System.Runtime.InteropServices.PosixSignalRegistration.Create(
+                System.Runtime.InteropServices.PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; cts.Cancel(); });
+            CrashPhase.MarkRunning();
+            int code;
+            try
+            {
+                code = App.Web.WebHost.RunAsync(options, cts.Token).GetAwaiter().GetResult();
+            }
+            catch (ArgumentException ex)
+            {
+                // A bad --allow-host: say which, never start.
+                Console.Error.WriteLine(ex.Message);
+                code = 1;
+            }
+            Environment.ExitCode = code;
+            return;
+        }
+
         if (HasFlag(args, "--dev-server"))
         {
             var port = GetIntArg(args, "--port") ?? 5280;

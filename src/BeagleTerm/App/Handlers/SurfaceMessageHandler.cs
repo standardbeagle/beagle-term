@@ -30,6 +30,9 @@ internal sealed class SurfaceMessageHandler : IMessageHandler
     private readonly BridgeRequestPipeline _pipeline;
     private readonly Func<string?> _defaultSessionManagerId;
 
+    /// <summary>How this backend declares itself a window to a session server (local, or the web host's remote).</summary>
+    public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
+
     public SurfaceMessageHandler(MessageSender sender, BridgeRequestPipeline pipeline,
         Func<string?> defaultSessionManagerId)
     {
@@ -97,7 +100,7 @@ internal sealed class SurfaceMessageHandler : IMessageHandler
         var (_, sessionManagerId, scope) = Begin("surface:list", payload);
         var reply = await _pipeline.SendAsync(sessionManagerId, "surface.list",
             // window: only a window may answer for the user (surface.action, dismiss, a consent question).
-            new Dictionary<string, object?> { ["subscribe"] = true, ["window"] = true }, scope);
+            Window.Into(new Dictionary<string, object?> { ["subscribe"] = true }), scope);
         if (Finish(reply, scope, "surface.list") is not { } result) return;
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
