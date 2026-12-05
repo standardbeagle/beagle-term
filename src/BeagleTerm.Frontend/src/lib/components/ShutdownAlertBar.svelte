@@ -1,0 +1,192 @@
+<script lang="ts">
+  /**
+   * The host-level alert for a session server about to stop or be replaced.
+   *
+   * One line per affected host, above every desktop — never a toast, never one alert per terminal. The daemon
+   * warned every terminal on the host and decides when it proceeds; this shows its deadline as a countdown, which
+   * terminals are still working, and the user's three choices: Replace (Stop) now, Replace (Stop) when all idle,
+   * Cancel. See `shutdown-alerts.svelte.ts`.
+   */
+  import { shutdownAlerts } from '$lib/stores/shutdown-alerts.svelte';
+  import { hostLabelOf } from '$lib/utils/host-name';
+  import { alertSummary, labelsFor, terminalGroups } from '$lib/utils/shutdown-alert';
+
+  // The countdown redraws once a second while anything is pending; nothing ticks otherwise.
+  let now = $state(Date.now());
+  const alerts = $derived(shutdownAlerts.alerts);
+  $effect(() => {
+    if (alerts.length === 0) return;
+    now = Date.now();
+    const timer = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+</script>
+
+{#each alerts as alert (alert.hostKey)}
+  {@const labels = labelsFor(alert.action)}
+  {@const host = hostLabelOf(alert.hostKey)}
+  <div
+    class="shutdown-bar"
+    role="alert"
+    data-testid="shutdown-alert"
+    data-host={alert.hostKey}
+    data-state={alert.state}
+  >
+    <span class="icon" aria-hidden="true">!</span>
+    <span class="summary" data-testid="shutdown-summary">{alertSummary(alert, host, now)}</span>
+    {#if alert.state === 'pending'}
+      <button
+        type="button"
+        class="primary"
+        data-testid="shutdown-now"
+        disabled={alert.busy !== null}
+        title="Do not wait for the terminals: {labels.verb.toLowerCase()} the session server now"
+        onclick={() => shutdownAlerts.choose(alert.hostKey, 'now')}
+      >{labels.now}</button>
+      <button
+        type="button"
+        data-testid="shutdown-idle"
+        aria-pressed={alert.whenIdle}
+        disabled={alert.busy !== null || alert.whenIdle}
+        title="Wait until every terminal is idle or waiting on you, or the countdown ends"
+        onclick={() => shutdownAlerts.choose(alert.hostKey, 'idle')}
+      >{labels.whenIdle}</button>
+      <button
+        type="button"
+        data-testid="shutdown-cancel"
+        disabled={alert.busy !== null}
+        title="Keep the session server and everything running on it"
+        onclick={() => shutdownAlerts.choose(alert.hostKey, 'cancel')}
+      >{labels.cancel}</button>
+    {/if}
+    {#if alert.error}
+      <span class="error" role="status" data-testid="shutdown-error">{alert.error}</span>
+    {/if}
+    {#if alert.reason}
+      <span class="reason" title="Why">{alert.reason}</span>
+    {/if}
+    {#if alert.terminals.length > 0}
+      <details class="terminals" open={alert.working > 0}>
+        <summary aria-label="Show terminals">Terminals ({alert.terminals.length})</summary>
+        <ul>
+          {#each terminalGroups(alert.terminals) as group (group.state)}
+            {#each group.terminals as t (t.processId)}
+              <li class="terminal {group.state}" data-testid="shutdown-terminal" data-state={t.state}>
+                <span class="name">{t.name}</span>
+                <span class="state">{group.label}</span>
+              </li>
+            {/each}
+          {/each}
+        </ul>
+      </details>
+    {/if}
+  </div>
+{/each}
+
+<style>
+  .shutdown-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--intent-warning) 16%, var(--surface-raised));
+    color: var(--text-primary);
+    font-size: var(--fs-meta, 0.85em);
+  }
+
+  .shutdown-bar[data-state='proceeding'] {
+    background: color-mix(in srgb, var(--intent-error) 12%, var(--surface-raised));
+  }
+
+  .icon {
+    font-weight: 700;
+    color: var(--intent-warning);
+  }
+
+  .summary {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .reason {
+    color: var(--text-muted);
+    max-width: 40ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .error {
+    color: var(--intent-error);
+  }
+
+  button {
+    font: inherit;
+    padding: 1px 10px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    cursor: pointer;
+  }
+
+  button.primary {
+    background: var(--accent);
+    color: var(--on-accent);
+    border-color: transparent;
+  }
+
+  button:disabled {
+    cursor: default;
+    opacity: 0.7;
+  }
+
+  button:focus-visible,
+  summary:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .terminals[open] {
+    flex-basis: 100%;
+  }
+
+  .terminals summary {
+    cursor: pointer;
+    color: var(--text-muted);
+    width: max-content;
+  }
+
+  .terminals ul {
+    list-style: none;
+    margin: 4px 0 2px;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .terminal {
+    display: flex;
+    gap: 8px;
+  }
+
+  .terminal .state {
+    color: var(--text-muted);
+  }
+
+  .terminal.working .state {
+    color: var(--intent-warning);
+    font-weight: 600;
+  }
+
+  .terminal.needs-input .state {
+    color: var(--accent);
+  }
+</style>

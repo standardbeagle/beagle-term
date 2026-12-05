@@ -1,0 +1,434 @@
+using System.Globalization;
+using BeagleTerm.SessionServer.Events;
+
+namespace BeagleTerm.SessionServer.Shutdown;
+
+/// <summary>One live terminal as a pending shutdown sees it: who it is, and what it is doing (the activity vocabulary).</summary>
+internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string Name, string State)
+{
+    /// <summary>Only a working terminal has something a stop would cut short; idle, needs-input and unknown do not.</summary>
+    public bool IsWorking => State == ActivityClassifier.Working;
+
+    public object Wire() => new { processId = ProcessId, paneId = PaneId, name = Name, state = State };
+}
+
+/// <summary>The daemon's own parts a <see cref="ShutdownPlanner"/> acts through. A test gives it a fake.</summary>
+internal interface IShutdownHost
+{
+    /// <summary>Every live terminal that can be told: not exited, not a read-only feed.</summary>
+    IReadOnlyList<ShutdownTerminal> Terminals();
+
+    /// <summary>Puts one note from BeagleTerm in a terminal's mailbox. False when it did not land (the terminal went, or its box is full).</summary>
+    Task<bool> MailAsync(string processId, string text, CancellationToken ct);
+
+    /// <summary>Raises an event on the daemon's stream.</summary>
+    void Emit(string type, object data);
+
+    /// <summary>Tells every attached client (bounded, best effort) — what the window shows its banner from.</summary>
+    void NotifyClients(string method, object payload);
+
+    /// <summary>
+    /// The final step of a STOP: save state, tell the clients which instance is going, end the run loop —
+    /// the body <c>server.shutdown</c> has always run. Never called for a replace, which is the replacer's act.
+    /// </summary>
+    Task FinalStopAsync(string reason, CancellationToken ct);
+}
+
+/// <summary>What a requester asks for (<c>server.announceShutdown</c>, or <c>server.shutdown</c> without <c>immediately</c>).</summary>
+/// <param name="Action"><see cref="ShutdownPlanner.ActionStop"/>: the daemon ends itself when the plan proceeds. <see cref="ShutdownPlanner.ActionReplace"/>: it only says so; the replacer ends it.</param>
+/// <param name="Grace">How long agents are given. Zero proceeds at once.</param>
+/// <param name="WhenIdle">Proceed as soon as no terminal is working, if that comes before the deadline.</param>
+/// <param name="Immediately">On a plan already pending: proceed now. On none: a plan that proceeds at once.</param>
+internal sealed record ShutdownRequest(string Action, string Reason, TimeSpan Grace, bool WhenIdle, bool Immediately,
+    string? ReplaceWith, string RequestedBy);
+
+/// <summary>A plan as a client reads it.</summary>
+internal sealed record ShutdownPlanView(string Id, string Action, string Reason, string RequestedBy, string State,
+    string? Trigger, long StartedAt, long Deadline, long RemainingMs, int GraceSeconds, bool WhenIdle, string? ReplaceWith,
+    int Working, bool Ready, IReadOnlyList<ShutdownTerminal> Terminals)
+{
+    public object Wire(bool update = false) => new
+    {
+        id = Id,
+        action = Action,
+        reason = Reason,
+        requestedBy = RequestedBy,
+        state = State,
+        trigger = Trigger,
+        startedAt = StartedAt,
+        deadline = Deadline,
+        remainingMs = RemainingMs,
+        graceSeconds = GraceSeconds,
+        whenIdle = WhenIdle,
+        replaceWith = ReplaceWith,
+        working = Working,
+        ready = Ready,
+        update,
+        instanceId = SessionServer.InstanceId,
+        terminals = Terminals.Select(t => t.Wire()).ToArray(),
+    };
+}
+
+/// <summary>
+/// The result of <see cref="ShutdownPlanner.AnnounceAsync"/>.
+/// </summary>
+/// <param name="AlreadyPending">A plan was already in force; this request joined it.</param>
+/// <param name="FinalStop">
+/// Set when a stop plan proceeded inside the call and its final step is now due. Run it AFTER the reply is
+/// written: a reply written after the run loop is being torn down never arrives.
+/// </param>
+internal sealed record ShutdownAnnounced(ShutdownPlanView Plan, bool AlreadyPending, Func<Task>? FinalStop);
+
+/// <summary>
+/// A pending shutdown: the daemon's state for "this server is about to stop or be replaced", with a reason and
+/// a deadline. The daemon owns the decision; the window and the CLI only render it and pass facts.
+///
+/// <para>
+/// <b>States.</b> No plan; <c>pending</c> (agents warned, waiting for the deadline or, with
+/// <see cref="ShutdownRequest.WhenIdle"/>, for every terminal to be idle or waiting on the user);
+/// <c>proceeding</c> (the wait is over: a stop runs its final step, a replace is released to the replacer).
+/// <see cref="CancelAsync"/> ends a pending plan. A proceeding plan cannot be cancelled — the stop is under way.
+/// </para>
+/// <para>
+/// <b>What starting does.</b> Raises <c>server.shutdownPending</c> on the event stream and to every client, and puts ONE
+/// mailbox note from "beagleterm" in every live terminal (a terminal that appears while the plan is pending is told
+/// on the next tick, once). Whether a terminal is ready comes from the activity classifier's state, never from the
+/// page. Nothing here knows a transport: the replacer and the stopper are callers.
+/// </para>
+/// <para>
+/// Nothing to warn, nothing to wait for: a plan with no terminals, or none working under when-idle, proceeds
+/// inside the announce.
+/// </para>
+/// </summary>
+internal sealed class ShutdownPlanner : IDisposable
+{
+    [DaemonEventType] internal const string PendingEvent = "server.shutdownPending";
+    [DaemonEventType] internal const string CancelledEvent = "server.shutdownCancelled";
+    [DaemonEventType] internal const string ProceedingEvent = "server.shutdownProceeding";
+
+    internal const string ActionStop = "stop";
+    internal const string ActionReplace = "replace";
+    internal const string StatePending = "pending";
+    internal const string StateProceeding = "proceeding";
+
+    /// <summary>The mailbox sender's name.</summary>
+    internal const string SenderName = "beagleterm";
+
+    internal const int MaxReasonChars = 200;
+    internal const int MaxTerminalsListed = 64;
+    internal static readonly TimeSpan TickEvery = TimeSpan.FromMilliseconds(500);
+    internal static readonly TimeSpan MaxGrace = TimeSpan.FromHours(1);
+
+    /// <summary>How long a proceeding plan is held: a replacer that never came, or a stop that did not end the process, is not a state to keep for ever.</summary>
+    internal static readonly TimeSpan ProceedingHold = TimeSpan.FromMinutes(2);
+
+    /// <summary><c>BEAGLE_SHUTDOWN_GRACE_SECONDS</c>, else 30s: the deadline of a stop that names none.</summary>
+    internal static TimeSpan DefaultGrace
+    {
+        get
+        {
+            var raw = Environment.GetEnvironmentVariable("BEAGLE_SHUTDOWN_GRACE_SECONDS");
+            return int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var s) && s >= 0
+                ? TimeSpan.FromSeconds(Math.Min(s, MaxGrace.TotalSeconds))
+                : TimeSpan.FromSeconds(30);
+        }
+    }
+
+    private sealed class Plan
+    {
+        public required string Id;
+        public required string Action;
+        public required string Reason;
+        public required string RequestedBy;
+        public required DateTimeOffset StartedAt;
+        public required DateTimeOffset Deadline;
+        public required TimeSpan Grace;
+        public bool WhenIdle;
+        public string? ReplaceWith;
+        public string State = StatePending;
+        public string? Trigger;
+        public DateTimeOffset ProceededAt;
+        public readonly HashSet<string> Mailed = new(StringComparer.Ordinal);
+        public string LastSignature = "";
+    }
+
+    private readonly IShutdownHost _host;
+    private readonly TimeProvider _time;
+    private readonly object _gate = new();
+    private readonly SemaphoreSlim _ticking = new(1, 1);
+    private ITimer? _timer;
+    private Plan? _plan;
+    private long _seq;
+
+    public ShutdownPlanner(IShutdownHost host, TimeProvider? time = null, bool startTimer = true)
+    {
+        _host = host;
+        _time = time ?? TimeProvider.System;
+        if (startTimer) _timer = _time.CreateTimer(_ => _ = SafeTickAsync(), null, TickEvery, TickEvery);
+    }
+
+    public void Dispose() => _timer?.Dispose();
+
+    /// <summary>Whether anything is running that a stop would end, so there is someone to warn.</summary>
+    public bool HasTerminals() => _host.Terminals().Count > 0;
+
+    /// <summary>The plan in force, or null. For the health reply, which lists no terminals.</summary>
+    public ShutdownPlanView? Current()
+    {
+        Plan? plan;
+        lock (_gate) plan = _plan;
+        return plan is null ? null : View(plan, _host.Terminals(), _time.GetUtcNow());
+    }
+
+    // ---- announce ---------------------------------------------------------------------------------------
+
+    /// <summary>Starts a plan, or joins the one in force (switching it to when-idle, or proceeding it now, as asked).</summary>
+    public async Task<ShutdownAnnounced> AnnounceAsync(ShutdownRequest request, CancellationToken ct = default)
+    {
+        var now = _time.GetUtcNow();
+        var grace = request.Immediately ? TimeSpan.Zero : Clamp(request.Grace);
+        Plan plan;
+        var created = false;
+        var switchedToIdle = false;
+        lock (_gate)
+        {
+            if (_plan is null)
+            {
+                _plan = new Plan
+                {
+                    Id = "sd-" + Interlocked.Increment(ref _seq).ToString(CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N")[..6],
+                    Action = request.Action,
+                    Reason = Clean(request.Reason),
+                    RequestedBy = request.RequestedBy,
+                    StartedAt = now,
+                    Deadline = now + grace,
+                    Grace = grace,
+                    WhenIdle = request.WhenIdle,
+                    ReplaceWith = request.ReplaceWith is { } w ? Clean(w) : null,
+                };
+                created = true;
+            }
+            else if (_plan.State == StatePending && request.WhenIdle && !_plan.WhenIdle)
+            {
+                _plan.WhenIdle = true;
+                switchedToIdle = true;
+            }
+            plan = _plan;
+        }
+
+        Func<Task>? finalStop = null;
+        if (created)
+        {
+            await BeginAsync(plan, ct).ConfigureAwait(false);
+            var terminals = _host.Terminals();
+            var trigger = request.Immediately || grace <= TimeSpan.Zero ? (request.Immediately ? "immediately" : "deadline")
+                : terminals.Count == 0 ? "nothing-running"
+                : plan.WhenIdle && !terminals.Any(t => t.IsWorking) ? "idle"
+                : null;
+            if (trigger is not null) finalStop = Proceed(plan, trigger);
+        }
+        else if (request.Immediately) finalStop = Proceed(plan, "immediately");
+        else if (switchedToIdle)
+        {
+            if (!_host.Terminals().Any(t => t.IsWorking)) finalStop = Proceed(plan, "idle");
+            else Update(plan);
+        }
+
+        return new ShutdownAnnounced(ViewOf(plan), AlreadyPending: !created, finalStop);
+    }
+
+    /// <summary>The plan was started: tell the stream, the clients and every terminal, once each.</summary>
+    private async Task BeginAsync(Plan plan, CancellationToken ct)
+    {
+        var terminals = _host.Terminals();
+        lock (_gate) foreach (var t in terminals) plan.Mailed.Add(t.ProcessId);
+        var view = ViewOf(plan, terminals);
+        ServerLog.Log($"shutdown plan {plan.Id} ({plan.Action}, by {plan.RequestedBy}): {plan.Reason}; grace {plan.Grace.TotalSeconds:0}s " +
+            $"whenIdle={plan.WhenIdle}; {terminals.Count} terminal(s), {view.Working} working");
+        _host.Emit(PendingEvent, EventData(view));
+        _host.NotifyClients(PendingEvent, view.Wire());
+        await MailAllAsync(plan, terminals, ct).ConfigureAwait(false);
+    }
+
+    private async Task MailAllAsync(Plan plan, IReadOnlyList<ShutdownTerminal> terminals, CancellationToken ct)
+    {
+        if (terminals.Count == 0) return;
+        var text = NoteText(plan);
+        var sent = await Task.WhenAll(terminals.Select(async t =>
+        {
+            try { return await _host.MailAsync(t.ProcessId, text, ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                ServerLog.Log($"shutdown plan {plan.Id}: mailing {t.ProcessId} failed: {ex.GetType().Name}");
+                return false;
+            }
+        })).ConfigureAwait(false);
+        ServerLog.Log($"shutdown plan {plan.Id}: mailed {sent.Count(s => s)} of {terminals.Count} terminal(s)");
+    }
+
+    /// <summary>The one note an agent finds in its mailbox. Plain text, one purpose: what is coming, by when, what to do.</summary>
+    internal static string NoteText(ShutdownPlanView plan) => NoteText(plan.Action, plan.Reason, plan.Deadline, plan.GraceSeconds);
+
+    private static string NoteText(Plan plan) => NoteText(plan.Action, plan.Reason, plan.Deadline.ToUnixTimeMilliseconds(), (int)plan.Grace.TotalSeconds);
+
+    private static string NoteText(string action, string reason, long deadlineMs, int graceSeconds)
+    {
+        var what = action == ActionReplace ? "replaced by a newer build" : "stopped";
+        var by = DateTimeOffset.FromUnixTimeMilliseconds(deadlineMs).UtcDateTime.ToString("HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+        return $"[beagleterm shutdown] This BeagleTerm session server is about to be {what}: {reason}. " +
+            $"Every terminal on this host ends with it - within about {graceSeconds}s (by {by}), sooner if every terminal is idle and the user chose to wait for that. " +
+            "Reach a stopping point now: finish or park what you are doing, save your work and whatever you need to resume (commit, write notes), " +
+            "then stop and go idle. Do not start long new work. " +
+            "Watch for the outcome: beaglectl events watch --type 'server.*' (server.shutdownCancelled means carry on). " +
+            "Read it again any time: beaglectl shutdown status.";
+    }
+
+    // ---- cancel -------------------------------------------------------------------------------------------
+
+    /// <summary>Ends a pending plan. A plan already proceeding is not cancellable: the stop is under way.</summary>
+    public (bool Cancelled, string? Why, string? Id) Cancel(string? id, string by, string? reason)
+    {
+        Plan plan;
+        lock (_gate)
+        {
+            if (_plan is null) return (false, "none-pending", null);
+            if (!string.IsNullOrEmpty(id) && id != _plan.Id) return (false, "other-plan", _plan.Id);
+            if (_plan.State != StatePending) return (false, "proceeding", _plan.Id);
+            plan = _plan;
+            _plan = null;
+        }
+        Cancelled(plan, by, reason is { Length: > 0 } r ? Clean(r) : "cancelled");
+        return (true, null, plan.Id);
+    }
+
+    private void Cancelled(Plan plan, string by, string reason)
+    {
+        ServerLog.Log($"shutdown plan {plan.Id} cancelled by {by}: {reason}");
+        var data = new { id = plan.Id, action = plan.Action, reason, by, instanceId = SessionServer.InstanceId };
+        _host.Emit(CancelledEvent, data);
+        _host.NotifyClients(CancelledEvent, data);
+    }
+
+    // ---- the tick -----------------------------------------------------------------------------------------
+
+    private async Task SafeTickAsync()
+    {
+        try { await TickAsync(CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) { ServerLog.Log($"shutdown: tick failed: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>Tells late terminals, takes the deadline and the when-idle test, and says when readiness changed.</summary>
+    public async Task TickAsync(CancellationToken ct = default)
+    {
+        if (!await _ticking.WaitAsync(0, ct).ConfigureAwait(false)) return;
+        try
+        {
+            Plan? plan;
+            lock (_gate) plan = _plan;
+            if (plan is null) return;
+            var now = _time.GetUtcNow();
+
+            if (plan.State == StateProceeding)
+            {
+                if (now - plan.ProceededAt < ProceedingHold) return;
+                lock (_gate) { if (!ReferenceEquals(_plan, plan)) return; _plan = null; }
+                Cancelled(plan, "daemon", plan.Action == ActionReplace ? "the replacement never came" : "the stop did not end the daemon");
+                return;
+            }
+
+            var terminals = _host.Terminals();
+            List<ShutdownTerminal> late;
+            lock (_gate) late = terminals.Where(t => plan.Mailed.Add(t.ProcessId)).ToList();
+            if (late.Count > 0) await MailAllAsync(plan, late, ct).ConfigureAwait(false);
+
+            if (now >= plan.Deadline) { await RunAsync(Proceed(plan, "deadline")).ConfigureAwait(false); return; }
+            bool whenIdle;
+            lock (_gate) whenIdle = plan.WhenIdle;
+            if (whenIdle && !terminals.Any(t => t.IsWorking))
+            {
+                await RunAsync(Proceed(plan, "idle")).ConfigureAwait(false);
+                return;
+            }
+            var signature = string.Join(',', terminals.OrderBy(t => t.ProcessId, StringComparer.Ordinal).Select(t => t.ProcessId + ":" + t.State));
+            bool changed;
+            lock (_gate) { changed = signature != plan.LastSignature; plan.LastSignature = signature; }
+            if (changed) Update(plan, terminals);
+        }
+        finally { _ticking.Release(); }
+    }
+
+    private static Task RunAsync(Func<Task>? step) => step?.Invoke() ?? Task.CompletedTask;
+
+    // ---- proceeding ---------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The wait is over. Emits <c>server.shutdownProceeding</c>; a stop's final step is RETURNED for the caller to run
+    /// (a request handler runs it after its reply; the tick runs it at once).
+    /// </summary>
+    private Func<Task>? Proceed(Plan plan, string trigger)
+    {
+        lock (_gate)
+        {
+            if (plan.State != StatePending) return null;
+            plan.State = StateProceeding;
+            plan.Trigger = trigger;
+            plan.ProceededAt = _time.GetUtcNow();
+        }
+        ServerLog.Log($"shutdown plan {plan.Id} proceeding ({trigger})");
+        var data = new { id = plan.Id, action = plan.Action, reason = plan.Reason, trigger, instanceId = SessionServer.InstanceId };
+        _host.Emit(ProceedingEvent, data);
+        _host.NotifyClients(ProceedingEvent, data);
+        if (plan.Action != ActionStop) return null;
+        return async () =>
+        {
+            try { await _host.FinalStopAsync(plan.Reason, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: the final stop failed: {ex.GetType().Name}: {ex.Message}"); }
+        };
+    }
+
+    private void Update(Plan plan, IReadOnlyList<ShutdownTerminal>? terminals = null)
+        => _host.NotifyClients(PendingEvent, ViewOf(plan, terminals).Wire(update: true));
+
+    // ---- views --------------------------------------------------------------------------------------------
+
+    private ShutdownPlanView ViewOf(Plan plan, IReadOnlyList<ShutdownTerminal>? terminals = null)
+        => View(plan, terminals ?? _host.Terminals(), _time.GetUtcNow());
+
+    private ShutdownPlanView View(Plan plan, IReadOnlyList<ShutdownTerminal> terminals, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            var working = terminals.Count(t => t.IsWorking);
+            var remaining = Math.Max(0, (long)(plan.Deadline - now).TotalMilliseconds);
+            return new ShutdownPlanView(plan.Id, plan.Action, plan.Reason, plan.RequestedBy, plan.State, plan.Trigger,
+                plan.StartedAt.ToUnixTimeMilliseconds(), plan.Deadline.ToUnixTimeMilliseconds(), remaining,
+                (int)Math.Ceiling(plan.Grace.TotalSeconds), plan.WhenIdle, plan.ReplaceWith, working, working == 0,
+                terminals.OrderByDescending(t => t.IsWorking).ThenBy(t => t.Name, StringComparer.Ordinal).Take(MaxTerminalsListed).ToArray());
+        }
+    }
+
+    private static object EventData(ShutdownPlanView v) => new
+    {
+        id = v.Id,
+        action = v.Action,
+        reason = v.Reason,
+        requestedBy = v.RequestedBy,
+        deadline = v.Deadline,
+        graceSeconds = v.GraceSeconds,
+        whenIdle = v.WhenIdle,
+        replaceWith = v.ReplaceWith,
+        instanceId = SessionServer.InstanceId,
+        working = v.Working,
+        terminals = v.Terminals.Select(t => t.Wire()).ToArray(),
+    };
+
+    private static TimeSpan Clamp(TimeSpan grace) => grace < TimeSpan.Zero ? TimeSpan.Zero : grace > MaxGrace ? MaxGrace : grace;
+
+    /// <summary>One line of printable text, bounded: what a requester names goes into a note an agent reads.</summary>
+    internal static string Clean(string? text)
+    {
+        var line = new string((text ?? "").Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Trim();
+        if (line.Length == 0) return "shutdown requested";
+        return line.Length <= MaxReasonChars ? line : line[..MaxReasonChars];
+    }
+}

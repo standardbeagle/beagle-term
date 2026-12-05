@@ -50,6 +50,10 @@ var cliFeatures = []cliFeature{
 		desc: "beaglectl browser watch --bodies: also request/response headers and text bodies, credential headers and keys redacted"},
 	{name: "events.watch", verb: "events", method: "events.subscribe",
 		desc: "beaglectl events watch: the daemon's event stream (terminals, messages, operations, desktops)"},
+	{name: "shutdown.status", verb: "shutdown", method: "server.shutdownStatus",
+		desc: "beaglectl shutdown status [--json]: is this host's session server about to stop or be replaced, why, how long is left, which terminals are still working"},
+	{name: "shutdown.announce", verb: "shutdown", method: "server.announceShutdown",
+		desc: "beaglectl shutdown announce|cancel: warn every terminal and start (or end) the countdown before a stop or replacement; the user's and the operator's, refused to a terminal"},
 }
 
 // capabilitiesReport is what `beaglectl capabilities --json` prints and the MCP tool returns.

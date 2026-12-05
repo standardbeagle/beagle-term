@@ -273,7 +273,7 @@ var readOnly = map[string]any{"readOnlyHint": true}
 var destructive = map[string]any{"destructiveHint": true}
 
 func mcpTools() []mcpTool {
-	return append(append(baseMCPTools(), noticeMCPTools()...), capabilitiesMCPTool())
+	return append(append(append(baseMCPTools(), noticeMCPTools()...), shutdownMCPTools()...), capabilitiesMCPTool())
 }
 
 func baseMCPTools() []mcpTool {

@@ -70,11 +70,11 @@ internal sealed class TransportResolver : ITransportResolver
         return false;
     }
 
-    public bool ReplaceOlderServer(string connectionKey)
+    public bool ReplaceOlderServer(string connectionKey, bool immediately = false)
     {
         foreach (var manager in _managers)
         {
-            if (manager.ReplaceOlderServer(connectionKey)) return true;
+            if (manager.ReplaceOlderServer(connectionKey, immediately)) return true;
         }
         return false;
     }

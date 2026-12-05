@@ -141,7 +141,7 @@ public interface ISessionBridgeManager
     /// background; the outcome arrives as ordinary connection state. False when this manager does
     /// not own the key or the key is not on an older server.
     /// </summary>
-    bool ReplaceOlderServer(string connectionKey) => false;
+    bool ReplaceOlderServer(string connectionKey, bool immediately = false) => false;
 
     /// <summary>Fired when a connection is re-established after a drop.</summary>
     event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;

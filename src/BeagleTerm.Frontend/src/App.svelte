@@ -48,6 +48,7 @@
   import AuthDialog from '$lib/components/AuthDialog.svelte';
   import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
   import ReplaceServersBar from '$lib/components/ReplaceServersBar.svelte';
+  import ShutdownAlertBar from '$lib/components/ShutdownAlertBar.svelte';
   import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
   import { serverReplacePromptStore, REPLACE_ANSWER_YES } from '$lib/stores/server-replace-prompt.svelte';
   import { interruptions } from '$lib/stores/interruptions.svelte';
@@ -796,6 +797,9 @@
       <!-- The app's header line for hosts on an older session server: one question after an
            upgrade, asked above every desktop rather than on whichever tab is open. -->
       <IsolatedRegion name="server replace bar"><ReplaceServersBar /></IsolatedRegion>
+      <!-- A host's session server is about to stop or be replaced: one alert per host, with the countdown
+           and the three choices (Shutdown/ShutdownPlanner owns the decision). -->
+      <IsolatedRegion name="shutdown alert bar"><ShutdownAlertBar /></IsolatedRegion>
       <!--
         The restore surface. It renders above the tabs so the blank-window case — no layout ever
         arrived, so `desktops` is [] and nothing below this loop mounts — has something to say and

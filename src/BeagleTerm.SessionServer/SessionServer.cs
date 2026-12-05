@@ -91,6 +91,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
         _projectHandler, _noticeHandler,
         _browserWatchHandler,
+        _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
     ];
@@ -132,6 +133,9 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly Events.EventBus _events = new();
     private Events.EventLog? _eventLog;
     private Events.EventRpcHandler _eventHandler = null!;
+    /// <summary>A pending stop or replace of this daemon: the warning every terminal gets (Shutdown/).</summary>
+    private Shutdown.ShutdownPlanner _shutdown = null!;
+    private Shutdown.ShutdownRpcHandler _shutdownHandler = null!;
     /// <summary><c>check.*</c>: the build/test/lint runs this host's terminals ran (docs/features/checks.md).</summary>
     private Checks.CheckRpcHandler _checkHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
@@ -535,6 +539,9 @@ public sealed class SessionServer : IAsyncDisposable
         {
             Log = _eventLog,
         };
+        _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,
+            () => _clients.Values.ToArray(), FinalStopAsync));
+        _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;
         _messageHandler.Bus = _events;
@@ -1039,17 +1046,64 @@ public sealed class SessionServer : IAsyncDisposable
     {
         var reason = request.GetStringParam("reason") ?? "shutdown requested";
         var handler = _onShutdownRequested;
+        var immediately = request.GetParam("immediately") is { ValueKind: System.Text.Json.JsonValueKind.True };
+
+        // A terminal's agent must not stop the server it runs under: a token marks the caller as one.
+        if (Shutdown.ShutdownRpcHandler.WhyRefused(client, request, out var by) is { } refused)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refused, new { reason = "terminal-refused" }, cancellationToken);
+            return;
+        }
 
         ServerLog.Log($"server.shutdown requested by client={client.Id[..8]}: {reason} " +
-            $"(stopping={handler is not null})");
+            $"(stopping={handler is not null}, immediately={immediately})");
+
+        // Warned first, unless the caller said "immediately" (the force behaviour this method always had), there is
+        // nothing running to warn, or the host cannot end its own run loop (an in-process test server).
+        if (!immediately && handler is not null && _shutdown.HasTerminals())
+        {
+            var announced = await _shutdown.AnnounceAsync(new Shutdown.ShutdownRequest(Shutdown.ShutdownPlanner.ActionStop, reason,
+                Shutdown.ShutdownRpcHandler.GraceOf(request) ?? Shutdown.ShutdownPlanner.DefaultGrace,
+                WhenIdle: request.GetParam("whenIdle") is not { ValueKind: System.Text.Json.JsonValueKind.False },
+                Immediately: false, ReplaceWith: null, by), cancellationToken);
+            if (!request.IsNotification)
+            {
+                // `stopping` stays what it always meant (the daemon will end itself); `pending` says it will first wait.
+                await client.WriteResponseAsync(request.Id, new
+                {
+                    stopping = true,
+                    pending = announced.Plan.State == Shutdown.ShutdownPlanner.StatePending,
+                    id = announced.Plan.Id,
+                    deadline = announced.Plan.Deadline,
+                    remainingMs = announced.Plan.RemainingMs,
+                    graceSeconds = announced.Plan.GraceSeconds,
+                    working = announced.Plan.Working,
+                    instanceId = InstanceId,
+                    pid = Environment.ProcessId,
+                }, cancellationToken);
+            }
+            if (announced.FinalStop is { } finalStop) await finalStop();
+            return;
+        }
 
         if (!request.IsNotification)
         {
             await client.WriteResponseAsync(request.Id,
-                new { stopping = handler is not null, instanceId = InstanceId, pid = Environment.ProcessId },
+                new { stopping = handler is not null, pending = false, instanceId = InstanceId, pid = Environment.ProcessId },
                 cancellationToken);
         }
 
+        await FinalStopAsync(reason);
+    }
+
+    /// <summary>
+    /// The final step of every stop: save FIRST, tell every attached client which instance is going, then hand the run
+    /// loop to the host's stop hook. What <c>server.shutdown</c> has always done, now also what a shutdown plan runs when
+    /// its wait is over.
+    /// </summary>
+    private async Task FinalStopAsync(string reason)
+    {
+        var handler = _onShutdownRequested;
         if (handler is null) return;
 
         // Save FIRST. The stopper gives this daemon a fixed grace (LocalServerDiscovery.GracePeriod)
@@ -1525,6 +1579,9 @@ public sealed class SessionServer : IAsyncDisposable
                 case "server.shutdown":
                     await HandleServerShutdown(client, request, cancellationToken);
                     break;
+                case var m when Shutdown.ShutdownRpcHandler.Handles(m):
+                    await _shutdownHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
                 case ServerCapabilities.Method:
                     if (!request.IsNotification)
                         await client.WriteResponseAsync(request.Id,
@@ -1694,18 +1751,26 @@ public sealed class SessionServer : IAsyncDisposable
         if (reason is not null)
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id,
+                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id, shutdown = ShutdownFlag(),
                     sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }
         else
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id,
+                new { status, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id, shutdown = ShutdownFlag(),
                     sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }
     }
+
+    /// <summary>
+    /// What <c>health</c> says about a pending stop or replace: null when none, else the plan's id, action, reason, state and
+    /// deadline (no terminal list: <c>server.shutdownStatus</c> has that). The flag a status line reads.
+    /// </summary>
+    private object? ShutdownFlag() => _shutdown.Current() is { } plan
+        ? new { id = plan.Id, action = plan.Action, reason = plan.Reason, state = plan.State, deadline = plan.Deadline, remainingMs = plan.RemainingMs, whenIdle = plan.WhenIdle, working = plan.Working }
+        : null;
 
     // Process-wide, as the probe it replaces was: readiness is a fact about this process's
     // PowerShell SDK, not about one SessionServer instance.
@@ -1762,6 +1827,7 @@ public sealed class SessionServer : IAsyncDisposable
         _fleetHandler?.Dispose();
         _idleTimer?.Dispose();
         _idleTrim?.Dispose();
+        _shutdown?.Dispose();
 
         // Every step below is fault-isolated, the same shape as the per-client cleanup: one
         // throwing step used to skip the rest — including closing and unlinking the listener, so
@@ -2048,6 +2114,9 @@ internal sealed class ServerClient : IAsyncDisposable
 
     /// <summary>This connection presented a terminal's token: it is that terminal's, sticky.</summary>
     internal void MarkProcessCaller() => Interlocked.Exchange(ref _processCaller, 1);
+
+    /// <summary>Whether this connection has ever presented a terminal's token.</summary>
+    internal bool IsProcessCaller => Volatile.Read(ref _processCaller) == 1;
 
     /// <summary>The daemon's directory of its clients; null for a bare test client.</summary>
     internal CallerDirectory? Callers { get; set; }
