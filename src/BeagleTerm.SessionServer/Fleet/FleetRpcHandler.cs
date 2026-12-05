@@ -208,8 +208,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
 
     private async Task Route(ServerClient client, JsonRpcRequest request, string method, bool needsHolder, CancellationToken ct)
     {
-        if (request.GetParam("window") is { ValueKind: JsonValueKind.True } && request.GetStringParam(ProcessTokens.Param) is null)
-            client.TryDeclareWindow();
+        if (request.GetStringParam(ProcessTokens.Param) is null) client.TryDeclareWindow(request);
         if (_table is not null)
         {
             await OwnAsync(client, request, method, needsHolder, ct).ConfigureAwait(false);
@@ -299,7 +298,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     {
         if (request.GetParam("onBehalfOf") is { ValueKind: JsonValueKind.Object } behalf)
         {
-            if (!client.IsWindow) return (null, "no-identity");
+            // Only the desktop window relays for a remote host's process; a remote window speaks for nobody.
+            if (!client.IsLocalWindow) return (null, "no-identity");
             var host = Str(behalf, "host");
             var pid = Str(behalf, "processId");
             // A window speaks for remote hosts only: a local terminal proves itself with its own token.
@@ -349,7 +349,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
             }
             case "fleet.release":
             {
-                var byUser = client.IsWindow && request.GetStringParam("force") == "user" && request.GetParam("onBehalfOf") is null;
+                // Releasing another's lease as the user happens at the computer: a remote window cannot.
+                var byUser = client.IsLocalWindow && request.GetStringParam("force") == "user" && request.GetParam("onBehalfOf") is null;
                 if (holder is null && !byUser) { await FailAsync(client, request, refusal ?? "no-identity", ct); return; }
                 if (request.GetParam("all") is { ValueKind: JsonValueKind.True })
                 {

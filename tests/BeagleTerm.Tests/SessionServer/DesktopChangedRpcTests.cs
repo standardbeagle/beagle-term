@@ -296,6 +296,36 @@ public class DesktopChangedRpcTests : IAsyncLifetime
         Assert.Equal("local", answer.GetProperty("owner").GetString());
     }
 
+    /// <summary>
+    /// A remote window (the user's phone, through the web host: <c>{window: true, remote: true}</c>) hears
+    /// desktop.changed, but a forwarded edit is performed in front of the computer: it is never handed one —
+    /// not when it is the only window (no-window), and not when it subscribed after the desktop window, which
+    /// used to make it the "newest" window every once-only request went to.
+    /// </summary>
+    [Fact]
+    public async Task Forward_NeverGoesToARemoteWindow_EvenTheNewest()
+    {
+        await using var phone = new Client(await UdsTestClient.ConnectAsync(_server.LocalSocketPath));
+        Result(await phone.SendAsync("desktop.subscribe", new { window = true, remote = true }));
+        var alone = await _cli.SendAsync("desktop.forward", new { method = "desktop.rename", desktop = "fleet", @params = new { name = "x" } });
+        Assert.Equal("no-window", Reason(alone));
+
+        Result(await SubscribeWindow());
+        Result(await phone.SendAsync("desktop.subscribe", new { window = true, remote = true })); // newest again
+        var pending = _cli.SendAsync("desktop.forward", new { method = "desktop.rename", desktop = "fleet", @params = new { name = "x" } });
+        var req = await _window.NextAsync("desktop.forwardRequested");
+        Result(await _window.SendAsync("desktop.forwardResult", new
+        {
+            forwardId = req.GetProperty("forwardId").GetString(), ok = true, owner = "local", result = new { ok = true },
+        }));
+        Assert.True(Result(await pending).GetProperty("forwarded").GetBoolean());
+        Assert.False(phone.TryNext("desktop.forwardRequested", out _));
+
+        // The phone still hears every change, like any subscriber.
+        Result(await _cli.SendAsync("desktop.create", new { id = "d-phone", name = "seen from the phone" }));
+        await phone.NextAsync("desktop.changed");
+    }
+
     [Fact]
     public async Task Forward_RefusesMethodsThatCannotBeForwarded_AndOnlyTheWindowMayAnswer()
     {

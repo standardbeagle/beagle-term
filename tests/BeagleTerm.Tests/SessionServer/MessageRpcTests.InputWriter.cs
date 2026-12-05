@@ -168,4 +168,81 @@ public partial class MessageRpcTests
         Assert.Equal(InputOutcome.NothingToWrite, none.Reason);
         Assert.Equal("", rig.MatePty.Typed);
     }
+
+    // ---- a remote window's keys (RemoteUserKeys) --------------------------------------------------
+
+    private static Task<InputOutcome> RemoteKeysAsync(Rig rig, string text, InputCaller caller) =>
+        rig.Processes.Input.WriteAsync(rig.Mate, InputPayload.Raw(B64(text)), InputPolicy.RemoteUserKeys, caller,
+            CancellationToken.None);
+
+    [Fact]
+    public void KeysFrom_GivesTheLocalWindowUserKeys_ARemoteWindowRemoteUserKeys_AndAnyoneElseAgentKeys()
+    {
+        var rig = NewRig(windowDeclared: true);
+        Assert.True(rig.Other.Client.TryDeclareWindow(WindowOrigin.Remote));
+        Assert.Same(InputPolicy.UserKeys, InputPolicy.KeysFrom(rig.Window.Client));
+        Assert.Same(InputPolicy.RemoteUserKeys, InputPolicy.KeysFrom(rig.Other.Client));
+        Assert.Same(InputPolicy.AgentKeys, InputPolicy.KeysFrom(rig.Cli.Client));
+        Assert.False(InputPolicy.RemoteUserKeys.FromUser);
+        Assert.Equal("input.remote", InputPolicy.RemoteUserKeys.LogName);
+    }
+
+    /// <summary>
+    /// A terminal the desktop window holds takes a remote window's keys only with that holder named in force:
+    /// no consent question (the user is the one typing, on another device), and force "user" is no shortcut.
+    /// </summary>
+    [Fact]
+    public async Task RemoteUserKeys_IntoAHeldTerminal_PassOnlyWithTheHolderNamed()
+    {
+        var rig = NewRig(mateHeldByWindow: true, windowDeclared: true);
+        Assert.True(rig.Other.Client.TryDeclareWindow(WindowOrigin.Remote));
+        var phone = rig.Other;
+
+        var held = await RemoteKeysAsync(rig, "y", CallerOf(phone, rig.Mate)).WaitAsync(Bound);
+        Assert.Equal(InputOutcome.Held, held.Reason);
+        Assert.Equal(rig.Window.Client.Id, held.Holder);
+
+        var forcedUser = await RemoteKeysAsync(rig, "y", CallerOf(phone, rig.Mate, OwnershipGuard.ForceUser)).WaitAsync(Bound);
+        Assert.Equal(InputOutcome.Held, forcedUser.Reason);
+        Assert.Equal("", rig.MatePty.Typed);
+
+        var named = await RemoteKeysAsync(rig, "y", CallerOf(phone, rig.Mate, rig.Window.Client.Id)).WaitAsync(Bound);
+        Assert.True(named.Written);
+        Assert.Equal("y", rig.MatePty.Typed);
+    }
+
+    [Fact]
+    public async Task RemoteUserKeys_IntoAnUnheldTerminal_AreTyped_AndTheHolderIsNotTheQuestion()
+    {
+        var rig = NewRig(windowDeclared: true);
+        Assert.True(rig.Other.Client.TryDeclareWindow(WindowOrigin.Remote));
+        Assert.True((await RemoteKeysAsync(rig, "ls", CallerOf(rig.Other, rig.Mate)).WaitAsync(Bound)).Written);
+        Assert.Equal("ls", rig.MatePty.Typed);
+    }
+
+    /// <summary>
+    /// A remote window's keys never submit the line someone is typing at the computer: plain keys go in at
+    /// once, an Enter waits for the desktop draft (WaitIfSubmits), and the keys are not taken as that draft.
+    /// </summary>
+    [Fact]
+    public async Task RemoteUserKeys_AnEnter_WaitsForTheDesktopDraft()
+    {
+        var rig = NewRig(windowDeclared: true);
+        Assert.True(rig.Other.Client.TryDeclareWindow(WindowOrigin.Remote));
+        var time = DraftClock(rig);
+        rig.Mate.Draft.ObserveUser("half"u8);
+
+        var keys = await RemoteKeysAsync(rig, "abc", CallerOf(rig.Other, rig.Mate)).WaitAsync(Bound);
+        Assert.True(keys.Written);
+        Assert.False(keys.Draft.Held);
+
+        var enter = RemoteKeysAsync(rig, "\r", CallerOf(rig.Other, rig.Mate));
+        Assert.False(enter.IsCompleted);
+        time.Advance(TimeSpan.FromSeconds(3));
+        rig.Mate.Draft.ObserveUser("\r"u8);
+        var o = await enter.WaitAsync(Bound);
+        Assert.True(o.Written);
+        Assert.True(o.Draft.Held);
+        Assert.Equal("abc\r", rig.MatePty.Typed);
+    }
 }

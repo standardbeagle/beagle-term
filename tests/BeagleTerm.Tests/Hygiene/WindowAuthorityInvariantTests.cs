@@ -1,0 +1,143 @@
+using System.Text.RegularExpressions;
+using Xunit;
+
+namespace BeagleTerm.Tests.Hygiene;
+
+/// <summary>
+/// Every place the code asks "is this the user's window?" is listed here, with whether it needs the
+/// user's LOCAL window (<c>ServerClient.IsLocalWindow</c>) or any window, a remote one included
+/// (<c>IsWindow</c>), and why.
+///
+/// <para>
+/// A remote window is the user on another device, relayed by the web host (<c>BeagleTerm --serve</c>):
+/// it hears activity, surfaces and notices, and may answer for the user where a phone may. Some acts
+/// must happen in front of the computer: approving a secret store, releasing another's lease as the
+/// user, being handed a <c>window.call</c> or a forwarded desktop edit, holding a browser panel, acting
+/// as one of the user's terminals, proving a spawn's parent — and, when pairing lands, approving a new
+/// device. Those use <c>IsLocalWindow</c>.
+/// </para>
+/// <para>
+/// This fails on a window check it has not been told about (decide which it is, and add it), on a
+/// listed site that no longer matches (delete or re-key it), and on a site listed as local that does not
+/// ask <c>IsLocalWindow</c>. Scanned: <c>src/**/*.cs</c>, comments and strings stripped, keyed by file
+/// and normalized line, never a line number.
+/// </para>
+/// </summary>
+public class WindowAuthorityInvariantTests
+{
+    private static readonly Regex WindowCheck = new(@"\bIs(Local)?Window\b", RegexOptions.Compiled);
+
+    private enum Needs { Local, Any, Definition }
+
+    private const string Ss = "src/BeagleTerm.SessionServer/";
+
+    /// <summary><c>&lt;relpath&gt;::&lt;normalized line&gt;</c> → what it needs, and why.</summary>
+    private static readonly Dictionary<string, (Needs Needs, string Why)> Sites = new(StringComparer.Ordinal)
+    {
+        // ---- local window only ------------------------------------------------------------------
+        [Ss + "Secrets/SecretRpcHandler.Store.cs::var windows = _clients?.Values.Where(c => c.Id != client.Id && c.IsLocalWindow).ToArray() ?? [];"] =
+            (Needs.Local, "who is asked to approve a secret store: a secret is approved at the computer"),
+        [Ss + "Secrets/SecretRpcHandler.Store.cs::if (id is null || !client.IsLocalWindow || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id"] =
+            (Needs.Local, "secret.takeStore / secret.answerStore: only a local window takes the values or answers"),
+        [Ss + "Fleet/FleetRpcHandler.cs::if (!client.IsLocalWindow) return (null, \"no-identity\");"] =
+            (Needs.Local, "onBehalfOf: the desktop window relays for a remote host's process; a phone speaks for no process"),
+        [Ss + "Fleet/FleetRpcHandler.cs::var byUser = client.IsLocalWindow && request.GetStringParam(\"force\") == \"user\" && request.GetParam(\"onBehalfOf\") is null;"] =
+            (Needs.Local, "releasing another's lease as the user"),
+        [Ss + "Fleet/FleetRpcHandler.Allocation.cs::if (client.IsLocalWindow && request.GetParam(\"onBehalfOf\") is null) return (null, true, null);"] =
+            (Needs.Local, "reserving or cancelling allocations as the user"),
+        [Ss + "BrowserWatchRpcHandler.cs::if (!client.IsLocalWindow || !_windows.IsLocalWindow(client.Id))"] =
+            (Needs.Local, "browser panel telemetry comes from the desktop window that holds the panel"),
+        [Ss + "DesktopRpcHandler.Live.cs::() => client.IsLocalWindow))"] =
+            (Needs.Local, "the desktop feed routes window requests (window.call, desktop.forward, focus, split) to local windows only"),
+        [Ss + "DesktopRpcHandler.Live.cs::if (!_feed.IsLocalWindow(client.Id))"] =
+            (Needs.Local, "desktop.directory: a window reporting other hosts' desktops is the desktop window"),
+        [Ss + "CallerIdentity.cs::if (caller.IsLocalWindow && !string.IsNullOrEmpty(claimed) && resolve(claimed) is { } chosen) return (chosen, null);"] =
+            (Needs.Local, "acting AS a terminal (as/from): a remote window acts as the user, never as one of the user's terminals"),
+        [Ss + "ProcessRpcHandler.Lineage.cs::var proven = parentPid is not null && (spawner.ProcessId == parentPid || spawner.IsLocalWindow);"] =
+            (Needs.Local, "binding a child's lifetime to a parent: no spawning from a phone"),
+        [Ss + "TerminalInputWriter.cs::client.IsLocalWindow ? UserKeys : client.IsWindow ? RemoteUserKeys : AgentKeys;"] =
+            (Needs.Local, "process.input: the local window's keys are the draft; a remote window's take RemoteUserKeys"),
+
+        // ---- any window, remote included --------------------------------------------------------
+        [Ss + "Surfaces/SurfaceRpcHandler.cs::if (!client.IsWindow) { await WindowOnlyAsync(client, request, ct); return; }"] =
+            (Needs.Any, "surface.action and close by:\"user\": answering an agent's question is what a phone is for; " +
+                        "a consent card's extra proof (WebAuthn) is the web host's, before it relays"),
+        [Ss + "Projects/NoticeRpcHandler.cs::var all = request.GetParam(\"all\") is { ValueKind: JsonValueKind.True } || client.IsWindow;"] =
+            (Needs.Any, "the user reads every project's notices"),
+        [Ss + "Projects/NoticeRpcHandler.cs::if (client.IsWindow) return true;"] =
+            (Needs.Any, "notice read / dismiss / action are the user's; the web host's gate decides which a device may send"),
+        [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "pressing a terminal's badge is the user's, like a surface action"),
+        [Ss + "Projects/ProjectRpcHandler.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "project pin / forget: the user's list, nothing runs"),
+        [Ss + "ProcessRpcHandler.cs::internal IEnumerable<ServerClient> WindowClients() => _clients.Values.Where(c => c.IsWindow);"] =
+            (Needs.Any, "who hears process.activity: every window, so a phone sees what needs the user"),
+        [Ss + "OwnershipGuard.cs::!string.IsNullOrEmpty(holder) && holder != caller.Id && !caller.IsWindow"] =
+            (Needs.Any, "user-held means 'the caller is not the user'; a remote window still takes a held terminal " +
+                        "only by naming the holder (RemoteUserKeys.HolderMustBeNamed)"),
+        [Ss + "OwnershipGuard.cs::&& caller.Callers?.IsWindow(holder) == true;"] =
+            (Needs.Any, "the holder is the user's window; remote windows never hold a terminal"),
+        [Ss + "Shutdown/ShutdownRpcHandler.cs::requestedBy = caller.IsWindow ? \"window\" : \"operator\";"] =
+            (Needs.Any, "a label only; any non-terminal client may already announce a shutdown"),
+
+        // ---- definitions ------------------------------------------------------------------------
+        [Ss + "SessionServer.cs::public bool IsWindow => Volatile.Read(ref _window) == 1 && Volatile.Read(ref _processCaller) == 0;"] = (Needs.Definition, ""),
+        [Ss + "SessionServer.cs::public bool IsLocalWindow => IsWindow && Volatile.Read(ref _remoteWindow) == 0;"] = (Needs.Definition, ""),
+        [Ss + "CallerIdentity.cs::internal readonly record struct Caller(string? ProcessId, bool IsWindow, WindowOrigin Origin = WindowOrigin.Local)"] = (Needs.Definition, ""),
+        [Ss + "CallerIdentity.cs::public bool IsLocalWindow => IsWindow && Origin == WindowOrigin.Local;"] = (Needs.Definition, ""),
+        [Ss + "CallerIdentity.cs::return new Caller(processId, client.IsWindow, client.WindowOrigin);"] = (Needs.Definition, ""),
+        [Ss + "CallerIdentity.cs::public bool IsWindow(string? clientId) => Find(clientId)?.IsWindow == true;"] = (Needs.Definition, ""),
+        [Ss + "DesktopChangeFeed.cs::public bool IsLocalWindow(string clientId) => _subscribers.TryGetValue(clientId, out var s) && s.TakesWindowRequests;"] = (Needs.Definition, ""),
+        [Ss + "WindowCallRpcHandler.cs::internal bool IsLocalWindow(string clientId) => _feed.IsLocalWindow(clientId);"] = (Needs.Definition, ""),
+    };
+
+    [Fact]
+    public void EveryWindowCheck_IsListed_WithWhetherItNeedsTheLocalWindow()
+    {
+        var root = RepoRoot();
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(root, file).Replace('\\', '/');
+            if (rel.Contains("/bin/", StringComparison.Ordinal) || rel.Contains("/obj/", StringComparison.Ordinal)) continue;
+            var stripped = SourceStrippers.CSharp(File.ReadAllText(file));
+            var codeLines = stripped.Code.Split('\n');
+            var skeletonLines = stripped.Skeleton.Split('\n');
+            for (var i = 0; i < skeletonLines.Length; i++)
+            {
+                if (!WindowCheck.IsMatch(skeletonLines[i])) continue;
+                var normalized = Regex.Replace(codeLines[i].Trim(), @"\s+", " ");
+                found.TryAdd($"{rel}::{normalized}", $"{rel}:{i + 1}: {normalized}");
+            }
+        }
+
+        var fresh = found.Where(f => !Sites.ContainsKey(f.Key)).Select(f => $"{f.Value}\n      key: {f.Key}").ToList();
+        var stale = Sites.Keys.Where(k => !found.ContainsKey(k)).ToList();
+        var notLocal = Sites.Where(s => s.Value.Needs == Needs.Local && !s.Key.Contains("IsLocalWindow", StringComparison.Ordinal))
+            .Select(s => s.Key).ToList();
+        Assert.True(fresh.Count == 0,
+            "A window check this test does not know. Decide: must it happen in front of the computer (IsLocalWindow — " +
+            "secrets, another's lease, window.call, acting as a terminal, device approval) or may the user's phone do it " +
+            "(IsWindow)? Then list it in Sites with why:\n  " + string.Join("\n  ", fresh));
+        Assert.True(stale.Count == 0, "Sites entries that no longer match (delete or re-key them):\n  " + string.Join("\n  ", stale));
+        Assert.True(notLocal.Count == 0, "Sites listed as local that do not ask IsLocalWindow:\n  " + string.Join("\n  ", notLocal));
+    }
+
+    [Fact]
+    public void TheScan_SeesAWindowCheck_ButNotIsWindowsOrOneInACommentOrString()
+    {
+        Assert.Matches(WindowCheck, SourceStrippers.CSharp("if (client.IsWindow) x();").Skeleton);
+        Assert.Matches(WindowCheck, SourceStrippers.CSharp("if (client.IsLocalWindow) x();").Skeleton);
+        Assert.DoesNotMatch(WindowCheck, SourceStrippers.CSharp("if (OperatingSystem.IsWindows()) x();").Skeleton);
+        Assert.DoesNotMatch(WindowCheck, SourceStrippers.CSharp("// client.IsWindow").Skeleton);
+        Assert.DoesNotMatch(WindowCheck, SourceStrippers.CSharp("var s = \"IsWindow\";").Skeleton);
+    }
+
+    private static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "BeagleTerm.sln"))) dir = dir.Parent;
+        Assert.NotNull(dir);
+        return dir!.FullName;
+    }
+}

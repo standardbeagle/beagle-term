@@ -22,7 +22,7 @@ internal sealed partial class ProcessRpcHandler
     {
         // The GUI's first word on a host may be this press; it declares itself the way it does on
         // surface.list (refused once the connection presented a terminal's token).
-        if (request.GetParam("window") is { ValueKind: JsonValueKind.True }) client.TryDeclareWindow();
+        client.TryDeclareWindow(request);
         if (!client.IsWindow)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Only the user's window can do that",

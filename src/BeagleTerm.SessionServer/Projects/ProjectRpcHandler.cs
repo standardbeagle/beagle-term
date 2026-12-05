@@ -122,7 +122,7 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
 
     private async Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (request.GetParam("window") is { ValueKind: JsonValueKind.True }) client.TryDeclareWindow();
+        client.TryDeclareWindow(request);
         if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True })
         {
             _subscribers[client.Id] = client;

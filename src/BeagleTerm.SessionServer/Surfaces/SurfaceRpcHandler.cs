@@ -669,7 +669,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     {
         // The GUI declares itself a window here as well as on desktop.subscribe: both are its first word
         // on a host, and only a window may answer for the user (surface.action, by:"user", consent).
-        if (request.GetParam("window") is { ValueKind: JsonValueKind.True }) client.TryDeclareWindow();
+        client.TryDeclareWindow(request);
         if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True })
         {
             _subscribers[client.Id] = client;

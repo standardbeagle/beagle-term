@@ -1319,7 +1319,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         //   agent teams talk: send-keys, link's report back), proved by the caller's token, not claimed.
         // - The user's window types freely, and what it types is their draft (UserKeys). Anyone else's
         //   Enter waits while the user has an unfinished line here, so it does not submit theirs
-        //   half-typed (AgentKeys).
+        //   half-typed (AgentKeys). A remote window (the user's phone) is between the two: an Enter waits
+        //   for the desktop draft, and a held terminal takes its keys only with the holder named (RemoteUserKeys).
         // - B11: a prompt that starts a /claude turn (turnStart). Never refused for it — the write
         //   happens exactly as any other input — and on a PTY the flag means nothing.
         var turnStart = request.GetParam("turnStart") is { ValueKind: JsonValueKind.True };
@@ -1329,7 +1330,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         try
         {
             outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart),
-                client.IsWindow ? InputPolicy.UserKeys : InputPolicy.AgentKeys, caller, cancellationToken);
+                InputPolicy.KeysFrom(client), caller, cancellationToken);
         }
         catch (OperationCanceledException) { return; }
 

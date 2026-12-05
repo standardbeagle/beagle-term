@@ -168,8 +168,8 @@ internal sealed class WindowCallRpcHandler : RpcHandlerBase
         return answer ?? new WindowRequests.Answer(false, null, "no-window");
     }
 
-    /// <summary>Whether <paramref name="clientId"/> declared itself a window (<c>desktop.subscribe {window: true}</c>).</summary>
-    internal bool IsWindow(string clientId) => _feed.IsWindow(clientId);
+    /// <summary>Whether <paramref name="clientId"/> is a subscribed LOCAL window (<c>desktop.subscribe {window: true}</c>, not remote).</summary>
+    internal bool IsLocalWindow(string clientId) => _feed.IsLocalWindow(clientId);
 
     /// <summary>
     /// <c>window.callResult {callId, ok, result?, reason?, detail?}</c> → <c>{settled}</c>. Only the
