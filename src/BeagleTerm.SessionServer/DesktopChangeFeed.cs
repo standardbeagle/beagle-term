@@ -20,6 +20,15 @@ namespace BeagleTerm.SessionServer;
 /// </para>
 ///
 /// <para>
+/// Those window requests go to <b>local</b> windows only (<see cref="ServerClient.IsLocalWindow"/>). A
+/// remote window — a phone, relayed by the web host — hears <c>desktop.changed</c> like any subscriber,
+/// but it never lays out a desktop, opens an editor or performs a forwarded edit, so it is never handed
+/// one, never counts as "a window is attached", and never answers for one. Before this the newest
+/// window took every once-only request, and a phone that connected after the desktop window would have
+/// taken them all.
+/// </para>
+///
+/// <para>
 /// Writes to a client go through one drain task per subscriber, so the order a client sees is the
 /// order revisions were minted, and a slow client never stalls the <c>desktop:layout</c> chain: its
 /// queue fills, further changes are dropped for it, and its next change after the drop shows a gap.
@@ -30,10 +39,12 @@ internal sealed class DesktopChangeFeed
     internal const int MaxSubscribers = 64;
     internal const int QueuePerSubscriber = 256;
 
-    private sealed class Subscriber(string clientId, bool window, Func<string, Task> write)
+    private sealed class Subscriber(string clientId, bool window, Func<string, Task> write, Func<bool>? localWindow)
     {
         public string ClientId { get; } = clientId;
         public bool Window { get; } = window;
+        /// <summary>Takes window requests: subscribed as a window and, asked now, still a LOCAL window.</summary>
+        public bool TakesWindowRequests => Window && (localWindow?.Invoke() ?? true);
         public long Order { get; init; }
         public Channel<string> Queue { get; } = Channel.CreateBounded<string>(
             new BoundedChannelOptions(QueuePerSubscriber)
@@ -57,18 +68,20 @@ internal sealed class DesktopChangeFeed
     /// <summary>Subscribers registered now (tests).</summary>
     internal int SubscriberCount => _subscribers.Count;
 
-    /// <summary>True when at least one window is subscribed.</summary>
-    public bool HasWindow => _subscribers.Values.Any(s => s.Window);
+    /// <summary>True when at least one LOCAL window is subscribed (a remote window takes no window request).</summary>
+    public bool HasWindow => _subscribers.Values.Any(s => s.TakesWindowRequests);
 
     /// <summary>
     /// Subscribes (or re-subscribes, replacing the earlier entry) a client. Returns false when the
     /// subscriber cap is reached. <paramref name="write"/> writes one framed line to the client; it
-    /// is only ever called from this subscriber's drain task, one line at a time.
+    /// is only ever called from this subscriber's drain task, one line at a time. <paramref name="localWindow"/>
+    /// is asked each time a window request is routed — whether the client is still a LOCAL window
+    /// (<see cref="ServerClient.IsLocalWindow"/>); null means a window is local (tests).
     /// </summary>
-    public bool Subscribe(string clientId, bool window, Func<string, Task> write)
+    public bool Subscribe(string clientId, bool window, Func<string, Task> write, Func<bool>? localWindow = null)
     {
         if (!_subscribers.ContainsKey(clientId) && _subscribers.Count >= MaxSubscribers) return false;
-        var sub = new Subscriber(clientId, window, write) { Order = Interlocked.Increment(ref _order) };
+        var sub = new Subscriber(clientId, window, write, localWindow) { Order = Interlocked.Increment(ref _order) };
         if (_subscribers.TryGetValue(clientId, out var old)) old.Queue.Writer.TryComplete();
         _subscribers[clientId] = sub;
         _ = DrainAsync(sub);
@@ -80,7 +93,8 @@ internal sealed class DesktopChangeFeed
         if (_subscribers.TryRemove(clientId, out var sub)) sub.Queue.Writer.TryComplete();
     }
 
-    public bool IsWindow(string clientId) => _subscribers.TryGetValue(clientId, out var s) && s.Window;
+    /// <summary>Whether <paramref name="clientId"/> is a subscribed LOCAL window (it publishes the directory, holds browser panels).</summary>
+    public bool IsLocalWindow(string clientId) => _subscribers.TryGetValue(clientId, out var s) && s.TakesWindowRequests;
 
     /// <summary>
     /// Mints the next revision and queues <c>desktop.changed</c> to every subscriber. The payload is
@@ -109,7 +123,7 @@ internal sealed class DesktopChangeFeed
     }
 
     /// <summary>
-    /// Queues a window-only notification to every window. Returns how many windows it was queued to;
+    /// Queues a window-only notification to every LOCAL window. Returns how many windows it was queued to;
     /// 0 is the caller's "no BeagleTerm window is attached".
     /// </summary>
     public int NotifyWindows(string method, object payload)
@@ -118,7 +132,7 @@ internal sealed class DesktopChangeFeed
         var delivered = 0;
         foreach (var sub in _subscribers.Values)
         {
-            if (!sub.Window) continue;
+            if (!sub.TakesWindowRequests) continue;
             line ??= JsonRpcProtocol.SerializeNotification(method, payload);
             if (sub.Queue.Writer.TryWrite(line)) delivered++;
         }
@@ -138,19 +152,20 @@ internal sealed class DesktopChangeFeed
     }
 
     /// <summary>
-    /// The subscribed windows in the order a once-only request tries them: <paramref name="prefer"/>
-    /// first when it is a subscribed window, then newest first.
+    /// The subscribed LOCAL windows in the order a once-only request tries them: <paramref name="prefer"/>
+    /// first when it is one, then newest first. A remote window is never in it, preferred or not: a
+    /// <c>window.call</c> or a forwarded desktop edit is performed in front of the computer.
     /// </summary>
     public IReadOnlyList<string> WindowsByPreference(string? prefer)
     {
-        var windows = _subscribers.Values.Where(s => s.Window).OrderByDescending(s => s.Order).Select(s => s.ClientId).ToList();
+        var windows = _subscribers.Values.Where(s => s.TakesWindowRequests).OrderByDescending(s => s.Order).Select(s => s.ClientId).ToList();
         if (prefer is not null && windows.Remove(prefer)) windows.Insert(0, prefer);
         return windows;
     }
 
-    /// <summary>Queues a window-only notification to the window <paramref name="clientId"/>; false when it did not take it.</summary>
+    /// <summary>Queues a window-only notification to the LOCAL window <paramref name="clientId"/>; false when it did not take it.</summary>
     public bool NotifyWindow(string clientId, string method, object payload) =>
-        _subscribers.TryGetValue(clientId, out var sub) && sub.Window
+        _subscribers.TryGetValue(clientId, out var sub) && sub.TakesWindowRequests
         && sub.Queue.Writer.TryWrite(JsonRpcProtocol.SerializeNotification(method, payload));
 
     private static async Task DrainAsync(Subscriber sub)

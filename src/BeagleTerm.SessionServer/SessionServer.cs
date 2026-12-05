@@ -1965,6 +1965,15 @@ internal static class RpcErrorScrub
     }
 }
 
+/// <summary>Where a window connection is (<see cref="ServerClient.WindowOrigin"/>).</summary>
+internal enum WindowOrigin
+{
+    /// <summary>The desktop window on this computer.</summary>
+    Local,
+    /// <summary>A window on another of the user's devices, relayed by the web host (<c>BeagleTerm --serve</c>).</summary>
+    Remote,
+}
+
 internal sealed class ServerClient : IAsyncDisposable
 {
     private readonly Socket? _socket;
@@ -2094,6 +2103,7 @@ internal sealed class ServerClient : IAsyncDisposable
     }
 
     private int _window;        // 1 = declared itself a window (desktop.subscribe / surface.list {window:true})
+    private int _remoteWindow;  // 1 = declared itself a REMOTE window ({window:true, remote:true}), sticky
     private int _processCaller; // 1 = has presented a terminal's process token (ProcessTokens)
 
     /// <summary>
@@ -2104,12 +2114,45 @@ internal sealed class ServerClient : IAsyncDisposable
     /// </summary>
     public bool IsWindow => Volatile.Read(ref _window) == 1 && Volatile.Read(ref _processCaller) == 0;
 
+    /// <summary>
+    /// Where the window this connection declared is: <c>Local</c> for the
+    /// desktop window on this computer, <c>Remote</c> for a window the user
+    /// opened from another device through the web host (<c>BeagleTerm --serve</c>). Remote is sticky: a
+    /// connection that said remote once is never a local window again, whatever it declares later.
+    /// </summary>
+    public WindowOrigin WindowOrigin => Volatile.Read(ref _remoteWindow) == 1 ? WindowOrigin.Remote : WindowOrigin.Local;
+
+    /// <summary>
+    /// Whether this connection is the user's LOCAL window: a window (<see cref="IsWindow"/>) that did not
+    /// declare itself remote. A remote window is still the user — it hears activity, surfaces and notices,
+    /// and may answer for the user where a phone may — but the acts that must happen in front of the
+    /// computer ask this instead: approving a secret store, releasing another's lease as the user, being
+    /// handed a <c>window.call</c> or a forwarded desktop edit, acting as another terminal.
+    /// <c>WindowAuthorityInvariantTests</c> lists every site and fails on one it has not been told about.
+    /// </summary>
+    public bool IsLocalWindow => IsWindow && Volatile.Read(ref _remoteWindow) == 0;
+
     /// <summary>Declares this connection a window. False (and nothing changes) for a terminal's connection.</summary>
-    internal bool TryDeclareWindow()
+    internal bool TryDeclareWindow(WindowOrigin origin = WindowOrigin.Local)
     {
         if (Volatile.Read(ref _processCaller) == 1) return false;
+        // Remote first, so there is no moment at which a remote declaration reads as a local window.
+        if (origin == WindowOrigin.Remote) Interlocked.Exchange(ref _remoteWindow, 1);
         Interlocked.Exchange(ref _window, 1);
         return Volatile.Read(ref _processCaller) == 0;
+    }
+
+    /// <summary>
+    /// The one reading of a request's window declaration: <c>window: true</c> declares a window, and
+    /// <c>remote: true</c> beside it says the window is remote (<see cref="WindowOrigin"/>). <c>remote</c>
+    /// alone declares nothing. A connection that has presented a terminal's token is never a window: true
+    /// only when this request declared a window and the connection now is one.
+    /// </summary>
+    internal bool TryDeclareWindow(JsonRpcRequest request)
+    {
+        if (request.GetParam("window") is not { ValueKind: System.Text.Json.JsonValueKind.True }) return false;
+        var remote = request.GetParam("remote") is { ValueKind: System.Text.Json.JsonValueKind.True };
+        return TryDeclareWindow(remote ? WindowOrigin.Remote : WindowOrigin.Local);
     }
 
     /// <summary>This connection presented a terminal's token: it is that terminal's, sticky.</summary>

@@ -21,8 +21,7 @@ internal sealed partial class FleetRpcHandler
 {
     private async Task RouteAllocation(ServerClient client, JsonRpcRequest request, string method, CancellationToken ct)
     {
-        if (request.GetParam("window") is { ValueKind: JsonValueKind.True } && request.GetStringParam(ProcessTokens.Param) is null)
-            client.TryDeclareWindow();
+        if (request.GetStringParam(ProcessTokens.Param) is null) client.TryDeclareWindow(request);
         var alloc = Allocations;
         if (alloc is null) { await FailAsync(client, request, "not-here", ct); return; }
 
@@ -140,7 +139,7 @@ internal sealed partial class FleetRpcHandler
     {
         var (holder, refusal) = HolderFor(client, request);
         if (holder is not null) return (holder, false, null);
-        if (client.IsWindow && request.GetParam("onBehalfOf") is null) return (null, true, null);
+        if (client.IsLocalWindow && request.GetParam("onBehalfOf") is null) return (null, true, null);
         return (null, false, refusal ?? "no-identity");
     }
 

@@ -62,7 +62,7 @@ internal sealed partial class ProcessRpcHandler
         }
 
         var parentPid = reportTo[0] == '%' ? _panes.ResolveProcess(reportTo) : reportTo;
-        var proven = parentPid is not null && (spawner.ProcessId == parentPid || spawner.IsWindow);
+        var proven = parentPid is not null && (spawner.ProcessId == parentPid || spawner.IsLocalWindow);
         var label = reportTo[0] == '%'
             ? reportTo
             : parentPid is not null && _panes.TryGet(parentPid, out var pane) ? PaneRegistry.PaneId(pane.Number) : reportTo;

@@ -164,7 +164,7 @@ internal sealed class TerminalInputWriter
             // A holder the caller did not name refuses now as it would later: nothing to wait for. The
             // consent question, if one is due, is asked when the line is about to go in.
             if (policy.CheckOwnership && caller is { } c
-                && await OwnershipAsync(target, c, state, ask: false, ct).ConfigureAwait(false) is { } held)
+                && await OwnershipAsync(target, c, policy, state, ask: false, ct).ConfigureAwait(false) is { } held)
                 return Done(held);
 
             if (gate is null && target.Draft.Length == 0)
@@ -182,7 +182,7 @@ internal sealed class TerminalInputWriter
                 announced = true;
                 // The consent question is put when the line is about to go in, never now: say so, or the
                 // user waits for a question that cannot appear until the terminal is ready.
-                var asksUser = policy.CheckOwnership && caller is { } who && WouldAskUser(target, who);
+                var asksUser = policy.CheckOwnership && caller is { } who && WouldAskUser(target, who, policy);
                 try { queued?.Invoke(new WhenReadyQueued(state, asksUser)); }
                 catch (Exception ex) { ServerLog.Log($"input.whenReady: queued callback failed: {ex.GetType().Name}"); }
             }
@@ -210,20 +210,27 @@ internal sealed class TerminalInputWriter
     /// question to the user when the caller forced "user"; false only reports what would refuse anyway.
     /// </summary>
     /// <summary>Whether the holder rule would put the consent question to the user for <paramref name="c"/> now.</summary>
-    private bool WouldAskUser(ManagedProcess target, InputCaller c)
+    private bool WouldAskUser(ManagedProcess target, InputCaller c, InputPolicy policy)
     {
         var holder = target.AttachedClientId;
-        if (string.IsNullOrEmpty(holder) || holder == c.Client.Id) return false;
+        if (policy.HolderMustBeNamed || string.IsNullOrEmpty(holder) || holder == c.Client.Id) return false;
         var callerPid = c.CallerProcessId is { } pid && ProcessTokens.IsIssued(pid) ? pid : null;
         if (_processes.IsRelated(callerPid, target.Id)) return false;
         return OwnershipGuard.IsUserHeld(holder, c.Client)
                && (c.Forced.Contains(OwnershipGuard.ForceUser) || c.Forced.Contains(holder));
     }
 
-    private async Task<InputOutcome?> OwnershipAsync(ManagedProcess target, InputCaller c, string? state, bool ask, CancellationToken ct)
+    private async Task<InputOutcome?> OwnershipAsync(ManagedProcess target, InputCaller c, InputPolicy policy, string? state,
+        bool ask, CancellationToken ct)
     {
         var holder = target.AttachedClientId;
         if (string.IsNullOrEmpty(holder) || holder == c.Client.Id) return null;
+        // A remote window's keys (RemoteUserKeys): no related-terminal pass and no consent question — the
+        // caller is the user on another device, who takes a held terminal only by naming its holder.
+        if (policy.HolderMustBeNamed)
+            return c.Forced.Contains(holder)
+                ? null
+                : InputOutcome.Refused(InputOutcome.Held, state) with { HolderClientId = holder, Holder = holder };
         var callerPid = c.CallerProcessId is { } pid && ProcessTokens.IsIssued(pid) ? pid : null;
         if (_processes.IsRelated(callerPid, target.Id)) return null;
         if (OwnershipGuard.IsUserHeld(holder, c.Client))
@@ -247,7 +254,7 @@ internal sealed class TerminalInputWriter
         if (Gate(target, policy, out var state) is { } refused) return refused;
 
         if (policy.CheckOwnership && caller is { } c
-            && await OwnershipAsync(target, c, state, ask: true, ct).ConfigureAwait(false) is { } notYours)
+            && await OwnershipAsync(target, c, policy, state, ask: true, ct).ConfigureAwait(false) is { } notYours)
             return notYours;
 
         var draft = default(DraftWaitResult);
@@ -519,9 +526,14 @@ internal enum DraftRule
 /// When above zero, a submitting line is confirmed: its Enter is sent on its own and pressed again, up to this
 /// many more times, while the agent's input box still holds the line (<c>not-submitted</c> after that).
 /// </param>
+/// <param name="HolderMustBeNamed">
+/// With <paramref name="CheckOwnership"/>: a held terminal is written only when the caller named its holder in
+/// <c>force</c> — no related-terminal pass, no consent question (<see cref="RemoteUserKeys"/>).
+/// </param>
 internal sealed record InputPolicy(
     bool RequireScreen, ActivityGate Activity, bool RequireAgentPrompt, bool CheckOwnership,
-    DraftRule Draft, bool FromUser = false, string? LogName = null, TimeSpan? ReadyWait = null, int EnterRetries = 0)
+    DraftRule Draft, bool FromUser = false, string? LogName = null, TimeSpan? ReadyWait = null, int EnterRetries = 0,
+    bool HolderMustBeNamed = false)
 {
     /// <summary>The longest a when-ready typed message may be held.</summary>
     public static readonly TimeSpan MaxReadyWait = TimeSpan.FromHours(24);
@@ -544,6 +556,20 @@ internal sealed record InputPolicy(
 
     /// <summary><c>process.input</c> from anyone else (send-keys, term send): an Enter waits for the user's line.</summary>
     public static readonly InputPolicy AgentKeys = new(false, ActivityGate.Unchecked, false, true, DraftRule.WaitIfSubmits);
+
+    /// <summary>
+    /// <c>process.input</c> from a REMOTE window (the user's phone, through the web host). Typed as they come,
+    /// but they are not the desktop draft: an Enter waits for the user's unfinished line at the computer, so a
+    /// phone never submits what someone is typing there. A terminal another client holds — the desktop window
+    /// included — is written only with that holder named in <c>force</c>; there is no consent question to ask
+    /// the user, who is the one typing. Each outcome is logged as <c>input.remote</c>, never the keys.
+    /// </summary>
+    public static readonly InputPolicy RemoteUserKeys = new(false, ActivityGate.Unchecked, false, true, DraftRule.WaitIfSubmits,
+        LogName: "input.remote", HolderMustBeNamed: true);
+
+    /// <summary>The keys policy for a <c>process.input</c> from <paramref name="client"/>: the local window's, a remote window's, or anyone else's.</summary>
+    public static InputPolicy KeysFrom(ServerClient client) =>
+        client.IsLocalWindow ? UserKeys : client.IsWindow ? RemoteUserKeys : AgentKeys;
 
     /// <summary>A typed <c>msg.send</c>: at its prompt (any state with <paramref name="interrupt"/>), its Enter sent on its own and confirmed.</summary>
     public static InputPolicy TypedMessage(bool interrupt) =>

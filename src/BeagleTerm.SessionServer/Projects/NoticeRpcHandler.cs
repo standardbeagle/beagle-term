@@ -244,7 +244,7 @@ internal sealed partial class NoticeRpcHandler : RpcHandlerBase
     private async Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var caller = CallerIdentity.Of(client, request);
-        if (request.GetParam("window") is { ValueKind: JsonValueKind.True }) client.TryDeclareWindow();
+        client.TryDeclareWindow(request);
         if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True })
         {
             _subscribers[client.Id] = client;

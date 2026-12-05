@@ -25,10 +25,12 @@ internal sealed partial class DesktopRpcHandler
     /// </summary>
     private async Task HandleSubscribe(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        var window = request.GetParam("window") is { ValueKind: JsonValueKind.True };
         // A terminal's connection (it presented its token) is never a window. CallerIdentity.
-        if (window && !client.TryDeclareWindow()) window = false;
-        if (!_feed.Subscribe(client.Id, window, line => client.WriteLineAsync(line, CancellationToken.None)))
+        var window = client.TryDeclareWindow(request);
+        // Window requests (window.call, forwarded edits, focus/split) go to LOCAL windows only, and a
+        // connection can turn remote or into a terminal's after it subscribed, so the feed asks it each time.
+        if (!_feed.Subscribe(client.Id, window, line => client.WriteLineAsync(line, CancellationToken.None),
+                () => client.IsLocalWindow))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Too many desktop subscribers", ct);
             return;
@@ -194,7 +196,7 @@ internal sealed partial class DesktopRpcHandler
     /// </summary>
     private async Task HandleDirectory(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (!_feed.IsWindow(client.Id))
+        if (!_feed.IsLocalWindow(client.Id))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Only a window can publish the directory", ct);
             return;

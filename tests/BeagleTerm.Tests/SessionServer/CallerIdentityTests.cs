@@ -201,6 +201,87 @@ public class CallerIdentityTests
     }
 
     [Fact]
+    public void Self_ARemoteWindow_ActsAsTheUser_NeverAsOneOfTheUsersTerminals()
+    {
+        var live = new HashSet<string> { "a", "b" };
+        string? Resolve(string id) => live.Contains(id) ? id : null;
+        var phone = new Caller(null, true, WindowOrigin.Remote);
+        Assert.True(phone.IsWindow);
+        Assert.False(phone.IsLocalWindow);
+        Assert.Equal(CallerIdentity.NoIdentity, CallerIdentity.Self(phone, "b", Resolve, x => x).Refused);
+        Assert.True(new Caller(null, true).IsLocalWindow);
+        Assert.False(new Caller(null, false).IsLocalWindow);
+    }
+
+    // ---- declaring a window ---------------------------------------------------------------------
+
+    private static JsonRpcRequest Req(object args) =>
+        JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, "surface.list", args))!;
+
+    private static ServerClient BareClient() =>
+        new(new StreamReader(Stream.Null), new StreamWriter(new MemoryStream(), new UTF8Encoding(false)) { AutoFlush = true });
+
+    [Fact]
+    public void ADeclaration_IsWindowTrue_RemoteBesideItSaysWhere_AndRemoteAloneDeclaresNothing()
+    {
+        var local = BareClient();
+        Assert.True(local.TryDeclareWindow(Req(new { window = true })));
+        Assert.True(local.IsWindow);
+        Assert.True(local.IsLocalWindow);
+        Assert.Equal(WindowOrigin.Local, local.WindowOrigin);
+
+        var phone = BareClient();
+        Assert.True(phone.TryDeclareWindow(Req(new { window = true, remote = true })));
+        Assert.True(phone.IsWindow);
+        Assert.False(phone.IsLocalWindow);
+        Assert.Equal(WindowOrigin.Remote, phone.WindowOrigin);
+
+        var neither = BareClient();
+        Assert.False(neither.TryDeclareWindow(Req(new { remote = true })));
+        Assert.False(neither.TryDeclareWindow(Req(new { window = "true" })));
+        Assert.False(neither.IsWindow);
+    }
+
+    [Fact]
+    public void Remote_IsSticky_ALaterPlainDeclarationNeverMakesItLocal()
+    {
+        var phone = BareClient();
+        Assert.True(phone.TryDeclareWindow(WindowOrigin.Remote));
+        Assert.True(phone.TryDeclareWindow(Req(new { window = true })));
+        Assert.False(phone.IsLocalWindow);
+
+        // And a local window that later says remote becomes remote: the safe direction.
+        var gui = BareClient();
+        Assert.True(gui.TryDeclareWindow());
+        Assert.True(gui.TryDeclareWindow(WindowOrigin.Remote));
+        Assert.False(gui.IsLocalWindow);
+    }
+
+    /// <summary>
+    /// A connection that has presented a terminal's token is that terminal's, whatever it declares: a
+    /// remote declaration is refused exactly as a local one is, through the real declaring handler too.
+    /// </summary>
+    [Fact]
+    public async Task ARemoteDeclaration_IsRefused_OnceTheConnectionPresentedAProcessToken()
+    {
+        var bare = BareClient();
+        bare.MarkProcessCaller();
+        Assert.False(bare.TryDeclareWindow(WindowOrigin.Remote));
+        Assert.False(bare.TryDeclareWindow(Req(new { window = true, remote = true })));
+        Assert.False(bare.IsWindow);
+        Assert.False(bare.IsLocalWindow);
+
+        var rig = NewRig();
+        await CallAsync(rig, rig.Agent, "surface.close", new { id = "none" }); // presents the terminal's token
+        Assert.True(rig.Agent.Client.IsProcessCaller);
+        Result(await CallAsync(rig, rig.Agent, "surface.list", new { window = true, remote = true }));
+        Assert.False(rig.Agent.Client.IsWindow);
+        Result(await CallAsync(rig, rig.Stranger, "surface.list", new { window = true, remote = true }));
+        Assert.True(rig.Stranger.Client.IsWindow);
+        Assert.False(rig.Stranger.Client.IsLocalWindow);
+    }
+
+    [Fact]
     public void ProcessGone_RevokesItsToken()
     {
         var rig = NewRig();

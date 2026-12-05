@@ -196,6 +196,44 @@ public sealed class SecretStoreRpcTests : IAsyncDisposable
         Assert.Equal("declined", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
     }
 
+    /// <summary>
+    /// A remote window (the user's phone, through the web host) is the user, but a secret is approved at the
+    /// computer: it is never asked, never takes the values and never answers — only a local window does.
+    /// </summary>
+    [Fact]
+    public async Task WithoutAVault_ARemoteWindow_IsNeverAsked_AndCannotTakeOrAnswer()
+    {
+        Assert.True(_window.Client.TryDeclareWindow());
+        Assert.True(_otherWindow.Client.TryDeclareWindow(WindowOrigin.Remote));
+        Assert.True(_otherWindow.Client.IsWindow);
+        Assert.False(_otherWindow.Client.IsLocalWindow);
+        var handler = new SecretRpcHandler(null, new SecretLeaseCache(), clients: ClientsAsIs());
+        var store = Send(handler, _caller, "secret.store", new { secrets = new[] { Item("B2_KEY", Canary) } });
+        var id = (await NotificationAsync(_window, "secret.storeRequested")).GetProperty("storeId").GetString()!;
+        Assert.DoesNotContain("secret.storeRequested", _otherWindow.Text());
+
+        await Send(handler, _otherWindow, "secret.takeStore", new { storeId = id });
+        Assert.Equal("not-found", Last(_otherWindow).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        await Send(handler, _otherWindow, "secret.answerStore", new { storeId = id, reason = "declined" });
+        Assert.Equal("not-found", Last(_otherWindow).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.False(store.IsCompleted);
+        Assert.DoesNotContain(Canary, _otherWindow.Text());
+
+        await Send(handler, _window, "secret.answerStore", new { storeId = id, reason = "declined" });
+        await store.WaitAsync(Bound);
+        Assert.Equal("declined", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task WithoutAVault_AndOnlyARemoteWindowAttached_FailsAtOnce_AsNoWindow()
+    {
+        Assert.True(_window.Client.TryDeclareWindow(WindowOrigin.Remote));
+        var handler = new SecretRpcHandler(null, new SecretLeaseCache(), clients: ClientsAsIs());
+        await Send(handler, _caller, "secret.store", new { secrets = new[] { Item("B2_KEY", Canary) } }).WaitAsync(Bound);
+        Assert.Equal("no-window", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.DoesNotContain("secret.storeRequested", _window.Text());
+    }
+
     [Fact]
     public async Task WithoutAVault_AndNoWindowAttached_FailsAtOnce_EvenWithOtherClientsConnected()
     {

@@ -114,6 +114,51 @@ public class DesktopChangeFeedTests
         Assert.False(feed.HasWindow);
     }
 
+    /// <summary>
+    /// A remote window (the user's phone) hears desktop.changed but takes no window request: not
+    /// focus/split, not a once-only request (window.call, desktop.forward) even when it is the newest or the
+    /// one preferred, and it does not count as "a window is attached". The feed asks the client each time, so
+    /// a connection that turns remote after subscribing stops taking them too.
+    /// </summary>
+    [Fact]
+    public async Task WindowRequests_NeverGoToARemoteWindow()
+    {
+        var feed = new DesktopChangeFeed();
+        var phoneIsLocal = false;
+        var phoneLines = new List<string>();
+        feed.Subscribe("phone", true, line => { lock (phoneLines) phoneLines.Add(line); return Task.CompletedTask; }, () => phoneIsLocal);
+        Assert.False(feed.HasWindow);
+        Assert.False(feed.IsLocalWindow("phone"));
+        Assert.Empty(feed.WindowsByPreference("phone"));
+        Assert.Equal(0, feed.NotifyWindows("desktop.focusRequested", new { desktop = "x" }));
+        Assert.Null(feed.NotifyOneWindow("window.callRequested", new { callId = "c" }));
+        Assert.False(feed.NotifyWindow("phone", "window.callRequested", new { callId = "c" }));
+
+        var guiIsLocal = true;
+        feed.Subscribe("gui", true, _ => Task.CompletedTask, () => guiIsLocal);
+        feed.Subscribe("phone", true, line => { lock (phoneLines) phoneLines.Add(line); return Task.CompletedTask; }, () => phoneIsLocal); // newest
+        Assert.True(feed.HasWindow);
+        Assert.Equal(["gui"], feed.WindowsByPreference(null));
+        Assert.Equal(["gui"], feed.WindowsByPreference("phone"));
+        Assert.Equal("gui", feed.NotifyOneWindow("window.callRequested", new { callId = "c" }));
+        Assert.Equal(1, feed.NotifyWindows("desktop.focusRequested", new { desktop = "x" }));
+
+        // Every subscriber still hears a change, the phone included.
+        feed.Publish("create", null, null, new Dictionary<string, object?> { ["desktopId"] = "d1" });
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (DateTime.UtcNow < deadline) { lock (phoneLines) if (phoneLines.Count > 0) break; await Task.Delay(10); }
+        lock (phoneLines)
+        {
+            Assert.Single(phoneLines);
+            Assert.Contains("desktop.changed", phoneLines[0]);
+        }
+
+        // The desktop window's connection turning remote (or a terminal's) takes it out at once.
+        guiIsLocal = false;
+        Assert.False(feed.HasWindow);
+        Assert.Empty(feed.WindowsByPreference("gui"));
+    }
+
     [Fact]
     public void Subscribers_AreCapped()
     {

@@ -352,7 +352,7 @@ internal sealed class BrowserWatchRpcHandler : RpcHandlerBase
     /// </summary>
     private async Task HandleTelemetry(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (!client.IsWindow || !_windows.IsWindow(client.Id))
+        if (!client.IsLocalWindow || !_windows.IsLocalWindow(client.Id))
         {
             if (!request.IsNotification)
                 await Refuse(client, request, "not-window", "Only the BeagleTerm window that holds a panel may report its telemetry", ct);

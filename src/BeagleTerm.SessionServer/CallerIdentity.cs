@@ -75,7 +75,11 @@ internal static partial class ProcessTokens
 }
 
 /// <summary>Who sent a request, as the daemon knows it: the process its token proves, and whether it is a window.</summary>
-internal readonly record struct Caller(string? ProcessId, bool IsWindow);
+internal readonly record struct Caller(string? ProcessId, bool IsWindow, WindowOrigin Origin = WindowOrigin.Local)
+{
+    /// <summary>The user's local window (<see cref="ServerClient.IsLocalWindow"/>).</summary>
+    public bool IsLocalWindow => IsWindow && Origin == WindowOrigin.Local;
+}
 
 /// <summary>
 /// The daemon's one answer to "who is asking". Handlers ask here; none reads <c>as</c>,
@@ -91,7 +95,7 @@ internal static class CallerIdentity
     {
         var processId = ProcessTokens.ProcessOf(request.GetStringParam(ProcessTokens.Param));
         if (processId is not null) client.MarkProcessCaller();
-        return new Caller(processId, client.IsWindow);
+        return new Caller(processId, client.IsWindow, client.WindowOrigin);
     }
 
     /// <summary>Why <see cref="Self{T}"/> refused.</summary>
@@ -117,7 +121,9 @@ internal static class CallerIdentity
             if (string.IsNullOrEmpty(claimed)) return (self, null);
             return resolve(claimed) is { } named && idOf(named) == idOf(self) ? (self, null) : (null, NotYou);
         }
-        if (caller.IsWindow && !string.IsNullOrEmpty(claimed) && resolve(claimed) is { } chosen) return (chosen, null);
+        // Acting AS a terminal (its mailbox, its surfaces, sending from it) is the desktop window's: a remote
+        // window acts as the user, never as one of the user's terminals.
+        if (caller.IsLocalWindow && !string.IsNullOrEmpty(claimed) && resolve(claimed) is { } chosen) return (chosen, null);
         return (null, NoIdentity);
     }
 }

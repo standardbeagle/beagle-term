@@ -1,0 +1,130 @@
+# BeagleTerm paired web/mobile client + auto-continue — design (approved 2026-12-05)
+
+Paths are relative to the repository root.
+
+## Decisions the user made
+- **Network:** Tailscale only. The web host binds 127.0.0.1 and is published with `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` (a real cert on `<machine>.<tailnet>.ts.net`). Settings detects `tailscale status --json` and runs serve only when the user clicks. No LAN mode in v1.
+- **Window not required:** a separate headless process, `BeagleTerm --serve`, started from Settings → Remote access or `beaglectl web start`, optionally at login.
+- **Typing:** agent terminals yes (compose box, quick answers, key bar). Plain shells only with a per-device "Full terminal" scope, off by default. A phone NEVER resizes or attaches a desktop PTY.
+- **Approvals:** an agent's own questions (`surface_ask`) with a tap. `UserConsent` (force:"user") cards need WebAuthn user verification (Face ID / fingerprint). Secrets and SSH credential prompts are never answerable from a phone.
+- **Device approval:** only in the local desktop window in v1.
+- **Push content:** none by default ("An agent needs you"); opt-in to include the terminal name.
+- **Lifetimes:** a 12 h session cookie with silent re-signing; a device expires after 90 days unused.
+- **No spawning** of new agents or terminals from the phone in v1.
+- **Auto-continue:** ON by default for resumes after a daemon restart or server replace. The "idle after a reconnect error" check is opt-in. Default text `continue`.
+
+## Code facts the design rests on
+- The packaged GUI uses `PhotinoTransport` and has no HTTP listener (`src/BeagleTerm/App/AppHost.cs`, `PackagedResourceServer.cs`). `/ws` exists only in `--dev-server` (`Program.cs` ~133-148).
+- `App/DevServer.cs` is a full headless GUI backend (a `MessageRouter` plus a `WebSocketTransport`), and E2E already drives the frontend in Chromium against it.
+- `IMessageTransport` is one logical page: `WebSocketTransport.Send` broadcasts to all sockets, and receive carries no socket identity.
+- Two backends on one instance store is supported (`LayoutService.cs` ~27-31, WAL). The daemon already serves several windows (`ActivityPublisher`).
+- **Hazards of a second backend:**
+  - `MessageRouter` always starts the control socket (`MessageRouter.cs` ~67), and `ControlSocket` unlinks and rebinds it (`BeagleTerm.Core/Terminal/ControlSocket.cs` ~96-103). It would steal the GUI's beaglectl socket.
+  - `DesktopChangeFeed.WindowsByPreference` (~144-148) sends `window.call` and `desktop.forward` (`WindowRequests.cs`) to the NEWEST window.
+  - `window = true` is set backend-side in `DaemonDesktopBackend.Live.cs` ~94, `SurfaceMessageHandler.cs` ~100, `ProjectMessageHandler.cs` ~43/48 and `FleetMessageHandler.cs` ~103. `ServerClient.IsWindow` (`SessionServer.cs` ~2015) is a single bit.
+  - DevServer sends CORS `*` (`DevServer.cs` ~113/154, `WebSocketTransport.cs` ~169). The Origin check is loopback only (~209-224). `/session-file` serves arbitrary files.
+- **Read-only terminal access exists:** `process.watch` gives a snapshot, then row deltas with styled runs, never claims or resizes, and reads the redacted `PtyScreen` (`ProcessRpcHandler.Watch.cs`, `ScreenWatch.cs`). No GUI relay exists yet; the GUI's `process:watch` is the OS-pid watcher, which is a different thing.
+- **Every write** goes through `TerminalInputWriter` (policies ~407-440). Ownership is in `OwnershipGuard.cs`: `IsUserHeld` ~51; force with the holder id ~60-66.
+- **Activity:** the daemon has `ActivityClassifier` / `ActivityPublisher`; `EventBus` has `process.state` and `process.turnEnded`. The frontend has `lib/utils/activity-state.ts` and a pure `buildInbox` in `lib/utils/inbox-items.ts`.
+
+## Architecture
+- **Web host** = `BeagleTerm --serve`, a production version of DevServer (`App/WebHost.cs`).
+  - `MessageRouterOptions { ControlSocket = false, RemoteWindow = true }`.
+  - One lock per instance (`web.lock`). Binds loopback only.
+  - Static `wwwroot` is served through `PackagedResourceServer`.
+  - In v1 all paired devices share one router (same user; replies are matched by correlation id; screen-watch subscriptions are counted per device).
+- **Request checks:**
+  - Host allowlist: the configured ts.net name, or 127.0.0.1 for tests.
+  - Exact Origin match. No CORS headers at all.
+  - Headers: `CSP default-src 'self'`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
+  - `/session-file` and `/plugins/*` are refused.
+  - Spike first: does `HttpListener` accept a forwarded `Host: *.ts.net`? If not, use Kestrel bound to 127.0.0.1.
+- **Daemon identity:** `ServerClient.WindowOrigin { Local, Remote }`; a remote window declares `window: true, remote: …`.
+  - `IsWindow` stays true for it, so it hears activity, surfaces and notices.
+  - A new `IsLocalWindow` check guards: `WindowsByPreference` (remote windows left out), secret store approvals (`Secrets/SecretRpcHandler.Store.cs`), fleet release-as-user (`FleetRpcHandler.cs`), and device-approval cards.
+  - A remote declaration is refused once a connection has presented a process token, the same as today.
+- **MessageGate** in `MessageDispatcher`: deny by default, including the fallback handler. A per-device scope allowlist:
+  - **observe** (on approval): inbox, screen watch and preview, notices, surface reads.
+  - **respond** (default on): compose and quick answers into agent terminals, and the agent's own `surface_ask` actions. Writes use a new `InputPolicy.RemoteUserKeys` (ownership passes only with the holder named in force; `DraftRule.WaitIfSubmits`; `LogName "input.remote"`).
+  - **approve:** `UserConsent` cards, with WebAuthn user verification.
+  - **terminal** (default off): the raw key bar into plain shells.
+  - **Never:** secrets, SSH credentials, `file.*`, settings, plugins, spawn, desktop shutdown, server replace, layout.
+- **Pairing:**
+  1. The desktop asks for a code: 128-bit, single use, 5 min, at most 3 attempts.
+  2. The QR code is `https://<host>.ts.net:8443/pair#c=<code>`, so the code is in the fragment and never reaches logs.
+  3. The phone creates a non-extractable WebCrypto P-256 key (IndexedDB) and POSTs `{code, publicKeyJwk, label}`.
+  4. A daemon approval card (like `UserConsent`) that only a LOCAL window can answer, with a matching short fingerprint shown on both sides. Allow/Deny, 120 s.
+  5. The device is saved in a `web_devices` table (SessionStore migration): `{id, label, publicKey, scopes, createdAt, lastSeenAt, revokedAt}`.
+- **Session:** `/api/session` gives a nonce; the device signs it; the server sets an `HttpOnly; Secure; SameSite=Strict` cookie (12 h) bound to the device. The WebSocket upgrade needs the cookie plus the exact Origin. No tokens in query strings.
+- **Revocation and listing:** in Settings → Remote access. Revocation goes over the web host's owner-only `web.sock` and closes that device's sockets.
+- **Rate limits:** pairing 5/min per peer; challenge 30/min per device; at most 3 sockets per device.
+- **Never logged:** codes, cookies, nonces, push endpoints, push auth. Logs carry the device id only.
+
+## Mobile UI
+- A separate route: `mobile.html` → `src/mobile/main.ts` → `MobileApp.svelte`, served at `/m/`.
+  - **Reused:** `messages.ts` (already derives `wss://`), `rpc.ts`, the activity-state helpers, `StateRing`, surface cards, theme.
+  - **Never imported:** `desktop.svelte.ts`, `desktop-restore.ts`, layout stores. Desktop restore attaches every PTY with takeover. `mobile-import-boundary.test.ts` enforces this.
+- **Inbox** (`mobile-inbox.svelte.ts`):
+  - Sources: each host's processes plus `process.activity`, turn outcomes, surfaces, notices, host state, desktop names.
+  - Sections in `buildInbox` order: Needs you / Done / Working, Stalled / Idle / Disconnected hosts.
+  - Rows show the redacted prompt lines from `process.preview`.
+- **Terminal view:** a `screen:watch` / `screen:unwatch` relay over `process.watch` (counted per device). `WatchScreen.svelte` draws rows as DOM. Fit to width, pinch zoom and pan. Never resize, never attach.
+- **Key bar:** Esc, Tab, sticky Ctrl, arrows, Enter, ^C, PgUp/PgDn, plus quick answers read from a visible numbered menu.
+- **Compose box:** `msg:send` with typed + whenReady, i.e. `TypedMessageWhenReady` with confirmed submit. It shows queued, sent or not-submitted.
+- **Agent chats** (ACP / Copilot / `/claude`) come later (W7). They need a read-only `*.peek`, and `pendingPermission` in `*.list`.
+
+## Push (W6)
+- **Sender:** the web host, on needs-input, turn ended, surface asks and consent.
+  - A 10 s delay, cancelled if answered in that time. Collapsed per item (Topic = hash of the process id); Urgency high; TTL 1 h.
+  - VAPID ES256 plus RFC 8291 aes128gcm, written by hand on `System.Security.Cryptography` and tested against the RFC vectors.
+  - Keys are protected by `SecretKeyProtector`. Prune subscriptions on 404/410.
+- **Payload:** `{kind, ref, count}` with no screen content. Tapping opens `/m/#ref=…`.
+- **On wake:** one combined catch-up push. iOS needs a Home Screen PWA (16.4+) and permission asked from a tap.
+
+## PR sequence (each independently testable)
+1. **W1 Daemon remote-window identity** (2-3 d): `WindowOrigin`, `IsLocalWindow`, the remote param, routing exclusions, local-only sites, `InputPolicy.RemoteUserKeys`, and an invariant test listing the local-only sites.
+2. **W2 Web host `--serve`** (4-6 d):
+   - WebHost, router options, MessageGate (fallback denied), static serving, Host/Origin allowlist, headers, `web.lock`, `beaglectl web start|stop|status`.
+   - All WebSockets are refused until W3.
+   - Tests: the origin/host matrix, the gate, static containment, the control socket untouched, an unauthenticated WebSocket gets 403.
+3. **W3 Pairing and device auth** (6-8 d):
+   - The table, codes, `/pair`, WebCrypto, challenge, cookie, the daemon approval card, revocation, Settings → Remote access (tailscale detect/serve, QR, device list), rate limits.
+   - Playwright: a desktop context plus an iPhone-13 context pair end to end; a revoked device is cut off.
+4. **W4 Mobile shell and inbox** (5-7 d): E2E on a mobile viewport, where a `mock-claude` prompt appears under Needs you, then moves to Done.
+5. **W5 Terminal view and input** (6-8 d): E2E: the phone answers a mock permission prompt; the desktop PTY's cols×rows are unchanged; the desktop draft is not clobbered.
+6. **W6 PWA and Web Push** (5-7 d).
+7. **W7 Chats on mobile** (later).
+
+## Auto-continue
+- **Hooks:**
+  - `lib/stores/interruptions.svelte.ts` (auto-restart ~346-379, ~502; the marker Restart/Resume ~116-131) → `inline-pty-restart.ts` (`resumeInlinePty` ~114, `restartInlinePty` ~129); `utils/process-resume.ts` (`claude --continue`); `SessionServer/Osc7577.cs`, `ProgramResume.cs`.
+  - Recovered chats: `AcpChat.svelte` ~505-526 (`acp.create {resumeAgentSessionId}`), `CopilotChat.svelte` ~490 (`copilot.create {resumeSessionId}`), `ClaudeChat.svelte` ~162-184 (`--resume`).
+- **Detection,** in the daemon (`SessionServer/AutoContinue.cs`):
+  - Was a turn open at the cut?
+    - Terminal Claude Code: a `ClaudeTurnTail` classifier reads Claude's JSONL tail, with the containment of `Capabilities/ClaudeSessionDirectory.cs` (UUID only, bounded). It returns `open` (last is a user prompt or tool_result, or an unanswered tool_use), `ended` (end_turn), `ended-error` (isApiErrorMessage) or `user-interrupted`. The id comes from the resume argv or the OSC 7577 record; for `--continue`, the newest file in the encoded cwd. The persisted last activity transition is backup evidence.
+    - ACP / Copilot: the journal works out `cutMidTurn` on read-back and reports it on `*.list` / `*.attached`.
+    - `/claude` pipes: no `result` after the last turnStart.
+  - After the resume: idle (a non-generic verdict for an agent with prompt rules), quiet past `QuietBeforeIdle` plus a settle, NOT needs-input (never answer a trust prompt). For chats: the resume finished and no turn is running.
+- **Delivery:**
+  - Terminals: the restart or resume spawn carries `autoContinue: {text, cut}` (forwarded like `respawnOf` at `App/Handlers/ProcessHandler.cs` ~263). The daemon waits on `ManagedProcess.NextActivityChange` up to 120 s, then writes with a new `InputPolicy.AutoContinue`: screen required, idle only, agent prompt required, no ownership check, `DraftRule.WaitThenSkip`, `EnterRetries 3`, `LogName "input.autoContinue"`.
+  - Chats: `acp.create` / `copilot.create {autoContinue}`, sent after the load succeeds.
+- **Guardrails:**
+  - Once per cut: armed per (process, cut id = the dead daemon's instance id or the reconnect epoch); the record keeps `autoContinuedForCut`.
+  - Only `open` or `ended-error` count.
+  - Disarmed by user input: a `userInputSeq` bumped in `UserDraft.ObserveUser`, plus any `acp.input` / `copilot.send` / typed message, plus the agent going working or needs-input on its own. A pending draft skips.
+  - Settings: global `agents.autoContinue {enabled, text}`, per agent kind, and a per-pane toggle. The GUI holds them and passes the result when it arms.
+  - A visible daemon-owned pinned note on the terminal, with [Turn off for this agent]; a system entry in chat transcripts; `process.notify` reason `auto-continued`; not-submitted shown honestly.
+  - A daemon-wide cap of 20 per 10 min.
+- **PRs:**
+  - AC1: daemon (`ClaudeTurnTail`, cut evidence, coordinator, policy, spawn param; xUnit with a fake process, JSONL and `TimeProvider`).
+  - AC2: journal `cutMidTurn` plus the chat auto-prompt.
+  - AC3: GUI settings, arming, note; E2E with `mock-claude.js` writing an open-turn JSONL across `BEAGLE_E2E_DAEMON_RESTART=1`.
+  - AC4: the opt-in reconnect check.
+- **Risk:** Claude's JSONL is not a stable interface. Keep the parser small, test it against fixtures, and treat anything unknown as "don't send".
+
+## Implementation notes
+- **W1:** two additions to the daemon identity, approved while it was built:
+  - `CallerIdentity.Self` (`as` / `from`) needs a LOCAL window. A remote window acts as the user, never as one of the user's terminals (their mailbox, their surfaces, sending from them).
+  - `InputPolicy.RemoteUserKeys` carries `HolderMustBeNamed`: a held terminal takes a remote window's keys only with the holder named in `force`. There is no related-terminal pass and no consent question.
+  - The GUI side of `remote: true` (the backend sites that send `window: true`) lands with W2's `MessageRouterOptions.RemoteWindow`, the only thing that knows a backend is a web host.
+- `WindowAuthorityInvariantTests` lists every window check and whether it needs the local window. A new check fails it until someone decides which it is.

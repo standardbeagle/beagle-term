@@ -69,6 +69,16 @@ public class WindowCallRpcTests
             Assert.True(Feed.Subscribe(w.Client.Id, window: true, line => w.Client.WriteLineAsync(line, CancellationToken.None)));
             return w;
         }
+
+        /// <summary>A remote window, subscribed as desktop.subscribe {window, remote} does (or <paramref name="again"/> re-subscribed).</summary>
+        public Peer NewRemoteWindow(Peer? again = null)
+        {
+            var w = again ?? NewPeer();
+            Assert.True(w.Client.TryDeclareWindow(WindowOrigin.Remote));
+            Assert.True(Feed.Subscribe(w.Client.Id, window: true, line => w.Client.WriteLineAsync(line, CancellationToken.None),
+                () => w.Client.IsLocalWindow));
+            return w;
+        }
     }
 
     private static Task Send(Rig rig, Peer peer, string method, object args, int id = 7)
@@ -213,6 +223,34 @@ public class WindowCallRpcTests
         Assert.Equal(TimeSpan.FromSeconds(1), WindowCallRpcHandler.TimeoutFor(JsonDocument.Parse("1").RootElement));
         Assert.Equal(TimeSpan.FromSeconds(120), WindowCallRpcHandler.TimeoutFor(JsonDocument.Parse("99999999").RootElement));
         Assert.Equal(TimeSpan.FromSeconds(5), WindowCallRpcHandler.TimeoutFor(JsonDocument.Parse("5000").RootElement));
+    }
+
+    /// <summary>
+    /// A window.call opens something in front of the computer (an editor, a viewer, a browser panel). A remote
+    /// window — the user's phone, subscribed as a window like the desktop window — is never handed one: alone it
+    /// is no-window, and beside the desktop window it is passed over even though it subscribed last.
+    /// </summary>
+    [Fact]
+    public async Task ACall_NeverGoesToARemoteWindow()
+    {
+        var rig = new Rig();
+        var phone = rig.NewRemoteWindow();
+        var cli = rig.NewPeer();
+        await Send(rig, cli, "window.call", Call()).WaitAsync(Bound);
+        Assert.Equal("no-window", Reason(await ReplyAsync(cli)));
+
+        var window = rig.NewWindow();
+        rig.NewRemoteWindow(phone); // re-subscribes: the newest window again
+        var call = Send(rig, cli, "window.call", Call(cmd: "list"), id: 11);
+        var callId = (await RequestedAsync(window)).GetProperty("callId").GetString();
+        Assert.DoesNotContain(phone.Frames(), f => f.TryGetProperty("method", out var m) && m.GetString() == "window.callRequested");
+
+        // Nor may it settle the call it was never handed.
+        await Send(rig, phone, "window.callResult", new { callId, ok = true, result = new { forged = true } }, id: 9);
+        Assert.False((await ReplyAsync(phone, 9)).GetProperty("result").GetProperty("settled").GetBoolean());
+        await Send(rig, window, "window.callResult", new { callId, ok = true, result = new { editors = Array.Empty<object>() } }, id: 8);
+        await call.WaitAsync(Bound);
+        Assert.True((await ReplyAsync(cli, 11)).GetProperty("result").TryGetProperty("editors", out _));
     }
 
     [Fact]

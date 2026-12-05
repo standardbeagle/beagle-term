@@ -171,6 +171,32 @@ public sealed class FleetRpcHandlerTests : IDisposable
         Assert.Empty(rig.Table!.Leases());
     }
 
+    /// <summary>
+    /// A remote window (the user's phone, through the web host) declares itself with <c>remote: true</c>
+    /// beside <c>window: true</c>. It is the user, but releasing another's lease as the user, or speaking
+    /// for a remote host's process, is the desktop window's: the same requests a local window makes refuse.
+    /// </summary>
+    [Fact]
+    public async Task ARemoteWindow_CannotReleaseAsTheUser_NorSpeakForAProcess()
+    {
+        using var rig = new Rig(this, owner: true);
+        var (_, mine) = Terminal();
+        var id = Lease(await Call(rig, rig.NewPeer(), "fleet.lease", new { target = "basebox-win", callerToken = mine })).GetProperty("id").GetString();
+
+        var phone = rig.NewPeer();
+        Assert.Equal("no-identity", Reason(await Call(rig, phone, "fleet.release", new { leaseId = id, force = "user", window = true, remote = true })));
+        Assert.True(phone.Client.IsWindow);
+        Assert.False(phone.Client.IsLocalWindow);
+        // A later plain declaration does not make it local: remote is sticky.
+        Assert.Equal("no-identity", Reason(await Call(rig, phone, "fleet.release", new { leaseId = id, force = "user", window = true })));
+        var behalf = new { host = "beagle@buildhost3:22", processId = "p-remote", name = "claude" };
+        Assert.Equal("no-identity", Reason(await Call(rig, phone, "fleet.lease", new { target = "e2e-windows", onBehalfOf = behalf })));
+        Assert.Single(rig.Table!.Leases());
+
+        var released = await Call(rig, rig.NewWindow(), "fleet.release", new { leaseId = id, force = "user" });
+        Assert.Equal(id, released.GetProperty("result").GetProperty("released")[0].GetProperty("id").GetString());
+    }
+
     [Fact]
     public async Task OnlyAWindow_SpeaksForARemoteProcess_AndNeverForALocalOne()
     {
