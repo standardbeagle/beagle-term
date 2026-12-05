@@ -32,6 +32,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     private readonly SmReconnectHandler _reconnect;
     private readonly SmQueryRelay _queries;
     private readonly PsRemoteSessionsRelay _remoteSessions;
+    private readonly ShutdownRelay _shutdowns;
 
     /// <summary>
     /// Forwards server-side sm.* notifications to frontend sm:* messages.
@@ -93,6 +94,12 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // because it was told to is NOT something a retry fixes, so the frontend renders it
             // distinctly from a restart casualty (lib/stores/interruptions.svelte.ts).
             ["server.shuttingDown"] = "sm:daemon-stopped",
+            // A stop or replace of the daemon is PENDING: every terminal on the host was warned, and the window shows one
+            // host-level alert with a countdown and the three choices (Shutdown/ShutdownPlanner). `update:true` repeats
+            // the plan when a terminal's readiness changed; cancelled and proceeding end it.
+            ["server.shutdownPending"] = "sm:shutdown-pending",
+            ["server.shutdownCancelled"] = "sm:shutdown-cancelled",
+            ["server.shutdownProceeding"] = "sm:shutdown-proceeding",
             // The daemon refused a NOTIFICATION for lack of room (its request answer for a
             // refused request is an error reply; a notification has no id to answer). The
             // payload names the method that was dropped, so the toast can say what was lost
@@ -103,7 +110,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // the daemon's, not one manager's: with two tabs on a host the bridge is ambiguous, nothing was
         // injected, and the page dropped every surface frame for naming no host — an interview asked
         // from a tile never drew. Each tab's copy is kept; the page shows one (surfaces.svelte.ts).
-        hostWideMethods: new HashSet<string> { "server.shuttingDown", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved", "check.changed", "project.changed", "project.removed", "notice.changed", "notice.removed" },
+        hostWideMethods: new HashSet<string> { "server.shuttingDown", "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved", "check.changed", "project.changed", "project.removed", "notice.changed", "notice.removed" },
         isLive: id => _registry.TryGet(id, out _),
         registry: _registry);
 
@@ -121,6 +128,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         _reconnect = new SmReconnectHandler(sender, transportResolver, _registry, wire);
         _queries = new SmQueryRelay(sender, _registry, _pipeline, NameEndingAsync);
         _remoteSessions = new PsRemoteSessionsRelay(sender, _pipeline);
+        _shutdowns = new ShutdownRelay(sender, _pipeline);
     }
 
     /// <summary>
@@ -153,6 +161,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         _queries.Register(register);
         _reconnect.Register(register);
         _remoteSessions.Register(register);
+        _shutdowns.Register(register);
     }
 
     // Kept as SmHandler members for their callers outside this split; BridgeRefusals owns them.

@@ -123,6 +123,9 @@ static int RunHelp()
     Console.Error.WriteLine("                        Graceful (server.shutdown) first, kill only if it does not go.");
     Console.Error.WriteLine("                        --all-instances: also stop daemons in OTHER instances' namespaces");
     Console.Error.WriteLine("                        --only-pids 1,2: stop only daemons recorded with these pids");
+    Console.Error.WriteLine("                        The daemon first warns every terminal (a mailbox note, server.shutdownPending) and waits");
+    Console.Error.WriteLine("                        until none is working or --grace <secs> (default 30) passes.");
+    Console.Error.WriteLine("                        --immediately: no warning, stop now (the force behaviour).");
     Console.Error.WriteLine("  --attach              Connect to running daemon (bridge stdin/stdout)");
     Console.Error.WriteLine("  --tcp-relay <port>    Relay stdin/stdout to localhost:<port> (a forward where sshd refuses TCP forwarding)");
     Console.Error.WriteLine("  --run <script> [--json]  Execute a PowerShell script and exit");
@@ -463,8 +466,16 @@ static int RunStopLocal(string[] args)
     // Anything the stop declines to do (a pid that turned out to belong to some other process by
     // the time the kill would have run) is said on stderr rather than swallowed — otherwise the
     // absence of a "stopped" line reads as "there was nothing there".
+    // The daemon warns its terminals before it stops (a plan with a deadline); --immediately is the force behaviour.
+    var immediately = Array.IndexOf(args, "--immediately") >= 0;
+    TimeSpan? grace = null;
+    var graceIndex = Array.IndexOf(args, "--grace");
+    if (graceIndex >= 0 && graceIndex + 1 < args.Length && int.TryParse(args[graceIndex + 1], out var graceSeconds) && graceSeconds >= 0)
+        grace = TimeSpan.FromSeconds(graceSeconds);
+
     var stopped = BeagleTerm.Utilities.LocalServerDiscovery.StopAll(
-        allInstances, reason: "--stop-local", log: Console.Error.WriteLine, onlyPids: onlyPids);
+        allInstances, reason: "--stop-local", log: Console.Error.WriteLine, onlyPids: onlyPids,
+        immediately: immediately, grace: grace);
 
     if (stopped.Count == 0)
     {

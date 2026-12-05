@@ -1,6 +1,6 @@
 ---
 name: beagleterm-operations
-description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), read build/test/lint results with file:line diagnostics and failed tests instead of scraping a screen (beaglectl check list|get|report, checks_get and check_report MCP tools), report or watch activity states - needs-input, working, idle - and clickable status badges (key=value on the dock card and desktop row; activity_report MCP tool) for terminals and agents, and watch the daemon's event stream (beaglectl events watch|query|emit, events_watch and events_emit MCP tools) instead of polling. Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them or on whatever happens next across terminals, and when an agent's state should show in BeagleTerm's dock.
+description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), read build/test/lint results with file:line diagnostics and failed tests instead of scraping a screen (beaglectl check list|get|report, checks_get and check_report MCP tools), report or watch activity states - needs-input, working, idle - and clickable status badges (key=value on the dock card and desktop row; activity_report MCP tool) for terminals and agents, and watch the daemon's event stream (beaglectl events watch|query|emit, events_watch and events_emit MCP tools) instead of polling, and react when the session server is about to stop (beaglectl shutdown status, the server.shutdownPending event). Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them or on whatever happens next across terminals, and when an agent's state should show in BeagleTerm's dock.
 ---
 
 # Operations and activity
@@ -161,8 +161,9 @@ into that CLI's settings so its state is reported automatically (it backs up the
 
 Each daemon reports what happens on its host as events: `process.started`, `process.state`
 (needs-input / working / idle), `process.turnEnded`, `process.notify`, `process.badgeClicked`, `process.exited`,
-`message.received`, `message.typed` (a `--when-ready` typed message's outcome), `operation.finished`, `desktop.changed`, `pane.opened`, `pane.closed`, and
-`custom`. They are facts about terminals, never their output (use `term read` for a screen).
+`message.received`, `message.typed` (a `--when-ready` typed message's outcome), `operation.finished`, `desktop.changed`, `pane.opened`, `pane.closed`,
+`server.shutdownPending` / `server.shutdownCancelled` / `server.shutdownProceeding` (the session server is about to stop or be replaced: see
+"Shutdown alerts" below), and `custom`. They are facts about terminals, never their output (use `term read` for a screen).
 
     beaglectl events watch --select pane:%3 --type process.exited --count 1 --timeout 600
     beaglectl events watch --type 'process.*' --json            # one JSON event per line, until Ctrl-C
@@ -182,3 +183,36 @@ tags, including its exit. A tag is a label, never a permission.
 MCP: `events_watch` long-polls. It returns as soon as events arrive, or `timedOut` after
 `wait_seconds`. Pass its `lastId` back as `since_id` and no event is missed between calls.
 Read `gaps` to learn when one was. `events_emit` raises a custom event.
+
+## Shutdown alerts: the session server is about to stop or be replaced
+
+Replacing or stopping a session server (the window's Replace now, `tman stop-daemon`, `--stop-local`, a redeploy) ends
+every terminal on that host - yours included. Before it does, the daemon warns everything under it and waits, up to a
+deadline, for you to reach a stopping point. You hear it three ways, all from the daemon:
+
+- **Your mailbox**, once: a message from `beagleterm` starting `[beagleterm shutdown]` with the reason and the deadline.
+  Read it with `beaglectl msg recv` (MCP: `message_read`).
+- **The event stream**: `server.shutdownPending` (reason, `deadline` as unix ms, `whenIdle`, and every terminal's state),
+  then `server.shutdownCancelled` (carry on) or `server.shutdownProceeding` (it is going now).
+- **Status**, any time: `beaglectl shutdown status` (MCP: `shutdown_status`) says whether one is pending, how long is
+  left, and which terminals are still `working`, waiting on the user (`needs-input`) or `idle`.
+
+What to do when one is pending:
+
+1. Stop starting long new work. Finish or park what you are doing.
+2. Save what you would need to resume: commit or stash, write your notes and next steps to a file or a notice
+   (`beaglectl notice post`), leave tests and servers in a known state.
+3. Go idle (end your turn; do not leave a command running or a question open). The user may have chosen "when all
+   idle", in which case the server proceeds the moment every terminal is idle or waiting on them - sooner than the
+   deadline - so going idle promptly is what lets it go ahead.
+4. If you need to wait for the outcome: `beaglectl events watch --type 'server.*' --count 1`. On
+   `server.shutdownCancelled` carry on with your work. After a replacement your terminal is gone; the next session picks up
+   from what you saved.
+
+    beaglectl shutdown status              # pending? why? seconds left? who is still working
+    beaglectl events watch --type 'server.shutdown*' --count 1 --timeout 120
+
+You cannot postpone, trigger or cancel it: `beaglectl shutdown announce|cancel` (MCP `shutdown_announce`,
+`shutdown_cancel`) are the user's window and the operator's shell, and the daemon refuses them from a terminal.
+Do not try to work around that. If the user asks you to announce one for them, tell them to run it from a shell that
+is not a BeagleTerm terminal, or use the window.

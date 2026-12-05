@@ -211,8 +211,16 @@ public static class LocalServerDiscovery
     /// that root, so it can look in every namespace (a daemon of that root may live in any) without
     /// stopping an unrelated instance's daemon running other binaries.
     /// </param>
+    /// <param name="immediately">
+    /// Skip the shutdown warning: the daemon is asked to stop now (<c>server.shutdown {immediately}</c>), the force behaviour
+    /// this method always had. Left false, a daemon with terminals running warns every one of them first (a mailbox note,
+    /// <c>server.shutdownPending</c>) and waits until none is working or <paramref name="grace"/> has passed; the kill that
+    /// follows a daemon that does not go stays the last step.
+    /// </param>
+    /// <param name="grace">How long agents are given. Null: the daemon's default (30s, <c>BEAGLE_SHUTDOWN_GRACE_SECONDS</c>).</param>
     public static IReadOnlyList<Stopped> StopAll(bool allInstances = false,
-        string reason = "stop requested", Action<string>? log = null, IReadOnlySet<int>? onlyPids = null)
+        string reason = "stop requested", Action<string>? log = null, IReadOnlySet<int>? onlyPids = null,
+        bool immediately = false, TimeSpan? grace = null)
     {
         var stopped = new List<Stopped>();
 
@@ -220,7 +228,7 @@ public static class LocalServerDiscovery
         {
             if (onlyPids is not null && !onlyPids.Contains(endpoint.Pid)) continue;
 
-            var (didStop, graceful) = Stop(endpoint, reason, log);
+            var (didStop, graceful) = Stop(endpoint, reason, log, immediately, grace);
             if (!didStop) continue;
 
             stopped.Add(new Stopped(ns, endpoint.Pid, graceful));
@@ -334,7 +342,7 @@ public static class LocalServerDiscovery
     /// <see cref="ReadLiveFrom"/> because the two reads are seconds apart.
     /// </returns>
     private static (bool Stopped, bool Graceful) Stop(Endpoint endpoint, string reason,
-        Action<string>? log)
+        Action<string>? log, bool immediately = false, TimeSpan? grace = null)
     {
         Process p;
         try { p = Process.GetProcessById(endpoint.Pid); }
@@ -347,10 +355,17 @@ public static class LocalServerDiscovery
                 if (!IsRecordedProcess(p, endpoint.StartTimeUtcTicks)) return (false, false);
                 if (p.HasExited) return (true, true);
 
-                if (RequestShutdown(endpoint.SocketPath, reason)
-                    && p.WaitForExit((int)GracePeriod.TotalMilliseconds))
+                var ack = RequestShutdown(endpoint.SocketPath, reason, immediately, grace);
+                if (ack.Stopping)
                 {
-                    return (true, true);
+                    // A daemon that warned its terminals first is waiting for them: the wait is the agents' grace
+                    // (the daemon's own deadline) and THEN the usual grace to exit.
+                    var wait = GracePeriod + ack.Remaining;
+                    if (ack.Pending)
+                        log?.Invoke($"the session server (pid {endpoint.Pid}) warned its terminals ({ack.Working} still working) and " +
+                            $"stops when they are idle or in at most {Math.Ceiling(ack.Remaining.TotalSeconds):0}s");
+                    if (p.WaitForExit((int)Math.Min(wait.TotalMilliseconds, int.MaxValue - 1)))
+                        return (true, true);
                 }
 
                 if (p.HasExited) return (true, true);
@@ -397,23 +412,29 @@ public static class LocalServerDiscovery
     /// answers <c>stopping: false</c>, and treating that as success would leave it running while
     /// the caller reported it stopped.
     /// </summary>
-    private static bool RequestShutdown(string socketPath, string reason)
+    private static ShutdownAck RequestShutdown(string socketPath, string reason, bool immediately, TimeSpan? grace)
     {
         try
         {
             // Off the current context: this is called from synchronous CLI code, and a captured
             // context is how a sync-over-async wait deadlocks.
-            return Task.Run(() => RequestShutdownAsync(socketPath, reason)).GetAwaiter().GetResult();
+            return Task.Run(() => RequestShutdownAsync(socketPath, reason, immediately, grace)).GetAwaiter().GetResult();
         }
         catch
         {
             // No socket, nothing listening, a daemon too old to know the method — all mean the
             // same thing to the caller: fall back to the kill.
-            return false;
+            return ShutdownAck.None;
         }
     }
 
-    private static async Task<bool> RequestShutdownAsync(string socketPath, string reason)
+    /// <summary>The daemon's answer to <c>server.shutdown</c>: whether it will end itself, and whether it first waits on its terminals.</summary>
+    private readonly record struct ShutdownAck(bool Stopping, bool Pending, TimeSpan Remaining, int Working)
+    {
+        public static readonly ShutdownAck None = new(false, false, TimeSpan.Zero, 0);
+    }
+
+    private static async Task<ShutdownAck> RequestShutdownAsync(string socketPath, string reason, bool immediately, TimeSpan? grace)
     {
         using var cts = new CancellationTokenSource(ShutdownRpcTimeout);
         using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -432,17 +453,23 @@ public static class LocalServerDiscovery
             jsonrpc = "2.0",
             id = 1,
             method = "server.shutdown",
-            @params = new { reason },
+            // `immediately` and `graceSeconds` are read by a daemon that warns its terminals; an older one ignores both.
+            @params = new { reason, immediately, graceSeconds = grace?.TotalSeconds },
         });
         await writer.WriteLineAsync(request.AsMemory(), cts.Token);
 
         var line = await reader.ReadLineAsync(cts.Token);
-        if (string.IsNullOrWhiteSpace(line)) return false;
+        if (string.IsNullOrWhiteSpace(line)) return ShutdownAck.None;
 
         using var doc = JsonDocument.Parse(line);
-        return doc.RootElement.TryGetProperty("result", out var result)
-            && result.TryGetProperty("stopping", out var stopping)
-            && stopping.ValueKind == JsonValueKind.True;
+        if (!doc.RootElement.TryGetProperty("result", out var result)
+            || !result.TryGetProperty("stopping", out var stopping)
+            || stopping.ValueKind != JsonValueKind.True)
+            return ShutdownAck.None;
+        var pending = result.TryGetProperty("pending", out var p) && p.ValueKind == JsonValueKind.True;
+        var remainingMs = pending && result.TryGetProperty("remainingMs", out var r) && r.TryGetInt64(out var ms) ? ms : 0;
+        var working = result.TryGetProperty("working", out var w) && w.TryGetInt32(out var n) ? n : 0;
+        return new ShutdownAck(true, pending, TimeSpan.FromMilliseconds(Math.Max(0, remainingMs)), working);
     }
 
     /// <summary>

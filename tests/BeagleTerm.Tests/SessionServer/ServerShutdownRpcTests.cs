@@ -76,6 +76,43 @@ public class ServerShutdownRpcTests
         }
     }
 
+    /// <summary>
+    /// The announcement is a daemon state, not a window feature: status says "none" on a fresh daemon,
+    /// an announce with nothing running proceeds at once (nobody to warn), and the clients hear it.
+    /// </summary>
+    [Fact]
+    public async Task AnnounceShutdown_WithNothingRunning_ProceedsAtOnce_AndEveryClientIsTold()
+    {
+        await using var harness = new Harness();
+        var caller = await harness.ConnectAsync();
+        var observer = await harness.ConnectAsync();
+
+        var none = (await caller.RequestAsync("server.shutdownStatus")).GetProperty("result");
+        Assert.False(none.GetProperty("pending").GetBoolean());
+        Assert.False(none.TryGetProperty("plan", out var plan) && plan.ValueKind == System.Text.Json.JsonValueKind.Object);
+
+        var announced = (await caller.RequestAsync("server.announceShutdown", new { action = "replace", reason = "newer build" })).GetProperty("result");
+        Assert.True(announced.GetProperty("proceeding").GetBoolean());
+
+        var told = await observer.WaitForNotificationAsync("server.shutdownProceeding", TestTimeouts.Hang);
+        Assert.Equal("newer build", told.GetProperty("params").GetProperty("reason").GetString());
+    }
+
+    /// <summary>Every stop path asks the daemon first: <c>server.shutdown</c> with nothing running stops as it always did, and <c>health</c> carries the flag.</summary>
+    [Fact]
+    public async Task Health_CarriesTheShutdownFlag_AndAPlainShutdownStillStops()
+    {
+        await using var harness = new Harness();
+        harness.EnableShutdownHook();
+        var client = await harness.ConnectAsync();
+
+        var health = (await client.RequestAsync("health")).GetProperty("result");
+        Assert.False(health.TryGetProperty("shutdown", out var flag) && flag.ValueKind == System.Text.Json.JsonValueKind.Object);
+
+        await client.RequestAsync("server.shutdown", new { reason = "stop", graceSeconds = 5 });
+        Assert.Equal("stop", await harness.WaitForHookAsync());
+    }
+
     [Fact]
     public async Task ServerShutdown_AcksAndEndsTheRunLoop()
     {

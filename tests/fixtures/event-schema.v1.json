@@ -20,7 +20,8 @@
       "enum": ["process.started", "process.state", "process.exited", "process.turnEnded", "process.notify", "process.badgeClicked",
                "message.received", "message.typed", "operation.finished", "desktop.changed", "pane.opened", "pane.closed",
                "fleet.queued", "fleet.leased", "fleet.released", "check.started", "check.updated", "check.finished",
-               "fleet.waiting", "fleet.admitted", "fleet.ended", "fleet.cancelled", "fleet.overuse", "custom"]
+               "fleet.waiting", "fleet.admitted", "fleet.ended", "fleet.cancelled", "fleet.overuse",
+               "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "custom"]
     },
     "subject": {
       "type": "object",
@@ -145,6 +146,21 @@
     "fleet.cancelled": { "type": "object", "required": ["allocationId", "machine", "source", "by"], "properties": {
       "allocationId": { "type": "string" }, "machine": { "type": "string" }, "kind": { "type": ["string", "null"] },
       "source": { "enum": ["tman", "lease", "beagleterm"] }, "by": { "enum": ["user", "agent"] } } },
+    "server.shutdownPending": { "type": "object", "required": ["id", "action", "reason", "requestedBy", "deadline", "graceSeconds", "whenIdle", "instanceId", "working", "terminals"], "properties": {
+      "id": { "type": "string" }, "action": { "enum": ["stop", "replace"] }, "reason": { "type": "string" },
+      "requestedBy": { "enum": ["window", "operator"] }, "deadline": { "type": "integer", "minimum": 0 },
+      "graceSeconds": { "type": "integer", "minimum": 0 }, "whenIdle": { "type": "boolean" },
+      "replaceWith": { "type": ["string", "null"] }, "instanceId": { "type": "string" },
+      "working": { "type": "integer", "minimum": 0 },
+      "terminals": { "type": "array", "items": { "type": "object", "required": ["processId", "name", "state"], "properties": {
+        "processId": { "type": "string" }, "paneId": { "type": ["string", "null"] }, "name": { "type": "string" },
+        "state": { "enum": ["needs-input", "working", "idle", "unknown"] } } } } } },
+    "server.shutdownCancelled": { "type": "object", "required": ["id", "action", "reason", "by", "instanceId"], "properties": {
+      "id": { "type": "string" }, "action": { "enum": ["stop", "replace"] }, "reason": { "type": "string" },
+      "by": { "type": "string" }, "instanceId": { "type": "string" } } },
+    "server.shutdownProceeding": { "type": "object", "required": ["id", "action", "reason", "trigger", "instanceId"], "properties": {
+      "id": { "type": "string" }, "action": { "enum": ["stop", "replace"] }, "reason": { "type": "string" },
+      "trigger": { "enum": ["deadline", "idle", "immediately", "nothing-running"] }, "instanceId": { "type": "string" } } },
     "custom": { "type": "object", "required": ["name", "payload"], "properties": {
       "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:\\-]{0,63}$" },
       "payload": { "type": "object" } } }
@@ -169,6 +185,23 @@
       "source": { "daemonInstanceId": "3f2a9c01-aaaa-bbbb-cccc-000000000000", "machine": "buildhost3" },
       "type": "process.badgeClicked",
       "subject": { "processId": "p-8", "paneId": "%4", "sessionManagerId": "sm-1", "desktopId": null },
-      "data": { "key": "proxy", "action": "open-proxy", "value": ":3000" }, "cause": null }
+      "data": { "key": "proxy", "action": "open-proxy", "value": ":3000" }, "cause": null },
+    { "v": 1, "id": "e-3f2a9c01-45", "at": 1764400000400,
+      "source": { "daemonInstanceId": "3f2a9c01-aaaa-bbbb-cccc-000000000000", "machine": "buildhost3" },
+      "type": "server.shutdownPending",
+      "subject": { "processId": null, "paneId": null, "sessionManagerId": null, "desktopId": null },
+      "data": { "id": "sd-1-a1b2c3", "action": "replace", "reason": "replaced by a newer build", "requestedBy": "window",
+        "deadline": 1764400030400, "graceSeconds": 30, "whenIdle": false, "replaceWith": null,
+        "instanceId": "3f2a9c01-aaaa-bbbb-cccc-000000000000", "working": 1,
+        "terminals": [ { "processId": "p-8", "paneId": "%4", "name": "claude", "state": "working" },
+                       { "processId": "p-9", "paneId": null, "name": "pwsh", "state": "idle" } ] },
+      "cause": null },
+    { "v": 1, "id": "e-3f2a9c01-46", "at": 1764400000500,
+      "source": { "daemonInstanceId": "3f2a9c01-aaaa-bbbb-cccc-000000000000", "machine": "buildhost3" },
+      "type": "server.shutdownCancelled",
+      "subject": { "processId": null, "paneId": null, "sessionManagerId": null, "desktopId": null },
+      "data": { "id": "sd-1-a1b2c3", "action": "replace", "reason": "cancelled from the window", "by": "window",
+        "instanceId": "3f2a9c01-aaaa-bbbb-cccc-000000000000" },
+      "cause": null }
   ]
 }

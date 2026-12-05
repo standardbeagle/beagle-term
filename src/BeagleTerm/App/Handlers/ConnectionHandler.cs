@@ -184,7 +184,9 @@ internal sealed class ConnectionHandler : IMessageHandler
             return;
         }
 
-        var started = _transportResolver?.ReplaceOlderServer(connectionKey) ?? false;
+        // `immediately`: the force behaviour — no warning to the terminals on the host, no wait for them.
+        var immediately = payload.TryGetProperty("immediately", out var imm) && imm.ValueKind == JsonValueKind.True;
+        var started = _transportResolver?.ReplaceOlderServer(connectionKey, immediately) ?? false;
         DiagnosticLog.Log($"[ConnectionHandler] connection:replaceServer for '{connectionKey}': " +
                           (started ? "replacing the older session server" : "nothing to replace"));
         _sender.Reply("connection:replaceServer", ids,

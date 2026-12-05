@@ -195,6 +195,9 @@ internal static class DispatchOrdering
 
         // Daemon-level. auth is ordered pre-auth by KeyFor itself; once authenticated it is a no-op.
         Add(Unordered, "health", "auth", "server.shutdown", ServerCapabilities.Method);
+        // A pending shutdown is one state: starting, joining and ending it keep the order they were sent in.
+        Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel);
+        Add(Unordered, Shutdown.ShutdownRpcHandler.Status);
 
         // Session managers (SmRpcHandler, SmRuntimeRpcHandler, PsRpcHandler).
         Add(Connect, "sm.connect");

@@ -189,18 +189,29 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     }
 
     /// <inheritdoc cref="ISessionBridgeManager.ReplaceOlderServer"/>
-    public bool ReplaceOlderServer(string connectionKey)
+    public bool ReplaceOlderServer(string connectionKey, bool immediately = false)
     {
         if (IsDisposed || string.IsNullOrEmpty(connectionKey)) return false;
         if (!Connections.TryGetValue(connectionKey, out var existing) || existing.OlderServer is null)
             return false;
 
         var config = GetConfig(existing);
+        var attached = existing;
         _replaceApproved[connectionKey] = 0;
         _ = Task.Run(async () =>
         {
             try
             {
+                // Every terminal on the host is warned first, and the daemon says when to go (its deadline, or every
+                // terminal idle, or the user's Replace now). `immediately` is the force behaviour, and an older daemon
+                // that cannot warn is replaced as before. A cancelled shutdown keeps the server the user was told is older.
+                if (!immediately
+                    && !await ShutdownNegotiation.WaitForGoAheadAsync(attached, "replaced by a newer build", null,
+                        m => Console.Error.WriteLine($"[{LogPrefix}] {connectionKey}: {m}"), CancellationToken.None).ConfigureAwait(false))
+                {
+                    ReportOlderServer(connectionKey, attached);
+                    return;
+                }
                 await ReplaceBridgeAsync(config).ConfigureAwait(false);
             }
             catch (Exception ex)

@@ -1,0 +1,139 @@
+/**
+ * A pending shutdown of a host's session server, as the window shows it.
+ *
+ * The daemon owns the plan (`ShutdownPlanner`: reason, deadline, when-idle, which terminals are still
+ * working); this is the pure half that reads its wire shape and words it for the host-level alert.
+ * Nothing here decides whether a stop proceeds — the three choices go back to the daemon.
+ */
+
+/** The activity vocabulary (`activity-state.ts`) as the daemon reports it, for a terminal. */
+export type ShutdownTerminalState = 'working' | 'needs-input' | 'idle' | 'unknown';
+
+export interface ShutdownTerminal {
+  processId: string;
+  paneId: string | null;
+  name: string;
+  state: ShutdownTerminalState;
+}
+
+export type ShutdownAction = 'stop' | 'replace';
+
+export interface ShutdownPlan {
+  id: string;
+  action: ShutdownAction;
+  reason: string;
+  /** `window` or `operator` — who started it. */
+  requestedBy: string;
+  state: 'pending' | 'proceeding';
+  whenIdle: boolean;
+  /** When the daemon proceeds, on THIS machine's clock (host clocks are not compared). */
+  deadlineAt: number;
+  /** How many terminals are still working. */
+  working: number;
+  terminals: ShutdownTerminal[];
+}
+
+const STATES: readonly ShutdownTerminalState[] = ['working', 'needs-input', 'idle', 'unknown'];
+
+function asState(v: unknown): ShutdownTerminalState {
+  return STATES.includes(v as ShutdownTerminalState) ? (v as ShutdownTerminalState) : 'unknown';
+}
+
+/** The terminals as the daemon sent them, made safe to hold. */
+export function parseTerminals(raw: unknown): ShutdownTerminal[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ShutdownTerminal[] = [];
+  for (const t of raw) {
+    if (!t || typeof t !== 'object') continue;
+    const r = t as Record<string, unknown>;
+    if (typeof r.processId !== 'string') continue;
+    out.push({
+      processId: r.processId,
+      paneId: typeof r.paneId === 'string' ? r.paneId : null,
+      name: typeof r.name === 'string' && r.name !== '' ? r.name : r.processId,
+      state: asState(r.state)
+    });
+  }
+  return out;
+}
+
+/**
+ * A plan from a `sm:shutdown-pending` payload or a status reply, or null when it is not one. `now` is this
+ * machine's clock: the deadline is `now + remainingMs`, never the host's own timestamp.
+ */
+export function parseShutdownPlan(raw: unknown, now: number): ShutdownPlan | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== 'string' || r.id === '') return null;
+  const terminals = parseTerminals(r.terminals);
+  const remaining = typeof r.remainingMs === 'number' && Number.isFinite(r.remainingMs) ? Math.max(0, r.remainingMs) : 0;
+  return {
+    id: r.id,
+    action: r.action === 'replace' ? 'replace' : 'stop',
+    reason: typeof r.reason === 'string' ? r.reason : '',
+    requestedBy: typeof r.requestedBy === 'string' ? r.requestedBy : 'operator',
+    state: r.state === 'proceeding' ? 'proceeding' : 'pending',
+    whenIdle: r.whenIdle === true,
+    deadlineAt: now + remaining,
+    working: typeof r.working === 'number' ? r.working : terminals.filter((t) => t.state === 'working').length,
+    terminals
+  };
+}
+
+/** Whole seconds until the daemon proceeds (never negative). */
+export function remainingSeconds(plan: Pick<ShutdownPlan, 'deadlineAt'>, now: number): number {
+  return Math.max(0, Math.ceil((plan.deadlineAt - now) / 1000));
+}
+
+/** `m:ss`. */
+export function formatCountdown(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+export interface TerminalGroup {
+  state: ShutdownTerminalState;
+  label: string;
+  terminals: ShutdownTerminal[];
+}
+
+const GROUP_LABEL: Record<ShutdownTerminalState, string> = {
+  working: 'Working',
+  'needs-input': 'Waiting for you',
+  idle: 'Idle',
+  unknown: 'Other'
+};
+
+/** The terminals by state, the ones still working first; a state with none is left out. */
+export function terminalGroups(terminals: readonly ShutdownTerminal[]): TerminalGroup[] {
+  return STATES.map((state) => ({
+    state,
+    label: GROUP_LABEL[state],
+    terminals: terminals.filter((t) => t.state === state)
+  })).filter((g) => g.terminals.length > 0);
+}
+
+export interface ShutdownLabels {
+  /** What the plan's end is called: "Replace" / "Stop". */
+  verb: string;
+  now: string;
+  whenIdle: string;
+  cancel: string;
+}
+
+export function labelsFor(action: ShutdownAction): ShutdownLabels {
+  const verb = action === 'replace' ? 'Replace' : 'Stop';
+  return { verb, now: `${verb} now`, whenIdle: `${verb} when all idle`, cancel: 'Cancel' };
+}
+
+/** The one line the alert leads with. */
+export function alertSummary(plan: ShutdownPlan, hostLabel: string, now: number): string {
+  const what = plan.action === 'replace' ? 'be replaced' : 'stop';
+  if (plan.state === 'proceeding') {
+    return plan.action === 'replace' ? `Replacing the session server on ${hostLabel} now` : `The session server on ${hostLabel} is stopping now`;
+  }
+  const wait = plan.whenIdle ? 'when every terminal is idle, or in ' : 'in ';
+  const left = formatCountdown(remainingSeconds(plan, now));
+  const still = plan.working > 0 ? ` - ${plan.working} still working` : ' - nothing is working';
+  return `The session server on ${hostLabel} will ${what} ${wait}${left}${still}`;
+}

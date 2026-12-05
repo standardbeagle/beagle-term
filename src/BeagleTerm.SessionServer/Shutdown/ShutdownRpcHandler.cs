@@ -1,0 +1,121 @@
+using System.Text.Json;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer.Shutdown;
+
+/// <summary>
+/// <c>server.announceShutdown</c>, <c>server.cancelShutdown</c> and <c>server.shutdownStatus</c>: the wire of
+/// <see cref="ShutdownPlanner"/> (docs/features/shutdown-alerts.md).
+///
+/// <para>
+/// <b>Who may start or end a plan.</b> The user's window, and the daemon's own operator path (a CLI or script on
+/// the host — <c>--stop-local</c>, <c>tman stop-daemon</c>, <c>beaglectl shutdown</c> from a shell that is not a
+/// terminal of this daemon). A request that presents a terminal's process token is refused, and so is any
+/// connection that has ever presented one: an agent must not be able to postpone, trigger or cancel the stop of the
+/// server it runs under (AGENTS.md "Security requirements" 6). <c>server.shutdownStatus</c> is a read of facts the
+/// agent was already told in its mailbox, and any authenticated client may make it.
+/// </para>
+/// </summary>
+internal sealed class ShutdownRpcHandler : RpcHandlerBase
+{
+    internal const string Announce = "server.announceShutdown";
+    internal const string Cancel = "server.cancelShutdown";
+    internal const string Status = "server.shutdownStatus";
+
+    private readonly ShutdownPlanner _planner;
+
+    public ShutdownRpcHandler(ShutdownPlanner planner)
+    {
+        _planner = planner;
+        // Literal names, beside the consts: beaglectl's capability test reads the daemon's source for them.
+        Register("server.announceShutdown", HandleAnnounce);
+        Register("server.cancelShutdown", HandleCancel);
+        Register("server.shutdownStatus", HandleStatus);
+    }
+
+    internal static bool Handles(string method) => method is Announce or Cancel or Status;
+
+    /// <summary>Why a request was refused, or null when it may act. Who the caller is comes from <see cref="CallerIdentity"/>, never from a claim.</summary>
+    internal static string? WhyRefused(ServerClient client, JsonRpcRequest request, out string requestedBy)
+    {
+        var caller = CallerIdentity.Of(client, request);
+        requestedBy = caller.IsWindow ? "window" : "operator";
+        return caller.ProcessId is not null || client.IsProcessCaller
+            ? "A terminal cannot start or cancel a shutdown: it is the user's (the window's) or the operator's decision"
+            : null;
+    }
+
+    private static bool Flag(JsonRpcRequest request, string name)
+        => request.GetParam(name) is { ValueKind: JsonValueKind.True };
+
+    internal static TimeSpan? GraceOf(JsonRpcRequest request)
+        => request.GetParam("graceSeconds") is { ValueKind: JsonValueKind.Number } n && n.TryGetDouble(out var s) && s >= 0 && double.IsFinite(s)
+            ? TimeSpan.FromSeconds(Math.Min(s, ShutdownPlanner.MaxGrace.TotalSeconds))
+            : null;
+
+    private async Task HandleAnnounce(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (WhyRefused(client, request, out var by) is { } refused)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refused, new { reason = "terminal-refused" }, ct);
+            return;
+        }
+        var action = request.GetStringParam("action") ?? ShutdownPlanner.ActionStop;
+        if (action is not (ShutdownPlanner.ActionStop or ShutdownPlanner.ActionReplace))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "action is 'stop' or 'replace'", new { reason = "bad-action" }, ct);
+            return;
+        }
+        var announced = await _planner.AnnounceAsync(new ShutdownRequest(action,
+            request.GetStringParam("reason") ?? "shutdown requested",
+            GraceOf(request) ?? ShutdownPlanner.DefaultGrace,
+            Flag(request, "whenIdle"), Flag(request, "immediately"),
+            request.GetStringParam("replaceWith"), by), ct);
+        if (!request.IsNotification)
+            await client.ReplyAsync(request, WithFlags(announced.Plan, announced.AlreadyPending), ct);
+        // After the reply: the final step of a stop ends the run loop the reply is written through.
+        if (announced.FinalStop is { } finalStop) await finalStop();
+    }
+
+    private async Task HandleCancel(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (WhyRefused(client, request, out var by) is { } refused)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refused, new { reason = "terminal-refused" }, ct);
+            return;
+        }
+        var (cancelled, why, id) = _planner.Cancel(request.GetStringParam("id"), by, request.GetStringParam("reason"));
+        if (!request.IsNotification)
+            await client.ReplyAsync(request, new { cancelled, reason = why, id, instanceId = SessionServer.InstanceId }, ct);
+    }
+
+    private async Task HandleStatus(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        var plan = _planner.Current();
+        await client.ReplyAsync(request, new
+        {
+            pending = plan is { State: ShutdownPlanner.StatePending },
+            proceeding = plan is { State: ShutdownPlanner.StateProceeding },
+            plan = plan?.Wire(),
+            instanceId = SessionServer.InstanceId,
+        }, ct);
+    }
+
+    private static object WithFlags(ShutdownPlanView plan, bool alreadyPending) => new
+    {
+        ok = true,
+        alreadyPending,
+        pending = plan.State == ShutdownPlanner.StatePending,
+        proceeding = plan.State == ShutdownPlanner.StateProceeding,
+        id = plan.Id,
+        state = plan.State,
+        deadline = plan.Deadline,
+        remainingMs = plan.RemainingMs,
+        whenIdle = plan.WhenIdle,
+        working = plan.Working,
+        terminals = plan.Terminals.Select(t => t.Wire()).ToArray(),
+        plan = plan.Wire(),
+        instanceId = SessionServer.InstanceId,
+    };
+}

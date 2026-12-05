@@ -94,6 +94,7 @@ func init() {
 		{name: "tmux", run: func(a []string) { os.Exit(tmuxMain(a)) }},
 		{name: "msg", run: cmdMsg},
 		{name: "events", run: cmdEvents},
+		{name: "shutdown", run: cmdShutdown},
 		{name: "tag", run: cmdTag},
 		{name: "secret", run: cmdSecret},
 		{name: "fleet", run: cmdFleet},
@@ -230,6 +231,9 @@ Usage:
   beaglectl desktop focus <desktop|process>    Bring it forward (switches tab only if the window has focus)
   beaglectl desktop split <process> [--beside <process>] [--down] [--off]
   (term commands take --host like "op")
+  beaglectl shutdown status|announce|cancel   Is this host's session server about to stop or be replaced, and
+                                which terminals are still working; announce and cancel are the user's and the
+                                operator's (beaglectl shutdown --help)
   beaglectl events watch|query|emit   What happens on this host's daemon as it happens: terminals starting, changing
                                 state, exiting; messages, operations, desktops, panes; custom events (beaglectl events --help)
   beaglectl fleet lease|renew|release|status|resources   Take turns on shared machines (E2E boxes): wait for one,

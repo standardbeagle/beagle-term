@@ -1,0 +1,109 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach } from 'vitest';
+
+// Mounts the REAL bar; force Svelte's client build (see file-editor.test.ts).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+const h = vi.hoisted(() => ({
+  alerts: [] as Array<Record<string, unknown>>,
+  choose: vi.fn()
+}));
+
+vi.mock('$lib/stores/shutdown-alerts.svelte', () => ({
+  shutdownAlerts: {
+    get alerts() { return h.alerts; },
+    choose: (...a: unknown[]) => h.choose(...a)
+  }
+}));
+vi.mock('$lib/utils/host-name', () => ({ hostLabelOf: (k: string) => k }));
+
+import { mount, unmount, flushSync } from 'svelte';
+import ShutdownAlertBar from './ShutdownAlertBar.svelte';
+
+let host: HTMLElement | null = null;
+let mounted: Record<string, unknown> | null = null;
+
+function alert(over: Record<string, unknown> = {}) {
+  return {
+    hostKey: 'devbox', sessionId: 'sm-1', id: 'sd-1', action: 'replace', reason: 'newer build', requestedBy: 'window',
+    state: 'pending', whenIdle: false, deadlineAt: Date.now() + 24_000, working: 1, busy: null, error: null,
+    terminals: [
+      { processId: 'p1', paneId: null, name: 'claude', state: 'working' },
+      { processId: 'p2', paneId: null, name: 'bash', state: 'idle' }
+    ],
+    ...over
+  };
+}
+
+function render() {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  mounted = mount(ShutdownAlertBar, { target: host, props: {} });
+  flushSync();
+  return host;
+}
+
+afterEach(() => {
+  if (mounted) unmount(mounted);
+  host?.remove();
+  mounted = null;
+  host = null;
+  h.alerts = [];
+  h.choose.mockClear();
+});
+
+describe('ShutdownAlertBar', () => {
+  it('renders nothing when no host has a shutdown pending', () => {
+    expect(render().querySelector('[data-testid="shutdown-alert"]')).toBeNull();
+  });
+
+  it('shows one alert per host with the countdown and which terminals are still working', () => {
+    h.alerts = [alert()];
+    const el = render();
+    expect(el.querySelectorAll('[data-testid="shutdown-alert"]')).toHaveLength(1);
+    expect(el.querySelector('[data-testid="shutdown-summary"]')!.textContent).toMatch(/devbox will be replaced in 0:2\d - 1 still working/);
+    const rows = [...el.querySelectorAll('[data-testid="shutdown-terminal"]')];
+    expect(rows.map((r) => r.getAttribute('data-state'))).toEqual(['working', 'idle']);
+  });
+
+  it('offers Replace now, Replace when all idle and Cancel, each sent for that host', () => {
+    h.alerts = [alert()];
+    const el = render();
+    const now = el.querySelector<HTMLButtonElement>('[data-testid="shutdown-now"]')!;
+    const idle = el.querySelector<HTMLButtonElement>('[data-testid="shutdown-idle"]')!;
+    const cancel = el.querySelector<HTMLButtonElement>('[data-testid="shutdown-cancel"]')!;
+    expect(now.textContent).toBe('Replace now');
+    expect(idle.textContent).toBe('Replace when all idle');
+    expect(cancel.textContent).toBe('Cancel');
+    now.click();
+    idle.click();
+    cancel.click();
+    expect(h.choose.mock.calls).toEqual([['devbox', 'now'], ['devbox', 'idle'], ['devbox', 'cancel']]);
+  });
+
+  it('words a stop as Stop, and disables when-idle once it is chosen', () => {
+    h.alerts = [alert({ action: 'stop', whenIdle: true })];
+    const el = render();
+    expect(el.querySelector('[data-testid="shutdown-now"]')!.textContent).toBe('Stop now');
+    expect(el.querySelector<HTMLButtonElement>('[data-testid="shutdown-idle"]')!.disabled).toBe(true);
+  });
+
+  it('shows no choices once the daemon is proceeding, and a refusal in words', () => {
+    h.alerts = [alert({ state: 'proceeding', error: 'too late' })];
+    const el = render();
+    expect(el.querySelector('[data-testid="shutdown-now"]')).toBeNull();
+    expect(el.querySelector('[data-testid="shutdown-error"]')!.textContent).toBe('too late');
+    expect(el.querySelector('[data-testid="shutdown-summary"]')!.textContent).toContain('now');
+  });
+
+  it('is one alert per host, not one per terminal', () => {
+    h.alerts = [alert(), alert({ hostKey: 'other', id: 'sd-9' })];
+    expect(render().querySelectorAll('[data-testid="shutdown-alert"]')).toHaveLength(2);
+  });
+});
