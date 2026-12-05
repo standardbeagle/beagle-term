@@ -343,6 +343,22 @@ describe('FleetDockLines (the dock\'s fleet section)', () => {
     expect(buildhost3.querySelector('[data-testid="fleet-sparkline"]')).toBeNull();
   });
 
+  it('headings come from the same column set as every line (one grid definition), one heading per column', async () => {
+    render(FleetDockLines, { snapshot: fixtureSnapshot({ usage }), onOpen: vi.fn() });
+    await settle();
+    const head = q('[data-testid="dock-fleet-head"]');
+    const headCols = [...head.querySelectorAll<HTMLElement>('[data-col]')].map((c) => c.dataset.col);
+    expect(headCols).toEqual(['cpu', 'mem', 'agents', 'work', 'runs']);
+    expect(new Set(headCols).size).toBe(headCols.length);
+    for (const line of host!.querySelectorAll<HTMLElement>('[data-testid="dock-fleet-host"]')) {
+      expect([...line.querySelectorAll<HTMLElement>(':scope > [data-col]')].map((c) => c.dataset.col)).toEqual(headCols);
+    }
+    // The percentages are text in their own cell, independent of the sparkline beside them.
+    const pct = q('[data-testid="dock-fleet-host"][data-host="hub"] .cpu .pct');
+    expect(pct.textContent).toBe('40%');
+    expect(pct.closest('[data-testid="fleet-sparkline"]')).toBeNull();
+  });
+
   it('opens the Fleet panel at a host from its line, by click or keyboard, and at the whole fleet from Open', async () => {
     const onOpen = vi.fn();
     render(FleetDockLines, { snapshot: fixtureSnapshot({ usage }), onOpen });

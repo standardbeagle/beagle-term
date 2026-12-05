@@ -171,7 +171,7 @@ describe('DockCard docked-app surface', () => {
     expect(h.watch).toHaveBeenCalledWith('p1', 'sm-1');
   });
 
-  it('draws a miniature at the terminal\'s own proportions when the daemon sends the screen', async () => {
+  it('draws the screen rows at a readable size, clipped to the card, never scaled to the terminal width', async () => {
     h.preview.set('p1', {
       lines: ['$ ls'],
       screen: { cols: 100, rows: 25, lines: ['$ ls', ...Array(24).fill('')] },
@@ -180,8 +180,10 @@ describe('DockCard docked-app surface', () => {
     await settle();
     const mini = host!.querySelector<HTMLElement>('[data-testid="dock-mini"]');
     expect(mini).not.toBeNull();
-    // cols*0.6 : rows*1.2 — the aspect of a 100x25 terminal, not of a four-line tail.
-    expect(mini!.style.aspectRatio.replace(/\s/g, '')).toBe('60/30');
+    // No shrink-to-fit: no aspect-ratio box, and no font size derived from the terminal's column count.
+    expect(mini!.style.aspectRatio).toBe('');
+    expect(host!.querySelector<HTMLElement>('[data-testid="dock-preview"]')!.style.fontSize).toBe('');
+    expect(mini!.dataset.cols).toBe('100');
     // Blank rows are kept: they are what makes the copy the same shape as the panel.
     expect(host!.querySelector('[data-testid="dock-preview"]')?.textContent?.split('\n')).toHaveLength(25);
   });
