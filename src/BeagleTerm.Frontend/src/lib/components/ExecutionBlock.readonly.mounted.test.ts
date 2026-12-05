@@ -17,7 +17,6 @@ vi.mock('./PaneInterruptionMarker.svelte', () => ({ default: () => {} }));
 vi.mock('./ObjectTable.svelte', () => ({ default: () => {} }));
 vi.mock('./OutputBlock.svelte', () => ({ default: () => {} }));
 vi.mock('./SlotStartAgain.svelte', () => ({ default: () => {} }));
-vi.mock('$lib/stores/checks.svelte', () => ({ checksStore: { forBlock: () => undefined } }));
 vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: () => undefined } }));
 import { mount, unmount, tick, flushSync } from 'svelte';
 import ExecutionBlock from './ExecutionBlock.svelte';
