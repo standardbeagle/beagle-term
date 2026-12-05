@@ -21,7 +21,7 @@
   <ItemGroup>
     <PackageReference Include="GitHub.Copilot.SDK" Version="0.1.*" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.6" />
-    <PackageReference Include="Porta.Pty" Version="1.0.7" />
+    <PackageReference Include="Porta.Pty" Version="2.2.4" />
   </ItemGroup>
 
   <ItemGroup>

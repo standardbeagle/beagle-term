@@ -1363,7 +1363,6 @@ internal sealed class SessionManagerInstance : IDisposable
             _unpublishedConnections.Add(ptyConnection);
             // Track the connection before even constructing its wrapper: a property/constructor
             // failure must not lose the child that the provider already started.
-            if (usePty) BeagleTerm.Utilities.PtyCloexec.TryMarkCloexec(ptyConnection.ReaderStream);
 
             var model = new ProcessModel
             {

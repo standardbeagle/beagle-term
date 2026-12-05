@@ -37,7 +37,7 @@
   <ItemGroup>
     <PackageReference Include="Photino.NET" Version="4.*" />
     <PackageReference Include="Velopack" Version="1.2.161" />
-    <PackageReference Include="Porta.Pty" Version="1.0.7" />
+    <PackageReference Include="Porta.Pty" Version="2.2.4" />
     <PackageReference Include="Tmds.Ssh" Version="0.19.*" />
     <PackageReference Include="Docker.DotNet" Version="3.*" />
     <PackageReference Include="GitHub.Copilot.SDK" Version="0.1.*" />
@@ -191,6 +191,7 @@
                                Condition="Exists('$(MSBuildThisFileDirectory)..\..\global.json')" />
     <SessionServerPublishInput Include="$(MSBuildThisFileDirectory)..\..\nuget.config"
                                Condition="Exists('$(MSBuildThisFileDirectory)..\..\nuget.config')" />
+    <SessionServerPublishInput Include="$(MSBuildThisFileDirectory)..\..\NOTICE" />
   </ItemGroup>
 
   <!-- Auto-publish session server for WSL/SSH remoting (skip with -p:SkipSessionServer=true).
@@ -253,6 +254,12 @@
     <!-- Refuse a contaminated FD payload rather than discovering it on the remote. -->
     <Error Text="session-server/linux-x64-fd/BeagleTerm.SessionServer.deps.json lists runtime pack assets: the framework-dependent payload was built from the self-contained flavor's output and will not start on any host."
            Condition="$([System.IO.File]::ReadAllText('$(_SSDest)/linux-x64-fd/BeagleTerm.SessionServer.deps.json').Contains('runtimepack'))" />
+    <!-- NOTICE: the third-party attributions (Porta.Pty, ConPTY, XTerm.NET) travel with every payload.
+         Before the hash is taken, which covers the whole directory. -->
+    <Error Text="NOTICE is missing at the repository root; a payload without its third-party notices must not ship."
+           Condition="!Exists('$(MSBuildThisFileDirectory)..\..\NOTICE')" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\NOTICE" DestinationFolder="$(_SSDest)/linux-x64" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\NOTICE" DestinationFolder="$(_SSDest)/linux-x64-fd" />
     <!-- The .hash sidecars, as build.sh / publish-windows.ps1 write them for a release.
          ServerDeployment.ResolveLocalVersionHash prefers a sidecar; without one a dev build
          re-hashed the whole payload (61 MB FD, 140 MB SC) on every remote connect and every

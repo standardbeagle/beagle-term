@@ -44,67 +44,122 @@ internal readonly record struct CellPixelSize(double Width, double Height)
 }
 
 /// <summary>
-/// Resizes a PTY, with its pixel size when one is known. Porta.Pty's <c>Resize(cols, rows)</c>
-/// sets the pixel fields to zero, so on Unix the size is set with our own <c>TIOCSWINSZ</c> on the
-/// master descriptor (the same single ioctl Porta issues, so the program still gets exactly one
-/// SIGWINCH). Windows' ConPTY has no pixel size: there it is Porta's resize, as before.
+/// Resizes a PTY, with its pixel size when one is known. On Unix a Porta.Pty connection is resized by
+/// our own <c>TIOCSWINSZ</c> on its master (the single ioctl Porta issues, so the program still gets
+/// exactly one SIGWINCH), for two reasons: Porta's <c>Resize(cols, rows)</c> sets the pixel fields to
+/// zero, and in 2.2.4 it uses the raw descriptor number even after the connection is disposed, so a
+/// late resize lands on whatever terminal reused that number (it measured EBADF here, and resized the
+/// next terminal upstream: tomlm/Porta.Pty#38, open). Ours runs only while holding a reference on
+/// Porta's own descriptor (<see cref="PortaDescriptor"/>), which its close waits for, and throws
+/// <see cref="ObjectDisposedException"/> once it is closed. Windows' ConPTY has no pixel size and owns
+/// its handles: there it is Porta's resize, as before.
 /// </summary>
 internal static class PtyWinsize
 {
-    private static readonly FieldInfo? PortaController = FindPortaField("controller");
-    private static readonly FieldInfo? PortaDisposed = FindPortaField("isDisposed");
-
     public static void Apply(IPtyConnection connection, int cols, int rows, CellPixelSize? cell)
     {
-        if (cell is { } size && TryApplyWithPixels(connection, cols, rows, size))
+        if (OperatingSystem.IsLinux() && connection is CommandTerminal terminal)
+        {
+            if (cell is { } c)
+            {
+                var (x, y) = c.PixelsFor(cols, rows);
+                try { if (terminal.Resize(cols, rows, x, y)) return; }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { }
+            }
+            connection.Resize(cols, rows);
             return;
+        }
+
+        if ((OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) && PortaDescriptor.Of(connection) is { } descriptor)
+        {
+            var (xpx, ypx) = cell is { } size ? size.PixelsFor(cols, rows) : ((ushort)0, (ushort)0);
+            var ws = new WinSize { Rows = ClampCells(rows), Cols = ClampCells(cols), XPixel = xpx, YPixel = ypx };
+            if (!descriptor.With(fd => SetWinSize(fd, ref ws) == 0))
+                throw new InvalidOperationException($"Resizing terminal failed with error {Marshal.GetLastPInvokeError()}");
+            return;
+        }
+
         connection.Resize(cols, rows);
     }
 
-    private static bool TryApplyWithPixels(IPtyConnection connection, int cols, int rows, CellPixelSize size)
-    {
-        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
-            return false;
-        var (xpx, ypx) = size.PixelsFor(cols, rows);
-        try
-        {
-            if (OperatingSystem.IsLinux() && connection is CommandTerminal terminal)
-                return terminal.Resize(cols, rows, xpx, ypx);
-
-            if (PortaController is null || !PortaController.DeclaringType!.IsInstanceOfType(connection))
-                return false;
-            if (PortaDisposed?.GetValue(connection) is true)
-                return false;
-            if (PortaController.GetValue(connection) is not int fd || fd < 0)
-                return false;
-            var ws = new WinSize { Rows = (ushort)rows, Cols = (ushort)cols, XPixel = xpx, YPixel = ypx };
-            return ioctl(fd, OperatingSystem.IsMacOS() ? TiocswinszMac : TiocswinszLinux, ref ws) == 0;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            return false;
-        }
-    }
-
-    private static FieldInfo? FindPortaField(string name)
-    {
-        try
-        {
-            var type = typeof(IPtyConnection).Assembly.GetType("Porta.Pty.Unix.PtyConnection");
-            return type?.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
-        }
-        catch
-        {
-            return null;
-        }
-    }
+    private static ushort ClampCells(int value) => (ushort)Math.Clamp(value, 1, ushort.MaxValue);
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct WinSize { public ushort Rows, Cols, XPixel, YPixel; }
+    internal struct WinSize { public ushort Rows, Cols, XPixel, YPixel; }
 
     private const ulong TiocswinszLinux = 0x5414;
     private const ulong TiocswinszMac = 0x80087467;
 
+    /// <summary>
+    /// <c>ioctl(fd, TIOCSWINSZ, &amp;ws)</c>. ioctl is variadic, and on Apple arm64 variadic arguments
+    /// go on the STACK while a P/Invoke's fixed ones go in registers: a plain three-argument
+    /// declaration put the pointer in x2, the kernel read garbage from the stack, and the resize failed
+    /// (EFAULT) or set a stranger's memory. Six padding arguments fill x2-x7 so the pointer is the
+    /// first stack slot, exactly where the callee looks. Linux (x86_64, AAPCS64) and Intel macOS pass a
+    /// variadic integer as a named one.
+    /// </summary>
+    internal static int SetWinSize(int fd, ref WinSize ws)
+    {
+        if (OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+            return ioctl_darwin_arm64(fd, TiocswinszMac, 0, 0, 0, 0, 0, 0, ref ws);
+        return ioctl(fd, OperatingSystem.IsMacOS() ? TiocswinszMac : TiocswinszLinux, ref ws);
+    }
+
     [DllImport("libc", SetLastError = true)]
     private static extern int ioctl(int fd, ulong request, ref WinSize size);
+
+    [DllImport("libc", EntryPoint = "ioctl", SetLastError = true)]
+    private static extern int ioctl_darwin_arm64(int fd, ulong request,
+        nint x2, nint x3, nint x4, nint x5, nint x6, nint x7, ref WinSize size);
+}
+
+/// <summary>
+/// Porta.Pty's Unix controller descriptor (<c>Porta.Pty.Unix.PtyDescriptor</c>, internal): the
+/// reference count its reads, writes and close already go through, so an operation holding a
+/// reference can never run on a closed — and possibly reused — number. Reached by reflection because
+/// Porta offers no pixel-size resize and no guarded fd; <c>PtyWinsizeTests</c> fails loudly if an
+/// upgrade renames what this binds to, rather than letting resizes degrade silently.
+/// </summary>
+internal sealed class PortaDescriptor
+{
+    private static readonly FieldInfo? DescriptorField =
+        typeof(IPtyConnection).Assembly.GetType("Porta.Pty.Unix.PtyConnection")
+            ?.GetField("descriptor", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly Type? DescriptorType = DescriptorField?.FieldType;
+    private static readonly MethodInfo? TryAcquireMethod = DescriptorType?.GetMethod("TryAcquire", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly MethodInfo? ReleaseMethod = DescriptorType?.GetMethod("Release", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly PropertyInfo? RawProperty = DescriptorType?.GetProperty("Raw", BindingFlags.Instance | BindingFlags.NonPublic);
+
+    /// <summary>Everything this binds to was found in the loaded Porta.Pty.</summary>
+    internal static bool IsBound =>
+        DescriptorField is not null && TryAcquireMethod is not null && ReleaseMethod is not null && RawProperty is not null;
+
+    private readonly object _descriptor;
+
+    private PortaDescriptor(object descriptor) => _descriptor = descriptor;
+
+    /// <summary>The descriptor of a Porta.Pty Unix connection; null for anything else (or if unbound).</summary>
+    public static PortaDescriptor? Of(IPtyConnection connection)
+    {
+        if (!IsBound || !DescriptorField!.DeclaringType!.IsInstanceOfType(connection)) return null;
+        return DescriptorField.GetValue(connection) is { } d ? new PortaDescriptor(d) : null;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="action"/> on the fd while holding a reference. Throws
+    /// <see cref="ObjectDisposedException"/> once the descriptor is closed.
+    /// </summary>
+    public bool With(Func<int, bool> action)
+    {
+        if (TryAcquireMethod!.Invoke(_descriptor, null) is not true)
+            throw new ObjectDisposedException(nameof(IPtyConnection), "the terminal's PTY master is closed");
+        try
+        {
+            return action((int)RawProperty!.GetValue(_descriptor)!);
+        }
+        finally
+        {
+            ReleaseMethod!.Invoke(_descriptor, null);
+        }
+    }
 }

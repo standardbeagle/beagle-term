@@ -44,6 +44,13 @@ copy_agent_plugin() {
     cp -a "$REPO_ROOT/tools/beaglectl/agent-plugin/." "$1/agent-plugin/"
 }
 
+# The third-party notices (NOTICE) travel with every package and every payload: Porta.Pty, ConPTY and
+# XTerm.NET are MIT-licensed on condition that their notice does.
+copy_notice() {
+    [ -f "$REPO_ROOT/NOTICE" ] || { echo "ERROR: NOTICE missing at the repository root - refusing to ship without it." >&2; exit 1; }
+    cp -f "$REPO_ROOT/NOTICE" "$1/NOTICE"
+}
+
 if ! command -v go >/dev/null 2>&1; then
     echo "ERROR: go not found — beaglectl (tools/beaglectl) is part of every package, and shipping one without it fails verification." >&2
     exit 1
@@ -180,6 +187,7 @@ for rid in "${RIDS[@]}"; do
         *)     cp -f "$outdir/beaglectl" "$outdir/tmux-shim/tmux" ;;
     esac
     copy_agent_plugin "$outdir"
+    copy_notice "$outdir"
 done
 
 # Publish session server for each supported RID and embed in main publish dirs.
@@ -224,10 +232,19 @@ for server_rid in "${SERVER_RIDS[@]}"; do
     # build here — never ship a session-server package whose db.connect degrades to
     # CapabilityUnavailable on the remote host. Mirrors the FD-hash guard below.
     case "$server_rid" in
-        linux-*) native_lib="libe_sqlite3.so" ;;
-        osx-*)   native_lib="libe_sqlite3.dylib" ;;
-        *)       native_lib="" ;;
+        linux-*) native_lib="libe_sqlite3.so"; pty_lib="libporta_pty.so" ;;
+        osx-*)   native_lib="libe_sqlite3.dylib"; pty_lib="libporta_pty.dylib" ;;
+        *)       native_lib=""; pty_lib="" ;;
     esac
+    # Porta.Pty's native shim: no PTY can be spawned on the host without it.
+    if [ -n "$pty_lib" ]; then
+        for variant_dir in "$server_outdir" "$server_fd_outdir"; do
+            if [ ! -f "$variant_dir/$pty_lib" ]; then
+                echo "ERROR: $variant_dir/$pty_lib missing - refusing to ship a session-server package that cannot spawn a terminal." >&2
+                exit 1
+            fi
+        done
+    fi
     if [ -n "$native_lib" ]; then
         for variant_dir in "$server_outdir" "$server_fd_outdir"; do
             if [ ! -f "$variant_dir/$native_lib" ]; then
@@ -260,6 +277,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         mkdir -p "$shim_dir/tmux-shim"
         cp -f "$server_outdir/beaglectl" "$shim_dir/tmux-shim/tmux"
         copy_agent_plugin "$shim_dir"
+        copy_notice "$shim_dir"
     done
 
     # Embed both variants in each main app publish dir

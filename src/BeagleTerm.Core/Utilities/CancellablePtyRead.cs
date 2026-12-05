@@ -25,6 +25,11 @@ namespace BeagleTerm.Utilities;
 /// wrapper only bounds the await; the connection teardown reclaims the thread.
 /// </para>
 /// <para>
+/// With Porta.Pty's <c>UseAsyncIo</c> (<see cref="PtyAsyncIo"/>, what both local spawns ask for where the kernel
+/// allows) the stream honours the token and dispose completes a parked read, so none of the above applies; the
+/// race remains for the blocking fallback and for the remote transports.
+/// </para>
+/// <para>
 /// The token is forwarded to the inner read so streams that DO honor it (remote SSH/WSL
 /// transports) cancel their underlying read promptly and free the task. On the offending
 /// local <c>FileStream(isAsync:false)</c> the inner read ignores it and stays blocked — that
