@@ -74,17 +74,15 @@
 
 <div class="fleet-lines" data-testid="dock-fleet-lines">
   <div class="title-row">
-    <span class="title">Fleet</span>
-    <button type="button" class="open" onclick={() => onOpen()} data-testid="dock-fleet-open"
-      title="Machines, bookings, agents and leases across the fleet">Open</button>
+    <button type="button" class="title" onclick={() => onOpen()} data-testid="dock-fleet-open"
+      aria-label="Open the Fleet panel" title="Open the Fleet panel: machines, bookings, agents and leases across the fleet">Fleet <span aria-hidden="true">›</span></button>
   </div>
   {#if lines.length > 0}
     <!-- Same grid template (--fleet-cols / --fleet-areas) as every .line, so a heading sits over its column. -->
     <div class="head" data-testid="dock-fleet-head" aria-hidden="true">
       <span class="col cpu" data-col="cpu">cpu</span>
       <span class="col mem" data-col="mem">mem</span>
-      <span class="col agents" data-col="agents" title="Agent slots in use of the budget">agents</span>
-      <span class="col work" data-col="work" title="Builds (B), tests (T), CI (C) and other runs (O) running; +waiting and the longest wait">work</span>
+      <span class="col work" data-col="work" title="Agent slots in use of the budget (A), builds (B), tests (T), CI (C) and other runs (O) running; +waiting and the longest wait">work</span>
       <span class="col runs" data-col="runs" title="Runs running · waiting">runs</span>
     </div>
   {/if}
@@ -130,10 +128,12 @@
               <span class="col cpu nodata" data-col="cpu"></span>
               <span class="col mem nodata" data-col="mem"></span>
             {/if}
-            <span class="col agents" data-col="agents" data-testid="dock-fleet-agents">{line.agents ? `${line.agents.used}/${line.agents.budget}` : ''}</span>
-            <span class="col work" data-col="work" data-testid="dock-fleet-work" title={workText(line.work, now)}>
-              {#each runningGroups(line.work) as [group, n] (group)}<span class="g g-{group}">{RUN_GROUP_LETTER[group]}{n}</span>{/each}
-              {#if waiting > 0}<span class="waiting" data-testid="dock-fleet-waiting">+{waiting}{#if line.work?.oldestWaitSince !== undefined}&nbsp;{ageText(line.work.oldestWaitSince, now)}{/if}</span>{/if}
+            <span class="col work" data-col="work">
+              {#if line.agents}<span class="g g-agent" title="Agent slots in use of the budget"><span aria-hidden="true">A</span><span data-testid="dock-fleet-agents">{line.agents.used}/{line.agents.budget}</span></span>{/if}
+              <span class="work-runs" data-testid="dock-fleet-work" title={workText(line.work, now)}>
+                {#each runningGroups(line.work) as [group, n] (group)}<span class="g g-{group}">{RUN_GROUP_LETTER[group]}{n}</span>{/each}
+                {#if waiting > 0}<span class="waiting" data-testid="dock-fleet-waiting">+{waiting}{#if line.work?.oldestWaitSince !== undefined}&nbsp;{ageText(line.work.oldestWaitSince, now)}{/if}</span>{/if}
+              </span>
             </span>
             <span class="col runs" data-col="runs" data-testid="dock-fleet-runs">{line.running}{#if line.waiting > 0}<span class="waiting">·{line.waiting}</span>{/if}</span>
           </button>
@@ -176,8 +176,8 @@
    */
   .fleet-lines {
     --fleet-gap: 6px;
-    --fleet-cols: 9px minmax(3em, 1fr) 67px 67px 34px 64px 28px;
-    --fleet-areas: 'mark id cpu mem agents work runs';
+    --fleet-cols: 9px minmax(3em, 1fr) 67px 67px 96px 28px;
+    --fleet-areas: 'mark id cpu mem work runs';
   }
 
   .head,
@@ -290,32 +290,27 @@
   }
   .when.waiting { color: var(--tx-warn); }
 
+  /* The title is the way in: a button styled as the heading, with a hover and a focus ring. */
   .title {
-    flex: 1;
-    min-width: 0;
+    background: none;
+    border: none;
+    border-radius: 3px;
+    padding: 0 4px;
+    margin-left: -4px;
+    font: inherit;
     font-size: 10px;
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--fg-muted);
+    cursor: pointer;
   }
+  .title:hover { color: inherit; background-color: var(--bg-hover, rgba(255, 255, 255, 0.06)); }
+  .title:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 
   .head .col {
     font-size: 9px;
     color: var(--fg-muted);
   }
-
-  .open {
-    background: none;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    color: inherit;
-    cursor: pointer;
-    font-size: 10px;
-    padding: 1px 6px;
-    opacity: 0.8;
-  }
-
-  .open:hover { opacity: 1; background-color: var(--bg-hover, rgba(255, 255, 255, 0.06)); }
 
   .lines {
     list-style: none;
@@ -356,8 +351,7 @@
   .col { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; min-width: 0; }
   .col.cpu { grid-area: cpu; }
   .col.mem { grid-area: mem; }
-  .col.agents { grid-area: agents; }
-  .col.work { grid-area: work; justify-content: flex-start; gap: 2px; overflow: hidden; }
+    .col.work { grid-area: work; justify-content: flex-start; gap: 2px; overflow: hidden; }
   .col.runs { grid-area: runs; }
   .pct {
     min-width: 28px;
@@ -365,7 +359,8 @@
     font-variant-numeric: tabular-nums;
     color: var(--fg-muted);
   }
-  .agents, .runs { font-variant-numeric: tabular-nums; }
+  .runs, .g-agent { font-variant-numeric: tabular-nums; }
+  .work-runs { display: inline-flex; gap: 2px; min-width: 0; align-items: center; }
   /* The figure leaves out unbooked load on a surface tman cannot measure: the tooltip says which. */
   .star { color: var(--tx-warn); }
   .waiting { color: var(--tx-warn); }
@@ -378,29 +373,25 @@
    * (their columns size to the figure, not to a sparkline).
    */
   @container (max-width: 399px) {
-    .head, .line { --fleet-cols: 9px minmax(3em, 1fr) 34px 34px 34px 64px 28px; }
+    .head, .line { --fleet-cols: 9px minmax(3em, 1fr) 34px 34px 96px 28px; }
     .col :global(.spark) { display: none; }
   }
   @container (max-width: 329px) {
     .head, .line {
-      --fleet-cols: 9px minmax(3em, 1fr) 34px 34px 34px 64px;
-      --fleet-areas: 'mark id cpu mem agents work';
+      --fleet-cols: 9px minmax(3em, 1fr) 34px 34px 96px;
+      --fleet-areas: 'mark id cpu mem work';
     }
     .runs { display: none; }
   }
   @container (max-width: 289px) {
     .head, .line {
-      --fleet-cols: 9px minmax(3em, 1fr) 34px 34px 34px;
-      --fleet-areas: 'mark id cpu mem agents';
+      --fleet-cols: 9px minmax(3em, 1fr) 34px 34px;
+      --fleet-areas: 'mark id cpu mem';
     }
     .work, .cost { display: none; }
   }
   @container (max-width: 239px) {
-    .head, .line {
-      --fleet-cols: 9px minmax(3em, 1fr) 34px 34px;
-      --fleet-areas: 'mark id cpu mem';
-    }
-    .agents, .repo { display: none; }
+    .repo { display: none; }
   }
 
   @media (forced-colors: active) {

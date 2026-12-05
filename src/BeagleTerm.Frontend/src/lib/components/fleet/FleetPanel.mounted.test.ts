@@ -348,12 +348,16 @@ describe('FleetDockLines (the dock\'s fleet section)', () => {
     await settle();
     const head = q('[data-testid="dock-fleet-head"]');
     const headCols = [...head.querySelectorAll<HTMLElement>('[data-col]')].map((c) => c.dataset.col);
-    expect(headCols).toEqual(['cpu', 'mem', 'agents', 'work', 'runs']);
+    expect(headCols).toEqual(['cpu', 'mem', 'work', 'runs']);
     expect(new Set(headCols).size).toBe(headCols.length);
     for (const line of host!.querySelectorAll<HTMLElement>('[data-testid="dock-fleet-host"]')) {
       expect([...line.querySelectorAll<HTMLElement>(':scope > [data-col]')].map((c) => c.dataset.col)).toEqual(headCols);
     }
     // The percentages are text in their own cell, independent of the sparkline beside them.
+    // Agent slots are a chip in the work cell, in the same style as the run-kind chips.
+    const chip = q('[data-testid="dock-fleet-host"][data-host="hub"] [data-col="work"] .g-agent');
+    expect(chip.textContent!.replace(/\s/g, '')).toBe('A3/4');
+    expect(host!.querySelector('[data-col="agents"]')).toBeNull();
     const pct = q('[data-testid="dock-fleet-host"][data-host="hub"] .cpu .pct');
     expect(pct.textContent).toBe('40%');
     expect(pct.closest('[data-testid="fleet-sparkline"]')).toBeNull();
