@@ -10,6 +10,9 @@ file listings, git status/log/diff panels and more. The objects behind them are 
 which is far more reliable than reading the rendered text. These talk to the running window
 (the GUI control socket), so they need the window open.
 
+To put your own data in the window as a live table, list or chart, publish it instead: `beaglectl widget
+publish <name> --json -` or `widget_publish` (skill `beagleterm-surfaces`).
+
     beaglectl exec 'Get-ChildItem -File | Select-Object Name, Length'   # typed objects as JSON
     beaglectl var LASTEXITCODE                  # a PowerShell variable from the window's session
     beaglectl widget <id>                       # the data behind a widget the window drew

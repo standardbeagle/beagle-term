@@ -1,0 +1,132 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+
+// Mounts the REAL component; force Svelte's client build (see file-editor.test.ts).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+const mockTryRequest = vi.hoisted(() => vi.fn());
+vi.mock('$lib/stores/rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
+// What a press would reach; not under test here.
+vi.mock('$lib/stores/process.svelte', () => ({ processStore: { sendInput: vi.fn() } }));
+vi.mock('$lib/stores/browser-open', () => ({ openPage: vi.fn() }));
+
+import { mount, unmount, tick } from 'svelte';
+import SurfaceCard from './SurfaceCard.svelte';
+import { surfaces } from '$lib/stores/surfaces.svelte';
+
+// A published widget as the daemon sends it: the typed table it rebuilt (surface.publish).
+const widget = (seq: number, rows: Array<{ id: string; status?: string; message: string }>, extra: Record<string, unknown> = {}) => ({
+  id: 'agnt.incidents', ownerProcessId: 'p1', kind: 'table', placement: 'panel', state: 'fresh', seq, published: true,
+  title: 'Incidents', emitter: { name: 'agnt' }, actions: [],
+  data: {
+    columns: [{ key: 'message', label: 'Message' }, { key: 'count', label: 'Count', align: 'right' }],
+    rows: rows.map((r, i) => ({ id: r.id, ...(r.status ? { status: r.status } : {}), cells: { message: r.message, count: i + 1 } })),
+    caption: `${rows.length} open`
+  },
+  ...extra
+});
+
+let host: HTMLElement | null = null;
+let mounted: Record<string, unknown> | null = null;
+
+beforeEach(() => {
+  surfaces.reset();
+  mockTryRequest.mockReset();
+});
+
+afterEach(() => {
+  if (mounted) unmount(mounted);
+  mounted = null;
+  host?.remove();
+  host = null;
+});
+
+/** Mounts a card that follows the store's copy, the way SurfaceStrip draws it. */
+async function render(raw: Record<string, unknown>): Promise<{ el: HTMLElement; update: (next: Record<string, unknown>) => Promise<void> }> {
+  surfaces.changed({ sessionId: 'sm1', surface: raw });
+  const props = $state({ surface: surfaces.get('sm1', 'p1', raw.id as string)! });
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  mounted = mount(SurfaceCard, { target: host, props });
+  await tick();
+  return {
+    el: host,
+    async update(next) {
+      surfaces.changed({ sessionId: 'sm1', surface: next });
+      props.surface = surfaces.get('sm1', 'p1', next.id as string)!;
+      await tick();
+    }
+  };
+}
+
+describe('SurfaceCard: a published widget', () => {
+  it('draws the typed rows with their status, the column alignment and the caption', async () => {
+    const { el } = await render(widget(1, [{ id: 'a', status: 'error', message: 'TypeError' }, { id: 'b', message: 'ok now' }]));
+
+    const rows = el.querySelectorAll('tbody tr');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].getAttribute('data-status')).toBe('error');
+    expect(rows[0].getAttribute('data-row-id')).toBe('a');
+    expect(rows[0].querySelector('.status-dot')?.getAttribute('aria-label')).toBe('error');
+    expect(rows[1].hasAttribute('data-status')).toBe(false);
+    expect(rows[1].querySelector('.status-dot')).toBeNull();
+    expect([...rows[0].querySelectorAll('td')].map((td) => td.textContent?.trim())).toEqual(['TypeError', '1']);
+    expect((el.querySelectorAll('th')[1] as HTMLElement).style.textAlign).toBe('right');
+    expect(el.querySelector('.caption')?.textContent).toBe('2 open');
+  });
+
+  it('replaces in place on a republish: the same rows keep their elements, nothing is torn down', async () => {
+    const { el, update } = await render(widget(1, [{ id: 'a', message: 'first' }, { id: 'b', message: 'second' }]));
+    const card = el.querySelector('section.surface');
+    const rowB = el.querySelector('tr[data-row-id="b"]');
+
+    await update(widget(2, [{ id: 'b', status: 'warn', message: 'second, again' }, { id: 'c', message: 'third' }]));
+
+    expect(el.querySelector('section.surface')).toBe(card);
+    expect(el.querySelector('tr[data-row-id="b"]')).toBe(rowB);
+    expect(rowB?.getAttribute('data-status')).toBe('warn');
+    expect(rowB?.textContent).toContain('second, again');
+    expect(el.querySelector('tr[data-row-id="a"]')).toBeNull();
+    expect([...el.querySelectorAll('tbody tr')].map((r) => r.getAttribute('data-row-id'))).toEqual(['b', 'c']);
+  });
+
+  it('ignores a late frame older than what it shows', async () => {
+    const { el, update } = await render(widget(5, [{ id: 'a', message: 'newest' }]));
+    await update(widget(4, [{ id: 'a', message: 'stale' }]));
+    expect(el.querySelector('tbody')?.textContent).toContain('newest');
+  });
+
+  it('shows an ended widget as ended, with no actions', async () => {
+    const { el } = await render(widget(1, [{ id: 'a', message: 'x' }], {
+      state: 'closed', actions: []
+    }));
+    expect(el.querySelector('.badge')?.textContent).toBe('ended');
+    expect(el.querySelector('.actions')).toBeNull();
+  });
+
+  it('draws a published list with its item status', async () => {
+    const { el } = await render({
+      id: 'agnt.procs', ownerProcessId: 'p1', kind: 'list', placement: 'panel', state: 'fresh', seq: 1, published: true,
+      actions: [], data: { items: [{ id: 'dev', label: 'dev', detail: ':5173', badge: 'up', status: 'ok' }] }
+    });
+    const li = el.querySelector('.items li');
+    expect(li?.getAttribute('data-status')).toBe('ok');
+    expect(li?.querySelector('.status-dot')).not.toBeNull();
+    expect(li?.textContent).toContain(':5173');
+  });
+
+  it('still draws an ordinary table of plain record rows', async () => {
+    const { el } = await render({
+      id: 't', ownerProcessId: 'p1', kind: 'table', placement: 'panel', state: 'fresh', seq: 1, actions: [],
+      data: { rows: [{ name: 'a', size: 1 }] }
+    });
+    expect([...el.querySelectorAll('th')].map((th) => th.textContent)).toEqual(['name', 'size']);
+    expect(el.querySelector('tbody td')?.textContent?.trim()).toBe('a');
+  });
+});

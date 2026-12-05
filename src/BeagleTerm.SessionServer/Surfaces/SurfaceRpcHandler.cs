@@ -116,6 +116,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         Store.Removed = (owner, id, reason) => Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
         Archive.Evicted = (ids, reason) => Broadcast("surface.archiveRemoved", new { archiveIds = ids, reason });
         Register("surface.post", HandlePost);
+        Register("surface.publish", HandlePublish);
         Register("surface.update", HandleUpdate);
         Register("surface.close", HandleClose);
         Register("surface.list", HandleList);
@@ -271,6 +272,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         review = r.Review is { } v
             ? new { state = v.State, since = v.Since.ToString("O"), cwd = v.Cwd, repo = v.Repo }
             : null,
+        published = r.Published,
     };
 
     private static object EventWire(SurfaceEvent e) => new
@@ -387,6 +389,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         SurfaceStore.PutResult.TooLarge => new("Surface is too large", new
         {
             reason = "too-large", maxBytes = SurfaceStore.MaxPayloadBytes, maxFrameBytes = SurfaceStore.MaxFrameBytes,
+            maxPublishedBytes = SurfaceStore.MaxPublishedBytes,
         }),
         SurfaceStore.PutResult.TooMany => new("Too many surfaces for this process",
             new { reason = "too-many", max = SurfaceStore.MaxPerOwner }),
@@ -413,6 +416,11 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     private static Task NoSurfaceAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
         RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
 
+    /// <summary>A published widget changes only by being published again, so its document stays the validated one.</summary>
+    private static Task PublishedAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        RefuseAsync(client, request, new("That id is a published widget: publish it again to change it",
+            new { reason = "published" }), ct);
+
     private static Task WindowOnlyAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
         RefuseAsync(client, request, new("Only the user's window can do that", new { reason = "window-only" }), ct);
 
@@ -435,6 +443,11 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, new("That id is reserved", new { reason = "bad-id" }), ct);
             return;
         }
+        if (Store.Get(owner.Id, request.GetStringParam("id") ?? "") is { Published: true })
+        {
+            await PublishedAsync(client, request, ct);
+            return;
+        }
         var outcome = Build(owner, carrier, request.GetStringParam("id"), request.GetStringParam("kind"),
             request.GetStringParam("title"), request.GetStringParam("placement"), request.GetParam("data"),
             request.GetParam("actions"), request.GetStringParam("state"), Store.Get(owner.Id, request.GetStringParam("id") ?? ""));
@@ -454,6 +467,63 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
+    /// <c>surface.publish {as?, name, document, carrier?}</c>: a published widget (<see cref="PublishedWidget"/>).
+    /// The owner is the process the caller's token proves, exactly as for <c>surface.post</c>; the name is
+    /// the surface id, so publishing the same name again replaces it in place (its <c>seq</c> rises and the
+    /// window redraws the same card). The document is validated and rebuilt here; the window only renders
+    /// it. Removing one is <c>surface.close {id: name}</c>, by its owner, the user, or anyone once the
+    /// owner has gone. A name already used by an ordinary surface of the same owner is refused, and an
+    /// ordinary post or update cannot overwrite a published one.
+    /// </summary>
+    private async Task HandlePublish(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await OwnerAsync(client, request, ct) is not { } owner) return;
+        var carrier = request.GetStringParam("carrier") ?? "rpc";
+        if (!RpcCarriers.Contains(carrier))
+        {
+            await RefuseAsync(client, request, new("Unknown carrier", new { reason = "bad-carrier" }), ct);
+            return;
+        }
+        var name = request.GetStringParam("name");
+        if (!IsCleanId(name) || name!.StartsWith(UserConsent.IdPrefix, StringComparison.Ordinal) || IsDaemonQuestionId(name))
+        {
+            await RefuseAsync(client, request, new("'name' must be 1-64 letters, digits, '-', '_', '.' or ':'",
+                new { reason = "bad-id" }), ct);
+            return;
+        }
+        var prior = Store.Get(owner.Id, name);
+        if (prior is { Published: false })
+        {
+            await RefuseAsync(client, request, new("That name is one of your surfaces, not a published widget",
+                new { reason = "name-taken" }), ct);
+            return;
+        }
+        var doc = PublishedWidget.Sanitize(request.GetParam("document"));
+        if (doc.Error is { } docError)
+        {
+            await RefuseAsync(client, request, new(docError, new { reason = "bad-document" }), ct);
+            return;
+        }
+        // A republish may change the kind (a table that becomes a chart): the same card redraws as it.
+        if (prior is not null && prior.Kind != doc.Kind) prior = null;
+        var outcome = Build(owner, carrier, name, doc.Kind, doc.Title, "panel", doc.Data, doc.Actions,
+            request.GetStringParam("state"), prior);
+        if (outcome.Refusal is { } bad)
+        {
+            await RefuseAsync(client, request, bad, ct);
+            return;
+        }
+        var (put, stored) = Store.PutAndGet(outcome.Record! with { Published = true });
+        if (PutRefusal(put) is { } refusal)
+        {
+            await RefuseAsync(client, request, refusal, ct);
+            return;
+        }
+        ServerLog.Log($"surface.publish: {owner.Id}/{stored.Id} kind={stored.Kind} bytes={stored.Bytes}");
+        await client.ReplyAsync(request, new { surface = Wire(stored) }, ct);
+    }
+
+    /// <summary>
     /// A partial update from the emitter: any of title, data, actions, state, placement. The kind
     /// cannot change; post a new id for that.
     /// </summary>
@@ -464,6 +534,11 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         if (!IsCleanId(id) || Store.Get(owner.Id, id!) is not { } prior || UserConsent.IsConsent(prior))
         {
             await NoSurfaceAsync(client, request, ct);
+            return;
+        }
+        if (prior.Published)
+        {
+            await PublishedAsync(client, request, ct);
             return;
         }
         var outcome = Build(owner, prior.Carrier, id, prior.Kind,
