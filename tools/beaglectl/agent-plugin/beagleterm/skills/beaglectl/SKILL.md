@@ -9,6 +9,16 @@ beaglectl talks to the BeagleTerm session server, so it works with the window cl
 you can reach. Every command takes `--host wsl://[Distro]` or `--host ssh://[user@]host[:port]` (or BEAGLE_HOST).
 Output is JSON unless a command says otherwise; the exit status carries the outcome.
 
+## What works here
+
+    beaglectl capabilities --json   # versions, verbs, features; whether the session server and window are reachable
+
+Prints `{"version", "verbs", "mcpTools", "daemon": {"reachable", "version", "instanceId", "instance", "pid",
+"methods", "features", "error"}, "window": {"reachable"}, "features": {"term.watch": true, "msg.send.whenReady": true,
+"open.panel.json": true, "browser.navigate": true, "term.readonly": true, "events.watch": true}}`. The session server answers from its own
+dispatch table, so a feature is true only where it works; exit 0 even when `daemon.reachable` is false. MCP:
+`beagleterm_capabilities`.
+
 ## Find a terminal
 
     beaglectl term list                 # every live terminal and its state
@@ -78,7 +88,7 @@ bar show it: `beaglectl activity report --state needs-input|working|idle` (uses 
 
 exposes the same verbs as tools (terminal_list, terminal_read, terminal_send, terminal_key,
 terminal_wait, terminal_kill, run_command, operation_*, process_list, message_send,
-message_read, message_ack, events_watch, events_emit, notice_post, notice_list) plus PowerShell objects as JSON, and one `ui` tool for the window's
+message_read, message_ack, events_watch, events_emit, notice_post, notice_list, beagleterm_capabilities) plus PowerShell objects as JSON, and one `ui` tool for the window's
 editors, viewers, panels, chats, dock and browser panels (`ui {domain: "help"}` lists its verbs).
 
 ## More
@@ -87,7 +97,8 @@ Inside BeagleTerm, also:
 
 - `beaglectl open <url>` opens a page from any host (a remote localhost is forwarded) where the
   user's "Open web pages in" setting says: their system browser by default, or a BeagleTerm browser
-  panel. `--system` / `--panel` pick one explicitly; `beaglectl browser …` drives a panel.
+  panel. `--system` / `--panel` pick one explicitly; `--panel` prints the panel's id and the URL it
+  really loaded as JSON; `beaglectl browser …` drives a panel.
 - `beaglectl editor open <file> --line N` opens a file of this host in an editor in the window, from
   any host; `editor read|write|save`, `viewer`, `panel` (git views), `chat`, `overlay` and `dock`
   drive the rest of what the window shows beside you.

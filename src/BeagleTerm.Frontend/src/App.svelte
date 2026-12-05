@@ -10,7 +10,7 @@
   import '$lib/stores/process-messages.svelte';
   import { createProcessAttention } from '$lib/stores/process-attention';
   import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
-  import { createBrowserOpen, installWindowOpenGuard, type EnsuredPort, type UrlRequestedPayload } from '$lib/stores/browser-open';
+  import { createBrowserOpen, installWindowOpenGuard, reachUrl, type EnsuredPort, type UrlRequestedPayload } from '$lib/stores/browser-open';
   import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
   import { request, tryRequest } from '$lib/stores/rpc';
   import OverlayStack from '$lib/components/OverlayStack.svelte';
@@ -617,6 +617,15 @@
       notify: (title, body, severity) => notificationStore.showToast(title, body, severity)
     });
     browserOpen.start();
+    // A terminal's `beaglectl open --panel` / `browser open|navigate` (window.call, its caller proven by
+    // token): the panel goes on that terminal's desktop and loads the port this machine can reach,
+    // forwarded exactly as a $BROWSER open is (reachUrl).
+    const ensureBrowserPort = (sessionManagerId: string, remotePort: number) =>
+      request<EnsuredPort>('forward:ensure', { sessionManagerId, remotePort }, { timeoutMs: 30_000 });
+    const unwireBrowserPlacement = browserPanelStore.setCallerPlacement({
+      desktopOf: (processId) => desktopStore.locateDaemonProcess(processId)?.desktopId,
+      reach: (url, processId) => reachUrl(url, desktopStore.sessionManagerOfSource(processId), ensureBrowserPort)
+    });
     // Every HTML link in the window: click, modifiers, middle click, right click, Menu key.
     const uninstallLinks = installLinkHandling(document);
     // And every window.open: a library's own link handling is routed the same way.
@@ -745,6 +754,7 @@
       uninstallFocusOwner();
       terminalAttention.stop();
       browserOpen.stop();
+      unwireBrowserPlacement();
       uninstallLinks();
       uninstallOpenGuard();
       unsubs.forEach((u) => u());

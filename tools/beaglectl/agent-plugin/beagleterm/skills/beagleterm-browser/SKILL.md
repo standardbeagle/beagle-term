@@ -22,6 +22,22 @@ to the user's browser.
 On a WSL or SSH host a `localhost` address is forwarded to the user's machine first, so a dev
 server you just started on the remote host opens on their screen. Only `http` and `https`.
 
+`--panel` opens the panel on your terminal's desktop and prints one JSON line about it:
+
+    {"target":"panel","panelId":"browser-…","url":"http://localhost:61000/","originalUrl":"http://localhost:5173/",
+     "reused":false,"forwarded":true,"desktopId":"…","title":"","notes":["Port 5173 on the host is forwarded to local port 61000."]}
+
+`url` is what the panel actually loaded: on an SSH host whose port landed on another local port it
+differs from `originalUrl`, so show the user `url`. A panel on that desktop already showing the same
+site (same origin) takes the page and reloads (`"reused":true`) instead of stacking a second one;
+`--new` always opens another. `--json` prints a result for the other targets too
+(`{"target":"system","originalUrl":"…","delivered":1}`). When a dev server restarts on a new port,
+point the panel you already have at it by id, forwarded the same way and answered with the same fields:
+
+    beaglectl browser navigate --panel <panelId> http://localhost:5174/
+
+`beaglectl open --help` lists all of this.
+
 Linux-host terminals get `BROWSER` pointing at beaglectl, so `xdg-open`, a dev server's `--open`,
 Python's `webbrowser` and CLI login flows already land where the user's setting says;
 `beaglectl <url>` is the same as `beaglectl open <url>`. Do not tell the user to copy a URL from a remote host by hand.
@@ -33,6 +49,7 @@ session server to the window, so they work from a WSL or SSH terminal too. Each 
 newest panel unless you add `--panel <id>`.
 
     beaglectl browser open https://example.com    # always a panel, whatever the setting; returns its id
+    beaglectl browser open <url> --reuse          # load it in a panel already showing that site, if any
     beaglectl browser list
     beaglectl browser snapshot                    # interactive elements, each with a ref
     beaglectl browser click <ref>
@@ -46,6 +63,7 @@ newest panel unless you add `--panel <id>`.
     beaglectl browser network --limit 20
     beaglectl browser scroll --to bottom
     beaglectl browser navigate <url> | back | forward | reload | info | close
+    beaglectl browser navigate --panel <id> <url> # point that panel at a new address (a restarted dev server)
 
 Take a fresh `snapshot` after the page changes; refs from an old one go stale. Prefer refs to CSS
 selectors.

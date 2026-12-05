@@ -16,6 +16,7 @@
   import SurfaceChart from './SurfaceChart.svelte';
   import SurfaceFrame from './SurfaceFrame.svelte';
   import { nativeAppFor, type SurfaceAppComponent } from './surface-apps';
+  import { readRows, ROW_STATUSES, type RowStatus } from './surface-table';
 
   interface Props {
     surface: Surface;
@@ -86,17 +87,19 @@
   const html = $derived(markdownRenderer.renderSurface && md ? markdownRenderer.renderSurface(md) : null);
   const firstLine = $derived(md.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '') ?? '');
 
-  type Row = Record<string, unknown>;
-  type Column = { key: string; label: string };
-  const rows = $derived<Row[]>(Array.isArray(surface.data.rows) ? (surface.data.rows as Row[]).slice(0, 500) : []);
+  // A table row is either a plain record of cells, or — what a published widget always sends — the
+  // typed form {id?, status?, cells}. `tableRows` reads both into one shape.
+  type Column = { key: string; label: string; align?: 'left' | 'right' | 'center' };
+  const tableRows = $derived(readRows(surface.data.rows));
   const columns = $derived<Column[]>(
     Array.isArray(surface.data.columns)
       ? (surface.data.columns as Array<Column | string>).map((c) => (typeof c === 'string' ? { key: c, label: c } : c))
-      : rows.length ? Object.keys(rows[0]).map((k) => ({ key: k, label: k })) : []
+      : tableRows.length ? Object.keys(tableRows[0].cells).map((k) => ({ key: k, label: k })) : []
   );
 
-  type Item = { id?: string; label?: string; detail?: string; badge?: string };
+  type Item = { id?: string; label?: string; detail?: string; badge?: string; status?: string };
   const items = $derived<Item[]>(Array.isArray(surface.data.items) ? (surface.data.items as Item[]).slice(0, 500) : []);
+  const caption = $derived(typeof surface.data.caption === 'string' ? surface.data.caption : '');
 
   type Field = { name: string; label?: string; type?: string; options?: string[]; value?: unknown };
   const fields = $derived<Field[]>(
@@ -117,6 +120,14 @@
     const max = Number(surface.data.max ?? 100) || 100;
     return Number.isFinite(value) ? Math.max(0, Math.min(1, value / max)) : 0;
   });
+
+  /**
+   * A row's status, when it names one the window colours. Anything else draws as no status: the daemon
+   * refuses an unknown one for a published widget, and an ordinary table never had one.
+   */
+  function statusOf(v: unknown): RowStatus | null {
+    return typeof v === 'string' && (ROW_STATUSES as readonly string[]).includes(v) ? (v as RowStatus) : null;
+  }
 
   function cell(v: unknown): string {
     if (v === null || v === undefined) return '';
@@ -187,24 +198,35 @@
       {#if surface.kind === 'table'}
         <div class="table-wrap">
           <table>
-            <thead><tr>{#each columns as c (c.key)}<th>{c.label}</th>{/each}</tr></thead>
+            <thead><tr>{#each columns as c (c.key)}<th style:text-align={c.align}>{c.label}</th>{/each}</tr></thead>
             <tbody>
-              {#each rows as row, i (i)}
-                <tr>{#each columns as c (c.key)}<td>{cell(row[c.key])}</td>{/each}</tr>
+              <!-- Keyed by the row's own id when it has one: a republish moves and updates rows in place. -->
+              {#each tableRows as row (row.key)}
+                <tr data-status={row.status} data-row-id={row.id}>
+                  {#each columns as c, ci (c.key)}
+                    <td style:text-align={c.align}>
+                      {#if ci === 0 && row.status}<span class="status-dot" role="img" title={row.status} aria-label={row.status}></span>{/if}
+                      {cell(row.cells[c.key])}
+                    </td>
+                  {/each}
+                </tr>
               {/each}
             </tbody>
           </table>
         </div>
+        {#if caption}<div class="detail caption">{caption}</div>{/if}
       {:else if surface.kind === 'list'}
         <ul class="items">
           {#each items as item, i (item.id ?? i)}
-            <li>
+            <li data-status={statusOf(item.status)}>
+              {#if statusOf(item.status)}<span class="status-dot" role="img" title={item.status} aria-label={item.status}></span>{/if}
               <span class="label">{item.label ?? item.id}</span>
               {#if item.badge}<span class="badge">{item.badge}</span>{/if}
               {#if item.detail}<span class="detail">{item.detail}</span>{/if}
             </li>
           {/each}
         </ul>
+        {#if caption}<div class="detail caption">{caption}</div>{/if}
       {:else if surface.kind === 'progress'}
         <div class="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100}
           aria-valuenow={Math.round(progress * 100)}>
@@ -234,6 +256,7 @@
         </form>
       {:else if surface.kind === 'chart'}
         <SurfaceChart data={surface.data} />
+        {#if caption}<div class="detail caption">{caption}</div>{/if}
       {:else if surface.kind === 'frame'}
         {#if askedQuestions.length}
           <ol class="asked">
@@ -425,6 +448,38 @@
   th {
     color: var(--fg-muted);
     font-weight: 600;
+  }
+  /* A row or item's status (a published widget's rows): a dot in its first cell, and a tint for errors. */
+  .status-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 6px;
+    border-radius: 50%;
+    vertical-align: middle;
+    background: var(--fg-muted);
+  }
+  [data-status='ok'] .status-dot {
+    background: var(--accent-green);
+  }
+  [data-status='info'] .status-dot {
+    background: var(--accent-blue);
+  }
+  [data-status='warn'] .status-dot {
+    background: var(--accent-yellow);
+  }
+  [data-status='error'] .status-dot {
+    background: var(--accent-red);
+  }
+  tr[data-status='error'] td {
+    color: var(--accent-red);
+  }
+  tr[data-status='muted'] td,
+  li[data-status='muted'] {
+    color: var(--fg-muted);
+  }
+  .caption {
+    padding-top: 2px;
   }
   .items {
     margin: 0;

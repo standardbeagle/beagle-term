@@ -108,10 +108,15 @@ internal sealed class WindowHub : IDisposable
         tcs.TrySetResult(payload.Clone());
     }
 
-    /// <summary>One browser-panel command; the page's whole <c>browser:result</c>.</summary>
+    /// <summary>
+    /// One browser-panel command; the page's whole <c>browser:result</c>. <paramref name="callerProcessId"/>
+    /// is the daemon process the request's token proved (null from the control socket): the page opens
+    /// a panel on that terminal's desktop and forwards a localhost port of its host first, exactly as it
+    /// does for <c>process:urlRequested</c>.
+    /// </summary>
     internal Task<JsonElement> BrowserCommandAsync(string cmd, string? panelId, JsonElement? args, TimeSpan timeout,
-        CancellationToken ct) =>
-        RoundTripAsync("browser:command", correlationId => new { correlationId, panelId, cmd, args }, timeout, ct);
+        CancellationToken ct, string? callerProcessId = null) =>
+        RoundTripAsync("browser:command", correlationId => new { correlationId, panelId, cmd, args, callerProcessId }, timeout, ct);
 
     internal static TimeSpan Bound(TimeSpan? timeout) =>
         timeout is { } t && t > TimeSpan.Zero ? (t > MaxTimeout ? MaxTimeout : t) : DefaultTimeout;
@@ -132,7 +137,7 @@ internal sealed class WindowHub : IDisposable
             {
                 var panelId = args is { ValueKind: JsonValueKind.Object } a && a.TryGetProperty("panelId", out var p)
                     && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
-                var page = await BrowserCommandAsync(cmd, panelId, args, budget, ct).ConfigureAwait(false);
+                var page = await BrowserCommandAsync(cmd, panelId, args, budget, ct, callerProcessId).ConfigureAwait(false);
                 if (IsOk(page)) return new Answer(true, ResultOf(page), null, null);
                 // The page's own message, scrubbed to a detail; never a message of its own.
                 var error = page.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;

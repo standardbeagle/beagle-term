@@ -314,16 +314,7 @@ func askpassMode(argv []string, getenv func(string) string) bool {
 	if getenv(askpassSecretVar) == "" {
 		return false
 	}
-	return len(argv) < 2 || !knownCommands[argv[1]]
-}
-
-var knownCommands = map[string]bool{
-	"open": true, "exec": true, "var": true, "list": true, "status": true, "widget": true, "report": true,
-	"send": true, "wait": true, "hooks": true, "skill": true, "plugin": true, "agents": true,
-	"activity": true, "op": true, "check": true, "templates": true, "template": true, "term": true, "browser": true, "mcp": true, "tmux": true, "msg": true, "events": true, "tag": true,
-	"secret": true, "paths": true, "surface": true, "docs": true, "top": true, "interview": true, "desktop": true, "fleet": true, "version": true,
-	"editor": true, "viewer": true, "panel": true, "chat": true, "overlay": true, "dock": true, "window": true, "screenshot": true, "http": true,
-	"help": true, "--help": true, "-h": true, "notice": true, "project": true,
+	return len(argv) < 2 || findCommand(argv[1]) == nil
 }
 
 func cmdAskpass(args []string) int {

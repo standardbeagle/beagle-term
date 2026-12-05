@@ -67,6 +67,9 @@ internal sealed class BrowserWatchRpcHandler : RpcHandlerBase
     {
         _windows = windows;
         Register("browser.watch", HandleWatch);
+        // The opt-in a client cannot learn from the method's name: `bodies: true` adds headers and text
+        // bodies, credential headers and keys still redacted (BrowserTelemetry.Sanitize).
+        Feature("browser.watch.bodies");
         Register("browser.unwatch", HandleUnwatch);
         Register("browser.telemetry", HandleTelemetry);
     }

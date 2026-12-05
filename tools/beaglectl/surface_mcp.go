@@ -65,7 +65,12 @@ var defaultAskActions = []any{
 	map[string]any{"id": "reject", "label": "Request changes", "key": "r"},
 }
 
+// surfaceMCPTools is every surface tool, the published-widget ones (widget_mcp.go) included.
 func surfaceMCPTools() []mcpTool {
+	return append(postedSurfaceMCPTools(), widgetMCPTools()...)
+}
+
+func postedSurfaceMCPTools() []mcpTool {
 	asProp := str("Your own address (%N or processId). Only when not running inside a BeagleTerm terminal.")
 	actionsProp := map[string]any{
 		"type": "array",

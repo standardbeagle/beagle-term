@@ -1,6 +1,6 @@
 ---
 name: beagleterm-surfaces
-description: Show the user something richer than terminal text beside your BeagleTerm terminal - a pinned progress note, a plan to approve, a table, a chart, a form, or a full HTML page - and get their answer back, with the note_pin, surface_post, surface_update, surface_close, surface_ask and surface_wait_event MCP tools or beaglectl surface; and the ready-made apps beaglectl docs (review a plan, verdict written back) and beaglectl top (terminals' CPU, memory, project, branch, ports). Use when asking for approval or a choice, showing results as a table or chart, keeping a status note visible, getting a plan reviewed, or checking what dev processes and servers are running.
+description: Show the user something richer than terminal text beside your BeagleTerm terminal - a pinned progress note, a plan to approve, a table, a chart, a form, or a full HTML page - and get their answer back, with the note_pin, surface_post, surface_update, surface_close, surface_ask and surface_wait_event MCP tools or beaglectl surface; publish a live table, list or chart a tool keeps up to date (widget_publish, widget_remove, beaglectl widget publish); and the ready-made apps beaglectl docs (review a plan, verdict written back) and beaglectl top (terminals' CPU, memory, project, branch, ports). Use when asking for approval or a choice, showing results as a table or chart, keeping a status note visible, getting a plan reviewed, or checking what dev processes and servers are running.
 ---
 
 # Surfaces
@@ -64,6 +64,35 @@ above your output), `pinned`, `overlay` or `inline`. The `data` shape depends on
 
 `surface_update {id, data?, title?, state?: fresh or stale, actions?}` changes only what you pass. Mark
 results `stale` while you recompute rather than deleting them.
+
+## Publish a live widget (a tool's table, kept up to date)
+
+A published widget is a named table, list or chart your program republishes whenever its data
+changes: a dev tool's incidents, proxies or processes. Unlike `surface_post`, the document is typed
+and checked by BeagleTerm (unknown fields dropped, text cut to length, cells only strings, numbers,
+booleans or null), a refusal says exactly what was wrong, and when your program exits the widget
+stays, marked ended, until the user dismisses it (at most 64 kept, for a day). It is yours: another
+terminal publishing the same name gets its own widget, never yours.
+
+    beaglectl widget publish agnt.incidents --json - < incidents.json
+    beaglectl widget publish agnt.procs --file procs.json
+    beaglectl widget remove agnt.incidents
+    beaglectl widget list          # every published widget on this host (JSON)
+
+    widget_publish {name: "agnt.incidents", document: {kind: "table", title: "Incidents", caption: "2 open",
+      columns: [{key: "time", label: "Time"}, {key: "msg", label: "Message"}],
+      rows: [{id: "inc-1", status: "error", cells: {time: "12:01", msg: "TypeError: x is undefined"}}]}}
+
+| kind | document |
+|---|---|
+| table | `{columns: [{key, label?, align?}], rows: [{id?, status?, cells: {key: value}}]}`, 24 columns, 500 rows |
+| list | `{items: [{id?, label, detail?, badge?, status?}]}`, 500 items |
+| chart | `{type: line or area or bar, x?: {label}, y?: {label}, series: [{name, points: [[x, y], ...]}]}`, 12 series x 2000 points |
+
+Every kind takes `title`, `caption` and `actions` (as below). `status` is `ok`, `info`, `warn`,
+`error` or `muted`; give rows an `id` so a republish updates them in place. A document is capped at
+256 KiB. Publish the same name again to update it, no faster than a few times a second; publish only
+when the data changed.
 
 ## Actions
 

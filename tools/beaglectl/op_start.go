@@ -142,19 +142,13 @@ func startSpawn(client *Client, spec spawnSpec) (opID, processID string, err err
 	if len(command) == 0 && spec.template == "" {
 		return "", "", fmt.Errorf("nothing to run")
 	}
-	conn, err := client.Call("sm.connect", map[string]any{"connectionKind": "local", "sessionKey": cliSessionKey})
+	sessionManagerID, err := cliSessionManager(client)
 	if err != nil {
 		return "", "", err
 	}
-	var connected struct {
-		SessionManagerID string `json:"sessionManagerId"`
-	}
-	if err := json.Unmarshal(conn, &connected); err != nil || connected.SessionManagerID == "" {
-		return "", "", fmt.Errorf("the daemon did not return a session manager")
-	}
 
 	params := map[string]any{
-		"sessionManagerId": connected.SessionManagerID,
+		"sessionManagerId": sessionManagerID,
 		"cols":             120,
 		"rows":             40,
 		// No job-control parent: under one, a stop of the command is honoured and waits for a resume

@@ -62,12 +62,8 @@ func TestWindowVerbTable_IsConsistent(t *testing.T) {
 
 // Every window domain is a command main.go dispatches.
 func TestWindowDomains_AreCommands(t *testing.T) {
-	src, err := os.ReadFile("main.go")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, d := range windowDomains {
-		if !strings.Contains(string(src), `case "`+d+`"`) {
+		if findCommand(d) == nil {
 			t.Errorf("main.go does not dispatch %q", d)
 		}
 	}

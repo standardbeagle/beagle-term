@@ -23,7 +23,7 @@ public sealed class EventSchemaTests
         return JsonDocument.Parse(File.ReadAllText(Path.Combine(dir!.FullName, "tests", "fixtures", "event-schema.v1.json"))).RootElement;
     }
 
-    private static JsonElement OnTheWire(BeagleEvent e) =>
+    internal static JsonElement OnTheWire(BeagleEvent e) =>
         JsonDocument.Parse(JsonRpcProtocol.SerializeValue(e.Wire())).RootElement.Clone();
 
     // ---- the subset validator ---------------------------------------------------------------
@@ -82,7 +82,8 @@ public sealed class EventSchemaTests
         _ => throw new InvalidOperationException("the fixture uses a type the validator does not know: " + type),
     };
 
-    private static List<string> ErrorsOf(JsonElement e)
+    /// <summary>The schema's complaints about one wire event; other suites hold their producers to it too.</summary>
+    internal static List<string> ErrorsOf(JsonElement e)
     {
         var schema = Schema();
         var errors = new List<string>();

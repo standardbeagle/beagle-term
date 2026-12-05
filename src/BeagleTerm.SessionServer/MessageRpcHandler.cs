@@ -59,6 +59,8 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         _processes.MailboxActivity = (process, verdict) => Ping.Observe(PeerOf(process), verdict);
         Register("msg.directory", HandleDirectory);
         Register("msg.send", HandleSend);
+        // A typed message held until the target is ready (TerminalInputWriter.InputPolicy.ReadyWait).
+        Feature("msg.send.whenReady");
         Register("msg.recv", HandleRecv);
         Register("msg.ack", HandleAck);
         Register("msg.signal", HandleSignal);
@@ -449,6 +451,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         return o.Reason switch
         {
             InputOutcome.NoTerminal => new(peer.Address, peer.Id, false, mode, "no-terminal"),
+            InputOutcome.ReadOnly => new(peer.Address, peer.Id, false, mode, InputOutcome.ReadOnly),
             InputOutcome.Busy => new(peer.Address, peer.Id, false, mode, "busy", o.State, WaitedForDraftMs: waitedMs),
             InputOutcome.Held => new(peer.Address, peer.Id, false, mode, "held", o.State, o.HolderClientId),
             InputOutcome.UserHeld or "user-declined" or "user-no-answer" => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),

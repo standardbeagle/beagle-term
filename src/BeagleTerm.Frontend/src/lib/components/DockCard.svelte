@@ -30,6 +30,7 @@
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { isInterview } from '$lib/stores/interview-popup.svelte';
   import InterviewChip from './surfaces/interview/InterviewChip.svelte';
+  import ActivityBadges from './ActivityBadges.svelte';
 
   interface Props {
     process: DesktopProcess;
@@ -140,6 +141,14 @@
   /** The tab's builds/tests/lints in one line (`build ✓ · test 2✗`), from the daemon's checks. */
   const checksSummary = $derived(checksStore.summaryFor([process.sessionManagerId], [process.daemonProcessId]));
   const progress = $derived(daemonActivity?.progress);
+  /** The program's own status badges (`key=value`), pressable when they carry an action. Not attention. */
+  const badges = $derived(
+    (daemonActivity?.badges ?? []).map((b) => ({
+      ...b,
+      processId: process.daemonProcessId ?? process.id,
+      sessionManagerId: process.sessionManagerId
+    }))
+  );
   const progressState = $derived(daemonActivity?.progressState);
 
   /**
@@ -312,6 +321,9 @@
       {/if}
       {#if checksSummary}
         <span class="dock-detail checks" data-testid="dock-checks" title="Builds, tests and lints in this tab">{checksSummary}</span>
+      {/if}
+      {#if badges.length > 0 && process.state !== 'exited'}
+        <ActivityBadges {badges} />
       {/if}
     </span>
 

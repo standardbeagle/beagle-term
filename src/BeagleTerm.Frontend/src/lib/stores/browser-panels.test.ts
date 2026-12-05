@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const { handlers, mockSend, mockRequest } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
@@ -286,5 +286,95 @@ describe('browser panel telemetry (browser watch)', () => {
       { panelId: b.id, events: [{ type: 'closed', reason: 'desktop-closed' }], dropped: 0 }
     ]);
     expect(telemetry().some((t) => t.panelId === c.id)).toBe(false);
+  });
+});
+
+describe('browser commands from a terminal (window.call with a proven caller)', () => {
+  let stopPlacement: () => void = () => {};
+  const reach = vi.fn();
+
+  beforeEach(() => {
+    browserPanelStore.start(() => active);
+    reach.mockReset();
+    // The caller's host forwards its port 5173 to local port 61000, as an SSH host would.
+    reach.mockImplementation(async (url: string) => {
+      const u = new URL(url);
+      if (u.port !== '5173') return { url, forwarded: false, notes: [] };
+      u.port = '61000';
+      return { url: u.toString(), forwarded: true, notes: ['Port 5173 on the host is forwarded to local port 61000.'] };
+    });
+    stopPlacement = browserPanelStore.setCallerPlacement({
+      desktopOf: (pid) => (pid === 'proc-on-d2' ? D2 : undefined),
+      reach: (url) => reach(url)
+    });
+  });
+
+  afterEach(() => stopPlacement());
+
+  it('opens beside the caller, loads the forwarded address, and says what it loaded and what was asked', async () => {
+    emit('browser:command', {
+      correlationId: 'o1', cmd: 'open', callerProcessId: 'proc-on-d2', args: { url: 'http://localhost:5173/app' }
+    });
+    await settle();
+    const r = lastResult();
+    expect(r).toMatchObject({ correlationId: 'o1', ok: true });
+    const panel = browserPanelStore.panelsFor(D2)[0];
+    expect(r.result).toEqual({
+      id: panel.id, panelId: panel.id, title: '', desktopId: D2,
+      url: 'http://localhost:61000/app', originalUrl: 'http://localhost:5173/app',
+      reused: false, forwarded: true, notes: ['Port 5173 on the host is forwarded to local port 61000.']
+    });
+    expect(browserPanelStore.panelsFor(D1)).toHaveLength(0);
+  });
+
+  it('reuse: a panel already showing the site takes the page instead of a second panel', async () => {
+    emit('browser:command', { correlationId: 'o1', cmd: 'open', callerProcessId: 'proc-on-d2', args: { url: 'http://localhost:5173/' } });
+    await settle();
+    const first = (lastResult().result as { panelId: string }).panelId;
+
+    emit('browser:command', {
+      correlationId: 'o2', cmd: 'open', callerProcessId: 'proc-on-d2', args: { url: 'http://localhost:5173/login', reuse: true }
+    });
+    await settle();
+    expect(lastResult().result).toMatchObject({ panelId: first, reused: true, url: 'http://localhost:61000/login' });
+    expect(browserPanelStore.panelsFor(D2)).toHaveLength(1);
+    expect(browserPanelStore.panelsFor(D2)[0].reload).toBe(1);
+
+    // Without reuse (browser open), another panel, as before.
+    emit('browser:command', { correlationId: 'o3', cmd: 'open', callerProcessId: 'proc-on-d2', args: { url: 'http://localhost:5173/' } });
+    await settle();
+    expect(lastResult().result).toMatchObject({ reused: false });
+    expect(browserPanelStore.panelsFor(D2)).toHaveLength(2);
+  });
+
+  it('reuse never takes a panel showing another site', async () => {
+    const other = await browserPanelStore.open(D2, 'http://localhost:3000/');
+    emit('browser:command', { correlationId: 'o4', cmd: 'open', callerProcessId: 'proc-on-d2', args: { url: 'http://localhost:5173/', reuse: true } });
+    await settle();
+    expect((lastResult().result as { panelId: string }).panelId).not.toBe(other.id);
+    expect(browserPanelStore.panelsFor(D2)).toHaveLength(2);
+  });
+
+  it('navigate points a panel, by id, at a new address, forwarded for the caller', async () => {
+    const p = await browserPanelStore.open(D1, 'http://localhost:3000/');
+    emit('browser:command', {
+      correlationId: 'n1', cmd: 'navigate', panelId: p.id, callerProcessId: 'proc-on-d2', args: { url: 'http://localhost:5173/' }
+    });
+    await settle();
+    expect(lastResult().result).toMatchObject({
+      panelId: p.id, desktopId: D1, url: 'http://localhost:61000/', originalUrl: 'http://localhost:5173/', reused: true, forwarded: true
+    });
+  });
+
+  it('a caller that is not on screen opens on the active desktop; no caller is never forwarded', async () => {
+    emit('browser:command', { correlationId: 'o5', cmd: 'open', callerProcessId: 'proc-elsewhere', args: { url: 'http://localhost:4000/' } });
+    await settle();
+    expect(browserPanelStore.panelsFor(D1)).toHaveLength(1);
+
+    reach.mockClear();
+    emit('browser:command', { correlationId: 'o6', cmd: 'open', args: { url: 'http://localhost:5173/' } });
+    await settle();
+    expect(reach).not.toHaveBeenCalled();
+    expect(lastResult().result).toMatchObject({ url: 'http://localhost:5173/', originalUrl: 'http://localhost:5173/', forwarded: false });
   });
 });

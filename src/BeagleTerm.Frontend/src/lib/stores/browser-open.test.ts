@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  handleUrlRequested, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, resolveOpenTarget, installWindowOpenGuard, isSignInUrl,
+  handleUrlRequested, reachUrl, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, resolveOpenTarget, installWindowOpenGuard, isSignInUrl,
   type BrowserOpenDeps, type OpenTarget, type EnsuredPort, type UrlRequestedPayload
 } from './browser-open';
 
@@ -372,5 +372,31 @@ describe('sign-in pages open in the system browser', () => {
     expect(calls.ensured).toEqual([['sm-ssh', 43123]]);
     expect(calls.external).toEqual([loopback]);
     expect(calls.panels).toEqual([]);
+  });
+});
+
+describe('reachUrl (shared with a terminal\'s open --panel)', () => {
+  it('moves the page onto the forwarded port, forwards a redirect port without rewriting it, and says so', async () => {
+    const { d, calls } = deps({ 5173: { localPort: 61000, forwarded: true }, 8085: { localPort: 8085, forwarded: true } });
+    const r = await reachUrl('http://localhost:5173/cb?redirect_uri=http://127.0.0.1:8085/x', 'sm-1', d.ensurePort);
+    expect(r.url).toBe('http://localhost:61000/cb?redirect_uri=http://127.0.0.1:8085/x');
+    expect(r.forwarded).toBe(true);
+    expect(r.trouble).toBe(false);
+    expect(calls.ensured).toEqual([['sm-1', 5173], ['sm-1', 8085]]);
+    expect(r.notes).toHaveLength(2);
+  });
+
+  it('a host sharing localhost is not forwarded; no session manager asks nothing', async () => {
+    const { d, calls } = deps();
+    expect(await reachUrl('http://localhost:3000/', 'sm-1', d.ensurePort)).toEqual(
+      { url: 'http://localhost:3000/', forwarded: false, notes: [], trouble: false });
+    expect(await reachUrl('http://localhost:3000/', null, d.ensurePort)).toMatchObject({ url: 'http://localhost:3000/', forwarded: false });
+    expect(calls.ensured).toEqual([['sm-1', 3000]]);
+  });
+
+  it('a port that cannot be forwarded keeps the address and is trouble', async () => {
+    const { d } = deps({ 5173: new Error('no tunnel') });
+    const r = await reachUrl('http://localhost:5173/', 'sm-1', d.ensurePort);
+    expect(r).toMatchObject({ url: 'http://localhost:5173/', forwarded: false, trouble: true });
   });
 });

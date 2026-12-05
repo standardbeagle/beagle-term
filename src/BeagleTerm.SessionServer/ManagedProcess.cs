@@ -49,6 +49,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     public ProcessModel Model { get; }
     public string Id => Model.Id;
+
+    /// <summary>
+    /// The byte feed behind a read-only terminal (<see cref="FeedConnection"/>), or null for a terminal
+    /// with a real child. A read-only terminal refuses every input (<c>read-only</c>) and is fed only by
+    /// the client that created it (<c>process.feed</c>).
+    /// </summary>
+    internal FeedConnection? Feed => _connection as FeedConnection;
+
+    /// <summary>Fed by a client rather than run: nothing typed into it goes anywhere.</summary>
+    internal bool IsReadOnly => _connection is FeedConnection;
     public bool IsRunning => Model.State == ProcessModelState.Running;
 
     /// <summary>
@@ -277,6 +287,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
     }
 
+    /// <summary>The activity evidence of a read-only terminal whose feeder has ended.</summary>
+    internal const string FeedEndedEvidence = "feed ended";
+
     internal const int MaxReportedEvidenceChars = 200;
     // Output within this long of a report is the program drawing the very prompt it reported.
     private static readonly TimeSpan ReportGrace = TimeSpan.FromSeconds(1);
@@ -359,6 +372,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal ActivityClassifier.Verdict? CurrentActivity(DateTime utcNow)
     {
         if (Model.State == ProcessModelState.Exited) return null;
+        // A read-only terminal whose feeder is done is over in every sense but its screen, which stays
+        // for the user to read until they close it: idle, saying why.
+        if (Feed is { IsEnded: true }) return Handed(new ActivityClassifier.Verdict(ActivityClassifier.Idle, FeedEndedEvidence));
         var last = _pump.LastOutputAt;
         lock (_activityLock)
         {
@@ -439,7 +455,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _connection.ProcessExited += OnProcessExited;
         // Which secrets it starts with (SPEC §5.5/§8.2): names only, for the key badge and the
         // "still running with the old value" list. Forgotten on exit and dispose.
-        SecretNames = hasScreen ? Secrets.SecretUsage.AutoNamesNow() : [];
+        // A read-only terminal has no environment, so it holds no secret.
+        SecretNames = hasScreen && connection is not FeedConnection ? Secrets.SecretUsage.AutoNamesNow() : [];
         Secrets.SecretUsage.Process.Track(id, SecretNames, new DateTimeOffset(DateTime.SpecifyKind(model.StartedAt, DateTimeKind.Utc)));
         if (hasScreen) _pump.OscObserver = OnOsc;
         else
@@ -578,6 +595,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private (string State, int? Percent)? _progress;
     private readonly Osc99Assembler _osc99 = new();
     private readonly UserVarMap _userVars = new();
+    private System.Collections.Immutable.ImmutableList<ProcessBadge> _badges = System.Collections.Immutable.ImmutableList<ProcessBadge>.Empty;
 
     /// <summary>Test seam: feeds one OSC payload as the screen would.</summary>
     internal void OnOscForTest(string payload) => OnOsc(payload);
@@ -656,13 +674,46 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// The user variables the program set (OSC 1337 SetUserVar), bounded and sanitized; null when none.
     /// An immutable snapshot replaced only on change, so two surfaces of an unchanged map are equal.
     /// </param>
+    /// <param name="Badges">
+    /// The status badges the program set over RPC (<see cref="ProcessBadges"/>); null when none. An
+    /// immutable list replaced only on change, so two surfaces of unchanged badges are equal.
+    /// </param>
     internal sealed record Surface(string? Status, string? ProgressState, int? Progress, string? Title = null,
-        IReadOnlyDictionary<string, string>? UserVars = null);
+        IReadOnlyDictionary<string, string>? UserVars = null, IReadOnlyList<ProcessBadge>? Badges = null);
 
-    /// <summary>The program's own status line, progress, title and user variables, as last stated.</summary>
+    /// <summary>The program's own status line, progress, title, user variables and badges, as last stated.</summary>
     internal Surface CurrentSurface()
     {
-        lock (_activityLock) return new Surface(_status, _progress?.State, _progress?.Percent, _title, _userVars.Snapshot);
+        lock (_activityLock)
+            return new Surface(_status, _progress?.State, _progress?.Percent, _title, _userVars.Snapshot,
+                _badges.IsEmpty ? null : _badges);
+    }
+
+    /// <summary>The status badges the program set, in order; empty when none.</summary>
+    internal IReadOnlyList<ProcessBadge> Badges
+    {
+        get { lock (_activityLock) return _badges; }
+    }
+
+    /// <summary>
+    /// Applies a badge change (<see cref="ProcessBadges.Apply"/>) under the activity lock: all of it, or —
+    /// when it would exceed the bound — none of it and the reason. The caller has proved the request is
+    /// this process's own.
+    /// </summary>
+    internal string? ApplyBadges(ProcessBadges.Change change)
+    {
+        lock (_activityLock)
+        {
+            var (next, error) = ProcessBadges.Apply(_badges, change);
+            if (error is null) _badges = next;
+            return error;
+        }
+    }
+
+    /// <summary>The badge the user may press under <paramref name="key"/>, or null.</summary>
+    internal ProcessBadge? BadgeOf(string key)
+    {
+        lock (_activityLock) return _badges.Find(b => b.Key == key);
     }
 
     /// <summary>The user variables the program set; null when none. See <see cref="UserVarMap"/>.</summary>
@@ -812,6 +863,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The checks that refuse an input before any byte reaches the program.</summary>
     private byte[] DecodeInput(string base64Data)
     {
+        // A read-only terminal takes nothing, from anyone (TerminalInputWriter refuses it first).
+        if (IsReadOnly) throw new ReadOnlyTerminalException();
+
         // The user answered: whatever the program reported it was waiting for is over.
         lock (_activityLock) _reported = null;
 

@@ -35,6 +35,7 @@ var browserFields = map[string]map[string]any{
 	"submit":     flag("Press Enter after typing."),
 	"append":     flag("Add to the field's content instead of replacing it."),
 	"clear":      flag("Empty the buffer after reading it."),
+	"reuse":      flag("open only: if a panel on that desktop already shows the same site (same origin), load the page there instead of opening another panel."),
 	"x":          num("Horizontal scroll distance in pixels."),
 	"y":          num("Vertical scroll distance in pixels."),
 	"limit":      num("Most recent entries to return (default 100)."),
@@ -42,9 +43,9 @@ var browserFields = map[string]map[string]any{
 }
 
 var browserVerbs = []browserVerb{
-	{name: "open", desc: "Open a web page in a browser panel on the active desktop, whatever the window's open-pages setting says. Returns the panel id. Localhost dev servers work, including hot reload.", primary: "url", fields: []string{"url"}, require: []string{"url"}},
+	{name: "open", desc: "Open a web page in a browser panel on your terminal's desktop (else the active one), whatever the window's open-pages setting says. A localhost port of your host (WSL, SSH) is forwarded first. Returns {panelId, url (what the panel loaded, after any forward), originalUrl, reused, forwarded, desktopId}. Localhost dev servers work, including hot reload.", primary: "url", fields: []string{"url", "reuse"}, require: []string{"url"}},
 	{name: "list", desc: "List the open browser panels with their address and title.", ro: true},
-	{name: "navigate", desc: "Load another address in a panel.", primary: "url", fields: []string{"url"}, require: []string{"url"}, panel: true},
+	{name: "navigate", desc: "Load another address in a panel, by panel id (e.g. a dev server that restarted on a new port). Forwarded like open; returns the same fields as open, with reused true.", primary: "url", fields: []string{"url"}, require: []string{"url"}, panel: true},
 	{name: "close", desc: "Close a browser panel.", panel: true},
 	{name: "snapshot", desc: "Read the page as a compact outline of interactive elements, each with a ref you can pass to click, type or select. Call it again after the page changes.", panel: true, ro: true},
 	{name: "click", desc: "Click an element.", primary: "ref", fields: []string{"ref", "selector"}, panel: true},

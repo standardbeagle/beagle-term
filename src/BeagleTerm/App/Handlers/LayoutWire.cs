@@ -84,6 +84,9 @@ internal static class LayoutWire
             sessionKey = p.SessionKey,
             // The argv a desktop-level PTY was started with; a restart relaunches exactly this.
             args = p.Args,
+            // The tags the daemon mirrored onto the row. Restore reads `beagle:readonly` from them: a
+            // read-only terminal lost to a restart offers no Restart (there is nothing to re-run).
+            tags = p.Tags,
         }).ToArray(),
         // One array for every attachment kind. It replaced `ptySessions` + `agentSessions`, which
         // were the same rows split by kind here and re-joined by the frontend — a split that cost

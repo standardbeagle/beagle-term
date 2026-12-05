@@ -11,6 +11,8 @@ vi.mock('./dock.svelte', () => ({ dockStore: { applyPlacement: vi.fn() } }));
 vi.mock('./attention.svelte', () => ({ attentionStore: { request: vi.fn() } }));
 vi.mock('./messages', () => ({ on: vi.fn(() => () => {}), send: vi.fn(), discardQueued: vi.fn(), onConnectionChange: vi.fn(() => () => {}) }));
 vi.mock('./rpc', () => ({ tryRequest: vi.fn(() => Promise.resolve({ ok: true, value: {} })) }));
+vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: vi.fn() } }));
+vi.mock('./unplaced.svelte', () => ({ unplacedStore: { forget: vi.fn() } }));
 vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast: vi.fn() } }));
 vi.mock('svelte', async () => {
   const actual = await vi.importActual<typeof import('svelte')>('svelte');
@@ -33,7 +35,8 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
   let tabs = [...initial];
   const calls = {
     open: [] as string[], rename: [] as [string, string][], drop: [] as string[], relocate: [] as [string, string][],
-    focus: [] as string[], light: [] as string[], list: 0, placement: [] as [string, string, string | null | undefined][]
+    focus: [] as string[], light: [] as string[], list: 0, placement: [] as [string, string, string | null | undefined][],
+    placed: [] as [string, string][]
   };
   const deps: DesktopSyncDeps = {
     desktops: () => tabs,
@@ -53,7 +56,8 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
     applyPlacement: (d, p, k) => { calls.placement.push([d, p, k]); },
     light: (id) => { calls.light.push(id); },
     list: async () => { calls.list += 1; return opts.listing ?? []; },
-    split: () => undefined
+    split: () => undefined,
+    place: (desktopId, r) => { calls.placed.push([desktopId, r.process ?? '']); return undefined; }
   };
   return { sync: createDesktopSync(deps), calls, tabs: () => tabs };
 }
@@ -190,12 +194,26 @@ describe('desktop-sync', () => {
     const tabs = [desktop('a', 'buildhost2')];
     const spied = createDesktopSync({
       desktops: () => tabs, activeDesktopId: () => 'a', windowHasFocus: () => true, remote: {} as any,
-      applyPlacement: () => {}, light: () => {}, list: async () => [], split
+      applyPlacement: () => {}, light: () => {}, list: async () => [], split, place: () => undefined
     });
     spied.onSplitRequested({ process: 'p1', desktop: 'buildhost2', ambiguous: ['desktop'] });
     expect(split).not.toHaveBeenCalled();
     spied.onSplitRequested({ process: 'p1', desktop: 'buildhost2', desktopId: 'a' });
     expect(split).toHaveBeenCalledTimes(1);
+  });
+
+  it('a read-only terminal created for a desktop is shown on the desktop the backend resolved', () => {
+    const { sync, calls } = make([desktop('main'), desktop('dev', 'Dev')]);
+    sync.onPlaceRequested({ process: 'ro1', desktop: 'Dev', desktopId: 'dev', sessionManagerId: 'sm1', command: 'web' });
+    expect(calls.placed).toEqual([['dev', 'ro1']]);
+  });
+
+  it('a place request is never applied to the active tab when its desktop did not resolve, nor repeated for a shown terminal', () => {
+    const { sync, calls } = make([desktop('main', 'Main', ['p1'])]);
+    sync.onPlaceRequested({ process: 'ro1', desktop: 'nope', sessionManagerId: 'sm1' });
+    sync.onPlaceRequested({ process: 'ro1', desktop: 'x', desktopId: 'x', sessionManagerId: 'sm1' });
+    sync.onPlaceRequested({ process: 'p1', desktop: 'Main', desktopId: 'main', processId: 'p1', processDesktopId: 'main' });
+    expect(calls.placed).toEqual([]);
   });
 
   it('a resubscription after missed changes re-lists; the first one does not', () => {

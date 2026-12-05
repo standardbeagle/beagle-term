@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -117,9 +118,17 @@ func cmdStatus(args []string) {
 }
 
 func cmdWidget(args []string) {
+	if len(args) > 0 && (widgetSubcommands[args[0]] || args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+		if !widgetSubcommands[args[0]] {
+			fmt.Fprintln(os.Stderr, widgetUsage)
+			return
+		}
+		cmdWidgetPublish(args)
+		return
+	}
 	remaining, pretty, sessionID := parseFlagsAndArgs(args)
 	if len(remaining) == 0 {
-		fatal("widget requires an ID argument\nUsage: beaglectl widget <id>")
+		fatal("widget requires an ID argument\nUsage: beaglectl widget <id>, or beaglectl widget publish|remove|list (beaglectl widget --help)")
 	}
 
 	id := remaining[0]

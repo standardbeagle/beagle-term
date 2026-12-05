@@ -188,7 +188,7 @@ func classifyTarget(arg, cwd string) string {
 
 // windowCall sends one verb to the window through c's daemon and returns the window's answer.
 // timeoutMs, when positive, is the daemon's wait for the window (it clamps it to 1-120 s).
-func windowCall(c *Client, domain, cmd string, args map[string]any, timeoutMs float64) (json.RawMessage, error) {
+func windowCall(c caller, domain, cmd string, args map[string]any, timeoutMs float64) (json.RawMessage, error) {
 	params := map[string]any{"domain": domain, "cmd": cmd, "args": args}
 	if timeoutMs > 0 {
 		params["timeoutMs"] = int(timeoutMs)

@@ -192,4 +192,26 @@ describe('processActivity cells', () => {
     expect(processActivity.telemetryCell('p1')).toBeUndefined();
     expect(processActivity.statusCell(undefined)).toBeUndefined();
   });
+
+  it('keeps a program\'s badges, even on a state it cannot classify, and changes the telemetry cell only when they change', () => {
+    processActivity.apply({ processId: 'p1', state: 'unknown', badges: [{ key: 'proxy', value: ':3000', action: 'open' }] });
+    expect(processActivity.get('p1')).toMatchObject({ state: 'unknown', badges: [{ key: 'proxy', value: ':3000', action: 'open' }] });
+    const cell = processActivity.telemetryCell('p1');
+    processActivity.apply({ processId: 'p1', state: 'unknown', badges: [{ key: 'proxy', value: ':3000', action: 'open' }] });
+    expect(processActivity.telemetryCell('p1')).toBe(cell);
+    processActivity.apply({ processId: 'p1', state: 'unknown', badges: [{ key: 'proxy', value: ':3001', action: 'open' }] });
+    expect(processActivity.telemetryCell('p1')?.badges?.[0].value).toBe(':3001');
+  });
+
+  it('a badge is not attention: it never makes a process needs-input', () => {
+    processActivity.apply({ processId: 'p1', state: 'working', badges: [{ key: 'errors', value: '2' }] });
+    expect(processActivity.statusCell('p1')?.state).toBe('working');
+  });
+
+  it('forgets badges with the process', () => {
+    processActivity.apply({ processId: 'p1', state: 'idle', badges: [{ key: 'errors', value: '2' }] });
+    processActivity.exited('p1');
+    expect(processActivity.get('p1')).toBeUndefined();
+    expect(processActivity.telemetryCell('p1')).toBeUndefined();
+  });
 });

@@ -103,6 +103,9 @@ and its watch is quiet until it shows again.
 
 ## Wire
 
+Discovery: `server.capabilities` lists the method `browser.watch` and the feature `browser.watch.bodies`
+(the `--bodies` opt-in); `beaglectl capabilities` reports them as `browser.watch` and `browser.watch.bodies`.
+
 Request `browser.watch {panelId?, types?, bodies?}` → `{watchId, panelId, url, title, loadState, types,
 bodies, daemonInstanceId}`; the lines then arrive as notifications `browser.watchEvent {watchId, event}`.
 `browser.unwatch {watchId}` → `{unwatched}`; closing the connection ends every watch it holds. The stream

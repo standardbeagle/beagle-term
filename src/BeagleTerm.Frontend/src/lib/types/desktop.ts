@@ -82,6 +82,13 @@ export interface DesktopProcess {
    * tab position, foreground, split and dock state come back with it.
    */
   agentChatId?: string;
+  /**
+   * Desktop-level PTY only: a read-only terminal (docs/features/readonly-terminals.md), fed by a
+   * client and never typed into. Known live from the daemon's own facts (`readonly` on the pane it
+   * placed), and after a restart from the `beagle:readonly` tag the daemon mirrored onto the row —
+   * so a tombstoned one offers no Restart: there is nothing to re-run, and its feeder owns it.
+   */
+  readonly?: boolean;
 }
 
 export type OutputBlockType = 'rich' | 'xterm-snapshot' | 'system';
