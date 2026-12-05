@@ -31,8 +31,12 @@ internal sealed class BrowserHub : IDisposable
     public BrowserHub(MessageSender sender, Func<Uri, BrowserProxy>? startProxy = null, WindowHub? windows = null)
     {
         Windows = windows ?? new WindowHub(sender);
+        Telemetry = new BrowserTelemetryRelay(Windows);
         _startProxy = startProxy ?? (uri => BrowserProxy.Start(uri));
     }
+
+    /// <summary>Which daemons watch which panels, and the relay of the page's telemetry to them.</summary>
+    public BrowserTelemetryRelay Telemetry { get; }
 
     /// <summary>
     /// The request/response round trip to the page. <c>browser:command</c> is one of its uses; a

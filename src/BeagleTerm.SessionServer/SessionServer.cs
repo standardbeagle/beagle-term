@@ -93,7 +93,7 @@ public sealed class SessionServer : IAsyncDisposable
         [
             _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
             _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
-            _projectHandler, _noticeHandler,
+            _projectHandler, _noticeHandler, _browserWatchHandler,
             _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
             _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         ];
@@ -131,6 +131,8 @@ public sealed class SessionServer : IAsyncDisposable
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
     private readonly DesktopRpcHandler _desktopHandler;
+    /// <summary><c>browser.watch</c>: browser panel telemetry pushed to watchers (docs/features/browser-watch.md).</summary>
+    private readonly BrowserWatchRpcHandler _browserWatchHandler;
     /// <summary>
     /// The desktops database's store: one connection held open for the daemon's life, closed in
     /// <see cref="DisposeAsync"/>. Left open, Windows keeps <c>desktops.db</c> locked after dispose, so a
@@ -303,6 +305,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
+        _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
         {
             AdoptCommandTerminal = _processHandler.AdoptCommandTerminal,
@@ -392,6 +395,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
+        _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
         {
             AdoptCommandTerminal = _processHandler.AdoptCommandTerminal,
@@ -1356,6 +1360,7 @@ public sealed class SessionServer : IAsyncDisposable
         RunCleanupStep("events", () => _eventHandler.CleanupClient(client.Id));
         RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
+        RunCleanupStep("browser", () => _browserWatchHandler.CleanupClient(client.Id));
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
         RunCleanupStep("project", () => _projectHandler.CleanupClient(client.Id));
         RunCleanupStep("notice", () => _noticeHandler.CleanupClient(client.Id));
@@ -1560,6 +1565,9 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case var m when m.StartsWith("window."):
                     await _desktopHandler.Window.HandleAsync(m, client, request, cancellationToken);
+                    break;
+                case var m when m.StartsWith("browser."):
+                    await _browserWatchHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
                 case var m when m.StartsWith("msg."):
                     await _messageHandler.HandleAsync(m, client, request, cancellationToken);

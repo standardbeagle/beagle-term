@@ -187,7 +187,11 @@ func cmdBrowser(args []string) {
 		for i, v := range browserVerbs {
 			names[i] = v.name
 		}
-		fatal("browser requires a verb\nUsage: beaglectl browser <" + strings.Join(names, "|") + "> [value] [--field value] [--panel id]")
+		fatal("browser requires a verb\nUsage: beaglectl browser <" + strings.Join(names, "|") + "|watch> [value] [--field value] [--panel id]\n" +
+			"       beaglectl browser watch [--panel id] [--json] [--types console,errors,network,nav] [--bodies] [--count N] [--timeout s]")
+	}
+	if args[0] == "watch" {
+		os.Exit(cmdBrowserWatch(args[1:]))
 	}
 	v := findBrowserVerb(args[0])
 	if v == nil {

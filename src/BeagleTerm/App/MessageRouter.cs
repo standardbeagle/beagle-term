@@ -207,6 +207,8 @@ public sealed class MessageRouter : IDisposable
         // control socket's browser / window methods use.
         windows: _browserHub.Windows);
         _desktopBackend = desktopBackend;
+        // A daemon's browser watch is a lease on the bridge it came by (BrowserTelemetryRelay).
+        desktopBackend.TelemetryRelay = _browserHub.Telemetry;
         // window.call's typed desktop reference is resolved by the one rule, over every host.
         _browserHub.Windows.ResolveDesktop = desktopBackend.ResolveDesktopRefAsync;
         // sm:disconnect names what a process ends from the desktop's layout record (DesktopStopNames).
