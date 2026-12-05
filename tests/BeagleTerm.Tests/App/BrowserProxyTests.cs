@@ -275,8 +275,8 @@ public sealed class BrowserProxyTests : IAsyncLifetime
     [Fact]
     public async Task TargetDroppingMidBody_FailsTheResponse_RatherThanLeavingItOpen()
     {
-        // Far longer than the proxy needs to notice; reaching it means the response was left open.
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        // Reached only if the response is never ended: the proxy was left holding it open.
+        using var deadline = TestTimeouts.HangToken();
         var failure = await Record.ExceptionAsync(async () =>
         {
             using var res = await _http.GetAsync(_proxy.BaseUrl + "/truncated.webm", HttpCompletionOption.ResponseHeadersRead, deadline.Token);
