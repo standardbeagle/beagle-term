@@ -42,6 +42,12 @@ if (Get-Gui) {
 # output and exit code come back through files.
 function Invoke-Install {
     $pwsh = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
+    # The Store alias is not on an ssh or interop session's PATH. Name it anyway: running it here
+    # fails as described above, which is what sends the install to the desktop session.
+    if (-not $pwsh) {
+        $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\pwsh.exe'
+        if (Test-Path -LiteralPath $alias) { $pwsh = $alias }
+    }
     if (-not $pwsh) { throw 'pwsh is not installed; install-windows.ps1 needs PowerShell 7.' }
     $install = $InstallScript
     try {
