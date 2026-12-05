@@ -196,9 +196,9 @@ internal sealed class FleetRunHistory
                 row.Kinds[kind] = row.Kinds.GetValueOrDefault(kind) + 1;
                 if (Failed(r)) row.Failures++;
                 var wall = r.Wall;
-                row.CpuSeconds += r.CpuSeconds;
-                row.WallSeconds += wall;
-                row.BookedCoreSeconds += (r.AdmittedCores is { } c && c > 0 ? c : 0) * wall;
+                row.CpuSeconds = row.CpuSeconds + r.CpuSeconds;
+                row.WallSeconds = row.WallSeconds + wall;
+                row.BookedCoreSeconds = row.BookedCoreSeconds + (r.AdmittedCores is { } c && c > 0 ? c : 0) * wall;
                 if (wait is { } wv)
                 {
                     row.Waited++;

@@ -80,7 +80,7 @@ internal static class FleetRunStats
                 var hours = HoursOf(d, today, now, zone);
                 dayWires.Add(acc.Wire(d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), hours));
                 total.Merge(acc);
-                total.AvailableHours += hours;
+                total.AvailableHours = total.AvailableHours + hours;
                 fleetDays[d].Merge(acc);
                 fleetDays[d].SumCapacity(acc.Capacity);
             }
@@ -100,7 +100,7 @@ internal static class FleetRunStats
             var hours = HoursOf(d, today, now, zone);
             fleetDayWires.Add(acc.Wire(d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), hours));
             fleetTotal.Merge(acc);
-            fleetTotal.AvailableHours += hours;
+            fleetTotal.AvailableHours = fleetTotal.AvailableHours + hours;
         }
         fleetTotal.Capacity = fleetCap;
         var fleet = new FleetRunHostStatsWire("fleet", hosts.SelectMany(h => h.Machines).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),

@@ -99,7 +99,7 @@ internal sealed class FleetRunCollector : IDisposable
         var now = _time.GetUtcNow();
         var result = History.Ingest(machine, host, capacityCores, records!, now);
         state.CollectedAt = now;
-        state.Counted += result.Added;
+        state.Counted = state.Counted + result.Added;
         if (result.Skipped > 0) ServerLog.Log($"fleet: {machine}: {result.Skipped} runs not counted (over {FleetRunHistory.MaxRunsPerHour} in one hour)");
         if (result.Changed) Save();
         return result.Added;
