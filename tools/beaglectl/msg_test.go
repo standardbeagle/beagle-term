@@ -396,6 +396,9 @@ func TestMsgSendWhenReadyIsTypedWithATimeout_AndQueuedIsSuccess(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "m4 -> %2 queued: typed when it is idle or waiting on input (up to 10m0s)") {
 		t.Fatalf("code %d out %q err %q", code, out, errOut)
 	}
+	if strings.Contains(out, "asked") {
+		t.Fatalf("nobody is asked for a target the user does not hold: %q", out)
+	}
 	if p := f.sends[0]; p["mode"] != "typed" || p["whenReady"] != true || p["timeoutMs"] != float64(600000) || p["text"] != "next task" {
 		t.Fatalf("params %v", p)
 	}
@@ -428,7 +431,7 @@ func TestMsgSendWhenReadyRefusesInterruptAndAStrayTimeout(t *testing.T) {
 }
 
 func TestMsgSendWordsEachWhenReadyOutcome(t *testing.T) {
-	yes := true
+	yes, no := true, false
 	var out, errOut bytes.Buffer
 	ok := printDeliveries(&out, &errOut, &msgSendReply{MessageID: "m5", Results: []msgDelivery{
 		{Address: "%1", Delivered: true, Mode: "typed", EnterPresses: 2, Submitted: &yes},
@@ -436,11 +439,13 @@ func TestMsgSendWordsEachWhenReadyOutcome(t *testing.T) {
 		{Address: "%3", Mode: "typed", Reason: "not-submitted", EnterPresses: 4},
 		{Address: "%4", Mode: "typed", Reason: "timed-out", State: "working"},
 		{Address: "%5", Mode: "typed", Reason: "queue-full"},
+		{Address: "%6", Delivered: true, Mode: "typed", Reason: "not-submitted", EnterPresses: 4, Submitted: &no},
 	}})
 	if ok {
 		t.Fatal("refused recipients must fail the send")
 	}
-	for _, want := range []string{"m5 -> %1 (typed) [submitted after 2 Enter presses]", "m5 -> %2 (typed) [submitted unconfirmed"} {
+	for _, want := range []string{"m5 -> %1 (typed) [submitted after 2 Enter presses]", "m5 -> %2 (typed) [submitted unconfirmed",
+		"m5 -> %6 (typed) [typed, but NOT submitted: still in its input box after 4 Enter presses; do not resend it"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, out.String())
 		}
@@ -449,5 +454,18 @@ func TestMsgSendWordsEachWhenReadyOutcome(t *testing.T) {
 		if !strings.Contains(errOut.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, errOut.String())
 		}
+	}
+}
+
+// A queued message for a terminal the user's window holds says the user is asked only once it is ready:
+// the question cannot appear before then, and a sender that expects it now tells the user to look for it.
+func TestMsgSendQueuedForAUserHeldTargetSaysTheUserIsAskedThen(t *testing.T) {
+	var out, errOut bytes.Buffer
+	ok := printDeliveries(&out, &errOut, &msgSendReply{MessageID: "m2", Results: []msgDelivery{
+		{Address: "%1", Mode: "typed", Reason: "queued", State: "working", Queued: true, TimeoutMs: 1800000, AsksUser: true},
+	}})
+	if !ok || !strings.Contains(out.String(), "m2 -> %1 queued:") ||
+		!strings.Contains(out.String(), "the user will be asked to allow it then (not now)") {
+		t.Fatalf("ok %v out %q err %q", ok, out.String(), errOut.String())
 	}
 }
