@@ -56,6 +56,8 @@ internal static class EventTypes
     public const string ProcessExited = "process.exited";
     public const string ProcessTurnEnded = "process.turnEnded";
     public const string ProcessNotify = "process.notify";
+    /// <summary>The user pressed one of a terminal's status badges (<c>process.pressBadge</c>); the subject is that terminal.</summary>
+    public const string ProcessBadgeClicked = "process.badgeClicked";
     public const string MessageReceived = "message.received";
     public const string OperationFinished = "operation.finished";
     public const string DesktopChanged = "desktop.changed";
@@ -85,7 +87,7 @@ internal static class EventTypes
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
-        ProcessStarted, ProcessState, ProcessExited, ProcessTurnEnded, ProcessNotify, MessageReceived,
+        ProcessStarted, ProcessState, ProcessExited, ProcessTurnEnded, ProcessNotify, ProcessBadgeClicked, MessageReceived,
         OperationFinished, DesktopChanged, PaneOpened, PaneClosed, Custom, FleetLeased, FleetReleased, FleetQueued,
         CheckStarted, CheckUpdated, CheckFinished,
         FleetWaiting, FleetAdmitted, FleetEnded, FleetCancelled,

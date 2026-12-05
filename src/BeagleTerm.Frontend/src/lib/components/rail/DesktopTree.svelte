@@ -48,6 +48,8 @@
   import { hostDesktopsStore } from '$lib/stores/host-desktops.svelte';
   import type { ContextMenuItem } from '../ContextMenu.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { desktopBadges } from '$lib/terminal/activity-badges';
   import { clearActionFor } from '$lib/stores/process-clear';
   import { buildProcessMenu } from '$lib/utils/process-menu';
 
@@ -499,7 +501,7 @@
     | { kind: 'process'; key: string; desktopId: string; processId: string; dy: number; target: string | null };
 
   /** A press on these is the control's own, never a drag (the row buttons are spans, §5.3). */
-  const ROW_DRAG_IGNORE = `${DRAG_INTERACTIVE}, .chev, .acts`;
+  const ROW_DRAG_IGNORE = `${DRAG_INTERACTIVE}, .chev, .acts, .activity-badge.pressable`;
 
   let drag = $state<DragState | null>(null);
   /** The row that was just dropped: it animates home instead of jumping. */
@@ -694,6 +696,7 @@
       renameRequested={renamingDesktopId === desktop.id}
       tabStop={tabStop === desktopRowKey(desktop.id)}
       aggregate={graph.aggregateOf(desktop.id)}
+      badges={desktopBadges(desktop.processes, (id) => processActivity.telemetryCell(id)?.badges)}
       expanded={!!kids}
       {groupId}
       posinset={idx + 1}

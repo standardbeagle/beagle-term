@@ -248,6 +248,9 @@ internal sealed class ActivityPublisher : IDisposable
                     agent,
                     // OSC 1337 SetUserVar, kept by the daemon (UserVarMap): display-only text.
                     userVars = surface.UserVars,
+                    // The program's own status badges (ProcessBadges): bounded, sanitized display text; a
+                    // badge with an action is pressable (process.pressBadge). Never an attention state.
+                    badges = ProcessBadges.Wire(surface.Badges),
                     background = BackgroundPayload(verdict.Background),
                     outcome = outcome is null ? null : new
                     {

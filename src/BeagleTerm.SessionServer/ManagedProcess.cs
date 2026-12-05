@@ -578,6 +578,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private (string State, int? Percent)? _progress;
     private readonly Osc99Assembler _osc99 = new();
     private readonly UserVarMap _userVars = new();
+    private System.Collections.Immutable.ImmutableList<ProcessBadge> _badges = System.Collections.Immutable.ImmutableList<ProcessBadge>.Empty;
 
     /// <summary>Test seam: feeds one OSC payload as the screen would.</summary>
     internal void OnOscForTest(string payload) => OnOsc(payload);
@@ -656,13 +657,46 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// The user variables the program set (OSC 1337 SetUserVar), bounded and sanitized; null when none.
     /// An immutable snapshot replaced only on change, so two surfaces of an unchanged map are equal.
     /// </param>
+    /// <param name="Badges">
+    /// The status badges the program set over RPC (<see cref="ProcessBadges"/>); null when none. An
+    /// immutable list replaced only on change, so two surfaces of unchanged badges are equal.
+    /// </param>
     internal sealed record Surface(string? Status, string? ProgressState, int? Progress, string? Title = null,
-        IReadOnlyDictionary<string, string>? UserVars = null);
+        IReadOnlyDictionary<string, string>? UserVars = null, IReadOnlyList<ProcessBadge>? Badges = null);
 
-    /// <summary>The program's own status line, progress, title and user variables, as last stated.</summary>
+    /// <summary>The program's own status line, progress, title, user variables and badges, as last stated.</summary>
     internal Surface CurrentSurface()
     {
-        lock (_activityLock) return new Surface(_status, _progress?.State, _progress?.Percent, _title, _userVars.Snapshot);
+        lock (_activityLock)
+            return new Surface(_status, _progress?.State, _progress?.Percent, _title, _userVars.Snapshot,
+                _badges.IsEmpty ? null : _badges);
+    }
+
+    /// <summary>The status badges the program set, in order; empty when none.</summary>
+    internal IReadOnlyList<ProcessBadge> Badges
+    {
+        get { lock (_activityLock) return _badges; }
+    }
+
+    /// <summary>
+    /// Applies a badge change (<see cref="ProcessBadges.Apply"/>) under the activity lock: all of it, or —
+    /// when it would exceed the bound — none of it and the reason. The caller has proved the request is
+    /// this process's own.
+    /// </summary>
+    internal string? ApplyBadges(ProcessBadges.Change change)
+    {
+        lock (_activityLock)
+        {
+            var (next, error) = ProcessBadges.Apply(_badges, change);
+            if (error is null) _badges = next;
+            return error;
+        }
+    }
+
+    /// <summary>The badge the user may press under <paramref name="key"/>, or null.</summary>
+    internal ProcessBadge? BadgeOf(string key)
+    {
+        lock (_activityLock) return _badges.Find(b => b.Key == key);
     }
 
     /// <summary>The user variables the program set; null when none. See <see cref="UserVarMap"/>.</summary>

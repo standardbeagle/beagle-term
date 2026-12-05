@@ -29,6 +29,7 @@ Producers emit where the fact is already known; none of them polls for it:
 | `process.state` | `ActivityPublisher.EmitChanges`, on a change of verdict | `from`, `to` (`needs-input`/`working`/`idle`/`unknown`), `evidence` |
 | `process.turnEnded` | `ActivityPublisher`, when an agent's turn ends | `said` (bounded) |
 | `process.notify` | the activity tick; `RetireExited` for a program's last words | `title`, `body` |
+| `process.badgeClicked` | `ProcessRpcHandler.HandlePressBadge`, when the user's window presses one of the terminal's status badges that carries an action (`process.pressBadge`; badges are set with `process.reportActivity {badges}`, `beaglectl activity report --badge`) | `key`, `action`, `value` (the badge as shown) |
 | `process.exited` | `ProcessRpcHandler.OnProcessExited` | `exitCode`, `endedWithParent` (only when the daemon ended it with its parent) |
 | `message.received` | `MessageRpcHandler.HandleSend`, about the recipient | `messageId`, `thread`, `from`, `mode`, never the text |
 | `message.typed` | `MessageRpcHandler`, once for every `--when-ready` typed message, when its outcome is known; about the recipient | `messageId`, `from`, `outcome` (`typed`, `not-submitted`, `timed-out`, `exited`, `draft-present`, `held`, `user-held`, `user-declined`, `user-no-answer`, `no-terminal`, `queue-full`, `failed`), `state`, `queued` (the sender was answered "queued" first), `waitedMs`, `enterPresses`, `submitted` — never the text |
