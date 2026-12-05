@@ -35,7 +35,7 @@
    * viewer, and its actions. Mark read / dismiss, one at a time or all. The daemon of the posting
    * terminal's host owns every notice; this only renders and sends the user's acts.
    */
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { notices } from '$lib/stores/notices.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
@@ -74,14 +74,23 @@
     if (list.some((n) => n.body)) void markdownRenderer.ensure();
   });
 
-  // Brought in from the Inbox: that notice opens, is read, and scrolls into view.
+  // Brought in from the Inbox: that notice opens, is read, and scrolls into view — ONCE per open of
+  // the queue (ProjectsLens remounts this per `openPanel`). The effect waits on `list` only because
+  // the notice may not have arrived yet; what it does is an act, not a derivation, so it must not
+  // track what it writes. It used to read `open` while assigning it (a fresh Set every run, so it
+  // re-ran itself), and markRead's own write to the notice re-ran it too: the rail died with
+  // effect_update_depth_exceeded the moment a notice was opened from the Inbox.
+  let focused = false;
   $effect(() => {
     const id = focusId;
-    if (!id) return;
+    if (!id || focused) return;
     const n = list.find((x) => x.id === id);
     if (!n) return;
-    open = new Set([...open, id]);
-    void notices.markRead([n]).then(report);
+    focused = true;
+    untrack(() => {
+      open = new Set([...open, id]);
+      void notices.markRead([n]).then(report);
+    });
     void tick().then(() => root?.querySelector(`[data-notice="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' }));
   });
 
