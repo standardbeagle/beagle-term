@@ -31,14 +31,24 @@ internal sealed record RecognizerParser(string Type, IReadOnlyList<string> Famil
 }
 
 /// <summary>
-/// One <c>recognizer</c> entry: an argv pattern mapped to <c>{kind, tool, parser}</c>. <see cref="Matches"/>
-/// holds the patterns; each is the program's bare name followed by the non-flag words it needs, every word
-/// a set of alternatives (<c>"check|build"</c>) or <c>*</c>.
+/// One <c>match</c> line: the program's bare name followed by the non-flag words it needs, every word a set of
+/// alternatives (<c>"check|build"</c>) or <c>*</c>; and the kind a run that fits it is. <see cref="Kind"/> is the
+/// line's own <c>kind=</c> when it gives one, else the recognizer's — resolved once, at parse time.
+/// </summary>
+internal sealed record RecognizerMatch(IReadOnlyList<string> Words, string Kind)
+{
+    public string Pattern => string.Join(' ', Words);
+}
+
+/// <summary>
+/// One <c>recognizer</c> entry: argv patterns mapped to <c>{kind, tool, parser}</c>. <see cref="Kind"/> is the
+/// recognizer-level kind, null when every <c>match</c> line names its own; the kind a run gets is its matching
+/// line's (<see cref="RecognizerMatch.Kind"/>).
 /// </summary>
 internal sealed record RecognizerSpec(
     string Name,
-    IReadOnlyList<IReadOnlyList<string>> Matches,
-    string Kind,
+    IReadOnlyList<RecognizerMatch> Matches,
+    string? Kind,
     string Tool,
     RecognizerParser Parser,
     string File,
@@ -50,7 +60,9 @@ internal sealed record RecognizerSpec(
         source,
         file = File,
         line = Line,
-        matches = Matches.Select(m => string.Join(' ', m)).ToArray(),
+        matches = Matches.Select(m => m.Pattern).ToArray(),
+        // Parallel to matches: the kind a run matching that line is filed under.
+        matchKinds = Matches.Select(m => m.Kind).ToArray(),
         kind = Kind,
         tool = Tool,
         parser = Parser.Wire(),
@@ -192,15 +204,29 @@ internal static class ProjectConfigParser
         }
         if (n.Props.Count > 0) Err(n, $"recognizer \"{name}\": properties are not used here ({string.Join(", ", n.Props.Keys.Select(Clip))})");
 
-        var matches = new List<IReadOnlyList<string>>();
+        var matches = new List<(List<string> Words, string? Kind, int Line)>();
         string? kind = null, tool = null;
         RecognizerParser? parser = null;
+        var sawMatch = false;
         foreach (var c in n.Children)
         {
             switch (c.Name)
             {
                 case "match":
-                    if (c.Props.Count > 0 || c.Children.Count > 0) { Err(c, "match takes only words: match \"kw\" \"check|build\""); break; }
+                    sawMatch = true;
+                    if (c.Children.Count > 0) { Err(c, "match takes words and an optional kind=: match \"kw\" \"check|build\" kind=\"test\""); break; }
+                    if (c.Props.Keys.FirstOrDefault(k => k != "kind") is { } prop)
+                    {
+                        Err(c, $"match: unknown property \"{Clip(prop)}\" (only kind= is allowed)");
+                        break;
+                    }
+                    string? matchKind = null;
+                    if (c.Props.TryGetValue("kind", out var kv))
+                    {
+                        if (kv is not string mk) { Err(c, "match: kind= takes build, test or lint"); break; }
+                        if (!Checks.CheckKinds.IsValid(mk)) { Err(c, $"match: kind=\"{Clip(mk)}\" is not a kind (build, test or lint)"); break; }
+                        matchKind = mk;
+                    }
                     if (Words(c.Args) is not { Count: > 0 and <= MaxPatternWords } words)
                     {
                         Err(c, $"match takes 1 to {MaxPatternWords} words, each a quoted string");
@@ -217,7 +243,7 @@ internal static class ProjectConfigParser
                         break;
                     }
                     if (matches.Count >= MaxMatches) { Err(c, $"at most {MaxMatches} match lines"); break; }
-                    matches.Add(words);
+                    matches.Add((words, matchKind, c.Line));
                     break;
                 case "kind":
                     if (kind is not null) { Err(c, "kind is given twice"); break; }
@@ -238,11 +264,20 @@ internal static class ProjectConfigParser
                     break;
             }
         }
-        if (matches.Count == 0) Err(n, $"recognizer \"{name}\" has no match line");
-        if (kind is null) Err(n, $"recognizer \"{name}\" has no kind (build, test or lint)");
+        // A match line that was refused has its own error; "no match line" is only for a recognizer with none.
+        if (!sawMatch) Err(n, $"recognizer \"{name}\" has no match line");
+        // The recognizer's kind is required unless every match line names its own; the error says which is missing.
+        if (kind is null && matches.Count > 0 && matches.Any(m => m.Kind is null))
+        {
+            var bare = matches.Where(m => m.Kind is null).Select(m => m.Line).ToList();
+            Err(n, bare.Count == matches.Count
+                ? $"recognizer \"{name}\" has no kind (build, test or lint); it is required unless every match line gives kind="
+                : $"recognizer \"{name}\" has no kind, and the match {(bare.Count == 1 ? "line" : "lines")} at {file}:{string.Join(", ", bare)} {(bare.Count == 1 ? "gives" : "give")} no kind=; add kind \"build|test|lint\" to the recognizer, or kind= to each match line");
+        }
         if (parser is null && errors.Count == before) Err(n, $"recognizer \"{name}\" has no parser");
         if (errors.Count > before) return null;
-        return new RecognizerSpec(name, matches, kind!, tool ?? name, parser!, file, n.Line);
+        var resolved = matches.Select(m => new RecognizerMatch(m.Words, m.Kind ?? kind!)).ToList();
+        return new RecognizerSpec(name, resolved, kind, tool ?? name, parser!, file, n.Line);
     }
 
     private static RecognizerParser? ParseParser(string file, KdlNode c, List<ProjectConfigError> errors)

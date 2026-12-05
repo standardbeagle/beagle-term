@@ -79,13 +79,15 @@ KDL config maps an argv pattern to `{kind, tool, parser}`:
 
 ```kdl
 recognizer "kw" {
-    match "kw" "check|build|diff|verify"
-    kind "test"
+    match "kw" "build"      kind="build"
+    match "kw" "verify"     kind="test"
+    match "kw" "check|diff" kind="lint"
     parser "exec" "kw" "beagle-check"
 }
 ```
 
-With that entry, typing plain `kw check` lights up the Checks chip. The entry can live in two places:
+With that entry, typing plain `kw check` lights up the Checks chip as a lint, and `kw build` as a build:
+a run takes the kind of the `match` line it fits (a line without `kind=` takes the recognizer's `kind`). The entry can live in two places:
 
 - **A repository's config**: `<repo>/.beagleterm/*.kdl`. It applies only after the user trusts it
   (see [project-config.md](project-config.md)).
@@ -123,7 +125,7 @@ ends, the daemon runs the adapter and the adapter's record replaces those findin
 | How it runs | As the daemon's user, on the terminal's host, from the configured argv array. **Never through a shell.** A program path with a separator (`./tools/kw-check`) is taken against the repository root, or the user's config directory for user config. A bare name is looked up on `PATH`. |
 | Working directory | The run's cwd. |
 | stdin | The command's output after secret redaction: the bytes the terminal's ring holds. Only the last 4 MB is passed. If nothing streamed, the end of the screen is passed. |
-| Environment | `BEAGLE_CHECK_EXIT_CODE`, `BEAGLE_CHECK_KIND`, `BEAGLE_CHECK_TOOL`, `BEAGLE_CHECK_ARGV` (a JSON array), `BEAGLE_CHECK_CWD`. |
+| Environment | `BEAGLE_CHECK_EXIT_CODE`, `BEAGLE_CHECK_KIND` (the kind of the `match` line the run fit), `BEAGLE_CHECK_TOOL`, `BEAGLE_CHECK_ARGV` (a JSON array), `BEAGLE_CHECK_CWD`. |
 | stdout | One check record: exactly the `check.report` params, the same document `beaglectl check report --format beagle-json` reads. It is validated by the same function (`CheckRpcHandler.ValidateReport`) and read by the same reader (`ReadFindings`). |
 | Bounds | 30 s, after which the process tree is killed. At most 1 MB on stdout, after which it is killed. stderr is cut off at 16 KB. |
 | State | The record's `passed` or `failed` wins over the exit code. A cancelled run stays cancelled, and its adapter is not run. |

@@ -77,14 +77,29 @@ type projectRecognizer struct {
 	File    string   `json:"file"`
 	Line    int      `json:"line"`
 	Matches []string `json:"matches"`
-	Kind    string   `json:"kind"`
-	Tool    string   `json:"tool"`
-	Parser  struct {
+	// Parallel to Matches: the kind a run matching that line is filed under (a line's kind= or the
+	// recognizer's). Kind is empty when every match line names its own.
+	MatchKinds []string `json:"matchKinds"`
+	Kind       string   `json:"kind"`
+	Tool       string   `json:"tool"`
+	Parser     struct {
 		Type     string            `json:"type"`
 		Families []string          `json:"families"`
 		Fields   map[string]string `json:"fields"`
 		Argv     []string          `json:"argv"`
 	} `json:"parser"`
+}
+
+// matchText lists the match lines, each annotated with its own kind where it differs from the recognizer's.
+func (r projectRecognizer) matchText() string {
+	parts := make([]string, len(r.Matches))
+	for i, m := range r.Matches {
+		parts[i] = m
+		if i < len(r.MatchKinds) && r.MatchKinds[i] != "" && r.MatchKinds[i] != r.Kind {
+			parts[i] = m + " (" + r.MatchKinds[i] + ")"
+		}
+	}
+	return strings.Join(parts, " | ")
 }
 
 func (r projectRecognizer) parserText() string {
@@ -247,7 +262,11 @@ func printConfigErrors(out io.Writer, c *projectConfigFiles) {
 func printRecognizers(out io.Writer, list []projectRecognizer) {
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	for _, rc := range list {
-		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", rc.Name, strings.Join(rc.Matches, " | "), rc.Kind, rc.Tool, rc.parserText(), rc.where())
+		kind := rc.Kind
+		if kind == "" {
+			kind = "per match"
+		}
+		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", rc.Name, rc.matchText(), kind, rc.Tool, rc.parserText(), rc.where())
 	}
 	_ = w.Flush()
 }

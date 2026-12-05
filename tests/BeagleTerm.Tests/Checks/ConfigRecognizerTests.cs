@@ -135,6 +135,45 @@ public sealed class ConfigRecognizerTests : IDisposable
         Assert.Equal("b", Recognize("kw lint", c)!.Tool);
     }
 
+    // ---- per-match kinds ----
+
+    private const string KwPerMatch = """
+        recognizer "kw" {
+            match "kw" "build"          kind="build"
+            match "kw" "verify"         kind="test"
+            match "kw" "check|diff"     kind="lint"
+            tool "kw"
+            parser "exec" "kw" "beagle-check"
+        }
+        """;
+
+    [Theory]
+    [InlineData("kw build", "build")]
+    [InlineData("kw verify --json src/", "test")]
+    [InlineData("kw check", "lint")]
+    [InlineData("kw --quiet diff", "lint")]
+    public void The_match_line_that_fits_names_the_kind(string line, string kind)
+    {
+        var r = Recognize(line, Recognizers("project", KwPerMatch));
+        Assert.Equal((kind, "kw"), (r!.Kind, r.Tool));
+    }
+
+    [Fact]
+    public void A_match_lines_kind_wins_and_the_recognizers_kind_is_the_fallback()
+    {
+        var c = Recognizers("project", """
+            recognizer "kw" {
+                match "kw" "build" kind="build"
+                match "kw" "verify|check"
+                kind "test"
+                parser "generic"
+            }
+            """);
+        Assert.Equal("build", Recognize("kw build", c)!.Kind);
+        Assert.Equal("test", Recognize("kw verify", c)!.Kind);
+        Assert.Equal("test", Recognize("kw check", c)!.Kind);
+    }
+
     // ---- json-lines ----
 
     [Fact]
@@ -332,6 +371,33 @@ public sealed class ConfigRecognizerTests : IDisposable
         Assert.Equal((CheckStates.Failed, CheckSources.Output), (run.State, run.Source));
         Assert.Equal("wrote a record that was refused: diagnostics must be an array", run.AdapterError);
         Assert.Equal(run.AdapterError, run.Wire().GetType().GetProperty("adapterError")!.GetValue(run.Wire()));
+    }
+
+    [SkippableTheory]
+    [InlineData("build", "build")]
+    [InlineData("verify", "test")]
+    [InlineData("diff", "lint")]
+    public async Task The_matched_kind_is_the_runs_kind_and_reaches_the_adapter_as_BEAGLE_CHECK_KIND(string sub, string kind)
+    {
+        Skip.If(OperatingSystem.IsWindows(), "the adapter here is a POSIX sh script");
+        var c = Recognizers("project", """
+            recognizer "kw" {
+                match "kw" "build"          kind="build"
+                match "kw" "verify"         kind="test"
+                match "kw" "check|diff"     kind="lint"
+                parser "exec" "sh" "-c" "printf '{\"state\":\"failed\",\"failed\":1,\"failedTests\":[\"%s\"]}' \"$BEAGLE_CHECK_KIND\""
+            }
+            """, _root);
+        var store = new CheckStore();
+        var t = Tracker(store, c);
+        var live = t.Start("p1", "sm", "kw", [sub], _root)!;
+        Assert.Equal(kind, live.Run.Kind);
+        await t.SettleAsync(live, 1, null, cancelled: false);
+
+        var run = store.Get(live.RunId)!;
+        Assert.Null(run.AdapterError);
+        Assert.Equal(kind, run.Kind);
+        Assert.Equal(kind, Assert.Single(run.FailedTests).Name);
     }
 
     [Fact]

@@ -137,3 +137,29 @@ func TestProjectConfig_PrintsTheUsersConfigAndTheOrderRecognizersApplyIn(t *test
 		t.Errorf("project recognizers print before the user's:\n%s", out)
 	}
 }
+
+func TestProjectConfig_PrintsEachMatchLinesOwnKind(t *testing.T) {
+	reply := `{"path":"/work/kw","repoRoot":"/work/kw","trust":"trusted",
+ "config":{"configDir":"/work/kw/.beagleterm","exists":true,"files":[{"name":"kw.kdl","bytes":90}],"hash":"ab","trust":"trusted","applies":true,
+   "errors":[],"recognizers":[],"reserved":[]},
+ "effective":[
+   {"name":"kw","source":"project","file":"kw.kdl","line":1,"matches":["kw build","kw verify","kw check|diff"],
+    "matchKinds":["build","test","lint"],"kind":null,"tool":"kw","parser":{"type":"exec","argv":["kw","beagle-check"]}},
+   {"name":"mk","source":"user","file":"tools.kdl","line":2,"matches":["make build","make check"],
+    "matchKinds":["build","test"],"kind":"test","tool":"mk","parser":{"type":"builtin","families":["generic"]}}]}`
+	c := &fakeCaller{answers: map[string][]string{"project.config": {reply}}}
+	code, out, errOut := runProjectTest(t, c, false, "config")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	for _, want := range []string{
+		"kw build (build) | kw verify (test) | kw check|diff (lint)",
+		"per match",
+		// A line that takes the recognizer's kind is not annotated; one that overrides it is.
+		"make build (build) | make check  ",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
