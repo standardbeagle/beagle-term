@@ -117,6 +117,25 @@ export function processCount(n: number): string {
   return n === 1 ? '1 process' : `${n} processes`;
 }
 
+/**
+ * "set 3 days ago": when the stored value was last set (replaced, else first entered), for the
+ * edit panel's hidden-value row. Empty when the vault did not say.
+ */
+export function valueSetText(secret: Pick<SecretInfo, 'createdAt' | 'rotatedAt'>, now = Date.now()): string {
+  const at = Date.parse(secret.rotatedAt || secret.createdAt || '');
+  if (Number.isNaN(at)) return '';
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 60) return 'set just now';
+  const rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+  const [n, unit]: [number, Intl.RelativeTimeFormatUnit] =
+    s < 3600 ? [Math.floor(s / 60), 'minute']
+    : s < 86400 ? [Math.floor(s / 3600), 'hour']
+    : s < 86400 * 30 ? [Math.floor(s / 86400), 'day']
+    : s < 86400 * 365 ? [Math.floor(s / (86400 * 30)), 'month']
+    : [Math.floor(s / (86400 * 365)), 'year'];
+  return `set ${rtf.format(-n, unit)}`;
+}
+
 interface ListReply {
   protection?: string;
   osProtected?: boolean;

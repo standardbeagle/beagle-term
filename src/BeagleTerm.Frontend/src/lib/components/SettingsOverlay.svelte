@@ -121,9 +121,10 @@
   });
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events -->
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="overlay" onclick={(e) => { if (e.target === e.currentTarget) requestClose(); }}>
+<!-- No dismiss on a backdrop click: Settings holds item editors with typed input, and a click that
+     lands outside the card (a stray click, or a text selection dragged past its edge) must not close
+     them. Close is the × button or Escape, both guarded by `leave`. -->
+<div class="overlay">
   <div class="settings-card" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <nav class="nav" aria-label="Settings categories" bind:this={navEl} onkeydown={onNavKey}>

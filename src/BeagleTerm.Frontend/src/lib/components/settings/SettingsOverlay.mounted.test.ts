@@ -224,6 +224,58 @@ describe('Settings → Secrets on the collection editor', () => {
     expect(update?.payload).not.toHaveProperty('value');
   });
 
+  it('leads an edit with the hidden stored value and a primary Replace value that focuses the new field', async () => {
+    const threeDaysAgo = new Date(Date.now() - 3 * 86_400_000 - 60_000).toISOString();
+    h.vault = [{ name: 'DEV_KEY', envName: 'DEV_KEY', delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true, createdAt: threeDaysAgo, updatedAt: threeDaysAgo }];
+    await openSecrets();
+    button('Edit').click();
+    await settle();
+    const block = q('[data-sk-editor] .value-block')!;
+    expect(block).not.toBeNull();
+    // First thing in the panel, above the (fixed) name.
+    expect(block.compareDocumentPosition(field('Name')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(block.textContent).toContain('Stored, set 3 days ago');
+    const replace = button('Replace value');
+    expect(replace.classList.contains('sk-btn-primary')).toBe(true);
+    replace.click();
+    await settle();
+    expect(document.activeElement).toBe(field('New value'));
+    expect(field('New value').type).toBe('password');
+    type(field('New value'), 'sk-new-0987654321');
+    await settle();
+    button('Save changes').click();
+    await settle();
+    // A new value goes out in one secret:put (the store's rule); a metadata-only edit is secret:update.
+    const put = h.calls.find((c) => c.method === 'secret:put');
+    expect(put?.payload).toMatchObject({ name: 'DEV_KEY', value: 'sk-new-0987654321' });
+    expect(h.calls.some((c) => c.method === 'secret:update')).toBe(false);
+  });
+
+  it('Keep current value hides the field, puts focus back on Replace value, and sends no value', async () => {
+    h.vault = [{ name: 'DEV_KEY', envName: 'DEV_KEY', delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
+    await openSecrets();
+    button('Edit').click();
+    await settle();
+    // No timestamp from the vault: the row still says the value is stored, and nothing more.
+    expect(q('[data-sk-editor] .value-block')?.textContent).toContain('Stored');
+    expect(q('[data-sk-editor] .value-block')?.textContent).not.toContain('set ');
+    button('Replace value').click();
+    await settle();
+    type(field('New value'), 'typed-then-abandoned');
+    button('Keep current value').click();
+    await settle();
+    expect(byText('label', /^New value/)).toBeUndefined();
+    expect(document.activeElement).toBe(button('Replace value'));
+    type(field('Description'), 'dev only');
+    await settle();
+    button('Save changes').click();
+    await settle();
+    const update = h.calls.find((c) => c.method === 'secret:update');
+    expect(update?.payload).toMatchObject({ name: 'DEV_KEY', description: 'dev only' });
+    expect(update?.payload).not.toHaveProperty('value');
+    expect(h.calls.some((c) => c.method === 'secret:put')).toBe(false);
+  });
+
   it('asks before deleting, with focus on Keep, then deletes', async () => {
     h.vault = [{ name: 'DEV_KEY', envName: 'DEV_KEY', delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
     await openSecrets();
@@ -273,6 +325,24 @@ describe('unsaved changes', () => {
     button('Discard changes').click();
     await settle();
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('a click on the backdrop never closes Settings or drops what was typed', async () => {
+    await startTyping();
+    const overlay = q('.overlay')!;
+    overlay.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await settle();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(q('.leave-bar')).toBeNull();
+    expect(field('Name').value).toBe('HALF_DONE');
+    // Not even an untouched screen: the backdrop is not a close control.
+    key(field('Name'), 'Escape');
+    await settle();
+    button('Discard').click();
+    await settle();
+    overlay.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await settle();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('an untouched editor never asks', async () => {

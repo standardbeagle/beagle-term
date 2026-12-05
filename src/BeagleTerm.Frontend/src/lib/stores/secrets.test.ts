@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockTryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
 
-import { secretsStore, isValidSecretName, describeScope, hostScope, groupUsage, staleProcesses, orphanedUsage, processCount, resolveHostKey } from './secrets.svelte';
+import { secretsStore, isValidSecretName, describeScope, hostScope, groupUsage, staleProcesses, orphanedUsage, processCount, resolveHostKey, valueSetText } from './secrets.svelte';
 
 const listReply = {
   ok: true,
@@ -150,5 +150,18 @@ describe('secret usage (SPEC §5.5)', () => {
     await secretsStore.refresh();
     expect(mockTryRequest.mock.calls.map((c) => c[0])).toEqual(['secret:list', 'secret:usage']);
     expect(secretsStore.usage.DEV_KEY).toHaveLength(1);
+  });
+});
+
+describe('valueSetText', () => {
+  const now = Date.parse('2026-06-10T12:00:00Z');
+  it('says when the value was set, preferring the last replacement', () => {
+    expect(valueSetText({ createdAt: '2026-06-07T12:00:00Z' }, now)).toBe('set 3 days ago');
+    expect(valueSetText({ createdAt: '2026-01-01T00:00:00Z', rotatedAt: '2026-06-10T10:00:00Z' }, now)).toBe('set 2 hours ago');
+    expect(valueSetText({ createdAt: '2026-06-10T11:59:30Z' }, now)).toBe('set just now');
+  });
+  it('is empty when the vault did not say', () => {
+    expect(valueSetText({ createdAt: '' }, now)).toBe('');
+    expect(valueSetText({} as never, now)).toBe('');
   });
 });

@@ -2,7 +2,8 @@
  * Unsaved edits on the Settings screen. Scalar settings apply as you change them, so the only
  * thing that can be lost is a half-filled item editor (a new secret with its value typed in).
  * Each open editor registers here; the screen asks before anything would throw that away —
- * closing, Escape outside the editor, clicking the backdrop, switching category.
+ * closing, Escape outside the editor, switching category. (A backdrop click does not close the
+ * screen at all.)
  */
 import { SvelteMap } from 'svelte/reactivity';
 
