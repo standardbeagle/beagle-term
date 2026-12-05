@@ -145,6 +145,8 @@ Usage:
   beaglectl list [sessions|bg|jobs] List active resources
   beaglectl status                  Terminal status (cwd, git, running state)
   beaglectl widget <id>             Get widget data by ID
+  beaglectl widget publish <name> --json <doc|-> | --file <path>   Publish a live table, list or chart into the
+                                window (replaced in place on each publish); widget remove <name>, widget list
   beaglectl report                  Open the problem-report form in the running window
   beaglectl send <type> <json>      Send an arbitrary message
   beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--end-with-parent] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;

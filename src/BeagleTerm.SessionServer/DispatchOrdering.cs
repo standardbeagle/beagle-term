@@ -283,7 +283,7 @@ internal static class DispatchOrdering
         Add((r, _) => Scoped("msg-from", r.GetStringParam("from")), "msg.send");
         // An emitter's posts apply in order; a wait never holds anything up.
         Add((r, _) => Scoped("surface-owner", r.GetStringParam("as") ?? r.GetStringParam("ownerProcessId")),
-            "surface.post", "surface.update", "surface.close");
+            "surface.post", "surface.publish", "surface.update", "surface.close");
         // check.*: reads and reports against the check store, which locks for itself; no stream to order.
         Add(Unordered, "check.list", "check.get", "check.report");
         Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.archiveList", "surface.archiveGet");
