@@ -100,6 +100,54 @@ export interface FleetHost {
   surfaces: string[];
   /** Its builds, tests and CI right now, as the daemon summed them; absent when it has none. */
   runs?: FleetHostRuns;
+  /** How a host with several surfaces splits its capacity between them (FleetPairs.cs); absent for one surface. */
+  split?: FleetSplit;
+}
+
+/**
+ * What one surface measurably uses. `unknown` carries no figures — only why, and when there ever was a
+ * reading, its time (`at`) so its age can be shown. Never read an unknown as zero.
+ */
+export interface FleetMeasure {
+  state: 'measured' | 'stale' | 'unknown';
+  cores?: number;
+  memMb?: number;
+  at?: number;
+  source?: string;
+  reason?: string;
+  /** The part nobody booked (services, the user's own work), when tman can tell. */
+  background?: { cores: number; memMb: number };
+}
+
+export interface FleetSide {
+  machine: string;
+  os: string;
+  surface: string;
+  state: string;
+  /** This side's part of the host, 0..1. */
+  share: number;
+  /** (combined cap − user reserve) × share, when the cap is known. */
+  shareCap?: { cores: number; memMb: number };
+  booked: { cores: number; memMb: number };
+  measured: FleetMeasure;
+  /** What its CI runners book per job, summed, and how many there are (the inventory's ci-runner blocks). */
+  ciBooked?: { cores: number; memMb: number };
+  ciRunners?: number;
+  /** Resources whose measured use exceeds the share. */
+  over?: string[];
+  /** Its tman cannot read its sibling's store, so it books blind to the other side. */
+  peerError?: string;
+}
+
+export interface FleetSplit {
+  cores?: number;
+  memMb?: number;
+  /** Where the combined cap came from: tman's physical-host, the inventory's host-cores/host-mem, or the surfaces. */
+  capSource: 'tman' | 'inventory' | 'surfaces' | string;
+  userReserve?: { cores: number; memMb: number };
+  sides: FleetSide[];
+  /** A side uses more than its share. */
+  imbalanced: boolean;
 }
 
 export interface FleetOwner {

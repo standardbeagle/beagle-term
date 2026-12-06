@@ -13,6 +13,8 @@
     ageText, coresText, hostBar, memText, surfaceColor, type BarResource, type HostGroup
   } from '$lib/utils/fleet-view';
   import FleetBudgetBar from './FleetBudgetBar.svelte';
+  import HostRows from '../hosts/HostRows.svelte';
+  import type { HostGroupView } from '../hosts/host-rows';
 
   interface Props {
     group: HostGroup;
@@ -22,9 +24,11 @@
     onReserve?: (params: FleetReserveParams) => Promise<string | null>;
     /** The host the panel was opened at (a dock line): drawn as the one asked about. */
     focused?: boolean;
+    /** Its surfaces as rows — shares, bookings, measured use, containers (fleet-host-view.ts). */
+    view?: HostGroupView;
   }
 
-  let { group, now, counts, onReserve, focused = false }: Props = $props();
+  let { group, now, counts, onReserve, focused = false, view }: Props = $props();
 
   const RESOURCES: BarResource[] = ['cores', 'memMb', 'slots'];
   const bars = $derived(RESOURCES.map((r) => hostBar(group, r)).filter((b) => b !== null));
@@ -97,6 +101,10 @@
       {/if}
     </span>
   </header>
+
+  {#if view}
+    <HostRows group={view} {now} />
+  {/if}
 
   {#if bars.length > 0}
     <div class="bars">
