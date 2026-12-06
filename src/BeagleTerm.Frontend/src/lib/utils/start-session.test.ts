@@ -38,7 +38,7 @@ afterEach(() => vi.useRealTimers());
 describe('cdCommand', () => {
   it('quotes the path literally, doubling single quotes', () => {
     expect(psLiteral("it's")).toBe("'it''s'");
-    expect(cdCommand("C:\\w\\o'brien [x]")).toBe("cd -LiteralPath 'C:\\w\\o''brien [x]'");
+    expect(cdCommand("C:\\w\\o'brien [x]")).toBe("Set-Location -LiteralPath 'C:\\w\\o''brien [x]'");
   });
 });
 
@@ -60,7 +60,7 @@ describe('startSessionRunning', () => {
     connect('dLocal');
     await vi.advanceTimersByTimeAsync(250);
     await expect(outcome).resolves.toMatchObject({ ok: true });
-    expect(executeOn).toHaveBeenCalledWith(expect.anything(), "cd -LiteralPath '/w'", false);
+    expect(executeOn).toHaveBeenCalledWith(expect.anything(), "Set-Location -LiteralPath '/w'", false);
   });
 
   it('says why it gave up: a failed connect, a closed desktop, the budget', async () => {

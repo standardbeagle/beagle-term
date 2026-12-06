@@ -20,9 +20,13 @@ export function psLiteral(text: string): string {
   return `'${text.replace(/'/g, "''")}'`;
 }
 
-/** `cd` to `path`, exactly as written: no wildcards, no escapes (run it with `bashMode: false`). */
+/**
+ * Go to `path`, exactly as written: no wildcards, no escapes (run it with `bashMode: false`).
+ * `Set-Location`, never `cd`: the session's `cd` is PsBash's bash-style command even in PowerShell
+ * mode, and it refuses `-LiteralPath` ("A positional parameter cannot be found…").
+ */
 export function cdCommand(path: string): string {
-  return `cd -LiteralPath ${psLiteral(path)}`;
+  return `Set-Location -LiteralPath ${psLiteral(path)}`;
 }
 
 export type StartOutcome = { ok: true; desktopId: string } | { ok: false; reason: string };

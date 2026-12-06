@@ -183,7 +183,7 @@ describe('the Projects lens (spec v11 §6)', () => {
     expect(row.querySelector('kbd')?.getAttribute('title')).toBe('Enter');
     row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await settle();
-    expect(startSessionRunning).toHaveBeenCalledWith('workspace://u@devbox:22', "cd -LiteralPath '/w/docs'", { bashMode: false });
+    expect(startSessionRunning).toHaveBeenCalledWith('workspace://u@devbox:22', "Set-Location -LiteralPath '/w/docs'", { bashMode: false });
     expect(onFocusWork).toHaveBeenCalled();
   });
 
