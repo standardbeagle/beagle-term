@@ -116,7 +116,7 @@
   {#if store && opened && transport}
     {#key opened.processId}
       <TerminalView {transport} {scopes} name={opened.title ?? terminalName(opened)} onclose={() => store?.close()}
-        target={{ processId: opened.processId, sessionManagerId: opened.sessionManagerId, agent: opened.agent }} />
+        target={{ processId: opened.processId, sessionManagerId: opened.via, agent: opened.agent }} />
     {/key}
   {/if}
 </div>

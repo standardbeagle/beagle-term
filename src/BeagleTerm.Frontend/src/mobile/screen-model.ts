@@ -239,6 +239,8 @@ export function refusalText(code: string | null | undefined, message?: string): 
       return 'Too many messages are waiting for it already.';
     case 'forbidden':
       return 'This phone is not allowed to do that.';
+    case 'too-old':
+      return 'BeagleTerm on that computer is too old to take typing from a phone. Update it to type here.';
     case 'limit':
       return 'Too many terminals are open on this phone. Close one and try again.';
     default:

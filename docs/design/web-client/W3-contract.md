@@ -307,15 +307,21 @@ one line of the daemon's `process.watch` stream with `styles: true` (docs/featur
 claims or resizes the terminal and never touches flow control — **a phone never changes a desktop terminal's
 cols×rows**; it draws the desktop's own geometry and scales it. `screen:unwatch { watchId }` ends one.
 
-- Routed like every read (§3.3): by `sessionManagerId`, else this computer's daemon. A phone passes the routing id
-  the terminal's `process:activity` came with, so a remote host's terminal reaches its own daemon once that host
-  is registered (view-only remote hosts land separately).
+- Routed like every read (§3.3): by `sessionManagerId`, else this computer's daemon. For a terminal on one of the
+  user's WSL/SSH hosts the phone names that host's route id (`host:<connection key>`, §3.3.1 — the `sessionId` its
+  pushes carry), so the watch and any typing go to the daemon that owns it, over the attach-only bridge
+  `RemoteHostWatch` holds. A remote daemon's own questions (`beagle-` surfaces: consent, overuse) stay unanswerable
+  from a phone, as on this computer.
 - Bounds: **4 watches per device** at the web host (a fifth is refused `{ code: "limit" }`); 64 per window
   connection and 256 per daemon at the session server. A watch needs a `correlationId` (the hub follows the reply
   to its socket). A device may unwatch only its own. A socket that closes takes its watches with it (the hub sends
   `screen:unwatch` for each); a reconnecting phone watches again.
 
-**Typing.** Every typing request goes to the session server with `device: true`, and the session server decides
+**Typing.** A daemon must declare `input.device` in `server.capabilities` before the GUI relays a phone's typing to
+it: an older one (a remote host not yet upgraded) would ignore the flag and apply a remote window's W1 rules, which
+allow plain shells and password prompts. Typing there is refused `{ code: "too-old" }`; watching still works.
+
+Every typing request goes to the session server with `device: true`, and the session server decides
 (`InputPolicy.RemoteUserKeys` / `RemoteFullTerminalKeys`, `DeviceMessageWhenReady`) — the web host only checks the
 type against the scope:
 
@@ -333,6 +339,7 @@ Refused, with `<type>:error { error, code, … }` (the session server's words; `
 | `secret-prompt` | the cursor row is a password, passphrase, PIN, OTP or token prompt — never typed into from a phone, Full terminal or not |
 | `draft-present` | someone has an unsent line in that terminal at the computer: nothing is written, not even Esc or ^C (either would clear it) |
 | `held` (+ `holderClientId`) | another window holds the terminal; resending with `force: <holderClientId>` types the keys there, visibly, and the window keeps it ("Type anyway") |
+| `too-old` | the owning daemon does not declare `input.device` |
 | `exited`, `read-only`, `forbidden`, `limit` | as named |
 
 `msg:send:result` is `{ processId, messageId, status: "delivered"|"queued"|"failed", reason, state, submitted,

@@ -20,7 +20,10 @@ import { applyWatchEvent, keysToBase64, quickAnswers, refusalText, type QuickAns
 
 export interface TerminalTarget {
   processId: string;
-  /** The routing id the terminal's activity came with: the host whose daemon owns it (null: this computer). */
+  /**
+   * The route to the daemon that owns it: a remote host's route id (`host:<connection key>`, W3-contract.md
+   * §3.3.1 — the row's `via`), or null for this computer.
+   */
   sessionManagerId: string | null;
   /** The agent the daemon found running in it, or null for a plain shell (or not known yet). */
   agent: string | null;

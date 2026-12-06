@@ -21,8 +21,11 @@ public sealed class ScreenHandlerTests
         public readonly ScriptBridge Bridge = new();
         private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
 
-        public Rig()
+        public Rig(bool deviceInput = true)
         {
+            Bridge.On("server.capabilities", deviceInput
+                ? """{"methods":[],"features":["window.remote","input.device"]}"""
+                : """{"methods":[],"features":["window.remote"]}""");
             var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             var registry = new SessionTransportRegistry();
             new ScreenHandler(sender, new SessionManagerBridgeResolver(new StubManager(Bridge), null, registry), registry, () => null)
@@ -61,14 +64,14 @@ public sealed class ScreenHandlerTests
         rig.Bridge.On("process.input", """{"written":true}""");
         var (type, _) = await rig.SendAsync("screen:input", """{"correlationId":"c1","processId":"p1","data":"MQ=="}""");
         Assert.Equal("screen:input:result", type);
-        var sent = Assert.Single(rig.Bridge.Requests).Params;
+        var sent = Assert.Single(rig.Bridge.Requests, r => r.Method != "server.capabilities").Params;
         Assert.Contains("\"device\":true", sent);
         Assert.DoesNotContain("fullTerminal", sent);
 
         var any = new Rig();
         any.Bridge.On("process.input", """{"written":true}""");
         await any.SendAsync("screen:inputAny", """{"correlationId":"c2","processId":"p1","data":"MQ==","fullTerminal":false}""");
-        Assert.Contains("\"fullTerminal\":true", Assert.Single(any.Bridge.Requests).Params);
+        Assert.Contains("\"fullTerminal\":true", Assert.Single(any.Bridge.Requests, r => r.Method == "process.input").Params);
     }
 
     [Fact]
@@ -92,10 +95,37 @@ public sealed class ScreenHandlerTests
         var (type, payload) = await rig.SendAsync("msg:send", """{"correlationId":"c1","processId":"p1","text":"run the tests"}""");
         Assert.Equal("msg:send:result", type);
         Assert.Equal("queued", payload.GetProperty("status").GetString());
-        var sent = Assert.Single(rig.Bridge.Requests).Params;
+        var sent = Assert.Single(rig.Bridge.Requests, r => r.Method != "server.capabilities").Params;
         Assert.Contains("\"mode\":\"typed\"", sent);
         Assert.Contains("\"whenReady\":true", sent);
         Assert.Contains("\"device\":true", sent);
+    }
+
+    /// <summary>
+    /// A daemon older than W5 would ignore device: true and take a phone's keys under a remote window's W1 rules
+    /// (plain shells, password prompts): typing is refused there before it is sent; watching still works.
+    /// </summary>
+    [Fact]
+    public async Task ADaemonWithoutDeviceInput_IsNotTypedInto_ButCanBeWatched()
+    {
+        var rig = new Rig(deviceInput: false);
+        rig.Bridge.On("process.input", """{"written":true}""");
+        var (type, payload) = await rig.SendAsync("screen:input",
+            """{"correlationId":"c1","processId":"p1","data":"MQ==","sessionManagerId":"host:me@box:22"}""");
+        Assert.Equal("screen:input:error", type);
+        Assert.Equal("too-old", payload.GetProperty("code").GetString());
+        Assert.DoesNotContain(rig.Bridge.Requests, r => r.Method == "process.input");
+
+        var send = new Rig(deviceInput: false);
+        var (sendType, sendPayload) = await send.SendAsync("msg:send", """{"correlationId":"c2","processId":"p1","text":"hi"}""");
+        Assert.Equal("msg:send:error", sendType);
+        Assert.Equal("too-old", sendPayload.GetProperty("code").GetString());
+        Assert.DoesNotContain(send.Bridge.Requests, r => r.Method == "msg.send");
+
+        var watch = new Rig(deviceInput: false);
+        watch.Bridge.On("process.watch", """{"watchId":"w1"}""");
+        var (watchType, _) = await watch.SendAsync("screen:watch", """{"correlationId":"c3","processId":"p1"}""");
+        Assert.Equal("screen:watch:result", watchType);
     }
 
     [Theory]

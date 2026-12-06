@@ -182,5 +182,7 @@ Paths are relative to the repository root.
   attributes), fit to width with pinch zoom; quick answers come from the last numbered menu on screen (or a `[y/n]`
   on the cursor row) — `screen-model.ts`, pure and unit-tested.
 - **Deferred:** sticky Ctrl (the key bar has ^C only), the outcome of a queued compose after the reply (the screen
-  shows it; no later push), and remote hosts' terminals until view-only remote hosts register their session
-  managers with the web host.
+  shows it; no later push).
+- **Remote hosts** (#77's `host:<connection key>` routes) need nothing of their own: `ScreenHandler` routes through
+  the shared registry like every read. Typing additionally requires the owning daemon to declare `input.device`
+  (`ProcessRpcHandler.DeviceInputFeature`), so a host still on an older build is view-only from a phone.
