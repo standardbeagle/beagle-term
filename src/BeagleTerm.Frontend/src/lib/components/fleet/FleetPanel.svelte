@@ -18,6 +18,7 @@
   } from '$lib/utils/fleet-view';
   import FleetHostCard from './FleetHostCard.svelte';
   import HostRows from '../hosts/HostRows.svelte';
+  import HostDetails from '../hosts/HostDetails.svelte';
   import { machineViews } from '../hosts/host-rows';
   import { hostResourcesStore } from '$lib/stores/host-resources.svelte';
   import { hostViews } from './fleet-host-view';
@@ -86,6 +87,10 @@
   /** Every machine as rows: the inventory's, with what BeagleTerm measured layered in, and the connected hosts it does not name. */
   const views = $derived(hostViews(snapshot, machineViews(hostResourcesStore.reply)));
   const coreOnly = $derived(views.filter((v) => !groups.some((g) => g.name === v.id)));
+  /** The machine whose details screen is open (its volumes, disks, supporting containers), or null for the list. */
+  let detailsFor = $state<string | null>(null);
+  const details = $derived(detailsFor === null ? undefined : views.find((v) => v.id === detailsFor));
+  const openDetails = (g: { id: string }) => { detailsFor = g.id; };
   const roots = $derived(snapshot ? agentTree(snapshot) : []);
   const summary = $derived(fleetSummary(snapshot));
   const leases = $derived(fleetLeaseStore.leases);
@@ -175,18 +180,20 @@
         {/if}
         <section aria-labelledby="fleet-machines">
           <h3 id="fleet-machines" class="section-label">Machines</h3>
-          {#if groups.length === 0 && coreOnly.length === 0}
+          {#if details}
+            <HostDetails group={details} {now} onBack={() => (detailsFor = null)} />
+          {:else if groups.length === 0 && coreOnly.length === 0}
             <p class="empty">No machines in the inventory.</p>
           {:else}
             <div class="hosts">
               {#each coreOnly as view (view.id)}
                 <article class="core-card" data-testid="fleet-core-host" data-host={view.name} aria-label="Host {view.name}">
-                  <HostRows group={view} {now} />
+                  <HostRows group={view} {now} place="panel" onDetails={openDetails} />
                 </article>
               {/each}
               {#each groups as group (group.name)}
                 <FleetHostCard {group} {now} {counts} onReserve={reserve} focused={group.name === focusHost}
-                  view={views.find((v) => v.id === group.name)} />
+                  view={views.find((v) => v.id === group.name)} onDetails={openDetails} />
               {/each}
             </div>
           {/if}

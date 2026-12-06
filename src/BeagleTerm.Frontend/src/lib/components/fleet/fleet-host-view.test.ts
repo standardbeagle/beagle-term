@@ -31,7 +31,8 @@ function snapshot(): FleetSnapshot {
 const core: HostResourcesReply = { machines: [
   { name: 'box', capCores: 12, capMemMb: 65000, rows: [
     { key: 'local', label: 'this computer', kind: 'local', thisComputer: true, ownCpuCores: 6, ownMemUsedMb: 20000,
-      reading: { hostname: 'box', os: 'windows', logicalCores: 12, memTotalMb: 65000, cpuCores: 11, memUsedMb: 32000, measuredAtMs: NOW, processes: [] } },
+      reading: { hostname: 'box', os: 'windows', logicalCores: 12, memTotalMb: 65000, cpuCores: 11, memUsedMb: 32000, measuredAtMs: NOW, processes: [],
+        alerts: [{ kind: 'io', level: 'warning', reason: '0 C: queue 3.1' }] } },
     { key: 'Ubuntu', label: 'Ubuntu', kind: 'wsl', thisComputer: true,
       reading: { hostname: 'box', os: 'linux', wsl: 'Ubuntu', logicalCores: 12, memTotalMb: 48000, cpuCores: 5, memUsedMb: 12000, measuredAtMs: NOW, processes: [],
         containers: { runtime: 'docker', measuredAtMs: NOW, items: [{ id: 'a', name: 'wp-db', cpuCores: 2, memMb: 1800, uncapped: true }] } } }
@@ -51,6 +52,19 @@ describe('fleet host views', () => {
     expect(box.rows[1].measured.state).toBe('unknown');
     expect(views[1].rows[0].state).toBe('unreachable');
     expect(views[1].rows[0].error).toContain('no ssh or wsl target');
+    // No total from the daemon and box-win unknown: the known side summed, marked partial.
+    expect(box.total).toMatchObject({ state: 'partial', cores: 5, memMb: 12144, missing: ['box-win'] });
+  });
+
+  it("takes the daemon's machine total when it sends one, and a side over its share is an overload alert on the machine", () => {
+    const snap = snapshot();
+    const split = snap.hosts![0].split!;
+    split.total = { state: 'measured', cores: 13, memMb: 34192, at: NOW, source: 'the sum of box, box-win' };
+    split.sides[1].over = ['cores'];
+    const box = hostViews(snap, [])[0];
+    expect(box.total).toMatchObject({ state: 'measured', cores: 13, memMb: 34192 });
+    expect(box.rows[1].alerts).toEqual([{ kind: 'cpu', level: 'warning', reason: 'over its share (cores)' }]);
+    expect(box.alerts).toEqual([{ kind: 'cpu', level: 'warning', reason: 'box-win: over its share (cores)' }]);
   });
 
   it("layers BeagleTerm's measurement in: containers on the distro's row, this computer's use where tman has none, unknown hosts alone", () => {
@@ -64,6 +78,11 @@ describe('fleet host views', () => {
     expect(box.rows[0].measured.cores).toBe(5);
     // …and BeagleTerm's where it is unknown: Windows' own use, its WSL VM taken off.
     expect(box.rows[1].measured).toMatchObject({ state: 'measured', cores: 6, memMb: 20000, source: 'measured by BeagleTerm' });
+    // The machine's total: this computer's system-wide counters (the WSL VM inside), not the partial fleet sum.
+    expect(box.total).toMatchObject({ state: 'measured', cores: 11, memMb: 32000 });
+    // Its daemon's alerts land on its row and bubble up to the machine.
+    expect(box.rows[1].alerts.map((a) => a.kind)).toEqual(['io']);
+    expect(box.alerts).toEqual([{ kind: 'io', level: 'warning', reason: 'box-win: 0 C: queue 3.1' }]);
   });
 
   it('without any inventory, this computer and its distro are still a pair', () => {

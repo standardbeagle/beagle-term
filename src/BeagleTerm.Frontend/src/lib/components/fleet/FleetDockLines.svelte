@@ -10,6 +10,14 @@
    * then the work column, then the memory line) through container queries, and what is hidden stays
    * in the line's name.
    *
+   * A machine with several work targets (a WSL distro and the Windows beside it, an assignable container) is
+   * a tree: closed, it is its one line — the machine's TOTAL use (system-wide, or its targets summed: `≥` and
+   * a `?` when that is partial, `–?` when unknown), coloured and flagged `!` when a target is over its share or
+   * unknown, with every target's status icons bubbled up. Open, a line per target follows in the same columns
+   * (its use against its share, its own work and runs), hung off the tree's guide line. Open or closed is
+   * remembered per machine; the dock starts closed. Status icons (overload ▲, IO ⇅, drive space ◧) sit in the
+   * line and are hidden when all is well — no extra lines.
+   *
    * The work column is the host's builds, tests and CI: what is running by group (B, T, C, O) and what
    * is waiting, with the longest wait. A host with runs has a disclosure that lists them — who each is
    * for, its repository, how long it has run or waited, what it booked. A run that has waited past the
@@ -19,16 +27,17 @@
   import { onMount } from 'svelte';
   import type { FleetSnapshot } from '$lib/types/fleet';
   import {
-    dockHostLines, dockHostLineLabel, percentText, usageIncomplete, runningGroups, waitingTotal, workText,
-    RUN_GROUP_LETTER, type DockHostState, type DockRunRow
+    dockHostLines, dockHostLineLabel, dockSideLineLabel, percentText, usageIncomplete, runningGroups, waitingTotal, workText,
+    RUN_GROUP_LETTER, type DockHostState, type DockRunRow, type DockHostLine, type DockSideLine
   } from '$lib/utils/fleet-dock-lines';
+  import type { FleetHostRuns, FleetUsageSeries } from '$lib/types/fleet';
+  import { machineViews, groupAttention, indicators, treeOpen, type HostGroupView, type HostRowView, type IndicatorView } from '../hosts/host-rows';
+  import { hostResourcesStore } from '$lib/stores/host-resources.svelte';
+  import { hostTreeStore } from '$lib/stores/host-tree.svelte';
+  import { hostViews } from './fleet-host-view';
   import { ageText, coresText, memText } from '$lib/utils/fleet-view';
   import FleetSparkline from './FleetSparkline.svelte';
   import StateRing from '../StateRing.svelte';
-  import HostRows from '../hosts/HostRows.svelte';
-  import { machineViews, type HostGroupView } from '../hosts/host-rows';
-  import { hostResourcesStore } from '$lib/stores/host-resources.svelte';
-  import { hostViews } from './fleet-host-view';
 
   interface Props {
     snapshot: FleetSnapshot | null;
@@ -39,14 +48,94 @@
   let { snapshot, onOpen }: Props = $props();
 
   const lines = $derived(dockHostLines(snapshot));
-  /** Each host's rows (a WSL/Windows pair, containers), shown under its line when there is more than one row or any container. */
+  /** Each machine as BeagleTerm and the fleet see it together: its total, its work targets, their alerts. */
   const views = $derived(hostViews(snapshot, machineViews(hostResourcesStore.reply)));
-  function pairOf(host: string): HostGroupView | undefined {
-    const v = views.find((x) => x.id === host);
-    return v && (v.rows.length > 1 || v.rows.some((r) => r.containers)) ? v : undefined;
+  const viewOf = (host: string): HostGroupView | undefined => views.find((v) => v.id === host);
+
+  /** What one dock line draws in its columns. */
+  interface Cells {
+    usage: FleetUsageSeries | null;
+    partial: boolean;
+    agents: { used: number; budget: number } | null;
+    work: FleetHostRuns | null;
+    running: number;
+    waiting: number;
+    /** The CPU and memory figures as text, replacing the series' own percents (a total, a child's use of its share). */
+    cpuText?: string;
+    memText?: string;
+    over: string[];
   }
 
-  /** Hosts whose runs are listed. */
+  /** A child of an open machine: a work target, with its own work when the fleet books it. */
+  interface Child {
+    id: string;
+    name: string;
+    state: DockHostState;
+    row: HostRowView | undefined;
+    side: DockSideLine | undefined;
+  }
+
+  function asDockState(s: string | undefined): DockHostState {
+    return s === 'ok' || s === 'stale' || s === 'unreachable' || s === 'no-tman' ? s : 'unknown';
+  }
+
+  /** A machine's work targets: the merged view's rows (BeagleTerm's and the fleet's), else the snapshot's surfaces. */
+  function childrenOf(line: DockHostLine, view: HostGroupView | undefined): Child[] {
+    if (view && view.rows.length > 1)
+      return view.rows.map((r) => ({ id: r.id, name: r.name, state: asDockState(r.state), row: r, side: line.sides.find((x) => x.name === r.id) }));
+    return line.sides.map((side) => ({ id: side.name, name: side.name, state: side.state, row: undefined, side }));
+  }
+
+  const pct = (part: number | undefined, whole: number | undefined) =>
+    part !== undefined && whole ? `${Math.round((100 * part) / whole)}%` : undefined;
+
+  /** The machine line's figures: its total against its cap when it has several targets, the series otherwise. */
+  function machineCells(l: DockHostLine, view: HostGroupView | undefined, branching: boolean): Cells {
+    const c: Cells = { usage: l.usage, partial: usageIncomplete(l), agents: l.agents, work: l.work, running: l.running, waiting: l.waiting, over: [] };
+    if (!branching || !view) return c;
+    const t = view.total;
+    if (t.state === 'unknown') return { ...c, cpuText: '–', memText: '–' };
+    const floor = t.state === 'partial' ? '≥' : '';
+    return { ...c, partial: false, cpuText: floor + (pct(t.cores, view.capCores) ?? '–'), memText: floor + (pct(t.memMb, view.capMemMb) ?? '–') };
+  }
+
+  /** "4.2/5" — a child's use against its share (or its own capacity), never a zero for what is unknown. */
+  function childCells(ch: Child): Cells {
+    const s = ch.side;
+    const r = ch.row;
+    const m = r?.measured;
+    const known = m && m.state !== 'unknown';
+    const gb = (mb: number) => `${Math.round(mb / 102.4) / 10}G`;
+    const cpuText = !known || m!.cores === undefined ? '?' : `${Math.round(m!.cores * 10) / 10}${r!.share?.cores !== undefined ? `/${Math.round(r!.share.cores * 10) / 10}` : 'c'}`;
+    const memText = !known || m!.memMb === undefined ? '?' : `${gb(m!.memMb)}${r!.share?.memMb !== undefined ? `/${gb(r!.share.memMb)}` : ''}`;
+    return {
+      usage: r ? null : (s?.usage ?? null), partial: s?.bookedOnly ?? false, agents: s?.agents ?? null, work: s?.work ?? null,
+      running: s?.running ?? 0, waiting: s?.waiting ?? 0, cpuText: r ? cpuText : undefined, memText: r ? memText : undefined,
+      over: r?.over ?? s?.over ?? []
+    };
+  }
+
+  function childLabel(ch: Child, line: DockHostLine): string {
+    if (ch.side) return dockSideLineLabel(ch.side, line, now) + (ch.row ? alertWords(ch.row.alerts) : '');
+    const r = ch.row!;
+    return `${r.name}, ${r.state}, on ${line.name}, ${r.measured.state === 'unknown' ? 'use unknown' : `using ${childCells(ch).cpuText} cores, ${childCells(ch).memText} memory`}${alertWords(r.alerts)}`;
+  }
+
+  function alertWords(alerts: { reason: string }[]): string {
+    return alerts.length > 0 ? `. ${alerts.map((a) => a.reason).join('; ')}` : '';
+  }
+
+  function machineLabel(line: DockHostLine, view: HostGroupView | undefined, branching: boolean): string {
+    let text = dockHostLineLabel(line, now);
+    if (branching && view) {
+      text += `. Total ${view.total.state}: ${view.total.state === 'unknown' ? 'unknown' : `${machineCells(line, view, true).cpuText} CPU, ${machineCells(line, view, true).memText} memory`}${view.total.missing?.length ? ` (${view.total.missing.join(', ')} unknown)` : ''}`;
+      if (view.imbalanced) text += '. Out of balance: a host is over its share';
+    }
+    if (view) text += alertWords(view.alerts);
+    return text;
+  }
+
+  /** Runs listed, by `<host>` for a one-target machine or `<host>/<target>` for a child. */
   let open = $state<Set<string>>(new Set());
   /** The clock the waits and elapsed times are drawn against. */
   let now = $state(Date.now());
@@ -60,10 +149,10 @@
     };
   });
 
-  function toggle(host: string) {
+  function toggle(key: string) {
     const next = new Set(open);
-    if (next.has(host)) next.delete(host);
-    else next.add(host);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
     open = next;
   }
 
@@ -86,6 +175,76 @@
   };
 </script>
 
+{#snippet runsExpander(key: string, label: string, count: number)}
+  {#if count > 0}
+    {@const expanded = open.has(key)}
+    <button type="button" class="expand" data-testid="dock-fleet-expand" aria-expanded={expanded}
+      aria-label="{expanded ? 'Hide' : 'Show'} the runs on {label}" title="{expanded ? 'Hide' : 'Show'} the runs on {label}"
+      onclick={() => toggle(key)}>{expanded ? '▾' : '▸'}</button>
+  {:else}
+    <span class="expand-space" aria-hidden="true"></span>
+  {/if}
+{/snippet}
+
+{#snippet icons(list: IndicatorView[])}
+  {#each list as i (i.kind)}
+    <span class="icon icon-{i.kind} level-{i.level}" data-testid="dock-fleet-indicator" data-kind={i.kind} data-level={i.level} title={i.label}>{i.glyph}</span>
+  {/each}
+{/snippet}
+
+{#snippet runList(runs: DockRunRow[], label: string)}
+  <ul class="run-list" data-testid="dock-fleet-runlist" aria-label="Runs on {label}">
+    {#each runs as r (r.id)}
+      <li class="run" data-testid="dock-fleet-run" data-run={r.id} data-state={r.state} data-group={r.group}
+        data-attention={r.attention ?? ''}
+        title="{r.label}{r.repo ? ` · ${r.repo}` : ''} · {r.group} on {r.machine} · {whenText(r)}{costText(r) ? ` · booked ${costText(r)}` : ''}{r.attention ? ' · waiting longer than the threshold' : ''}">
+        {#if r.attention}
+          <span class="ring-dot" aria-hidden="true"><StateRing state="stalled" announce={false} /></span>
+        {/if}
+        <span class="g g-{r.group}" aria-hidden="true">{RUN_GROUP_LETTER[r.group]}</span>
+        <span class="run-label">{r.label}</span>
+        {#if r.repo}<span class="repo">{r.repo}</span>{/if}
+        <span class="when" class:waiting={r.state === 'waiting'}>{whenText(r)}</span>
+        <span class="cost">{costText(r)}</span>
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
+{#snippet cells(c: Cells)}
+  {@const waiting = waitingTotal(c.work)}
+  {#if c.cpuText !== undefined}
+    <span class="col cpu" data-col="cpu">
+      {#if c.usage}<FleetSparkline values={c.usage.cpu} label="CPU" now={c.usage.cpuNow} partial={c.partial} />{/if}
+      <span class="pct" class:over={c.over.includes('cores')} data-testid="dock-fleet-cpu">{c.cpuText}</span>
+    </span>
+    <span class="col mem" data-col="mem">
+      {#if c.usage}<FleetSparkline values={c.usage.mem} label="Memory" now={c.usage.memNow} partial={c.partial} />{/if}
+      <span class="pct" class:over={c.over.includes('mem')} data-testid="dock-fleet-mem">{c.memText}</span>
+    </span>
+  {:else if c.usage}
+    <span class="col cpu" data-col="cpu">
+      <FleetSparkline values={c.usage.cpu} label="CPU" now={c.usage.cpuNow} partial={c.partial} />
+      <span class="pct" class:partial={c.partial} class:over={c.over.includes('cores')}>{percentText(c.usage.cpuNow)}{#if c.partial}<span class="star" data-testid="dock-fleet-partial">*</span>{/if}</span>
+    </span>
+    <span class="col mem" data-col="mem">
+      <FleetSparkline values={c.usage.mem} label="Memory" now={c.usage.memNow} partial={c.partial} />
+      <span class="pct" class:partial={c.partial} class:over={c.over.includes('mem')}>{percentText(c.usage.memNow)}{#if c.partial}<span class="star">*</span>{/if}</span>
+    </span>
+  {:else}
+    <span class="col cpu nodata" data-col="cpu"></span>
+    <span class="col mem nodata" data-col="mem"></span>
+  {/if}
+  <span class="col work" data-col="work">
+    {#if c.agents?.used}<span class="g g-agent" title="Agents running (they share the machine's pool with every other run)"><span aria-hidden="true">A</span><span data-testid="dock-fleet-agents">{c.agents.used}</span></span>{/if}
+    <span class="work-runs" data-testid="dock-fleet-work" title={workText(c.work, now)}>
+      {#each runningGroups(c.work) as [group, n] (group)}<span class="g g-{group}">{RUN_GROUP_LETTER[group]}{n}</span>{/each}
+      {#if waiting > 0}<span class="waiting" data-testid="dock-fleet-waiting">+{waiting}{#if c.work?.oldestWaitSince !== undefined}&nbsp;{ageText(c.work.oldestWaitSince, now)}{/if}</span>{/if}
+    </span>
+  </span>
+  <span class="col runs" data-col="runs" data-testid="dock-fleet-runs">{c.running}{#if c.waiting > 0}<span class="waiting">·{c.waiting}</span>{/if}</span>
+{/snippet}
+
 <div class="fleet-lines" data-testid="dock-fleet-lines">
   <div class="title-row">
     <button type="button" class="title" onclick={() => onOpen()} data-testid="dock-fleet-open"
@@ -105,72 +264,64 @@
   {:else}
     <ul class="lines" aria-label="Fleet hosts">
       {#each lines as line (line.name)}
-        {@const label = dockHostLineLabel(line, now)}
-        {@const partial = usageIncomplete(line)}
-        {@const expanded = open.has(line.name) && line.runs.length > 0}
-        {@const waiting = waitingTotal(line.work)}
-        <li class="host-item">
+        {@const view = viewOf(line.name)}
+        {@const kids = childrenOf(line, view)}
+        {@const branching = kids.length > 1}
+        {@const treeIsOpen = branching && treeOpen('dock', hostTreeStore.choice('dock', line.name))}
+        {@const attention = (view ? groupAttention(view) : false) || line.imbalanced}
+        {@const total = view?.total.state}
+        {@const label = machineLabel(line, view, branching)}
+        <li class="host-item" class:branching data-testid="dock-fleet-machine" data-host={line.name} data-open={treeIsOpen || undefined}>
           <div class="host-row">
-          {#if line.runs.length > 0}
-            <button type="button" class="expand" data-testid="dock-fleet-expand" aria-expanded={expanded}
-              aria-label="{expanded ? 'Hide' : 'Show'} the runs on {line.name}" title="{expanded ? 'Hide' : 'Show'} the runs on {line.name}"
-              onclick={() => toggle(line.name)}>{expanded ? '▾' : '▸'}</button>
-          {:else}
-            <span class="expand-space" aria-hidden="true"></span>
-          {/if}
-          <button type="button" class="line" data-testid="dock-fleet-host" data-host={line.name} data-state={line.state}
-            data-attention={line.work?.attention ?? ''}
-            aria-label="{label}. Open the Fleet panel at {line.name}" title={label} onclick={() => onOpen(line.name)}>
-            <span class="mark state-{line.state}" aria-hidden="true">{MARK[line.state]}</span>
-            <span class="id"><span class="name">{line.name}</span>
-            {#if line.work?.attention === 'stalled'}
-              <span class="ring-dot" data-testid="dock-fleet-stalled" aria-hidden="true">
-                <StateRing state="stalled" announce={false} label="A run has waited longer than {line.work.stalledAfterMinutes} minutes" />
-              </span>
-            {/if}
-            {#if line.state !== 'ok'}<span class="state-word state-{line.state}">{STATE_WORD[line.state]}</span>{/if}</span>
-            {#if line.usage}
-              <span class="col cpu" data-col="cpu">
-                <FleetSparkline values={line.usage.cpu} label="CPU" now={line.usage.cpuNow} {partial} />
-                <span class="pct" class:partial>{percentText(line.usage.cpuNow)}{#if partial}<span class="star" data-testid="dock-fleet-partial">*</span>{/if}</span>
-              </span>
-              <span class="col mem" data-col="mem">
-                <FleetSparkline values={line.usage.mem} label="Memory" now={line.usage.memNow} {partial} />
-                <span class="pct" class:partial>{percentText(line.usage.memNow)}{#if partial}<span class="star">*</span>{/if}</span>
-              </span>
+            {#if branching}
+              <button type="button" class="expand tree-toggle" data-testid="dock-fleet-tree" aria-expanded={treeIsOpen}
+                aria-label="{treeIsOpen ? 'Hide' : 'Show'} the hosts on {line.name}" title="{treeIsOpen ? 'Hide' : 'Show'} the hosts on {line.name}"
+                onclick={() => hostTreeStore.set('dock', line.name, !treeIsOpen)}>{treeIsOpen ? '▾' : '▸'}</button>
             {:else}
-              <span class="col cpu nodata" data-col="cpu"></span>
-              <span class="col mem nodata" data-col="mem"></span>
+              {@render runsExpander(line.name, line.name, line.runs.length)}
             {/if}
-            <span class="col work" data-col="work">
-              {#if line.agents?.used}<span class="g g-agent" title="Agents running (they share the machine's pool with every other run)"><span aria-hidden="true">A</span><span data-testid="dock-fleet-agents">{line.agents.used}</span></span>{/if}
-              <span class="work-runs" data-testid="dock-fleet-work" title={workText(line.work, now)}>
-                {#each runningGroups(line.work) as [group, n] (group)}<span class="g g-{group}">{RUN_GROUP_LETTER[group]}{n}</span>{/each}
-                {#if waiting > 0}<span class="waiting" data-testid="dock-fleet-waiting">+{waiting}{#if line.work?.oldestWaitSince !== undefined}&nbsp;{ageText(line.work.oldestWaitSince, now)}{/if}</span>{/if}
-              </span>
-            </span>
-            <span class="col runs" data-col="runs" data-testid="dock-fleet-runs">{line.running}{#if line.waiting > 0}<span class="waiting">·{line.waiting}</span>{/if}</span>
-          </button>
+            <button type="button" class="line" class:attention data-testid="dock-fleet-host" data-host={line.name} data-state={line.state}
+              data-attention={line.work?.attention ?? ''} data-flagged={attention || undefined} data-total={total ?? ''}
+              aria-label="{label}. Open the Fleet panel at {line.name}" title={label} onclick={() => onOpen(line.name)}>
+              <span class="mark state-{line.state}" aria-hidden="true">{MARK[line.state]}</span>
+              <span class="id"><span class="name">{line.name}</span>
+              {#if branching && (total === 'partial' || total === 'unknown')}<span class="unknown-mark" data-testid="dock-fleet-unknown" aria-hidden="true">?</span>{/if}
+              {#if attention && branching && !treeIsOpen}<span class="flag" data-testid="dock-fleet-flag" aria-hidden="true">!</span>{/if}
+              {@render icons(indicators(view?.alerts ?? []))}
+              {#if line.work?.attention === 'stalled'}
+                <span class="ring-dot" data-testid="dock-fleet-stalled" aria-hidden="true">
+                  <StateRing state="stalled" announce={false} label="A run has waited longer than {line.work.stalledAfterMinutes} minutes" />
+                </span>
+              {/if}
+              {#if line.state !== 'ok'}<span class="state-word state-{line.state}">{STATE_WORD[line.state]}</span>{/if}</span>
+              {@render cells(machineCells(line, view, branching))}
+            </button>
           </div>
-          {#if pairOf(line.name)}
-            <div class="pair" data-testid="dock-fleet-pair">
-              <HostRows group={pairOf(line.name)!} {now} compact />
-            </div>
+          {#if !branching && open.has(line.name) && line.runs.length > 0}
+            {@render runList(line.runs, line.name)}
           {/if}
-          {#if expanded}
-            <ul class="run-list" data-testid="dock-fleet-runlist" aria-label="Runs on {line.name}">
-              {#each line.runs as r (r.id)}
-                <li class="run" data-testid="dock-fleet-run" data-run={r.id} data-state={r.state} data-group={r.group}
-                  data-attention={r.attention ?? ''}
-                  title="{r.label}{r.repo ? ` · ${r.repo}` : ''} · {r.group} on {r.machine} · {whenText(r)}{costText(r) ? ` · booked ${costText(r)}` : ''}{r.attention ? ' · waiting longer than the threshold' : ''}">
-                  {#if r.attention}
-                    <span class="ring-dot" aria-hidden="true"><StateRing state="stalled" announce={false} /></span>
-                  {/if}
-                  <span class="g g-{r.group}" aria-hidden="true">{RUN_GROUP_LETTER[r.group]}</span>
-                  <span class="run-label">{r.label}</span>
-                  {#if r.repo}<span class="repo">{r.repo}</span>{/if}
-                  <span class="when" class:waiting={r.state === 'waiting'}>{whenText(r)}</span>
-                  <span class="cost">{costText(r)}</span>
+          {#if treeIsOpen}
+            <ul class="children" aria-label="Hosts on {line.name}">
+              {#each kids as ch (ch.id)}
+                {@const key = `${line.name}/${ch.id}`}
+                {@const runs = line.runs.filter((r) => r.machine === ch.id)}
+                {@const c = childCells(ch)}
+                {@const childLabelText = childLabel(ch, line)}
+                <li class="child" data-testid="dock-fleet-child" data-host={line.name} data-child={ch.id} data-state={ch.state}
+                  data-measure={ch.row?.measured.state ?? ch.side?.measure ?? ''} data-over={c.over.length > 0 || undefined}>
+                  <div class="host-row">
+                    {@render runsExpander(key, ch.name, runs.length)}
+                    <button type="button" class="line" data-testid="dock-fleet-side" data-side={ch.id}
+                      aria-label="{childLabelText}. Open the Fleet panel at {line.name}" title={childLabelText} onclick={() => onOpen(line.name)}>
+                      <span class="mark state-{ch.state}" aria-hidden="true">{MARK[ch.state]}</span>
+                      <span class="id"><span class="name">{ch.name}</span>
+                      {#if (ch.row?.measured.state ?? ch.side?.measure) === 'unknown'}<span class="unknown-mark" aria-hidden="true">?</span>{/if}
+                      {@render icons(indicators(ch.row?.alerts ?? []))}
+                      {#if ch.state !== 'ok'}<span class="state-word state-{ch.state}">{STATE_WORD[ch.state]}</span>{/if}</span>
+                      {@render cells(c)}
+                    </button>
+                  </div>
+                  {#if open.has(key) && runs.length > 0}{@render runList(runs, ch.name)}{/if}
                 </li>
               {/each}
             </ul>
@@ -182,8 +333,72 @@
 </div>
 
 <style>
-  .pair {
-    margin: 0 0 2px 18px;
+  /*
+   * An open machine's targets hang off a guide line in the gutter: the tree is the connector. The children
+   * keep the machine's grid (so every column stays under its heading); the indent is inside the name column.
+   */
+  .children {
+    position: relative;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .children::before {
+    content: '';
+    position: absolute;
+    left: 3px;
+    top: 0;
+    bottom: 0.75em;
+    border-left: 1px solid var(--border-strong);
+  }
+
+  .child {
+    position: relative;
+  }
+
+  .child::before {
+    content: '';
+    position: absolute;
+    left: 3px;
+    top: 0.75em;
+    width: 4px;
+    border-top: 1px solid var(--border-strong);
+  }
+
+  .child .id {
+    padding-left: 8px;
+  }
+
+  .line.attention .name,
+  .flag {
+    color: var(--intent-warning);
+  }
+
+  .flag {
+    font-weight: 700;
+  }
+
+  .icon {
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  .icon.level-warning {
+    color: var(--intent-warning);
+  }
+
+  .icon.level-error {
+    color: var(--tx-error);
+  }
+  .pct.over {
+    color: var(--intent-warning);
+    font-weight: 600;
+  }
+
+  .unknown-mark {
+    color: var(--text-subtle);
+    font-style: italic;
   }
 
   .fleet-lines {

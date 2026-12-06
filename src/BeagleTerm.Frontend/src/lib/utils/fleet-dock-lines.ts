@@ -33,6 +33,38 @@ export interface DockHostLine {
   work: FleetHostRuns | null;
   /** Those runs, one row each, for the expanded line: waiting first (longest wait first), then running. */
   runs: DockRunRow[];
+  /**
+   * A host with several surfaces (a WSL distro and the Windows beside it) is drawn as one line per surface,
+   * joined in the gutter, instead of one line for the host: these, in the host's order. Empty for a host
+   * with one surface, which keeps its single line.
+   */
+  sides: DockSideLine[];
+  /** A side uses more than its share of the host (`hosts[].split.imbalanced`): the connector says so. */
+  imbalanced: boolean;
+  /** The host's combined cap in words ("12 cores · 64 GB"), for the connector's label; '' when unknown. */
+  capText: string;
+}
+
+/** One surface of a host drawn as several lines: the same columns as a host line, its own figures. */
+export interface DockSideLine {
+  name: string;
+  state: DockHostState;
+  /** Why it is not fine, when it is not. */
+  problem: string | null;
+  usage: FleetUsageSeries | null;
+  /** Its figure is its bookings alone (tman cannot measure load there): marked `*`. */
+  bookedOnly: boolean;
+  agents: { used: number; budget: number } | null;
+  running: number;
+  waiting: number;
+  /** Its own builds, tests and CI, counted from its runs; null when it has none. */
+  work: FleetHostRuns | null;
+  /** What it measurably uses, as the host's split says: `unknown` is marked on the line, never drawn as zero. */
+  measure: 'measured' | 'stale' | 'unknown' | null;
+  /** Why the measure is unknown (or where it came from). */
+  measureNote: string | null;
+  /** Resources whose measured use is over its share ("cores", "mem"): coloured on the line. */
+  over: string[];
 }
 
 /** One build, test, CI job or other run under an expanded host line. */
@@ -113,6 +145,26 @@ export function workText(work: FleetHostRuns | null, now: number): string {
   return parts.join('; ');
 }
 
+/** One surface's runs as work counts, the way the daemon sums a host's (FleetLiveRuns.cs). */
+function sideWork(rows: DockRunRow[], stalledAfterMinutes: number): FleetHostRuns | null {
+  if (rows.length === 0) return null;
+  const zero = () => Object.fromEntries(FLEET_RUN_GROUPS.map((g) => [g, 0])) as unknown as FleetHostRuns['running'];
+  const work: FleetHostRuns = { running: zero(), waiting: zero(), stalledAfterMinutes };
+  for (const r of rows) {
+    work[r.state === 'waiting' ? 'waiting' : 'running'][r.group] += 1;
+    if (r.state === 'waiting' && r.since !== null && (work.oldestWaitSince === undefined || r.since < (work.oldestWaitSince as number))) work.oldestWaitSince = r.since;
+    if (r.attention === 'stalled') work.attention = 'stalled';
+  }
+  return work;
+}
+
+function capWords(cores: number | undefined, memMb: number | undefined): string {
+  const parts: string[] = [];
+  if (cores !== undefined) parts.push(`${Math.round(cores * 10) / 10} cores`);
+  if (memMb !== undefined) parts.push(memMb < 1024 ? `${Math.round(memMb)} MB` : `${Math.round(memMb / 1024)} GB`);
+  return parts.join(' · ');
+}
+
 function asState(s: string | undefined): DockHostState {
   return s === 'ok' || s === 'stale' || s === 'unreachable' || s === 'no-tman' ? s : 'unknown';
 }
@@ -128,7 +180,30 @@ export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
   const bookedOnly = new Set((snapshot.usage?.machines ?? []).filter((m) => m.bookedOnly).map((m) => m.name));
   for (const h of snapshot.usage?.hosts ?? []) usage.set(h.name, h);
 
+  const hostsByName = new Map((snapshot.hosts ?? []).map((h) => [h.name, h]));
   return groupHosts(snapshot).map((g) => {
+    const split = hostsByName.get(g.name)?.split;
+    const hostWork = work.get(g.name) ?? null;
+    const sides: DockSideLine[] = g.surfaces.length < 2 ? [] : g.surfaces.map((m) => {
+      const s = asState(m.state);
+      const side = split?.sides.find((x) => x.machine === m.name);
+      const c = machineRunCounts(snapshot, m.name);
+      const slots = surfaceBudget(m, 'slots');
+      return {
+        name: m.name,
+        state: s,
+        problem: s === 'ok' ? null : m.error || (s === 'no-tman' ? 'tman is not installed there' : s),
+        usage: usage.get(m.name) ?? null,
+        bookedOnly: bookedOnly.has(m.name),
+        agents: slots > 0 ? { used: surfaceBooked(m, 'slots'), budget: slots } : null,
+        running: c.running,
+        waiting: c.waiting,
+        work: sideWork(dockRunRows(snapshot, [m.name]), hostWork?.stalledAfterMinutes ?? 30),
+        measure: side ? (side.measured.state as DockSideLine['measure']) : null,
+        measureNote: side ? (side.measured.reason ?? side.measured.source ?? null) : null,
+        over: side?.over ?? []
+      };
+    });
     let state: DockHostState = 'ok';
     const problems: string[] = [];
     let used = 0;
@@ -156,8 +231,11 @@ export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
       agents: budget > 0 ? { used, budget } : null,
       running,
       waiting,
-      work: work.get(g.name) ?? null,
-      runs: dockRunRows(snapshot, g.surfaces.map((m) => m.name))
+      work: hostWork,
+      runs: dockRunRows(snapshot, g.surfaces.map((m) => m.name)),
+      sides,
+      imbalanced: split?.imbalanced ?? false,
+      capText: capWords(split?.cores ?? g.cores, split?.memMb ?? g.memMb)
     };
   });
 }
@@ -187,6 +265,25 @@ export function dockHostLineLabel(line: DockHostLine, now: number = Date.now()):
     const where = line.unmeasured.length > 0 ? line.unmeasured.join(', ') : line.name;
     notes.push(`* ${where}: bookings only, tman cannot measure its load, so unbooked work there is not counted`);
   }
+  const text = parts.join(', ');
+  return notes.length > 0 ? `${text}. ${notes.join('; ')}` : text;
+}
+
+/** A side line in words: its accessible name and tooltip, with the host it shares. */
+export function dockSideLineLabel(side: DockSideLine, host: DockHostLine, now: number = Date.now()): string {
+  const parts = [side.name, side.state === 'ok' ? 'ok' : side.state, `on ${host.name}${host.capText ? ` (${host.capText})` : ''}`];
+  if (side.usage) {
+    const booked = side.bookedOnly ? ' booked' : '';
+    parts.push(`CPU ${percentText(side.usage.cpuNow)}${booked}`, `memory ${percentText(side.usage.memNow)}${booked}`);
+  }
+  if (side.agents) parts.push(`agents ${side.agents.used} of ${side.agents.budget}`);
+  parts.push(`${side.running} running`, `${side.waiting} waiting`);
+  if (side.work) parts.push(`builds, tests and CI: ${workText(side.work, now)}`);
+  const notes: string[] = [];
+  if (side.problem) notes.push(side.problem);
+  if (side.over.length > 0) notes.push(`over its share of ${host.name} (${side.over.join(', ')})`);
+  if (side.measure === 'unknown') notes.push(`measured use unknown${side.measureNote ? `: ${side.measureNote}` : ''}`);
+  if (side.bookedOnly) notes.push('* bookings only, tman cannot measure its load, so unbooked work there is not counted');
   const text = parts.join(', ');
   return notes.length > 0 ? `${text}. ${notes.join('; ')}` : text;
 }

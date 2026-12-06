@@ -1,15 +1,21 @@
 /**
- * The rows a physical machine is drawn as: one per host that runs on it (a computer and the WSL distros on
- * it, or a remote box), joined by a connector that carries the machine's name and combined cap, and under
- * each row the containers that share that host's capacity. Built from what BeagleTerm's own session servers
- * measured (`host:resources`, {@link machineViews}); anything else that knows more about a machine (shares,
- * bookings) fills the same shape. Pure: no stores, no DOM.
+ * A physical machine as a tree: one row for the MACHINE — its total measured use — and, under it, its work
+ * targets (the hosts work is assigned to: this computer and its WSL distros, a remote box and its distro, an
+ * inventory entry that is a container), each with its use against its share and its bookings. Supporting
+ * containers (a database, a tunnel — what runs on a host, not what work is sent to) are never rows: they are
+ * the machine's details (`containers` on the row they run on, drawn by HostDetails only).
+ *
+ * Built from what BeagleTerm's own session servers measured (`host:resources`, {@link machineViews}); the fleet
+ * layer fills the same shape with shares and bookings (fleet/fleet-host-view.ts). Pure: no stores, no DOM.
  */
-import type { HostContainers, HostMachineWire, HostResourcesReply, HostRowWire } from '$lib/types/host-resources';
+import type { HostContainers, HostMachineWire, HostResourcesReply, HostRowWire, HostVolume, HostDiskIo, HostPressure } from '$lib/types/host-resources';
 
-export type MeasureState = 'measured' | 'stale' | 'unknown';
+export type MeasureState = 'measured' | 'stale' | 'partial' | 'unknown';
 
-/** What a row measurably uses. `unknown` has no figures, only why and, when there ever was a reading, since when. */
+/**
+ * What a row (or a machine) measurably uses. `unknown` has no figures, only why and, when there ever was a
+ * reading, since when. `partial` is a floor — the sum of what is known — and `missing` names the rest.
+ */
 export interface MeasureView {
   state: MeasureState;
   cores?: number;
@@ -24,6 +30,15 @@ export interface MeasureView {
   secondhand?: boolean;
   /** Why it is secondhand, as the source explains it. Detail, never an error. */
   detail?: string;
+  /** For `partial`: the rows whose use is not in the figure. */
+  missing?: string[];
+}
+
+/** Something wrong with a host, as its daemon judged it (HostHealth.cs) or as its share says (over it). */
+export interface AlertView {
+  kind: 'cpu' | 'memory' | 'io' | 'disk' | string;
+  level: 'warning' | 'error';
+  reason: string;
 }
 
 export interface ContainerRowView {
@@ -44,19 +59,19 @@ export interface ContainerGroupView {
   totalMemMb: number;
   uncappedCores: number;
   uncappedMemMb: number;
-  /** Uncapped containers take a real share of the host (see {@link CONTAINER_FLAG_CPU_SHARE}); the group opens. */
+  /** Uncapped containers take a real share of the host (see {@link CONTAINER_FLAG_CPU_SHARE}). */
   flagged: boolean;
 }
 
 export interface HostRowView {
   id: string;
   name: string;
-  /** "windows", "linux · wsl", … */
+  /** "windows", "linux · wsl", "container", … */
   tag: string;
   state: string;
   error?: string;
   measured: MeasureView;
-  /** This row's own capacity, what its containers are measured against. */
+  /** This row's own capacity. */
   capCores?: number;
   capMemMb?: number;
   booked?: { cores: number; memMb: number };
@@ -64,7 +79,14 @@ export interface HostRowView {
   share?: { fraction: number; cores?: number; memMb?: number };
   /** Resources whose measured use exceeds the share. */
   over?: string[];
+  /** What is wrong with it: the daemon's verdicts and being over its share. Empty when all is well. */
+  alerts: AlertView[];
+  /** The supporting containers running on it — the machine's DETAILS, never rows of the tree. */
   containers?: ContainerGroupView;
+  /** Its volumes, disks and pressure, for the details screen. */
+  volumes?: HostVolume[];
+  disks?: HostDiskIo[];
+  pressure?: HostPressure;
   /** The row cannot see its sibling's bookings (and so books blind to it). */
   peerError?: string;
   /** It sees its sibling's bookings secondhand; the explanation. Not an error. */
@@ -77,12 +99,17 @@ export interface HostGroupView {
   capCores?: number;
   capMemMb?: number;
   reserve?: { cores: number; memMb: number };
-  /** A row uses more than its share: the connector shows it. */
+  /** The whole machine's measured use: system-wide, or its rows summed (partial when one is unknown). */
+  total: MeasureView;
+  /** A row uses more than its share. */
   imbalanced: boolean;
+  /** Its work targets, the children of the machine row. */
   rows: HostRowView[];
+  /** Every row's alerts, bubbled up to the machine (worst per kind), so a closed machine still shows them. */
+  alerts: AlertView[];
 }
 
-/** Uncapped containers using this part of their host's cores flag (and open) the container group. */
+/** Uncapped containers using this part of their host's cores flag the container group (details). */
 export const CONTAINER_FLAG_CPU_SHARE = 0.1;
 /** …or this part of its memory. Memory is held by idle services too, so the bar is higher. */
 export const CONTAINER_FLAG_MEM_SHARE = 0.25;
@@ -91,7 +118,7 @@ function num(v: number | null | undefined): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
-/** A host's containers as a group, its totals, and whether its uncapped ones take a real share of `capCores`/`capMemMb`. */
+/** A host's supporting containers as a group, its totals, and whether its uncapped ones take a real share of the host. */
 export function containerGroup(c: HostContainers | null | undefined, capCores?: number, capMemMb?: number): ContainerGroupView | undefined {
   if (!c || c.items.length === 0) return undefined;
   const items: ContainerRowView[] = c.items.map((i) => ({
@@ -103,7 +130,6 @@ export function containerGroup(c: HostContainers | null | undefined, capCores?: 
     memLimitMb: num(i.memLimitMb),
     uncapped: i.uncapped ?? num(i.cpuLimitCores) === undefined
   }));
-  // Busiest first; uncapped ahead of capped at equal use, since they are what competes.
   items.sort((a, b) => (b.cpuCores ?? 0) - (a.cpuCores ?? 0) || Number(b.uncapped) - Number(a.uncapped) || a.name.localeCompare(b.name));
   const sum = (xs: ContainerRowView[], f: (x: ContainerRowView) => number | undefined) => xs.reduce((s, x) => s + (f(x) ?? 0), 0);
   const uncapped = items.filter((i) => i.uncapped);
@@ -111,16 +137,74 @@ export function containerGroup(c: HostContainers | null | undefined, capCores?: 
   const uncappedMemMb = sum(uncapped, (i) => i.memMb);
   const flagged = (capCores !== undefined && capCores > 0 && uncappedCores >= capCores * CONTAINER_FLAG_CPU_SHARE)
     || (capMemMb !== undefined && capMemMb > 0 && uncappedMemMb >= capMemMb * CONTAINER_FLAG_MEM_SHARE);
+  return { runtime: c.runtime, at: c.measuredAtMs, items, totalCores: sum(items, (i) => i.cpuCores), totalMemMb: sum(items, (i) => i.memMb), uncappedCores, uncappedMemMb, flagged };
+}
+
+function alertLevel(l: string): 'warning' | 'error' {
+  return l === 'error' ? 'error' : 'warning';
+}
+
+/** Being over its share is an overload of that resource, whatever the daemon says. */
+export function shareAlerts(over: string[] | undefined): AlertView[] {
+  return (over ?? []).map((r) => ({
+    kind: r === 'mem' ? 'memory' : 'cpu',
+    level: 'warning' as const,
+    reason: `over its share (${r === 'mem' ? 'memory' : 'cores'})`
+  }));
+}
+
+/** Alerts merged per kind: the worst level wins, the reasons are kept, each named for its row when there are several rows. */
+export function bubbleAlerts(rows: Pick<HostRowView, 'name' | 'alerts'>[]): AlertView[] {
+  const byKind = new Map<string, AlertView>();
+  const named = rows.length > 1;
+  for (const r of rows) {
+    for (const a of r.alerts) {
+      const reason = named ? `${r.name}: ${a.reason}` : a.reason;
+      const had = byKind.get(a.kind);
+      byKind.set(a.kind, had
+        ? { kind: a.kind, level: had.level === 'error' || a.level === 'error' ? 'error' : 'warning', reason: `${had.reason}; ${reason}` }
+        : { kind: a.kind, level: a.level, reason });
+    }
+  }
+  const order = ['cpu', 'memory', 'io', 'disk'];
+  return [...byKind.values()].sort((a, b) => (order.indexOf(a.kind) + 99) % 99 - (order.indexOf(b.kind) + 99) % 99);
+}
+
+/** The rows summed: measured when every row is, partial (a floor) when some are unknown, unknown when none is known. */
+export function sumTotal(rows: Pick<HostRowView, 'name' | 'measured'>[]): MeasureView {
+  if (rows.length === 1) return { ...rows[0].measured };
+  const known = rows.filter((r) => r.measured.state !== 'unknown');
+  const missing = rows.filter((r) => r.measured.state === 'unknown').map((r) => r.name);
+  if (known.length === 0) return { state: 'unknown', reason: 'none of its hosts could be measured', missing };
+  const cores = known.every((r) => r.measured.cores !== undefined) ? known.reduce((s, r) => s + r.measured.cores!, 0) : undefined;
+  const memMb = known.every((r) => r.measured.memMb !== undefined) ? known.reduce((s, r) => s + r.measured.memMb!, 0) : undefined;
+  const at = Math.min(...known.map((r) => r.measured.at ?? Infinity));
   return {
-    runtime: c.runtime,
-    at: c.measuredAtMs,
-    items,
-    totalCores: sum(items, (i) => i.cpuCores),
-    totalMemMb: sum(items, (i) => i.memMb),
-    uncappedCores,
-    uncappedMemMb,
-    flagged
+    state: missing.length > 0 ? 'partial' : known.some((r) => r.measured.state === 'stale') ? 'stale' : 'measured',
+    cores, memMb, at: Number.isFinite(at) ? at : undefined,
+    source: `the sum of ${known.map((r) => r.name).join(', ')}`,
+    missing: missing.length > 0 ? missing : undefined
   };
+}
+
+/** Rows' alerts bubbled up, ready to draw. */
+export function finishGroup(g: Omit<HostGroupView, 'alerts'>): HostGroupView {
+  return { ...g, alerts: bubbleAlerts(g.rows) };
+}
+
+/** Something on the machine wants a look: a row over its share, use unknown or partial, or any alert. */
+export function groupAttention(g: HostGroupView): boolean {
+  return g.imbalanced || g.alerts.length > 0 || g.total.state === 'unknown' || g.total.state === 'partial'
+    || g.rows.some((r) => r.measured.state === 'unknown');
+}
+
+/**
+ * Whether a machine's children are shown: the user's remembered choice, else the place's default — the dock is
+ * mini (closed), the panel shows its children (open). Attention never forces the dock open: it flags the closed
+ * line instead, and the panel is open already.
+ */
+export function treeOpen(place: 'dock' | 'panel', choice: boolean | undefined): boolean {
+  return choice ?? place === 'panel';
 }
 
 /** One host row from BeagleTerm's own reading of it. */
@@ -149,23 +233,60 @@ export function rowView(r: HostRowWire): HostRowView {
     measured,
     capCores,
     capMemMb,
-    containers: containerGroup(reading?.containers, capCores, capMemMb)
+    alerts: (reading?.alerts ?? []).map((a) => ({ kind: a.kind, level: alertLevel(a.level), reason: a.reason })),
+    containers: containerGroup(reading?.containers, capCores, capMemMb),
+    volumes: reading?.volumes ?? undefined,
+    disks: reading?.disks ?? undefined,
+    pressure: reading?.pressure ?? undefined
   };
 }
 
+/**
+ * A machine's total from BeagleTerm's readings: this computer's own system-wide counters (on Windows they hold the
+ * WSL VM), else a Windows row beside its distros (same reason), else the rows summed.
+ */
+function machineTotal(m: HostMachineWire, rows: HostRowView[]): MeasureView {
+  const wide = m.rows.find((r) => r.reading && (r.kind === 'local' || (r.reading.os === 'windows' && m.rows.length > 1)));
+  const reading = wide?.reading;
+  if (reading && (num(reading.cpuCores) !== undefined || num(reading.memUsedMb) !== undefined))
+    return { state: 'measured', cores: num(reading.cpuCores), memMb: num(reading.memUsedMb), at: reading.measuredAtMs,
+      source: `${reading.hostname}'s system-wide counters` };
+  return sumTotal(rows);
+}
+
 export function machineView(m: HostMachineWire): HostGroupView {
-  return {
-    id: m.name,
-    name: m.name,
-    capCores: num(m.capCores),
-    capMemMb: num(m.capMemMb),
-    imbalanced: false,
-    rows: m.rows.map(rowView)
-  };
+  const rows = m.rows.map(rowView);
+  return finishGroup({ id: m.name, name: m.name, capCores: num(m.capCores), capMemMb: num(m.capMemMb), total: machineTotal(m, rows), imbalanced: false, rows });
 }
 
 export function machineViews(reply: HostResourcesReply | null | undefined): HostGroupView[] {
   return (reply?.machines ?? []).map(machineView);
+}
+
+// --- indicators ----------------------------------------------------------------------------------
+
+/** One status icon on a line: load (CPU or memory), IO, or drive space. */
+export interface IndicatorView {
+  kind: 'load' | 'io' | 'disk';
+  level: 'warning' | 'error';
+  glyph: string;
+  label: string;
+}
+
+const GLYPH = { load: '▲', io: '⇅', disk: '◧' } as const;
+const WORD = { load: 'Overloaded', io: 'IO saturated', disk: 'Low drive space' } as const;
+
+/** The icons a line shows: none when all is well. CPU and memory share the load icon. */
+export function indicators(alerts: AlertView[]): IndicatorView[] {
+  const out: IndicatorView[] = [];
+  const add = (kind: IndicatorView['kind'], of: AlertView[]) => {
+    if (of.length === 0) return;
+    out.push({ kind, level: of.some((a) => a.level === 'error') ? 'error' : 'warning', glyph: GLYPH[kind], label: `${WORD[kind]}: ${of.map((a) => a.reason).join('; ')}` });
+  };
+  add('load', alerts.filter((a) => a.kind === 'cpu' || a.kind === 'memory'));
+  add('io', alerts.filter((a) => a.kind === 'io'));
+  add('disk', alerts.filter((a) => a.kind === 'disk'));
+  return out;
 }
 
 // --- text ----------------------------------------------------------------------------------------
@@ -190,15 +311,16 @@ export function ageLabel(at: number | undefined, now: number): string {
   return h < 48 ? `${h}h` : `${Math.floor(h / 24)}d`;
 }
 
-/** "3.2 cores · 6.0 GB", "unknown (last reading 27h old)", "stale 4m". Never a zero for a figure nobody read. */
+/** "3.2 cores · 6.0 GB", "≥ 5 cores · … (partial: box-win unknown)", "unknown (last reading 27h old)". Never a zero for a figure nobody read. */
 export function measureText(m: MeasureView, now: number): string {
   if (m.state === 'unknown') return m.at !== undefined ? `unknown (last reading ${ageLabel(m.at, now)} old)` : 'unknown';
   const parts = [m.cores !== undefined ? `${coresLabel(m.cores)} cores` : '', m.memMb !== undefined ? memLabel(m.memMb) : ''].filter(Boolean);
+  if (m.state === 'partial') return `≥ ${parts.join(' · ')} (partial: ${(m.missing ?? []).join(', ') || 'some hosts'} unknown)`;
   const text = parts.join(' · ') + (m.secondhand ? ' (secondhand)' : '');
   return m.state === 'stale' ? `${text} (stale, ${ageLabel(m.at, now)} old)` : text;
 }
 
-/** "the machine: 12 cores · 64.0 GB". */
+/** "12 cores · 64.0 GB". */
 export function capText(g: Pick<HostGroupView, 'capCores' | 'capMemMb'>): string {
   return [g.capCores !== undefined ? `${coresLabel(g.capCores)} cores` : '', g.capMemMb !== undefined ? memLabel(g.capMemMb) : '']
     .filter(Boolean).join(' · ');
@@ -209,4 +331,15 @@ export function limitText(c: ContainerRowView): string {
   if (c.uncapped) return 'no limit';
   return [c.cpuLimitCores !== undefined ? `${coresLabel(c.cpuLimitCores)} cores` : '', c.memLimitMb !== undefined ? memLabel(c.memLimitMb) : '']
     .filter(Boolean).join(' · ');
+}
+
+/** "4.2 of 5 cores" — a row's use against its share, or its own capacity when it has no share. */
+export function useOfShareText(r: HostRowView): string {
+  const m = r.measured;
+  if (m.state === 'unknown') return '';
+  const shareCores = r.share?.cores;
+  const parts: string[] = [];
+  if (m.cores !== undefined) parts.push(shareCores !== undefined ? `${coresLabel(m.cores)} of ${coresLabel(shareCores)} cores` : `${coresLabel(m.cores)} cores`);
+  if (m.memMb !== undefined) parts.push(r.share?.memMb !== undefined ? `${memLabel(m.memMb)} of ${memLabel(r.share.memMb)}` : memLabel(m.memMb));
+  return parts.join(' · ');
 }
