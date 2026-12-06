@@ -70,6 +70,8 @@
   import { preferences } from '$lib/stores/preferences.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
   import PortsDrawer from '$lib/components/PortsDrawer.svelte';
+  import NoticeColumn from '$lib/components/NoticeColumn.svelte';
+  import { noticeColumn } from '$lib/stores/notice-column.svelte';
   import { portForwardStore } from '$lib/stores/port-forward.svelte';
   import { transferStore } from '$lib/stores/transfer.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -858,6 +860,11 @@
               {/snippet}
             </svelte:boundary>
           </div>
+          {#if noticeColumn.refOf(desktop.id)}
+            <!-- The desktop's notice column: one project notice beside the tiles, full height,
+                 resizable from its left edge. A sibling of the ports drawer, like it per desktop. -->
+            <IsolatedRegion name="notice column"><NoticeColumn desktopId={desktop.id} /></IsolatedRegion>
+          {/if}
           {#if showPorts}
             <!-- Right-edge sibling of .filetree-panel: one drawer per desktop, scoped to that
                  desktop's foreground session, so a port always names a host you are attached to. -->

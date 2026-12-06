@@ -15,7 +15,7 @@ vi.mock('./desktop.svelte', () => ({
   }
 }));
 
-import { notices, parseNotice } from './notices.svelte';
+import { notices, parseNotice, MAX_GONE_NOTICES } from './notices.svelte';
 import { windowEffectOf } from '$lib/components/rail/ProjectNotices.svelte';
 
 const wire = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -105,6 +105,50 @@ describe('notices', () => {
     expect(notices.panel).toMatchObject({ windowKey: 'origin:github.com/acme/app', noticeId: 'a', seq: first + 1 });
     notices.closePanel();
     expect(notices.panel).toBeNull();
+  });
+
+  it('finds a notice by host and id, and knows which hosts have listed', async () => {
+    expect(notices.listed('local')).toBe(false);
+    await listed('sm1', null, [wire('a')]);
+    expect(notices.listed('local')).toBe(true);
+    expect(notices.listed('u@haam:22')).toBe(false);
+    expect(notices.find('local', 'a')?.title).toBe('title a');
+    expect(notices.find('u@haam:22', 'a')).toBeUndefined();
+  });
+
+  it('remembers the last copy of a notice that left, and why: withdrawn, dismissed, or gone from a re-list', async () => {
+    await listed('sm1', null, [wire('a'), wire('b'), wire('c')]);
+    notices.removed({ sessionId: 'sm1', ids: ['a'], reason: 'withdrawn' });
+    expect(notices.find('local', 'a')).toBeUndefined();
+    expect(notices.gone('local', 'a')).toMatchObject({ reason: 'withdrawn', notice: { id: 'a', title: 'title a' } });
+
+    mockTryRequest.mockResolvedValueOnce({ ok: true, value: {} });
+    await notices.dismiss([notices.find('local', 'b')!]);
+    expect(notices.gone('local', 'b')?.reason).toBe('dismissed');
+
+    // c left while this window was not listening.
+    await listed('sm1', null, []);
+    expect(notices.gone('local', 'c')?.reason).toBe('removed');
+    // A reason the window does not know is still a removal.
+    notices.changed({ sessionId: 'sm1', notice: wire('d') });
+    notices.removed({ sessionId: 'sm1', ids: ['d'], reason: 'something-new' });
+    expect(notices.gone('local', 'd')?.reason).toBe('removed');
+  });
+
+  it('a notice re-posted under its id (by key) is live again, not gone', async () => {
+    await listed('sm1', null, [wire('a')]);
+    notices.removed({ sessionId: 'sm1', ids: ['a'], reason: 'withdrawn' });
+    notices.changed({ sessionId: 'sm1', notice: wire('a', { title: 'again' }) });
+    expect(notices.gone('local', 'a')).toBeUndefined();
+    expect(notices.find('local', 'a')?.title).toBe('again');
+  });
+
+  it('bounds what it remembers of removed notices', async () => {
+    const many = Array.from({ length: MAX_GONE_NOTICES + 5 }, (_, i) => wire(`n${i}`));
+    await listed('sm1', null, many);
+    notices.removed({ sessionId: 'sm1', ids: many.map((n) => n.id), reason: 'dismissed' });
+    expect(notices.gone('local', 'n0')).toBeUndefined();
+    expect(notices.gone('local', `n${MAX_GONE_NOTICES + 4}`)?.reason).toBe('dismissed');
   });
 
   it('parses a wire record defensively', () => {

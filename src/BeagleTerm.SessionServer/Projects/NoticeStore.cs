@@ -237,8 +237,12 @@ internal sealed class NoticeStore
         return changed;
     }
 
-    /// <summary>Deletes notices (by id, or every one in a project). Returns the ids removed.</summary>
-    public IReadOnlyList<string> Dismiss(IReadOnlyCollection<string>? ids, string? projectKey, Func<Notice, bool>? allow = null)
+    /// <summary>
+    /// Deletes notices (by id, or every one in a project). Returns the ids removed. <paramref name="reason"/>
+    /// is what <see cref="Removed"/> announces: <c>dismissed</c> (the user's act) or <c>withdrawn</c> (the
+    /// poster took it down) — a window showing the notice says which, rather than letting it vanish.
+    /// </summary>
+    public IReadOnlyList<string> Dismiss(IReadOnlyCollection<string>? ids, string? projectKey, Func<Notice, bool>? allow = null, string reason = "dismissed")
     {
         List<string> removed = [];
         lock (_lock)
@@ -251,7 +255,7 @@ internal sealed class NoticeStore
                 removed.Add(n.Id);
             }
         }
-        if (removed.Count > 0) Removed?.Invoke(removed, "dismissed");
+        if (removed.Count > 0) Removed?.Invoke(removed, reason);
         return removed;
     }
 

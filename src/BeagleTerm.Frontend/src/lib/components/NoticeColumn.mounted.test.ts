@@ -1,0 +1,239 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+
+/**
+ * The desktop's notice column over the REAL notices, notice-column and desktop stores: opened from the
+ * rail's queue, it follows the notice live (a re-post by key replaces it in place), shows a withdrawn
+ * or vanished notice as such instead of disappearing, and its actions, Mark read and Dismiss do what
+ * the rail's do.
+ */
+
+// Force Svelte's client build (the server build's flushSync never runs its callback, and nothing re-renders).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
+
+const { handlers, mockSend, mockTryRequest } = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(payload: unknown) => void>>(),
+  mockSend: vi.fn(),
+  mockTryRequest: vi.fn()
+}));
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: (type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => handlers.get(type)?.delete(handler);
+  },
+  onConnectionChange: () => () => {},
+  discardQueued: () => {},
+  getConnectionStatus: () => 'connected'
+}));
+vi.mock('$lib/stores/rpc', async (orig) => ({
+  ...(await orig<typeof import('$lib/stores/rpc')>()),
+  tryRequest: (...a: unknown[]) => mockTryRequest(...a)
+}));
+
+import { mount, unmount, tick, flushSync } from 'svelte';
+import NoticeColumn from './NoticeColumn.svelte';
+import ProjectNotices from './rail/ProjectNotices.svelte';
+import { notices } from '$lib/stores/notices.svelte';
+import { noticeColumn } from '$lib/stores/notice-column.svelte';
+import { desktopStore } from '$lib/stores/desktop.svelte';
+
+const PROJECT = 'origin:github.com/acme/app';
+
+const wire = (id: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  projectKey: PROJECT,
+  projectName: 'app',
+  kind: 'update',
+  severity: 'info',
+  key: 'report',
+  title: `Report ${id}`,
+  body: 'The long report body.',
+  actions: [],
+  from: { processId: 'p-agent', name: 'claude · app', agent: 'claude' },
+  createdAt: '2026-12-01T09:00:00Z',
+  updatedAt: '2026-12-01T09:00:00Z',
+  readAt: null,
+  ...extra
+});
+
+const mounted: Array<Record<string, unknown>> = [];
+let host: HTMLElement | null = null;
+
+function emit(type: string, payload: unknown) {
+  for (const h of [...(handlers.get(type) ?? [])]) h(payload);
+}
+
+async function settle() {
+  for (let i = 0; i < 3; i++) {
+    flushSync();
+    await tick();
+    await Promise.resolve();
+  }
+}
+
+async function listed(list: unknown[]) {
+  mockTryRequest.mockResolvedValueOnce({ ok: true, value: { notices: list } });
+  await notices.refresh('sm1', null);
+}
+
+function render<P extends Record<string, unknown>>(component: unknown, props: P) {
+  host ??= document.body.appendChild(document.createElement('div'));
+  const target = host.appendChild(document.createElement('div'));
+  mounted.push(mount(component as never, { target, props } as never) as Record<string, unknown>);
+}
+
+const column = () => host?.querySelector<HTMLElement>('[data-testid="notice-column"]') ?? null;
+const button = (root: Element, label: string) =>
+  [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label);
+
+beforeEach(() => {
+  mockTryRequest.mockReset();
+  mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+  desktopStore.cleanup();
+  desktopStore.initialize();
+  emit('desktop:restored', {
+    desktops: [{ id: 'dA', name: 'Alpha', sortOrder: 0, isActive: true, foregroundProcessId: null, processes: [], attachments: [] }]
+  });
+  flushSync();
+  notices.reset();
+  noticeColumn.reset();
+  mockSend.mockClear();
+  mockTryRequest.mockClear();
+});
+
+afterEach(() => {
+  for (const m of mounted.splice(0)) unmount(m);
+  host?.remove();
+  host = null;
+});
+
+describe('NoticeColumn', () => {
+  it("opens from the rail's queue on the active desktop, reads the notice, and shows its body", async () => {
+    await listed([wire('n1')]);
+    render(ProjectNotices, { windowKey: PROJECT, name: 'app' });
+    render(NoticeColumn, { desktopId: 'dA' });
+    await settle();
+    expect(column()).toBeNull();
+
+    host!.querySelector<HTMLButtonElement>('[data-testid="notice-open-beside"]')!.click();
+    await settle();
+
+    expect(noticeColumn.refOf('dA')).toMatchObject({ hostKey: 'local', noticeId: 'n1', windowKey: PROJECT });
+    expect(mockSend).toHaveBeenCalledWith('desktop:recordAttachment', expect.objectContaining({ desktopId: 'dA', kind: 'notice' }));
+    expect(mockTryRequest).toHaveBeenCalledWith('notice:read', { sessionManagerId: 'sm1', ids: ['n1'] });
+    const col = column()!;
+    expect(col.dataset.status).toBe('live');
+    expect(col.textContent).toContain('Report n1');
+    expect(col.querySelector('[data-testid="notice-column-body"]')?.textContent).toContain('The long report body.');
+  });
+
+  it('is one column: opening another notice switches it', async () => {
+    await listed([wire('n1'), wire('n2', { key: 'other', updatedAt: '2026-12-01T09:01:00Z' })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+    noticeColumn.open('dA', notices.find('local', 'n2')!);
+    await settle();
+    expect(host!.querySelectorAll('[data-testid="notice-column"]')).toHaveLength(1);
+    expect(column()!.dataset.noticeId).toBe('n2');
+    expect(column()!.textContent).toContain('Report n2');
+  });
+
+  it('follows a re-post under the same key in place', async () => {
+    await listed([wire('n1')]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+
+    emit('notice:changed', { sessionManagerId: 'sm1', notice: wire('n1', { title: 'Report, revised', body: 'Second pass.', updatedAt: '2026-12-01T09:30:00Z' }) });
+    await settle();
+
+    const col = column()!;
+    expect(col.dataset.status).toBe('live');
+    expect(col.textContent).toContain('Report, revised');
+    expect(col.querySelector('[data-testid="notice-column-body"]')?.textContent).toContain('Second pass.');
+    expect(col.textContent).toContain('(updated)');
+  });
+
+  it('shows a withdrawn notice as withdrawn, keeping its last copy, instead of vanishing', async () => {
+    await listed([wire('n1')]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+
+    emit('notice:removed', { sessionManagerId: 'sm1', ids: ['n1'], reason: 'withdrawn' });
+    await settle();
+
+    const col = column()!;
+    expect(col.dataset.status).toBe('withdrawn');
+    expect(col.querySelector('[data-testid="notice-column-gone"]')?.textContent).toMatch(/Withdrawn/);
+    expect(col.textContent).toContain('Report n1');
+    // Nothing to act on any more; the column stays until the user closes it.
+    expect(button(col, 'Dismiss')).toBeUndefined();
+    host!.querySelector<HTMLButtonElement>('[data-testid="notice-column-close"]')!.click();
+    await settle();
+    expect(column()).toBeNull();
+    expect(mockSend).toHaveBeenLastCalledWith('desktop:forgetAttachment', { id: 'notice-column:dA' });
+  });
+
+  it('restored for a notice its host no longer has, it says so — never dropped silently', async () => {
+    noticeColumn.restore('dA', [{ kind: 'notice', payload: { hostKey: 'local', noticeId: 'n-gone', windowKey: PROJECT } }]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    await settle();
+    expect(column()!.dataset.status).toBe('waiting');
+
+    await listed([wire('n1')]);
+    await settle();
+    expect(column()!.dataset.status).toBe('missing');
+    expect(column()!.querySelector('[data-testid="notice-column-gone"]')?.textContent).toMatch(/no longer posted/);
+  });
+
+  it('presses actions, marks read and dismisses through the host, as the rail does', async () => {
+    await listed([wire('n1', { kind: 'action', actions: [{ id: 'ok', label: 'Approve', effect: 'event' }] })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+    const col = column()!;
+
+    button(col, 'Approve')!.click();
+    await settle();
+    expect(mockTryRequest).toHaveBeenCalledWith('notice:action', { sessionManagerId: 'sm1', id: 'n1', actionId: 'ok' });
+
+    button(col, 'Mark read')!.click();
+    await settle();
+    expect(mockTryRequest).toHaveBeenCalledWith('notice:read', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(button(column()!, 'Mark read')).toBeUndefined();
+
+    button(column()!, 'Dismiss')!.click();
+    await settle();
+    expect(mockTryRequest).toHaveBeenCalledWith('notice:dismiss', { sessionManagerId: 'sm1', ids: ['n1'] });
+    // The user's own dismissal closes the column.
+    expect(column()).toBeNull();
+    expect(noticeColumn.refOf('dA')).toBeUndefined();
+  });
+
+  it('says why an action was refused', async () => {
+    await listed([wire('n1', { actions: [{ id: 'ok', label: 'Approve', effect: 'event' }] })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+    mockTryRequest.mockResolvedValueOnce({ ok: false, error: { message: 'No such notice or action' } });
+    button(column()!, 'Approve')!.click();
+    await settle();
+    expect(column()!.querySelector('[role="alert"]')?.textContent).toContain('No such notice or action');
+  });
+});

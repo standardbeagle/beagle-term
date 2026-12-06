@@ -375,7 +375,7 @@ internal sealed partial class NoticeRpcHandler : RpcHandlerBase
         }
         else { await BadAsync(client, request, "id or key is required", ct); return; }
         // Only its own: a terminal takes down what it posted, never another's.
-        var removed = ids.Count == 0 ? [] : Store.Dismiss(ids, null, n => n.From.ProcessId == pid);
+        var removed = ids.Count == 0 ? [] : Store.Dismiss(ids, null, n => n.From.ProcessId == pid, "withdrawn");
         foreach (var r in removed) CancelWaiters(r);
         await client.ReplyAsync(request, new { withdrawn = removed.Count }, ct);
     }
