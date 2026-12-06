@@ -62,6 +62,8 @@ test('a block run before a dock still shows its output after docking, scrolling 
   await page.waitForTimeout(300);
 
   await expect(gitBlock).not.toContainText('Could not attach');
+  // A failed attach is an interruption marker now (inline-attach-failure.ts), not a text line.
+  await expect(gitBlock.locator('[data-testid="pane-interruption"]')).toHaveCount(0);
   expect((await gitBlock.innerText()).trim()).toBe(before);
 
   // Away to the docked tile and back: the tab's blocks unmount and remount. The completed git
@@ -76,5 +78,6 @@ test('a block run before a dock still shows its output after docking, scrolling 
   await expect(gitAgain).toHaveCount(1);
   await expect(gitAgain).toContainText('git version', { timeout: 10_000 });
   await expect(gitAgain).not.toContainText('Could not attach');
+  await expect(gitAgain.locator('[data-testid="pane-interruption"]')).toHaveCount(0);
   await expect(gitAgain.locator('[data-testid="execution-stop"]')).toHaveCount(0);
 });

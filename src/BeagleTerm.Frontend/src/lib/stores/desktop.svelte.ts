@@ -49,6 +49,8 @@ import { createTmuxPanes } from './tmux-panes';
 import { processSuspension } from './process-suspension.svelte';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
+import { createInlineAttachFailure } from './inline-attach-failure';
+import { ptyReattach } from './pty-reattach';
 import { recordArgv, type RestartChoice, type RestartRecord, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
 import { restartInlinePty, resumeInlinePty, RESTART_OWNER_GONE } from './inline-pty-restart';
 import { restartNeedsChoice, suggestRestartCwd } from './restart-cwd';
@@ -1299,6 +1301,7 @@ function createDesktopStore() {
   /** Binds a pending inline spawn to its process, or drops it when the spawn failed. */
   function subscribeInlineSpawnEvents(): (() => void)[] {
     return [
+      ...inlineAttachFailure.subscribe(),
       // Ctrl+Z stopped a terminal program (Linux/WSL/SSH: the daemon's job-control parent). It holds
       // its terminal and does nothing, so it goes to the dock — promoted to a tile if it was a block
       // in a prompt's transcript — and the prompt is the user's again. Bringing it back is `fg`.
@@ -1459,6 +1462,20 @@ function createDesktopStore() {
       return restartNeedsChoice(rec?.cwd, recordArgv({ command: commandLine, argv: rec?.argv }));
     },
     removeBlock: (ownerProcessId, executionId) => exec.removeExecutions(ownerProcessId, (e) => e.id !== executionId)
+  });
+
+  // An attach that failed without proving the process gone (inline-attach-failure.ts).
+  const inlineAttachFailure = createInlineAttachFailure({
+    ownerOf: (executionId) => ctx.getExecutionProcess(executionId) ?? undefined,
+    sessionManagerOf: (processId) => processStore.getProcess(processId)?.sessionManagerId,
+    reattach: (processId) => {
+      // The mounted block resets its terminal and attaches under the process's current manager
+      // (pty-reattach.ts); with no block mounted, the store attaches and the next mount paints.
+      ptyReattach.expect([processId]);
+      if (!ptyReattach.request(processId)) processStore.attachProcess(processId);
+    },
+    endBlock: (executionId) => exec.completePtyExecution(executionId, null, 'lost'),
+    forgetRecord: (processId) => forgetInlinePtySession(processId)
   });
 
   /**
@@ -2142,6 +2159,8 @@ function createDesktopStore() {
     forgetInlinePtySession,
     /** Acknowledges a lost session: removes its tombstone and retires the layout record. */
     dismissLostSession: exec.dismissLostSession,
+    /** See inline-attach-failure.ts: an inline attach that failed without proving the process gone. */
+    reportInlineAttachFailure: inlineAttachFailure.report,
     /** How a Restart expands a typed alias before spawning it (installed by Terminal). */
     /** Re-issues the attach for a session frozen by `pty:unverified`. */
     retryUnverifiedSession: unverified.retry,

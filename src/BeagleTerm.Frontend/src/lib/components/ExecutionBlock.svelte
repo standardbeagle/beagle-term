@@ -47,6 +47,11 @@
      */
     onDock?: () => void;
     /**
+     * Blocks of this pane the full-screen view covers that need the user (hidden-attention.ts).
+     * Shown on the header while full screen; pressing it leaves full screen to show them.
+     */
+    hiddenAttention?: number;
+    /**
      * The block is the live terminal of a pane in a desktop's pane layout: it fills the pane edge to
      * edge, as a full-screen block fills the terminal area, with no Fullscreen toggle of its own.
      */
@@ -56,7 +61,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, fillsPane = false
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, fillsPane = false, hiddenAttention = 0
   }: Props = $props();
 
   // Drawn full size: the user's Fullscreen, or a pane the block fills.
@@ -256,6 +261,12 @@
         </button>
       {/if}
       {#if hasPty && !fillsPane}
+        {#if isFullscreen && hiddenAttention > 0}
+          <button type="button" class="ctrl-btn attention-btn" data-testid="hidden-attention" onclick={onToggleFullscreen}
+            title="Leave full screen to see them">
+            {hiddenAttention === 1 ? '1 terminal needs you' : `${hiddenAttention} terminals need you`}
+          </button>
+        {/if}
         {#if isFullscreen}
           <button type="button" class="ctrl-btn" data-action="fullscreen" onclick={onToggleFullscreen} title="Standard size">
             Standard
@@ -554,6 +565,11 @@
   .ctrl-btn:disabled {
     cursor: default;
     opacity: 0.6;
+  }
+
+  .attention-btn {
+    color: var(--accent-yellow);
+    border-color: var(--intent-warning, var(--accent-yellow));
   }
 
   .stop-btn:hover:not(:disabled) {

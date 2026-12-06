@@ -98,6 +98,29 @@ describe('processStore', () => {
     });
   });
 
+  describe('adoptProcess', () => {
+    it('rebinds a known process to the manager that just proved it alive, so its next attach reaches that host', () => {
+      processStore.adoptProcess('proc-r', 'sm-old', 'claude');
+      // The link to the backend came back: restore re-verified the process under a NEW manager id.
+      processStore.adoptProcess('proc-r', 'sm-new', 'claude');
+      expect(processStore.getProcess('proc-r')?.sessionManagerId).toBe('sm-new');
+
+      mockSend.mockClear();
+      processStore.attachProcess('proc-r');
+      expect(mockSend).toHaveBeenCalledWith('process:attach', expect.objectContaining({
+        processId: 'proc-r', sessionManagerId: 'sm-new'
+      }));
+    });
+
+    it('keeps everything else about a known process', () => {
+      processStore.adoptProcess('proc-k', 'sm-1', 'htop', 120, 40);
+      processStore.adoptProcess('proc-k', 'sm-1', 'other', 80, 24);
+      const p = processStore.getProcess('proc-k');
+      expect(p?.command).toBe('htop');
+      expect(p?.cols).toBe(120);
+    });
+  });
+
   describe('process:spawned message', () => {
     it('updates store with new process entry', () => {
       processStore.spawnProcess('sm-1', 'bash', 80, 24);
