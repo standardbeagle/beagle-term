@@ -104,8 +104,9 @@ public sealed class ShutdownPlannerTests
         Assert.True(r.Plan.UntilIdle);
         var wire = Json(r.Plan.Wire());
         Assert.Contains("\"untilIdle\":true", wire);
-        Assert.DoesNotContain("\"remainingMs\"", wire);
-        Assert.DoesNotContain("\"deadline\"", wire);
+        // No deadline at all (null here; the daemon's wire omits nulls), never a countdown to read.
+        Assert.Contains("\"remainingMs\":null", wire);
+        Assert.Contains("\"deadline\":null", wire);
         Assert.All(host.Mail, m => Assert.Contains("no deadline", m.Text));
 
         // Far past any grace, even the longest: still waiting for the agents.
