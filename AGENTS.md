@@ -1022,8 +1022,11 @@ other terminal the daemon says is in no repository goes to ONE "Other terminals"
 folded by default (`rail.otherTerminalsOpen`), and an unpinned folder is not a Recent project. That rule,
 and which builds/tests/CI runs belong to which project, live in `buildProjects` (`utils/rail-projects.ts`,
 fed by `projects.svelte.ts`) — never in the component. Runs are info lines, bounded by `selectRunLines`
-(`utils/project-runs.ts`): check runs by their path's project key, fleet runs by the one project of their
-repository's name.
+(`utils/project-runs.ts`), and come from a registry of sources (`stores/run-line-sources.svelte.ts`):
+each line carries its own `open()`, label and hint, so the store and the lens name no source. Core
+registers the check runs (`utils/check-run-lines.ts`, placed by their path's project key); a feature
+outside core registers its own from its own code (fleet's is `components/fleet/fleet-run-lines.ts`,
+placed by the one project of its repository's name) — never a `source === '…'` branch in core.
 
 **Each project has a notice queue, and it is the daemon's** (`NoticeStore`, `notices.db`, `notice.*`;
 SPEC §6.5). An agent posts with `beaglectl notice post` / `notice_post`; its token proves who it is and

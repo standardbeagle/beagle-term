@@ -154,16 +154,16 @@ describe('buildProjects (spec v11 §6)', () => {
     const now = Date.parse('2026-12-06T12:00:00Z');
     const run = (id: string, over: Partial<RunLine>): RunLine => ({
       id, source: 'check', kind: 'test', name: 'vitest', state: 'passed', detail: '10 passed',
-      startedAt: now - 60_000, endedAt: now - 30_000, open: { to: 'fleet', host: 'build3' }, ...over
+      startedAt: now - 60_000, endedAt: now - 30_000, openLabel: 'Open', openHint: 'opens it', open: () => {}, ...over
     });
 
-    it('a run goes to the project its path resolved to; a fleet run to the one project of its name', () => {
+    it('a run goes to the project its path resolved to; a run naming only its repository to the one project of that name', () => {
       const v = buildProjects(
         [m('a', repo({ originUrl: 'github.com/acme/app', root: '/w/app' })), m('b', repo({ originUrl: 'github.com/acme/docs', root: '/w/docs' }))],
         [], [],
         [
           run('c1', { projectKey: 'origin:github.com/acme/app' }),
-          run('f1', { source: 'fleet', kind: 'build', name: 'tman build', state: 'running', repoName: 'Docs' })
+          run('f1', { source: 'remote', kind: 'build', name: 'tman build', state: 'running', repoName: 'Docs' })
         ],
         now
       );
@@ -175,7 +175,7 @@ describe('buildProjects (spec v11 §6)', () => {
       const v = buildProjects(
         [m('a', repo({ originUrl: 'github.com/acme/web', root: '/a' })), m('b', repo({ originUrl: 'github.com/jdoe/web', root: '/b' }))],
         [], [],
-        [run('f1', { source: 'fleet', repoName: 'web' }), run('c1', { projectKey: 'origin:github.com/acme/other' })],
+        [run('f1', { source: 'remote', repoName: 'web' }), run('c1', { projectKey: 'origin:github.com/acme/other' })],
         now
       );
       expect(v.projects.flatMap((p) => p.runs)).toEqual([]);

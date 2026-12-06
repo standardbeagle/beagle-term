@@ -37,11 +37,11 @@ import { railGraph } from './rail.svelte';
 import { on, send } from './messages';
 import { loadUiPrefs } from './ui-prefs';
 import { projectRegistry } from './project-registry.svelte';
-import { checksStore } from './checks.svelte';
-import { fleetAllocationStore } from './fleet-allocation.svelte';
+import { runLineSources } from './run-line-sources.svelte';
+// Core's own source of info lines: the check runs. Others register from their own code.
+import '$lib/utils/check-run-lines';
 import { buildProjects, folderKeyOf, projectKeyOf, projectNameOf, type ProjectMember, type ProjectPin, type ProjectsView } from '$lib/utils/rail-projects';
-import { checkRunLine, fleetRunLine, type RunLine } from '$lib/utils/project-runs';
-import { machineHostName } from '$lib/utils/fleet-view';
+import type { RunLine } from '$lib/utils/project-runs';
 import type { RailNode } from '$lib/utils/rail-nodes';
 import type { RepoIdentity } from '$lib/types';
 
@@ -250,33 +250,20 @@ function createProjectsStore() {
   }
 
   /**
-   * The runs the window knows of, each with what it can say about its project: a check run's key from
-   * its path on its host (asked of the host like any launch path); a fleet run only names its repository.
+   * The runs every registered source lists (§6.6). A source asks for a path's project key through
+   * `launchIdentity`, so a run's path is placed — and asked of its host — exactly as a tile's is.
    */
+  const runContext = {
+    projectKeyOf(hostKey: string | null, path: string): string | null | undefined {
+      const repo = launchIdentity(hostKey, path);
+      if (repo?.state === 'repo') return projectKeyOf(repo, hostKey);
+      if (repo?.state === 'none') return folderKeyOf(hostKey, path);
+      return repo ? null : undefined;
+    }
+  };
   function runsOf(): RunLine[] {
     void answers;
-    const out: RunLine[] = [];
-    for (const run of checksStore.all) {
-      const line = checkRunLine(run);
-      const path = run.repoRoot ?? run.cwd;
-      if (!line || !path || !run.hostSessionManagerId) continue;
-      const sm = sessionManagerStore.getSessionManager(run.hostSessionManagerId);
-      // Its host is no longer reachable from here: no host to ask, so no project to name.
-      if (!sm) continue;
-      const host = sm.connectionKey ?? null;
-      const repo = launchIdentity(host, path);
-      const key = repo?.state === 'repo' ? projectKeyOf(repo, host) : repo?.state === 'none' ? folderKeyOf(host, path) : null;
-      if (key) out.push({ ...line, projectKey: key });
-    }
-    const snap = fleetAllocationStore.snapshot;
-    if (snap) {
-      const hostOf = new Map(snap.machines.map((m) => [m.name, machineHostName(m) ?? m.name]));
-      for (const a of snap.allocations) {
-        const line = fleetRunLine(a, hostOf.get(a.machine) ?? a.machine);
-        if (line) out.push(line);
-      }
-    }
-    return out;
+    return runLineSources.all.flatMap((source) => source.lines(runContext).map((line) => ({ ...line, source: source.id })));
   }
 
   const view = $derived.by<ProjectsView>(() => buildProjects(membersOf(), pins, projectRegistry.all, runsOf(), Date.now()));

@@ -18,7 +18,7 @@
  *   pinned project; the rest are Recent, most recently active first.
  * - Order: pinned, then alphabetical. Never by attention (the Inbox is for that).
  * - Runs (§6.6): each build/test/lint/CI run the window knows of is attributed to a project here, by
- *   the key its path resolved to, else (a fleet run, which names only its repository) by a project
+ *   the key its path resolved to, else (a run that names only its repository) by a project
  *   name only one project has; `selectRunLines` decides which of a project's runs are shown.
  */
 import type { RailNode } from './rail-nodes';
@@ -329,7 +329,7 @@ export function buildProjects(
 
 /**
  * Hands each run to its project (§6.6): by the project key its path resolved to; else, for a run that
- * names only its repository (a fleet run on another machine), to the one git project of that name —
+ * names only its repository (one on another machine), to the one git project of that name —
  * two projects of one name get neither, never a guess. A run whose project is not listed is not shown.
  */
 function attachRuns(projects: Map<string, ProjectGroup>, runs: readonly RunLine[], now: number): void {

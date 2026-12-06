@@ -27,6 +27,8 @@
   import FleetStats from './FleetStats.svelte';
   import SurfaceStrip from '../surfaces/SurfaceStrip.svelte';
   import { FLEET_OVERUSE_OWNER } from '$lib/types/fleet';
+  // Fleet runs are Projects info lines: registered here, where the app first loads fleet's UI.
+  import './fleet-run-lines';
 
   interface Props {
     onClose: () => void;

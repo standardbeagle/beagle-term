@@ -75,13 +75,13 @@
    * The Projects lens (spec v11 §6, phase 3): the same work as Sessions, by repository. Four trees
    * — Projects, Unknown repository, Recent, Other terminals — under one roving tab stop. A project's
    * builds, tests and CI runs are info lines under it (§6.6): one line each; Enter opens the run's
-   * own view (the Checks panel, the Fleet panel).
+   * own view (each line says what that is; the lens never knows which source made it).
    *
    * Row contract (§6): a project, checkout or folder row EXPANDS on click/Enter (a repository is not
    * a place); its chevron leads the row, and it has no "open" affordance. A leaf goes to its work
    * exactly as in Sessions. An empty pinned project's Enter starts "New session here".
    */
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { projectsStore } from '$lib/stores/projects.svelte';
   import { railClock, railStore } from '$lib/stores/rail.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -99,9 +99,7 @@
   import ReviewsSection from './ReviewsSection.svelte';
   import ProjectNotices from './ProjectNotices.svelte';
   import { notices } from '$lib/stores/notices.svelte';
-  import { fleetAllocationStore, fleetPanel } from '$lib/stores/fleet-allocation.svelte';
-  import { openChecksPanel } from '$lib/utils/checks-open';
-  import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
+  import { runLineSources } from '$lib/stores/run-line-sources.svelte';
 
   interface Props {
     onFocusWork?: () => void;
@@ -123,8 +121,13 @@
     void projects.loadOtherOpen(lifetime.signal);
     return () => lifetime.abort();
   });
-  // Fleet runs are info lines too: the store is ref-counted, so this only adds a viewer.
-  $effect(() => fleetAllocationStore.start());
+  // A source that must be fed while its lines are shown is started here, and released with the lens.
+  $effect(() => {
+    const all = runLineSources.all;
+    // Only the set of sources is a dependency: what a source reads while starting is its own business.
+    const releases = untrack(() => all.map((s) => s.start?.()).filter((r): r is () => void => !!r));
+    return () => { for (const release of releases) release(); };
+  });
   // A boolean, so a rows rebuild that leaves it true does not release and re-acquire the clock.
   const hasLeaf = $derived(rows.some((r) => r.kind === 'leaf' || r.kind === 'run'));
   $effect(() => {
@@ -221,27 +224,11 @@
     });
   }
 
-  /** An info line opens its run's own view: the Checks panel for a check, the Fleet panel for a fleet run. */
-  function openRun(run: RunLine) {
-    if (run.open.to === 'fleet') {
-      fleetPanel.open(run.open.host);
-      return;
-    }
-    const panel = openChecksPanel(run.open.run);
-    if (!panel) {
-      railStore.say(`Couldn't open the checks for ${run.name}: its host is not connected.`);
-      return;
-    }
-    // Opened beside the terminal the run was in, which may be another desktop: go there.
-    const at = desktopStore.desktops.find((d) => widgetPanelStore.panelsFor(d.id).includes(panel));
-    if (at && at.id !== desktopStore.activeDesktopId) desktopStore.setActiveDesktop(at.id);
-  }
-
   function activate(row: ProjectRow, stay = false) {
     stopKey = row.key;
     if (row.kind === 'run') {
-      openRun(row.run);
-      if (!stay && row.run.open.to === 'check') onFocusWork?.();
+      row.run.open();
+      if (!stay && row.run.opensWork) onFocusWork?.();
       return;
     }
     if (row.kind === 'other') {
@@ -336,7 +323,7 @@
       items.push({ label: 'Forget project', action: () => void forget(r.registry) });
     } else if (row.kind === 'run') {
       const run = row.run;
-      items.push({ label: run.open.to === 'fleet' ? 'Open in Fleet' : 'Open checks', action: () => openRun(run) });
+      items.push({ label: run.openLabel, action: () => run.open() });
     } else if (row.kind === 'checkout') {
       items.push({ label: 'Copy path', action: () => copy(row.checkout.root) });
     } else if (row.kind === 'folder' && row.folder.path) {
@@ -443,7 +430,7 @@
 
   function runName(row: Extract<ProjectRow, { kind: 'run' }>): string {
     const r = row.run;
-    const target = r.open.to === 'fleet' ? 'Enter opens the Fleet panel.' : 'Enter opens its checks.';
+    const target = `Enter ${r.openHint}.`;
     const more = row.last && row.group.moreRuns ? `${row.group.moreRuns} more not shown` : null;
     return [`${r.kind} ${r.name}`, RUN_STATE_WORD[r.state], r.detail !== r.state && r.detail !== RUN_STATE_WORD[r.state] ? r.detail : null,
       agoText(new Date(r.endedAt ?? r.startedAt).toISOString()), more, target].filter(Boolean).join(', ');
