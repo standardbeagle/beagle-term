@@ -154,12 +154,18 @@ describe('ClaudeChat whose daemon restarted', () => {
     });
   }
 
-  it('turns into a read-only casualty with a Resume, and keeps its record', async () => {
+  const RECORD_ARGV = [
+    'claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    '--resume', '3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
+  ];
+
+  it('turns into a read-only casualty with a Resume from its record, and keeps its record', async () => {
     const onRestart = vi.fn();
     const session = await liveChat('proc-1', { onRestart, desktopId: 'desk-1' });
     expect(session.isConnected).toBe(true);
 
-    interrupt('proc-1');
+    // The daemon's record for the CLI rides the interruption (resumable).
+    interrupt('proc-1', { resumable: { 'proc-1': { argv: RECORD_ARGV, cwd: '/src', synthesized: true } } });
     await settle();
 
     expect(session.isConnected).toBe(false);
@@ -169,12 +175,47 @@ describe('ClaudeChat whose daemon restarted', () => {
     // Not an exit: nothing forgets the record a reload restores from.
     expect(sent('desktop:forgetAttachment')).toEqual([]);
 
-    // Restart resumes the CLI's own conversation (its init named it cli-1).
+    // Resume runs the record: its argv as given, in its directory.
     const restart = host!.querySelector('[data-testid="restart-recovered"]') as HTMLButtonElement;
     expect(restart.textContent?.trim()).toBe('Resume');
     restart.click();
     await settle();
-    expect(onRestart).toHaveBeenCalledWith(expect.objectContaining({ resumeSessionId: 'cli-1' }));
+    expect(onRestart).toHaveBeenCalledWith(expect.objectContaining({ resumeArgv: RECORD_ARGV, cwd: '/src' }));
+  });
+
+  it('offers Start over when the daemon kept no record', async () => {
+    const onRestart = vi.fn();
+    await liveChat('proc-1', { onRestart, desktopId: 'desk-1' });
+    interrupt('proc-1');
+    await settle();
+    // The background transcript read answers with no record either.
+    for (const m of sent('process:transcript')) {
+      deliver('process:transcript:result', { correlationId: m.correlationId, result: { found: false } });
+    }
+    await settle();
+
+    const restart = host!.querySelector('[data-testid="restart-recovered"]') as HTMLButtonElement;
+    expect(restart.textContent?.trim()).toBe('Start over');
+    restart.click();
+    await settle();
+    const init = onRestart.mock.calls[0][0];
+    expect(init.resumeArgv).toBeUndefined();
+    expect(init.resumeSessionId).toBeUndefined();
+  });
+
+  it('a record found by the transcript read turns Start over into Resume', async () => {
+    const onRestart = vi.fn();
+    await liveChat('proc-1', { onRestart, desktopId: 'desk-1' });
+    interrupt('proc-1');
+    await settle();
+    const [read] = sent('process:transcript');
+    deliver('process:transcript:result', {
+      correlationId: read.correlationId,
+      result: { found: true, cwd: '/src', resume: { argv: RECORD_ARGV, cwd: '/src', synthesized: true } }
+    });
+    await settle();
+    const restart = host!.querySelector('[data-testid="restart-recovered"]') as HTMLButtonElement;
+    expect(restart.textContent?.trim()).toBe('Resume');
   });
 
   it('ignores an interruption of another process, and a reason that is not a restart', async () => {

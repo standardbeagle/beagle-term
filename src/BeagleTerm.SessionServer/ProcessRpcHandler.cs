@@ -1199,7 +1199,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             try
             {
                 if (_transcripts is { } forgetStore)
+                {
                     await forgetStore.DeleteAsync(ManagedProcess.TranscriptKind, processId, cancellationToken);
+                    // Closing the chat discards its resume record too.
+                    ProgramResumeStore.Forget(forgetStore, processId);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -1228,6 +1232,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
         }
 
+        // The chat's resume record (ProgramResumeStore): what its Resume runs, kept whether or not
+        // the transcript was.
+        var resume = await ProgramResumeStore.WireForAsync(_transcripts, processId, cancellationToken);
+
         if (transcript is null)
         {
             await client.WriteResponseAsync(request.Id, new
@@ -1235,6 +1243,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 processId,
                 found = false,
                 daemonInstanceId = SessionServer.InstanceId,
+                resume,
             }, cancellationToken);
             return;
         }
@@ -1256,6 +1265,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             archivedChunks = transcript.ArchivedLineCount,
             // The archive's oldest chunks were left out: it is larger than one read returns.
             archiveTruncated = transcript.ArchiveTruncated,
+            resume,
         }, cancellationToken);
     }
 

@@ -396,21 +396,70 @@ export function attachToBackgroundSession(run: RestartInvocation, sessionId: str
 export interface ResumeCommand {
   argv: string[];
   cwd?: string;
+  /** BeagleTerm built it (a /claude chat's init message, an argv naming its conversation); the program did not report it. */
+  synthesized?: boolean;
 }
 
 /**
- * The daemon's `resumable` answer (`sm:processes`, `process:interrupted`): `{ processId: { argv, cwd? } }`.
- * Anything malformed is dropped — an entry the page cannot run is no entry, and the marker then offers
- * the ordinary Restart.
+ * A resume record, as the daemon that ran the work keeps it (`ProgramResumeStore`): the ONE thing every
+ * restart and restore of a terminal or agent chat consumes (`stores/resume-records.ts`).
+ *
+ * - `argv` — OSC 7577's own record: a terminal's program reported it, or the daemon synthesised it
+ *   (`claude … --resume <id>` for a /claude chat, run as a pipes chat; for a terminal, as a terminal).
+ * - `copilot` / `acp` — the provider's own conversation id, which their create RPC resumes
+ *   (`copilot:create {resumeSessionId}`, `acp:create {resumeAgentSessionId}` → `session/load`).
+ */
+export type ResumeRecord =
+  | ({ kind: 'argv' } & ResumeCommand)
+  | { kind: 'copilot'; agentSessionId: string; model?: string; cwd?: string; synthesized?: boolean }
+  | { kind: 'acp'; agentSessionId: string; command?: string; cwd?: string; synthesized?: boolean };
+
+/** One record off the wire (`resumable[id]`, `*.attached.resume`, `process:transcript` `resume`), or null when malformed. */
+export function parseResumeRecord(value: unknown): ResumeRecord | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  const str = (x: unknown): string | undefined => (typeof x === 'string' && x.length > 0 ? x : undefined);
+  const cwd = str(v.cwd);
+  const synthesized = v.synthesized === true ? { synthesized: true } : {};
+  const kind = v.kind ?? 'argv';
+  if (kind === 'argv') {
+    const argv = v.argv;
+    if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === 'string') || argv[0] === '') return null;
+    return { kind: 'argv', argv: [...argv], ...(cwd ? { cwd } : {}), ...synthesized };
+  }
+  const agentSessionId = str(v.agentSessionId);
+  if (!agentSessionId) return null;
+  if (kind === 'copilot') {
+    const model = str(v.model);
+    return { kind, agentSessionId, ...(model ? { model } : {}), ...(cwd ? { cwd } : {}), ...synthesized };
+  }
+  if (kind === 'acp') {
+    const command = str(v.command);
+    return { kind, agentSessionId, ...(command ? { command } : {}), ...(cwd ? { cwd } : {}), ...synthesized };
+  }
+  return null; // a kind this page does not know: no record, and the marker offers Start over
+}
+
+/** The daemon's `resumable` answer (`sm:processes`, `process:interrupted`): `{ id: record }`, malformed entries dropped. */
+export function parseResumeRecords(wire: unknown): Record<string, ResumeRecord> {
+  const out: Record<string, ResumeRecord> = {};
+  if (!wire || typeof wire !== 'object' || Array.isArray(wire)) return out;
+  for (const [id, value] of Object.entries(wire as Record<string, unknown>)) {
+    const rec = parseResumeRecord(value);
+    if (rec) out[id] = rec;
+  }
+  return out;
+}
+
+/**
+ * The `resumable` answer as terminals see it: only argv records, as `ResumeCommand`s. Anything else (an
+ * agent kind, a malformed entry) is no entry, and the marker offers the ordinary Restart.
  */
 export function parseResumable(wire: unknown): Record<string, ResumeCommand> {
   const out: Record<string, ResumeCommand> = {};
-  if (!wire || typeof wire !== 'object' || Array.isArray(wire)) return out;
-  for (const [id, value] of Object.entries(wire as Record<string, unknown>)) {
-    if (!value || typeof value !== 'object') continue;
-    const { argv, cwd } = value as { argv?: unknown; cwd?: unknown };
-    if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === 'string') || argv[0] === '') continue;
-    out[id] = typeof cwd === 'string' && cwd.length > 0 ? { argv: [...argv], cwd } : { argv: [...argv] };
+  for (const [id, rec] of Object.entries(parseResumeRecords(wire))) {
+    if (rec.kind !== 'argv') continue;
+    out[id] = { argv: rec.argv, ...(rec.cwd ? { cwd: rec.cwd } : {}), ...(rec.synthesized ? { synthesized: true } : {}) };
   }
   return out;
 }

@@ -1,0 +1,391 @@
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using System.Collections.Concurrent;
+using BeagleTerm.Sessions;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Porta.Pty;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// Resume records as the one mechanism behind every restart and restore: what the daemon synthesises
+/// when a program reports nothing (claude's argv rule, a /claude chat's init line, a Copilot or ACP
+/// chat's provider id), how a program's own report beats a synthesised record, and the lifecycle —
+/// cleared when the owner exits on its own (after a grace), kept when the daemon stops, discarded
+/// when the user closes the chat — across a daemon restart (a reopened store).
+/// </summary>
+public class ResumeRecordTests
+{
+    private const string Uuid = "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+
+    // ── The claude rule, shared with beaglectl's SessionStart hook ──────────────────────
+
+    private static JsonElement Vectors()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "BeagleTerm.sln"))) dir = dir.Parent;
+        Assert.NotNull(dir);
+        var text = File.ReadAllText(Path.Combine(dir!.FullName, "tests", "fixtures", "claude-resume-vectors.json"));
+        return JsonDocument.Parse(text).RootElement.Clone();
+    }
+
+    public static TheoryData<string> VectorNames()
+    {
+        var data = new TheoryData<string>();
+        foreach (var c in Vectors().GetProperty("cases").EnumerateArray()) data.Add(c.GetProperty("name").GetString()!);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(VectorNames))]
+    public void TheClaudeRuleGivesTheSharedVectorsAnswers(string name)
+    {
+        var c = Vectors().GetProperty("cases").EnumerateArray().Single(x => x.GetProperty("name").GetString() == name);
+        var argv = c.GetProperty("argv").EnumerateArray().Select(a => a.GetString()!).ToArray();
+        var got = ClaudeResumeArgv.Build(argv, c.GetProperty("sessionId").GetString(), c.GetProperty("keepPrint").GetBoolean());
+        var want = c.GetProperty("want");
+        if (want.ValueKind == JsonValueKind.Null) Assert.Null(got);
+        else Assert.Equal(want.EnumerateArray().Select(a => a.GetString()!).ToArray(), got);
+    }
+
+    [Fact]
+    public void ATerminalWhoseArgvNamesItsConversationGetsASynthesisedRecord_ContinueDoesNot()
+    {
+        var named = ClaudeResumeArgv.ForNamedSession(["claude", "--dangerously-skip-permissions", "--resume", Uuid], "/src");
+        Assert.NotNull(named);
+        Assert.True(named!.Synthesized);
+        Assert.Equal(["claude", "--dangerously-skip-permissions", "--resume", Uuid], named.Argv);
+        Assert.Equal("/src", named.Cwd);
+        // The newest conversation of a directory is never guessed: the hook reports the real id.
+        Assert.Null(ClaudeResumeArgv.ForNamedSession(["claude", "--continue"], "/src"));
+        Assert.Null(ClaudeResumeArgv.ForNamedSession(["claude"], "/src"));
+    }
+
+    [Fact]
+    public void TheInitScannerFindsTheConversation_SplitAnywhere_OnceEach()
+    {
+        var found = new List<string>();
+        var scanner = new ClaudeInitScanner(found.Add);
+        var stream = Encoding.UTF8.GetBytes(
+            "{\"type\":\"assistant\",\"message\":\"init\"}\n" +
+            $"{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{Uuid}\",\"model\":\"m\"}}\n" +
+            $"{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{Uuid}\"}}\n" +
+            "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"../../etc\"}\n" +
+            "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"11111111-2222-4333-8444-555555555555\"}\n");
+        for (var i = 0; i < stream.Length; i += 7) scanner.Feed(stream.AsSpan(i, Math.Min(7, stream.Length - i)));
+        Assert.Equal([Uuid, "11111111-2222-4333-8444-555555555555"], found);
+    }
+
+    [Fact]
+    public void TheInitScannerIgnoresAnOverlongLine()
+    {
+        var found = new List<string>();
+        var scanner = new ClaudeInitScanner(found.Add);
+        scanner.Feed(Encoding.UTF8.GetBytes(new string('x', ClaudeInitScanner.MaxLineBytes + 10)
+            + $"{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{Uuid}\"}}\n"));
+        Assert.Empty(found);
+        scanner.Feed(ClaudeInitScanner.Line($"{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{Uuid}\"}}"));
+        Assert.Equal([Uuid], found);
+    }
+
+    // ── Synthesised records in the tracker ──────────────────────────────────────────────
+
+    private sealed class Rig
+    {
+        public readonly FakeTimeProvider Clock = new(DateTimeOffset.FromUnixTimeSeconds(1795543200));
+        public readonly List<ResumeCommand?> Saved = new();
+        public bool Stopping;
+        public readonly ProgramResumeTracker Tracker;
+        public Rig() => Tracker = ProgramResumeTracker.SynthesisOnly(c => Saved.Add(c), () => Stopping, Clock);
+    }
+
+    private static ResumeCommand ClaudeChat(string id = Uuid) =>
+        new(ClaudeResumeArgv.Build(["claude", "-p", "--input-format", "stream-json"], id, keepPrint: true)!, "/src");
+
+    [Fact]
+    public void ASynthesisOnlyTrackerIssuesNoToken_AndAcceptsNoReport()
+    {
+        var rig = new Rig();
+        Assert.Null(rig.Tracker.Token);
+        rig.Tracker.Feed(Encoding.ASCII.GetBytes("\u001b]7577;pid=1:time=1795543200:clear=1:mac=" + new string('0', 64) + "\u0007"));
+        Assert.Empty(rig.Saved);
+    }
+
+    [Fact]
+    public void ASynthesisedRecordIsSaved_MarkedSynthesised_AndReplacedByANewConversation()
+    {
+        var rig = new Rig();
+        rig.Tracker.Synthesize(ClaudeChat());
+        Assert.True(rig.Tracker.Current!.Synthesized);
+        Assert.Equal(Uuid, rig.Tracker.Current.Argv[^1]);
+        rig.Tracker.Synthesize(ClaudeChat("11111111-2222-4333-8444-555555555555"));
+        Assert.Equal(2, rig.Saved.Count);
+        rig.Tracker.Synthesize(ClaudeChat("11111111-2222-4333-8444-555555555555")); // unchanged: not saved again
+        Assert.Equal(2, rig.Saved.Count);
+    }
+
+    [Fact]
+    public void ARelativeOrEmptyProgramIsNeverARecord()
+    {
+        Assert.False(new ResumeCommand([""], null).IsValid);
+        Assert.False(new ResumeCommand([], null).IsValid);
+        Assert.False(ResumeCommand.Agent(ResumeKinds.Copilot, "", null).IsValid);
+        var rig = new Rig();
+        rig.Tracker.Synthesize(new ResumeCommand([""], null));
+        Assert.Null(rig.Tracker.Current);
+        Assert.Empty(rig.Saved);
+    }
+
+    [Fact]
+    public void AnOwnerExitForgetsAfterTheGrace_NotBefore()
+    {
+        var rig = new Rig();
+        rig.Tracker.Synthesize(ClaudeChat());
+        rig.Tracker.ForgetAfterGrace();
+        rig.Clock.Advance(ProgramResumeTracker.ExitGrace - TimeSpan.FromMilliseconds(1));
+        Assert.NotNull(rig.Saved[^1]);
+        // A disposal by retention in between does not save it: the program exited.
+        rig.Tracker.Dispose();
+        rig.Clock.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Null(rig.Saved[^1]);
+    }
+
+    [Fact]
+    public void AnExitWhileTheDaemonStopsIsTheTerminalEnding_TheRecordIsKept()
+    {
+        var rig = new Rig();
+        rig.Tracker.Synthesize(ClaudeChat());
+        rig.Tracker.ForgetAfterGrace();
+        rig.Stopping = true; // SaveState / DisposeAsync within the grace
+        rig.Tracker.Dispose();
+        rig.Clock.Advance(ProgramResumeTracker.ExitGrace * 2);
+        Assert.NotNull(Assert.Single(rig.Saved));
+    }
+
+    [Fact]
+    public void TheUserClosingItForgetsAtOnce_EvenAfterADisposal()
+    {
+        var rig = new Rig();
+        rig.Tracker.Synthesize(ClaudeChat());
+        rig.Tracker.Dispose();
+        rig.Tracker.Forget();
+        Assert.Null(rig.Saved[^1]);
+    }
+
+    // ── The store: every kind, across a daemon restart ───────────────────────────────────
+
+    private static string TempRoot() => Path.Combine(Path.GetTempPath(), $"beagle-resume-rec-{Guid.NewGuid():N}");
+
+    [Fact]
+    public async Task EveryKindSurvivesARestart_AndIsAnsweredOnTheWire()
+    {
+        var root = TempRoot();
+        try
+        {
+            await using (var store = new TranscriptStore(root))
+            {
+                ProgramResumeStore.Save(store, "proc-claude", ClaudeChat() with { Synthesized = true });
+                ProgramResumeStore.Save(store, "sess-copilot", ResumeCommand.Agent(ResumeKinds.Copilot, "sdk-1", "/w", model: "gpt-5"));
+                ProgramResumeStore.Save(store, "sess-acp", ResumeCommand.Agent(ResumeKinds.Acp, "agent-1", "/w", command: "gemini --experimental-acp"));
+                await store.FlushAsync();
+            }
+
+            await using var reopened = new TranscriptStore(root);
+            var copilot = await ProgramResumeStore.LoadAsync(reopened, "sess-copilot", CancellationToken.None);
+            Assert.Equal(ResumeKinds.Copilot, copilot!.Kind);
+            Assert.Equal("sdk-1", copilot.AgentSessionId);
+            Assert.Equal("gpt-5", copilot.Model);
+            Assert.Empty(copilot.Argv);
+
+            using var asked = JsonDocument.Parse("""["proc-claude","sess-copilot","sess-acp","none"]""");
+            var wire = JsonSerializer.Serialize(await ProgramResumeStore.ResumableAsync(reopened, asked.RootElement, CancellationToken.None));
+            using var parsed = JsonDocument.Parse(wire);
+            var r = parsed.RootElement;
+            Assert.False(r.TryGetProperty("none", out _));
+            Assert.False(r.GetProperty("proc-claude").TryGetProperty("kind", out _)); // an argv: OSC 7577's own shape
+            Assert.True(r.GetProperty("proc-claude").GetProperty("synthesized").GetBoolean());
+            Assert.Equal(Uuid, r.GetProperty("proc-claude").GetProperty("argv").EnumerateArray().Last().GetString());
+            Assert.Equal("acp", r.GetProperty("sess-acp").GetProperty("kind").GetString());
+            Assert.Equal("agent-1", r.GetProperty("sess-acp").GetProperty("agentSessionId").GetString());
+            Assert.Equal("gemini --experimental-acp", r.GetProperty("sess-acp").GetProperty("command").GetString());
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task ADeferredForgetIsVoid_WhenTheDaemonStops_OrTheRecordWasWrittenAgain()
+    {
+        var root = TempRoot();
+        try
+        {
+            await using var store = new TranscriptStore(root);
+            var clock = new FakeTimeProvider();
+            var record = ResumeCommand.Agent(ResumeKinds.Acp, "agent-1", "/w");
+
+            ProgramResumeStore.Save(store, "exits", record);
+            ProgramResumeStore.Save(store, "rewritten", record);
+            ProgramResumeStore.ForgetAfterGrace(store, "exits", clock);
+            ProgramResumeStore.ForgetAfterGrace(store, "rewritten", clock);
+            ProgramResumeStore.Save(store, "rewritten", record with { AgentSessionId = "agent-2" }); // a restart under the same id
+            clock.Advance(ProgramResumeTracker.ExitGrace);
+            await store.FlushAsync();
+            Assert.Null(await ProgramResumeStore.LoadAsync(store, "exits", CancellationToken.None));
+            Assert.Equal("agent-2", (await ProgramResumeStore.LoadAsync(store, "rewritten", CancellationToken.None))!.AgentSessionId);
+
+            ProgramResumeStore.Save(store, "kept", record);
+            ProgramResumeStore.ForgetAfterGrace(store, "kept", clock);
+            store.DaemonStopping = true;
+            clock.Advance(ProgramResumeTracker.ExitGrace);
+            await store.FlushAsync();
+            Assert.NotNull(await ProgramResumeStore.LoadAsync(store, "kept", CancellationToken.None));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    // ── Agent chats: the journal produces their records ──────────────────────────────────
+
+    [Theory]
+    [InlineData("copilot")]
+    [InlineData("acp")]
+    public async Task AChatsRecordIsWrittenAtCreate_ClearedWhenItsAgentExits_DiscardedWhenClosed(string kind)
+    {
+        if (!ResumePolicy.Allowed) return; // an elevated test host keeps no records, by design
+        var root = TempRoot();
+        try
+        {
+            await using var store = new TranscriptStore(root);
+            var clock = new FakeTimeProvider();
+            var journal = new AgentSessionJournal(kind, store) { ResumeTime = clock };
+
+            foreach (var id in new[] { "exits", "closed", "restart" })
+            {
+                var entry = journal.ReserveCreate(id, "client", kind == "copilot" ? "gpt-5" : "gemini --experimental-acp", "/w", out _)!;
+                journal.CommitCreate(entry, "provider-" + id);
+            }
+            await store.FlushAsync();
+            var made = await ProgramResumeStore.LoadAsync(store, "exits", CancellationToken.None);
+            Assert.Equal(kind, made!.Kind);
+            Assert.Equal("provider-exits", made.AgentSessionId);
+            Assert.True(made.Synthesized);
+            if (kind == "copilot") Assert.Equal("gpt-5", made.Model);
+            else Assert.Equal("gemini --experimental-acp", made.Command);
+
+            // The agent exits on its own: gone after the grace.
+            journal.MarkExited("exits");
+            clock.Advance(ProgramResumeTracker.ExitGrace);
+            // The user closes the chat: gone at once.
+            await journal.ForgetAsync("closed");
+            await store.FlushAsync();
+            Assert.Null(await ProgramResumeStore.LoadAsync(store, "exits", CancellationToken.None));
+            Assert.Null(await ProgramResumeStore.LoadAsync(store, "closed", CancellationToken.None));
+
+            // The daemon stopping takes the agent down: that is not an exit, the record is kept.
+            store.DaemonStopping = true;
+            journal.MarkExited("restart");
+            clock.Advance(ProgramResumeTracker.ExitGrace);
+            await store.FlushAsync();
+            Assert.NotNull(await ProgramResumeStore.LoadAsync(store, "restart", CancellationToken.None));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task ARefusedResumeUnderARecoveredIdLeavesTheRecoveredRecordAlone()
+    {
+        if (!ResumePolicy.Allowed) return;
+        var root = TempRoot();
+        try
+        {
+            await using var store = new TranscriptStore(root);
+            var clock = new FakeTimeProvider();
+            var journal = new AgentSessionJournal("acp", store) { ResumeTime = clock };
+            ProgramResumeStore.Save(store, "s", ResumeCommand.Agent(ResumeKinds.Acp, "agent-1", "/w"));
+
+            // A create that is reserved but never committed (the agent refused) is marked exited.
+            journal.ReserveCreate("s", "client", "gemini", "/w", out _);
+            journal.MarkExited("s");
+            clock.Advance(ProgramResumeTracker.ExitGrace);
+            await store.FlushAsync();
+            Assert.NotNull(await ProgramResumeStore.LoadAsync(store, "s", CancellationToken.None));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void AnElevatedDaemonKeepsNoRecordsWithoutTheOptIn()
+    {
+        // The rule itself: privileged and not opted in means no records.
+        Assert.Equal(!Environment.IsPrivilegedProcess || ResumePolicy.ElevatedOptIn, ResumePolicy.Allowed);
+    }
+
+    // ── A /claude pipes process produces its own record ─────────────────────────────────
+
+    private sealed class FeedablePipe : IPtyConnection
+    {
+        private readonly ConcurrentQueue<byte[]> _q = new();
+        private readonly SemaphoreSlim _n = new(0);
+        public Stream ReaderStream { get; }
+        public Stream WriterStream { get; } = new MemoryStream();
+        public int Pid => 100;
+        public int ExitCode => 0;
+#pragma warning disable CS0067
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+#pragma warning restore CS0067
+        public FeedablePipe() => ReaderStream = new Reader(this);
+        public void Feed(byte[] chunk) { _q.Enqueue(chunk); _n.Release(); }
+        public bool WaitForExit(int ms) => false;
+        public void Kill() { }
+        public void Resize(int c, int r) { }
+        public void Dispose() { }
+
+        private sealed class Reader(FeedablePipe p) : Stream
+        {
+            public override async ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct = default)
+            {
+                await p._n.WaitAsync(ct);
+                if (!p._q.TryDequeue(out var chunk)) return 0;
+                chunk.CopyTo(b); return chunk.Length;
+            }
+            public override int Read(byte[] b, int o, int c) => ReadAsync(b.AsMemory(o, c)).AsTask().GetAwaiter().GetResult();
+            public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
+            public override long Length => 0; public override long Position { get => 0; set { } }
+            public override void Flush() { } public override long Seek(long o, SeekOrigin w) => 0;
+            public override void SetLength(long v) { } public override void Write(byte[] b, int o, int c) { }
+        }
+    }
+
+    [Fact]
+    public async Task AClaudeChatsInitLineBecomesItsRecord_WithItsFlagsAndDirectory()
+    {
+        var saved = new List<ResumeCommand?>();
+        var tracker = ProgramResumeTracker.SynthesisOnly(c => { lock (saved) saved.Add(c); });
+        var pipe = new FeedablePipe();
+        var model = new ProcessModel
+        {
+            Id = "p-claude", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
+            StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24, Pid = 100,
+        };
+        using var proc = new ManagedProcess(model, pipe, onExited: null, hasScreen: false) { ProcessTable = () => [] };
+        string[] spawn = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--verbose", "--dangerously-skip-permissions"];
+        proc.BindClaudeResume(tracker, spawn, "/home/u/proj");
+        proc.AttachAndStartReading(null);
+
+        pipe.Feed(ClaudeInitScanner.Line($"{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{Uuid}\"}}"));
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until && proc.ResumeCommandForTest is null;)
+            await Task.Delay(10);
+
+        var record = proc.ResumeCommandForTest;
+        Assert.NotNull(record);
+        Assert.True(record!.Synthesized);
+        Assert.Equal([.. spawn, "--resume", Uuid], record.Argv);
+        Assert.Equal("/home/u/proj", record.Cwd);
+
+        // The user closing the chat discards it.
+        proc.DeleteTranscript();
+        lock (saved) Assert.Null(saved[^1]);
+    }
+}

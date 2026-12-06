@@ -907,6 +907,27 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (Model.Pid is { } pid) tracker.SetRoot(pid);
     }
 
+    private ClaudeInitScanner? _claudeInit;
+
+    /// <summary>
+    /// A <c>/claude</c> pipes chat's resume record, synthesised by the daemon: the CLI writes its
+    /// conversation id in its first stream-json line (<c>system/init</c>), and the record is the same
+    /// argv — stream-json protocol, the user's flags — with <c>--resume &lt;id&gt;</c>
+    /// (<see cref="ClaudeResumeArgv"/>), in the directory it was started in. The chat restarts from it like
+    /// every other surface restarts from its record. Lifecycle is the tracker's: forgotten when the user
+    /// closes the chat, after a grace when the CLI exits on its own, kept when the daemon goes down.
+    /// </summary>
+    internal void BindClaudeResume(ProgramResumeTracker tracker, IReadOnlyList<string> spawnArgv, string? cwd)
+    {
+        _resume = tracker;
+        var argv = spawnArgv.ToArray();
+        _claudeInit = new ClaudeInitScanner(id =>
+        {
+            if (ClaudeResumeArgv.Build(argv, id, keepPrint: true) is { } resume)
+                tracker.Synthesize(new ResumeCommand(resume, cwd));
+        });
+    }
+
     /// <summary>Test seam: the resume command this terminal's programs have recorded.</summary>
     internal ResumeCommand? ResumeCommandForTest => _resume?.Current;
 
@@ -1390,6 +1411,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 // OSC 7577 frames from the raw bytes (a report split across reads still frames), and
                 // never the ring's copy: it is not shown, kept or sent anywhere.
                 _resume?.Feed(buffer.AsSpan(0, bytesRead));
+                // A /claude pipes chat: its init line names the conversation the resume record resumes.
+                _claudeInit?.Feed(buffer.AsSpan(0, bytesRead));
                 // After the append, so the tick it asks for sees this chunk's LastOutputAt.
                 NudgeIfAwaitingAnswer();
                 // B11: a pipes process's lines are judged for a /claude turn's end, here, on the
@@ -1446,9 +1469,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // stay. Here, after the read loop has ended, so a report written just before the exit is already applied.
         lock (_activityLock) _programStatus.DropTransient();
         SignalActivityChange();
-        // The terminal ended while the daemon still held it: nothing is left to resume. A disposal
-        // (daemon shutdown) never gets here with _disposed clear, so it keeps the record.
-        if (Volatile.Read(ref _disposed) == 0) _resume?.Forget();
+        // The terminal ended while the daemon still held it: its program exited, so nothing is left
+        // to resume — after the grace, unless the daemon is stopping by then (a child it takes down
+        // with it is the terminal ending). A disposal never gets here with _disposed clear.
+        if (Volatile.Read(ref _disposed) == 0) _resume?.ForgetAfterGrace();
         // After the read loop has ended, so a result line written just before exit has already
         // ended its turn: the exit ends only what is still open.
         _turns?.OnExited(_turnSink);

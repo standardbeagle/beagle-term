@@ -29,6 +29,12 @@ internal sealed record TranscriptHeader
     /// never re-split from <see cref="Command"/>. Null for every other kind.
     /// </summary>
     public IReadOnlyList<string>? Argv { get; init; }
+    /// <summary>A resume record's kind when it is not an argv (<see cref="ResumeKinds"/>). Null otherwise.</summary>
+    public string? ResumeKind { get; init; }
+    /// <summary>A resume record BeagleTerm built rather than the program reported. Null otherwise.</summary>
+    public bool? Synthesized { get; init; }
+    /// <summary>A Copilot resume record's model. Null otherwise.</summary>
+    public string? Model { get; init; }
     public DateTime Created { get; init; } = DateTime.UtcNow;
 }
 
@@ -96,6 +102,16 @@ internal sealed class TranscriptStore : IAsyncDisposable
 {
     internal const string DirectoryEnvVar = "BEAGLE_TRANSCRIPT_DIR";
     internal const string DisabledValue = "off";
+
+    /// <summary>
+    /// The daemon that owns this store is going down (<see cref="SessionServer.SaveState"/>, disposal).
+    /// A resume record whose owner exits from here on is the terminal ending, not the program exiting,
+    /// so it is kept (<see cref="ProgramResumeStore.ForgetAfterGrace"/>, <see cref="ProgramResumeTracker"/>).
+    /// </summary>
+    internal volatile bool DaemonStopping;
+
+    /// <summary>Per resume-record key, how many times it was written: a deferred forget of an older write is void.</summary>
+    internal readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> ResumeGenerations = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Live-file size at which archiving starts: past this, the older half moves to the archive.
@@ -1111,6 +1127,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        // Whatever exits from here is the daemon going away: resume records are kept.
+        DaemonStopping = true;
         _queue.Writer.TryComplete();
         try { await _writer.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
         catch { /* the remaining writes are lost; the daemon is going away */ }

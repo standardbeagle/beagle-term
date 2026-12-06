@@ -15,6 +15,9 @@
   import { noteHeldDropped, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { closeAgentSession } from '$lib/stores/agent-close';
+  import { parseResumeRecord } from '$lib/utils/process-resume';
+  import { chatRestart } from '$lib/stores/resume-records';
+  import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
 
   interface Props {
     session: AiChatSession;
@@ -57,8 +60,8 @@
      * Honoured only by agents that advertise it; the daemon starts fresh otherwise.
      */
     resumeAgentSessionId?: string;
-    /** Reopens this chat from the overlay stack with what a restart should carry. */
-    onRestart?: (init: { command?: string; cwd?: string; resumeAgentSessionId?: string }) => void;
+    /** Reopens this chat from the overlay stack with the init the one resume path built (or a fresh start). */
+    onRestart?: (init: AiChatInit) => void;
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
@@ -492,6 +495,7 @@
       pendingPermissionIds?: string[]; recovered?: boolean;
       recoveredFromDaemonInstanceId?: string | null;
       command?: string | null; cwd?: string | null; agentSessionId?: string | null;
+      resume?: unknown;
       turnState?: unknown;
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
@@ -505,23 +509,24 @@
         if (payload.recovered) {
           // The transcript above was read back from a previous daemon's store; the agent died
           // with that daemon. Read-only from here: say so once, where the input would be, and
-          // offer the restart — resumed on the agent's side when it kept the session.
-          const resume = payload.agentSessionId ?? undefined;
+          // offer the restart from the chat's resume record (kind `acp`: the agent's own session id,
+          // which `session/load` resumes where the agent supports it — the daemon starts fresh
+          // otherwise). No record (the agent had exited on its own) is Start over.
+          const restart = chatRestart('acp', parseResumeRecord(payload.resume), {
+            ...((payload.command ?? command) ? { command: payload.command ?? command } : {}),
+            ...((payload.cwd ?? cwd) ? { cwd: payload.cwd ?? cwd } : {})
+          });
           recoveredNotice = {
             message: 'Recovered transcript — this agent ended when the session daemon restarted. '
-              + (resume
+              + (restart.resumes
                 ? 'Resume asks the agent to continue this conversation.'
-                : 'Close this chat to discard it, or start a new /acp to continue.'),
+                : 'Close this chat to discard it, or Start over for a new conversation.'),
             ...(onRestart ? {
               onRestart: () => {
                 lifecycle.requestRestart();
-                onRestart({
-                  command: payload.command ?? command,
-                  cwd: payload.cwd ?? cwd,
-                  resumeAgentSessionId: resume
-                });
+                onRestart(restart.init);
               },
-              restartLabel: resume ? 'Resume' : 'Start new'
+              restartLabel: restart.label
             } : {})
           };
           markExited(sess, helpers, false);

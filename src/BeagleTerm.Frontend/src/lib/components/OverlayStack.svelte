@@ -730,11 +730,9 @@
             ownerProcessId={slot.ownerProcessId ?? undefined}
             attachProcessId={slot.session.init?.attachProcessId as string | undefined}
             recovered={slot.session.init?.recovered as boolean | undefined}
-            resumeSessionId={slot.session.init?.resumeSessionId as string | undefined}
+            resumeArgv={slot.session.init?.resumeArgv as string[] | undefined}
             onRestart={(init) => void overlay.restartChat('claude', slot.id, {
-              args: init.args,
-              cwd: init.cwd,
-              resumeSessionId: init.resumeSessionId,
+              ...init,
               sessionManagerId: slot.session.init?.sessionManagerId
             })}
             onClose={() => overlay.closeChat('claude', slot.id)}
@@ -762,8 +760,7 @@
             attachSessionId={slot.session.init?.attachSessionId as string | undefined}
             resumeSessionId={slot.session.init?.resumeSessionId as string | undefined}
             onRestart={(init) => void overlay.restartChat('copilot', slot.id, {
-              model: init.model,
-              resumeSessionId: init.resumeSessionId,
+              ...init,
               sessionManagerId: slot.session.init?.sessionManagerId
             })}
             onClose={() => overlay.closeChat('copilot', slot.id)}
@@ -792,9 +789,7 @@
             resumeAgentSessionId={slot.session.init?.resumeAgentSessionId as string | undefined}
             cwd={slot.session.init?.cwd as string | undefined}
             onRestart={(init) => void overlay.restartChat('acp', slot.id, {
-              command: init.command,
-              cwd: init.cwd,
-              resumeAgentSessionId: init.resumeAgentSessionId,
+              ...init,
               sessionManagerId: slot.session.init?.sessionManagerId
             })}
             onClose={() => overlay.closeChat('acp', slot.id)}

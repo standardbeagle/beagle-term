@@ -380,7 +380,7 @@ public sealed class SessionServer : IAsyncDisposable
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
-        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode);
+        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode, resumeStore: _transcripts);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // A remote daemon has no vault: what it holds is leased to it, in memory (SPEC §5.2).
@@ -475,7 +475,7 @@ public sealed class SessionServer : IAsyncDisposable
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
-        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode);
+        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode, resumeStore: _transcripts);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // Only the production local daemon keeps the user's vault (docs/design/secrets/SPEC.md §4.1);
@@ -907,6 +907,8 @@ public sealed class SessionServer : IAsyncDisposable
     /// </summary>
     public void SaveState()
     {
+        // From here a child that exits is the daemon taking it down: its resume record is kept.
+        if (_transcripts is { } stopping) stopping.DaemonStopping = true;
         try { _registry.Save(_sessionHandler.GetSessionInfos()); }
         catch (Exception ex) { ServerLog.Log($"SaveState: registry save failed: {ex.GetType().Name}: {ex.Message}"); }
         // The transcripts are written continuously; this only drains what is still queued, so a
@@ -1924,6 +1926,7 @@ public sealed class SessionServer : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1)
             return;
+        if (_transcripts is { } stopping) stopping.DaemonStopping = true;
 
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();

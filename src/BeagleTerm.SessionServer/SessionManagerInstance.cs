@@ -1309,11 +1309,33 @@ internal sealed class SessionManagerInstance : IDisposable
             // and the record can be kept. Never one inherited or named by anyone else.
             env.Remove(Osc7577.TokenEnvVar);
             ProgramResumeTracker? resume = null;
-            if (usePty && Transcripts is { } resumeStore && ResumeInspector.Supported)
+            ProgramResumeTracker? claudeResume = null;
+            string[] spawnArgv = [program, .. (programArgs ?? Array.Empty<string>())];
+            if (Transcripts is { } resumeStore && ResumePolicy.Allowed)
             {
-                resume = new ProgramResumeTracker(Osc7577.NewToken(), ResumeInspector,
-                    command => ProgramResumeStore.Save(resumeStore, processId, command));
-                env[Osc7577.TokenEnvVar] = resume.Token;
+                void Save(ResumeCommand? c) => ProgramResumeStore.Save(resumeStore, processId, c);
+                Func<bool> stopping = () => resumeStore.DaemonStopping;
+                if (usePty && ResumeInspector.Supported)
+                {
+                    resume = new ProgramResumeTracker(Osc7577.NewToken(), ResumeInspector, Save, daemonStopping: stopping);
+                    env[Osc7577.TokenEnvVar] = resume.Token;
+                }
+                if (usePty)
+                {
+                    // A terminal whose argv already names its conversation (`claude --resume <id>`):
+                    // BeagleTerm can say how it resumes before claude says anything. A report from
+                    // the program (the SessionStart hook) replaces it.
+                    if (ClaudeResumeArgv.ForNamedSession(spawnArgv, cwd) is { } named)
+                    {
+                        resume ??= ProgramResumeTracker.SynthesisOnly(Save, stopping);
+                        resume.Synthesize(named);
+                    }
+                }
+                else if (ClaudeResumeArgv.IsClaude(program))
+                {
+                    // A /claude chat: its record is built from the CLI's init line (BindClaudeResume).
+                    claudeResume = ProgramResumeTracker.SynthesisOnly(Save, stopping);
+                }
             }
             (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(program, programArgs);
             // A bare name is found the way the user's shell would find it (~/.bashrc PATH
@@ -1382,6 +1404,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 UnderJobParent = jobParent is not null
             };
             if (resume is not null) managed.BindResume(resume);
+            if (claudeResume is not null) managed.BindClaudeResume(claudeResume, spawnArgv, cwd);
             _unpublishedProcesses.Add(managed);
             _unpublishedConnections.Remove(ptyConnection);
 
