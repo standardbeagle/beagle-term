@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.App.RemoteAccess;
+using BeagleTerm.Layout;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Store;
 using BeagleTerm.Terminal;
@@ -29,7 +30,7 @@ public sealed class RemoteHostWatchTests
     [Fact]
     public void SavedHosts_AreRecentConnectionsThenProfiles_OnePerHost_NeverThisComputer()
     {
-        var hosts = RemoteHostWatch.SavedHosts(
+        var hosts = RemoteHostWatch.SavedHosts([],
             ["workspace://me@box", "local://", "ssh://me@raw", null, "workspace://me@box", "not a uri ::", "wsl://Ubuntu"],
             [
                 new ConnectionProfile { Id = "1", Name = "Box again", TransportKind = "ssh", Hostname = "box", Username = "me" },
@@ -38,15 +39,92 @@ public sealed class RemoteHostWatchTests
 
         Assert.Equal(
             [Box.ConnectionKey, TransportConfig.Parse("wsl://Ubuntu")!.ConnectionKey, TransportConfig.Parse("workspace://me@other")!.ConnectionKey],
-            hosts.Select(h => h.ConnectionKey));
+            hosts.Hosts.Select(h => h.ConnectionKey));
     }
 
     [Fact]
     public void SavedHosts_AreBounded()
     {
         var uris = Enumerable.Range(0, 40).Select(i => (string?)$"workspace://me@host{i}");
-        Assert.Equal(RemoteHostWatch.MaxHosts, RemoteHostWatch.SavedHosts(uris, []).Count);
+        Assert.Equal(RemoteHostWatch.MaxHosts, RemoteHostWatch.SavedHosts(uris, [], []).Hosts.Count);
     }
+
+    // The tablet this was found on: the GUI's sessions.db had NO connection history and NO profiles, and every remote
+    // host the window shows came from this computer's desktops (the local daemon's desktops.db), whose tabs run SSH
+    // terminals. The web host read only the store, so it watched nothing and the phone saw this computer alone.
+    private static DesktopSnapshot[] TabletShapedDesktops() =>
+    [
+        Desktop("d1", 0, detached: false,
+            Process("p1", 0, null, null),                                          // a local PowerShell tab
+            Process("p2", 1, "ssh", "workspace://me@100.64.0.2"),
+            Process("p3", 2, "ssh", "workspace://me@100.64.0.2")),                 // same host twice: one row
+        Desktop("d2", 1, detached: false,
+            Process("p4", 0, "ssh", "workspace://me@100.64.0.3:2222"),
+            Process("p5", 1, "ssh", "workspace://me@100.64.0.4")),
+        Desktop("d3", 2, detached: true,
+            Process("p6", 0, "ssh", "workspace://me@100.64.0.5")) with
+        {
+            Attachments = [new AttachmentSnapshot("a1", "claude", "p6", "claude", "ssh", "workspace://me@100.64.0.6:2222")],
+        },
+    ];
+
+    /// <summary>The host rows the desktop window shows for those desktops: one per recorded host (processConnectionKey).</summary>
+    private static readonly string[] WindowHostKeys =
+        new[] { "workspace://me@100.64.0.2", "workspace://me@100.64.0.3:2222", "workspace://me@100.64.0.4", "workspace://me@100.64.0.5",
+                "workspace://me@100.64.0.6:2222" }
+        .Select(u => TransportConfig.Parse(u)!.ConnectionKey!).ToArray();
+
+    [Fact]
+    public void SavedHosts_ForATabletShapedStore_AreTheHostsTheWindowShows()
+    {
+        using var store = TempStore.Create();
+        Assert.Empty(store.GetRecentHistory(50));
+        Assert.Empty(store.GetAllConnectionProfiles());
+
+        // The old derivation, the store alone: nothing remote.
+        Assert.Empty(RemoteHostWatch.SavedHosts([], store.GetRecentHistory(50).Select(h => h.SourceUri), store.GetAllConnectionProfiles()).Hosts);
+
+        var found = RemoteHostWatch.SavedHosts(
+            RemoteHostWatch.RecordedHostUris(TabletShapedDesktops()),
+            store.GetRecentHistory(50).Select(h => h.SourceUri),
+            store.GetAllConnectionProfiles());
+
+        Assert.Equal(WindowHostKeys, found.Hosts.Select(h => h.ConnectionKey));
+        Assert.Equal((5, 0, 0), (found.FromDesktops, found.FromRecent, found.FromProfiles));
+    }
+
+    [Fact]
+    public void RecordedHostUris_AreTabsFirst_ProcessesThenAttachments_NeverThisComputer()
+    {
+        var uris = RemoteHostWatch.RecordedHostUris(
+        [
+            Desktop("closed", 0, detached: true, Process("x", 0, "ssh", "workspace://me@closed")),
+            Desktop("tab", 1, detached: false, Process("y", 1, "wsl", "wsl://Ubuntu"), Process("z", 0, "local", "local://")) with
+            {
+                Attachments = [new AttachmentSnapshot("a", "pty", "y", "htop", "ssh", "workspace://me@inline")],
+            },
+        ]).ToList();
+
+        Assert.Equal(["wsl://Ubuntu", "workspace://me@inline", "workspace://me@closed"], uris);
+    }
+
+    [Fact]
+    public void SavedHosts_PutTheDesktopsHostsFirst_ThenRecent_ThenProfiles()
+    {
+        var found = RemoteHostWatch.SavedHosts(["workspace://me@tab"], ["workspace://me@recent", "workspace://me@tab"],
+            [new ConnectionProfile { Id = "1", Name = "P", TransportKind = "ssh", Hostname = "profile", Username = "me" }]);
+
+        Assert.Equal(
+            new[] { "workspace://me@tab", "workspace://me@recent", "workspace://me@profile" }.Select(u => TransportConfig.Parse(u)!.ConnectionKey),
+            found.Hosts.Select(h => h.ConnectionKey));
+        Assert.Equal((1, 1, 1), (found.FromDesktops, found.FromRecent, found.FromProfiles));
+    }
+
+    private static DesktopSnapshot Desktop(string id, int order, bool detached, params ProcessSnapshot[] processes) =>
+        new(id, id, order, false, null, DateTime.UnixEpoch, processes, DetachedAt: detached ? DateTime.UnixEpoch : null);
+
+    private static ProcessSnapshot Process(string id, int order, string? kind, string? uri) =>
+        new(id, id, "powershell", null, null, kind, uri, null, "running", false, order);
 
     [Fact]
     public void Backoff_StartsAtFiveSeconds_DoublesAndIsCapped()
@@ -186,6 +264,48 @@ public sealed class RemoteHostWatchTests
     }
 
     [Fact]
+    public async Task HostsList_WithNothingConfigured_SaysTheListWasReadAndWasEmpty()
+    {
+        using var rig = new Rig(hosts: _ => Task.FromResult(RemoteHostWatch.SavedHosts([], [], [])));
+        Assert.Equal(RemoteHostWatch.ScanPending, rig.Watch.ScanSnapshot()["state"]);
+        rig.Watch.Start();
+
+        await EventWaiters.WaitForConditionAsync(() => rig.Watch.ScanSnapshot()["state"] as string == RemoteHostWatch.ScanDone, Bound, "the scan");
+        var list = rig.Watch.ListPayload();
+        Assert.Empty((IReadOnlyList<Dictionary<string, object?>>)list["hosts"]!);
+        var scan = (Dictionary<string, object?>)list["scan"]!;
+        Assert.Equal(0, scan["candidates"]);
+        Assert.Empty((string[])scan["unread"]!);
+        // And the phone is told, so "no hosts" is never only the absence of a push.
+        await EventWaiters.WaitForConditionAsync(() => rig.Pushes().Any(p => p.GetProperty("scan").GetProperty("state").GetString() == "done"),
+            Bound, "the hosts:changed push");
+    }
+
+    [Fact]
+    public async Task HostsList_WhenTheHostListCannotBeRead_SaysFailed_NotEmpty()
+    {
+        using var rig = new Rig(hosts: _ => Task.FromException<HostCandidates>(new IOException("daemon down")));
+        rig.Watch.Start();
+
+        await EventWaiters.WaitForConditionAsync(() => rig.Watch.ScanSnapshot()["state"] as string == RemoteHostWatch.ScanFailed, Bound, "the failed scan");
+        Assert.Empty(rig.Watch.Snapshot());
+    }
+
+    [Fact]
+    public async Task HostsList_NamesASourceThatCouldNotBeRead()
+    {
+        using var rig = new Rig(hosts: _ => Task.FromResult(
+            RemoteHostWatch.SavedHosts([], ["workspace://me@box"], [], [RemoteHostWatch.SourceDesktops])));
+        rig.Watch.Start();
+
+        await rig.WaitForState("online");
+        var scan = rig.Watch.ScanSnapshot();
+        Assert.Equal(RemoteHostWatch.ScanDone, scan["state"]);
+        Assert.Equal(1, scan["candidates"]);
+        Assert.Equal([RemoteHostWatch.SourceDesktops], (string[])scan["unread"]!);
+    }
+
+    [Fact]
     public async Task Dispose_RetiresEveryRoute()
     {
         var rig = new Rig();
@@ -210,12 +330,13 @@ public sealed class RemoteHostWatchTests
         private int _announced;
         public readonly RemoteHostWatch Watch;
 
-        public Rig(string[]? features = null, RemoteConnectPolicy policy = RemoteConnectPolicy.AttachOnly)
+        public Rig(string[]? features = null, RemoteConnectPolicy policy = RemoteConnectPolicy.AttachOnly,
+            Func<CancellationToken, Task<HostCandidates>>? hosts = null)
         {
             Bridge = new FakeBridge(features ?? [RemoteHostWatch.RemoteWindowFeature, "msg.send.whenReady"]);
             Manager = new FakeManager(Bridge, policy);
             var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-            Watch = new RemoteHostWatch(sender, () => [Box], _ => Manager, Registry,
+            Watch = new RemoteHostWatch(sender, hosts ?? (_ => Task.FromResult(new HostCandidates([Box], 0, 1, 0, []))), _ => Manager, Registry,
                 (_, route) => WiredQueue.Enqueue(route),
                 _ => { Interlocked.Increment(ref _announced); return Task.CompletedTask; },
                 Time);

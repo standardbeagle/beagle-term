@@ -268,6 +268,12 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         }
     }
 
+    /// <summary>
+    /// This computer's daemon's desktops, attached and detached, as it lists them: a read with no side effect on
+    /// the window (no tab is made, the active tab is not moved).
+    /// </summary>
+    internal Task<DesktopSnapshot[]> ListLocalAsync() => ListAsync(null);
+
     private async Task<DesktopSnapshot[]> ListAsync(string? host)
     {
         var result = await CallAsync(host, "desktop.list", null, host is null ? null : _listBudget).ConfigureAwait(false);
