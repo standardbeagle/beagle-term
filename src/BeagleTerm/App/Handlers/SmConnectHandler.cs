@@ -373,6 +373,11 @@ internal sealed class SmConnectHandler : IMessageHandler
         var connectedConfig = transportConfig ?? new LocalTransportConfig();
         merged["connectionKey"] = connectedConfig.ConnectionKey;
         merged["hostLabel"] = connectedConfig.HostLabel;
+        // The computer's name, decided here from what its daemon said it is called (ComputerName).
+        // Remembered per key so sm:active-list names an adopted manager's host the same way.
+        var computerName = connectedConfig.ComputerNameFor(ReportedHostName(result));
+        merged["computerName"] = computerName;
+        _registry.ComputerNames.Note(connectedConfig.ConnectionKey, computerName);
         if (profileId is not null) merged["profileId"] = profileId;
 
         // The request's ids (correlation id among them) so the frontend can match the answer.
@@ -392,6 +397,20 @@ internal sealed class SmConnectHandler : IMessageHandler
         {
             DiagnosticLog.Log($"[SmHandler] capability negotiation cancelled for {connectedSmId}");
         }
+    }
+
+    /// <summary>
+    /// The host name the daemon reported in an <c>sm.connect</c> reply: <c>hostName</c>, else an
+    /// older daemon's <c>env.hostname</c> (its machine name). Null when it said neither.
+    /// </summary>
+    internal static string? ReportedHostName(JsonElement result)
+    {
+        if (result.ValueKind != JsonValueKind.Object) return null;
+        if (result.TryGetProperty("hostName", out var h) && h.ValueKind == JsonValueKind.String) return h.GetString();
+        if (result.TryGetProperty("env", out var env) && env.ValueKind == JsonValueKind.Object
+            && env.TryGetProperty("hostname", out var eh) && eh.ValueKind == JsonValueKind.String)
+            return eh.GetString();
+        return null;
     }
 
     /// <summary>

@@ -9,9 +9,13 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
 }));
 
 import { isRemoteSessionManager, isTransferEligible, getConnectionKind, getHostname, uriHost } from './source';
+import { hostIdentity } from '$lib/stores/host-identity.svelte';
+import { resetLearnedConnectionKeys } from './connection';
 
 beforeEach(() => {
   mockGetSessionManager.mockReset();
+  hostIdentity.reset();
+  resetLearnedConnectionKeys();
 });
 
 describe('isRemoteSessionManager', () => {
@@ -88,9 +92,18 @@ describe('getConnectionKind', () => {
 });
 
 describe('getHostname', () => {
-  it('extracts hostname from connection URI', () => {
+  it('names the host, not the URI it was written with', () => {
     mockGetSessionManager.mockReturnValue({ connectionUri: 'ssh://user@host:22' });
-    expect(getHostname('sm-1')).toBe('user@host:22');
+    expect(getHostname('sm-1')).toBe('host');
+  });
+
+  it("names the computer the backend reported instead of the address", () => {
+    hostIdentity.learn('beagle@100.69.135.95:22', 'beagle-inspiron');
+    mockGetSessionManager.mockReturnValue({
+      connectionKind: 'ssh', connectionUri: 'workspace://beagle@100.69.135.95:22',
+      connectionKey: 'beagle@100.69.135.95:22', hostLabel: '100.69.135.95'
+    });
+    expect(getHostname('sm-1')).toBe('beagle-inspiron');
   });
 
   it('extracts hostname from wsl URI', () => {

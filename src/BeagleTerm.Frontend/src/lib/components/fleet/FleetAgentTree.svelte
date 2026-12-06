@@ -1,4 +1,5 @@
 <script lang="ts">
+  // host-display: names its own machines (a registry's machine names, not connection addresses).
   /**
    * Agents, their subagents under them, and what each has booked. The activity ring is the shared
    * vocabulary (StateRing): the daemon reports it, nothing here works it out. Pressing an agent's

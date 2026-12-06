@@ -28,7 +28,8 @@
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { keybindingsStore, type RailAction } from '$lib/stores/keybindings.svelte';
   import { desktopRowKey, hostNoteRowKey, moreRowKey, railClock, railGraph, railStore } from '$lib/stores/rail.svelte';
-  import { uriHost } from '$lib/utils/source';
+  import { managerConnectionKey } from '$lib/utils/connection';
+  import { hostTitleOf } from '$lib/utils/host-name';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { desktopConnectionIndicator } from '$lib/utils/desktop-aggregate';
   import { nodeProcessId, visibleChildren, type RailNode } from '$lib/utils/rail-nodes';
@@ -466,12 +467,15 @@
       const sm = proc.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
       const kind = sm?.connectionKind ?? 'local';
       if (kind === 'local') continue;
-      const hostName = sm?.connectionUri ? uriHost(sm.connectionUri) : '';
+      // The host by THE host-name rule, never the URI's address; the address is in the tooltip.
+      const key = sm ? managerConnectionKey(sm) : undefined;
+      const label = key ? hostLabelOf(key, sm?.hostLabel) : sm?.hostLabel ?? '';
+      const tip = key ? hostTitleOf(key, sm?.hostLabel) : label;
       const profile = proc.connectionProfileId
         ? sessionStore.profiles.find((p) => p.id === proc.connectionProfileId)
         : undefined;
       return {
-        host: { label: hostName || kind, title: hostName ? `${kind} ${hostName}` : kind, color: profile?.color },
+        host: { label: label || kind, title: label ? `${kind} ${tip}` : kind, color: profile?.color },
         color: profile?.color
       };
     }

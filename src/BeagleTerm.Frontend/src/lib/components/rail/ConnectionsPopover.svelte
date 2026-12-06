@@ -14,6 +14,7 @@
   import StateOrb, { type OrbState } from './StateOrb.svelte';
   import RailIcon from './rail-icons.svelte';
   import { hostNames, hostRename, MAX_HOST_NAME } from '$lib/stores/host-names.svelte';
+  import { hostTitleOf } from '$lib/utils/host-name';
 
   interface Props {
     rows: HostRow[];
@@ -149,7 +150,7 @@
           />
         {:else}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <span class="t" title={row.key === 'local' ? row.label : row.key} ondblclick={() => startRename(row)}>{row.label}</span>
+          <span class="t" title={hostTitleOf(row.key, row.label)} ondblclick={() => startRename(row)}>{row.label}</span>
         {/if}
         <span class="mm">
           {#each row.phrases as p, i (i)}<span class="ph">{p}</span>{/each}

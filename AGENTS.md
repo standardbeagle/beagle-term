@@ -540,6 +540,17 @@ needed them, and each set of copies had drifted:
   matched the `user@host:22` its state is reported under. The backend's kind vocabulary says
   `workspace` where the frontend's says `ssh`; normalise at ingestion (`connectionKindFromString`),
   never with a cast.
+- *What a computer is called* — `TransportConfig.ComputerNameFor(reportedHostName)` over
+  `ComputerName` (`BeagleTerm.Core/Utilities`). Every daemon reports `hostName` on `health` /
+  `sm.connect`; the GUI sends `computerName` on `sm:connected` / `sm:active-list`: the reported name,
+  else the SSH alias, else the address; this computer's own name for `local`; `<this computer>
+  (WSL <distro>)` for a distro. The page remembers it per key (`hostIdentity`, pref
+  `hosts.computers`) and prints EVERY host through `hostLabelOf` / `hostTitleOf` (`host-name.ts`):
+  rename, else that name — with the address, user or port added only when two keys reach a computer
+  of the same name — else the old fallbacks. One machine used to read `100.69.135.95`,
+  `beagle@100.69.135.95` and `beagle-inspiron` on three surfaces. Display only: keys, URIs and
+  records are unchanged. `host-display-invariant.test.ts` fails on a component printing a raw host
+  field or URI.
 
 Naming a concrete transport in a composition root is fine. Branching on transport kind in a
 second place is the thing to refuse: add the question to the config, the route or the manager

@@ -92,6 +92,7 @@
   import { connectionStore, desktopsOnConnection } from '$lib/stores/connection.svelte';
   import { hostRecovery } from '$lib/stores/host-recovery.svelte';
   import { hostNames, PREF_KEY_HOST_NAMES } from '$lib/stores/host-names.svelte';
+  import { hostIdentity, PREF_KEY_HOST_COMPUTERS } from '$lib/stores/host-identity.svelte';
   import { loadUiPrefs } from '$lib/stores/ui-prefs';
   import { pluginRegistry } from '$lib/stores/plugins.svelte';
   import { sessionStore } from '$lib/stores/session.svelte';
@@ -565,6 +566,15 @@
       },
       save: (value) => sendMessage('ui:pref:set', { key: PREF_KEY_HOST_NAMES, value })
     });
+    // The computers the backend named for each connection key, so a host the page is not
+    // connected to (a pin, a notice) is still printed by its name.
+    const stopHostIdentity = hostIdentity.init({
+      load: (apply) => {
+        void loadUiPrefs([PREF_KEY_HOST_COMPUTERS], (_k, value) => apply(value),
+          { signal: hostNamesLoad.signal, label: 'host-computers' });
+      },
+      save: (value) => sendMessage('ui:pref:set', { key: PREF_KEY_HOST_COMPUTERS, value })
+    });
     desktopStore.initialize({ restore: autoSessionUri === null });
     environmentStore.initialize();
     ptyStore.initialize();
@@ -778,6 +788,7 @@
       stopHostRecovery();
       hostNamesLoad.abort();
       stopHostNames();
+      stopHostIdentity();
       stopSlotWaits();
       stopProcessLook();
       sessionStore.cleanup();

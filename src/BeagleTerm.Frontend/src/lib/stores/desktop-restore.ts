@@ -1011,7 +1011,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const activeListUnsub = on<{
       sessionManagers: Array<{
         sessionManagerId: string; connectionKind: string; connectionUri: string | null;
-        connectionKey?: string; hostLabel?: string;
+        connectionKey?: string; hostLabel?: string; computerName?: string;
       }>;
     }>('sm:active-list', (payload) => {
       if (activeListTimeoutId !== null) {
@@ -1028,6 +1028,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
           connectionUri: sm.connectionUri,
           connectionKey: sm.connectionKey,
           hostLabel: sm.hostLabel,
+          ...(sm.computerName ? { computerName: sm.computerName } : {}),
           cwd: '', env: {}, shellPath: '', state: 'connected'
         });
       }

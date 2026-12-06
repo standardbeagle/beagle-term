@@ -99,6 +99,9 @@ describe('helpers', () => {
     expect(hostLine('local', 'This PC')).toBe('This PC');
     expect(hostLine('workspace', 'buildhost3')).toBe('SSH · buildhost3');
     expect(hostLine('wsl', 'WSL')).toBe('WSL');
+    // A computer name that already says it is WSL is not prefixed again.
+    expect(hostLine('wsl', 'beagle-ab (WSL Ubuntu-24.04)')).toBe('beagle-ab (WSL Ubuntu-24.04)');
+    expect(hostLine('wsl', 'beagle-ab (WSL)')).toBe('beagle-ab (WSL)');
   });
 
   it('finds the last line that is not blank', () => {
