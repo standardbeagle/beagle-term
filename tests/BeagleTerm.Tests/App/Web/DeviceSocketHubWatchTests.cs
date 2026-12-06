@@ -2,6 +2,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
+using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Web;
 using BeagleTerm.Web.Auth;
 using Microsoft.Extensions.Time.Testing;
@@ -16,7 +17,7 @@ namespace BeagleTerm.Tests.App.Web;
 /// </summary>
 public sealed class DeviceSocketHubWatchTests : IDisposable
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
     private readonly DeviceSocketHub _hub;
     private readonly List<string> _routed = [];
