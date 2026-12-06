@@ -44,6 +44,10 @@ vi.mock('$lib/stores/rpc', async (orig) => ({
   tryRequest: (...a: unknown[]) => mockTryRequest(...a)
 }));
 
+// Mermaid needs a layout engine happy-dom lacks; the column's part is placing what it returns.
+const mermaidRender = vi.hoisted(() => vi.fn(async () => ({ svg: '<svg id="m"><rect width="4" height="4"/><text>Deploy</text><script>alert(1)</script></svg>' })));
+vi.mock('mermaid', () => ({ default: { initialize: () => {}, render: mermaidRender } }));
+
 import { mount, unmount, tick, flushSync } from 'svelte';
 import NoticeColumn from './NoticeColumn.svelte';
 import ProjectNotices from './rail/ProjectNotices.svelte';
@@ -140,6 +144,38 @@ describe('NoticeColumn', () => {
     expect(col.textContent).toContain('Report n1');
     expect(col.querySelector('[data-testid="notice-column-body"]')?.textContent).toContain('The long report body.');
   });
+
+  it('draws a rich body: markdown, a table, a file tree, a chart and a mermaid diagram, all sanitized', async () => {
+    const body = [
+      '## Result <img src=x onerror=alert(1)>',
+      '| suite | passed |\n|---|---|\n| unit | 4012 |',
+      '```tree\nsrc/\n  app.ts\n```',
+      '```chart\n{"type":"bar","series":[{"name":"ms","points":[["a",1],["b",2]]}]}\n```',
+      '```mermaid\ngraph TD; Build-->Deploy\n```'
+    ].join('\n\n');
+    await listed([wire('n1', { body })]);
+    render(ProjectNotices, { windowKey: PROJECT, name: 'app' });
+    render(NoticeColumn, { desktopId: 'dA' });
+    await settle();
+    host!.querySelector<HTMLButtonElement>('[data-testid="notice-open-beside"]')!.click();
+    await settle();
+    const bodyEl = () => column()!.querySelector<HTMLElement>('[data-testid="notice-column-body"]')!;
+    await vi.waitFor(() => expect(bodyEl().classList.contains('rich-body')).toBe(true), { timeout: 20_000 });
+    await vi.waitFor(() => {
+      expect(bodyEl().querySelector('.md-rich[data-rich="chart"]')?.getAttribute('data-rich-state')).toBe('drawn');
+      expect(bodyEl().querySelector('.md-rich[data-rich="mermaid"]')?.getAttribute('data-rich-state')).toBe('drawn');
+    }, { timeout: 20_000 });
+    const el = bodyEl();
+    expect(el.querySelector('h2')?.textContent).toContain('<img src=x onerror=alert(1)>');
+    expect(el.querySelector('img, script')).toBeNull();
+    expect(el.querySelectorAll('td')).toHaveLength(2);
+    expect(el.querySelector('.md-tree summary')?.textContent).toBe('src');
+    expect(el.querySelectorAll('.md-rich-chart svg rect')).toHaveLength(2);
+    const shadow = el.querySelector('.md-rich-diagram')!.shadowRoot!;
+    expect(shadow.textContent).toContain('Deploy');
+    expect(shadow.innerHTML).not.toContain('<script');
+    expect(mermaidRender).toHaveBeenCalledWith(expect.any(String), 'graph TD; Build-->Deploy');
+  }, 45_000);
 
   it('is one column: opening another notice switches it', async () => {
     await listed([wire('n1'), wire('n2', { key: 'other', updatedAt: '2026-12-01T09:01:00Z' })]);
@@ -257,7 +293,7 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     expect(r.querySelectorAll('[data-testid="project-notice"]')).toHaveLength(3);
     expect(r.textContent).not.toContain('The long report body');
     expect(r.textContent).not.toContain('Do the thing.');
-    expect(r.querySelector('.md, pre, iframe, [aria-expanded]')).toBeNull();
+    expect(r.querySelector('.md, .rich-body, .md-rich, .md-tree, svg.md-tree-icon, pre, iframe, [aria-expanded]')).toBeNull();
     expect(button(r, 'Approve')).toBeUndefined();
     expect(button(r, 'Open page')).toBeUndefined();
     // Clicking a row opens the column; it never unfolds the body in place.

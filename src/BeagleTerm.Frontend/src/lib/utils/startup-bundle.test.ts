@@ -18,7 +18,7 @@ const sources = import.meta.glob<string>('/src/**/*.{ts,svelte}', {
   eager: true,
 });
 
-const HEAVY_PACKAGES = [/^@codemirror\//, /^codemirror$/, /^@lezer\//, /^katex(\/|$)/, /^marked$/, /^yaml$/, /^dompurify$/];
+const HEAVY_PACKAGES = [/^@codemirror\//, /^codemirror$/, /^@lezer\//, /^katex(\/|$)/, /^marked$/, /^yaml$/, /^dompurify$/, /^mermaid(\/|$)/];
 
 /** Modules allowed to import a heavy package, or one another. Everything else must not. */
 const HEAVY_MODULES = new Set([
@@ -26,6 +26,7 @@ const HEAVY_MODULES = new Set([
   '/src/lib/theme/codemirror-theme.ts',
   '/src/lib/utils/language-detect.ts',
   '/src/lib/utils/markdown.ts',
+  '/src/lib/utils/rich-blocks.ts',
   '/src/lib/components/viewers/tree-utils.ts',
   '/src/lib/components/viewers/TreeViewer.svelte',
   '/src/lib/components/viewers/MarkdownViewer.svelte',
@@ -83,5 +84,11 @@ describe('startup bundle', () => {
             .map((target) => `${file} -> ${target}`)
     );
     expect(offenders).toEqual([]);
+  });
+
+  it('loads mermaid only from the diagram drawer, and only through import()', () => {
+    const importers = production.filter((file) => /\bimport\(\s*['"]mermaid['"]\s*\)/.test(sources[file]));
+    expect(importers).toEqual(['/src/lib/utils/rich-blocks.ts']);
+    expect(staticSpecifiers(sources['/src/lib/utils/rich-blocks.ts']).filter((s) => /^mermaid/.test(s))).toEqual([]);
   });
 });

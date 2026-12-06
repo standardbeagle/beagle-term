@@ -1,6 +1,6 @@
 <script lang="ts">
   /** A `chart` surface, drawn as SVG from utils/surface-chart.ts. No chart library, no script. */
-  import { parseChart, layoutChart } from '$lib/utils/surface-chart';
+  import { parseChart, layoutChart, layoutPie } from '$lib/utils/surface-chart';
 
   interface Props {
     data: Record<string, unknown>;
@@ -9,13 +9,28 @@
   let { data }: Props = $props();
 
   const input = $derived(parseChart(data));
-  const layout = $derived(input ? layoutChart(input) : null);
+  const layout = $derived(input && input.type !== 'pie' ? layoutChart(input) : null);
+  const pie = $derived(input && input.type === 'pie' ? layoutPie(input) : null);
   const palette = ['var(--accent)', 'var(--accent-green, #6c6)', 'var(--accent-yellow, #cc6)', 'var(--accent-red, #d66)',
     'var(--accent-purple, #a7d)', 'var(--accent-cyan, #6cc)'];
   const color = (i: number) => palette[i % palette.length];
 </script>
 
-{#if input && layout}
+{#if input && pie}
+  <figure class="chart">
+    <svg viewBox="0 0 {pie.width} {pie.height}" role="img"
+      aria-label={`pie chart: ${pie.slices.map((p) => `${p.label} ${Math.round(p.share * 100)}%`).join(', ')}`}>
+      {#each pie.slices as p (p.index)}
+        <path class="slice" d={p.path} fill={color(p.index)}><title>{p.label}: {p.value} ({Math.round(p.share * 100)}%)</title></path>
+      {/each}
+    </svg>
+    <figcaption>
+      {#each pie.slices as p (p.index)}
+        <span class="key"><span class="swatch square" style:background={color(p.index)}></span>{p.label} {Math.round(p.share * 100)}%</span>
+      {/each}
+    </figcaption>
+  </figure>
+{:else if input && layout}
   <figure class="chart">
     <svg viewBox="0 0 {layout.width} {layout.height}" role="img"
       aria-label={`${input.type} chart: ${input.series.map((s) => s.name).join(', ')}`}>
@@ -30,6 +45,11 @@
       {#each layout.series as s (s.index)}
         {#if s.area}<path d={s.area} fill={color(s.index)} opacity="0.18" />{/if}
         {#if s.path}<path d={s.path} fill="none" stroke={color(s.index)} stroke-width="1.5" />{/if}
+        {#if input.type === 'scatter'}
+          {#each s.points as p, i (i)}
+            <circle cx={p.x} cy={p.y} r="2.5" fill={color(s.index)}><title>{s.name}: {p.at}, {p.value}</title></circle>
+          {/each}
+        {/if}
         {#each s.bars as b, i (i)}
           <rect x={b.x} y={b.y} width={b.w} height={b.h} fill={color(s.index)}><title>{s.name}: {b.value}</title></rect>
         {/each}
@@ -94,6 +114,13 @@
     width: 10px;
     height: 3px;
     border-radius: 1px;
+  }
+  .slice {
+    stroke: var(--surface-base);
+    stroke-width: 1;
+  }
+  .swatch.square {
+    height: 10px;
   }
   .empty {
     color: var(--fg-muted);

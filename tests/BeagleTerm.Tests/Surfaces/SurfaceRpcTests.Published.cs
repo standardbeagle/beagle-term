@@ -299,13 +299,23 @@ public partial class SurfaceRpcTests
     [InlineData("""{"kind":"table","columns":["a"],"rows":[{"a":1}]}""", "cells")]
     [InlineData("""{"kind":"list","items":[{"id":"a"}]}""", "label")]
     [InlineData("""{"kind":"chart","series":[{"name":"s","points":[["a","b"]]}]}""", "finite")]
-    [InlineData("""{"kind":"chart","type":"pie","series":[]}""", "type")]
+    [InlineData("""{"kind":"chart","type":"donut","series":[]}""", "type")]
     [InlineData("""[1,2]""", "object")]
     public void AMalformedDocument_IsRefused_SayingWhatWasWrong(string json, string says)
     {
         var outcome = PublishedWidget.Sanitize(JsonDocument.Parse(json).RootElement);
         Assert.NotNull(outcome.Error);
         Assert.Contains(says, outcome.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("pie")]
+    [InlineData("scatter")]
+    public void PieAndScatterCharts_AreAccepted_AsTheWindowDrawsThem(string type)
+    {
+        var outcome = PublishedWidget.Sanitize(JsonDocument.Parse($$"""{"kind":"chart","type":"{{type}}","series":[{"name":"s","points":[["a",3],["b",1]]}]}""").RootElement);
+        Assert.Null(outcome.Error);
+        Assert.Equal(type, outcome.Data.GetProperty("type").GetString());
     }
 
     [Fact]

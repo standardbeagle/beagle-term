@@ -11,6 +11,7 @@ import 'katex/dist/katex.min.css';
 // past 3.4.7 will not break production, but will make `markdown.test.ts`'s XSS assertions pass
 // spuriously against unsanitized output. Re-verify against happy-dom before upgrading.
 import DOMPurify from 'dompurify';
+import { fenceBareTrees, looksLikeTreeOutput, renderTree } from './md-tree';
 
 // --- KaTeX extensions for marked ---
 
@@ -277,6 +278,7 @@ function resolveImages(html: string, image: ((src: string) => string | null) | u
     if (rewritten) {
       el.setAttribute('src', rewritten);
       el.setAttribute('loading', 'lazy');
+      el.setAttribute('referrerpolicy', 'no-referrer');
     } else {
       el.removeAttribute('src');
       el.classList.add('md-image-blocked');
@@ -349,6 +351,176 @@ export function renderSurfaceMarkdown(content: string): string {
   const clean = sanitizeDocument(html);
   if (clean === null) return `<pre class="markdown-refused">${escapeHtml(content)}</pre>`;
   return resolveImages(clean, undefined).html;
+}
+
+// --- Rich bodies: notices and questions (components/rich/RichBody.svelte) ---
+//
+// A notice body comes from an agent: untrusted, held to the surface rules (raw HTML is text, no
+// heading ids, every element through the document sanitizer), with two things more. Images load
+// when their source is https: or a data: image — never http:, a relative path or a host file — and
+// never send a referrer. And some fenced blocks are drawn rather than listed:
+//
+// - ```tree, and `tree` command output (fenced with no language, or pasted bare): a collapsible
+//   file tree, drawn here (md-tree.ts) and sanitized with the rest;
+// - ```mermaid and ```chart: left as their source inside a `.md-rich` placeholder, which the
+//   window draws after the HTML is on the page (rich-blocks.ts, loaded only when a body has one),
+//   so a body without one never loads mermaid, and a block that cannot be drawn still reads.
+//
+// At most NOTICE_MAX_RICH_BLOCKS are drawn per body, each source bounded; the rest stay code.
+
+export const NOTICE_MAX_RICH_BLOCKS = 8;
+export const NOTICE_MAX_RICH_SOURCE: Record<'mermaid' | 'chart', number> = { mermaid: 20_000, chart: 32 * 1024 };
+
+/** Bounds a caller may tighten (never widen past the defaults) for one render. */
+export interface RichBlockLimits {
+  /** Diagrams and charts drawn; the rest stay code. Default and ceiling NOTICE_MAX_RICH_BLOCKS. */
+  maxBlocks?: number;
+  /** Characters in one block's source. Default and ceiling NOTICE_MAX_RICH_SOURCE per kind. */
+  maxSourceChars?: number;
+}
+
+let noticeRichBlocks = 0;
+let noticeLimits: Required<RichBlockLimits> | null = null;
+
+function noticeCodeBlock(text: string, lang: string | undefined, note: string | null = null): string {
+  const encoded = btoa(unescape(encodeURIComponent(text)));
+  const langLabel = lang ? `<span class="code-lang">${escapeHtml(lang)}</span>` : '';
+  const noteHtml = note ? `<p class="md-rich-note">${escapeHtml(note)}</p>` : '';
+  return `<div class="code-block">
+          <div class="code-toolbar">
+            ${langLabel}
+            <button class="code-btn" data-action="copy" data-code="${encoded}">Copy</button>
+          </div>
+          <pre><code>${escapeHtml(text)}</code></pre>
+        </div>${noteHtml}`;
+}
+
+function noticeRichBlock(kind: 'mermaid' | 'chart', text: string): string {
+  const cap = Math.min(NOTICE_MAX_RICH_SOURCE[kind], noticeLimits?.maxSourceChars ?? Infinity);
+  const maxBlocks = Math.min(NOTICE_MAX_RICH_BLOCKS, noticeLimits?.maxBlocks ?? Infinity);
+  if (text.length > cap) return noticeCodeBlock(text, kind, `Not drawn: a ${kind} block is limited to ${cap.toLocaleString('en-US')} characters.`);
+  if (noticeRichBlocks >= maxBlocks) {
+    return noticeCodeBlock(text, kind, `Not drawn: at most ${maxBlocks} diagrams and charts are drawn here.`);
+  }
+  noticeRichBlocks++;
+  return `<div class="md-rich" data-rich="${kind}"><pre class="md-rich-source"><code>${escapeHtml(text)}</code></pre></div>`;
+}
+
+const noticeMarked = new Marked(
+  {
+    gfm: true,
+    breaks: false,
+    renderer: {
+      html({ text }) {
+        return escapeHtml(text);
+      },
+      code({ text, lang }) {
+        const language = (lang ?? '').trim().split(/\s+/)[0].toLowerCase();
+        if (language === 'mermaid' || language === 'chart') return noticeRichBlock(language, text);
+        if (language === 'tree' || (['', 'text', 'txt', 'plain'].includes(language) && looksLikeTreeOutput(text))) return renderTree(text);
+        return noticeCodeBlock(text, lang);
+      },
+      checkbox({ checked }) {
+        return `<span class="task-box${checked ? ' checked' : ''}" role="img" aria-label="${checked ? 'done' : 'not done'}">${checked ? '☑' : '☐'}</span> `;
+      },
+    },
+  },
+  { extensions: [mathDisplayExtension, mathInlineExtension] },
+);
+
+const NOTICE_DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|svg\+xml);base64,[a-z0-9+/=\s]+$/i;
+
+/** What a notice image's `src` becomes: itself when https: or a data: image, otherwise not loaded. */
+export function noticeImageSource(src: string): string | null {
+  const value = src.trim();
+  if (NOTICE_DATA_IMAGE.test(value)) return value;
+  try {
+    return new URL(value).protocol === 'https:' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Render a notice body to sanitized HTML; escaped source when it cannot be proven clean. */
+export function renderNoticeMarkdown(content: string, limits: RichBlockLimits = {}): string {
+  noticeRichBlocks = 0;
+  noticeLimits = {
+    maxBlocks: Math.max(0, Math.floor(limits.maxBlocks ?? NOTICE_MAX_RICH_BLOCKS)),
+    maxSourceChars: Math.max(0, Math.floor(limits.maxSourceChars ?? Infinity)),
+  };
+  let html: string;
+  try {
+    html = noticeMarked.parse(fenceBareTrees(content), { async: false }) as string;
+  } finally {
+    noticeLimits = null;
+  }
+  const clean = sanitizeDocument(html);
+  if (clean === null) return `<pre class="markdown-refused">${escapeHtml(content)}</pre>`;
+  return resolveImages(clean, noticeImageSource).html;
+}
+
+// --- Diagram SVG (a drawn ```mermaid block) ---
+//
+// Mermaid renders with securityLevel strict and sanitizes its own labels, but its output is still
+// made from an agent's text, so it is held to the document sanitizer too, with two allowances a
+// diagram needs: its own <style> (scoped to the diagram's id, and the window puts the SVG in a
+// shadow root besides, so no rule can reach the page) and <foreignObject>, which some diagram
+// kinds use for labels. Anything that fetches is removed: <image>, a non-fragment href (an <a>
+// keeps its children and loses its link), a url() that is not `#id`, @import.
+
+const FETCHING_CSS = /@import|url\s*\(\s*(?!['"]?\s*#)|expression\s*\(/i;
+
+/** True when CSS text would fetch something (a url() that is not `#id`, @import, expression()). */
+export function cssFetches(css: string): boolean {
+  return FETCHING_CSS.test(css);
+}
+const DIAGRAM_FORBID_TAGS = [
+  ...DOCUMENT_FORBID_TAGS.filter((t) => t !== 'style' && t !== 'foreignobject'),
+  'image', 'script',
+];
+let diagramPurifier: Purifier | null = null;
+
+function diagramPurify(): Purifier {
+  if (diagramPurifier) return diagramPurifier;
+  const purifier = DOMPurify(window);
+  purifier.addHook('uponSanitizeElement', (node, data) => {
+    if (data.tagName === 'style' && FETCHING_CSS.test(node.textContent ?? '')) node.textContent = '';
+  });
+  purifier.addHook('afterSanitizeAttributes', (node) => {
+    if (node.nodeType !== 1) return;
+    const el = node as Element;
+    const style = el.getAttribute('style');
+    if (style && FETCHING_CSS.test(style)) el.removeAttribute('style');
+    for (const name of ['href', 'xlink:href']) {
+      const value = el.getAttribute(name);
+      if (value !== null && !value.startsWith('#')) el.removeAttribute(name);
+    }
+    for (const attr of [...el.attributes]) {
+      if (/^(?:fill|stroke|filter|clip-path|mask|marker-(?:start|mid|end))$/i.test(attr.name) && FETCHING_CSS.test(attr.value)) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  });
+  diagramPurifier = purifier;
+  return purifier;
+}
+
+/** A rendered diagram's SVG, sanitized; null when it cannot be proven clean (show the source). */
+export function sanitizeDiagramSvg(svg: string): string | null {
+  const purifier = diagramPurify();
+  if (!purifier.isSupported) return null;
+  let current = svg;
+  for (let pass = 0; pass < MAX_SANITIZE_PASSES; pass++) {
+    const next = purifier.sanitize(current, {
+      USE_PROFILES: { html: true, svg: true, svgFilters: true },
+      ADD_TAGS: ['foreignobject', 'style'],
+      FORBID_TAGS: DIAGRAM_FORBID_TAGS,
+      FORBID_ATTR: DOCUMENT_FORBID_ATTR,
+    }) as unknown as string;
+    if (next === current) return /<svg[\s>]/i.test(next) ? next : null;
+    current = next;
+  }
+  return null;
 }
 
 export { decodeCode, handleMarkdownClick } from './markdown-actions';

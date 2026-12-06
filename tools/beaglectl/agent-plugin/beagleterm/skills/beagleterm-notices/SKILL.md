@@ -46,8 +46,41 @@ so a running status stays one line in the queue:
 
 ## A full report
 
-`body` is markdown, up to 64 KB. For a report page - tables, charts, a diff - write a whole HTML
-page and pass it as `html` (or `html_file`, or `--html report.html`); it opens in the viewer.
+`body` is markdown, up to 64 KB: headings, lists, tables, task lists, code, math (`$x^2$`, `$$...$$`)
+and images from `https:` or `data:image/...` (nothing else loads; raw HTML shows as text). Some fenced
+blocks are drawn instead of shown as code - at most 8 diagrams and charts per body, each source up
+to 20,000 characters (mermaid) or 32 KB (chart); past that a block stays code with a note, and a
+block that cannot be drawn shows the reason above its source.
+
+A mermaid diagram (flowchart, sequence, class, state, gantt, pie, ER, timeline, mindmap...):
+
+    ```mermaid
+    sequenceDiagram
+      agent->>daemon: notice.post
+      daemon-->>window: notice.changed
+    ```
+
+A chart, in the same JSON as a `chart` surface or a published widget chart: `type` is line, area,
+bar, scatter or pie; a string x is a category; a pie draws the first series, each point a part:
+
+    ```chart
+    {"type": "bar", "y": {"label": "ms"},
+     "series": [{"name": "p95", "points": [["mon", 120], ["tue", 95]]}]}
+    ```
+
+A file tree, drawn with folders that collapse. Write it indented (a trailing `/` marks an empty
+folder), or paste `tree` output as it is - fenced or not:
+
+    ```tree
+    src/
+      app.ts      # entry point
+      lib/
+        notices.ts
+    README.md
+    ```
+
+For a whole report page - your own layout, scripts, a diff viewer - write an HTML page and pass it
+as `html` (or `html_file`, or `--html report.html`); it opens in the viewer.
 
     beaglectl notice post --title "Coverage report" --html out/coverage.html
 

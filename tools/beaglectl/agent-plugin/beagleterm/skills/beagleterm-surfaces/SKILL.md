@@ -56,7 +56,7 @@ above your output), `pinned`, `overlay` or `inline`. The `data` shape depends on
 |---|---|
 | markdown | `{markdown}`; raw HTML shows as text and images are not loaded |
 | table | `{columns: [{key, label}], rows: [{...}]}`, up to 500 rows shown |
-| chart | `{type: line or bar or area, x: {label}, y: {label}, series: [{name, points: [[x, y], ...]}]}`; a string x is a category |
+| chart | `{type: line, bar, area, scatter or pie, x: {label}, y: {label}, series: [{name, points: [[x, y], ...]}]}`; a string x is a category; a pie draws the first series |
 | list | `{items: [{id, label, detail?, badge?}]}` |
 | progress | `{value, max?, label?}` |
 | form | `{fields: [{name, label?, type: text or textarea or select or checkbox or number, options?, value?}], markdown?}` |
@@ -87,7 +87,7 @@ terminal publishing the same name gets its own widget, never yours.
 |---|---|
 | table | `{columns: [{key, label?, align?}], rows: [{id?, status?, cells: {key: value}}]}`, 24 columns, 500 rows |
 | list | `{items: [{id?, label, detail?, badge?, status?}]}`, 500 items |
-| chart | `{type: line or area or bar, x?: {label}, y?: {label}, series: [{name, points: [[x, y], ...]}]}`, 12 series x 2000 points |
+| chart | `{type: line, area, bar, scatter or pie, x?: {label}, y?: {label}, series: [{name, points: [[x, y], ...]}]}`, 12 series x 2000 points |
 
 Every kind takes `title`, `caption` and `actions` (as below). `status` is `ok`, `info`, `warn`,
 `error` or `muted`; give rows an `id` so a republish updates them in place. A document is capped at

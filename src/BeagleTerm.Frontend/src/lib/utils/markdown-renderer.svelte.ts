@@ -13,12 +13,15 @@ import { lazyModule, describeLoadError } from './lazy-module';
  * plain text, and the next `ensure()` — the next chat to open — tries again.
  */
 type Render = (content: string) => string;
+type RichRender = (content: string, limits?: import('./markdown').RichBlockLimits) => string;
 
 let render = $state.raw<Render | null>(null);
 let renderSurface = $state.raw<Render | null>(null);
+let renderRich = $state.raw<RichRender | null>(null);
 let error = $state<string | null>(null);
 
 const load = lazyModule(() => import('./markdown'));
+const loadRichBlocks = lazyModule(() => import('./rich-blocks'));
 
 export const markdownRenderer = {
   /** Renders sanitized HTML once loaded; null until then, and after a failed load. */
@@ -28,6 +31,36 @@ export const markdownRenderer = {
   /** The surfaces' stricter renderer (`renderSurfaceMarkdown`); null until loaded. */
   get renderSurface(): Render | null {
     return renderSurface;
+  },
+  /**
+   * The rich renderer (`renderNoticeMarkdown`: surface rules, https/data images, drawn trees, and
+   * placeholders for ```mermaid / ```chart that `hydrate` draws); null until loaded.
+   */
+  get renderRich(): RichRender | null {
+    return renderRich;
+  },
+  /**
+   * Draws the ```mermaid / ```chart placeholders `renderRich` left under `root`. Loads the drawing
+   * module (and mermaid) only when there is one. Returns the cleanup; a failed load leaves each
+   * block showing its source.
+   */
+  hydrate(root: HTMLElement): () => void {
+    if (!root.querySelector('.md-rich[data-rich]')) return () => {};
+    let live = true;
+    let cleanup: (() => void) | null = null;
+    loadRichBlocks().then(
+      (module) => {
+        if (live) cleanup = module.hydrateRichBlocks(root);
+      },
+      (cause: unknown) => {
+        console.error('[markdown] diagram renderer failed to load; showing block sources', cause);
+        for (const el of root.querySelectorAll<HTMLElement>('.md-rich[data-rich]')) el.dataset.richState ??= 'unavailable';
+      }
+    );
+    return () => {
+      live = false;
+      cleanup?.();
+    };
   },
   /** Why the renderer could not be loaded, while that is the case. */
   get error(): string | null {
@@ -40,6 +73,7 @@ export const markdownRenderer = {
       (module) => {
         render = module.renderMarkdown;
         renderSurface = module.renderSurfaceMarkdown;
+        renderRich = module.renderNoticeMarkdown;
         error = null;
       },
       (cause: unknown) => {

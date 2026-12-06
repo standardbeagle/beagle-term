@@ -8,7 +8,7 @@
   import { hasRecommendation, isAnswered, recordActivity, useRecommendation, type Draft, type InterviewQuestion, type Timing }
     from './interview-model';
   import { KIND_COMPONENTS } from './kinds';
-  import InterviewMarkdown from './InterviewMarkdown.svelte';
+  import RichBody from '$lib/components/rich/RichBody.svelte';
 
   interface Props {
     question: InterviewQuestion;
@@ -51,7 +51,7 @@
     {#if question.confidence}<span class="pill {question.confidence}" title="The agent's confidence in its recommendation">{question.confidence}</span>{/if}
   </div>
   {#if question.why}<div class="why">Why it matters: {question.why}</div>{/if}
-  {#if question.body}<InterviewMarkdown text={question.body} class="qbody" />{/if}
+  {#if question.body}<RichBody markdown={question.body} class="qbody" />{/if}
 
   {#if Kind}<Kind {question} bind:draft {locked} />{/if}
 
