@@ -34,6 +34,7 @@
   import ExecutionBlock from './ExecutionBlock.svelte';
   import { composeBlockCopy, copySourcesIn } from '$lib/utils/block-copy';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
+  import PaneControls from './PaneControls.svelte';
   import EndedProcessBar from './EndedProcessBar.svelte';
   import AgentHost from './AgentHost.svelte';
   import BrowserHost from './BrowserHost.svelte';
@@ -1380,6 +1381,18 @@ import type { Execution } from '$lib/types';
     }
   });
 
+  // A split coming up ends full screen. A docked terminal in front fills by itself; when a split
+  // brings it out of the dock beside a new pane (a tmux split-window, its own Split), staying full
+  // screen covered the new pane — and a terminal that fills its pane has no Standard button to leave.
+  let lastSplitActive: boolean | undefined;
+  $effect(() => {
+    const active = splitActive;
+    if (active && lastSplitActive === false && untrack(() => fullscreenExecutionId) !== null) {
+      untrack(() => { fullscreenExecutionId = null; ptyRefreshToken++; });
+    }
+    lastSplitActive = active;
+  });
+
   // A terminal process brought up from the dock fills the area (pty-fill-request.svelte.ts): its
   // live terminal goes full screen once it is mounted in front.
   //
@@ -1827,7 +1840,8 @@ import type { Execution } from '$lib/types';
         sessionManagerId={unverifiedProcess.sessionManagerId}
       />
     {/if}
-    {#snippet execSlot(execution: Execution, parked: boolean, fillsPane = false)}
+    {#snippet execSlot(execution: Execution, parked: boolean, fillsPane = false, ownerId = '')}
+      {@const tile = desktopId && processById.get(ownerId)?.type === 'pty' ? ownerId : null}
       <div class="exec-slot" class:parked use:observeVisibility={{ id: execution.id, parked }}>
       <ExecutionBlock
         {execution}
@@ -1846,7 +1860,14 @@ import type { Execution } from '$lib/types';
           const outcome = desktopStore.dockTerminal(execution.id);
           if (!outcome.ok) desktopStore.addSystemError('dock', outcome.reason);
         }}
+        placementControls={tile ? tileControls : undefined}
       />
+      {#snippet tileControls()}
+        <!-- A terminal tile is a desktop process like a chat or a browser panel: the same Split /
+             Move / Dock controls (pane-actions.ts), docked or not — a docked terminal's view had
+             none, so it could neither be split nor put back beside the others from where it was. -->
+        <PaneControls desktopId={desktopId!} processId={tile!} />
+      {/snippet}
       </div>
     {/snippet}
     {#if splitActive}
@@ -1887,7 +1908,7 @@ import type { Execution } from '$lib/types';
               data-testid={paneTestId(i)} bind:this={paneEls[processId]} onscroll={trackFollow}>
               {#if isAgent(processId)}<AgentHost {processId} {desktopId} {overlay} />{/if}
               {#if isBrowser(processId)}<BrowserHost {processId} {desktopId} />{/if}
-              {#each list as execution (execution.id)}{@render execSlot(execution, false, fills)}{/each}
+              {#each list as execution (execution.id)}{@render execSlot(execution, false, fills, processId)}{/each}
             </div>
           </div>
         {/each}
@@ -1904,12 +1925,12 @@ import type { Execution } from '$lib/types';
             ondblclick={() => unpinBorder(h)}
             onkeydown={(e) => nudgeBorder(e, h)}></div>
         {/each}
-        {#each parkedList as { execution } (execution.id)}{@render execSlot(execution, true)}{/each}
+        {#each parkedList as { execution, processId } (execution.id)}{@render execSlot(execution, true, false, processId)}{/each}
       </div>
     {:else}
       {#if agentInFront}<AgentHost processId={foregroundId!} {desktopId} {overlay} />{/if}
       {#if browserInFront}<BrowserHost processId={foregroundId!} {desktopId} />{/if}
-      {#each renderedExecutions as { execution, parked } (execution.id)}{@render execSlot(execution, parked)}{/each}
+      {#each renderedExecutions as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
     {/if}
 
 

@@ -1,0 +1,76 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach } from 'vitest';
+
+// Mounts the REAL block; force Svelte's client build (see file-editor.test.ts).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+// The store keeps SvelteMaps: they must be the client build too, or nothing re-renders on a change.
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
+
+// The terminal itself drags in xterm, which no unit test may import (AGENTS.md); the header is what
+// is under test here, so the children render nothing.
+vi.mock('./InlinePtyTerminal.svelte', () => ({ default: () => {} }));
+vi.mock('./PaneInterruptionMarker.svelte', () => ({ default: () => {} }));
+vi.mock('./ObjectTable.svelte', () => ({ default: () => {} }));
+vi.mock('./OutputBlock.svelte', () => ({ default: () => {} }));
+vi.mock('./SlotStartAgain.svelte', () => ({ default: () => {} }));
+vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: () => undefined } }));
+import { mount, unmount, tick, createRawSnippet } from 'svelte';
+import ExecutionBlock from './ExecutionBlock.svelte';
+
+/**
+ * The header of a terminal block: a PTY tile's block carries its desktop process's placement
+ * controls (Split / Move / Dock, docked or not).
+ */
+
+let host: HTMLElement | null = null;
+let mounted: Record<string, unknown> | null = null;
+
+function render(props: Record<string, unknown>) {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  const execution = {
+    id: 'e1', command: 'claude', sessionId: 'sm-1', sessionManagerId: 'sm-1', startTime: new Date(),
+    outputs: [{ type: 'pty', command: 'claude', args: [], attachSessionId: 'p-1', sessionManagerId: 'sm-1' }]
+  };
+  mounted = mount(ExecutionBlock, {
+    target: host, props: { execution, isFullscreen: false, liveSessionId: 'p-1', onDock: vi.fn(), ...props }
+  } as never) as Record<string, unknown>;
+}
+
+const q = (sel: string) => host?.querySelector(sel) as HTMLElement | null;
+
+afterEach(() => {
+  if (mounted) unmount(mounted);
+  host?.remove();
+  host = null;
+  mounted = null;
+});
+
+describe('terminal block header', () => {
+  it("draws a tile's placement controls in place of its own Dock button", async () => {
+    const controls = createRawSnippet(() => ({ render: () => '<span data-testid="pane-controls">split</span>' }));
+    render({ placementControls: controls });
+    await tick();
+    expect(q('[data-testid="pane-controls"]')).not.toBeNull();
+    expect(q('[data-testid="execution-dock"]')).toBeNull();
+  });
+
+  it('without them (a block in a prompt) keeps its Dock button', async () => {
+    render({});
+    await tick();
+    expect(q('[data-testid="execution-dock"]')).not.toBeNull();
+    expect(q('[data-testid="pane-controls"]')).toBeNull();
+  });
+});

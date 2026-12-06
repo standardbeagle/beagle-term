@@ -6,6 +6,7 @@
   import SlotStartAgain from './SlotStartAgain.svelte';
   import type { SpawnedLaunch } from '$lib/stores/launch';
   import type { Execution } from '$lib/types';
+  import type { Snippet } from 'svelte';
   import { stopControlFor, stopControlLabel } from '$lib/utils/execution-stop';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
@@ -52,6 +53,11 @@
      */
     hiddenAttention?: number;
     /**
+     * The placement controls of the desktop process this block is the terminal of (a PTY tile):
+     * Split / Move / Dock, drawn in the header in place of the block's own Dock button.
+     */
+    placementControls?: Snippet;
+    /**
      * The block is the live terminal of a pane in a desktop's pane layout: it fills the pane edge to
      * edge, as a full-screen block fills the terminal area, with no Fullscreen toggle of its own.
      */
@@ -61,7 +67,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, fillsPane = false, hiddenAttention = 0
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, fillsPane = false, hiddenAttention = 0
   }: Props = $props();
 
   // Drawn full size: the user's Fullscreen, or a pane the block fills.
@@ -254,7 +260,9 @@
           <span class="check-dot" aria-hidden="true"></span>Checks{check.state === 'running' ? '' : ` · ${countsLabel(check)}`}
         </button>
       {/if}
-      {#if hasPty && onDock && liveSessionId && !execution.endTime}
+      {#if hasPty && placementControls && !execution.endTime}
+        {@render placementControls()}
+      {:else if hasPty && onDock && liveSessionId && !execution.endTime}
         <button type="button" class="ctrl-btn" data-testid="execution-dock" onclick={onDock}
           title="Dock this terminal to the right rail — it keeps running">
           Dock

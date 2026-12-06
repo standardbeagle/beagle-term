@@ -765,6 +765,9 @@ function createDesktopStore() {
     panes,
     createDesktop: (name, host, opts) => core.createDesktop(name, host, opts),
     moveProcess: moveProcessToDesktop,
+    isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
+    undock: (desktopId, processId) => dockStore.undock(desktopId, processId, { besideFront: false }),
+    dock: (desktopId, processId) => dockStore.dock(desktopId, processId),
     windowFocused: () => typeof document === 'undefined' || document.hasFocus(),
     lightDesktop: (desktopId, reason) => attentionStore.request(desktopId, `tmux-window:${desktopId}`, reason, {
       durable: false, kind: 'finished', desktopName: desktops.find((d) => d.id === desktopId)?.name
