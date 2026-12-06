@@ -181,14 +181,21 @@ describe('DockCard docked-app surface', () => {
     expect(host!.querySelector('.dock-detail.status')?.textContent).toBe('Deploy — Pushing v2.4.1');
     const bar = host!.querySelector('[role="progressbar"]');
     expect(bar?.getAttribute('aria-valuenow')).toBe('40');
-    expect(bar?.classList.contains('indeterminate')).toBe(false);
   });
 
-  it('draws an indeterminate bar for a working root record with no percentage, and none for a done one', async () => {
+  it('draws no bar for a working root record with no percentage (the ring says busy), and none for a done one', async () => {
     h.activity.set('p1', { state: 'working', programStatus: [{ id: null, state: 'working', msg: 'Syncing', at: 1 }] });
     render();
     await settle();
-    expect(host!.querySelector('[role="progressbar"]')?.classList.contains('indeterminate')).toBe(true);
+    expect(host!.querySelector('[role="progressbar"]')).toBeNull();
+    teardown();
+    // An error with no percentage is an alert: a full, static red bar.
+    h.activity.set('p1', { state: 'working', progressState: 'error' });
+    render();
+    await settle();
+    const bar = host!.querySelector('[role="progressbar"]');
+    expect(bar?.classList.contains('error')).toBe(true);
+    expect((bar!.querySelector('.dock-progress-fill') as HTMLElement).style.width).toBe('100%');
     teardown();
     h.activity.set('p1', { state: 'idle', progress: 50, progressState: 'normal', programStatus: [{ id: null, state: 'done', msg: 'Synced', at: 1 }] });
     render();

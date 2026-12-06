@@ -425,18 +425,22 @@
     </ul>
   {/if}
 
-  {#if showPreview && progressState && progressState !== 'clear'}
+  <!--
+    A bar only when it says something the ring does not: a percentage, or an error. "Busy, no
+    percentage" is what the ring's working pulse already shows, and a sliding bar on top of it was
+    motion for nothing on every busy card. A static bar never moves; only its width changes.
+  -->
+  {#if showPreview && progressState && progressState !== 'clear' && (progress !== undefined || progressState === 'error')}
     <div
       class="dock-progress"
       class:error={progressState === 'error'}
-      class:indeterminate={progressState === 'indeterminate' || progress === undefined}
       role="progressbar"
       aria-label={`${displayName} progress`}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={progress}
     >
-      <span class="dock-progress-fill" style:width={progress !== undefined ? `${progress}%` : undefined}></span>
+      <span class="dock-progress-fill" style:width={progress !== undefined ? `${progress}%` : '100%'}></span>
     </div>
   {/if}
 
@@ -665,23 +669,6 @@
     background-color: var(--accent-red, #e5534b);
   }
 
-  .dock-progress.indeterminate .dock-progress-fill {
-    width: 35%;
-    animation: dock-progress-slide 1.2s ease-in-out infinite;
-  }
-
-  @keyframes dock-progress-slide {
-    0% { transform: translateX(-100%); }
-    100% { transform: translateX(300%); }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .dock-progress.indeterminate .dock-progress-fill {
-      animation: none;
-      width: 100%;
-      opacity: 0.4;
-    }
-  }
 
   .dock-card.collapsed {
     justify-content: center;
