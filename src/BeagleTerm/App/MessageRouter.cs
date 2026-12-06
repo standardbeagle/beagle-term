@@ -249,6 +249,7 @@ public sealed class MessageRouter : IDisposable
 
             new SecretMessageHandler(_dispatcher.Sender, VaultBridgeAsync, _secretBroker, _secretConsent),
             new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
+            new HostResourcesMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             _processHandler,
             new SurfaceMessageHandler(_dispatcher.Sender,
                 new BridgeRequestPipeline(runtimeResolver,

@@ -14,6 +14,65 @@ public static class ProcessInfoCapabilityMethods
     /// lost terminal runs in when its record predates recorded start directories.
     /// </summary>
     public const string ClaudeSessionCwd = "procinfo.claudeSessionCwd";
+
+    /// <summary>
+    /// What the daemon's host is using: busy cores and memory against its capacity, its busiest processes,
+    /// and its containers (docker or podman) with each one's limit, or none. Measured on that host.
+    /// </summary>
+    public const string Host = "procinfo.host";
+}
+
+/// <summary>Request for <c>procinfo.host</c>.</summary>
+/// <param name="Containers">Whether to read the host's containers (a <c>stats</c> call costs ~2s; cached briefly).</param>
+public sealed record HostResourcesRequest(
+    [property: JsonPropertyName("containers")] bool Containers = true);
+
+/// <summary>
+/// Response to <c>procinfo.host</c>: one reading of the host the daemon runs on. Figures it could not
+/// read are null — never zero. <see cref="CpuCores"/> is busy cores over a short window (0..<see cref="LogicalCores"/>);
+/// <see cref="MemUsedMb"/> is memory in use (total less available). <see cref="Wsl"/> names the distro when
+/// the host is a WSL VM, whose figures are the VM's. <see cref="Containers"/> is null when the host has no
+/// container runtime this daemon can use (none installed, or no access) — not an error.
+/// </summary>
+public sealed record HostResourcesResponse(
+    [property: JsonPropertyName("hostname")] string Hostname,
+    [property: JsonPropertyName("os")] string Os,
+    [property: JsonPropertyName("wsl")] string? Wsl,
+    [property: JsonPropertyName("logicalCores")] int LogicalCores,
+    [property: JsonPropertyName("memTotalMb")] long? MemTotalMb,
+    [property: JsonPropertyName("cpuCores")] double? CpuCores,
+    [property: JsonPropertyName("memUsedMb")] long? MemUsedMb,
+    [property: JsonPropertyName("measuredAtMs")] long MeasuredAtMs,
+    [property: JsonPropertyName("processes")] IReadOnlyList<HostProcessUse> Processes,
+    [property: JsonPropertyName("containers")] HostContainers? Containers);
+
+/// <summary>One of the host's busiest processes: name only (never its command line), busy cores, resident memory.</summary>
+public sealed record HostProcessUse(
+    [property: JsonPropertyName("pid")] int Pid,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("cpuCores")] double CpuCores,
+    [property: JsonPropertyName("memMb")] long MemMb);
+
+/// <summary>The host's running containers, as its container runtime reported them at <see cref="MeasuredAtMs"/>.</summary>
+public sealed record HostContainers(
+    [property: JsonPropertyName("runtime")] string Runtime,
+    [property: JsonPropertyName("measuredAtMs")] long MeasuredAtMs,
+    [property: JsonPropertyName("items")] IReadOnlyList<HostContainer> Items);
+
+/// <summary>
+/// One running container: busy cores and memory in use, and its limits. A null <see cref="CpuLimitCores"/> is a
+/// container with NO cpu limit (<see cref="Uncapped"/>): it competes with everything else on the host.
+/// </summary>
+public sealed record HostContainer(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("cpuCores")] double? CpuCores,
+    [property: JsonPropertyName("memMb")] long? MemMb,
+    [property: JsonPropertyName("cpuLimitCores")] double? CpuLimitCores,
+    [property: JsonPropertyName("memLimitMb")] long? MemLimitMb)
+{
+    [JsonPropertyName("uncapped")]
+    public bool Uncapped => CpuLimitCores is null;
 }
 
 /// <summary>Request for <c>procinfo.claudeSessionCwd</c>: one conversation id (a UUID).</summary>
