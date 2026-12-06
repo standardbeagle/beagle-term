@@ -295,3 +295,27 @@ test('a big listing keeps only the rows near the screen; Home, End and scrolling
   }, 0.5);
   await expect(listing.locator('[data-tree-row]', { hasText: mid })).toBeInViewport({ timeout: 5_000 });
 });
+
+test('a narrow listing keeps the name and gives up mode, then size, as its own width shrinks', async ({ localPage: page }) => {
+  const listing = await openListing(page);
+  await setMode(listing, 'long');
+  const grid = listing.locator('.fl-long');
+  const name = listing.locator('[data-tree-row]', { hasText: 'alpha.txt' }).locator('.fname');
+  // The listing's container, not the window, decides: size the listing itself like a tile would.
+  const sizeTo = (px: number) => listing.evaluate((el, w) => { (el as HTMLElement).style.width = `${w}px`; }, px);
+
+  await sizeTo(1200);
+  await expect(grid).toHaveAttribute('data-columns', /^name actions size date/);
+  await expect(listing.locator('.row.header')).toContainText('Modified');
+
+  await sizeTo(300);
+  await expect(grid).not.toHaveAttribute('data-columns', /mode|actions/);
+  await expect(listing.locator('.row.header .col-perms')).toHaveCount(0);
+  // The name is drawn in full — `alpha.txt` is shorter than the name column's floor.
+  await expect.poll(() => name.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  // A hidden column's sort is still offered.
+  if (!/\bsize\b/.test((await grid.getAttribute('data-columns')) ?? '')) {
+    await expect(listing.getByLabel('Sort files')).toBeVisible();
+  }
+  await listing.evaluate((el) => { (el as HTMLElement).style.width = ''; });
+});
