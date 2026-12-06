@@ -273,10 +273,12 @@ public sealed class DrainHoldTests
         public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
     }
 
-    /// <summary>Answers each request with the next scripted reply: an error, or (null) a spawned process.</summary>
+    /// <summary>A held spawn with its placement: where its block goes when Continue brings it back.</summary>
     private const string PlacedSpawn =
-        """{ "sessionManagerId": "sm-1", "command": "htop", "args": ["-d", "5"], "cols": 80, "rows": 24, "cwd": "/srv", "correlationId": "corr-1",
-             "placement": { "desktopId": "d1", "ownerProcessId": "d1-p0", "executionId": "exec-1" } }""";
+        """
+        { "sessionManagerId": "sm-1", "command": "htop", "args": ["-d", "5"], "cols": 80, "rows": 24, "cwd": "/srv", "correlationId": "corr-1",
+          "placement": { "desktopId": "d1", "ownerProcessId": "d1-p0", "executionId": "exec-1" } }
+        """;
 
     [Fact]
     public async Task Continue_StartsTheHeldSpawnOnTheNewServer_AndBringsItBackInPlace_EvenWithItsPageGone()

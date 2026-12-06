@@ -117,8 +117,11 @@ internal sealed class SessionTransportRegistry
     {
         string? best = null;
         long bestOrder = long.MinValue;
-        foreach (var id in GetSessionManagerIdsForConnectionKey(connectionKey))
+        // Over every registered manager, by its own config's key: a LOCAL manager is not indexed by connection key
+        // (GetConnectionKey), and its successor after a local replace must be found all the same.
+        foreach (var (id, config) in _configs)
         {
+            if (config.ConnectionKey != connectionKey) continue;
             if (!_identities.TryGetValue(id, out var identity) || identity.SessionKey != sessionKey) continue;
             var order = _order.TryGetValue(id, out var o) ? o : 0;
             if (order > bestOrder) (best, bestOrder) = (id, order);

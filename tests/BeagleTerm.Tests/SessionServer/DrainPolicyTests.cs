@@ -106,12 +106,14 @@ public sealed class DrainPolicyTests
             string.Join(", ", offenders));
     }
 
+    // RpcWork is internal, so the theory names it by string (a public test cannot take an internal type).
     [Theory]
-    [InlineData(RpcWork.NewWork, true)]
-    [InlineData(RpcWork.Plumbing, false)]
+    [InlineData("NewWork", true)]
+    [InlineData("Plumbing", false)]
     [InlineData(null, false)]
-    public void WhatIsNewWork(RpcWork? work, bool newWork)
-        => Assert.Equal(newWork, DrainPolicy.IsNewWork(Request("x.y"), work, _ => false));
+    public void WhatIsNewWork(string? work, bool newWork)
+        => Assert.Equal(newWork, DrainPolicy.IsNewWork(Request("x.y"),
+            work is null ? null : Enum.Parse<RpcWork>(work), _ => false));
 
     [Fact]
     public void SmConnect_IsNewWorkOnlyWhenItWouldBuildANewManager()
