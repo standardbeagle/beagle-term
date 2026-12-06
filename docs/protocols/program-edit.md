@@ -30,7 +30,9 @@ round".
 [Appendix A](#appendix-a-beagleterm-reference-implementation)). The
 protocol itself is generic.
 
-This document is a **draft, revision 0.1**.
+This document is a **draft, revision 0.1**. Like the Program Question
+Protocol, we intend to offer it to the authors of OSC 7501 and 7577 once
+it has settled.
 
 ## Overview
 
@@ -73,18 +75,24 @@ multiplexers. A terminal that implements this protocol implements the
 Program Question Protocol's transport. It does not have to implement
 questions.
 
-`edit.hello` returns:
+The shared `hello` reports this protocol under `protocols.edit`:
 
 ```json
-{ "protocol": "program-edit", "revision": "0.1",
-  "views": ["file", "diff"], "diffAgainst": ["path", "git"],
-  "limits": { "editBytes": 1048576, "inlineBytes": 1048576, "open": 8 } }
+{ "terminal": "BeagleTerm",
+  "protocols": {
+    "question": { "revision": "0.1", "kinds": ["choice", "multi", "text", "confirm"], "limits": {} },
+    "edit": { "revision": "0.1", "views": ["file", "diff"], "diffAgainst": ["path", "git"],
+              "limits": { "editBytes": 1048576, "inlineBytes": 1048576, "open": 8 } } } }
 ```
 
+`diffAgainst` lists the kinds of `against` the terminal accepts. `path`
+is always present. `git` is present when the terminal can read Git
+revisions on the program's host.
+
 A program finds out whether the protocol is supported in the same way as
-for questions: both variables are set, and `edit.hello` does not fail. An
-unknown method gets JSON-RPC -32601, so a terminal that has questions but
-not edits is detected the same way.
+for questions: both variables are set, and `hello` lists `edit` under
+`protocols`. A terminal that does not implement edits answers `edit.*`
+methods with JSON-RPC -32601.
 
 ## Paths
 
@@ -120,7 +128,7 @@ there.**
 
 | Method | Purpose |
 | --- | --- |
-| `edit.hello` | Check the token and learn what is supported. |
+| `hello` | Shared with the Program Question Protocol. See above. |
 | `edit.open` | Offer a file, range or diff to the user. Report-only. |
 | `edit.request` | Ask the user to edit a file. Can wait for the outcome. |
 | `edit.wait` | Get an edit round's state, waiting up to a timeout. |
@@ -137,7 +145,7 @@ there.**
 | `token` | string | Required. |
 | `path` | absolute path | Required. See [Paths](#paths). |
 | `view` | `file` \| `diff` | Default `file`. |
-| `against` | `{"path": …}` or `{"git": "<revision>"}` | Required when `view` is `diff`. The other side of the diff: a second path on the same host, or a revision of `path` in the Git repository that contains it. `git` is offered only if `hello` lists it. |
+| `against` | `{"path": …}` or `{"git": "<revision>"}` | Required when `view` is `diff`. The other side of the diff: a second path on the same host, or a revision of `path` in the Git repository that contains it. `git` is accepted only if `hello` lists it in `diffAgainst`. The revision is any name `git rev-parse` accepts, and the terminal resolves it in the repository that contains `path`, on the program's host, without running hooks or changing the repository. |
 | `line`, `column` | integers ≥ 1 | Optional. Where to place the cursor or scroll to. |
 | `range` | `{"start":{"line","column"},"end":{"line","column"}}` | Optional. A span to highlight. It is inclusive of `start` and exclusive of `end`. |
 | `title` | text, 1–200 characters | Optional. What the offer says, such as "Failing test" or "Proposed plan". Defaults to the file name. |
@@ -183,10 +191,11 @@ presence or absence of a final newline.
 1. **Offer.** The terminal offers the edit round, attributed as a
    question is: program, terminal, host, and the resolved path. It
    follows the question presentation rules: outside the grid, no focus
-   stealing, and never out of the user's reach while open. A terminal MAY
-   open the editor at once when the request comes from the terminal the
-   user is typing in, for example right after they ran `git commit`. In
-   every other case it offers.
+   stealing, and never out of the user's reach while open. **A terminal
+   MUST NOT open the editor on its own,** even when the request comes
+   from the terminal the user is typing in. The user opens it from the
+   offer. The terminal SHOULD make that one deliberate act, such as one
+   click on the marker on the asking terminal, or one keyboard shortcut.
 2. **Open.** When the user opens it, the terminal reads the file on the
    host and records its hash as the **base hash**.
 3. **Edit.** The user edits in the terminal's editor. Unsaved changes are
@@ -276,9 +285,12 @@ export EDITOR="program-edit --wait"     # or a terminal's own, e.g. "beaglectl e
 
 The shim:
 
-1. Resolves its file argument to an absolute path. With several files,
-   it opens one edit round per file and waits for all of them. It
-   accepts `+N` as the initial line.
+1. Resolves its file argument to an absolute path. An edit round covers
+   exactly one file. Given several files, the shim opens one edit round
+   for each and waits for all of them. It accepts `+N` as the initial
+   line. A file that does not exist is created empty by the shim, as the
+   user would expect from an editor, before it sends the request, because
+   the protocol does not create files.
 2. If the protocol is available, it sends `edit.request` with
    `bind: process`, its own `pid`, and `wait: true`.
    - `saved` or `cancelled`: exit 0. The calling tool inspects the file,
@@ -354,34 +366,25 @@ paths in screen text with patterns, so they are heuristic and
 unauthenticated. With this protocol the program says exactly what it
 means.
 
-## Open questions
+## Decisions (rev 0.1)
 
-These are in addition to the Program Question Protocol's list:
+These are in addition to the Program Question Protocol's decisions:
 
-1. **One transport name for both protocols.** `PROGRAM_QUESTION_*` reads
-   oddly for edits. Should both protocols use a shared pair, such as
-   `PROGRAM_SOCKET` / `PROGRAM_TOKEN` or `TERM_PROGRAM_SOCKET` /
-   `TERM_PROGRAM_TOKEN`, with one shared `hello` that lists every
-   protocol the endpoint speaks?
-2. **Opening at once.** Revision 0.1 lets a terminal open the editor at
-   once when the request comes from the terminal the user is typing in.
-   Should that be the rule for every `edit.request` from the focused
-   terminal, or should it always be an offer?
-3. **Git revisions.** Should `against: {git: …}` be in the protocol at
-   all, or should a program write the old revision to a temporary file
-   and diff two paths?
-4. **Several files.** Should there be a single round over several files,
-   for `git rebase -i` style flows and agents proposing multi-file
-   changes, rather than one round per file?
-5. **Creating files.** Revision 0.1 requires the file to exist. Is a
-   `create: true` worth its path-authority rules, which concern the
-   parent directory and its owner?
+1. **Shared transport and `hello`** with the Program Question Protocol.
+2. **Offers only.** No request opens an editor or viewer on its own,
+   not even one from the terminal the user is typing in.
+3. **Git revisions are allowed** as the other side of a diff, when the
+   terminal lists `git` in `diffAgainst`.
+4. **One file per request.** Programs that need several files send
+   several requests, and the shim does this for them.
+5. **No file creation in 0.1.** The file must exist. The shim creates an
+   empty file itself when asked to edit one that does not.
 
 ## Revision history
 
 | Date | Revision | Changes |
 | --- | --- | --- |
-| 2026-12-06 | 0.1 | First draft. |
+| 2026-12-06 | 0.1 | First draft. Review decisions recorded: shared `hello`, offers only, Git diffs, one file, no creation. |
 
 ## Appendix A: BeagleTerm reference implementation
 
@@ -389,7 +392,7 @@ Informative.
 
 | Protocol | BeagleTerm today | Change needed |
 | --- | --- | --- |
-| Endpoint, token | — | The same per-daemon question listener (see the Program Question Protocol's appendix) also serves `edit.*`. |
+| Endpoint, token | — | The same per-daemon listener (see the Program Question Protocol's appendix) also serves `edit.*`, and the shared `hello` lists both protocols. |
 | File access | The daemon's `file.*` on the program's host, capped at 50 MB. `FileRpcHandler.ResolveRemotePath` is not containment (AGENTS.md, security item 1). | `edit.*` resolves through a new checked open in the `GitRpcHandler.ResolveContainedChild` + `EnsureHandleRemainsContained` shape: resolve, open, check the handle (regular file, same owner). It adds a compare-and-write (`expectedSha256`) to the daemon's write path, with a staged write that keeps mode and owner. |
 | Offer | `beaglectl editor open` / `viewer open` and `ui {domain:"editor"}` open an overlay beside the caller at once. | `edit.open` and `edit.request` become posts with a marker on the owner's terminal. Clicking the marker opens the editor or viewer overlay, as questions do. The existing `beaglectl editor` verbs stay for agents that drive an editor the user already has open. |
 | Drafts | The `editor` desktop attachment carries the unsaved draft in its payload, and a reload hands back unsaved edits. | Unchanged. The attachment also records the edit round id, so a restored editor still answers its round. If the round is `owner-gone`, the editor shows a "program ended" notice and keeps Save and Discard. |

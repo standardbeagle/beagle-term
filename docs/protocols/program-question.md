@@ -34,7 +34,14 @@ terminal, multiplexer or session server can implement it.
 This document is a **draft, revision 0.1**. It is written to sit beside
 the Program Status Protocol ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status))
 and the Program Resume Protocol ([OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume)),
-and it follows their conventions where they apply.
+and it follows their conventions where they apply. Once it has settled
+through implementation, we intend to offer it, together with its
+companion, to the authors of those two protocols, so that the three can
+share a home.
+
+The [Program Open/Edit Protocol](program-edit.md) uses the same
+transport: the same endpoint, token, framing and `hello`. A terminal can
+implement either protocol or both.
 
 ## Overview
 
@@ -57,6 +64,13 @@ that outcome to the program.
 No escape sequence is involved. Nothing a program prints can create a
 question, and the answer never passes through the program's standard
 input.
+
+A script that would rather not speak JSON runs the standard helper,
+[`program-ask`](#the-program-ask-helper), which the terminal names in a
+third variable, `PROGRAM_QUESTION_ASK`. The helper takes the question as
+command-line flags, prints the answer, and reports the outcome in its
+exit status. Shell scripts and Windows batch files can ask with one
+command.
 
 A program that does not find the variables, or whose connection fails,
 falls back to asking on its own terminal. It reports
@@ -227,7 +241,7 @@ other processes of the same user can usually read it (see
 
 | Method | Purpose |
 | --- | --- |
-| `question.hello` | Check the token and learn what the terminal supports. Optional. |
+| `hello` | Check the token and learn which protocols and features the endpoint supports. Optional. Shared with the Program Open/Edit Protocol. |
 | `question.ask` | Create a round, or update an open round in place. Can wait for its outcome. |
 | `question.wait` | Get a round's state, waiting up to a timeout for it to close. |
 | `question.withdraw` | Take back an open round. |
@@ -239,18 +253,25 @@ do either. Only the user can, through the terminal's own interface (see
 
 The full shapes are in [program-question.schema.json](program-question.schema.json).
 
-### `question.hello`
+### `hello`
+
+One `hello` serves every protocol on the endpoint:
 
 ```
-→ {"jsonrpc":"2.0","id":1,"method":"question.hello","params":{"token":"…"}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocol":"program-question","revision":"0.1","kinds":["choice","multi","text","confirm"],"limits":{"message":65536,"body":16384,"questions":8,"options":8,"open":16},"terminal":"BeagleTerm"}}
+→ {"jsonrpc":"2.0","id":1,"method":"hello","params":{"token":"…"}}
+← {"jsonrpc":"2.0","id":1,"result":{"terminal":"BeagleTerm","protocols":{"question":{"revision":"0.1","kinds":["choice","multi","text","confirm","beagleterm.scale","beagleterm.rank"],"limits":{"message":65536,"body":16384,"questions":8,"options":8,"open":16,"expires":604800}},"edit":{"revision":"0.1","views":["file","diff"],"diffAgainst":["path","git"],"limits":{"editBytes":1048576,"inlineBytes":1048576,"open":8}}}}}
 ```
 
-- `kinds`: the question kinds this terminal accepts. The four in this
-  revision are always present. A later revision or a vendor adds kinds
-  only through this list (see [Extending](#extending)).
-- `limits`: the terminal's actual limits. Each one is at least the
-  minimum in [Limits](#limits).
+- `protocols`: one entry for each protocol the endpoint implements,
+  keyed by name. A terminal lists only what it implements. A program
+  that needs `question` and does not find it treats this protocol as
+  unavailable.
+- `protocols.question.kinds`: the question kinds this terminal accepts.
+  The four in this revision are always present. A later revision or a
+  vendor adds kinds only through this list (see [Extending](#extending)).
+- `protocols.question.limits`: the terminal's actual limits. Each one is
+  at least the minimum in [Limits](#limits).
+- `protocols.edit`: defined by the [Program Open/Edit Protocol](program-edit.md).
 - `terminal`: a display name for logs. Programs MUST NOT change behavior
   based on it.
 
@@ -521,9 +542,12 @@ it, even if the terminal it came from is hidden, detached, minimized, or
 on another desktop.
 
 **The record belongs to the user.** A closed round, and especially its
-answer, is a record of what the user decided. A terminal MAY keep
-records, and SHOULD let the user see and delete them. It MUST store them
-so that only the user can read them (see [Privacy](#privacy)).
+answer, is a record of what the user decided. A terminal SHOULD keep
+closed rounds as records. It SHOULD bound them by count or size, and
+SHOULD NOT delete them by age alone. When the bound is reached, it drops
+the oldest closed rounds first, and never an open one. The user can see
+and delete records. A terminal MUST store them so that only the user can
+read them (see [Privacy](#privacy)).
 
 ### Delivery
 
@@ -652,7 +676,7 @@ which a program can switch on:
 | `bad-token` | -32001 | Missing, malformed, or revoked token. Fall back. |
 | `bad-request` | -32602 | A key is missing or invalid. `error.message` says which. Do not retry unchanged. |
 | `too-large` | -32602 | A limit was exceeded. |
-| `unsupported-kind` | -32602 | A question uses a kind not in `hello`'s `kinds`. |
+| `unsupported-kind` | -32602 | A question uses a kind not in `hello`'s `protocols.question.kinds`. |
 | `not-found` | -32004 | No round with that `id` or `key` for this token. |
 | `rate-limited` | -32005 | `error.data.retryAfter` gives the delay in seconds. |
 | `unavailable` | -32006 | The terminal cannot show questions right now, for example because it is shutting down. Fall back. |
@@ -672,7 +696,8 @@ it races with what the user types.
 
 A program that wants an answer SHOULD try these in order:
 
-1. **This protocol**, when it is available.
+1. **This protocol**, when it is available, either directly or through
+   the [`program-ask`](#the-program-ask-helper) helper.
 2. **Its own terminal**, when standard input and output are a terminal.
    While it waits, it SHOULD report
    `OSC 7501 ; state=blocked:kind=question:app=…:msg=… ST`, and report
@@ -689,6 +714,59 @@ that implements both protocols SHOULD treat an open round as making its
 owner's terminal blocked on a question, and SHOULD treat an OSC 7501
 `blocked:kind=question` report from a terminal that has an open round as
 describing that round, not as a second question.
+
+### The `program-ask` helper
+
+`program-ask` is a client of this protocol with a fixed command-line
+interface. Any conforming copy works with any conforming terminal.
+
+- A terminal that implements this protocol SHOULD ship a `program-ask`
+  and set `PROGRAM_QUESTION_ASK` to its absolute path, together with the
+  other two variables. The path is not a secret.
+- A program SHOULD run `$PROGRAM_QUESTION_ASK` when it is set, otherwise
+  a `program-ask` found on `PATH`.
+- The helper holds its connection for the whole wait and uses `bind:
+  connection`. If the script that ran it is killed, the helper dies with
+  it and the round ends as `owner-gone`.
+
+```
+program-ask [--app NAME] --title TEXT [--body TEXT | --body-file PATH]
+            [--choice | --multi | --text | --confirm]
+            [--option ID=LABEL[:DETAIL]]... [--recommend ID]... [--free-text]
+            [--default ID-OR-TEXT] [--expires SECONDS] [--key KEY] [--thread ID]
+            [--timeout SECONDS]
+program-ask --json [--timeout SECONDS]   < params.json
+```
+
+- **Kind.** The kind defaults to `choice` when `--option` is given and to
+  `text` when it is not. `--confirm` asks yes or no, and its `--option`
+  may only relabel `yes` and `no`. An option is split at the first `=`,
+  then at the first `:` after it, so a label cannot contain `:` and a
+  detail can.
+- **Flag form output.** For a question with options, the helper prints
+  each chosen option id on its own line. If the user also wrote text, it
+  prints an empty line and then the text. For `--text`, it prints only
+  the text.
+- **`--json` form.** It reads a `question.ask` params object, without
+  `token`, on standard input. It prints the round's [state](#round-state)
+  as JSON on standard output.
+- **Expiry.** When the round expires and `--default` was given, the
+  helper prints the default as if it were an answer, and exits 2, so the
+  script knows that it was not the user's choice.
+- **Timeout.** `--timeout` limits the wait. When it runs out, the helper
+  closes its connection, which ends the round, and exits 4.
+- **Errors.** Messages go to standard error. The helper MUST NOT print the
+  token.
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | Answered. |
+| 1 | Dismissed. |
+| 2 | Expired. With `--default`, the default was printed. |
+| 3 | Withdrawn, owner gone, or any other closed state. |
+| 4 | `--timeout` ran out. |
+| 64 | Usage error, or the terminal refused the request (`bad-request`, `too-large`, `unsupported-kind`). |
+| 69 | The protocol is not available: no variables, no connection, `bad-token`, `unavailable`, or `question` missing from `hello`. Fall back. |
 
 ### Asking well
 
@@ -733,9 +811,9 @@ first wins, and a program treats a `withdraw` that returns `answered` as
   user, or inside a `chroot` or container. Otherwise a restricted child
   can ask the user questions that look as if they came from this
   terminal.
-- **A program MUST NOT forward the variables off the machine**, for
-  example over `ssh` or into a container, unless the user explicitly asks
-  for it (see [Remote programs](#remote-programs)).
+- **A program MUST NOT forward the variables or the endpoint off the
+  machine**, for example over `ssh` or into a container. Forwarding is
+  not allowed in this revision (see [Remote programs](#remote-programs)).
 
 ### Secrets
 
@@ -747,9 +825,10 @@ safe to type a password, and any program with the token could show one.
 Programs that need a credential have better paths: the prompt of the
 tool that needs it (`sudo`, `ssh`, `gpg`), an askpass helper, the
 operating system's keychain, or a credential store the terminal offers.
-A future revision may define a credential request that goes to such a
-store and never shows the program a secret the user typed. See
-[Open questions](#open-questions).
+**Future work.** A later revision may define a `credential` request
+that goes to such a store and never shows the program a secret the user
+typed. It is deferred from 0.1 on purpose, and until it exists, there is
+no way to ask for a secret through this protocol.
 
 ## Remote programs
 
@@ -765,17 +844,18 @@ reach it.
   does for WSL and SSH workspaces. That server is the terminal for those
   pseudo-terminals. It sets its own variables, and the user interface
   shows the rounds with the host's name. No forwarding is involved.
-- **Explicit forwarding.** A user can forward the endpoint, for example
-  `ssh -R /remote/path:$PROGRAM_QUESTION_SOCKET`, and set both variables
-  on the remote side. This lets every program on that host that can read
-  the variables ask questions as the local terminal, just as agent
-  forwarding lets the remote host use the user's keys. A terminal that
-  detects forwarding (a peer that is `sshd` or another forwarder) SHOULD
-  say so in the attribution. Programs MUST NOT set up forwarding on their
-  own initiative.
-- **Containers and WSL.** These count as remote: environment variables
-  and sockets do not cross into them unless someone passes them on
-  explicitly, and the same rules apply.
+- **Forwarding is not allowed in revision 0.1.** Forwarding the
+  endpoint, for example with `ssh -R /remote/path:$PROGRAM_QUESTION_SOCKET`,
+  would let every program on the remote host that can read the variables
+  ask questions as the local terminal. Neither programs nor users
+  forward the endpoint or the variables. A terminal MUST refuse a
+  connection whose peer it can identify as a forwarder, such as `sshd`,
+  `socat`, or a container runtime's proxy, with `unavailable`. Remote
+  programs are served by a session server on their own host, or fall back
+  to OSC 7501.
+- **Containers and WSL.** These count as remote. Environment variables
+  and sockets do not cross into them on their own, and they are not
+  passed on.
 - **Nested multiplexers.** A multiplexer inside a terminal, such as tmux
   or screen, MUST NOT pass the outer terminal's variables to its panes.
   Otherwise a pane would ask as whichever terminal started the
@@ -833,8 +913,9 @@ cover.
   terminal. The defense is the program that starts it, which SHOULD
   remove the variables (see [Handling the token](#handling-the-token)),
   and the peer-credential check, which refuses another user's process.
-- **Forwarded endpoints extend trust to the remote host,** in the same
-  way as agent forwarding. This only happens when the user sets it up.
+- **Remote hosts cannot ask.** The endpoint is local, and forwarding it
+  is forbidden in this revision. Forwarders that the terminal can
+  identify are refused.
 - **Denial of service is bounded** by message, field, round and rate
   limits. Every limit is enforced before anything is stored.
 
@@ -855,11 +936,14 @@ cover.
 - **New keys** in params or questions: terminals MUST ignore unknown
   keys. A key whose meaning must not be lost belongs in a new kind, not a
   new key.
-- **New kinds**: listed in `hello`'s `kinds`. A program checks the list,
+- **New kinds**: listed in `hello`'s `protocols.question.kinds`. A program checks the list,
   and falls back to one of the four standard kinds when a kind is
   missing. Vendor kinds are named `<vendor>.<name>`, for example
   `beagleterm.scale`. A kind name without a dot is reserved for this
-  specification.
+  specification. A vendor kind defines its own answer, within the
+  `{choices, text}` shape.
+- **New protocols on the endpoint**: listed in `hello`'s `protocols`,
+  with methods in their own namespace, as `edit.*` is.
 - **New methods**: an unknown method gets the standard JSON-RPC "method
   not found" error (-32601).
 - **New outcome states**: a program MUST treat an unknown `state` other
@@ -951,7 +1035,52 @@ Errors:
 ← {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"questions[0].options: 2 to 8 options","data":{"reason":"bad-request"}}}
 ```
 
-### Shell
+### Shell, with the helper
+
+The easy path. Exit status 69 means the protocol is not available, and
+any other nonzero status means that the user did not answer here, so the
+script asks on its terminal.
+
+```sh
+#!/bin/sh
+ask=${PROGRAM_QUESTION_ASK:-program-ask}
+if env=$("$ask" --app deploy --title "Deploy v2.4.1 to which environment?" \
+           --option staging=Staging --option "prod=Production:Customers see it at once" \
+           --option "both=Staging, then production" --recommend both 2>/dev/null); then
+  :                                   # answered: env is staging, prod or both
+else
+  printf 'Deploy v2.4.1 to [s]taging, [p]roduction or [b]oth? [b] ' > /dev/tty
+  read -r a < /dev/tty
+  case $a in s*) env=staging ;; p*) env=prod ;; *) env=both ;; esac
+fi
+echo "$env"
+```
+
+A real script would also report OSC 7501 while it prompts, as in the
+next example.
+
+### Windows batch file, with the helper
+
+```bat
+@echo off
+rem deploy-target.cmd: sets ENV to staging, prod or both.
+if not defined PROGRAM_QUESTION_ASK goto ask_here
+"%PROGRAM_QUESTION_ASK%" --app deploy --title "Deploy v2.4.1 to which environment?" ^
+  --option staging=Staging --option prod=Production --option "both=Staging, then production" ^
+  --recommend both > "%TEMP%\deploy-answer.txt"
+if errorlevel 1 goto ask_here
+set /p ENV=<"%TEMP%\deploy-answer.txt"
+del "%TEMP%\deploy-answer.txt"
+goto done
+:ask_here
+del "%TEMP%\deploy-answer.txt" 2>nul
+choice /c spb /n /m "Deploy to [s]taging, [p]roduction or [b]oth? "
+if errorlevel 3 (set ENV=both) else if errorlevel 2 (set ENV=prod) else (set ENV=staging)
+:done
+echo %ENV%
+```
+
+### Shell, speaking the protocol directly
 
 This script asks through the protocol when it can, and otherwise asks on
 the terminal while it reports OSC 7501. It needs `socat`. With OpenBSD
@@ -1083,52 +1212,38 @@ function ask(round) {
 }
 ```
 
-## Open questions
+## Decisions (rev 0.1)
 
-These need a decision before revision 0.2:
+The draft's open questions were settled on review as follows:
 
-1. **Names.** Are `PROGRAM_QUESTION_SOCKET` / `PROGRAM_QUESTION_TOKEN`
-   and the `question.*` method names right? Should the protocol be
-   proposed to the authors of OSC 7501 and 7577, so the three share a
-   home and a naming scheme?
-2. **A helper executable for shells.** Should the specification also
-   standardize an askpass-style helper variable, such as
-   `PROGRAM_QUESTION_ASK=/path/to/helper` that takes a round as JSON on
-   standard input and prints the outcome? Shell scripts would not need
-   `socat`, and Windows batch files could ask too. The cost is a second
-   mechanism to specify.
-3. **Remote forwarding.** Revision 0.1 allows explicit forwarding and
-   asks terminals to label it. Should it be forbidden instead, leaving
-   remote hosts to session servers and to OSC 7501?
-4. **Credentials.** Revision 0.1 forbids secrets outright. Should a
-   later revision define a `credential` request that goes to the
-   terminal's credential store, which then hands the program a reference
-   or an environment variable and never the typed text?
-5. **Richer kinds.** Should `scale` (a slider) and `rank` (order the
-   options), which BeagleTerm's interviews already draw, become standard
-   kinds in 0.2, or stay vendor kinds?
-6. **Changing an answer.** Revision 0.1 makes an answer final. Is there
-   a real case for "change my answer" while the program has not yet
-   acted on it?
-7. **Arming delay.** Should the delay be a MUST with a minimum value, as
-   browsers require for permission prompts, rather than a SHOULD?
-8. **Record retention.** Should the specification set a minimum or
-   maximum time for keeping closed rounds, or leave retention entirely to
-   the terminal and the user?
-9. **Default on expiry.** Revision 0.1 has the program, not the terminal,
-   apply the default, so that an answer is always the user's. Is that
-   the right trade-off against programs that would like the terminal to
-   decide for them?
-10. **A shared transport.** The [Program Open/Edit Protocol](program-edit.md)
-   uses this protocol's endpoint and token. If both are adopted, should
-   the variables get a name that covers both, with one shared `hello`?
-   See that document's open questions, which add to this list.
+1. **One transport for both protocols.** This protocol and the
+   [Program Open/Edit Protocol](program-edit.md) share the endpoint,
+   token, framing and a single `hello`. The variables keep the
+   `PROGRAM_QUESTION_` prefix. We intend to offer both protocols to the
+   authors of OSC 7501 and 7577 once they have settled, and names may
+   change then.
+2. **A standard helper.** [`program-ask`](#the-program-ask-helper), named
+   in `PROGRAM_QUESTION_ASK`, gives shell scripts and batch files a
+   one-command way to ask.
+3. **No remote forwarding** in 0.1. Remote programs use a session server
+   on their own host, or OSC 7501.
+4. **No `credential` kind** in 0.1. It is recorded as future work under
+   [Secrets](#secrets).
+5. **Sliders and rankings are vendor kinds,** such as BeagleTerm's
+   `beagleterm.scale` and `beagleterm.rank`. They are not standard kinds.
+6. **Answers are final.** A program that needs a different answer asks
+   again.
+7. **The arming delay is a SHOULD.**
+8. **Records are bounded, and they are not deleted by age** (see
+   [Lifecycle table](#lifecycle-table)).
+9. **The program applies the default on expiry,** so an answer is always
+   the user's.
 
 ## Revision history
 
 | Date | Revision | Changes |
 | --- | --- | --- |
-| 2026-12-06 | 0.1 | First draft. |
+| 2026-12-06 | 0.1 | First draft. Review decisions recorded: a shared transport and `hello`, the `program-ask` helper, no forwarding, bounded records. |
 
 ## Appendix A: BeagleTerm reference implementation
 
@@ -1154,20 +1269,22 @@ so they get no variables and fall back as described in
 
 | Protocol | BeagleTerm today | Change needed |
 | --- | --- | --- |
-| Endpoint | The daemon socket speaks the full RPC behind a `.key` handshake. | A **separate listener** per daemon that speaks only `question.*` and authenticates by token alone. Its path comes from `BeagleTermPaths` / `SocketPathBuilder` (per instance, within the `sun_path` limits). The Windows local daemon uses a named pipe. The full RPC never becomes reachable with only a question token. |
+| Endpoint | The daemon socket speaks the full RPC behind a `.key` handshake. | A **separate listener** per daemon that speaks only `hello`, `question.*` and `edit.*`, and authenticates by token alone. It refuses peers it can identify as forwarders. Its path comes from `BeagleTermPaths` / `SocketPathBuilder` (per instance, within the `sun_path` limits). The Windows local daemon uses a named pipe. The full RPC never becomes reachable with only a question token. |
 | Token | `BEAGLE_PROCESS_TOKEN`, per process (`ProcessTokens`), redacted live from output. | A **second token per process**, `PROGRAM_QUESTION_TOKEN`, issued and revoked together with the process token, and added to the same redaction. It is separate because the process token carries far more authority: mailbox, typing into terminals, surfaces. `PtyEnvironment` sets both variables. |
 | Round | `Post` with `PostAsk` (one question: options, recommended, multiple, freeText). | `PostAsk` becomes a list of questions with `kind` (`choice`, `multi`, `text`, `confirm`), `prompt`, `min`/`max`, `required` and `default`. The current single question is a round of one. `Post` gains `ExpiresAt`, `Bind` (connection or pid with start time), and an `expired` resolution. |
 | `app` | `PostFrom.Agent` (the agent BeagleTerm detects in the terminal). | Keep `Agent` as BeagleTerm's own observation, and add the program's claimed `app`. The card shows both and marks which is which. |
 | Answer | `AnswerDelivery.Deliver` records the answer, raises the surface event under the post's thread, and wakes waiters (`Settled`). | Unchanged. `question.wait` is one more waiter on `Settled`, as `notice.waitAction` is. The wire answer is mapped to `{questions: {id: {choices, text}}}`. |
 | Dismiss / withdraw / owner gone | `AnswerDelivery.Dismiss`, `Withdrawn`, `OwnerGone` (`poster-gone`). | Unchanged. `owner-gone` is `poster-gone` on the wire. Closing a connection-bound round's connection calls `Withdrawn` with reason `owner-gone`. A pid-bound round uses the process index the daemon already has. |
 | Presentation | `PostCard` in the post column, the Inbox and the rail. A marker counts posts on the owner's terminal. Nothing takes focus (`post-placement.ts`). | Already meets "outside the grid", "no focus stealing", "never out of reach" (detached desktops keep their posts in the column and the Inbox) and "Show terminal". Add: a multi-question round as one card, an expiry countdown with the default, an arming delay, and attribution that separates verified terminal and host from the claimed app. |
-| Body | `RichBody`: markdown with mermaid, charts and math, plus `https:` and `data:` images. | Rounds from this protocol render without fetching: `https:` images become click-to-load placeholders. Whether all posts should do the same is listed below. |
+| Body | `RichBody`: markdown with mermaid, charts and math, plus `https:` and `data:` images. | Rounds from this protocol render without fetching: `https:` images become click-to-load placeholders. Other posts keep loading them, as they do today. |
 | Who answers | `post.answer` and `notice.answer` are window-only methods. The window claim is unverified (AGENTS.md, security item 6). | The question listener has no answering method. The window-only rule stays, and its known limit (a same-user process that claims to be a window) is the "drives the terminal's own interface" exclusion in the [Threat model](#threat-model). |
 | OSC 7501 | `OscSignals` parses `blocked`. The OSC 7501 work in progress turns `blocked:kind=question` records into posts. | A post made from OSC 7501 is report-only: it says "waiting for your answer in the terminal" and offers Show terminal, with no reply box, because a reply would have to be typed into the program's input. When the same terminal has an open protocol round, the OSC 7501 record is folded into it and does not become a second post. |
 | OSC 7577 | `Osc7577` / `ProgramResume` sets `OSC7577_TOKEN` per terminal. | Nothing shared. A resumed agent is a new owner and asks again. |
 
 ### Clients
 
+- **`program-ask`** ships beside `beaglectl` in every payload (local,
+  WSL, SSH), and the daemon sets `PROGRAM_QUESTION_ASK` to it.
 - **`beaglectl ask`** (new) is a thin client of the protocol. It speaks
   only `PROGRAM_QUESTION_SOCKET` and works in any terminal that
   implements the protocol, not only BeagleTerm. `beaglectl notice post
@@ -1176,9 +1293,13 @@ so they get no variables and fall back as described in
   predate it.
 - **MCP `notice_post {question}` and `notice_wait`** go the same way.
   `surface_ask`, forms, and `interview_*` stay BeagleTerm-specific,
-  because mockups, sketches, sliders and rankings are beyond this
-  revision. Their rounds are already posts, so the window treats every
-  question the same way.
+  because mockups and sketches are beyond this revision. Their rounds are
+  already posts, so the window treats every question the same way.
+- **Vendor kinds.** The endpoint lists `beagleterm.scale` (with `min`,
+  `max`, `step` and `labels`; the answer's `text` is the chosen number)
+  and `beagleterm.rank` (with options; the answer's `choices` are every
+  option id in the user's order). These are the interview's slider and
+  ranking.
 - **Skills.** `beagleterm-notices` leads its "Ask the user" section with
   `beaglectl ask` and this protocol, and says plainly that status
   updates, activity reports and OSC 7501 messages carry no answer back.
@@ -1196,12 +1317,11 @@ so they get no variables and fall back as described in
 - **`notice.*`, `surface.*`, `post.*`:** unchanged wire shapes. The
   protocol is a new door into the same post, not a second store.
 
-### Open questions for BeagleTerm
+### Decisions for BeagleTerm
 
-- Should every post stop loading `https:` images automatically, or only
-  rounds that arrive through this protocol?
-- Should `beaglectl ask` replace `notice post --option` in the skills
-  outright, or should both stay documented?
-- Should a WSL distro or SSH workspace with no BeagleTerm daemon get the
-  endpoint forwarded automatically, as an opt-in per host, or stay on the
-  OSC 7501 fallback?
+- Only rounds from this protocol drop automatic `https:` images. Other
+  posts keep them.
+- `beaglectl ask` and `beaglectl notice post --option` both stay
+  documented. Both are clients of the protocol.
+- A host with no BeagleTerm daemon gets no endpoint. Forwarding is
+  forbidden, so such a host uses the OSC 7501 fallback.

@@ -62,7 +62,8 @@ escape sequence.** Chosen as the mechanism.
 - Windows uses a named pipe through the same environment variable.
 - Its cost is that it is local only. That is accepted: remote hosts
   are served by a session server on the host (BeagleTerm's model) or by
-  the OSC 7501 fallback, and explicit forwarding remains possible.
+  the OSC 7501 fallback. Forwarding the endpoint is forbidden in 0.1,
+  because it would let a remote host ask as the local terminal.
 
 **(d) Hybrid: OSC 7501 `blocked:kind=question` as the report-only
 fallback.** Chosen as the fallback ladder, together with (c).
@@ -85,11 +86,14 @@ twice.
 - **D-Bus.** Rejected: it is Linux-only, it is per-session rather than
   per-terminal, and it is not reachable from where most terminal
   programs run.
-- **An askpass-style helper executable** (`PROGRAM_QUESTION_ASK=/path`,
-  round as JSON on stdin, outcome on stdout). It is attractive for
-  shell and Windows batch files, but it is a second mechanism to
-  specify, and it is implemented on top of the socket anyway. It is left
-  as an open question.
+- **An askpass-style helper executable as the transport** (round as
+  JSON on stdin, outcome on stdout, no socket for programs at all).
+  Rejected as the *mechanism*, because each terminal would then define a
+  private channel behind its helper. Adopted as a *standard client*:
+  `program-ask`, named in `PROGRAM_QUESTION_ASK`, has a fixed
+  command-line interface and exit codes, and speaks the socket. Any
+  conforming helper works with any conforming terminal, and shell
+  scripts and batch files ask in one command.
 
 ## Trust decisions
 
@@ -124,7 +128,10 @@ twice.
   form". `thread` links rounds into an interview without the protocol
   modelling one.
 - **Four kinds** (`choice`, `multi`, `text`, `confirm`) cover nearly every
-  real prompt. `scale` and `rank` are left to vendor kinds or 0.2.
+  real prompt. Sliders and rankings are vendor kinds
+  (`beagleterm.scale`, `beagleterm.rank`), not standard ones.
+- **One `hello` for the endpoint.** The Program Open/Edit Protocol shares
+  the transport, so `hello` lists protocols, not one protocol's features.
 - **A uniform answer shape** (`{choices, text}` for every question), so
   that `jq '.result.answer.questions.<id>.choices[0]'` works for every
   kind.
@@ -142,6 +149,10 @@ twice.
 - **`key` updates only open rounds.** A retried `ask` is safe, but a
   repeated question (`key=deploy` for every deploy) never gets last
   time's answer.
+- **Records are bounded, never deleted by age.** A closed round is the
+  user's record of a decision. Bounding by count or size protects the
+  terminal, and dropping records by age would erase decisions the user
+  never chose to discard.
 - **Answers are final, and delivery is at-least-once and idempotent.**
   Exactly-once delivery cannot be achieved across crashes. A stable
   outcome keyed by round `id` lets programs make their own actions
