@@ -22,10 +22,26 @@ import { STALL_AFTER_MS } from '$lib/utils/activity-state';
 
 export type DaemonState = 'needs-input' | 'working' | 'idle' | 'unknown';
 
+/** The computer itself: rows that name no remote host are this computer's. */
+export const LOCAL_HOST = 'local';
+
+/** Which host a row came from, and the id a request about it is routed by. */
+export interface RowHost {
+  /** The host's connection key (`local` for this computer, else a WSL distro or `user@host:22`). */
+  key: string;
+  /** The route id a request names to reach that host's daemon (`host:<key>`); null for this computer. */
+  via: string | null;
+}
+
+export const THIS_COMPUTER: RowHost = { key: LOCAL_HOST, via: null };
+
 /** What the daemon last said about one terminal. */
 export interface TerminalActivity {
   processId: string;
   sessionManagerId: string | null;
+  /** The host it runs on (W3-contract.md §3.3): its key for `hostLabelOf`, and the route a preview is asked by. */
+  hostKey: string;
+  via: string | null;
   state: DaemonState;
   /** Working, but only on background work the agent started (its turn is over). */
   background: boolean;
@@ -166,7 +182,7 @@ const KNOWN = new Set<DaemonState>(['needs-input', 'working', 'idle']);
  * A `process:activity` payload as the phone holds it, or null when it carries nothing worth a row (a state
  * this build does not know). `prev` carries `since` across updates that did not change the state.
  */
-export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity): TerminalActivity | null {
+export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity, host: RowHost = THIS_COMPUTER): TerminalActivity | null {
   if (!raw || typeof raw !== 'object') return null;
   const p = raw as Record<string, unknown>;
   if (typeof p.processId !== 'string' || !p.processId) return null;
@@ -182,6 +198,8 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
   return {
     processId: p.processId,
     sessionManagerId: str(p.sessionManagerId),
+    hostKey: host.key,
+    via: host.via,
     state,
     background: state === 'working' && p.phase === 'background',
     evidence: str(p.evidence),

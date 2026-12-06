@@ -1,0 +1,306 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.App.RemoteAccess;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Store;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.App.Web;
+
+/// <summary>
+/// The web host's attach-only view of the user's remote hosts (W3-contract.md §3.3): which hosts it watches,
+/// that it only ever attaches through an attach-only manager, that a host it cannot show is offline with a word
+/// and no route, and that an attached host is addressed by its route id until its bridge goes. Fakes throughout:
+/// no transport, no singleton manager.
+/// </summary>
+public sealed class RemoteHostWatchTests
+{
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
+
+    private static readonly TransportConfig Box = TransportConfig.Parse("workspace://me@box")!;
+
+    // --- Which hosts ---------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void SavedHosts_AreRecentConnectionsThenProfiles_OnePerHost_NeverThisComputer()
+    {
+        var hosts = RemoteHostWatch.SavedHosts(
+            ["workspace://me@box", "local://", "ssh://me@raw", null, "workspace://me@box", "not a uri ::", "wsl://Ubuntu"],
+            [
+                new ConnectionProfile { Id = "1", Name = "Box again", TransportKind = "ssh", Hostname = "box", Username = "me" },
+                new ConnectionProfile { Id = "2", Name = "Other", TransportKind = "ssh", Hostname = "other", Username = "me" },
+            ]);
+
+        Assert.Equal(
+            [Box.ConnectionKey, TransportConfig.Parse("wsl://Ubuntu")!.ConnectionKey, TransportConfig.Parse("workspace://me@other")!.ConnectionKey],
+            hosts.Select(h => h.ConnectionKey));
+    }
+
+    [Fact]
+    public void SavedHosts_AreBounded()
+    {
+        var uris = Enumerable.Range(0, 40).Select(i => (string?)$"workspace://me@host{i}");
+        Assert.Equal(RemoteHostWatch.MaxHosts, RemoteHostWatch.SavedHosts(uris, []).Count);
+    }
+
+    [Fact]
+    public void Backoff_StartsAtFiveSeconds_DoublesAndIsCapped()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(5), RemoteHostWatch.BackoffFor(1));
+        Assert.Equal(TimeSpan.FromSeconds(10), RemoteHostWatch.BackoffFor(2));
+        Assert.Equal(TimeSpan.FromSeconds(20), RemoteHostWatch.BackoffFor(3));
+        Assert.Equal(TimeSpan.FromMinutes(5), RemoteHostWatch.BackoffFor(20));
+        Assert.Equal(TimeSpan.FromMinutes(5), RemoteHostWatch.BackoffFor(int.MaxValue));
+    }
+
+    [Fact]
+    public void Why_NamesTheFailure_ThroughWrappingExceptions()
+    {
+        Assert.Equal(RemoteHostWatch.WhyNotRunning, RemoteHostWatch.WhyOf(
+            new InvalidOperationException("wrapped", new ConnectionFailedException(ConnectionFailureReason.DaemonNotRunning))));
+        Assert.Equal(RemoteHostWatch.WhySignIn, RemoteHostWatch.WhyOf(new ConnectionFailedException(ConnectionFailureReason.AuthFailed)));
+        Assert.Equal(RemoteHostWatch.WhyUnreachable, RemoteHostWatch.WhyOf(new IOException("network")));
+    }
+
+    // --- Attach ---------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task AnAttachedHost_IsRoutedByItsRouteId_WiredAndSubscribed_AndNamed()
+    {
+        using var rig = new Rig();
+        rig.Watch.Start();
+
+        await rig.WaitForState("online");
+
+        var route = RemoteHostWatch.RouteIdFor(Box);
+        Assert.Equal("host:" + Box.ConnectionKey, route);
+        Assert.True(rig.Registry.TryGet(route, out var config));
+        Assert.Equal(Box.ConnectionKey, config.ConnectionKey);
+        Assert.Equal([route], rig.Wired);
+        Assert.Equal(1, rig.Announced);
+        // The daemon's word that it honours a remote window is asked BEFORE the window is declared.
+        Assert.Equal("server.capabilities", rig.Bridge.Requests.First());
+
+        var host = Assert.Single(rig.Watch.Snapshot());
+        Assert.Equal("buildbox", host["computerName"]);
+        Assert.Equal(route, host["sessionManagerId"]);
+        Assert.Null(host["why"]);
+        // Only what the phone shows: no address beyond the key, nothing about credentials.
+        Assert.Equal(["computerName", "connectionKey", "hostLabel", "sessionManagerId", "state", "why"], host.Keys.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task AHostWithNothingRunning_IsOffline_NotRouted_AndTriedAgainAfterABackoff()
+    {
+        using var rig = new Rig();
+        rig.Manager.Fail = new ConnectionFailedException(ConnectionFailureReason.DaemonNotRunning);
+        rig.Watch.Start();
+
+        await rig.WaitForState("offline");
+        Assert.Equal(RemoteHostWatch.WhyNotRunning, rig.Watch.Snapshot()[0]["why"]);
+        Assert.False(rig.Registry.TryGet(RemoteHostWatch.RouteIdFor(Box), out _));
+        Assert.Empty(rig.Wired);
+        Assert.Equal(0, rig.Announced);
+        Assert.Contains(rig.Pushes(), p => p.GetProperty("hosts")[0].GetProperty("state").GetString() == "offline");
+
+        // The daemon starts at the computer: the next attempt (after the backoff) attaches.
+        rig.Manager.Fail = null;
+        await rig.AdvanceUntil(() => rig.Watch.Snapshot()[0]["state"] as string == "online", "the retry to attach");
+        Assert.True(rig.Manager.Calls >= 2);
+    }
+
+    [Fact]
+    public async Task AHostThatNeedsASignIn_IsOffline_WithThatWord()
+    {
+        using var rig = new Rig();
+        rig.Manager.Fail = new ConnectionFailedException(ConnectionFailureReason.AuthFailed);
+        rig.Watch.Start();
+
+        await rig.WaitForState("offline");
+        Assert.Equal(RemoteHostWatch.WhySignIn, rig.Watch.Snapshot()[0]["why"]);
+    }
+
+    [Fact]
+    public async Task ADaemonThatDoesNotKnowRemoteWindows_IsTooOld_AndIsNeverDeclaredAWindow()
+    {
+        using var rig = new Rig(features: ["msg.send.whenReady"]);
+        rig.Watch.Start();
+
+        await rig.WaitForState("offline");
+        Assert.Equal(RemoteHostWatch.WhyTooOld, rig.Watch.Snapshot()[0]["why"]);
+        Assert.Equal(0, rig.Announced);
+        Assert.Empty(rig.Wired);
+        Assert.Equal(["server.capabilities"], rig.Bridge.Requests);
+        Assert.Equal(1, rig.Manager.Removed);
+    }
+
+    [Fact]
+    public async Task AManagerThatIsNotAttachOnly_IsNeverAskedForABridge()
+    {
+        using var rig = new Rig(policy: RemoteConnectPolicy.Full);
+        rig.Watch.Start();
+
+        await rig.WaitForState("offline");
+        Assert.Equal(0, rig.Manager.Calls);
+        Assert.Equal(RemoteHostWatch.WhyUnreachable, rig.Watch.Snapshot()[0]["why"]);
+    }
+
+    [Fact]
+    public async Task WhenTheBridgeGoes_TheRouteIsRetired_TheHostIsOffline_AndItIsTriedAgain()
+    {
+        using var rig = new Rig();
+        rig.Watch.Start();
+        await rig.WaitForState("online");
+        var route = RemoteHostWatch.RouteIdFor(Box);
+
+        rig.Manager.Fail = new ConnectionFailedException(ConnectionFailureReason.DaemonNotRunning);
+        rig.Bridge.Drop();
+
+        await rig.WaitForState("offline");
+        Assert.False(rig.Registry.TryGet(route, out _));
+
+        rig.Manager.Fail = null;
+        await rig.AdvanceUntil(() => rig.Watch.Snapshot()[0]["state"] as string == "online", "the reattach");
+        Assert.True(rig.Registry.TryGet(route, out _));
+    }
+
+    [Fact]
+    public async Task HostsList_RepliesWithEveryWatchedHost()
+    {
+        using var rig = new Rig();
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        rig.Watch.Register((t, h) => routes[t] = h);
+        rig.Watch.Start();
+        await rig.WaitForState("online");
+
+        await routes["hosts:list"](JsonDocument.Parse("""{"correlationId":"c1"}""").RootElement).WaitAsync(Bound);
+
+        var reply = rig.Transport.Messages().Single(m => m.GetProperty("type").GetString() == "hosts:list:result").GetProperty("payload");
+        Assert.Equal("c1", reply.GetProperty("correlationId").GetString());
+        Assert.Equal("online", reply.GetProperty("hosts")[0].GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task Dispose_RetiresEveryRoute()
+    {
+        var rig = new Rig();
+        rig.Watch.Start();
+        await rig.WaitForState("online");
+
+        rig.Dispose();
+
+        Assert.False(rig.Registry.TryGet(RemoteHostWatch.RouteIdFor(Box), out _));
+    }
+
+    // --- Rig ------------------------------------------------------------------------------------------------------
+
+    private sealed class Rig : IDisposable
+    {
+        public readonly RecordingTransport Transport = new();
+        public readonly SessionTransportRegistry Registry = new();
+        public readonly FakeTimeProvider Time = new();
+        public readonly FakeBridge Bridge;
+        public readonly FakeManager Manager;
+        public readonly ConcurrentQueue<string> WiredQueue = new();
+        private int _announced;
+        public readonly RemoteHostWatch Watch;
+
+        public Rig(string[]? features = null, RemoteConnectPolicy policy = RemoteConnectPolicy.AttachOnly)
+        {
+            Bridge = new FakeBridge(features ?? [RemoteHostWatch.RemoteWindowFeature, "msg.send.whenReady"]);
+            Manager = new FakeManager(Bridge, policy);
+            var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            Watch = new RemoteHostWatch(sender, () => [Box], _ => Manager, Registry,
+                (_, route) => WiredQueue.Enqueue(route),
+                _ => { Interlocked.Increment(ref _announced); return Task.CompletedTask; },
+                Time);
+        }
+
+        public IReadOnlyList<string> Wired => WiredQueue.ToArray();
+        public int Announced => Volatile.Read(ref _announced);
+
+        public IEnumerable<JsonElement> Pushes() => Transport.Messages()
+            .Where(m => m.GetProperty("type").GetString() == "hosts:changed")
+            .Select(m => m.GetProperty("payload"));
+
+        public Task WaitForState(string state) => EventWaiters.WaitForConditionAsync(
+            () => Watch.Snapshot() is [{ } h] && h["state"] as string == state, Bound, $"the host to be {state}");
+
+        /// <summary>Moves the fake clock until <paramref name="condition"/> holds: the loop's backoff waits on it.</summary>
+        public Task AdvanceUntil(Func<bool> condition, string what) => EventWaiters.WaitForConditionAsync(
+            () =>
+            {
+                if (condition()) return true;
+                Time.Advance(TimeSpan.FromSeconds(1));
+                return false;
+            }, Bound, what);
+
+        public void Dispose() => Watch.Dispose();
+    }
+
+    private sealed class FakeManager(ISessionBridge bridge, RemoteConnectPolicy policy) : ISessionBridgeManager
+    {
+        private int _calls;
+        private int _removed;
+        public volatile Exception? Fail;
+        public int Calls => Volatile.Read(ref _calls);
+        public int Removed => Volatile.Read(ref _removed);
+        public RemoteConnectPolicy ConnectPolicy => policy;
+
+        public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config, CancellationToken ct = default,
+            IProgress<ConnectionProgress>? progress = null)
+        {
+            Interlocked.Increment(ref _calls);
+            return Fail is { } fail ? Task.FromException<ISessionBridge>(fail) : Task.FromResult(bridge);
+        }
+
+        public void RemoveBridge(TransportConfig config) => Interlocked.Increment(ref _removed);
+        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
+        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
+    }
+
+    private sealed class FakeBridge(string[] features) : ISessionBridge
+    {
+        private readonly ConcurrentQueue<string> _requests = new();
+        public IReadOnlyList<string> Requests => _requests.ToArray();
+        public string Host => "box";
+
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
+
+        public void Drop() => Disconnected?.Invoke(this, new TransportDisconnectedEventArgs("test drop"));
+
+        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+        {
+            _requests.Enqueue(method);
+            var result = method switch
+            {
+                "server.capabilities" => JsonSerializer.SerializeToElement(new { features }),
+                "health" => JsonSerializer.SerializeToElement(new { status = "ok", hostName = "buildbox" }),
+                _ => (JsonElement?)null,
+            };
+            return Task.FromResult(result is null
+                ? new JsonRpcResponse(1L, null, new JsonRpcError(-32601, "Method not found"))
+                : new JsonRpcResponse(1L, result, null));
+        }
+
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default) => Task.CompletedTask;
+        public void Dispose() { }
+    }
+
+    private sealed class RecordingTransport : IMessageTransport
+    {
+        private readonly ConcurrentQueue<string> _messages = new();
+        public event Action<string>? MessageReceived { add { } remove { } }
+        public void Send(string message) => _messages.Enqueue(message);
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+        public IReadOnlyList<JsonElement> Messages() =>
+            _messages.Select(raw => JsonDocument.Parse(raw).RootElement.Clone()).ToList();
+    }
+}

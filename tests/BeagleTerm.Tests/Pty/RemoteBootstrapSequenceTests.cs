@@ -33,11 +33,14 @@ public sealed class RemoteBootstrapSequenceTests
         public bool? Flavor;
         public string? EmbeddedDir = "/embedded";
         public Exception? DeployFailure;
+        public bool HostUp = true;
+        public int ProbeCount;
 
         public Task RunAsync() => RunBootstrapSequenceAsync(null, CancellationToken.None);
 
         private BootstrapProbe Next()
         {
+            ProbeCount++;
             if (Probes.Count > 0) LastProbe = Probes.Dequeue();
             return LastProbe;
         }
@@ -47,6 +50,8 @@ public sealed class RemoteBootstrapSequenceTests
 
         private protected override Task<BootstrapProbe> ReprobeForBootstrapAsync(CancellationToken ct)
             => Task.FromResult(Next());
+
+        private protected override Task<bool> HostMayBeServingAsync(CancellationToken ct) => Task.FromResult(HostUp);
 
         private protected override SelectedServer SelectServer(string rid, string dotnetVersion)
             => new(rid, EmbeddedDir, UseFd: false, LocalHash: EmbeddedDir is null ? null : Local);
@@ -182,5 +187,90 @@ public sealed class RemoteBootstrapSequenceTests
 
         var ex = await Assert.ThrowsAsync<FileNotFoundException>(() => host.RunAsync().WaitAsync(Bound));
         Assert.Equal("no server for " + Rid, ex.Message);
+    }
+
+    // --- Attach-only (the web host's view of a remote host for paired devices) ----------------------------------
+
+    private static ScriptedHost AttachOnlyHost() => new() { ConnectPolicy = RemoteConnectPolicy.AttachOnly };
+
+    private static void AssertTheHostWasNotChanged(ScriptedHost host)
+    {
+        Assert.Empty(host.LockScripts);
+        Assert.Empty(host.Deploys);
+        Assert.Empty(host.Cleanups);
+    }
+
+    [Fact]
+    public async Task AttachOnly_AStoppedHost_IsNotRunning_AndNothingIsDeployedLockedOrStarted()
+    {
+        var host = AttachOnlyHost();
+        host.Probes.Enqueue(Probe(remoteHash: null, socket: false, binary: false));
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => host.RunAsync().WaitAsync(Bound));
+
+        Assert.Equal(ConnectionFailureReason.DaemonNotRunning, ex.Reason);
+        Assert.Equal(1, host.ProbeCount);
+        AssertTheHostWasNotChanged(host);
+    }
+
+    [Fact]
+    public async Task AttachOnly_AnInstalledButStoppedDaemon_IsNotStarted()
+    {
+        // The binary is there and current: a full connect would start it. Attach-only starts nothing.
+        var host = AttachOnlyHost();
+        host.Probes.Enqueue(Probe(remoteHash: Local, socket: false, binary: true));
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => host.RunAsync().WaitAsync(Bound));
+
+        Assert.Equal(ConnectionFailureReason.DaemonNotRunning, ex.Reason);
+        AssertTheHostWasNotChanged(host);
+    }
+
+    [Fact]
+    public async Task AttachOnly_AServingDaemonOfAnotherBuild_IsAttachedTo_NeverReplaced()
+    {
+        // A full connect would ask to replace it and deploy this build; attach-only asks nobody and changes nothing.
+        var host = AttachOnlyHost();
+        host.Probes.Enqueue(Probe(remoteHash: "other-build"));
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Equal(1, host.ProbeCount);
+        AssertTheHostWasNotChanged(host);
+        Assert.NotNull(host.Flavor); // the attach still knows which payload the daemon runs
+    }
+
+    [Fact]
+    public async Task AttachOnly_AHostThatIsNotUp_IsNotRunning_WithoutBeingProbed()
+    {
+        // A WSL distro that is stopped: probing it would boot it.
+        var host = AttachOnlyHost();
+        host.HostUp = false;
+        host.Probes.Enqueue(Probe());
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => host.RunAsync().WaitAsync(Bound));
+
+        Assert.Equal(ConnectionFailureReason.DaemonNotRunning, ex.Reason);
+        Assert.Equal(0, host.ProbeCount);
+        AssertTheHostWasNotChanged(host);
+    }
+
+    [Fact]
+    public void AttachOnly_TheProbeScripts_ReadTheSocketButNeverRemoveIt()
+    {
+        foreach (var (full, attach) in new[]
+        {
+            (WslConnection.ProbeScriptFor(RemoteConnectPolicy.Full), WslConnection.ProbeScriptFor(RemoteConnectPolicy.AttachOnly)),
+            (WorkspaceConnection.ProbeScriptFor(RemoteConnectPolicy.Full), WorkspaceConnection.ProbeScriptFor(RemoteConnectPolicy.AttachOnly)),
+        })
+        {
+            Assert.Contains("rm -f", full);
+            Assert.DoesNotContain("rm -", attach);
+            // The one difference: the stale-socket cleanup becomes a read of the pid file the state report needs.
+            Assert.Equal(
+                full.Replace(RemoteConnectionBase.RemoteStaleSocketCleanupScript, RemoteConnectionBase.RemoteSocketPidReadScript, StringComparison.Ordinal),
+                attach);
+        }
+        Assert.Equal(WslConnection.ProbeScript, WslConnection.ProbeScriptFor(RemoteConnectPolicy.Full));
     }
 }

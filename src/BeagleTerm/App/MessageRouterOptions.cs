@@ -24,6 +24,14 @@ public sealed record MessageRouterOptions
     /// </summary>
     public bool RemoteWindow { get; init; }
 
+    /// <summary>
+    /// Whether this (remote-window) backend watches the user's saved WSL/SSH hosts and attaches to each one's
+    /// running daemon for its devices (<see cref="RemoteAccess.RemoteHostWatch"/>). Only the web host does, and
+    /// only after restricting the process's remote bridge managers to <c>RemoteConnectPolicy.AttachOnly</c>;
+    /// the watch refuses any manager that is not.
+    /// </summary>
+    public bool RemoteHosts { get; init; }
+
     /// <summary>Which inbound message types the dispatcher runs (<see cref="MessageGate"/>). Every type, by default.</summary>
     public MessageGate Gate { get; init; } = MessageGate.AllowAll;
 }

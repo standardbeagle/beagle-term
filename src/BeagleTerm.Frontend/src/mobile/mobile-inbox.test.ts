@@ -254,19 +254,14 @@ describe('mobile inbox store', () => {
     store.stop();
   });
 
-  it('lists a newly connected host once, through its own session manager, and names the hosts it cannot reach', async () => {
-    const t = fakeTransport({ 'post:list': (p) => ok({ sessionManagerId: p.sessionManagerId ?? 'sm-local', posts: [] }) });
+  it('names a stopped session server and a dropped link as hosts it cannot reach', async () => {
+    const t = fakeTransport({ 'post:list': () => ok({ posts: [] }) });
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
     store.start();
     await settle();
 
-    t.emit('sm:connected', { sessionManagerId: 'sm-box', connectionKey: 'me@box:22', hostLabel: 'box' });
-    t.emit('sm:connected', { sessionManagerId: 'sm-box-2', connectionKey: 'me@box:22', hostLabel: 'box' });
-    await settle();
-    expect(t.sent.filter((s) => s.method === 'post:list').map((s) => s.payload)).toEqual([{}, { sessionManagerId: 'sm-box' }]);
-
-    t.emit('sm:daemon-stopped', { sessionId: 'sm-box', reason: 'replace' });
-    expect(store.inbox.unreachable.map((h) => [h.hostKey, h.label, h.reason])).toEqual([['me@box:22', 'box', 'Its session server stopped (replace).']]);
+    t.emit('sm:daemon-stopped', { sessionId: 'sm-local', reason: 'replace' });
+    expect(store.inbox.unreachable.map((h) => h.reason)).toEqual(['Its session server stopped (replace).']);
 
     t.link('disconnected');
     expect(store.link).toBe('disconnected');
@@ -284,8 +279,160 @@ describe('mobile inbox store', () => {
     expect(t.sent.filter((s) => s.method === 'post:list')).toHaveLength(2);
 
     store.stop();
-    for (const type of ['post:changed', 'post:removed', 'process:activity', 'process:exited', 'sm:connected', 'sm:daemon-stopped']) {
+    for (const type of ['post:changed', 'post:removed', 'process:activity', 'process:exited', 'hosts:changed', 'sm:daemon-stopped']) {
       expect(t.subscribers(type), type).toBe(0);
     }
+  });
+});
+
+describe('mobile inbox, several hosts (W3-contract.md §3.3)', () => {
+  const BOX = 'host:me@box:22';
+  const host = (state: 'online' | 'offline' | 'connecting', why: string | null = null) => ({
+    sessionManagerId: BOX,
+    connectionKey: 'me@box:22',
+    hostLabel: 'box',
+    computerName: 'buildbox',
+    state,
+    why
+  });
+
+  /** This computer and one SSH host, each with a post and a waiting terminal of its own. */
+  function twoHosts(initial: ReturnType<typeof host>) {
+    return fakeTransport({
+      'hosts:list': () => ok({ hosts: [initial] }),
+      'post:list': (p) =>
+        p.sessionManagerId === BOX
+          ? ok({ sessionManagerId: 'sm-daemon-on-box', posts: [askPost({ id: 'n-box', title: 'Deploy box?' })] })
+          : ok({ sessionManagerId: 'sm-local', posts: [askPost({ id: 'n-here' })] }),
+      'process:listActivity': (p) =>
+        ok({
+          processes:
+            p.sessionManagerId === BOX
+              ? [{ processId: 'p-box', sessionManagerId: 'sm-daemon-on-box', state: 'needs-input' }]
+              : [{ processId: 'p-here', sessionManagerId: 'sm-local', state: 'needs-input' }]
+        }),
+      'surface:list': () => ok({ surfaces: [] }),
+      'project:list': () => ok({ projects: [] }),
+      'post:answer': (p) => ok({ post: askPost({ id: p.id as string, state: 'answered', title: 'Deploy box?' }) }),
+      'process:preview': (p) => ok({ previews: { [(p.processIds as string[])[0]]: { lines: ['ok? [y/N]'] } } })
+    });
+  }
+
+  it('lists an online host through its route id, and every row carries its host', async () => {
+    const t = twoHosts(host('online'));
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+
+    for (const m of ['post:list', 'process:listActivity', 'surface:list', 'project:list'])
+      expect(t.sent.some((s) => s.method === m && s.payload.sessionManagerId === BOX), m).toBe(true);
+    const keys = store.inbox.needs.map((r) => r.key).sort();
+    expect(keys).toEqual(['post:n-box', 'post:n-here', 'term:p-box', 'term:p-here']);
+    const rows = Object.fromEntries(store.inbox.needs.map((r) => [r.key, r]));
+    const boxPost = rows['post:n-box'];
+    expect(boxPost.kind === 'post' && boxPost.post.hostKey).toBe('me@box:22');
+    const herePost = rows['post:n-here'];
+    expect(herePost.kind === 'post' && herePost.post.hostKey).toBe('local');
+    const boxTerm = rows['term:p-box'];
+    expect(boxTerm.kind !== 'post' && [boxTerm.activity.hostKey, boxTerm.activity.via]).toEqual(['me@box:22', BOX]);
+    expect(store.remoteHosts.map((h) => h.state)).toEqual(['online']);
+    store.stop();
+  });
+
+  it('routes an answer, and a preview, back to the host the row came from', async () => {
+    const t = twoHosts(host('online'));
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => true });
+    store.start();
+    await settle();
+    await settle();
+
+    const row = store.inbox.needs.find((r) => r.key === 'post:n-box')!;
+    expect(row.kind).toBe('post');
+    if (row.kind !== 'post') return;
+    await store.answer(row.post, { actionId: 'approve' });
+    const answer = t.sent.find((s) => s.method === 'post:answer')!;
+    expect(answer.payload.sessionManagerId).toBe(BOX);
+
+    t.sent.length = 0;
+    await store.pollPreviews();
+    const previews = t.sent.filter((s) => s.method === 'process:preview');
+    expect(previews.find((s) => (s.payload.processIds as string[]).includes('p-box'))!.payload.sessionManagerId).toBe(BOX);
+    expect(previews.find((s) => (s.payload.processIds as string[]).includes('p-here'))!.payload.sessionManagerId).toBe('sm-local');
+    store.stop();
+  });
+
+  it('attributes a push stamped with the route id to that host, and ignores one from a host it does not show', async () => {
+    const t = twoHosts(host('online'));
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+
+    // The relay stamps `sessionId` with the route id; the daemon's own `sessionManagerId` rides beside it.
+    t.emit('process:activity', { processId: 'p-box-2', sessionId: BOX, sessionManagerId: 'sm-daemon-on-box', state: 'needs-input' });
+    t.emit('post:changed', { sessionId: BOX, post: askPost({ id: 'n-box-2', createdAt: new Date(NOW).toISOString(), updatedAt: new Date(NOW).toISOString() }) });
+    const rows = Object.fromEntries(store.inbox.needs.map((r) => [r.key, r]));
+    const term = rows['term:p-box-2'];
+    expect(term.kind !== 'post' && term.activity.hostKey).toBe('me@box:22');
+    const post = rows['post:n-box-2'];
+    expect(post.kind === 'post' && post.post.hostKey).toBe('me@box:22');
+
+    t.emit('process:activity', { processId: 'p-ghost', sessionId: 'host:me@gone:22', state: 'needs-input' });
+    expect(store.inbox.needs.some((r) => r.key === 'term:p-ghost')).toBe(false);
+    store.stop();
+  });
+
+  it('drops a host that goes offline, rows and all, and says to open BeagleTerm on the computer', async () => {
+    const t = twoHosts(host('online'));
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+    expect(store.inbox.needs.some((r) => r.key === 'post:n-box')).toBe(true);
+
+    t.emit('hosts:changed', { hosts: [host('offline', 'not-running')] });
+    const keys = store.inbox.needs.map((r) => r.key).sort();
+    expect(keys).toEqual(['post:n-here', 'term:p-here']);
+    expect(store.inbox.unreachable.map((h) => [h.hostKey, h.label])).toEqual([['me@box:22', 'box']]);
+    expect(store.inbox.unreachable[0].reason).toMatch(/Open BeagleTerm on your computer/);
+
+    // A frame that raced the drop is not a row.
+    t.emit('process:activity', { processId: 'p-late', sessionId: BOX, state: 'needs-input' });
+    expect(store.inbox.needs.some((r) => r.key === 'term:p-late')).toBe(false);
+
+    // Back online: listed again, the banner goes.
+    t.sent.length = 0;
+    t.emit('hosts:changed', { hosts: [host('online')] });
+    await settle();
+    await settle();
+    expect(t.sent.some((s) => s.method === 'post:list' && s.payload.sessionManagerId === BOX)).toBe(true);
+    expect(store.inbox.needs.some((r) => r.key === 'post:n-box')).toBe(true);
+    expect(store.inbox.unreachable).toEqual([]);
+    store.stop();
+  });
+
+  it('never lists a host that is offline from the start, and words each reason', async () => {
+    const t = twoHosts(host('offline', 'sign-in'));
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+    expect(t.sent.some((s) => s.payload.sessionManagerId === BOX)).toBe(false);
+    expect(store.inbox.unreachable[0].reason).toMatch(/sign in/);
+    store.stop();
+  });
+
+  it('forgets a host the web host stops watching', async () => {
+    const t = twoHosts(host('online'));
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+    t.emit('hosts:changed', { hosts: [] });
+    expect(store.inbox.needs.some((r) => r.key === 'post:n-box' || r.key === 'term:p-box')).toBe(false);
+    expect(store.inbox.unreachable).toEqual([]);
+    expect(store.remoteHosts).toEqual([]);
+    store.stop();
   });
 });

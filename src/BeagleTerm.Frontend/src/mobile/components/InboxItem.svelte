@@ -13,7 +13,7 @@
   import { answerSummary, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
   import type { Post } from '$lib/stores/post-model';
-  import { ago, postAsker, postHeadline, terminalName, type InboxRow } from '../inbox-model';
+  import { ago, LOCAL_HOST, postAsker, postHeadline, terminalName, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
 
   interface Props {
@@ -112,7 +112,7 @@
     <div class="meta">
       <span class="who">{postAsker(post)}</span>
       {#if post.projectName && post.projectName !== postAsker(post)}<span class="sep">·</span><span>{post.projectName}</span>{/if}
-      {#if post.hostKey !== 'local'}<span class="sep">·</span><span>{hostLabelOf(post.hostKey)}</span>{/if}
+      {#if post.hostKey !== LOCAL_HOST}<span class="sep">·</span><span class="host" data-testid="mobile-row-host">{hostLabelOf(post.hostKey)}</span>{/if}
       <span class="when">{when}</span>
     </div>
     <h3 class="headline">{postHeadline(post)}</h3>
@@ -174,6 +174,7 @@
     <div class="meta">
       <span class="who">{name}</span>
       {#if place}<span class="sep">·</span><span class="where">{place.desktop}</span>{/if}
+      {#if activity.hostKey !== LOCAL_HOST}<span class="sep">·</span><span class="host" data-testid="mobile-row-host">{hostLabelOf(activity.hostKey)}</span>{/if}
       <span class="when">{when}</span>
     </div>
     <h3 class="headline">{terminalWord}</h3>

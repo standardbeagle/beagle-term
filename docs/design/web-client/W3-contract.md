@@ -196,11 +196,49 @@ So a phone with no desktop window open sends `post:list {}` and gets this comput
 that daemon over its own local bridge, which it opens at start (the daemon is started if it is not running —
 the same bootstrap the desktop window uses).
 
-v1 covers **this computer's daemon**. Terminals and agents on WSL or SSH hosts are not reachable from a phone yet:
-reaching a remote daemon means a connect (and possibly a deploy), which is exactly what a device may not start.
 A `sessionManagerId` a phone learned from a push is harmless — one this backend did not register routes to the
 local daemon, which answers for what it holds and nothing else. A device never sees `sm:connected`: the web host
 connects no session manager for it, and another window's connects happen in that window's own backend.
+
+#### 3.3.1 Remote hosts (view-only, attach-only)
+
+The web host also shows the user's **WSL and SSH hosts** — the ones the computer already uses — without ever
+changing one. `RemoteHostWatch` (`src/BeagleTerm/App/RemoteAccess/`) reads them from recent connections and
+saved connection profiles (one per connection key, most recent first, at most 16; this computer and transports
+with no session server are skipped) and re-reads the list every 5 minutes.
+
+**Attach, never set up.** Before its router exists, the web host restricts its process's remote bridge managers to
+`RemoteConnectPolicy.AttachOnly` (a one-way latch, `WebHost.RestrictRemoteConnects`), and the watch refuses any
+manager that is not attach-only. The policy is the transport layer's (`RemoteConnectionBase`): an attach-only
+connect makes one read-only probe and attaches to a daemon that is **already running for this instance** — it
+never deploys, never starts or restarts a daemon, never takes the deploy lock, never asks a replace-server
+question, never removes a stale socket, and never prompts for a credential (an SSH key that wants a passphrase
+fails as a sign-in). A stopped WSL distro is not booted to look. A device naming a host in `desktop:list {host}`
+gets that host only if the watch already holds its bridge; otherwise the read fails, it never connects.
+
+**Route ids.** Each host is addressed by `host:<connection key>` (e.g. `host:me@box:22`, `host:Ubuntu`). A device
+sends the observe reads and respond answers of §3.1 with `sessionManagerId: "host:…"` and they go to that host's
+daemon; the same types, judged by the same scopes. The route id is never a session manager on the daemon, and a
+request that names no host still goes to this computer.
+
+| Ask | Returns |
+| --- | --- |
+| `hosts:list {}` (observe) | `{ hosts: [{ sessionManagerId, connectionKey, hostLabel, computerName, state, why }] }` |
+
+`state` is `connecting`, `online` or `offline`; `why` (offline only) is `not-running` (no daemon serving — open
+BeagleTerm on the computer and connect), `sign-in` (credentials need a prompt), `too-old` (the daemon predates
+remote windows) or `unreachable`. No address beyond the connection key and no credential is ever in it.
+
+**As the user's remote window.** Before declaring anything, the watch asks `server.capabilities` and requires the
+`window.remote` feature: an older daemon would take the relay for the user's LOCAL window, so it stays offline as
+`too-old`. Then the web host declares itself a remote window there (`window: true, remote: true`) and subscribes to
+surfaces, posts and projects, exactly as on this computer (§3.4); a remote window still cannot do what needs the
+computer. The secrets vault is never lent to a host the web host attaches to.
+
+**Reconnect.** A failed attach retries after 5 s, doubling to a 5-minute cap (`too-old` waits the cap). When an
+attached host's bridge goes, its route is retired and it is pushed as offline; the phone drops that host's rows
+and shows "open BeagleTerm on your computer to connect". Remote desktop places (which desktop shows a remote
+terminal) are not listed yet.
 
 ### 3.4 Current state on connect
 
@@ -234,6 +272,13 @@ Sent to every connected device socket (all devices share one router in v1; a pus
 | `project:changed` / `project:removed` | the project list changes |
 | `desktop:changed` | a desktop on this computer was renamed, added or closed (names and processes only) |
 | `config:trace` | the reply to `config:trace:subscribe` |
+| `hosts:changed` `{ hosts }` | a remote host came online, went offline, or the watched list changed (the whole list, as `hosts:list` answers it; §3.3.1) |
+
+**From a remote host** (§3.3.1): every push above that a remote host's daemon sends (`process:activity`,
+`post:*`, `notice:*`, `surface:*`, `project:*`) carries `sessionId: "host:<connection key>"`, the host's route id.
+Its own `sessionManagerId` (the daemon's id for the terminal's manager) may ride beside it; attribute a push by
+the route id, and route any request about it (an answer, a preview) with `sessionManagerId` set to that route id.
+A push naming a route id the device does not show as online is stale and is ignored.
 
 And on the socket itself: close `4403` when the device is revoked (from Settings, or by the sweep within 30 s of a
 revocation written elsewhere), `4401` when its session ends or expires, `1001` when the host stops.

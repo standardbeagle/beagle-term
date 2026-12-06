@@ -8,13 +8,28 @@
  * (respond scope): `post:answer` for a question or a surface the agent waits on, `post:action` / `post:read`
  * for a call to act. It never connects a session, attaches a terminal or touches a desktop.
  *
+ * Every host the web host is attached to is read the same way (W3-contract.md §3.3): this computer by naming
+ * no host, each remote WSL/SSH host by naming its route id (`hosts:list` / `hosts:changed`) as `sessionManagerId`.
+ * A push from a remote host carries that id as `sessionId`; its rows carry the host, and answers go back to it.
+ * A host that goes offline takes its rows with it and shows as a banner instead — the phone never connects one.
+ *
  * The daemon owns every answer; nothing here is persisted. A reload (or a phone that slept) re-lists.
  */
 import { flushSync } from 'svelte';
 import { parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
-import { buildMobileInbox, parseActivity, type InboxHost, type MobileInbox, type TerminalActivity } from './inbox-model';
+import { hostIdentity } from '$lib/stores/host-identity.svelte';
+import {
+  buildMobileInbox,
+  LOCAL_HOST,
+  parseActivity,
+  THIS_COMPUTER,
+  type InboxHost,
+  type MobileInbox,
+  type RowHost,
+  type TerminalActivity
+} from './inbox-model';
 
 export const PREVIEW_INTERVAL_MS = 3000;
 export const PREVIEW_LINES = 4;
@@ -31,6 +46,42 @@ export interface RowStatus {
 interface HostRecord {
   key: string;
   label: string | null;
+}
+
+/** A remote host as `hosts:list` / `hosts:changed` describe it (W3-contract.md §3.3). */
+export interface RemoteHost {
+  /** The route id requests about it name as `sessionManagerId` (`host:<connection key>`). */
+  sessionManagerId: string;
+  connectionKey: string;
+  hostLabel: string | null;
+  computerName: string | null;
+  state: 'connecting' | 'online' | 'offline';
+  why: string | null;
+}
+
+/** What the phone says about a host it cannot show, by the web host's word for why. */
+export const OFFLINE_WORDS: Record<string, string> = {
+  'not-running': 'is not running BeagleTerm right now. Open BeagleTerm on your computer to connect.',
+  'sign-in': 'needs you to sign in. Open BeagleTerm on your computer to connect.',
+  'too-old': 'runs an older BeagleTerm. Open BeagleTerm on your computer to update it.',
+  unreachable: 'cannot be reached right now. Open BeagleTerm on your computer to connect.'
+};
+
+function parseRemoteHosts(raw: unknown): RemoteHost[] {
+  const list = raw && typeof raw === 'object' ? (raw as { hosts?: unknown }).hosts : undefined;
+  if (!Array.isArray(list)) return [];
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  const out: RemoteHost[] = [];
+  for (const h of list) {
+    if (!h || typeof h !== 'object') continue;
+    const r = h as Record<string, unknown>;
+    const id = str(r.sessionManagerId);
+    const key = str(r.connectionKey);
+    if (!id || !key || key === LOCAL_HOST) continue;
+    const state = r.state === 'online' || r.state === 'offline' ? r.state : 'connecting';
+    out.push({ sessionManagerId: id, connectionKey: key, hostLabel: str(r.hostLabel), computerName: str(r.computerName), state, why: str(r.why) });
+  }
+  return out;
 }
 
 interface PostListReply {
@@ -71,7 +122,9 @@ interface Stamped {
   sessionManagerId?: string;
 }
 
-const LOCAL = 'local';
+const LOCAL = LOCAL_HOST;
+/** Every remote host's route id starts with this (`RemoteHostWatch.RoutePrefix`). */
+const ROUTE_PREFIX = 'host:';
 
 export interface MobileInboxOptions {
   now?: () => number;
@@ -98,10 +151,12 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   let places = $state<Record<string, TerminalPlace>>({});
   let placesTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /** Session manager id → the host it reaches, learned from `sm:connected` (absent: this computer). */
+  /** Route id → the remote host it reaches, from `hosts:list` / `hosts:changed` (absent: this computer). */
   const hosts = new Map<string, HostRecord>();
-  /** One routing id per host to list posts through; `null` is the backend's default host. */
+  /** One routing id per host to list through; `null` is this computer. A remote host is here while it is online. */
   const listVia = new Map<string, string | null>([[LOCAL, null]]);
+  /** Every remote host the web host watches, as it last said. */
+  let remote = $state<RemoteHost[]>([]);
 
   let unsubs: Array<() => void> = [];
   let timers: Array<ReturnType<typeof setInterval>> = [];
@@ -111,7 +166,28 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
 
   const hostKeyOf = (sessionManagerId: string | null | undefined): string =>
     (sessionManagerId && hosts.get(sessionManagerId)?.key) || LOCAL;
-  const stampOf = (p: Stamped): string | null => p.sessionManagerId ?? p.sessionId ?? null;
+  /** The id a frame is attributed by: a known remote host's route id first, else what it names. */
+  const stampOf = (p: Stamped): string | null => rowHostOf(p).via ?? p.sessionManagerId ?? p.sessionId ?? null;
+  /** A frame naming a remote route this page does not show (offline, forgotten, raced its drop): not a row. */
+  const fromHiddenHost = (p: Stamped): boolean =>
+    [p.sessionId, p.sessionManagerId].some((id) => typeof id === 'string' && id.startsWith(ROUTE_PREFIX) && !isListed(id));
+  const isListed = (routeId: string): boolean => {
+    const known = hosts.get(routeId);
+    return !!known && listVia.get(known.key) === routeId;
+  };
+  /**
+   * The host a frame came from. A remote host's pushes carry its route id as `sessionId` (and a daemon's own
+   * `sessionManagerId` beside it, which this page does not route by), so the route id is looked for in both.
+   */
+  function rowHostOf(p: Stamped): RowHost {
+    for (const id of [p.sessionId, p.sessionManagerId]) {
+      const known = id ? hosts.get(id) : undefined;
+      if (id && known) return { key: known.key, via: id };
+    }
+    return THIS_COMPUTER;
+  }
+  const rowHostVia = (routing: string | null): RowHost =>
+    routing && hosts.has(routing) ? { key: hosts.get(routing)!.key, via: routing } : THIS_COMPUTER;
 
   function put(raw: unknown, sessionManagerId: string | null): void {
     const p = parsePost(raw, hostKeyOf(sessionManagerId), sessionManagerId ?? '');
@@ -130,7 +206,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       flushSync();
       return false;
     }
-    const via = outcome.value.sessionManagerId ?? routing;
+    // A remote host is addressed by its route id, whatever its daemon calls itself in the reply.
+    const via = routing && hosts.has(routing) ? routing : (outcome.value.sessionManagerId ?? routing);
     const host = hostKeyOf(via);
     // The host's set, replaced: a post missing from a fresh listing is gone.
     const kept: Record<string, Post> = {};
@@ -189,24 +266,28 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
    * once rather than at its next change. A terminal the listing no longer has is gone. The surface and project
    * listings are asked for what they subscribe this backend to; their rows reach the inbox as posts.
    */
-  async function listActivity(): Promise<void> {
-    void transport.request('surface:list', {});
-    void transport.request('project:list', {});
+  async function listActivity(routing: string | null = null): Promise<void> {
+    const via = routing ? { sessionManagerId: routing } : {};
+    void transport.request('surface:list', via);
+    void transport.request('project:list', via);
+    const host = rowHostVia(routing);
     const asked = activity;
-    const outcome = await transport.request<ActivityListReply>('process:listActivity', {});
+    const outcome = await transport.request<ActivityListReply>('process:listActivity', via);
     if (stoppedStore || !outcome.ok) return;
     const at = clock();
     const listedRows: Record<string, TerminalActivity> = {};
     for (const raw of outcome.value.processes ?? []) {
       const id = raw && typeof raw === 'object' ? (raw as { processId?: unknown }).processId : undefined;
       if (typeof id !== 'string') continue;
-      const row = parseActivity(raw, at, activity[id]);
+      const row = parseActivity(raw, at, activity[id], host);
       if (row && row.state !== 'unknown') listedRows[id] = row;
     }
     const next: Record<string, TerminalActivity> = {};
     for (const [id, current] of Object.entries(activity)) {
+      // Another host's rows are not this listing's to replace.
+      if (current.hostKey !== host.key) next[id] = current;
       // A push that landed while the listing was out is newer than it; one from before the listing yields to it.
-      if (current !== asked[id]) next[id] = current;
+      else if (current !== asked[id]) next[id] = current;
     }
     for (const [id, row] of Object.entries(listedRows)) {
       if (id in next) continue;
@@ -227,7 +308,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
 
   async function refresh(): Promise<void> {
     void listDesktops();
-    void listActivity();
+    void listRemoteHosts();
+    for (const routing of listVia.values()) void listActivity(routing);
     if (retry) {
       clearTimeout(retry);
       retry = null;
@@ -236,17 +318,79 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     if (!stoppedStore && !results.some(Boolean)) retry = setTimeout(() => void refresh(), LIST_RETRY_MS);
   }
 
+  /** `hosts:list`: the remote hosts the web host watches. A backend without them (the dev server) answers nothing. */
+  async function listRemoteHosts(): Promise<void> {
+    const outcome = await transport.request<{ hosts?: unknown[] }>('hosts:list', {});
+    if (stoppedStore || !outcome.ok) return;
+    applyRemoteHosts(parseRemoteHosts(outcome.value));
+  }
+
+  /** Everything a host came online with: its posts, its terminals, its surfaces and projects (each subscribes). */
+  function listRemote(routing: string): void {
+    void listHost(routing);
+    void listActivity(routing);
+  }
+
+  /** A host that is not online any more: what it last said is not shown as if it were current. */
+  function dropHost(key: string): void {
+    const keptPosts: Record<string, Post> = {};
+    for (const [id, p] of Object.entries(posts)) if (p.hostKey !== key) keptPosts[id] = p;
+    const keptActivity: Record<string, TerminalActivity> = {};
+    for (const [id, a] of Object.entries(activity)) if (a.hostKey !== key) keptActivity[id] = a;
+    const keptPreviews: Record<string, string[]> = {};
+    for (const [id, lines] of Object.entries(previews)) if (id in keptActivity) keptPreviews[id] = lines;
+    posts = keptPosts;
+    activity = keptActivity;
+    previews = keptPreviews;
+  }
+
+  /**
+   * The web host's whole list, as `hosts:list` answers and `hosts:changed` pushes it. A host that came online is
+   * listed through its route id; one that went offline is dropped and shown as a banner; one no longer watched
+   * is forgotten.
+   */
+  function applyRemoteHosts(next: RemoteHost[]): void {
+    const was = new Map(remote.map((h) => [h.sessionManagerId, h] as const));
+    const now = new Set(next.map((h) => h.sessionManagerId));
+    for (const [id, h] of was) {
+      if (now.has(id)) continue;
+      hosts.delete(id);
+      listVia.delete(h.connectionKey);
+      dropHost(h.connectionKey);
+    }
+    const toList: string[] = [];
+    for (const h of next) {
+      hosts.set(h.sessionManagerId, { key: h.connectionKey, label: h.hostLabel });
+      if (h.computerName) hostIdentity.learn(h.connectionKey, h.computerName);
+      const online = h.state === 'online';
+      const listedNow = listVia.get(h.connectionKey) === h.sessionManagerId;
+      if (online && !listedNow) {
+        listVia.set(h.connectionKey, h.sessionManagerId);
+        toList.push(h.sessionManagerId);
+      } else if (!online && listedNow) {
+        listVia.delete(h.connectionKey);
+        dropHost(h.connectionKey);
+      }
+    }
+    remote = next;
+    flushSync();
+    for (const id of toList) listRemote(id);
+  }
+
   function onActivity(raw: unknown): void {
     const id = raw && typeof raw === 'object' ? (raw as { processId?: unknown }).processId : undefined;
     if (typeof id !== 'string') return;
-    const next = parseActivity(raw, clock(), activity[id]);
+    if (fromHiddenHost(raw as Stamped)) return;
+    const host = rowHostOf(raw as Stamped);
+    const next = parseActivity(raw, clock(), activity[id], host);
     if (!next || (next.state === 'unknown' && !next.outcome)) {
       forgetProcess(id);
       return;
     }
     activity = { ...activity, [id]: next };
     flushSync();
-    if (!(id in places)) placeSoon(id);
+    // Desktops are this computer's (a remote host's places are not listed yet), so only a local terminal asks.
+    if (host.via === null && !(id in places)) placeSoon(id);
     if (next.state === 'needs-input') void pollPreviews();
   }
 
@@ -264,7 +408,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     const bySm = new Map<string, string[]>();
     for (const a of Object.values(activity)) {
       if (a.state !== 'needs-input' && a.outcome?.kind !== 'asked') continue;
-      const sm = a.sessionManagerId ?? '';
+      // Asked of the host it runs on: a remote host's route id, else this computer's session manager.
+      const sm = a.via ?? a.sessionManagerId ?? '';
       bySm.set(sm, [...(bySm.get(sm) ?? []), a.processId]);
     }
     return bySm;
@@ -344,6 +489,16 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   /** Projected on read; a component holds it in a `$derived`, which caches it between changes. */
   function project(): MobileInbox {
     const hostList: InboxHost[] = [];
+    for (const h of remote) {
+      if (h.state !== 'offline') continue;
+      hostList.push({
+        sessionManagerId: h.sessionManagerId,
+        hostKey: h.connectionKey,
+        label: h.hostLabel,
+        reachable: false,
+        reason: OFFLINE_WORDS[h.why ?? 'unreachable'] ?? OFFLINE_WORDS.unreachable
+      });
+    }
     for (const [routing, reason] of Object.entries(stopped)) {
       hostList.push({ sessionManagerId: routing, hostKey: hosts.get(routing)?.key ?? null, label: hosts.get(routing)?.label ?? null, reachable: false, reason });
     }
@@ -370,6 +525,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     get now(): number {
       return now;
+    },
+    /** The remote hosts the web host watches, and whether each is online. */
+    get remoteHosts(): readonly RemoteHost[] {
+      return remote;
     },
     /** Where a terminal is shown, when a desktop shows it. */
     place(processId: string): TerminalPlace | undefined {
@@ -406,6 +565,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       link = transport.linkStatus();
       unsubs = [
         transport.on<Stamped & { post?: unknown; notice?: unknown }>('post:changed', (p) => {
+          if (fromHiddenHost(p)) return;
           put(p.post ?? p.notice, stampOf(p));
           flushSync();
         }),
@@ -422,21 +582,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         transport.on<{ processId?: string }>('process:exited', (p) => {
           if (p.processId) forgetProcess(p.processId);
         }),
-        // A host the backend connected (any window's doing): learn its name, and list it if it is new.
-        transport.on<{ sessionManagerId?: string; connectionKey?: string | null; hostLabel?: string | null }>('sm:connected', (p) => {
-          if (!p.sessionManagerId) return;
-          const key = p.connectionKey || LOCAL;
-          hosts.set(p.sessionManagerId, { key, label: p.hostLabel ?? null });
-          if (p.sessionManagerId in stopped) {
-            const { [p.sessionManagerId]: _back, ...rest } = stopped;
-            stopped = rest;
-          }
-          if (!listVia.has(key) || (key === LOCAL && !listed)) {
-            listVia.set(key, p.sessionManagerId);
-            void listHost(p.sessionManagerId);
-          }
-          flushSync();
-        }),
+        // The remote hosts the web host watches (W3-contract.md §3.3): online ones are listed, offline ones dropped.
+        transport.on<{ hosts?: unknown[] }>('hosts:changed', (p) => applyRemoteHosts(parseRemoteHosts(p))),
         transport.on<Stamped & { reason?: string }>('sm:daemon-stopped', (p) => {
           const routing = stampOf(p);
           if (!routing) return;

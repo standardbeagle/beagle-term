@@ -138,6 +138,29 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// </summary>
     public Utilities.IServerReplacementConfirmer? ReplacementConfirmer { get; set; }
 
+    private int _attachOnly;
+
+    /// <summary>
+    /// What every connection this manager builds may do to its host (<see cref="RemoteConnectPolicy"/>).
+    /// <see cref="RemoteConnectPolicy.Full"/> until <see cref="RestrictToAttachOnly"/>, which cannot be undone:
+    /// a process that is only ever to attach (the web host) says so once, at start, and nothing later in it can
+    /// widen that by accident. Every connect path — the first connect, a reconnect attempt, a join — builds its
+    /// connection through here, so there is no path that deploys behind it.
+    /// </summary>
+    public RemoteConnectPolicy ConnectPolicy =>
+        Volatile.Read(ref _attachOnly) == 1 ? RemoteConnectPolicy.AttachOnly : RemoteConnectPolicy.Full;
+
+    /// <summary>Makes this manager attach-only for the rest of its life (<see cref="ConnectPolicy"/>).</summary>
+    public void RestrictToAttachOnly() => Interlocked.Exchange(ref _attachOnly, 1);
+
+    /// <summary>A new connection for <paramref name="key"/>, carrying this manager's <see cref="ConnectPolicy"/>.</summary>
+    private TConn NewConnection(string key, TConfig config)
+    {
+        var connection = CreateConnection(key, config);
+        connection.ConnectPolicy = ConnectPolicy;
+        return connection;
+    }
+
     /// <summary>The confirmer a new connection is given: the assigned one, else refuse.</summary>
     protected Utilities.IServerReplacementConfirmer EffectiveReplacementConfirmer
         => ReplacementConfirmer ?? Utilities.RefuseServerReplacement.Instance;
@@ -228,7 +251,8 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
 
     private bool StartReplace(string connectionKey, TConn attached, ServerReplaceMode mode)
     {
-        if (IsDisposed) return false;
+        // Replacing a server is the user's act at the computer; an attach-only manager never does it.
+        if (IsDisposed || ConnectPolicy == RemoteConnectPolicy.AttachOnly) return false;
         var config = GetConfig(attached);
         void Log(string m) => Console.Error.WriteLine($"[{LogPrefix}] {connectionKey}: {m}");
 
@@ -991,7 +1015,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 existing.Dispose();
             }
 
-            var connection = CreateConnection(key, config);
+            var connection = NewConnection(key, config);
             ApplyReplaceApproval(key, connection);
             var published = false;
 
@@ -1101,7 +1125,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         Func<TConn, ConnectDeadline, CancellationToken, Task<TConn?>> attempt,
         CancellationToken ct)
     {
-        var connection = CreateConnection(key, config);
+        var connection = NewConnection(key, config);
         ApplyReplaceApproval(key, connection);
         TConn? published = null;
 
@@ -1251,6 +1275,9 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             throw new ArgumentException(
                 $"Expected {typeof(TConfig).Name}, got {config.GetType().Name}");
         if (IsDisposed) throw new ObjectDisposedException(GetType().Name);
+
+        if (ConnectPolicy == RemoteConnectPolicy.AttachOnly)
+            throw new InvalidOperationException("An attach-only connection manager does not replace connections");
 
         var key = BuildKey(typed);
         var owed = CancelReconnectLoop(key, LoopCancel.Superseded);
