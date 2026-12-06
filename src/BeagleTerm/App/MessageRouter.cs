@@ -377,7 +377,7 @@ public sealed class MessageRouter : IDisposable
 
             new ConfigHandler(_dispatcher.Sender),
 
-            _updateHandler = new UpdateHandler(_dispatcher.Sender, AppUpdates.Service),
+            _updateHandler = _options.AppUpdates ? new UpdateHandler(_dispatcher.Sender, AppUpdates.Service) : null,
 
             new PerfMessageHandler(_dispatcher.Sender, CollectionCounts),
 
