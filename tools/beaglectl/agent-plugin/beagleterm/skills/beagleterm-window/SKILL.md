@@ -40,6 +40,20 @@ they saved or closed it, 1 when the file changed underneath or the request ended
 is not available it runs `$PROGRAM_EDIT_EDITOR`, else `vi`, in the terminal. Without `--wait`,
 `beaglectl edit FILE` only offers the file to look at.
 
+If the file changes on disk while the user edits it, saving shows them the conflict and they choose:
+overwrite it with theirs, reload it, or cancel the edit and keep their draft in the editor. A cancel
+is the `conflict` outcome (exit 1 from `--wait`): read the file again before you use it. An open
+editor stays bound to its round across a window reload.
+
+### Show the user a diff
+
+    beaglectl edit --git HEAD src/app.ts            # the file at a revision -> the file now
+    beaglectl edit --against plan.old.md plan.md    # another file -> the file
+
+An offer, like `beaglectl edit FILE`: it returns at once, and the user opens the diff from the offer
+on your terminal. Both sides are read on this host only when they open it. `--git` takes one
+revision name (`HEAD~2`, `main`, a hash) and needs `git` on this host.
+
 ## Viewers
 
     beaglectl viewer open docs/diagram.png

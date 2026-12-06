@@ -321,4 +321,38 @@ func TestEdit_WaitRequestsThenWaitsAndFallsBack(t *testing.T) {
 	}
 }
 
+func TestEdit_DiffOffersAgainstAPathOrARevision(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "plan.md")
+	other := filepath.Join(dir, "plan.old.md")
+	f := newFakePQ(t, func(string, map[string]any) (any, map[string]any) {
+		return map[string]any{"id": "e_abcdefghijklmnop"}, nil
+	})
+	noFallback := func(func(string) string, []string) int { t.Fatal("a diff never falls back"); return 0 }
+	var out, errOut bytes.Buffer
+	if code := runEdit([]string{"--against", other, file}, f.env("tok"), &out, &errOut, noFallback); code != 0 {
+		t.Fatalf("code %d: %s", code, errOut.String())
+	}
+	p := f.last("edit.open")
+	if p["path"] != file || p["view"] != "diff" || p["against"].(map[string]any)["path"] != other {
+		t.Fatalf("against path: %v", p)
+	}
+	if code := runEdit([]string{file, "--git=HEAD~1"}, f.env("tok"), &out, &errOut, noFallback); code != 0 {
+		t.Fatalf("code %d: %s", code, errOut.String())
+	}
+	if p := f.last("edit.open"); p["against"].(map[string]any)["git"] != "HEAD~1" {
+		t.Fatalf("against git: %v", p)
+	}
+	for _, bad := range [][]string{
+		{"--wait", "--git", "HEAD", file}, {"--git", "HEAD", "--against", other, file}, {"--git", "HEAD", file, other},
+	} {
+		if code := runEdit(bad, f.env("tok"), &out, &errOut, noFallback); code != 64 {
+			t.Fatalf("%v: code %d", bad, code)
+		}
+	}
+	if code := runEdit([]string{"--git", "HEAD", file}, func(string) string { return "" }, &out, &errOut, noFallback); code != 69 {
+		t.Fatalf("no protocol: code %d", code)
+	}
+}
+
 var _ = time.Second

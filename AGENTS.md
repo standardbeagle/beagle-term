@@ -407,7 +407,13 @@ the window through `post:answer` (`answers` / `edit`), its protocol state read o
 one mapping. `ProgramQuestionService` owns only the protocol: token, strict wire (`QuestionRound`), round ids,
 key-replace per owner, binding (connection / process with start time), expiry, waits and limits. There is no answer
 method on the wire, and the recommendation is never preselected. Clients: `program-ask` / `beaglectl ask`,
-`beaglectl notice post` for a plain question, and `beaglectl edit --wait` (an `$EDITOR`).
+`beaglectl notice post` and the MCP `notice_post` / `notice_wait` for a plain question (same fallback to a notice),
+`beaglectl edit --wait` (an `$EDITOR`), and `beaglectl edit --against PATH | --git REV` (a diff offer: `EditDiff`
+reads both sides only when the window asks, through `post.roundDiff`, the other path through the same checked open
+and a revision with `git show` under hook/fsmonitor/optional-lock switches that change nothing). The window's editor
+reports `conflict` when the user ends a round from a save conflict (`FileEditor` `onEndRound`), and the editor's link
+to its round (`edit-rounds`) rides in the editor attachment's `payload.round`, so a reload reopens the editor still
+answering the round instead of leaving it open with nobody to close it.
 
 **Agent skills have one source: `tools/beaglectl/agent-plugin/`** — a Claude Code marketplace
 holding the `beagleterm` plugin (skills + `beaglectl mcp`). `beaglectl` embeds it (`skill`, `plugin

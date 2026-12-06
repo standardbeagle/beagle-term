@@ -71,6 +71,21 @@ describe('editor owner binding', () => {
     expect(overlay.editorContent).toBe('old draft');
   });
 
+  it('records the Program Edit round the editor answers with its row, so a reload reopens it bound', async () => {
+    const { editRounds } = await import('./edit-rounds.svelte');
+    editRounds.reset();
+    editRounds.restore('a', '/round.md', { postId: 'post-9', hostKey: 'local', roundId: 'e_x', path: '/round.md', saved: true });
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('a');
+    manager.openEditor(overlay, '/round.md', { ownerProcessId: 'pa' });
+    expect(send.mock.lastCall?.[1]).toMatchObject({
+      kind: 'editor', payload: { path: '/round.md', round: { postId: 'post-9', hostKey: 'local', roundId: 'e_x', saved: true } }
+    });
+    manager.openEditor(overlay, '/plain.md', { ownerProcessId: 'pa' });
+    expect((send.mock.lastCall?.[1] as { payload: Record<string, unknown> }).payload.round).toBeUndefined();
+    editRounds.reset();
+  });
+
   it('does not carry a buffer to the same path on a different host', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('a');

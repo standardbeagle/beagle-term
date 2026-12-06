@@ -316,6 +316,11 @@ export interface PendingOverlayRestore {
    * for a record written before identities were kept: such a draft restores unverified.
    */
   identity?: EditorFileIdentity;
+  /**
+   * The Program Edit round the editor was answering (`payload.round`, edit-rounds' link), passed through unread:
+   * the editor answers it again after the reload.
+   */
+  round?: unknown;
 }
 
 /**
