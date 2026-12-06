@@ -78,4 +78,139 @@ public sealed class ShutdownNegotiationTests
         var d = new Daemon(Ok("""{"pending":true,"remainingMs":30000}"""), Err());
         Assert.True(await Run(d, new FakeTimeProvider()));
     }
+
+    // ---- replace when idle -------------------------------------------------------------------------------
+
+    /// <summary>A daemon that answers by method, each method's answers in turn (the last repeats).</summary>
+    private sealed class ByMethod(Dictionary<string, JsonRpcResponse[]> answers)
+    {
+        public readonly List<(string Method, string Args)> Calls = [];
+        private readonly Dictionary<string, int> _next = [];
+        public Task<JsonRpcResponse> Send(string method, object? args, CancellationToken ct)
+        {
+            Calls.Add((method, args is null ? "" : JsonSerializer.Serialize(args)));
+            if (!answers.TryGetValue(method, out var list)) return Task.FromResult(Err());
+            var i = _next.GetValueOrDefault(method);
+            _next[method] = i + 1;
+            return Task.FromResult(list[Math.Min(i, list.Length - 1)]);
+        }
+    }
+
+    private static async Task<T> Drive<T>(Task<T> task, FakeTimeProvider time, int steps = 400)
+    {
+        for (var i = 0; i < steps && !task.IsCompleted; i++)
+        {
+            time.Advance(TimeSpan.FromSeconds(1));
+            await Task.Yield();
+        }
+        return await task.WaitAsync(TestTimeouts.Hang);
+    }
+
+    private const string Preview = """{"total":2,"working":1,"needsInput":0,"idle":1,"terminals":[]}""";
+
+    [Fact]
+    public async Task WhenIdle_AsksTheDaemonForAnUntilIdlePlan_AndWaitsPastAnyGrace_UntilItProceeds()
+    {
+        var pending = Ok("""{"pending":true,"plan":{"untilIdle":true,"action":"replace"}}""");
+        var statuses = Enumerable.Repeat(pending, 300).Append(Ok("""{"pending":false,"proceeding":true,"plan":{"state":"proceeding"}}""")).ToArray();
+        var d = new ByMethod(new()
+        {
+            ["server.shutdownPreview"] = [Ok(Preview)],
+            ["server.announceShutdown"] = [Ok("""{"pending":true,"untilIdle":true}""")],
+            ["server.shutdownStatus"] = statuses,
+        });
+        var time = new FakeTimeProvider();
+        var outcome = await Drive(ShutdownNegotiation.WaitUntilIdleAsync(d.Send, "newer build", TimeSpan.FromSeconds(1), null, CancellationToken.None, time), time, 1000);
+
+        Assert.Equal(ShutdownNegotiation.IdleWaitOutcome.Replace, outcome);
+        var announce = d.Calls.Single(c => c.Method == "server.announceShutdown");
+        Assert.Contains("\"untilIdle\":true", announce.Args);
+        Assert.Contains("\"action\":\"replace\"", announce.Args);
+        // Five minutes of polls — ten times the 30s grace — and it was never treated as a go-ahead.
+        Assert.True(d.Calls.Count(c => c.Method == "server.shutdownStatus") > 300);
+    }
+
+    [Fact]
+    public async Task WhenIdle_ACancelledPlan_KeepsTheOldServer()
+    {
+        var d = new ByMethod(new()
+        {
+            ["server.shutdownPreview"] = [Ok(Preview)],
+            ["server.announceShutdown"] = [Ok("""{"pending":true,"untilIdle":true}""")],
+            ["server.shutdownStatus"] = [Ok("""{"pending":true,"plan":{"untilIdle":true}}"""), Ok("""{"pending":false,"proceeding":false}""")],
+        });
+        var time = new FakeTimeProvider();
+        Assert.Equal(ShutdownNegotiation.IdleWaitOutcome.Keep,
+            await Drive(ShutdownNegotiation.WaitUntilIdleAsync(d.Send, "r", TimeSpan.FromSeconds(1), null, CancellationToken.None, time), time));
+    }
+
+    [Fact]
+    public async Task WhenIdle_ADaemonThatStopsAnswering_IsNeverAGoAhead()
+    {
+        var d = new ByMethod(new()
+        {
+            ["server.shutdownPreview"] = [Ok(Preview)],
+            ["server.announceShutdown"] = [Ok("""{"pending":true,"untilIdle":true}""")],
+            ["server.shutdownStatus"] = [Ok("""{"pending":true,"plan":{"untilIdle":true}}"""), Err()],
+        });
+        var time = new FakeTimeProvider();
+        Assert.Equal(ShutdownNegotiation.IdleWaitOutcome.Abandoned,
+            await Drive(ShutdownNegotiation.WaitUntilIdleAsync(d.Send, "r", TimeSpan.FromSeconds(1), null, CancellationToken.None, time), time));
+    }
+
+    [Fact]
+    public async Task WhenIdle_AnOlderDaemon_IsNeverAnnouncedTo_AndIsWatchedFromHere_UntilNothingIsBusy()
+    {
+        // A daemon without the preview predates untilIdle: an announce would be a plain 30s replace.
+        var d = new ByMethod(new()
+        {
+            ["process.listActivity"] =
+            [
+                Ok("""{"processes":[{"processId":"a","name":"claude","state":"working"},{"processId":"b","name":"bash","state":"idle"}]}"""),
+                Ok("""{"processes":[{"processId":"a","name":"claude","state":"needs-input"}]}"""),
+                Ok("""{"processes":[{"processId":"a","name":"claude","state":"idle"},{"processId":"f","name":"feed","state":"working","readonly":true}]}"""),
+            ],
+        });
+        var time = new FakeTimeProvider();
+        var outcome = await Drive(ShutdownNegotiation.WaitUntilIdleAsync(d.Send, "r", TimeSpan.FromSeconds(1), null, CancellationToken.None, time), time);
+
+        Assert.Equal(ShutdownNegotiation.IdleWaitOutcome.Replace, outcome);
+        Assert.DoesNotContain(d.Calls, c => c.Method == "server.announceShutdown");
+        Assert.Equal(3, d.Calls.Count(c => c.Method == "process.listActivity"));
+    }
+
+    [Fact]
+    public async Task Resume_PicksUpOnlyAnUntilIdleReplace_AndNeverStartsOne()
+    {
+        var none = new ByMethod(new() { ["server.shutdownStatus"] = [Ok("""{"pending":false,"proceeding":false}""")] });
+        Assert.Null(await ShutdownNegotiation.ResumeUntilIdleAsync(none.Send, TimeSpan.FromSeconds(1), null, CancellationToken.None));
+
+        var grace = new ByMethod(new() { ["server.shutdownStatus"] = [Ok("""{"pending":true,"plan":{"action":"replace","untilIdle":false}}""")] });
+        Assert.Null(await ShutdownNegotiation.ResumeUntilIdleAsync(grace.Send, TimeSpan.FromSeconds(1), null, CancellationToken.None));
+
+        var held = new ByMethod(new()
+        {
+            ["server.shutdownStatus"] =
+            [
+                Ok("""{"pending":true,"plan":{"action":"replace","untilIdle":true}}"""),
+                Ok("""{"pending":false,"proceeding":true,"plan":{"action":"replace","untilIdle":true,"state":"proceeding"}}"""),
+            ],
+        });
+        var time = new FakeTimeProvider();
+        Assert.Equal(ShutdownNegotiation.IdleWaitOutcome.Replace,
+            await Drive(ShutdownNegotiation.ResumeUntilIdleAsync(held.Send, TimeSpan.FromSeconds(1), null, CancellationToken.None, time), time));
+        Assert.DoesNotContain(held.Calls, c => c.Method == "server.announceShutdown");
+    }
+
+    [Fact]
+    public void LegacyPreview_CountsLikeTheDaemon_AndSkipsReadOnlyFeeds()
+    {
+        var p = LegacyPreview.FromActivity(JsonDocument.Parse(
+            """{"processes":[{"processId":"a","name":"claude","state":"working"},{"processId":"b","state":"needs-input"},{"processId":"c","name":"bash","state":"idle"},{"processId":"f","state":"working","readonly":true}]}""").RootElement);
+        Assert.Equal((3, 1, 1, 1), (p.Total, p.Working, p.NeedsInput, p.Idle));
+        Assert.True(p.Busy);
+        var wire = JsonSerializer.Serialize(p.Wire());
+        Assert.Contains("\"legacy\":true", wire);
+        Assert.Contains("\"name\":\"b\"", wire);
+    }
 }

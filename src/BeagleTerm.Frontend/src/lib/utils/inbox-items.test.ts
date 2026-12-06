@@ -406,6 +406,23 @@ describe('the state table', () => {
     expect(rows[0].act).toEqual({ act: 'replace-all', hostKeys: ['u@ab:22', 'u@buildhost2:22'] });
   });
 
+  it('lists a replace waiting for idle with what keeps it, and Keep older server — not as an older server to replace', () => {
+    const lists = buildInbox(sources({
+      hosts: [
+        { key: 'u@hub:22', label: 'hub', cell: host('connected', { olderServer: true }), inUse: true },
+        { key: 'u@ab:22', label: 'ab', cell: host('connected', { olderServer: true }), inUse: true }
+      ],
+      pendingReplaces: [{ hostKey: 'u@hub:22', working: 2, needsInput: 1 }]
+    }));
+    const waiting = lists.review.find((e) => e.key === 'notice:replace-when-idle:u@hub:22')!;
+    expect(waiting.title).toBe('hub replaces its server when idle');
+    expect(waiting.phrases).toEqual(['waiting on 2 working, 1 waiting for you']);
+    expect(waiting.act).toEqual({ act: 'keep-older', hostKey: 'u@hub:22' });
+    // The other host is still offered on its own; the waiting one is not offered twice.
+    const older = lists.review.filter((e) => e.key.startsWith('notice:older'));
+    expect(older.map((e) => e.act)).toEqual([{ act: 'replace-now', hostKey: 'u@ab:22' }]);
+  });
+
   it('names a single older server once: the title is the host, the meta line does not repeat it', () => {
     const lists = buildInbox(sources({
       hosts: [{ key: 'k', label: '100.64.0.10', cell: host('connected', { olderServer: true }), inUse: true }]

@@ -17,8 +17,8 @@ import {
 } from '$lib/utils/connection-stages';
 import { connectionKeyFromUri, managerConnectionKey } from '$lib/utils/connection';
 import {
-  isInFlight, onOlderServerAgain, onReplaceReply, onReplaceState, onReplaceTimeout, startReplace,
-  REPLACE_ANSWER_CAP_MS, type ReplaceItem
+  isInFlight, onOlderServerAgain, onReplaceReply, onReplaceStarted, onReplaceState, onReplaceTimeout, parseReplacePreview,
+  startReplace, REPLACE_ANSWER_CAP_MS, type ReplaceItem, type ReplacePreview, type ReplaceWhen
 } from '$lib/utils/server-replacement';
 
 export type ConnectionStateName =
@@ -304,39 +304,79 @@ function createConnectionStore() {
     olderServers = next;
   }
 
-  /**
-   * "Replace it now": the backend reconnects the key as a replacement with the version question
-   * approved for that one connect (the click is the approval). Ends the sessions the old daemon
-   * holds. The outcome arrives as ordinary connection state.
-   */
-  function replaceOlderServer(connectionKey: string): void {
-    if (!connectionKey) return;
-    // Asked for: what the replace ends restarts on its own, without a toast for each part of it.
-    interruptions.expectReplacement([connectionKey]);
-    forgetOlderServer(connectionKey);
-    setReplacement(connectionKey, startReplace(connectionKey, Date.now()));
+  /** The answer cap for a replace that is in flight: one that never reports is shown as failed, with Retry. */
+  function armReplaceCap(connectionKey: string): void {
     const prior = replaceTimers.get(connectionKey);
     if (prior) clearTimeout(prior);
     replaceTimers.set(connectionKey, setTimeout(() => {
       replaceTimers.delete(connectionKey);
       updateReplacement(connectionKey, onReplaceTimeout);
     }, REPLACE_ANSWER_CAP_MS));
+  }
+
+  /**
+   * Replace a host's older server. `when` is the user's choice and the daemon's to carry out: `idle` (the default) —
+   * the daemon replaces it once no terminal on it is working or waiting for input, however long that takes; `now` —
+   * the daemon warns every terminal and proceeds after its grace. The click is the approval of the version question
+   * for that one connect. The outcome arrives as ordinary connection state.
+   */
+  function replaceOlderServer(connectionKey: string, when: ReplaceWhen = 'idle'): void {
+    if (!connectionKey) return;
+    // Asked for: what the replace ends restarts on its own, without a toast for each part of it. A waiting replace
+    // is expected only once it starts (`connection:replaceStarted`) — it may be hours away.
+    if (when === 'now') interruptions.expectReplacement([connectionKey]);
+    forgetOlderServer(connectionKey);
+    setReplacement(connectionKey, startReplace(connectionKey, Date.now(), when));
+    if (when === 'now') armReplaceCap(connectionKey);
     flushSync();
-    void tryRequest<{ started?: boolean }>('connection:replaceServer', { connectionKey }).then((r) => {
+    void tryRequest<{ started?: boolean }>('connection:replaceServer', { connectionKey, when }).then((r) => {
       updateReplacement(connectionKey, (item) =>
         onReplaceReply(item, r.ok ? { ok: true, started: r.value?.started !== false } : { ok: false, error: r.error.message }));
     });
   }
 
   /**
-   * Replace all: THE way several hosts' older servers are replaced — the Inbox's Replace all and
-   * the header's button both end here, and each host goes through {@link replaceOlderServer}.
+   * Replace all: THE way several hosts' older servers are replaced — the choice dialog's buttons end here, each host
+   * with its own `when` (the same choice, except that a host with nothing running is replaced at once).
    */
-  function replaceOlderServers(connectionKeys: readonly string[]): void {
-    const keys = [...new Set(connectionKeys.filter(Boolean))];
-    if (keys.length === 0) return;
-    interruptions.expectReplacement(keys);
-    for (const key of keys) replaceOlderServer(key);
+  function replaceOlderServers(plans: readonly ({ key: string; when: ReplaceWhen } | string)[]): void {
+    const seen = new Set<string>();
+    for (const p of plans) {
+      const { key, when } = typeof p === 'string' ? { key: p, when: 'idle' as ReplaceWhen } : p;
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      replaceOlderServer(key, when);
+    }
+  }
+
+  /**
+   * The connect-time question was answered with a replace (`when-idle` / `after-warning`): the backend attaches first
+   * and starts the replace itself, so this only shows it — no request is sent.
+   */
+  function noteReplaceChosen(connectionKey: string, when: ReplaceWhen): void {
+    if (!connectionKey) return;
+    if (when === 'now') interruptions.expectReplacement([connectionKey]);
+    setReplacement(connectionKey, startReplace(connectionKey, Date.now(), when));
+    if (when === 'now') armReplaceCap(connectionKey);
+    flushSync();
+  }
+
+  /** "Keep older server" on a replace that waits for idle: the daemon's plan is cancelled and the host is offered again. */
+  function cancelPendingReplace(connectionKey: string): void {
+    if (!connectionKey) return;
+    if (replacements.get(connectionKey)?.phase === 'waiting') {
+      setReplacement(connectionKey, null);
+      flushSync();
+    }
+    void tryRequest('connection:cancelReplace', { connectionKey });
+  }
+
+  /** What replacing a host's server would stop, from its daemon. Null when it could not be asked. */
+  async function previewReplace(connectionKey: string): Promise<{ preview: ReplacePreview | null; error?: string }> {
+    const r = await tryRequest<Record<string, unknown>>('connection:replacePreview', { connectionKey }, { timeoutMs: 15_000 });
+    if (!r.ok) return { preview: null, error: r.error.message };
+    const preview = parseReplacePreview(r.value);
+    return preview ? { preview } : { preview: null, error: 'The host did not say what is running there.' };
   }
 
   function setReplacement(key: string, item: ReplaceItem | null): void {
@@ -522,9 +562,22 @@ function createConnectionStore() {
         });
         // Mutate, then flush (see .claude/rules/flush-sync: the wrapped form never runs under vitest).
         olderServers = next;
-        // A host being replaced that comes back on the older server: the upgrade failed there.
+        // A host being replaced that comes back on the older server: the upgrade failed there (or, for a replace that
+        // was waiting for idle, the user kept the older server).
         const replacing = replacements.get(key);
         if (replacing) setReplacement(key, onOlderServerAgain(replacing, payload.detail));
+        flushSync();
+      }),
+      // A waiting replace got the daemon's go-ahead: it is in flight now, with the answer cap.
+      on<{ connectionKey?: string }>('connection:replaceStarted', (payload) => {
+        const key = payload?.connectionKey;
+        if (!key) return;
+        forgetOlderServer(key);
+        const item = replacements.get(key);
+        if (item?.phase !== 'waiting') return;
+        interruptions.expectReplacement([key]);
+        setReplacement(key, onReplaceStarted(item, Date.now()));
+        armReplaceCap(key);
         flushSync();
       })
     );
@@ -609,6 +662,9 @@ function createConnectionStore() {
     getOlderServer,
     replaceOlderServer,
     replaceOlderServers,
+    noteReplaceChosen,
+    cancelPendingReplace,
+    previewReplace,
     dismissOlderServer,
     dismissReplaceFailure,
     /** Every host this page knows is on an older server, by key. */

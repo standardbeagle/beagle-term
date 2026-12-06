@@ -197,7 +197,7 @@ internal static class DispatchOrdering
         Add(Unordered, "health", "auth", "server.shutdown", SessionServer.ClientSupersedeMethod, ServerCapabilities.Method);
         // A pending shutdown is one state: starting, joining and ending it keep the order they were sent in.
         Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel);
-        Add(Unordered, Shutdown.ShutdownRpcHandler.Status);
+        Add(Unordered, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod);
 
         // Session managers (SmRpcHandler, SmRuntimeRpcHandler, PsRpcHandler).
         Add(Connect, "sm.connect");

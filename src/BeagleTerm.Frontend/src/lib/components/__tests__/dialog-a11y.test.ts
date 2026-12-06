@@ -43,6 +43,8 @@ vi.mock('$lib/stores/messages', () => ({
 import AuthDialog from '../AuthDialog.svelte';
 import ConfirmReplaceServerDialog from '../ConfirmReplaceServerDialog.svelte';
 import ConnectionAutocomplete from '../ConnectionAutocomplete.svelte';
+import ReplaceServerChoiceDialog from '../ReplaceServerChoiceDialog.svelte';
+import { parseReplacePreview } from '$lib/utils/server-replacement';
 // Imported after the components: axe pulls its own DOM shims, and the import order here once
 // resolved 'svelte' to its server build (mount unavailable) when axe came first.
 import axe from 'axe-core';
@@ -155,6 +157,27 @@ describe('modal dialogs', () => {
     pressTab(first, true);
     expect(document.activeElement).toBe(last);
 
+    await axeClean(root);
+  });
+
+  it('ReplaceServerChoiceDialog: axe-clean, Tab cycles within it', async () => {
+    const root = mountIn(ReplaceServerChoiceDialog as never, {
+      hosts: [
+        { key: 'u@hub:22', label: 'hub', preview: parseReplacePreview({ total: 2, working: 1, idle: 1,
+          terminals: [{ processId: 'p1', name: 'claude', state: 'working', cwd: '~/w' }, { processId: 'p2', name: 'bash', state: 'idle' }] }) },
+        { key: 'u@b3:22', label: 'b3', preview: null, error: 'Could not ask' }
+      ],
+      onChoose: vi.fn(), onClose: vi.fn()
+    });
+    await settled();
+    pretendVisible(root);
+    const items = focusables(root);
+    expect(items.length).toBe(3); // Keep, Replace now, Replace when idle
+    const first = items[0];
+    const last = items[items.length - 1];
+    last.focus();
+    pressTab(last);
+    expect(document.activeElement).toBe(first);
     await axeClean(root);
   });
 

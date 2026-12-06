@@ -4,12 +4,22 @@ using BeagleTerm.SessionServer.Events;
 namespace BeagleTerm.SessionServer.Shutdown;
 
 /// <summary>One live terminal as a pending shutdown sees it: who it is, and what it is doing (the activity vocabulary).</summary>
-internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string Name, string State)
+/// <param name="Cwd">Where it runs, for a person to recognise it ("claude in ~/work/agnt"); the host's home is <c>~</c>. Null when unknown.</param>
+internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string Name, string State, string? Cwd = null)
 {
     /// <summary>Only a working terminal has something a stop would cut short; idle, needs-input and unknown do not.</summary>
     public bool IsWorking => State == ActivityClassifier.Working;
 
-    public object Wire() => new { processId = ProcessId, paneId = PaneId, name = Name, state = State };
+    /// <summary>A terminal waiting on the user: a stop would not cut work short, but it would lose the question.</summary>
+    public bool NeedsInput => State == ActivityClassifier.NeedsInput;
+
+    /// <summary>
+    /// What an until-idle plan waits for: working, or waiting on the user. A replace deferred "until idle" must never
+    /// proceed under a permission prompt or a question the user has not answered yet.
+    /// </summary>
+    public bool IsBusy => IsWorking || NeedsInput;
+
+    public object Wire() => new { processId = ProcessId, paneId = PaneId, name = Name, state = State, cwd = Cwd };
 }
 
 /// <summary>The daemon's own parts a <see cref="ShutdownPlanner"/> acts through. A test gives it a fake.</summary>
@@ -39,13 +49,18 @@ internal interface IShutdownHost
 /// <param name="Grace">How long agents are given. Zero proceeds at once.</param>
 /// <param name="WhenIdle">Proceed as soon as no terminal is working, if that comes before the deadline.</param>
 /// <param name="Immediately">On a plan already pending: proceed now. On none: a plan that proceeds at once.</param>
+/// <param name="UntilIdle">
+/// No deadline: proceed only once no terminal is working OR waiting on the user, however long that takes
+/// ("Replace when idle"). <paramref name="Grace"/> is ignored. Joining a pending plan with it removes that plan's deadline.
+/// </param>
 internal sealed record ShutdownRequest(string Action, string Reason, TimeSpan Grace, bool WhenIdle, bool Immediately,
-    string? ReplaceWith, string RequestedBy);
+    string? ReplaceWith, string RequestedBy, bool UntilIdle = false);
 
 /// <summary>A plan as a client reads it.</summary>
+/// <remarks>An until-idle plan has no deadline: <see cref="Deadline"/> and <see cref="RemainingMs"/> are -1 and the wire omits them.</remarks>
 internal sealed record ShutdownPlanView(string Id, string Action, string Reason, string RequestedBy, string State,
     string? Trigger, long StartedAt, long Deadline, long RemainingMs, int GraceSeconds, bool WhenIdle, string? ReplaceWith,
-    int Working, bool Ready, IReadOnlyList<ShutdownTerminal> Terminals)
+    int Working, bool Ready, IReadOnlyList<ShutdownTerminal> Terminals, bool UntilIdle = false, int NeedsInput = 0)
 {
     public object Wire(bool update = false) => new
     {
@@ -56,12 +71,14 @@ internal sealed record ShutdownPlanView(string Id, string Action, string Reason,
         state = State,
         trigger = Trigger,
         startedAt = StartedAt,
-        deadline = Deadline,
-        remainingMs = RemainingMs,
+        deadline = UntilIdle ? (long?)null : Deadline,
+        remainingMs = UntilIdle ? (long?)null : RemainingMs,
         graceSeconds = GraceSeconds,
         whenIdle = WhenIdle,
+        untilIdle = UntilIdle,
         replaceWith = ReplaceWith,
         working = Working,
+        needsInput = NeedsInput,
         ready = Ready,
         update,
         instanceId = SessionServer.InstanceId,
@@ -80,6 +97,32 @@ internal sealed record ShutdownPlanView(string Id, string Action, string Reason,
 internal sealed record ShutdownAnnounced(ShutdownPlanView Plan, bool AlreadyPending, Func<Task>? FinalStop);
 
 /// <summary>
+/// What a stop or replace would end, asked BEFORE anyone asks for one (<c>server.shutdownPreview</c>): every live terminal
+/// with its activity state, the counts a person decides on, and the plan already in force if there is one. A dry run —
+/// nothing is announced, mailed or started.
+/// </summary>
+internal sealed record ShutdownPreview(IReadOnlyList<ShutdownTerminal> Terminals, int Total, int Working, int NeedsInput,
+    int Idle, int GraceSeconds, ShutdownPlanView? Plan)
+{
+    /// <summary>Nothing would be cut short or lose a question: replacing at once needs no warning.</summary>
+    public bool Quiet => Working == 0 && NeedsInput == 0;
+
+    public object Wire() => new
+    {
+        total = Total,
+        working = Working,
+        needsInput = NeedsInput,
+        idle = Idle,
+        other = Total - Working - NeedsInput - Idle,
+        quiet = Quiet,
+        graceSeconds = GraceSeconds,
+        terminals = Terminals.Select(t => t.Wire()).ToArray(),
+        plan = Plan?.Wire(),
+        instanceId = SessionServer.InstanceId,
+    };
+}
+
+/// <summary>
 /// A pending shutdown: the daemon's state for "this server is about to stop or be replaced", with a reason and
 /// a deadline. The daemon owns the decision; the window and the CLI only render it and pass facts.
 ///
@@ -87,6 +130,8 @@ internal sealed record ShutdownAnnounced(ShutdownPlanView Plan, bool AlreadyPend
 /// <b>States.</b> No plan; <c>pending</c> (agents warned, waiting for the deadline or, with
 /// <see cref="ShutdownRequest.WhenIdle"/>, for every terminal to be idle or waiting on the user);
 /// <c>proceeding</c> (the wait is over: a stop runs its final step, a replace is released to the replacer).
+/// An until-idle plan (<see cref="ShutdownRequest.UntilIdle"/>) is pending with no deadline at all, and proceeds only when
+/// no terminal is working or waiting on the user — "Replace when idle", which must never cut an agent short.
 /// <see cref="CancelAsync"/> ends a pending plan. A proceeding plan cannot be cancelled — the stop is under way.
 /// </para>
 /// <para>
@@ -144,6 +189,7 @@ internal sealed class ShutdownPlanner : IDisposable
         public required DateTimeOffset Deadline;
         public required TimeSpan Grace;
         public bool WhenIdle;
+        public bool UntilIdle;
         public string? ReplaceWith;
         public string State = StatePending;
         public string? Trigger;
@@ -172,6 +218,34 @@ internal sealed class ShutdownPlanner : IDisposable
     /// <summary>Whether anything is running that a stop would end, so there is someone to warn.</summary>
     public bool HasTerminals() => _host.Terminals().Count > 0;
 
+    /// <summary>
+    /// Whether the plan's idle test passes: an until-idle plan waits out working AND needs-input terminals; a when-idle
+    /// plan (bounded by its deadline) waits out working ones only. A plan with neither never proceeds on idleness.
+    /// </summary>
+    private bool IsIdle(Plan plan, IReadOnlyList<ShutdownTerminal> terminals)
+    {
+        bool untilIdle, whenIdle;
+        lock (_gate) { untilIdle = plan.UntilIdle; whenIdle = plan.WhenIdle; }
+        if (untilIdle) return !terminals.Any(t => t.IsBusy);
+        return whenIdle && !terminals.Any(t => t.IsWorking);
+    }
+
+    /// <summary>The dry run: what a stop or replace would end now, and the plan in force. Announces nothing.</summary>
+    public ShutdownPreview Preview()
+    {
+        var terminals = _host.Terminals();
+        var ordered = terminals
+            .OrderByDescending(t => t.IsWorking).ThenByDescending(t => t.NeedsInput).ThenBy(t => t.Name, StringComparer.Ordinal)
+            .Take(MaxTerminalsListed).ToArray();
+        Plan? plan;
+        lock (_gate) plan = _plan;
+        return new ShutdownPreview(ordered, terminals.Count,
+            terminals.Count(t => t.IsWorking), terminals.Count(t => t.NeedsInput),
+            terminals.Count(t => t.State == ActivityClassifier.Idle),
+            (int)Math.Ceiling(DefaultGrace.TotalSeconds),
+            plan is null ? null : View(plan, terminals, _time.GetUtcNow()));
+    }
+
     /// <summary>The plan in force, or null. For the health reply, which lists no terminals.</summary>
     public ShutdownPlanView? Current()
     {
@@ -190,6 +264,7 @@ internal sealed class ShutdownPlanner : IDisposable
         Plan plan;
         var created = false;
         var switchedToIdle = false;
+        var liftedDeadline = false;
         lock (_gate)
         {
             if (_plan is null)
@@ -204,11 +279,19 @@ internal sealed class ShutdownPlanner : IDisposable
                     Deadline = now + grace,
                     Grace = grace,
                     WhenIdle = request.WhenIdle,
+                    UntilIdle = request.UntilIdle && !request.Immediately,
                     ReplaceWith = request.ReplaceWith is { } w ? Clean(w) : null,
                 };
                 created = true;
             }
-            else if (_plan.State == StatePending && request.WhenIdle && !_plan.WhenIdle)
+            else if (_plan.State == StatePending && request.UntilIdle && !request.Immediately && !_plan.UntilIdle)
+            {
+                // The deadline goes: the user chose to wait for every terminal, however long that is.
+                _plan.UntilIdle = true;
+                switchedToIdle = true;
+                liftedDeadline = true;
+            }
+            else if (_plan.State == StatePending && request.WhenIdle && !_plan.WhenIdle && !_plan.UntilIdle)
             {
                 _plan.WhenIdle = true;
                 switchedToIdle = true;
@@ -221,17 +304,25 @@ internal sealed class ShutdownPlanner : IDisposable
         {
             await BeginAsync(plan, ct).ConfigureAwait(false);
             var terminals = _host.Terminals();
-            var trigger = request.Immediately || grace <= TimeSpan.Zero ? (request.Immediately ? "immediately" : "deadline")
+            // An until-idle plan has no deadline, so a zero grace means nothing to it.
+            var trigger = request.Immediately ? "immediately"
+                : !plan.UntilIdle && grace <= TimeSpan.Zero ? "deadline"
                 : terminals.Count == 0 ? "nothing-running"
-                : plan.WhenIdle && !terminals.Any(t => t.IsWorking) ? "idle"
+                : IsIdle(plan, terminals) ? "idle"
                 : null;
             if (trigger is not null) finalStop = Proceed(plan, trigger);
         }
         else if (request.Immediately) finalStop = Proceed(plan, "immediately");
         else if (switchedToIdle)
         {
-            if (!_host.Terminals().Any(t => t.IsWorking)) finalStop = Proceed(plan, "idle");
-            else Update(plan);
+            var terminals = _host.Terminals();
+            if (IsIdle(plan, terminals)) finalStop = Proceed(plan, "idle");
+            else
+            {
+                Update(plan, terminals);
+                // Every terminal told of a deadline is told it is gone, or an agent stops work it need not stop.
+                if (liftedDeadline) await MailAllAsync(plan, terminals.Where(t => { lock (_gate) return plan.Mailed.Contains(t.ProcessId); }).ToList(), ct).ConfigureAwait(false);
+            }
         }
 
         return new ShutdownAnnounced(ViewOf(plan), AlreadyPending: !created, finalStop);
@@ -243,8 +334,9 @@ internal sealed class ShutdownPlanner : IDisposable
         var terminals = _host.Terminals();
         lock (_gate) foreach (var t in terminals) plan.Mailed.Add(t.ProcessId);
         var view = ViewOf(plan, terminals);
-        ServerLog.Log($"shutdown plan {plan.Id} ({plan.Action}, by {plan.RequestedBy}): {plan.Reason}; grace {plan.Grace.TotalSeconds:0}s " +
-            $"whenIdle={plan.WhenIdle}; {terminals.Count} terminal(s), {view.Working} working");
+        ServerLog.Log($"shutdown plan {plan.Id} ({plan.Action}, by {plan.RequestedBy}): {plan.Reason}; " +
+            (plan.UntilIdle ? "until idle (no deadline)" : $"grace {plan.Grace.TotalSeconds:0}s whenIdle={plan.WhenIdle}") +
+            $"; {terminals.Count} terminal(s), {view.Working} working, {view.NeedsInput} needs-input");
         _host.Emit(PendingEvent, EventData(view));
         _host.NotifyClients(PendingEvent, view.Wire());
         await MailAllAsync(plan, terminals, ct).ConfigureAwait(false);
@@ -267,9 +359,25 @@ internal sealed class ShutdownPlanner : IDisposable
     }
 
     /// <summary>The one note an agent finds in its mailbox. Plain text, one purpose: what is coming, by when, what to do.</summary>
-    internal static string NoteText(ShutdownPlanView plan) => NoteText(plan.Action, plan.Reason, plan.Deadline, plan.GraceSeconds);
+    internal static string NoteText(ShutdownPlanView plan)
+        => plan.UntilIdle ? UntilIdleNoteText(plan.Action, plan.Reason) : NoteText(plan.Action, plan.Reason, plan.Deadline, plan.GraceSeconds);
 
-    private static string NoteText(Plan plan) => NoteText(plan.Action, plan.Reason, plan.Deadline.ToUnixTimeMilliseconds(), (int)plan.Grace.TotalSeconds);
+    private static string NoteText(Plan plan)
+        // A bool read is atomic; a plan switched to until-idle mid-mailing tells the rest the gentler note.
+        => Volatile.Read(ref plan.UntilIdle) ? UntilIdleNoteText(plan.Action, plan.Reason)
+            : NoteText(plan.Action, plan.Reason, plan.Deadline.ToUnixTimeMilliseconds(), (int)plan.Grace.TotalSeconds);
+
+    /// <summary>The note for a plan that waits for every terminal: nothing is cut short, so it asks for nothing to be.</summary>
+    private static string UntilIdleNoteText(string action, string reason)
+    {
+        var what = action == ActionReplace ? "replaced by a newer build" : "stopped";
+        return $"[beagleterm shutdown] This BeagleTerm session server will be {what} ({reason}) once no terminal on this host " +
+            "is working or waiting for input. There is no deadline: nothing will be cut short, so finish your current task normally. " +
+            "When you are done, go idle rather than starting long new work; the server (and every terminal on it) is replaced " +
+            "as soon as every terminal is idle. " +
+            "Watch for the outcome: beaglectl events watch --type 'server.*' (server.shutdownCancelled means carry on). " +
+            "Read it again any time: beaglectl shutdown status.";
+    }
 
     private static string NoteText(string action, string reason, long deadlineMs, int graceSeconds)
     {
@@ -341,10 +449,10 @@ internal sealed class ShutdownPlanner : IDisposable
             lock (_gate) late = terminals.Where(t => plan.Mailed.Add(t.ProcessId)).ToList();
             if (late.Count > 0) await MailAllAsync(plan, late, ct).ConfigureAwait(false);
 
-            if (now >= plan.Deadline) { await RunAsync(Proceed(plan, "deadline")).ConfigureAwait(false); return; }
-            bool whenIdle;
-            lock (_gate) whenIdle = plan.WhenIdle;
-            if (whenIdle && !terminals.Any(t => t.IsWorking))
+            bool untilIdle;
+            lock (_gate) untilIdle = plan.UntilIdle;
+            if (!untilIdle && now >= plan.Deadline) { await RunAsync(Proceed(plan, "deadline")).ConfigureAwait(false); return; }
+            if (IsIdle(plan, terminals))
             {
                 await RunAsync(Proceed(plan, "idle")).ConfigureAwait(false);
                 return;
@@ -399,11 +507,16 @@ internal sealed class ShutdownPlanner : IDisposable
         lock (_gate)
         {
             var working = terminals.Count(t => t.IsWorking);
-            var remaining = Math.Max(0, (long)(plan.Deadline - now).TotalMilliseconds);
+            var needsInput = terminals.Count(t => t.NeedsInput);
+            var untilIdle = plan.UntilIdle;
+            var remaining = untilIdle ? -1 : Math.Max(0, (long)(plan.Deadline - now).TotalMilliseconds);
             return new ShutdownPlanView(plan.Id, plan.Action, plan.Reason, plan.RequestedBy, plan.State, plan.Trigger,
-                plan.StartedAt.ToUnixTimeMilliseconds(), plan.Deadline.ToUnixTimeMilliseconds(), remaining,
-                (int)Math.Ceiling(plan.Grace.TotalSeconds), plan.WhenIdle, plan.ReplaceWith, working, working == 0,
-                terminals.OrderByDescending(t => t.IsWorking).ThenBy(t => t.Name, StringComparer.Ordinal).Take(MaxTerminalsListed).ToArray());
+                plan.StartedAt.ToUnixTimeMilliseconds(), untilIdle ? -1 : plan.Deadline.ToUnixTimeMilliseconds(), remaining,
+                (int)Math.Ceiling(plan.Grace.TotalSeconds), plan.WhenIdle, plan.ReplaceWith, working,
+                untilIdle ? working + needsInput == 0 : working == 0,
+                terminals.OrderByDescending(t => t.IsWorking).ThenByDescending(t => t.NeedsInput).ThenBy(t => t.Name, StringComparer.Ordinal)
+                    .Take(MaxTerminalsListed).ToArray(),
+                untilIdle, needsInput);
         }
     }
 
@@ -413,9 +526,11 @@ internal sealed class ShutdownPlanner : IDisposable
         action = v.Action,
         reason = v.Reason,
         requestedBy = v.RequestedBy,
-        deadline = v.Deadline,
+        deadline = v.UntilIdle ? (long?)null : v.Deadline,
         graceSeconds = v.GraceSeconds,
         whenIdle = v.WhenIdle,
+        untilIdle = v.UntilIdle,
+        needsInput = v.NeedsInput,
         replaceWith = v.ReplaceWith,
         instanceId = SessionServer.InstanceId,
         working = v.Working,

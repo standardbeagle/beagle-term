@@ -11,8 +11,9 @@
       case 'answer-in-chat': return 'Answer in chat';
       case 'show-dialog': return 'Show dialog';
       case 'reconnect': return 'Reconnect';
-      case 'replace-now': return 'Replace now';
-      case 'replace-all': return 'Replace all';
+      case 'replace-now': return 'Replace…';
+      case 'replace-all': return 'Replace all…';
+      case 'keep-older': return 'Keep older server';
       case 'retry': return 'Retry';
       case 'restart': return 'Open';
       case 'open-notices': return 'Read';

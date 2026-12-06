@@ -65,6 +65,17 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 /** The credential values `CredentialPromptService.ConfirmReplaceAsync` reads as yes / no. */
 export const REPLACE_ANSWER_YES = 'yes';
 export const REPLACE_ANSWER_NO = 'no';
+/**
+ * "Replace when idle": attach to the running server now, and have its daemon replace it once no terminal on it is
+ * working or waiting for input (`ServerReplacementAnswer.ReplaceWhenIdle`).
+ */
+export const REPLACE_ANSWER_WHEN_IDLE = 'when-idle';
+/**
+ * "Replace now": attach first, then the daemon warns every terminal, the window lists them with a countdown that can
+ * still be cancelled, and it proceeds after its grace (`ServerReplacementAnswer.ReplaceAfterWarning`). The dialog never
+ * sends a bare yes: a connect does not end a serving daemon's work unannounced.
+ */
+export const REPLACE_ANSWER_AFTER_WARNING = 'after-warning';
 
 function normalize(payload: Partial<ServerReplacePrompt> | null | undefined): ServerReplacePrompt | null {
   if (!payload || typeof payload.requestId !== 'string' || payload.requestId === '') return null;

@@ -71,6 +71,154 @@ internal static class ShutdownNegotiation
         return true;
     }
 
+    // ---- Replace when idle --------------------------------------------------------------------------------
+
+    /// <summary>How often a when-idle wait asks. Slower than the grace poll: it can last hours.</summary>
+    internal static readonly TimeSpan IdlePollEvery = TimeSpan.FromSeconds(2);
+
+    /// <summary>How a when-idle wait ended.</summary>
+    internal enum IdleWaitOutcome
+    {
+        /// <summary>The daemon gave the go-ahead (every terminal idle, or the user said now): replace.</summary>
+        Replace,
+
+        /// <summary>The plan was cancelled (the user kept the older server): do not replace, and say it is still older.</summary>
+        Keep,
+
+        /// <summary>
+        /// The wait could not go on (the bridge broke, the daemon stopped answering). Unlike the grace wait this is
+        /// NEVER a go-ahead — replacing on silence is how a working agent is cut short. The plan stays on the daemon,
+        /// and the next connection to the host picks the wait up again (<see cref="ResumeUntilIdleAsync"/>).
+        /// </summary>
+        Abandoned,
+    }
+
+    /// <summary>
+    /// "Replace when idle": asks the daemon for an until-idle replace plan (<c>untilIdle</c>: no deadline; it proceeds once
+    /// no terminal is working or waiting for input) and waits for its verdict however long that takes.
+    ///
+    /// <para>
+    /// A daemon that predates the plan query (<c>server.shutdownPreview</c> came with <c>untilIdle</c>) would read the
+    /// announce as a plain 30-second replace and cut every agent short, so it is never announced to: the wait is then
+    /// kept on this side over <c>process.listActivity</c> (<see cref="LegacyWaitAsync"/>), with the same rule.
+    /// </para>
+    /// </summary>
+    internal static async Task<IdleWaitOutcome> WaitUntilIdleAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
+        string reason, TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null)
+    {
+        time ??= TimeProvider.System;
+        var every = pollEvery ?? IdlePollEvery;
+        JsonRpcResponse preview;
+        try { preview = await send("server.shutdownPreview", null, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log?.Invoke($"asking what a replace would end failed ({ex.GetType().Name}); nothing replaced");
+            return IdleWaitOutcome.Abandoned;
+        }
+        if (preview.IsError || preview.Result is null)
+        {
+            log?.Invoke("the session server cannot wait for idle itself (an older build); waiting on its terminals from here");
+            return await LegacyWaitAsync(send, every, log, ct, time).ConfigureAwait(false);
+        }
+
+        JsonRpcResponse announce;
+        try
+        {
+            announce = await send("server.announceShutdown", new { action = "replace", reason, untilIdle = true }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log?.Invoke($"the when-idle announce failed ({ex.GetType().Name}); nothing replaced");
+            return IdleWaitOutcome.Abandoned;
+        }
+        if (announce.IsError || announce.Result is not { } result)
+        {
+            log?.Invoke("the session server refused the when-idle replace; nothing replaced");
+            return IdleWaitOutcome.Abandoned;
+        }
+        if (Flag(result, "proceeding")) return IdleWaitOutcome.Replace;
+        if (!Flag(result, "pending")) return IdleWaitOutcome.Keep;
+        return await PollPlanAsync(send, every, log, ct, time).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Picks up a when-idle wait the daemon still holds — after this GUI restarted, or after the bridge it was waiting on
+    /// broke. Null when there is nothing to resume (no plan, or not an until-idle replace): never starts one.
+    /// </summary>
+    internal static async Task<IdleWaitOutcome?> ResumeUntilIdleAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
+        TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null)
+    {
+        JsonRpcResponse status;
+        try { status = await send("server.shutdownStatus", null, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { return null; }
+        if (status.IsError || status.Result is not { } s) return null;
+        if (!(s.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object)) return null;
+        if (!Flag(plan, "untilIdle") || !(plan.TryGetProperty("action", out var a) && a.GetString() == "replace")) return null;
+        if (Flag(s, "proceeding")) return IdleWaitOutcome.Replace;
+        if (!Flag(s, "pending")) return null;
+        log?.Invoke("resuming the wait for every terminal to be idle before replacing the session server");
+        return await PollPlanAsync(send, pollEvery ?? IdlePollEvery, log, ct, time ?? TimeProvider.System).ConfigureAwait(false);
+    }
+
+    private static async Task<IdleWaitOutcome> PollPlanAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
+        TimeSpan every, Action<string>? log, CancellationToken ct, TimeProvider time)
+    {
+        while (true)
+        {
+            await Task.Delay(every, time, ct).ConfigureAwait(false);
+            JsonRpcResponse status;
+            try { status = await send("server.shutdownStatus", null, ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log?.Invoke($"lost the session server while waiting for idle ({ex.GetType().Name}); the wait resumes on the next connection");
+                return IdleWaitOutcome.Abandoned;
+            }
+            if (status.IsError || status.Result is not { } s)
+            {
+                log?.Invoke("the session server stopped answering while waiting for idle; nothing replaced");
+                return IdleWaitOutcome.Abandoned;
+            }
+            if (Flag(s, "proceeding")) return IdleWaitOutcome.Replace;
+            var hasPlan = s.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object;
+            if (!hasPlan)
+            {
+                log?.Invoke("the when-idle replace was cancelled; the session server stays");
+                return IdleWaitOutcome.Keep;
+            }
+            // A plan that is pending is waited on. One that is someone else's (the user switched it to a stop) is theirs.
+            if (!Flag(s, "pending")) return IdleWaitOutcome.Replace;
+        }
+    }
+
+    /// <summary>
+    /// The when-idle wait for a daemon too old to hold it: the same rule — no terminal working or waiting for input — read
+    /// from <c>process.listActivity</c> on every poll. There is no plan to cancel; the caller's token ends the wait.
+    /// </summary>
+    private static async Task<IdleWaitOutcome> LegacyWaitAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
+        TimeSpan every, Action<string>? log, CancellationToken ct, TimeProvider time)
+    {
+        while (true)
+        {
+            JsonRpcResponse list;
+            try { list = await send("process.listActivity", null, ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log?.Invoke($"lost the session server while waiting for idle ({ex.GetType().Name}); nothing replaced");
+                return IdleWaitOutcome.Abandoned;
+            }
+            if (list.IsError || list.Result is not { } r)
+            {
+                log?.Invoke("the session server cannot list its terminals; nothing replaced");
+                return IdleWaitOutcome.Abandoned;
+            }
+            if (!LegacyPreview.FromActivity(r).Busy) return IdleWaitOutcome.Replace;
+            await Task.Delay(every, time, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static bool Flag(JsonElement e, string name)
+        => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+
     private static bool IsPending(JsonElement result, out TimeSpan remaining)
     {
         remaining = TimeSpan.Zero;
@@ -81,4 +229,51 @@ internal static class ShutdownNegotiation
             remaining = TimeSpan.FromMilliseconds(Math.Max(0, pv));
         return true;
     }
+}
+
+/// <summary>
+/// <c>server.shutdownPreview</c>'s answer for a daemon that predates it, built from its <c>process.listActivity</c>: the
+/// same counts and the same row shape, so the window renders one thing. Compatibility only — a current daemon answers the
+/// preview itself, and this rule (working and needs-input are busy; a read-only feed is not a terminal) mirrors
+/// <c>ShutdownPlanner.Preview</c>.
+/// </summary>
+internal sealed record LegacyPreview(int Total, int Working, int NeedsInput, int Idle, IReadOnlyList<(string ProcessId, string Name, string State)> Rows)
+{
+    public bool Busy => Working + NeedsInput > 0;
+
+    public static LegacyPreview FromActivity(JsonElement listActivityResult)
+    {
+        var rows = new List<(string, string, string)>();
+        if (listActivityResult.TryGetProperty("processes", out var ps) && ps.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var p in ps.EnumerateArray())
+            {
+                if (p.TryGetProperty("readonly", out var ro) && ro.ValueKind == JsonValueKind.True) continue;
+                var id = p.TryGetProperty("processId", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString()! : null;
+                if (id is null) continue;
+                var name = p.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString()! : id;
+                var state = p.TryGetProperty("state", out var st) && st.ValueKind == JsonValueKind.String ? st.GetString()! : "unknown";
+                rows.Add((id, name, state));
+            }
+        }
+        return new LegacyPreview(rows.Count, rows.Count(r => r.Item3 == "working"), rows.Count(r => r.Item3 == "needs-input"),
+            rows.Count(r => r.Item3 == "idle"), rows);
+    }
+
+    /// <summary>The preview's wire shape (<c>ShutdownPreview.Wire</c>), marked <c>legacy</c>.</summary>
+    public object Wire() => new
+    {
+        total = Total,
+        working = Working,
+        needsInput = NeedsInput,
+        idle = Idle,
+        other = Total - Working - NeedsInput - Idle,
+        quiet = !Busy,
+        legacy = true,
+        terminals = Rows
+            .OrderByDescending(r => r.State == "working").ThenByDescending(r => r.State == "needs-input").ThenBy(r => r.Name, StringComparer.Ordinal)
+            .Take(64)
+            .Select(r => new { processId = r.ProcessId, name = r.Name, state = r.State })
+            .ToArray(),
+    };
 }

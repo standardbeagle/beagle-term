@@ -326,6 +326,9 @@ public abstract class RemoteConnectionBase : ISessionBridge
             ? $"Nobody answered whether to replace the session server on {Host} " +
               $"(running {ShortHash(remoteHash)}, this build {ShortHash(localHash)}) — attaching to the " +
               "OLDER running server; it can be replaced later from the connection's notice"
+            : answer is Utilities.ServerReplacementAnswer.ReplaceWhenIdle or Utilities.ServerReplacementAnswer.ReplaceAfterWarning
+            ? $"Replace chosen ({answer}) — attaching to the running session server on {Host} first " +
+              $"(running {ShortHash(remoteHash)}, this build {ShortHash(localHash)}); its daemon decides when the replace runs"
             : $"Deploy declined by user — attaching to the running session server on {Host} " +
               $"(running {ShortHash(remoteHash)}, this build {ShortHash(localHash)})");
 

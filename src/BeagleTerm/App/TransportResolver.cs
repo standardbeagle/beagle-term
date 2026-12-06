@@ -70,13 +70,29 @@ internal sealed class TransportResolver : ITransportResolver
         return false;
     }
 
-    public bool ReplaceOlderServer(string connectionKey, bool immediately = false)
+    public bool ReplaceOlderServer(string connectionKey, ServerReplaceMode mode = ServerReplaceMode.Warned)
     {
         foreach (var manager in _managers)
         {
-            if (manager.ReplaceOlderServer(connectionKey, immediately)) return true;
+            if (manager.ReplaceOlderServer(connectionKey, mode)) return true;
         }
         return false;
+    }
+
+    public bool CancelPendingReplace(string connectionKey)
+    {
+        var cancelled = false;
+        foreach (var manager in _managers) cancelled |= manager.CancelPendingReplace(connectionKey);
+        return cancelled;
+    }
+
+    public async Task<System.Text.Json.JsonElement?> PreviewReplaceAsync(string connectionKey, CancellationToken ct)
+    {
+        foreach (var manager in _managers)
+        {
+            if (await manager.PreviewReplaceAsync(connectionKey, ct).ConfigureAwait(false) is { } preview) return preview;
+        }
+        return null;
     }
 
     public bool CancelConnect(string connectionKey)

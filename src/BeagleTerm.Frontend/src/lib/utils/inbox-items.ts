@@ -23,7 +23,7 @@ import { hostLabelOf, hostPhrases } from './connection-summary';
 // --- The model (§2.4) ---------------------------------------------------------------------------
 
 export type InboxRequestKind = 'credential' | 'replace' | 'held';
-export type InboxNoticeKind = 'daemon-stopped' | 'older-server' | 'daemon-restarted';
+export type InboxNoticeKind = 'daemon-stopped' | 'older-server' | 'daemon-restarted' | 'replace-when-idle';
 
 export type InboxItem =
   | { kind: 'thread'; key: string; node: RailNode }
@@ -51,6 +51,8 @@ export type InboxAct =
   | { act: 'reconnect'; hostKey: string }
   | { act: 'replace-now'; hostKey: string }
   | { act: 'replace-all'; hostKeys: string[] }
+  /** A replace waiting for the host's terminals to go idle: take it back and keep the older server. */
+  | { act: 'keep-older'; hostKey: string }
   | { act: 'retry'; interruptionId: string }
   /** A project's notice queue: the Projects lens opens it, scrolled to the notice. */
   | { act: 'open-notices'; windowKey: string; noticeId: string }
@@ -131,6 +133,14 @@ export interface InboxDaemonStop {
   at?: number;
 }
 
+/** A host whose session server is replaced once its terminals are idle (the daemon's until-idle plan, or this page's wait). */
+export interface InboxPendingReplace {
+  hostKey: string;
+  /** What the daemon says is still keeping it — null when it has not said (an older daemon, or not yet told). */
+  working: number | null;
+  needsInput: number | null;
+}
+
 export interface InboxHost {
   key: string;
   label: string | null;
@@ -196,6 +206,8 @@ export interface InboxSources {
   hosts: readonly InboxHost[];
   unowned: readonly InboxUnowned[];
   daemonStops: readonly InboxDaemonStop[];
+  /** Replaces waiting for their host's terminals to go idle. */
+  pendingReplaces?: readonly InboxPendingReplace[];
   /** Ended agent turns nobody has opened yet (`turn-outcomes.svelte.ts`). */
   outcomes?: readonly InboxOutcome[];
   /** Review panels waiting on the user (`reviews.svelte.ts`), with where each one's terminal is. */
@@ -674,7 +686,32 @@ export function buildInbox(src: InboxSources): InboxLists {
   // the title IS the host, so the meta line does not repeat it. Two or more are ONE row with
   // Replace all: an upgrade lands on every host at once, and a row per host made the user
   // answer the same question once per machine.
-  const older = src.hosts.filter((h) => h.cell.olderServer && !hostsWithQuestion.has(h.key));
+  // Replaces that wait for their host's terminals to go idle: one row each, with Keep older server. They can wait for
+  // hours, so they are listed rather than left to a header the user may not look at.
+  const waitingOn = new Set<string>();
+  for (const p of src.pendingReplaces ?? []) {
+    waitingOn.add(p.hostKey);
+    const label = labelOf(p.hostKey, hostByKey.get(p.hostKey)?.label ?? null) ?? p.hostKey;
+    const key = `notice:replace-when-idle:${p.hostKey}`;
+    const busy = [
+      p.working ? `${p.working} working` : null,
+      p.needsInput ? `${p.needsInput} waiting for you` : null
+    ].filter((x): x is string => !!x);
+    review.push({
+      key,
+      item: { kind: 'notice', key, notice: 'replace-when-idle', hostKey: p.hostKey },
+      section: 'review',
+      title: `${label} replaces its server when idle`,
+      orb: 'unv',
+      phrases: busy.length ? ['waiting on ' + busy.join(', ')] : ['waiting for its terminals'],
+      where: [],
+      since: src.returnedAt(key, src.now),
+      act: { act: 'keep-older', hostKey: p.hostKey },
+      open: null
+    });
+  }
+
+  const older = src.hosts.filter((h) => h.cell.olderServer && !hostsWithQuestion.has(h.key) && !waitingOn.has(h.key));
   if (older.length === 1) {
     const h = older[0];
     const label = labelOf(h.key, h.label) ?? h.key;

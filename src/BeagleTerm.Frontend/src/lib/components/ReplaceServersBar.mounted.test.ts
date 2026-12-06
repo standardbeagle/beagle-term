@@ -14,6 +14,8 @@ const h = vi.hoisted(() => ({
   older: new Map<string, { reason: string }>(),
   replacements: new Map<string, Record<string, unknown>>(),
   replaceAll: vi.fn(),
+  ask: vi.fn(),
+  cancel: vi.fn(),
   dismissOlder: vi.fn(),
   dismissFailure: vi.fn()
 }));
@@ -25,11 +27,16 @@ vi.mock('$lib/stores/connection.svelte', () => ({
     getOlderServer: (k: string) => h.older.get(k),
     replaceOlderServers: (...a: unknown[]) => h.replaceAll(...a),
     dismissOlderServer: (...a: unknown[]) => h.dismissOlder(...a),
-    dismissReplaceFailure: (...a: unknown[]) => h.dismissFailure(...a)
+    dismissReplaceFailure: (...a: unknown[]) => h.dismissFailure(...a),
+    cancelPendingReplace: (...a: unknown[]) => h.cancel(...a)
   },
   describeOlderServer: (key: string) => `${key} is running an older session server`
 }));
 vi.mock('$lib/utils/host-name', () => ({ hostLabelOf: (k: string) => k }));
+vi.mock('$lib/stores/shutdown-alerts.svelte', () => ({ shutdownAlerts: { get: () => undefined } }));
+vi.mock('$lib/stores/replace-choice.svelte', () => ({
+  replaceChoice: { checking: false, ask: (...a: unknown[]) => h.ask(...a) }
+}));
 
 import { mount, unmount } from 'svelte';
 import ReplaceServersBar from './ReplaceServersBar.svelte';
@@ -52,6 +59,8 @@ afterEach(() => {
   h.older.clear();
   h.replacements.clear();
   h.replaceAll.mockClear();
+  h.ask.mockClear();
+  h.cancel.mockClear();
 });
 
 describe('ReplaceServersBar', () => {
@@ -60,7 +69,7 @@ describe('ReplaceServersBar', () => {
     expect(el.querySelector('[data-testid="replace-servers-bar"]')).toBeNull();
   });
 
-  it('offers Replace all for every older host, with an explaining label, and runs the shared action', () => {
+  it('offers Replace all for every older host, with an explaining label, and asks first (the shared choice)', () => {
     h.older.set('buildhost2', { reason: 'unanswered' });
     h.older.set('buildhost3', { reason: 'unanswered' });
     const el = render();
@@ -68,8 +77,21 @@ describe('ReplaceServersBar', () => {
     expect(button.textContent).toBe('Replace all (2)');
     expect(button.title).toContain('Restarts the session server on buildhost2 and buildhost3');
     expect(button.getAttribute('aria-label')).toContain('Replace all (2)');
+    expect(button.title).toContain('stops every terminal running there');
     button.click();
-    expect(h.replaceAll).toHaveBeenCalledWith(['buildhost2', 'buildhost3']);
+    // Never a replace straight from the bar: the choice shows what each host would stop.
+    expect(h.ask).toHaveBeenCalledWith(['buildhost2', 'buildhost3']);
+    expect(h.replaceAll).not.toHaveBeenCalled();
+  });
+
+  it('lists a host waiting for idle with Keep older server, which cancels the replace', () => {
+    h.replacements.set('hub', { key: 'hub', phase: 'waiting', seenDown: false, startedAt: 0 });
+    const el = render();
+    expect(el.textContent).toContain('hub will be replaced once its terminals are idle');
+    const primary = el.querySelector<HTMLButtonElement>('[data-testid="replace-servers-primary"]')!;
+    expect(primary.textContent).toBe('Keep older server');
+    el.querySelector<HTMLButtonElement>('[data-testid="replace-servers-waiting"] button')!.click();
+    expect(h.cancel).toHaveBeenCalledWith('hub');
   });
 
   it('shows progress, disabled, while replaces run', () => {
@@ -87,6 +109,6 @@ describe('ReplaceServersBar', () => {
     const row = el.querySelector('[data-testid="replace-servers-failed"]')!;
     expect(row.textContent).toContain('no room');
     row.querySelector('button')!.click();
-    expect(h.replaceAll).toHaveBeenCalledWith(['b']);
+    expect(h.ask).toHaveBeenCalledWith(['b']);
   });
 });

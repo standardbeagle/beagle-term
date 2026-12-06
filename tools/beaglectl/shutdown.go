@@ -24,9 +24,10 @@ const shutdownUsage = `beaglectl shutdown — a session server's pending stop or
   beaglectl shutdown status [--json]
         Is a shutdown pending on this host, why, how long is left, and which terminals are still working.
         Any terminal may ask. Exit 0 either way.
-  beaglectl shutdown announce [--reason R] [--grace SECS] [--when-idle] [--immediately] [--replace] [--json]
+  beaglectl shutdown announce [--reason R] [--grace SECS] [--when-idle] [--until-idle] [--immediately] [--replace] [--json]
         Warn every terminal (a mailbox note from "beagleterm", server.shutdownPending) and start the countdown.
         The daemon proceeds when the grace has passed, or - with --when-idle - as soon as no terminal is working.
+        --until-idle: no deadline at all; it proceeds only once no terminal is working OR waiting for input.
         --replace: the daemon only says so; whoever replaces it acts when it proceeds. Without it the daemon
         stops itself. --immediately: no wait. Run it again on a pending plan to switch it to --when-idle or --immediately.
   beaglectl shutdown cancel [--id ID] [--reason R]
@@ -60,7 +61,9 @@ type shutdownPlan struct {
 	RemainingMs int64              `json:"remainingMs"`
 	GraceSecs   int                `json:"graceSeconds"`
 	WhenIdle    bool               `json:"whenIdle"`
+	UntilIdle   bool               `json:"untilIdle"`
 	Working     int                `json:"working"`
+	NeedsInput  int                `json:"needsInput"`
 	Terminals   []shutdownTerminal `json:"terminals"`
 }
 
@@ -128,6 +131,10 @@ func runShutdown(c caller, sub string, args []string, asJSON bool, out, errOut i
 		if hasFlag(args, "--when-idle") {
 			params["whenIdle"] = true
 			args = dropFlag(args, "--when-idle")
+		}
+		if hasFlag(args, "--until-idle") {
+			params["untilIdle"] = true
+			args = dropFlag(args, "--until-idle")
 		}
 		if hasFlag(args, "--immediately") {
 			params["immediately"] = true
@@ -217,13 +224,18 @@ func printShutdownStatus(out io.Writer, p *shutdownPlan) {
 	if p.Action == "replace" {
 		what = "replacement"
 	}
-	left := (p.RemainingMs + 999) / 1000
-	wait := ""
-	if p.WhenIdle {
-		wait = ", sooner once no terminal is working"
+	if p.UntilIdle {
+		fmt.Fprintf(out, "%s %s of this session server: %s (%s; no deadline: once no terminal is working or waiting for input; %d working, %d waiting for input)\n",
+			p.State, what, p.Reason, p.ID, p.Working, p.NeedsInput)
+	} else {
+		left := (p.RemainingMs + 999) / 1000
+		wait := ""
+		if p.WhenIdle {
+			wait = ", sooner once no terminal is working"
+		}
+		fmt.Fprintf(out, "%s %s of this session server: %s (%s; %ds left%s; %d working)\n",
+			p.State, what, p.Reason, p.ID, left, wait, p.Working)
 	}
-	fmt.Fprintf(out, "%s %s of this session server: %s (%s; %ds left%s; %d working)\n",
-		p.State, what, p.Reason, p.ID, left, wait, p.Working)
 	if len(p.Terminals) == 0 {
 		return
 	}

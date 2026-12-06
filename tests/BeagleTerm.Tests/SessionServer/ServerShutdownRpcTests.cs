@@ -98,6 +98,24 @@ public class ServerShutdownRpcTests
         Assert.Equal("newer build", told.GetProperty("params").GetProperty("reason").GetString());
     }
 
+    /// <summary>The dry run is on the wire: what a replace would stop, with the counts, and nothing announced.</summary>
+    [Fact]
+    public async Task ShutdownPreview_AnswersTheCounts_AndStartsNoPlan()
+    {
+        await using var harness = new Harness();
+        var caller = await harness.ConnectAsync();
+
+        var preview = (await caller.RequestAsync("server.shutdownPreview")).GetProperty("result");
+        Assert.Equal(0, preview.GetProperty("total").GetInt32());
+        Assert.Equal(0, preview.GetProperty("working").GetInt32());
+        Assert.Equal(0, preview.GetProperty("needsInput").GetInt32());
+        Assert.True(preview.GetProperty("quiet").GetBoolean());
+        Assert.Equal(System.Text.Json.JsonValueKind.Array, preview.GetProperty("terminals").ValueKind);
+
+        var status = (await caller.RequestAsync("server.shutdownStatus")).GetProperty("result");
+        Assert.False(status.GetProperty("pending").GetBoolean());
+    }
+
     /// <summary>Every stop path asks the daemon first: <c>server.shutdown</c> with nothing running stops as it always did, and <c>health</c> carries the flag.</summary>
     [Fact]
     public async Task Health_CarriesTheShutdownFlag_AndAPlainShutdownStillStops()

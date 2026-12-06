@@ -26,10 +26,33 @@ internal sealed class DaemonShutdownHost(
             try { state = managed.CurrentActivity(now)?.State ?? ActivityClassifier.Unknown; }
             catch (Exception) { state = ActivityClassifier.Unknown; }
             var id = managed.Model.Id;
-            var pane = processes.Panes.TryGet(id, out var p) ? PaneRegistry.PaneId(p.Number) : null;
-            rows.Add(new ShutdownTerminal(id, pane, processes.NameOf(id) ?? managed.Model.Name, state));
+            var known = processes.Panes.TryGet(id, out var p);
+            var pane = known ? PaneRegistry.PaneId(p!.Number) : null;
+            var cwd = LiveCwd(managed.Model.Pid) ?? managed.LaunchCwd ?? (known ? p!.Cwd : null);
+            rows.Add(new ShutdownTerminal(id, pane, processes.NameOf(id) ?? managed.Model.Name, state, Tilde(cwd)));
         }
         return rows;
+    }
+
+    /// <summary>Where the terminal's own process is now (a shell that cd'd is where it went), where /proc says.</summary>
+    private static string? LiveCwd(int? pid)
+    {
+        if (pid is not > 0 || !OperatingSystem.IsLinux()) return null;
+        try { return new DirectoryInfo($"/proc/{pid}/cwd").ResolveLinkTarget(returnFinalTarget: false)?.FullName; }
+        catch (Exception) { return null; }
+    }
+
+    /// <summary>The host's home as <c>~</c>: what a person reads a path as.</summary>
+    internal static string? Tilde(string? path, string? home = null)
+    {
+        if (string.IsNullOrEmpty(path)) return null;
+        home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrEmpty(home)) return path;
+        home = home.TrimEnd('/', '\\');
+        if (path == home) return "~";
+        return path.StartsWith(home + "/", StringComparison.Ordinal) || path.StartsWith(home + "\\", StringComparison.Ordinal)
+            ? "~" + path[home.Length..]
+            : path;
     }
 
     public async Task<bool> MailAsync(string processId, string text, CancellationToken ct)

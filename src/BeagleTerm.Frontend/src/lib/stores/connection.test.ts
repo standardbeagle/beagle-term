@@ -223,8 +223,8 @@ describe('connectionStore', () => {
       emit('connection:olderServerAttached', { connectionKey: 'a', reason: 'unanswered' });
       emit('connection:olderServerAttached', { connectionKey: 'b', reason: 'unanswered' });
 
-      connectionStore.replaceOlderServer('a');
-      expect(mockTryRequest).toHaveBeenCalledWith('connection:replaceServer', { connectionKey: 'a' });
+      connectionStore.replaceOlderServer('a', 'now');
+      expect(mockTryRequest).toHaveBeenCalledWith('connection:replaceServer', { connectionKey: 'a', when: 'now' });
       expect(connectionStore.getOlderServer('a')).toBeUndefined();
 
       mockSend.mockClear();
@@ -238,7 +238,7 @@ describe('connectionStore', () => {
       mockTryRequest.mockResolvedValue({ ok: true, value: { started: true } });
       for (const k of ['a', 'b', 'c']) emit('connection:olderServerAttached', { connectionKey: k, reason: 'unanswered' });
 
-      connectionStore.replaceOlderServers(['a', 'b', 'c', 'a']);
+      connectionStore.replaceOlderServers(['a', 'b', 'c', 'a'].map((key) => ({ key, when: 'now' as const })));
       await Promise.resolve();
       expect(mockTryRequest).toHaveBeenCalledTimes(3);
       expect([...connectionStore.replacements.values()].map((i) => i.phase)).toEqual(['sent', 'sent', 'sent']);
@@ -262,6 +262,50 @@ describe('connectionStore', () => {
       expect(connectionStore.replacements.has('c')).toBe(false);
       mockTryRequest.mockReset();
       mockTryRequest.mockImplementation(async () => ({ ok: true, value: {} }));
+    });
+
+    it('Replace when idle waits with no answer cap, starts on the go-ahead, and Keep older server takes it back', async () => {
+      vi.useFakeTimers();
+      try {
+        mockTryRequest.mockClear();
+        mockTryRequest.mockResolvedValue({ ok: true, value: { started: true } });
+        for (const k of ['a', 'b']) emit('connection:olderServerAttached', { connectionKey: k, reason: 'unanswered' });
+
+        connectionStore.replaceOlderServer('a');
+        connectionStore.replaceOlderServer('b', 'idle');
+        expect(mockTryRequest).toHaveBeenCalledWith('connection:replaceServer', { connectionKey: 'a', when: 'idle' });
+        await Promise.resolve();
+        expect(connectionStore.replacements.get('a')?.phase).toBe('waiting');
+        expect(connectionStore.olderServers.size).toBe(0);
+
+        // Hours may pass: a waiting replace is never reported as failed for want of an answer.
+        vi.advanceTimersByTime(60 * 60_000);
+        expect(connectionStore.replacements.get('a')?.phase).toBe('waiting');
+
+        // a: every terminal went idle and the daemon said go.
+        emit('connection:replaceStarted', { connectionKey: 'a' });
+        expect(connectionStore.replacements.get('a')?.phase).toBe('sent');
+
+        // b: the user kept the older server; the backend reports it older again and it is offered, not failed.
+        connectionStore.cancelPendingReplace('b');
+        expect(mockTryRequest).toHaveBeenCalledWith('connection:cancelReplace', { connectionKey: 'b' });
+        expect(connectionStore.replacements.has('b')).toBe(false);
+        emit('connection:olderServerAttached', { connectionKey: 'b', reason: 'declined' });
+        expect(connectionStore.replacements.has('b')).toBe(false);
+        expect(connectionStore.getOlderServer('b')).toBeDefined();
+      } finally {
+        vi.useRealTimers();
+        mockTryRequest.mockReset();
+        mockTryRequest.mockImplementation(async () => ({ ok: true, value: {} }));
+      }
+    });
+
+    it('a waiting replace reported older again (cancelled from the alert) is offered again, not failed', () => {
+      emit('connection:olderServerAttached', { connectionKey: 'w', reason: 'unanswered' });
+      connectionStore.replaceOlderServer('w', 'idle');
+      emit('connection:olderServerAttached', { connectionKey: 'w', reason: 'declined' });
+      expect(connectionStore.replacements.has('w')).toBe(false);
+      expect(connectionStore.getOlderServer('w')).toBeDefined();
     });
 
     it('ignores a notice with no connection key', () => {

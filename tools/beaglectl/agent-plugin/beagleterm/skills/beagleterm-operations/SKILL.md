@@ -195,7 +195,9 @@ deadline, for you to reach a stopping point. You hear it three ways, all from th
 - **Your mailbox**, once: a message from `beagleterm` starting `[beagleterm shutdown]` with the reason and the deadline.
   Read it with `beaglectl msg recv` (MCP: `message_read`).
 - **The event stream**: `server.shutdownPending` (reason, `deadline` as unix ms, `whenIdle`, and every terminal's state),
-  then `server.shutdownCancelled` (carry on) or `server.shutdownProceeding` (it is going now).
+  then `server.shutdownCancelled` (carry on) or `server.shutdownProceeding` (it is going now). An `untilIdle` plan
+  has no deadline: it waits until no terminal is working or waiting for input ("Replace when idle" in the window), so
+  finish your current task normally, then go idle instead of starting long new work.
 - **Status**, any time: `beaglectl shutdown status` (MCP: `shutdown_status`) says whether one is pending, how long is
   left, and which terminals are still `working`, waiting on the user (`needs-input`) or `idle`.
 

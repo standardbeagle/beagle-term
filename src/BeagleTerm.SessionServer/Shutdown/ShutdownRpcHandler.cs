@@ -4,7 +4,8 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.SessionServer.Shutdown;
 
 /// <summary>
-/// <c>server.announceShutdown</c>, <c>server.cancelShutdown</c> and <c>server.shutdownStatus</c>: the wire of
+/// <c>server.announceShutdown</c>, <c>server.cancelShutdown</c>, <c>server.shutdownStatus</c> and
+/// <c>server.shutdownPreview</c> (the dry run: what a stop or replace would end, asked before anyone asks for one): the wire of
 /// <see cref="ShutdownPlanner"/> (docs/features/shutdown-alerts.md).
 ///
 /// <para>
@@ -13,7 +14,8 @@ namespace BeagleTerm.SessionServer.Shutdown;
 /// terminal of this daemon). A request that presents a terminal's process token is refused, and so is any
 /// connection that has ever presented one: an agent must not be able to postpone, trigger or cancel the stop of the
 /// server it runs under (AGENTS.md "Security requirements" 6). <c>server.shutdownStatus</c> is a read of facts the
-/// agent was already told in its mailbox, and any authenticated client may make it.
+/// agent was already told in its mailbox, and any authenticated client may make it; so is <c>server.shutdownPreview</c>,
+/// which lists what <c>surface.list</c> / <c>process.list</c> already show.
 /// </para>
 /// </summary>
 internal sealed class ShutdownRpcHandler : RpcHandlerBase
@@ -21,6 +23,7 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
     internal const string Announce = "server.announceShutdown";
     internal const string Cancel = "server.cancelShutdown";
     internal const string Status = "server.shutdownStatus";
+    internal const string PreviewMethod = "server.shutdownPreview";
 
     private readonly ShutdownPlanner _planner;
 
@@ -31,9 +34,10 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
         Register("server.announceShutdown", HandleAnnounce);
         Register("server.cancelShutdown", HandleCancel);
         Register("server.shutdownStatus", HandleStatus);
+        Register("server.shutdownPreview", HandlePreview);
     }
 
-    internal static bool Handles(string method) => method is Announce or Cancel or Status;
+    internal static bool Handles(string method) => method is Announce or Cancel or Status or PreviewMethod;
 
     /// <summary>Why a request was refused, or null when it may act. Who the caller is comes from <see cref="CallerIdentity"/>, never from a claim.</summary>
     internal static string? WhyRefused(ServerClient client, JsonRpcRequest request, out string requestedBy)
@@ -70,7 +74,7 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
             request.GetStringParam("reason") ?? "shutdown requested",
             GraceOf(request) ?? ShutdownPlanner.DefaultGrace,
             Flag(request, "whenIdle"), Flag(request, "immediately"),
-            request.GetStringParam("replaceWith"), by), ct);
+            request.GetStringParam("replaceWith"), by, UntilIdle: Flag(request, "untilIdle")), ct);
         if (!request.IsNotification)
             await client.ReplyAsync(request, WithFlags(announced.Plan, announced.AlreadyPending), ct);
         // After the reply: the final step of a stop ends the run loop the reply is written through.
@@ -102,6 +106,12 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
         }, ct);
     }
 
+    private async Task HandlePreview(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        await client.ReplyAsync(request, _planner.Preview().Wire(), ct);
+    }
+
     private static object WithFlags(ShutdownPlanView plan, bool alreadyPending) => new
     {
         ok = true,
@@ -110,10 +120,12 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
         proceeding = plan.State == ShutdownPlanner.StateProceeding,
         id = plan.Id,
         state = plan.State,
-        deadline = plan.Deadline,
-        remainingMs = plan.RemainingMs,
+        deadline = plan.UntilIdle ? (long?)null : plan.Deadline,
+        remainingMs = plan.UntilIdle ? (long?)null : plan.RemainingMs,
         whenIdle = plan.WhenIdle,
+        untilIdle = plan.UntilIdle,
         working = plan.Working,
+        needsInput = plan.NeedsInput,
         terminals = plan.Terminals.Select(t => t.Wire()).ToArray(),
         plan = plan.Wire(),
         instanceId = SessionServer.InstanceId,

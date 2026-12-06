@@ -59,5 +59,12 @@ internal interface ITransportResolver
     /// The user's "replace it now" for a key attached to an older session server
     /// (<see cref="ISessionBridgeManager.ReplaceOlderServer"/>), on whichever manager owns it.
     /// </summary>
-    bool ReplaceOlderServer(string connectionKey, bool immediately = false) => false;
+    bool ReplaceOlderServer(string connectionKey, ServerReplaceMode mode = ServerReplaceMode.Warned) => false;
+
+    /// <summary>Takes back a waiting replace (<see cref="ISessionBridgeManager.CancelPendingReplace"/>).</summary>
+    bool CancelPendingReplace(string connectionKey) => false;
+
+    /// <summary>What replacing the key's server would end (<see cref="ISessionBridgeManager.PreviewReplaceAsync"/>).</summary>
+    Task<System.Text.Json.JsonElement?> PreviewReplaceAsync(string connectionKey, CancellationToken ct)
+        => Task.FromResult<System.Text.Json.JsonElement?>(null);
 }

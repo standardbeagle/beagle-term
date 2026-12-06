@@ -58,6 +58,8 @@ internal sealed class ConnectionHandler : IMessageHandler
         register("connection:reconnect", p => { HandleConnectionReconnect(p); return Task.CompletedTask; });
         register("connection:cancelReconnect", p => { HandleConnectionCancelReconnect(p); return Task.CompletedTask; });
         register("connection:replaceServer", p => { HandleReplaceOlderServer(p); return Task.CompletedTask; });
+        register("connection:cancelReplace", p => { HandleCancelPendingReplace(p); return Task.CompletedTask; });
+        register("connection:replacePreview", HandleReplacePreviewAsync);
         register("connection:detach", p => { HandleConnectionDetach(p); return Task.CompletedTask; });
         // DESIGN-2: Cancel an in-progress initial bootstrap. Tries both workspace
         // and WSL managers; at most one will have a live in-progress CTS for the key.
@@ -184,13 +186,70 @@ internal sealed class ConnectionHandler : IMessageHandler
             return;
         }
 
-        // `immediately`: the force behaviour — no warning to the terminals on the host, no wait for them.
+        // `when`: "idle" (the daemon waits, with no deadline, for no terminal to be working or waiting for input),
+        // "now" (the daemon warns every terminal and proceeds after its grace — the default). `immediately`: the force
+        // behaviour — no warning to the terminals on the host, no wait for them.
         var immediately = payload.TryGetProperty("immediately", out var imm) && imm.ValueKind == JsonValueKind.True;
-        var started = _transportResolver?.ReplaceOlderServer(connectionKey, immediately) ?? false;
-        DiagnosticLog.Log($"[ConnectionHandler] connection:replaceServer for '{connectionKey}': " +
+        var when = payload.TryGetProperty("when", out var w) && w.ValueKind == JsonValueKind.String ? w.GetString() : null;
+        var mode = immediately ? ServerReplaceMode.Immediately
+            : when == "idle" ? ServerReplaceMode.WhenIdle
+            : ServerReplaceMode.Warned;
+        var started = _transportResolver?.ReplaceOlderServer(connectionKey, mode) ?? false;
+        DiagnosticLog.Log($"[ConnectionHandler] connection:replaceServer ({mode}) for '{connectionKey}': " +
                           (started ? "replacing the older session server" : "nothing to replace"));
         _sender.Reply("connection:replaceServer", ids,
-            new Dictionary<string, object?> { ["connectionKey"] = connectionKey, ["started"] = started });
+            new Dictionary<string, object?>
+            {
+                ["connectionKey"] = connectionKey,
+                ["started"] = started,
+                ["when"] = mode == ServerReplaceMode.WhenIdle ? "idle" : "now",
+            });
+    }
+
+    /// <summary>"Keep older server" on a replace that is waiting for idle: the wait ends and the daemon's plan is cancelled.</summary>
+    private void HandleCancelPendingReplace(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
+        if (string.IsNullOrEmpty(connectionKey))
+        {
+            _sender.ReplyError("connection:cancelReplace", ids, "connection:cancelReplace requires connectionKey");
+            return;
+        }
+        var cancelled = _transportResolver?.CancelPendingReplace(connectionKey) ?? false;
+        DiagnosticLog.Log($"[ConnectionHandler] connection:cancelReplace for '{connectionKey}': {(cancelled ? "cancelled" : "nothing waiting")}");
+        _sender.Reply("connection:cancelReplace", ids,
+            new Dictionary<string, object?> { ["connectionKey"] = connectionKey, ["cancelled"] = cancelled });
+    }
+
+    /// <summary>
+    /// What replacing a host's server would end, from the daemon there (<c>server.shutdownPreview</c>): every live terminal
+    /// with its activity state and the counts. The window words it; the daemon is the one that knows.
+    /// </summary>
+    private async Task HandleReplacePreviewAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
+        if (string.IsNullOrEmpty(connectionKey))
+        {
+            _sender.ReplyError("connection:replacePreview", ids, "connection:replacePreview requires connectionKey");
+            return;
+        }
+        System.Text.Json.JsonElement? preview = null;
+        if (_transportResolver is { } resolver)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            try { preview = await resolver.PreviewReplaceAsync(connectionKey, timeout.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { preview = null; }
+        }
+        if (preview is not { } p)
+        {
+            _sender.ReplyError("connection:replacePreview", ids, $"Could not ask {connectionKey} what is running on it");
+            return;
+        }
+        var fields = MessageSenderReplyExtensions.Flatten(p);
+        fields["connectionKey"] = connectionKey;
+        _sender.Reply("connection:replacePreview", ids, fields);
     }
 
     private void HandleConnectionCancelReconnect(JsonElement payload)
