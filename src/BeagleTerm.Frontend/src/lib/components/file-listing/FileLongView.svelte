@@ -19,6 +19,7 @@
   import type { FilePopovers } from './file-popovers.svelte';
   import { INITIAL_ROWS } from './file-listing-state.svelte';
   import { VIRTUAL_MIN_ROWS, covers, scrollParentOf, windowAround, windowFor, type RowWindow } from './row-window';
+  import { planColumns, planTokens, shortDate, MORE_ONLY_CH, type ColumnNeeds } from './column-plan';
 
   interface Props {
     ls: FileListingState;
@@ -30,9 +31,11 @@
     rootLabel: string;
     /** A file's primary action (Enter / double-click). Returns false when it has none. */
     onActivate: (entry: FileEntry) => boolean;
+    /** Set while the listing is too narrow for a sortable column (size, modified): the toolbar then offers its sort menu. */
+    hidesSortable?: boolean;
   }
 
-  let { ls, rowActions, pop, isRemote, variant, rootLabel, onActivate }: Props = $props();
+  let { ls, rowActions, pop, isRemote, variant, rootLabel, onActivate, hidesSortable = $bindable(false) }: Props = $props();
 
   // @ts-ignore bound via bind:this in template
   let treeEl = $state<HTMLDivElement>(undefined!);
@@ -112,14 +115,52 @@
     // +4: the ⋯ menu button every row carries.
     const act = actionsWidth(entries.map((e) => actionsOf(e).map(actionLabel))) + 4;
     const pad = (w: number) => (w > 0 ? w + 2 : 0);
+    let dateShort = 0;
+    for (const e of entries) dateShort = Math.max(dateShort, dateShortOf(e).length);
     return {
       name: Math.max(nameW, 6) + 1,
       act,
       size: pad(Math.max(m.size, 4)),
       date: pad(m.date),
+      dateShort: pad(dateShort),
       perms: isTree ? 0 : pad(m.perms),
       owner: isTree ? 0 : pad(m.owner + (m.group ? m.group + 1 : 0))
     };
+  });
+
+  function dateShortOf(e: FileEntry): string {
+    return shortDate(e.mtime, ls.now) || e.dateLabel;
+  }
+
+  // The listing's own width, in ch of its font — the tile or dock card it sits in, never the window.
+  // Null until measured: the full layout, as before.
+  let availableCh = $state<number | null>(null);
+  // @ts-ignore bound via bind:this in template
+  let chProbe = $state<HTMLSpanElement>(undefined!);
+  /** One `ch` in px when the browser has no layout to measure (unit tests). */
+  const FALLBACK_CH_PX = 8;
+
+  $effect(() => {
+    if (!treeEl || typeof ResizeObserver === 'undefined') return;
+    let destroyed = false;
+    const observer = new ResizeObserver((entries) => {
+      if (destroyed) return;
+      const width = entries[entries.length - 1]?.contentRect.width ?? 0;
+      if (width <= 0) return;
+      const ch = (chProbe?.getBoundingClientRect().width ?? 0) / 10 || FALLBACK_CH_PX;
+      availableCh = Math.floor(width / ch);
+    });
+    observer.observe(treeEl);
+    return () => { destroyed = true; observer.disconnect(); };
+  });
+
+  const needs = $derived<ColumnNeeds>({
+    name: widths.name, act: widths.act, size: widths.size, date: widths.date,
+    dateShort: widths.dateShort, perms: widths.perms, owner: widths.owner
+  });
+  const plan = $derived(planColumns(availableCh, needs));
+  $effect(() => {
+    hidesSortable = !isTree && ((!plan.size && needs.size > 0) || (plan.date === 'none' && needs.date > 0));
   });
 
   /** Guides: the tree draws every level; long draws them only under an expanded folder. */
@@ -226,17 +267,20 @@
   class="fl-long object-grid"
   class:tree={isTree}
   style:--w-name="{widths.name}ch"
-  style:--w-act="{widths.act}ch"
-  style:--w-size="{widths.size}ch"
-  style:--w-date="{widths.date}ch"
-  style:--w-perms="{widths.perms}ch"
-  style:--w-owner="{widths.owner}ch"
+  style:--w-name-min="{plan.nameMin}ch"
+  style:--w-act="{plan.inlineActions ? widths.act : Math.min(widths.act, MORE_ONLY_CH)}ch"
+  style:--w-size="{plan.size ? widths.size : 0}ch"
+  style:--w-date="{plan.date === 'full' ? widths.date : plan.date === 'short' ? widths.dateShort : 0}ch"
+  style:--w-perms="{plan.perms ? widths.perms : 0}ch"
+  style:--w-owner="{plan.owner ? widths.owner : 0}ch"
+  data-columns={planTokens(plan)}
   bind:this={treeEl}
   role="tree"
   aria-label="Files"
   tabindex="-1"
   onkeydown={handleKeydown}
 >
+  <span class="fl-ch-probe" bind:this={chProbe} aria-hidden="true">0000000000</span>
   {#if isTree}
     <div class="tree-root"><span class="fname c-dir">{rootLabel || '.'}</span></div>
   {:else}
@@ -244,10 +288,10 @@
       <div class="cell gutter"></div>
       <div class="cell name">{@render sortButton('name', 'Name')}</div>
       <div class="cell acts"></div>
-      <div class="cell r col-size">{@render sortButton('size', 'Size')}</div>
-      <div class="cell r col-date">{@render sortButton('mtime', 'Modified')}</div>
-      {#if widths.perms}<div class="cell col-perms">mode</div>{/if}
-      {#if widths.owner}<div class="cell col-owner">owner</div>{/if}
+      {#if plan.size}<div class="cell r col-size">{@render sortButton('size', 'Size')}</div>{/if}
+      {#if plan.date !== 'none'}<div class="cell r col-date">{@render sortButton('mtime', 'Modified')}</div>{/if}
+      {#if plan.perms}<div class="cell col-perms">mode</div>{/if}
+      {#if plan.owner}<div class="cell col-owner">owner</div>{/if}
     </div>
   {/if}
 
@@ -310,20 +354,21 @@
       </div>
       <div class="cell acts">
         <span class="fl-actions">
-          {#each actions as action (action.actionType + action.label)}
+          {#if plan.inlineActions}{#each actions as action (action.actionType + action.label)}
             <button type="button" class="action-btn" title={action.title}
               onclick={() => rowActions.dispatch(action, e.obj)}>{actionLabel(action)}</button>
-          {/each}
+          {/each}{/if}
           <button type="button" class="action-btn more-btn" title="More actions (right-click, . or ⇧F10)"
             aria-label="More actions for {e.name}" aria-haspopup="menu"
             aria-expanded={pop.menu?.entry.id === e.id}
             onclick={(ev) => pop.openMenu(e, ev.currentTarget, ev.currentTarget)}>⋯</button>
         </span>
       </div>
-      <div class="cell r col-size">{@render fileSize(e)}</div>
-      <div class="cell r col-date">{@render fileDate(e)}</div>
-      {#if widths.perms}<div class="cell col-perms">{@render filePerms(e)}</div>{/if}
-      {#if widths.owner}<div class="cell col-owner"><span class="owner">{e.owner}</span>{#if e.group} <span class="group">{e.group}</span>{/if}</div>{/if}
+      {#if plan.size}<div class="cell r col-size">{@render fileSize(e)}</div>{/if}
+      {#if plan.date === 'full'}<div class="cell r col-date">{@render fileDate(e)}</div>
+      {:else if plan.date === 'short'}<div class="cell r col-date"><span class="age-{e.age}" title={e.dateFull}>{dateShortOf(e)}</span></div>{/if}
+      {#if plan.perms}<div class="cell col-perms">{@render filePerms(e)}</div>{/if}
+      {#if plan.owner}<div class="cell col-owner"><span class="owner">{e.owner}</span>{#if e.group} <span class="group">{e.group}</span>{/if}</div>{/if}
     </div>
 
     {#if rowActions.rowTransfers.size > 0 && rowActions.rowTransfers.has(e.fullPath)}
@@ -353,7 +398,7 @@
 <style>
   .fl-long .row {
     grid-template-columns:
-      2.6em minmax(6ch, var(--w-name)) var(--w-act) minmax(0, 1fr)
+      2.6em minmax(var(--w-name-min, 6ch), var(--w-name)) var(--w-act) minmax(0, 1fr)
       var(--w-size) var(--w-date) var(--w-perms) var(--w-owner);
   }
   .fl-long .cell:nth-child(1) { grid-column: 1; }
@@ -369,17 +414,6 @@
      by pushing scrollTop back to the end of the listing. */
   .fl-spacer { flex: none; overflow-anchor: none; }
 
-  /* Narrow panes drop the least important columns first: owner, then mode, then date. */
-  @container file-listing (max-width: 640px) {
-    .fl-long { --w-owner: 0ch !important; }
-    .fl-long :global(.col-owner) { display: none; }
-  }
-  @container file-listing (max-width: 520px) {
-    .fl-long { --w-perms: 0ch !important; }
-    .fl-long :global(.col-perms) { display: none; }
-  }
-  @container file-listing (max-width: 400px) {
-    .fl-long { --w-date: 0ch !important; }
-    .fl-long :global(.col-date) { display: none; }
-  }
+  /* Measures one `ch` of the rows' font for the column plan; takes no space. */
+  .fl-ch-probe { position: absolute; visibility: hidden; white-space: pre; pointer-events: none; }
 </style>

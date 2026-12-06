@@ -62,6 +62,8 @@
   );
 
   let dropDepth = $state(0);
+  /** The long view is too narrow for its size or modified column: sorting by them moves here. */
+  let longHidesSort = $state(false);
   const dropLabel = $derived(getDropZoneLabel(undefined, uploadTarget));
 
   function hasFiles(event: DragEvent): boolean {
@@ -171,7 +173,7 @@
       <button type="button" class="fl-tool transfer-action" onclick={() => rowActions.pickAndUpload('folders', uploadTarget)}
         title="Upload folders from this computer to {uploadTarget || 'the directory shown'}">⬆ Upload folder</button>
     {/if}
-    {#if mode !== 'long'}
+    {#if mode !== 'long' || longHidesSort}
       <label class="fl-sort-label">
         <span class="sz-none">sort</span>
         <select class="fl-select" value={ls.sort.key} onchange={onSortChange} aria-label="Sort files">
@@ -191,7 +193,7 @@
   </div>
 
   {#if mode === 'long' || mode === 'tree'}
-    <FileLongView {ls} {rowActions} {pop} {isRemote} {rootLabel} variant={mode} onActivate={activate} />
+    <FileLongView {ls} {rowActions} {pop} {isRemote} {rootLabel} variant={mode} onActivate={activate} bind:hidesSortable={longHidesSort} />
   {:else if mode === 'grid'}
     <FileGridView {ls} {rowActions} {pop} {isRemote} {rootLabel} onActivate={activate} />
   {:else if mode === 'columns'}
