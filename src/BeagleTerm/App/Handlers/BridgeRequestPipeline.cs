@@ -148,6 +148,13 @@ internal static class BridgeRefusals
     public const string HeldElsewhereCode = "held-elsewhere";
 
     /// <summary>
+    /// The session manager a request names was retired because its daemon was replaced
+    /// (<see cref="SessionRoute.RetiredWithDaemon"/>): every process it ran is gone with that daemon.
+    /// The same word the restore verdicts use for the same fact.
+    /// </summary>
+    public const string DaemonRestartedCode = "daemon-restarted";
+
+    /// <summary>
     /// The allowlisted text for "the RPC succeeded and carried no result". A daemon of a slightly
     /// different build answers <c>result: null</c>, which is not an error: every route used to skip
     /// its success path and send NOTHING, which the caller cannot tell from a lost reply.

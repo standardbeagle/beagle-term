@@ -404,7 +404,17 @@ internal sealed class SmConnectHandler : IMessageHandler
         foreach (var id in retired)
         {
             DiagnosticLog.Log($"[SmHandler] retiring {id[..Math.Min(8, id.Length)]}: its daemon was replaced");
-            _registry.Unregister(id);
+            if (_registry.RetireWithDaemon(id) is not { } retirement) continue;
+            // The page's panes still name this id. Told once, here, that its processes died with the
+            // daemon, they become tombstones with Restart (and, after the user's own Replace, are
+            // restarted) — instead of live-looking terminals whose every key is refused.
+            _sender.Send("sm:retired", new
+            {
+                sessionManagerId = id,
+                reason = BridgeRefusals.DaemonRestartedCode,
+                connectionKey = retirement.ConnectionKey,
+                previousDaemonInstanceId = retirement.DaemonInstanceId,
+            });
         }
         if (suspects.Count == 0) return;
         _ = Task.Run(async () =>

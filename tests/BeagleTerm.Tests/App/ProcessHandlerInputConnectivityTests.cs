@@ -86,6 +86,107 @@ public sealed class ProcessHandlerInputConnectivityTests
         Assert.Equal(0, local.ConnectCalls);
     }
 
+    // ── A manager retired with its REPLACED daemon ────────────────────────────────────────────
+    // The user pressed "Replace now" on an SSH host: the backend retired the old manager id
+    // ("its daemon was replaced"), and every terminal it ran died with that daemon. The panes
+    // still named the old id. Input was refused as "unknown session manager" and dropped without a
+    // word, a reattach or takeover was asked of the LOCAL daemon, and the panes sat live-looking
+    // over dead terminals. A retired id is proof, not an unknown, and every route answers it alike.
+
+    /// <summary>Registers sm-old under daemon d-1, then a reconnect's sm-new under d-2, and retires sm-old as SmConnectHandler does.</summary>
+    private void RetireOldManagerWithItsDaemon()
+    {
+        _registry.Register("sm-old", new WslTransportConfig { Distro = "Ubuntu" }, "uri:wsl://Ubuntu", "d-1");
+        _registry.Register("sm-new", new WslTransportConfig { Distro = "Ubuntu" }, "uri:wsl://Ubuntu", "d-2");
+        foreach (var id in _registry.Supersession("sm-new").Retired) _registry.RetireWithDaemon(id);
+    }
+
+    [Theory]
+    [InlineData("process:input", """{ "sessionManagerId": "sm-old", "processId": "p1", "data": "x", "correlationId": "k1" }""")]
+    [InlineData("process:resize", """{ "sessionManagerId": "sm-old", "processId": "p1", "cols": 80, "rows": 24, "correlationId": "k1" }""")]
+    public async Task RetiredWithDaemon_InputAndResize_SayTheDaemonWasReplaced_ToTheWriteThatAsked(string route, string payload)
+    {
+        RetireOldManagerWithItsDaemon();
+        var localBridge = new RecordingBridge();
+        var wslBridge = new RecordingBridge();
+        var routes = Routes(new ProbeManager(live: localBridge), new ProbeManager(live: wslBridge));
+
+        await routes[route](Json(payload)).WaitAsync(TestTimeouts.Hang);
+
+        var error = Assert.Single(Messages(), m => m.Type == "process:error");
+        Assert.Equal("daemon-restarted", error.Payload.GetProperty("code").GetString());
+        // The terminal matches its refused write on the write's correlation id.
+        Assert.Equal("k1", error.Payload.GetProperty("correlationId").GetString());
+        Assert.False(error.Payload.TryGetProperty("processId", out _));
+        Assert.Empty(localBridge.Sent);
+        Assert.Empty(wslBridge.Sent);
+    }
+
+    [Fact]
+    public async Task RetiredWithDaemon_AttachAndTakeover_AreAnsweredHere_NeverAskedOfTheLocalDaemon()
+    {
+        RetireOldManagerWithItsDaemon();
+        var localBridge = new RecordingBridge();
+        var local = new ConnectingManager(localBridge);
+        var routes = Routes(local, new ProbeManager(live: null));
+
+        await routes["process:attach"](Json("""{ "sessionManagerId": "sm-old", "processId": "p1", "takeover": "client-9", "correlationId": "a1" }"""))
+            .WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(0, local.ConnectCalls);
+        Assert.Empty(localBridge.Sent);
+        var error = Assert.Single(Messages(), m => m.Type == "process:error");
+        Assert.Equal("daemon-restarted", error.Payload.GetProperty("code").GetString());
+        // An attach's failure names its target, so the block (and a takeover) can match it.
+        Assert.Equal("p1", error.Payload.GetProperty("processId").GetString());
+        Assert.Equal("a1", error.Payload.GetProperty("correlationId").GetString());
+    }
+
+    [Fact]
+    public async Task RetiredWithDaemon_Spawn_IsSessionManagerGone_SoTheSpawnerRebindsAndResends()
+    {
+        RetireOldManagerWithItsDaemon();
+        var local = new ConnectingManager(new RecordingBridge());
+        var routes = Routes(local, new ProbeManager(live: null));
+
+        await routes["process:spawn"](Json("""{ "sessionManagerId": "sm-old", "command": "claude", "correlationId": "s1" }"""))
+            .WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(0, local.ConnectCalls);
+        var error = Assert.Single(Messages(), m => m.Type == "process:error");
+        Assert.Equal("session-manager-gone", error.Payload.GetProperty("code").GetString());
+        Assert.Equal("s1", error.Payload.GetProperty("correlationId").GetString());
+    }
+
+    [Fact]
+    public async Task RetiredWithDaemon_Kill_IsAlreadyDone()
+    {
+        RetireOldManagerWithItsDaemon();
+        var localBridge = new RecordingBridge();
+        var routes = Routes(new ConnectingManager(localBridge), new ProbeManager(live: null));
+
+        await routes["process:kill"](Json("""{ "sessionManagerId": "sm-old", "processId": "p1", "correlationId": "x1" }"""))
+            .WaitAsync(TestTimeouts.Hang);
+
+        Assert.Empty(localBridge.Sent);
+        var error = Assert.Single(Messages(), m => m.Type == "process:error");
+        Assert.Equal("not-found", error.Payload.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task TheManagerThatReplacedIt_StillTakesInput()
+    {
+        RetireOldManagerWithItsDaemon();
+        var wslBridge = new RecordingBridge();
+        var routes = Routes(new ProbeManager(live: null), new ProbeManager(live: wslBridge));
+
+        await routes["process:input"](Json("""{ "sessionManagerId": "sm-new", "processId": "p2", "data": "eA==" }"""))
+            .WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(new[] { "process.input" }, wslBridge.Sent);
+        Assert.Empty(Messages());
+    }
+
     /// <summary>
     /// Flow-control acks ride the live bridge as notifications and never answer the page: an ack
     /// sent by a closing terminal after the host went away is nobody's error.

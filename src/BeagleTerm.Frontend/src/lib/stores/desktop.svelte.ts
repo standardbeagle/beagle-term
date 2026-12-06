@@ -49,6 +49,7 @@ import { createTmuxPanes } from './tmux-panes';
 import { processSuspension } from './process-suspension.svelte';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
+import { DAEMON_RESTARTED_CODE } from '$lib/utils/pty-attach';
 import { createInlineAttachFailure } from './inline-attach-failure';
 import { ptyReattach } from './pty-reattach';
 import { recordArgv, type RestartChoice, type RestartRecord, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
@@ -1363,6 +1364,13 @@ function createDesktopStore() {
       on<ProcessInterruptedPayload>('process:interrupted', (payload) => {
         if (inlinePtyInterruption.handle(payload)) flushSync();
       }),
+      // The backend retired a session manager because its daemon was REPLACED (SmConnectHandler.
+      // RetireSuperseded). Every terminal this page still has under that id died with the daemon:
+      // the same casualty `process:interrupted` reports, said once for the manager.
+      on<{ sessionManagerId?: string; reason?: string; connectionKey?: string }>('sm:retired', (payload) => {
+        if (!payload?.sessionManagerId || payload.reason !== DAEMON_RESTARTED_CODE) return;
+        reportProcessesLostWithDaemon(processesUnder(payload.sessionManagerId), payload.connectionKey);
+      }),
       on<{ correlationId?: string; code?: string; error?: string; respawnId?: string; why?: string }>('process:error', (payload) => {
         if (!payload.correlationId) return;
         for (const [executionId, correlationId] of [...pendingInlineSpawns]) {
@@ -1466,6 +1474,46 @@ function createDesktopStore() {
     },
     removeBlock: (ownerProcessId, executionId) => exec.removeExecutions(ownerProcessId, (e) => e.id !== executionId)
   });
+
+  /**
+   * The terminals this page shows under `sessionManagerId` that have not been proven alive under
+   * another manager since: the process store's bindings, plus blocks naming it whose process the
+   * store does not know. A process the store has REBOUND (a re-verify found it alive elsewhere) is
+   * not this manager's any more and is left alone.
+   */
+  function processesUnder(sessionManagerId: string): string[] {
+    const ids = new Set(processStore.getProcessesForSessionManager(sessionManagerId)
+      .filter((p) => p.state !== 'exited')
+      .map((p) => p.id));
+    for (const [, state] of processStates) {
+      for (const e of state.executions) {
+        if (e.endTime || e.lostSessionId) continue;
+        for (const o of e.outputs) {
+          if (o.type !== 'pty' || !o.attachSessionId || o.sessionManagerId !== sessionManagerId) continue;
+          const bound = processStore.getProcess(o.attachSessionId)?.sessionManagerId;
+          if (!bound || bound === sessionManagerId) ids.add(o.attachSessionId);
+        }
+      }
+    }
+    return [...ids];
+  }
+
+  /**
+   * Terminals whose daemon was replaced under them — announced for their manager (`sm:retired`) or
+   * learned from a refused write or attach (`daemon-restarted`). A restart is not an exit: the
+   * process store stops routing to them, and each block becomes its own tombstone with Restart, the
+   * record kept (inline-pty-interruption.ts — the same path `process:interrupted` takes). With the
+   * host, the casualty joins the host's restart notice, and a replacement the user asked for
+   * restarts them at once.
+   */
+  function reportProcessesLostWithDaemon(processIds: string[], connectionKey?: string): boolean {
+    const ids = processIds.filter((id) => !!id);
+    if (ids.length === 0) return false;
+    processStore.interruptProcesses(ids);
+    const changed = inlinePtyInterruption.handle({ reason: DAEMON_RESTARTED_CODE, processIds: ids, connectionKey });
+    flushSync();
+    return changed;
+  }
 
   // An attach that failed without proving the process gone (inline-attach-failure.ts).
   const inlineAttachFailure = createInlineAttachFailure({
@@ -2164,6 +2212,9 @@ function createDesktopStore() {
     dismissLostSession: exec.dismissLostSession,
     /** See inline-attach-failure.ts: an inline attach that failed without proving the process gone. */
     reportInlineAttachFailure: inlineAttachFailure.report,
+    /** Terminals whose daemon was replaced under them (a `daemon-restarted` refusal): tombstones with Restart. */
+    reportProcessesLostWithDaemon: (processIds: string[], connectionKey?: string) =>
+      reportProcessesLostWithDaemon(processIds, connectionKey),
     /** How a Restart expands a typed alias before spawning it (installed by Terminal). */
     /** Re-issues the attach for a session frozen by `pty:unverified`. */
     retryUnverifiedSession: unverified.retry,

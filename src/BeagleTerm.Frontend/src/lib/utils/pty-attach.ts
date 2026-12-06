@@ -12,10 +12,16 @@
  * - `failed`  — this attach (matched on its own correlation id) was refused for any other reason:
  *               a transient bridge fault, a busy daemon. Said on the block; nothing is forgotten,
  *               because nothing is proven.
+ * - `restarted` — `daemon-restarted`: the backend retired the session manager this attach named
+ *               because its daemon was REPLACED. The process died with that daemon — a casualty,
+ *               not an exit: a tombstone with Restart, and the record kept (the restore contract).
  * - `ignore`  — not this attach's answer, or `held-elsewhere` (another window holds the process,
  *               which the process store reports as an interruption with a takeover).
  */
-export type AttachErrorVerdict = 'gone' | 'failed' | 'ignore';
+export type AttachErrorVerdict = 'gone' | 'failed' | 'restarted' | 'ignore';
+
+/** The backend's code for "the manager this named was retired with its replaced daemon" (BridgeRefusals). */
+export const DAEMON_RESTARTED_CODE = 'daemon-restarted';
 
 export function classifyAttachError(
   payload: { processId?: string | null; correlationId?: string | null; code?: string | null } | null | undefined,
@@ -26,5 +32,29 @@ export function classifyAttachError(
   const mine = !!attach.correlationId && payload.correlationId === attach.correlationId;
   const aboutIt = !!payload.processId && payload.processId === attach.processId;
   if (payload.code === 'not-found' && (mine || aboutIt)) return 'gone';
+  if (payload.code === DAEMON_RESTARTED_CODE && (mine || aboutIt)) return 'restarted';
   return mine ? 'failed' : 'ignore';
+}
+
+/**
+ * What a refusal of a terminal's own WRITE (`process:input`, matched on the write's correlation id
+ * by the caller) means. A refused write must never be silent — a pane that takes focus and drops
+ * every key is the worst failure a terminal has:
+ *
+ * - `gone`        — `not-found` from the named host (ProcessHandler only gives it for a known
+ *                   route): the process does not exist. The block ends.
+ * - `restarted`   — `daemon-restarted`: its daemon was replaced. Tombstone with Restart.
+ * - `ignore`      — `held-elsewhere`: the process store already reports it with a takeover.
+ * - `undelivered` — anything else (an unknown or disconnected session manager, a busy daemon):
+ *                   nothing is proven, so an `unverified` interruption — retried quietly, then
+ *                   Retry / Dismiss on the pane.
+ */
+export type InputErrorVerdict = 'gone' | 'restarted' | 'ignore' | 'undelivered';
+
+export function classifyInputError(payload: { code?: string | null } | null | undefined): InputErrorVerdict {
+  const code = payload?.code;
+  if (code === 'held-elsewhere') return 'ignore';
+  if (code === 'not-found') return 'gone';
+  if (code === DAEMON_RESTARTED_CODE) return 'restarted';
+  return 'undelivered';
 }

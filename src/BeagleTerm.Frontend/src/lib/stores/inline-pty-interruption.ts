@@ -23,6 +23,8 @@ export interface ProcessInterruptedPayload {
   processIds?: string[];
   reason?: string;
   daemonInstanceId?: string;
+  /** The host whose daemon restarted, when the reporter knows it (`sm:retired`). */
+  connectionKey?: string;
   /** OSC 7577: the resume command each casualty's program recorded, as its daemon answered (`resumable`). */
   resumable?: unknown;
 }
@@ -94,6 +96,7 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
       };
       interruptions.report({
         sessionManagerId: payload.sessionManagerId ?? '',
+        ...(payload.connectionKey ? { connectionKey: payload.connectionKey } : {}),
         sessionIds: [...new Set(lost.map((l) => l.sessionId))],
         reason: 'daemon-restarted',
         what: 'terminal',
