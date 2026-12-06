@@ -1,7 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.Utilities;
 
-namespace BeagleTerm.App.Web;
+namespace BeagleTerm.Web;
 
 /// <summary>
 /// One web host per instance: an exclusive handle on the instance's <c>web.lock</c>

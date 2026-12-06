@@ -1,4 +1,4 @@
-using BeagleTerm.App.Web;
+using BeagleTerm.Web;
 using Xunit;
 
 namespace BeagleTerm.Tests.App.Web;

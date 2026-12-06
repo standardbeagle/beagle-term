@@ -26,6 +26,8 @@
 param(
     [string]$Configuration = 'Release',
     [switch]$NoClean,
+    # Leave out the optional web host add-on (beagle-web); the package is complete without it.
+    [switch]$NoWeb,
     # Stamped into the assemblies (-p:Version). Release builds pass the tag; local builds leave it.
     [string]$Version
 )
@@ -245,6 +247,32 @@ foreach ($f in Get-ChildItem $serverStage -File -Recurse) {
 }
 Remove-Item -Recurse -Force $serverStage
 Write-Host "    $copied file(s) added for the local daemon" -ForegroundColor Gray
+
+# --- the web host add-on (beagle-web), beside the app -------------------------------
+# Its own executable because it alone needs the ASP.NET Core runtime: the app must launch without it.
+# Same copy rule as the local server — its own files always, shared ones only if absent — so the app's
+# BeagleTerm.runtimeconfig.json (which names no ASP.NET Core; verify-package checks) is never replaced.
+if (-not $NoWeb) {
+    $webStage = Join-Path $repo "artifacts\publish-win-web"
+    $webProj  = Join-Path $repo 'src\BeagleTerm.Web\BeagleTerm.Web.csproj'
+    Write-Host "==> Publishing web host add-on (beagle-web)" -ForegroundColor Cyan
+    if (Test-Path $webStage) { Remove-Item -Recurse -Force $webStage }
+    dotnet publish $webProj -c $Configuration -r $rid -p:SkipSessionServer=true -p:SkipFrontend=true -o $webStage --nologo -v:q @versionArgs
+    if ($LASTEXITCODE -ne 0) { throw "web host add-on publish failed ($LASTEXITCODE); -NoWeb leaves it out" }
+    $webCopied = 0
+    foreach ($f in Get-ChildItem $webStage -File -Recurse) {
+        $rel = $f.FullName.Substring($webStage.Length).TrimStart('\')
+        if ($rel -like '*.pdb') { continue }
+        $target = Join-Path $publishDir $rel
+        if ($rel -like 'beagle-web.*' -or -not (Test-Path $target)) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
+            Copy-Item $f.FullName $target -Force
+            $webCopied++
+        }
+    }
+    Remove-Item -Recurse -Force $webStage
+    Write-Host "    $webCopied file(s) added for the web host add-on" -ForegroundColor Gray
+}
 
 # --- beaglectl, beside the app ------------------------------------------------------
 # The local daemon runs from this directory and puts it on the PATH of every terminal it spawns

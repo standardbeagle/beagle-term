@@ -15,13 +15,9 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="BeagleTerm.Tests" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <!-- Kestrel, for the web host (the serve mode, App/Web/WebHost.cs). HttpListener matches its prefixes on the
-         Host header and refused the forwarded `Host: <name>.ts.net` that `tailscale serve` sends to 127.0.0.1;
-         Kestrel binds loopback and leaves Host to the web host's own allowlist. -->
-    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <!-- The optional web host add-on (src/BeagleTerm.Web). It references this project, never the reverse:
+         this app must not need ASP.NET Core to launch (WebAddonBoundaryTests). -->
+    <InternalsVisibleTo Include="beagle-web" />
   </ItemGroup>
 
   <ItemGroup>

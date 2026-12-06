@@ -132,32 +132,9 @@ public static class Program
 
         if (HasFlag(args, "--serve"))
         {
-            // The headless web host (App/Web/WebHost.cs): loopback only, static frontend only in this
-            // release, one per instance. `beaglectl web start` runs this.
-            var hosts = new List<string>();
-            for (var i = 0; i < args.Length - 1; i++)
-                if (args[i] == "--allow-host") hosts.Add(args[i + 1]);
-            var options = new App.Web.WebHostOptions(
-                GetIntArg(args, "--port") ?? App.Web.WebHostOptions.DefaultPort,
-                hosts,
-                GetStringArg(args, "--wwwroot") ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"));
-            using var cts = new CancellationTokenSource();
-            Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
-            using var term = System.Runtime.InteropServices.PosixSignalRegistration.Create(
-                System.Runtime.InteropServices.PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; cts.Cancel(); });
-            CrashPhase.MarkRunning();
-            int code;
-            try
-            {
-                code = App.Web.WebHost.RunAsync(options, cts.Token).GetAwaiter().GetResult();
-            }
-            catch (ArgumentException ex)
-            {
-                // A bad --allow-host: say which, never start.
-                Console.Error.WriteLine(ex.Message);
-                code = 1;
-            }
-            Environment.ExitCode = code;
+            // The optional web host add-on (src/BeagleTerm.Web, beagle-web), run in the foreground. It is its
+            // own executable because it alone needs ASP.NET Core; a missing add-on or runtime is reported here.
+            Environment.ExitCode = App.WebHostLauncher.Run(args);
             return;
         }
 

@@ -2,7 +2,7 @@ namespace BeagleTerm.App;
 
 /// <summary>
 /// What kind of GUI backend a <see cref="MessageRouter"/> is. The default is the desktop window. The
-/// web host (<c>BeagleTerm --serve</c>, <see cref="Web.WebHost"/>) is a second backend on the same instance
+/// web host (<c>beagle-web</c>, src/BeagleTerm.Web, which <c>BeagleTerm --serve</c> launches) is a second backend on the same instance
 /// and must not take what belongs to the window.
 /// </summary>
 public sealed record MessageRouterOptions

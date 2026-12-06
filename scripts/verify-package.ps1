@@ -38,6 +38,29 @@ foreach ($required in @($appBin, 'wwwroot/index.html', 'System.Management.Automa
     if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required" }
 }
 
+# The web host add-on (beagle-web) is OPTIONAL: a package without it is a complete BeagleTerm. What is
+# never optional is that the app launches without ASP.NET Core — a framework-dependent app needs every
+# framework its runtimeconfig names, so one there would stop the terminal opening on a machine with only
+# the .NET runtime. And when the add-on IS shipped, it must be whole.
+$appConfig = Join-Path $Path 'BeagleTerm.runtimeconfig.json'
+if ((Test-Path $appConfig) -and ((Get-Content $appConfig -Raw) -match 'Microsoft\.AspNetCore')) {
+    $problems += 'BeagleTerm.runtimeconfig.json names Microsoft.AspNetCore.App: the app would not launch without the ASP.NET Core runtime (that belongs to beagle-web only)'
+}
+$webBin = if ($Rid -like 'win-*') { 'beagle-web.exe' } else { 'beagle-web' }
+$webPresent = @($webBin, 'beagle-web.dll') | Where-Object { Test-Path (Join-Path $Path $_) }
+if ($webPresent) {
+    foreach ($required in @('beagle-web.dll', 'beagle-web.runtimeconfig.json', 'beagle-web.deps.json')) {
+        if (-not (Test-Path (Join-Path $Path $required))) { $problems += "web host add-on is incomplete: missing $required" }
+    }
+    $webConfig = Join-Path $Path 'beagle-web.runtimeconfig.json'
+    if ((Test-Path $webConfig) -and ((Get-Content $webConfig -Raw) -notmatch 'Microsoft\.AspNetCore\.App')) {
+        $problems += 'beagle-web.runtimeconfig.json does not name Microsoft.AspNetCore.App'
+    }
+    Write-Host "  web host add-on: present"
+} else {
+    Write-Host "  web host add-on: not shipped (optional)"
+}
+
 # The frontend actually LOADS. index.html existing proves nothing: dotnet publish can copy a
 # rewritten index.html without the bundle it references (the content-file list is fixed before
 # the frontend build runs), and the result launches a window that is blank forever. Checking the

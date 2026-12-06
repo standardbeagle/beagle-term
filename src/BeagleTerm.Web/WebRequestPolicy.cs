@@ -1,6 +1,6 @@
 using System.Text.RegularExpressions;
 
-namespace BeagleTerm.App.Web;
+namespace BeagleTerm.Web;
 
 /// <summary>What the web host does with one request, decided before anything is read or served.</summary>
 internal readonly record struct WebDecision(int Status, string? Reason)

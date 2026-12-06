@@ -1,4 +1,5 @@
 using System.Net;
+using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Utilities;
 using Microsoft.AspNetCore.Builder;
@@ -9,18 +10,25 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
-namespace BeagleTerm.App.Web;
+namespace BeagleTerm.Web;
 
-/// <summary>What <c>BeagleTerm --serve</c> was asked for.</summary>
+/// <summary>What <c>beagle-web</c> was asked for.</summary>
 internal sealed record WebHostOptions(int Port, IReadOnlyList<string> AllowedHosts, string Wwwroot)
 {
     public const int DefaultPort = 5290;
 }
 
 /// <summary>
-/// <c>BeagleTerm --serve</c>: the headless web host that will relay the user's paired phone or browser
-/// (docs/design/web-client/DESIGN.md). It is a second GUI backend on the instance, and nothing it does may
-/// take what belongs to the desktop window.
+/// <c>beagle-web</c> (<c>BeagleTerm --serve</c> and <c>beaglectl web start</c> launch it): the headless web host
+/// that will relay the user's paired phone or browser (docs/design/web-client/DESIGN.md). It is a second GUI
+/// backend on the instance, and nothing it does may take what belongs to the desktop window.
+///
+/// <para>
+/// <b>An add-on, in its own executable.</b> BeagleTerm is a terminal first: this project alone carries the
+/// <c>Microsoft.AspNetCore.App</c> framework, so the desktop app launches on a machine with only the .NET
+/// runtime, and a package without <c>beagle-web</c> is still a complete BeagleTerm
+/// (<c>WebAddonBoundaryTests</c>, <c>scripts/verify-package.ps1</c>).
+/// </para>
 ///
 /// <para>
 /// <b>Kestrel, not HttpListener.</b> <c>tailscale serve</c> forwards the browser's
@@ -127,7 +135,7 @@ internal sealed class WebHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// The <c>--serve</c> entry: take the instance's lock, bind, publish <c>web.json</c>, serve until
+    /// The entry point: take the instance's lock, bind, publish <c>web.json</c>, serve until
     /// cancelled. Returns the process exit code: 0 stopped, 2 another web host holds the lock, 1 could not start.
     /// </summary>
     public static async Task<int> RunAsync(WebHostOptions options, CancellationToken ct)

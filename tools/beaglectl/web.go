@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// beaglectl web start|stop|status: the headless web host (`BeagleTerm --serve`, App/Web/WebHost.cs) that
+// beaglectl web start|stop|status: the headless web host add-on (beagle-web, src/BeagleTerm.Web) that
 // relays the user's paired devices. It binds 127.0.0.1 only and publishes itself in the instance's state
 // directory as web.json (BeagleTermPaths.WebInfoPathFor) beside its lock, web.lock; both paths follow the
 // instance exactly as the C# rule does.
@@ -78,22 +78,55 @@ func webState(info *webInfo) string {
 	}
 }
 
-// findAppBinary: BEAGLE_APP, else the app beside this beaglectl (how packages ship them).
-func findAppBinary() (string, error) {
-	if p := os.Getenv("BEAGLE_APP"); p != "" {
-		return p, nil
-	}
-	name := "BeagleTerm"
-	if runtime.GOOS == "windows" {
-		name = "BeagleTerm.exe"
-	}
-	if self, err := os.Executable(); err == nil {
-		candidate := filepath.Join(filepath.Dir(self), name)
-		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
-			return candidate, nil
+// The web host is an optional add-on (beagle-web, src/BeagleTerm.Web): its own executable, because it alone
+// needs the ASP.NET Core runtime. Packages put it beside beaglectl; BEAGLE_WEB names it elsewhere.
+const webAddonMissing = "the web host add-on (beagle-web) is not installed beside beaglectl; it is optional, and the desktop app does not need it (set BEAGLE_WEB to its path if it lives elsewhere)"
+
+// webTarget is how to start the add-on: an apphost, or `dotnet beagle-web.dll`.
+type webTarget struct {
+	file string
+	args []string
+}
+
+// locateWeb finds the add-on: BEAGLE_WEB, else beside beaglectl (apphost, then the dll through dotnet).
+func locateWeb(env func(string) string, selfDir, goos string, exists func(string) bool) (webTarget, bool) {
+	if p := env("BEAGLE_WEB"); p != "" {
+		if strings.HasSuffix(strings.ToLower(p), ".dll") {
+			return webTarget{"dotnet", []string{p}}, exists(p)
 		}
+		return webTarget{p, nil}, exists(p)
 	}
-	return "", fmt.Errorf("no %s beside beaglectl; set BEAGLE_APP to the app binary", name)
+	apphost := "beagle-web"
+	if goos == "windows" {
+		apphost += ".exe"
+	}
+	if p := filepath.Join(selfDir, apphost); exists(p) {
+		return webTarget{p, nil}, true
+	}
+	if p := filepath.Join(selfDir, "beagle-web.dll"); exists(p) {
+		return webTarget{"dotnet", []string{p}}, true
+	}
+	return webTarget{}, false
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
+
+// explainWebExit is a plain reason for an add-on that exited at start (WebHostLauncher.Explain's twin).
+// 0x80008096 is the .NET host's FrameworkMissingFailure; Unix keeps its low byte, 0x96.
+func explainWebExit(code int) string {
+	switch {
+	case code == 2:
+		return "a web host is already running for this instance (beaglectl web status)"
+	case code == 0x96 || uint32(code) == 0x80008096:
+		return "the web host add-on needs the ASP.NET Core runtime (Microsoft.AspNetCore.App 10), which is not installed; install it to use remote access (the desktop app does not need it)"
+	case code == 1:
+		return "the web host could not start (a bad --allow-host, or the port is taken)"
+	default:
+		return fmt.Sprintf("the web host exited at start with code %d", code)
+	}
 }
 
 // parseWebStartArgs: [--port N] [--allow-host name[:port]]... — validated by the app too, which refuses a bad name.
@@ -125,7 +158,7 @@ func parseWebStartArgs(args []string) (port int, hosts []string, err error) {
 }
 
 func webStartCommandArgs(port int, hosts []string) []string {
-	out := []string{"--serve", "--port", strconv.Itoa(port)}
+	out := []string{"--port", strconv.Itoa(port)}
 	for _, h := range hosts {
 		out = append(out, "--allow-host", h)
 	}
@@ -166,27 +199,34 @@ func cmdWeb(args []string) {
 			fmt.Printf("already running  pid %d  %s\n", info.Pid, info.URL)
 			return
 		}
-		app, err := findAppBinary()
-		if err != nil {
-			fatal(err.Error())
+		self, _ := os.Executable()
+		target, ok := locateWeb(os.Getenv, filepath.Dir(self), runtime.GOOS, fileExists)
+		if !ok {
+			fatal(webAddonMissing)
 		}
-		cmd := exec.Command(app, webStartCommandArgs(port, hosts)...)
+		cmd := exec.Command(target.file, append(target.args, webStartCommandArgs(port, hosts)...)...)
 		cmd.SysProcAttr = webDetachAttr()
 		if err := cmd.Start(); err != nil {
-			fatal("could not start the web host: " + err.Error())
+			fatal("could not start the web host add-on (" + target.file + "): " + err.Error())
 		}
 		pid := cmd.Process.Pid
-		cmd.Process.Release()
+		exited := make(chan int, 1)
+		go func() {
+			_ = cmd.Wait()
+			exited <- cmd.ProcessState.ExitCode()
+		}()
 		deadline := time.Now().Add(20 * time.Second)
 		for time.Now().Before(deadline) {
+			// `dotnet beagle-web.dll` is the add-on's own pid on every OS (dotnet execs in place).
 			if info := readWebInfo(path); info != nil && info.Pid == pid && webAnswers(info.Port) {
 				fmt.Printf("running  pid %d  %s\n", info.Pid, info.URL)
 				return
 			}
-			if !pidAlive(pid) {
-				fatal("the web host exited at start (another may hold this instance's web.lock, or the port is taken)")
+			select {
+			case code := <-exited:
+				fatal(explainWebExit(code))
+			case <-time.After(200 * time.Millisecond):
 			}
-			time.Sleep(200 * time.Millisecond)
 		}
 		fatal(fmt.Sprintf("the web host (pid %d) did not start serving within 20s", pid))
 	case "stop":

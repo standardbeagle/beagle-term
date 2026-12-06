@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- beagle-web: the optional web host add-on (docs/design/web-client/DESIGN.md). The ONLY project that
+       references ASP.NET Core, so the desktop app (BeagleTerm.csproj) launches without that runtime;
+       WebAddonBoundaryTests holds the line. Framework-dependent, like the app; shipped beside it by
+       scripts/build.sh and scripts/publish-windows.ps1, and optional to scripts/verify-package.ps1. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>beagle-web</AssemblyName>
+    <RootNamespace>BeagleTerm.Web</RootNamespace>
+    <RuntimeIdentifiers>win-x64;linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
+    <CopilotSkipCliDownload>true</CopilotSkipCliDownload>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="BeagleTerm.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Kestrel. HttpListener matches its prefixes on the Host header and refused the forwarded
+         Host: name.ts.net that tailscale serve sends to 127.0.0.1; Kestrel binds loopback and
+         leaves Host to WebRequestPolicy. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The router, gate and static resolver live with the GUI backend; the web host reuses them. -->
+    <ProjectReference Include="..\BeagleTerm\BeagleTerm.csproj" />
+    <ProjectReference Include="..\BeagleTerm.Core\BeagleTerm.Core.csproj" />
+  </ItemGroup>
+
+</Project>

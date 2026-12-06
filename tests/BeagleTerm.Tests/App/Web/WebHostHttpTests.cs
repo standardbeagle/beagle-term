@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using BeagleTerm.App.Web;
+using BeagleTerm.Web;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
 

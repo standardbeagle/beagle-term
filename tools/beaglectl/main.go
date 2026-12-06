@@ -260,8 +260,9 @@ Usage:
                                 kill-pane, display-message -p … against this terminal's panes. Terminals
                                 find it as "tmux" (TMUX is set), so tmux-driving agents open their panes here.
   beaglectl paths                   Where BeagleTerm keeps things, and the daemon beaglectl finds
-  beaglectl web start|stop|status   The headless web host for your other devices (BeagleTerm --serve):
-                                127.0.0.1 only; start [--port N] [--allow-host <name.ts.net:8443>]
+  beaglectl web start|stop|status   The optional web host add-on for your other devices (beagle-web, needs
+                                the ASP.NET Core runtime): 127.0.0.1 only;
+                                start [--port N] [--allow-host <name.ts.net:8443>]
   beaglectl capabilities [--json] [--host <uri>]   This beaglectl's version and verbs, the session server's
                                 version, instance, methods and features, whether a window is reachable, and
                                 which features (term watch, msg send --when-ready …) work here

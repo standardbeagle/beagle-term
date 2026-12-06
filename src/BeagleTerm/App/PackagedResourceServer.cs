@@ -105,7 +105,7 @@ internal sealed class PackagedResourceServer
 
     /// <summary>
     /// A file under <paramref name="wwwroot"/> for a request path (already unescaped), or 404. Shared by the
-    /// packaged window and the web host (<see cref="Web.WebHost"/>), which serves only this.
+    /// packaged window and the web host (<c>WebHost</c> (src/BeagleTerm.Web)), which serves only this.
     ///
     /// <para>
     /// Containment is a prefix test on the normalised full path, compared the way the file system compares

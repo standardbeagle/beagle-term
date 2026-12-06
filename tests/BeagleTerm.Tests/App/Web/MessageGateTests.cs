@@ -1,6 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.App;
-using BeagleTerm.App.Web;
+using BeagleTerm.Web;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
 
