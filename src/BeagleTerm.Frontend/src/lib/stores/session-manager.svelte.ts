@@ -9,6 +9,7 @@ import type { RepoIdentity } from '$lib/types';
 import { learnConnectionKey, managerConnectionKey } from '$lib/utils/connection';
 import type { EndingProcess } from '$lib/stores/desktop-shared';
 import { recordDiagnostic } from '$lib/utils/client-diagnostics';
+import { hostIdentity } from '$lib/stores/host-identity.svelte';
 
 /**
  * Severity ranking for session manager states (higher = worse).
@@ -28,6 +29,8 @@ interface SmConnectedPayload {
   shell: string;
   connectionKey?: string;
   hostLabel?: string;
+  /** The computer the connection reaches, as the backend named it (`TransportConfig.ComputerNameFor`). */
+  computerName?: string;
   warning?: string;
   /** The daemon process serving this session manager; changes on every daemon restart. */
   daemonInstanceId?: string;
@@ -233,6 +236,7 @@ function createSessionManagerStore() {
         connectionUri: uri,
         connectionKey: payload.connectionKey,
         hostLabel: payload.hostLabel,
+        ...(payload.computerName ? { computerName: payload.computerName } : {}),
         connectedAt: Date.now(),
         cwd: payload.cwd,
         env: payload.env,
@@ -245,6 +249,7 @@ function createSessionManagerStore() {
       };
 
       clearConnecting(payload.correlationId, payload.sessionManagerId);
+      hostIdentity.learn(payload.connectionKey, payload.computerName);
       const next = new Map(managers);
       next.set(payload.sessionManagerId, model);
       managers = next;
@@ -467,6 +472,7 @@ function createSessionManagerStore() {
    * sm:connect round-trip, so the sidebar shows correct connection info immediately.
    */
   function adoptSessionManager(model: SessionManagerModel): void {
+    hostIdentity.learn(model.connectionKey, model.computerName);
     flushSync(() => {
       const next = new Map(managers);
       next.set(model.id, model);

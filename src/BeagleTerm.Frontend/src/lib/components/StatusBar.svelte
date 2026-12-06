@@ -6,7 +6,9 @@
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { connectionStore, remoteConnectionKey } from '$lib/stores/connection.svelte';
   import { hostReconnect } from '$lib/utils/connection-summary';
-  import { getConnectionKind, uriHost } from '$lib/utils/source';
+  import { getConnectionKind } from '$lib/utils/source';
+  import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
+  import { managerConnectionKey } from '$lib/utils/connection';
   import type { ConnectionKind } from '$lib/types/session-models';
 
   interface Props {
@@ -44,25 +46,19 @@
 
   // Connection indicator: derive kind, label, and color from foreground process
   const connectionKind = $derived<ConnectionKind>(getConnectionKind(foregroundProcess?.sessionManagerId));
-  const connectionLabel = $derived(() => {
+  // The host by THE host-name rule (`hostLabelOf`): the computer's name, never the address or the
+  // URI the connection was made with. Local is named too, so the indicator reads the same everywhere.
+  const connectionHost = $derived.by((): { label: string; title: string } => {
     const proc = foregroundProcess;
-    if (!proc) return 'local';
-    const sm = proc.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
-    const kind = sm?.connectionKind ?? 'local';
-    const hostname = sm?.connectionUri ? uriHost(sm.connectionUri) : undefined;
-    switch (kind) {
-      case 'ssh':
-        return hostname ?? 'remote';
-      case 'psremote':
-        return hostname ?? 'PS remote';
-      case 'wsl':
-        return hostname ?? 'WSL';
-      case 'docker':
-        return sm?.connectionUri?.replace(/^docker:\/\//, '') ?? 'container';
-      default:
-        return 'local';
+    const sm = proc?.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
+    const key = sm ? managerConnectionKey(sm) : 'local';
+    if (sm?.connectionKind === 'docker' || !key) {
+      const fallback = sm?.connectionKind === 'docker' ? 'container' : 'remote';
+      return { label: sm?.hostLabel ?? fallback, title: sm?.hostLabel ?? fallback };
     }
+    return { label: hostLabelOf(key, sm?.hostLabel), title: hostTitleOf(key, sm?.hostLabel) };
   });
+  const connectionLabel = () => connectionHost.label;
 
   // Session manager state for the foreground process
   const activeSmState = $derived(
@@ -166,7 +162,7 @@
     <button
       class="item connection-indicator"
       onclick={onOpenConnectionPicker}
-      title={connectionMessage() || `${connectionKind}: ${connectionLabel()}`}
+      title={connectionMessage() || `${connectionKind}: ${connectionHost.title}`}
     >
       <span class="connection-dot {connectionDotClass()}"></span>
       <span class="connection-label">{connectionLabel()}</span>

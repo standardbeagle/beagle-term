@@ -93,9 +93,9 @@ test.describe('attaching a discovered PowerShell session', () => {
         await entry.click();
         await expect(dialog).toHaveCount(0, { timeout: 60_000 });
 
-        // The adopted tab is the desktop's foreground, on the WSL host.
+        // The adopted tab is the desktop's foreground, on the WSL host (`<computer> (WSL <distro>)`).
         const connLabel = page.locator('.status-bar .connection-indicator .connection-label');
-        await expect(connLabel).toHaveText(distro!, { timeout: 90_000 });
+        await expect(connLabel).toContainText(distro!, { timeout: 90_000 });
         await expect(page.locator(`${active}.command-input textarea`))
           .toHaveAttribute('placeholder', /Enter command/, { timeout: 90_000 });
 
@@ -109,7 +109,7 @@ test.describe('attaching a discovered PowerShell session', () => {
         await expect(tabs(page)).toHaveCount(adoptIdx + 1, { timeout: 60_000 });
         await tabs(page).nth(adoptIdx).click();
         await expect(tabs(page).nth(adoptIdx)).toHaveClass(/active/, { timeout: 5_000 });
-        await expect(connLabel).toHaveText(distro!, { timeout: 120_000 });
+        await expect(connLabel).toContainText(distro!, { timeout: 120_000 });
         await expect(page.locator(`${active}.command-input textarea`))
           .toHaveAttribute('placeholder', /Enter command/, { timeout: 120_000 });
 

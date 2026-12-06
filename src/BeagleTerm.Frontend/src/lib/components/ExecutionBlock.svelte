@@ -9,6 +9,8 @@
   import type { Snippet } from 'svelte';
   import { stopControlFor, stopControlLabel } from '$lib/utils/execution-stop';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
+  import { managerConnectionKey } from '$lib/utils/connection';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { titleWorthShowing } from '$lib/utils/terminal-context';
   import { groupOutputs } from './output-groups';
@@ -98,10 +100,14 @@
     const cwd = rawCwd
       ? collapseHome(rawCwd, sm?.env?.home, isCaseInsensitivePlatform(sm?.env?.platform)) || rawCwd
       : undefined;
-    const host = sm?.hostLabel;
+    // The host by THE host-name rule: the computer's name (`beagle-inspiron`), never the address
+    // the connection was made with; the address is in the tooltip.
+    const key = sm ? managerConnectionKey(sm) : undefined;
+    const where = key ? hostLabelOf(key, sm?.hostLabel) : undefined;
+    const whereTitle = key ? hostTitleOf(key, sm?.hostLabel) : undefined;
     const title = titleWorthShowing(execution.renderState?.title, execution.command);
-    if (!host && !cwd && !title) return null;
-    return { host, cwd, rawCwd, title };
+    if (!where && !cwd && !title) return null;
+    return { where, whereTitle, cwd, rawCwd, title };
   });
 
   /**
@@ -219,8 +225,8 @@
     {/if}
     {#if ptyContext}
       <span class="pty-context" data-testid="pty-context">
-        {#if ptyContext.host}
-          <span class="pty-host" data-testid="pty-host" title={`Running on ${ptyContext.host}`}>{ptyContext.host}</span>
+        {#if ptyContext.where}
+          <span class="pty-host" data-testid="pty-host" title={`Running on ${ptyContext.whereTitle}`}>{ptyContext.where}</span>
         {/if}
         {#if ptyContext.cwd}
           <span class="pty-cwd" data-testid="pty-cwd" title={ptyContext.rawCwd}><bdi>{ptyContext.cwd}</bdi></span>

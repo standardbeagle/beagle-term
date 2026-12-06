@@ -38,6 +38,13 @@ internal sealed class SessionTransportRegistry
     public DaemonInstanceLedger BridgeClients { get; } = new();
 
     /// <summary>
+    /// The computer each connection key reaches, as the last connect named it
+    /// (<c>TransportConfig.ComputerNameFor</c>), so <c>sm:active-list</c> names an adopted
+    /// manager's host as <c>sm:connected</c> did. Same shape as <see cref="Daemons"/>.
+    /// </summary>
+    public DaemonInstanceLedger ComputerNames { get; } = new();
+
+    /// <summary>
     /// The default session manager ID: a registered LOCAL manager (the earliest still registered),
     /// or null while none is. Never a remote one — an unnamed request must not reach another host.
     /// </summary>

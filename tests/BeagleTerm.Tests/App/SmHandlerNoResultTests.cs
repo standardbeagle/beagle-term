@@ -663,6 +663,52 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
     }
 
+    // --- The computer's name (ComputerName) -----------------------------------------------------
+
+    /// <summary>
+    /// <c>sm:connected</c> names the computer the connection reaches (<c>computerName</c>), decided
+    /// by the config from what the daemon reported — for this computer, its own name.
+    /// </summary>
+    [Fact]
+    public async Task Connect_NamesTheComputer()
+    {
+        _bridge.NextResult = """{ "sessionManagerId": "sm-1", "hostName": "some-other-box", "daemonInstanceId": "d-1" }""";
+
+        await Dispatch("sm:connect", """{ "connectionKind": "local", "correlationId": "c1" }""");
+
+        var connected = _transport.Snapshot().Select(raw =>
+        {
+            using var doc = JsonDocument.Parse(raw);
+            return (Type: doc.RootElement.GetProperty("type").GetString()!, Payload: doc.RootElement.GetProperty("payload").Clone());
+        }).Single(m => m.Type == "sm:connected").Payload;
+        Assert.Equal("local", connected.GetProperty("connectionKey").GetString());
+        Assert.Equal(BeagleTerm.Utilities.ComputerName.Current, connected.GetProperty("computerName").GetString());
+        Assert.Equal(BeagleTerm.Utilities.ComputerName.Current, _registry.ComputerNames.For("local"));
+    }
+
+    /// <summary>
+    /// <c>sm:active-list</c> names an adopted manager's computer as its connect did, and a manager
+    /// whose connect this backend never saw by the config's own fallback (the alias, never "").
+    /// </summary>
+    [Fact]
+    public async Task ListActive_NamesEachManagersComputer()
+    {
+        var hub = new WorkspaceTransportConfig { Hostname = "100.69.135.95", Username = "beagle", Port = 22 };
+        var aliased = new WorkspaceTransportConfig { Hostname = "100.87.26.14", HostAlias = "build3", Username = "beagle", Port = 22 };
+        _registry.Register("sm-hub", hub);
+        _registry.Register("sm-b3", aliased);
+        _registry.ComputerNames.Note(hub.ConnectionKey, "beagle-inspiron");
+
+        await Dispatch("sm:list-active", """{ "correlationId": "c1" }""");
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:active-list", type);
+        var byId = payload.GetProperty("sessionManagers").EnumerateArray()
+            .ToDictionary(e => e.GetProperty("sessionManagerId").GetString()!, e => e.GetProperty("computerName").GetString());
+        Assert.Equal("beagle-inspiron", byId["sm-hub"]);
+        Assert.Equal("build3", byId["sm-b3"]);
+    }
+
     // -- Stubs ----------------------------------------------------------------
 
     /// <summary>A bridge that answers every RPC with <see cref="NextResult"/> (null by default).</summary>

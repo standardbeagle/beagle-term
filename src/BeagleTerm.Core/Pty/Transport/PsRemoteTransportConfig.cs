@@ -183,6 +183,12 @@ public sealed partial record PsRemoteTransportConfig : TransportConfig
 
     public override string HostLabel => Hostname;
 
+    /// <summary>
+    /// The remote host as it was named: the daemon answering is THIS computer's, which holds the
+    /// runspace on the host's behalf, so its reported name is not the host's.
+    /// </summary>
+    public override string ComputerNameFor(string? reportedHostName) => Hostname;
+
     public override bool ServedByLocalDaemon => true;
 
     /// <summary>

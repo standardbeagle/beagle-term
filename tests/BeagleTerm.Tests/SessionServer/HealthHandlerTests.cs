@@ -66,6 +66,8 @@ public class HealthHandlerTests : IAsyncLifetime
         Assert.True(result.TryGetProperty("pid", out var pid),
             "Expected pid in health response");
         Assert.True(pid.GetInt32() > 0);
+        // What this computer calls itself: the GUI names the host by it (ComputerName).
+        Assert.Equal(BeagleTerm.Utilities.ComputerName.Current, result.GetProperty("hostName").GetString());
     }
 
     /// <summary>

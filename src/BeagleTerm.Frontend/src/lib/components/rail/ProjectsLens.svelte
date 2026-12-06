@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  import { hostLabelOf } from '$lib/utils/host-name';
+  import { hostComputerOf, hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
   import type { CheckoutGroup, FolderGroup, ProjectGroup, ProjectMember, ProjectsView, RecentProject } from '$lib/utils/rail-projects';
   import type { RunLine } from '$lib/utils/project-runs';
 
@@ -176,17 +176,12 @@
     return !!rootEl?.contains(document.activeElement);
   }
 
-  /** A pin's host by the one host-name rule; a pin with no host is this PC. */
-  function pinHost(key: string | null | undefined, label?: string | null): string {
-    return hostLabelOf(key ?? 'local', label);
-  }
-
   async function newSessionHere(group: { key: string; pin?: ProjectPin }) {
     const pin = group.pin;
     if (!pin) return;
     const uri = pin.hostKey ? (pin.uri ?? hostUriOf(pin.hostKey) ?? null) : null;
     if (pin.hostKey && !uri) {
-      starting = { ...starting, [group.key]: { failed: `no way to reach ${pinHost(pin.hostKey, pin.hostLabel)}` } };
+      starting = { ...starting, [group.key]: { failed: `no way to reach ${hostLabelOf(pin.hostKey, pin.hostLabel)}` } };
       return;
     }
     starting = { ...starting, [group.key]: 'connecting' };
@@ -196,7 +191,7 @@
       starting = rest;
       onFocusWork?.();
     } else {
-      const host = pinHost(pin.hostKey, pin.hostLabel);
+      const host = hostLabelOf(pin.hostKey, pin.hostLabel);
       starting = { ...starting, [group.key]: { failed: `couldn't reach ${host}` } };
       railStore.say(`Couldn't reach ${host}: ${outcome.reason}.`);
     }
@@ -396,14 +391,14 @@
   function projectName(g: ProjectGroup): string {
     const state = starting[g.key];
     if (isEmptyPinned(g)) {
-      const pinnedAt = g.pin ? [`on ${pinHost(g.pin.hostKey, g.pin.hostLabel)}`, g.pin.path] : [];
+      const pinnedAt = g.pin ? [`on ${hostLabelOf(g.pin.hostKey, g.pin.hostLabel)}`, g.pin.path] : [];
       const tail = state === 'connecting' ? 'connecting.' : state ? `${state.failed}. Enter retries.` : 'no sessions. Enter starts a session here.';
       return [g.name, 'pinned project', ...pinnedAt, unreadPhrase(g.key), runsPhrase(g), tail].filter(Boolean).join(', ');
     }
     const count = g.checkouts.reduce((n, c) => n + c.members.length, 0);
     const what = g.kind === 'folder' ? 'folder' : 'project';
     const where = g.kind === 'folder' && g.checkouts[0]
-      ? `on ${pinHost(g.checkouts[0].hostKey, g.checkouts[0].hostLabel)}, ${g.checkouts[0].root}`
+      ? `on ${hostLabelOf(g.checkouts[0].hostKey, g.checkouts[0].hostLabel)}, ${g.checkouts[0].root}`
       : g.checkouts.map((c) => c.branch).filter(Boolean)[0];
     return [g.name, g.owner, g.pinned ? `pinned ${what}` : what, where, `${count} ${count === 1 ? 'item' : 'items'}`, unreadPhrase(g.key), runsPhrase(g)]
       .filter(Boolean).join(', ');
@@ -446,7 +441,8 @@
   }
 
   function recentHosts(r: RecentProject): string {
-    return [...new Set(r.registry.map((e) => pinHost(e.hostKey === 'local' ? null : e.hostKey)))].join(', ');
+    // Each computer once: two addresses of one machine are one host here.
+    return [...new Set(r.registry.map((e) => hostComputerOf(e.hostKey)))].join(', ');
   }
 
   function recentName(r: RecentProject): string {
@@ -646,21 +642,21 @@
                   <span class="m">
                     {#if emptyPin}
                       {#if st === 'connecting'}
-                        connecting {pinHost(row.group.pin?.hostKey, row.group.pin?.hostLabel)}…
+                        connecting {hostLabelOf(row.group.pin?.hostKey, row.group.pin?.hostLabel)}…
                       {:else if st}
                         <span class="err">{st.failed}</span>
                       {:else}
                         pinned · no sessions
                       {/if}
                     {:else if row.group.kind === 'folder'}
-                      {[pinHost(row.group.checkouts[0]?.hostKey, row.group.checkouts[0]?.hostLabel), row.group.checkouts[0]?.root].filter(Boolean).join(' · ')}
+                      {[hostLabelOf(row.group.checkouts[0]?.hostKey, row.group.checkouts[0]?.hostLabel), row.group.checkouts[0]?.root].filter(Boolean).join(' · ')}
                     {:else}
                       {[row.group.owner, row.group.checkouts.length === 1 ? row.group.checkouts[0].branch : `${row.group.checkouts.length} checkouts`].filter(Boolean).join(' · ')}
                     {/if}
                   </span>
                 {:else if row.kind === 'checkout'}
                   <span class="l1">
-                    {#if row.checkout.hostLabel}<HostTag label={row.checkout.hostLabel} title={`on ${row.checkout.hostLabel}`} />{/if}
+                    {#if row.checkout.hostLabel}<HostTag label={hostLabelOf(row.checkout.hostKey, row.checkout.hostLabel)} title={`on ${hostTitleOf(row.checkout.hostKey, row.checkout.hostLabel)}`} />{/if}
                     <span class="t">{row.checkout.branch ?? (row.checkout.detached ? 'detached' : 'checkout')}</span>
                   </span>
                   {#if row.checkout.showPath || row.checkout.isLinkedWorktree}
@@ -668,7 +664,7 @@
                   {/if}
                 {:else}
                   <span class="l1">
-                    {#if row.folder.hostKey}<HostTag label={pinHost(row.folder.hostKey, row.folder.hostLabel)} title={`on ${pinHost(row.folder.hostKey, row.folder.hostLabel)}`} />{/if}
+                    {#if row.folder.hostKey}<HostTag label={hostLabelOf(row.folder.hostKey, row.folder.hostLabel)} title={`on ${hostTitleOf(row.folder.hostKey, row.folder.hostLabel)}`} />{/if}
                     <span class="t" title={row.folder.path ?? ''}>{row.folder.path ?? 'unknown folder'}</span>
                   </span>
                 {/if}

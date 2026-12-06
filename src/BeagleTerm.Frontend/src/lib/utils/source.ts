@@ -1,5 +1,7 @@
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import type { ConnectionKind } from '$lib/types/session-models';
+import { hostLabelOf } from './host-name';
+import { managerConnectionKey } from './connection';
 
 /**
  * Returns true when the connection kind routes through the workspace bridge
@@ -46,13 +48,15 @@ export function getConnectionKind(sessionManagerId?: string): ConnectionKind {
 }
 
 /**
- * Returns the hostname derived from the connection URI, or undefined for local connections.
+ * The name of the host a session manager runs on, by THE host-name rule (`hostLabelOf`: the
+ * computer's name, never the address its URI was written with), or undefined for a local one.
  */
 export function getHostname(sessionManagerId?: string): string | undefined {
   if (!sessionManagerId) return undefined;
   const sm = sessionManagerStore.getSessionManager(sessionManagerId);
   if (!sm?.connectionUri) return undefined;
-  return uriHost(sm.connectionUri);
+  const key = managerConnectionKey(sm);
+  return key ? hostLabelOf(key, sm.hostLabel) : sm.hostLabel ?? uriHost(sm.connectionUri);
 }
 
 /**

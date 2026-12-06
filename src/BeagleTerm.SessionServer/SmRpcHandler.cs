@@ -235,6 +235,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
                 shell = envInfo.PsVersion,
                 reattached = true,
+                // What this computer calls itself (ComputerName): the GUI names the host by it.
+                hostName = ComputerName.Current,
                 daemonInstanceId = SessionServer.InstanceId
             }, cancellationToken);
             return;
@@ -429,6 +431,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 expiredAt = expired.ExpiredAt,
                 retentionHours = expired.Limit.TotalHours,
             },
+            hostName = ComputerName.Current,
             daemonInstanceId = SessionServer.InstanceId
         }, cancellationToken);
     }
@@ -884,6 +887,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
             shell = envInfo.PsVersion,
             reattached = true,
+            hostName = ComputerName.Current,
             daemonInstanceId = SessionServer.InstanceId
         }, ct);
     }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
   /**
    * The right rail: everything running out of the way. Docked processes as cards, then the
    * desktop's tasks, background commands and PowerShell jobs, with the notification drawer on top.
@@ -335,7 +336,7 @@
                 <StateRing state={unplacedRing(p)} announce={false} />
                 <div class="unplaced-text">
                   <span class="unplaced-name" title={[p.command, ...(p.args ?? [])].join(' ')}>{unplacedLabel(p)}</span>
-                  {#if host.uri}<span class="unplaced-host">{host.label ?? host.key}</span>{/if}
+                  {#if host.uri}<span class="unplaced-host" title={hostTitleOf(host.key, host.label)}>{hostLabelOf(host.key, host.label)}</span>{/if}
                 </div>
                 {#if p.usePty}
                   <button type="button" class="dock-action" disabled={!reachable} onclick={() => showHere(p, host)}
