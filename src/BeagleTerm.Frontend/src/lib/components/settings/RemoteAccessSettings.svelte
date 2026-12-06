@@ -30,6 +30,8 @@
   }
 
   let status = $state<Status | null>(null);
+  /** The web host: a local process this computer runs, not a connection's host. */
+  const webHost = $derived(status?.host ?? null);
   let devices = $state<Device[]>([]);
   let pair = $state<PairCode | null>(null);
   let busy = $state<string | null>(null);
@@ -123,8 +125,8 @@
       </dd>
       <dt>Web host</dt>
       <dd>
-        {#if status.host.running}
-          Running on <code>{status.host.url}</code>
+        {#if webHost?.running}
+          Running on <code>{webHost.url}</code>
         {:else}
           Not running
         {/if}
@@ -144,16 +146,16 @@
 
   <div class="ra-actions">
     <button class="sk-btn" disabled={busy !== null} onclick={refresh}>Check again</button>
-    {#if status && !status.host.running}
+    {#if webHost && !webHost.running}
       <button class="sk-btn sk-btn-primary" disabled={busy !== null} onclick={start} data-testid="remote-start">Start the web host</button>
     {/if}
-    {#if status?.host.running && status.tailscale.state === 'running' && !status.tailscale.serving}
+    {#if webHost?.running && status?.tailscale.state === 'running' && !status.tailscale.serving}
       <button class="sk-btn sk-btn-primary" disabled={busy !== null} onclick={serve} data-testid="remote-serve">
         Publish on my tailnet
       </button>
     {/if}
   </div>
-  {#if status?.host.running && status.tailscale.state === 'running' && !status.tailscale.serving}
+  {#if webHost?.running && status?.tailscale.state === 'running' && !status.tailscale.serving}
     <p class="ra-note">Publishing runs <code>tailscale serve --bg --https=8443</code>, which only devices on your tailnet can reach.</p>
   {/if}
   {#if problem}
@@ -161,7 +163,7 @@
   {/if}
 </SettingGroup>
 
-{#if status?.host.running}
+{#if webHost?.running}
   <SettingGroup title="Pair a device" description="Scan the code with your phone's camera. This computer then asks you to allow it.">
     {#if pair && qr}
       <div class="ra-pair" data-testid="remote-pair">
