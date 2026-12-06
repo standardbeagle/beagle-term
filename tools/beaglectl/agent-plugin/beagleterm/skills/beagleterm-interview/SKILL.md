@@ -106,11 +106,17 @@ filled in, else the audio path is appended; `off` disables it), whisper.cpp (`wh
 In the BeagleTerm window the questions are drawn natively (its theme, touch, drag to rank); other
 clients show the same round as a page. Both answer identically, so write for neither.
 
+Each round you wait on is a post in one thread (beagleterm-notices): the user can find an open
+round in the project's queue and the Inbox, and every answered round, and the summary they
+confirmed, stays there as the record. Answers reach you the same way however they were given.
+
 While a round waits, your terminal reads as needs-input ("Waiting for your answer: <title>"): the
 desktop's tab lights and the user gets a notification if they are looking elsewhere. In the window
-the round opens in a popup: your terminal (or /claude chat, or its dock card) and the Inbox carry a
-Questions button that opens it. Closing the popup is "not now", never an answer: the round keeps
-waiting with what they typed. `dismissed` comes only from an explicit Dismiss.
+the interview is a thread in the post column, never a popup over the terminals: your terminal (or
+/claude chat, or its dock card) shows an "Asks you something" marker, and it and the Inbox open the
+column at your round, with earlier rounds listed under it. Nothing opens or takes focus on its own.
+Leaving the column is "not now", never an answer: the round keeps waiting with what they typed.
+`dismissed` comes only from an explicit Dismiss.
 
     interview_summary {items: [{text: "Events go to SQLite, kept 7 days", provenance: "answer"},
                                {text: "Secrets are never logged", provenance: "answer"},

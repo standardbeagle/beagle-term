@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 )
 
 // The notice MCP tools: the project's notice queue, as `beaglectl notice post|list` (notice_cli.go).
@@ -23,7 +24,12 @@ func noticeMCPTools() []mcpTool {
 				"kind: update (default; progress, results), answer (a direct reply to the user), action (the user " +
 				"must do something — add actions for it). A post with the same key replaces your earlier notice in " +
 				"place instead of stacking: give a status that changes a stable key. body is markdown (64 KB); for a " +
-				"full report page pass html (or html_file) instead, which opens in the viewer. Returns {notice, replaced}.",
+				"full report page pass html (or html_file) instead, which opens in the viewer. To ask the user something " +
+				"and get the answer back, pass question: options they choose from (with your recommendation), or " +
+				"free_text for their own words; they answer it in the window, in place, and wait_seconds waits for it " +
+				"(else call notice_wait). A plain kind-action notice that asks in words (\"Should I squash?\") takes a " +
+				"reply too, which arrives in your mailbox (message_read). Returns {notice, replaced} and, when you " +
+				"waited, the answer: {choices, labels, text} for a question, {actionId} for a pressed action.",
 			InputSchema: schema(map[string]map[string]any{
 				"title":     str("One line the queue shows (up to 200 characters)."),
 				"summary":   str("A one-line TL;DR (up to 200 characters) the rail and inbox show instead of the body. Default: the title."),
@@ -35,6 +41,14 @@ func noticeMCPTools() []mcpTool {
 				"category":  str("<tool>.<kind>, lowercase, e.g. kw.verify or ci.build."),
 				"key":       str("A stable key (up to 128): posting it again replaces that notice instead of adding one."),
 				"project":   str("A project key, name or path. Default: the project of your working directory."),
+				"question": map[string]any{
+					"type": "object",
+					"description": "Makes it a question (kind action). {options: [{id, label, detail?}] (up to 8; id like an " +
+						"action id, label up to 80, detail up to 300), recommended: id or [ids], multiple: true to let " +
+						"them pick several, free_text: true to add a box for their own words (the default when there are " +
+						"no options)}.",
+				},
+				"wait_seconds": num("Wait up to this many seconds (max 600) for the user's answer or press, and return it."),
 				"actions": map[string]any{
 					"type": "array",
 					"description": "Up to 8 buttons: [{id, label, effect}]. id: A-Z a-z 0-9 _ . - (64); label up to 80. " +
@@ -73,12 +87,61 @@ func noticeMCPTools() []mcpTool {
 						}
 					}
 				}
+				if q, ok, err := objArg(a, "question"); err != nil {
+					return "", err
+				} else if ok {
+					question, err := questionArg(q)
+					if err != nil {
+						return "", err
+					}
+					p.Question = question
+				}
 				cwd, _ := os.Getwd()
 				params, err := p.params(cwd)
 				if err != nil {
 					return "", err
 				}
-				return noticeCall(s, a, "notice.post", params)
+				wait := numArg(a, "wait_seconds", 0)
+				if wait <= 0 {
+					return noticeCall(s, a, "notice.post", params)
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					posted, err := c.Call("notice.post", params)
+					if err != nil {
+						return "", errors.New(noticeRefusalText(err))
+					}
+					var reply struct {
+						Notice struct {
+							ID string `json:"id"`
+						} `json:"notice"`
+					}
+					_ = json.Unmarshal(posted, &reply)
+					answer, err := noticeWait(c, reply.Notice.ID, wait)
+					if err != nil {
+						return "", err
+					}
+					return fmt.Sprintf(`{"posted":%s,"answer":%s}`, posted, answer), nil
+				})
+			},
+		},
+		{
+			Name: "notice_wait",
+			Description: "Wait for the user to answer one of your notices (a question) or press one of its actions. " +
+				"Returns {actionId, answer: {choices, labels, text, via}} for an answer, {actionId} for a press, " +
+				"{timedOut: true} when the wait ran out (call it again), or an error when the user dismissed it.",
+			InputSchema: schema(map[string]map[string]any{
+				"id":           str("The notice id notice_post returned."),
+				"wait_seconds": num("Wait up to this many seconds (max 600; default 600)."),
+			}, "id"),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				id := strArg(a, "id")
+				if id == "" {
+					return "", errors.New("id is required")
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					return noticeWait(c, id, numArg(a, "wait_seconds", 0))
+				})
 			},
 		},
 		{
@@ -124,4 +187,45 @@ func noticeCall(s *mcpServer, a map[string]any, method string, params map[string
 		}
 		return string(r), nil
 	})
+}
+
+// noticeWait waits on notice.waitAction for up to seconds (the daemon's bound when 0 or more), returning its reply.
+func noticeWait(c *Client, id string, seconds float64) (string, error) {
+	d := noticeMaxWait
+	if seconds > 0 && seconds < d.Seconds() {
+		d = time.Duration(seconds * float64(time.Second))
+	}
+	r, err := c.Call("notice.waitAction", map[string]any{"id": id, "timeoutMs": d.Milliseconds()})
+	if err != nil {
+		return "", errors.New(noticeRefusalText(err))
+	}
+	return string(r), nil
+}
+
+// questionArg reads an MCP question object ({options, recommended, multiple, free_text}).
+func questionArg(raw any) (*noticeQuestion, error) {
+	b, _ := json.Marshal(raw)
+	var in struct {
+		Options     []noticeOption  `json:"options"`
+		Recommended json.RawMessage `json:"recommended"`
+		Multiple    bool            `json:"multiple"`
+		FreeText    *bool           `json:"free_text"`
+		FreeText2   *bool           `json:"freeText"`
+	}
+	if err := json.Unmarshal(b, &in); err != nil {
+		return nil, fmt.Errorf("question must be {options: [{id, label, detail}], recommended, multiple, free_text}: %v", err)
+	}
+	q := &noticeQuestion{Options: in.Options, Multiple: in.Multiple, FreeText: in.FreeText}
+	if q.FreeText == nil {
+		q.FreeText = in.FreeText2
+	}
+	if len(in.Recommended) > 0 && string(in.Recommended) != "null" {
+		var one string
+		if json.Unmarshal(in.Recommended, &one) == nil {
+			q.Recommended = []string{one}
+		} else if err := json.Unmarshal(in.Recommended, &q.Recommended); err != nil {
+			return nil, errors.New("question.recommended is an option id or a list of them")
+		}
+	}
+	return q, nil
 }

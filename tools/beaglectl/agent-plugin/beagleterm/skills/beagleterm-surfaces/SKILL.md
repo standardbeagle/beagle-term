@@ -41,16 +41,22 @@ For a choice, give one action per option. For free text, use a form; its fields 
 On `timeout` the question stays up, and `surface_wait_event {surface_id: "plan", wait_seconds: 600}`
 keeps waiting. Close it with `surface_close` once it is answered and no longer useful.
 
-A surface you wait on is a review: it is listed under its project and in the user's inbox until
-answered. An answer moves it to the project's archive (question and answer, kept across restarts);
-so does a dismissal, and a close or exit before the answer files it as withdrawn. Your answer
-arrives exactly as before. `beaglectl surface list --archived` lists the archive (newest first),
+A surface you wait on asks, so it is a post (beagleterm-notices): it is listed in its project's
+queue and in the user's inbox until answered, and the user can answer it from the queue's card as
+well as from the surface. The answer closes the post and it stays as the record (question and
+answer, kept across restarts); so does a dismissal, and a close or exit before the answer marks it
+withdrawn. Your answer arrives exactly as before, whichever card the user answered in. Surfaces you
+never wait on - a pinned note, progress, a widget, a plain table - are displays, not posts. `beaglectl surface list --archived` lists the archive (newest first),
 `beaglectl surface archived <archiveId>` prints one entry with what it asked.
 
 ## Show results
 
 `surface_post {id, kind, data, title?, placement?, actions?}`. `placement` is `panel` (the default,
-above your output), `pinned`, `overlay` or `inline`. The `data` shape depends on the kind:
+above your output), `pinned`, `overlay` or `inline`. Placement applies to displays only: a surface
+you wait on is a question, and a question is never drawn among the terminals, whatever placement it
+asks for. It opens in the window's post column, with your terminal and project named on it; your
+terminal shows only a small "Asks you something" marker that opens it there. The call is the same and
+the answer reaches you the same way. The `data` shape depends on the kind:
 
 | kind | data |
 |---|---|

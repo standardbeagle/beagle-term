@@ -71,10 +71,13 @@ panes; and custom events (`beaglectl events emit`). See the beagleterm-operation
 
     beaglectl notice post --key build --title "Build: green" --body "All tests passed."
     beaglectl notice post --kind action --title "Sign in to the registry" --action done=Done
+    beaglectl notice post --title "Which database?" --option pg=Postgres --option sqlite=SQLite --recommend pg
 
-Status updates, finished reports, direct answers and anything the user must act on go to the
-project's notice queue in the window (MCP: notice_post, notice_list). The same `--key` updates a
-notice in place; `--html report.html` posts a full page. See the beagleterm-notices skill.
+Status updates, finished reports, direct answers, questions and anything the user must act on go to
+the project's notice queue in the window (MCP: notice_post, notice_wait, notice_list). The same
+`--key` updates a notice in place; `--html report.html` posts a full page; `--option` makes it a
+question the user answers in place, read back with `beaglectl notice wait <id>`. See the
+beagleterm-notices skill.
 
 ## Say what you are doing
 
@@ -88,7 +91,7 @@ bar show it: `beaglectl activity report --state needs-input|working|idle` (uses 
 
 exposes the same verbs as tools (terminal_list, terminal_read, terminal_send, terminal_key,
 terminal_wait, terminal_kill, run_command, operation_*, process_list, message_send,
-message_read, message_ack, events_watch, events_emit, notice_post, notice_list, shutdown_status, beagleterm_capabilities) plus PowerShell objects as JSON, and one `ui` tool for the window's
+message_read, message_ack, events_watch, events_emit, notice_post, notice_wait, notice_list, shutdown_status, beagleterm_capabilities) plus PowerShell objects as JSON, and one `ui` tool for the window's
 editors, viewers, panels, chats, dock and browser panels (`ui {domain: "help"}` lists its verbs).
 
 ## More

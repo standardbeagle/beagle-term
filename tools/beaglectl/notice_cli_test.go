@@ -292,3 +292,59 @@ func TestNoticeMethodsCarryTheCallerToken(t *testing.T) {
 		}
 	}
 }
+
+func TestNoticePostWithOptionsIsAQuestion_AndBadQuestionsAreRefusedUnsent(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"notice.post": {`{"notice":{"id":"n-2"}}`}}}
+	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "Which database?",
+		"--option", "pg=Postgres:what prod runs", "--option", "sqlite=SQLite", "--recommend", "pg", "--free-text")
+	if code != 0 || out != "n-2\n" {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+	p := c.last("notice.post")
+	if p["kind"] != "action" {
+		t.Fatalf("a question is kind action: %v", p)
+	}
+	q, _ := p["question"].(map[string]any)
+	opts, _ := q["options"].([]any)
+	first, _ := func() (map[string]any, bool) {
+		if len(opts) == 0 {
+			return nil, false
+		}
+		m, ok := opts[0].(map[string]any)
+		return m, ok
+	}()
+	rec, _ := q["recommended"].([]any)
+	if len(opts) != 2 || first["id"] != "pg" || first["label"] != "Postgres" || first["detail"] != "what prod runs" ||
+		len(rec) != 1 || rec[0] != "pg" || q["freeText"] != true || q["multiple"] != nil {
+		t.Fatalf("question %#v", p["question"])
+	}
+
+	for _, bad := range [][]string{
+		{"post", "--title", "t", "--option", "a=A", "--recommend", "b"},
+		{"post", "--title", "t", "--option", "a=A", "--multiple"},
+		{"post", "--title", "t", "--option", "a=A", "--option", "b=B", "--recommend", "a", "--recommend", "b"},
+		{"post", "--title", "t", "--option", "a=A", "--option", "a=Again"},
+		{"post", "--title", "t", "--option", "bad id=A"},
+		{"post", "--title", "t", "--kind", "update", "--ask"},
+	} {
+		before := len(c.calls)
+		if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), bad...); code == 0 || len(c.calls) != before {
+			t.Errorf("%v: must be refused before anything is sent", bad)
+		}
+	}
+}
+
+func TestNoticeWaitPrintsTheChosenOptionsThenTheUsersWords(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {
+		`{"actionId":"answer","answer":{"choices":["pg"],"labels":["Postgres"],"text":"with pgvector","via":"event"}}`,
+		`{"actionId":"answer","answer":{"choices":[],"text":"yes, squash","via":"mailbox"}}`,
+		`{"actionId":"deploy","at":"x"}`,
+	}}}
+	for _, want := range []string{"pg\nwith pgvector\n", "\nyes, squash\n", "deploy\n"} {
+		code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n-1", "--timeout", "5s")
+		if code != 0 || out != want {
+			t.Fatalf("exit %d out %q (want %q) err %q", code, out, want, errOut)
+		}
+	}
+}
+

@@ -1,6 +1,6 @@
 ---
 name: beagleterm-notices
-description: Post status updates, finished reports, direct answers and "your action needed" to the project's notice queue in the BeagleTerm window, where the user sees them per project instead of losing them in a terminal's scrollback - with the notice_post and notice_list MCP tools or beaglectl notice post|list|withdraw|wait. Use when you finish or make progress on long work, answer something the user asked, produce a report, or need the user to do something (approve, sign in, decide, look at a failure).
+description: Post status updates, finished reports, direct answers, "your action needed" and questions with options to the project's notice queue in the BeagleTerm window, where the user sees them per project instead of losing them in a terminal's scrollback, and answers a question in place with the answer coming straight back to you - with the notice_post, notice_wait and notice_list MCP tools or beaglectl notice post|list|withdraw|wait. Use when you finish or make progress on long work, answer something the user asked, produce a report, need the user to do something (approve, sign in, look at a failure), or need them to decide between options.
 ---
 
 # Notices
@@ -13,6 +13,12 @@ miss; keep writing your normal output too.
 You are the terminal you run in (the daemon knows it from `BEAGLE_PROCESS_TOKEN`; outside a
 BeagleTerm terminal you cannot post). The project is the one your working directory is in, unless
 you name one (a project key, name or path).
+
+A notice and a question are one thing in BeagleTerm: a post. Whatever you post - a status, a
+question with options, a surface you wait on with `surface_ask`, an interview round - lands in the
+same queue, is answered by the user in the same card, and its answer comes back to you the same
+way. A post that asked is kept after it closes, as the record of what you asked and what the user
+answered.
 
 ## What to post
 
@@ -98,16 +104,44 @@ hear the press.
          --action done=Done --action logs=Show log:open-file:build/push.log:120)
     beaglectl notice wait "$id" --timeout 10m   # prints the pressed action's id; exit 124 on timeout
 
+## Ask the user a question
+
+Give options and the user picks one in the window, in place (your recommendation is preselected);
+`--multiple` lets them pick several, `--free-text` adds a box for their own words, and `--ask`
+alone asks for their own words only. In the CLI an option is `--option id=label[:detail]`. A
+question is kind `action`: it raises attention until it is answered.
+
+    id=$(beaglectl notice post --title "Which database for the cache?" \
+         --option pg=Postgres:what prod runs --option sqlite=SQLite --recommend pg --free-text)
+    beaglectl notice wait "$id"     # first line: chosen ids ("pg"); after it: their own words
+
+With MCP, pass `question` and wait in the same call, or later with `notice_wait`:
+
+    notice_post {title: "Which database?", question: {options: [{id: "pg", label: "Postgres"},
+                 {id: "sqlite", label: "SQLite"}], recommended: "pg", free_text: true}, wait_seconds: 600}
+    notice_wait {id: "n-3f2a...", wait_seconds: 600}
+
+The answer is `{choices, labels, text, via}`. A wait that runs out returns `timedOut`: wait again;
+the answer is kept for you. If the user dismisses the question, the wait says `dismissed`.
+
+A kind-`action` notice that asks in plain words ("Should I squash the commits?") and has no
+question gets a reply box; the reply arrives in your mailbox (`message_read`), from
+"user (notice reply)". For several connected questions with mockups, use an interview
+(beagleterm-interview); its rounds are posts in one thread, answered the same way.
+
 ## Read and take back
 
     beaglectl notice list                      # this project: when, kind, title, from, read/unread
     beaglectl notice list --all --unread --json
     beaglectl notice withdraw --key build      # or --id; only your own notices
 
-`notice_list` returns the same as JSON, including which action the user pressed.
+`notice_list` returns the same as JSON, including which action the user pressed and each
+question's `answer` and `state` (`open`, `answered`, `dismissed`, `withdrawn`). Withdrawing a
+question takes back its unanswered answer too.
 
 ## Limits
 
-Title 200 characters, summary 200 (one line), body 64 KB, html 1 MB, one of body or html, key 128, category 64, 8 actions.
+Title 200 characters, summary 200 (one line), body 64 KB, html 1 MB, one of body or html, key 128, category 64, 8 actions,
+8 options (label 80, detail 300), an answer's text 4000.
 A refusal names its reason (`too-large`, `bad-request`, `no-project`, `ambiguous` with the candidate
 projects, `no-identity`): fix the request rather than retrying it unchanged.
