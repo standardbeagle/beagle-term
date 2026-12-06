@@ -39,7 +39,7 @@ vi.mock('$lib/stores/fleet-allocation.svelte', async () => {
 });
 
 import { mount, unmount, flushSync } from 'svelte';
-import DockSidebar from './DockSidebar.svelte';
+import DockSidebar from '../DockSidebar.svelte';
 import type { Desktop } from '$lib/types/desktop';
 
 const desktop: Desktop = {
@@ -71,12 +71,13 @@ describe('DockSidebar fleet summary', () => {
     const rail = root.querySelector('aside.dock-sidebar')!;
     const summary = root.querySelector('[data-testid="dock-fleet-summary"]')!;
     expect(summary).not.toBeNull();
-    // A direct child of the rail, after the scrolling card list: the cards scroll, it does not.
-    expect(summary.parentElement).toBe(rail);
+    // In the rail's own footer, after the scrolling card list: the cards scroll, it does not.
+    const footer = summary.parentElement!;
+    expect(footer.classList.contains('dock-footer')).toBe(true);
+    expect(footer.parentElement).toBe(rail);
     expect(summary.closest('.dock-cards')).toBeNull();
     const cards = rail.querySelector(':scope > .dock-cards')!;
-    expect(cards.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(summary.classList.contains('dock-fleet-footer')).toBe(true);
+    expect(cards.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('is absent until the fleet answers', () => {
