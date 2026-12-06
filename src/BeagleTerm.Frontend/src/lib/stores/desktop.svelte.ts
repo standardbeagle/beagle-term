@@ -812,6 +812,7 @@ function createDesktopStore() {
     forgetInlinePtySession,
     restartInlinePty: restartInline,
     resumeInlinePty: resumeInline,
+    spawnInlineTerminal: (ownerProcessId, label, info) => exec.createPtyExecutionForProcess(ownerProcessId, label, info),
     restartCwd: { suggest: suggestRestartCwd },
     restorePaneLayout: (desktopId, payload) => panes.restore(desktopId, payload)
   });
@@ -1539,6 +1540,7 @@ function createDesktopStore() {
       return restartInline(ownerProcessId, { command: commandLine, argv: rec?.argv, cwd: rec?.cwd }, sessionManagerId, choice);
     },
     resumeInline: (ownerProcessId, cmd, sessionManagerId) => resumeInline(ownerProcessId, cmd, sessionManagerId),
+    spawnTerminal: (ownerProcessId, label, info) => exec.createPtyExecutionForProcess(ownerProcessId, label, info),
     restartNeedsCwd: (sessionId, commandLine) => {
       const rec = restore.recordedPty(sessionId);
       return restartNeedsChoice(rec?.cwd, recordArgv({ command: commandLine, argv: rec?.argv }));

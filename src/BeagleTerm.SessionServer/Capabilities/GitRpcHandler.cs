@@ -71,7 +71,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             ? async (cwd, ct) => await AuthorizeCwdDetailed(_git, cwd, ct).ConfigureAwait(false)
             : authorizeCwd ?? ((_, _) => Task.FromResult<GitCwdAuthority?>(null));
         foreach (var method in AllMethods)
-            Register(method, Handle);
+            Register(method, RpcWork.Plumbing, Handle);
     }
 
     /// <summary>Adapts the root-only test seam: no prefix (the cwd is taken as physical) and no index knowledge.</summary>

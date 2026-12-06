@@ -1324,3 +1324,42 @@ describe('a held spawn that continued after the server update', () => {
     expect(desktopStore.inlineSpawnPlacement(executionId)).toEqual({ desktopId: 'd1', ownerProcessId: 'd1-p0', executionId });
   });
 });
+
+/**
+ * Replace → Continue with a working claude terminal: the daemon's own shutdown takes it down (never a process.kill,
+ * which would end it as the user and delete its record), the replacement daemon answers its resume record
+ * (`claude --resume <id>`, synthesised or reported), and Continue resumes it from that record in place, through
+ * the one resume path — with the note on the new block.
+ */
+describe('a replace with a working claude terminal', () => {
+  it('ends with that terminal resumed from its record, in its directory, marked continued', async () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('claude', { command: 'claude', args: [] })!;
+    processStore.adoptProcess('process:claude-1', 'sm-1', 'claude');
+    desktopStore.recordInlinePtySession(executionId, 'process:claude-1');
+    mockSend.mockClear();
+
+    // The user chose the replace: its casualties are expected, and continued.
+    interruptions.expectReplacement(['u@hub:22']);
+    emit('process:interrupted', {
+      reason: 'daemon-restarted', sessionManagerId: 'sm-1', connectionKey: 'u@hub:22', processIds: ['process:claude-1'],
+      resumable: { 'process:claude-1': { argv: ['claude', '--resume', 'sess-42'], cwd: '/home/u/work' } }
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Nothing was killed one by one: the daemon's shutdown ended it.
+    expect(sent('process:kill')).toEqual([]);
+    // Resumed from its record, in place: one new block running claude --resume, in the recorded directory.
+    const blocks = desktopStore.executionsForDesktop('d1');
+    const resumed = blocks.filter((e) => e.id !== executionId)
+      .find((e) => e.outputs.some((o) => o.type === 'pty' && (o as { command?: string }).command === 'claude'));
+    expect(resumed).toBeTruthy();
+    const pty = resumed!.outputs.find((o) => o.type === 'pty') as { command?: string; args?: string[]; cwd?: string };
+    expect(pty.args).toEqual(['--resume', 'sess-42']);
+    expect(pty.cwd).toBe('/home/u/work');
+    expect(resumed!.outputs).toContainEqual({ type: 'info', message: 'Continued after the server update' });
+    // The lost block is gone and nothing is left to answer.
+    expect(blocks.some((e) => e.id === executionId)).toBe(false);
+    expect(interruptions.reasonFor('process:claude-1')).toBeUndefined();
+  });
+});

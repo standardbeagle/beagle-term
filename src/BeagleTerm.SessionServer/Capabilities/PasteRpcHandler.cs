@@ -45,7 +45,7 @@ internal sealed class PasteRpcHandler : CapabilityHandler
     {
         _directory = directory;
         _time = time ?? TimeProvider.System;
-        Register(PasteCapabilityMethods.SaveImage, HandleSaveImage);
+        Register(PasteCapabilityMethods.SaveImage, RpcWork.Plumbing, HandleSaveImage);
     }
 
     private async Task HandleSaveImage(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)

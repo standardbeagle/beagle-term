@@ -96,10 +96,10 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
         _queryTimeout = queryTimeout ?? DefaultQueryTimeout;
         _sweepTimer = TimeProvider.System.CreateTimer(static state => ((DbRpcHandler)state!).SweepIdleConnections(),
             this, SweepInterval, SweepInterval);
-        Register(DbCapabilityMethods.Connect, Connect);
-        Register(DbCapabilityMethods.Query, Query);
-        Register(DbCapabilityMethods.Schema, Schema);
-        Register(DbCapabilityMethods.Close, Close);
+        Register(DbCapabilityMethods.Connect, RpcWork.Plumbing, Connect);
+        Register(DbCapabilityMethods.Query, RpcWork.Plumbing, Query);
+        Register(DbCapabilityMethods.Schema, RpcWork.Plumbing, Schema);
+        Register(DbCapabilityMethods.Close, RpcWork.Plumbing, Close);
     }
 
     public override string CapabilityId => CapabilityIds.Database;

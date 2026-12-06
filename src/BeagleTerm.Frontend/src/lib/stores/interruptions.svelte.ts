@@ -14,6 +14,7 @@
 
 import { hostLabelOf } from '$lib/utils/host-name';
 import type { RestartChoice, RestartResult, ResumeCommand } from '$lib/utils/process-resume';
+import { resumeRecords, type ResumeTarget } from '$lib/stores/resume-records';
 import { flushSync } from 'svelte';
 import { on } from '$lib/stores/messages';
 import { notificationStore } from '$lib/stores/notifications.svelte';
@@ -135,6 +136,11 @@ export interface Interruption {
    * whether it started. The marker dismisses the tombstone only once it did, as for Restart.
    */
   resume?: (sessionId: string) => RestartResult | Promise<RestartResult>;
+  /**
+   * Where a resume of this session goes, as a target of the one resume path (`resume-records.ts`): what a flow
+   * the user started — a replace's Continue — hands its records to (`resumeRecords`).
+   */
+  resumeTarget?: (sessionId: string) => ResumeTarget | undefined;
   at: Date;
 }
 
@@ -234,6 +240,8 @@ export interface ReportInput {
   resumeCommand?: (sessionId: string) => ResumeCommand | undefined;
   /** Runs it as a fresh terminal under the same owner (see `Interruption.resume`). */
   resume?: (sessionId: string) => RestartResult | Promise<RestartResult>;
+  /** Where its resume goes (see `Interruption.resumeTarget`). */
+  resumeTarget?: (sessionId: string) => ResumeTarget | undefined;
   /**
    * Try `retry` quietly before showing anything ({@link QUIET_RETRY_DELAYS_MS}). Honoured only
    * for `unverified` with a retry: every other reason is a verdict, not a blip.
@@ -345,25 +353,44 @@ function createInterruptionStore() {
    */
   function autoRestart(entry: Interruption, host: string) {
     const run = entry.restart;
-    const resume = entry.resume;
-    if (!run && !resume) return;
+    if (!run && !entry.resumeTarget) return;
     setTimeout(() => {
       void (async () => {
         const refused: string[] = [];
-        for (const sessionId of [...entry.sessionIds]) {
-          if (lostSessions.get(sessionId) !== 'daemon-restarted') continue;
+        const settle = (sessionId: string, result: RestartResult) => {
+          // The new block says it continued after the server update (the replace flow's Continue).
+          if (result.ok) settleLost(sessionId, result.executionId);
+          else refused.push(result.message);
+        };
+        const lost = [...entry.sessionIds].filter((id) => lostSessions.get(id) === 'daemon-restarted');
+
+        // Continue, the replace flow's last phase. A terminal with a resume record (its program's OSC 7577
+        // report, or one the daemon synthesised — claude --resume <id>) is resumed from it through the one
+        // resume path, all of them in one call: each independent, none retried, every outcome back.
+        const byRecord: string[] = [];
+        const items: Parameters<typeof resumeRecords>[0][number][] = [];
+        const restartOnly: string[] = [];
+        for (const sessionId of lost) {
+          const cmd = entry.resumeCommand?.(sessionId);
+          const target = cmd ? entry.resumeTarget?.(sessionId) : undefined;
+          if (cmd && target) {
+            byRecord.push(sessionId);
+            items.push({ record: { kind: 'argv', ...cmd }, target });
+          } else restartOnly.push(sessionId);
+        }
+        try {
+          resumeRecords(items).forEach((result, i) => settle(byRecord[i], result));
+        } catch (err) {
+          refused.push(err instanceof Error ? err.message : String(err));
+        }
+
+        // The rest restart the standard way. Never with a choice of directory: nothing unattended picks one.
+        // A record whose directory is neither recorded nor provable is refused here and stays for the user's
+        // own "Restart in…" on its marker; one with no restart at all keeps its tombstone.
+        for (const sessionId of restartOnly) {
+          if (!run) continue;
           try {
-            // Continue, the replace flow's last phase: a terminal whose program recorded how it is
-            // resumed (OSC 7577) comes back resumed from that record; otherwise it is restarted the
-            // standard way. Never with a choice of directory: nothing unattended picks one. A record
-            // whose directory is neither recorded nor provable is refused here and stays for the
-            // user's own "Restart in…" on its marker.
-            const recorded = resume && entry.resumeCommand?.(sessionId);
-            const result = recorded ? await resume(sessionId) : run ? await run(sessionId) : null;
-            if (!result) continue;
-            // The new block says it continued after the server update (the replace flow's Continue).
-            if (result.ok) settleLost(sessionId, result.executionId);
-            else refused.push(result.message);
+            settle(sessionId, await run(sessionId));
           } catch (err) {
             refused.push(err instanceof Error ? err.message : String(err));
           }
@@ -469,6 +496,7 @@ function createInterruptionStore() {
         restartNeedsCwd: input.restartNeedsCwd,
         resumeCommand: input.resumeCommand,
         resume: input.resume,
+        resumeTarget: input.resumeTarget,
         at: new Date()
       };
 
