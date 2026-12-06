@@ -83,7 +83,8 @@ internal static partial class DeviceGate
     /// </summary>
     public static readonly FrozenSet<string> Pushes = new[]
     {
-        "process:activity",
+        "process:activity", "process:exited",
+        "sm:daemon-stopped",
         "surface:changed", "surface:removed", "surface:archived", "surface:archiveRemoved",
         "post:changed", "post:removed",
         "notice:changed", "notice:removed",

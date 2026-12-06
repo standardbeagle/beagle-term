@@ -2,8 +2,8 @@
  * The phone's inbox store: what the host pushed, held per record, projected by `buildMobileInbox`.
  *
  * Reads only what DESIGN.md gives the observe scope — posts (`post:list` subscribes this page to
- * `post:changed` / `post:removed`), terminal activity (`process:activity`, which the daemon replays to a new
- * window, turn outcomes included), and the redacted prompt lines of a terminal that is waiting
+ * `post:changed` / `post:removed`), terminal activity (`process:listActivity` for what is true now, then
+ * `process:activity` as it changes, turn outcomes included), and the redacted prompt lines of a terminal that is waiting
  * (`process:preview`, polled only for those rows, only while the page is visible). Writes only answers
  * (respond scope): `post:answer` for a question or a surface the agent waits on, `post:action` / `post:read`
  * for a call to act. It never connects a session, attaches a terminal or touches a desktop.
@@ -36,6 +36,10 @@ interface HostRecord {
 interface PostListReply {
   sessionManagerId?: string | null;
   posts?: unknown[];
+}
+
+interface ActivityListReply {
+  processes?: unknown[];
 }
 
 interface PreviewReply {
@@ -180,8 +184,50 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     }, PLACES_DEBOUNCE_MS);
   }
 
+  /**
+   * What is true now (W3-contract.md §3.4): every terminal's activity, so one already waiting on the user shows at
+   * once rather than at its next change. A terminal the listing no longer has is gone. The surface and project
+   * listings are asked for what they subscribe this backend to; their rows reach the inbox as posts.
+   */
+  async function listActivity(): Promise<void> {
+    void transport.request('surface:list', {});
+    void transport.request('project:list', {});
+    const asked = activity;
+    const outcome = await transport.request<ActivityListReply>('process:listActivity', {});
+    if (stoppedStore || !outcome.ok) return;
+    const at = clock();
+    const listedRows: Record<string, TerminalActivity> = {};
+    for (const raw of outcome.value.processes ?? []) {
+      const id = raw && typeof raw === 'object' ? (raw as { processId?: unknown }).processId : undefined;
+      if (typeof id !== 'string') continue;
+      const row = parseActivity(raw, at, activity[id]);
+      if (row && row.state !== 'unknown') listedRows[id] = row;
+    }
+    const next: Record<string, TerminalActivity> = {};
+    for (const [id, current] of Object.entries(activity)) {
+      // A push that landed while the listing was out is newer than it; one from before the listing yields to it.
+      if (current !== asked[id]) next[id] = current;
+    }
+    for (const [id, row] of Object.entries(listedRows)) {
+      if (id in next) continue;
+      // The listing carries no turn outcome, title or agent: what a push already said is kept.
+      const prior = activity[id];
+      next[id] = prior ? { ...row, outcome: row.outcome ?? prior.outcome, title: row.title ?? prior.title, agent: row.agent ?? prior.agent } : row;
+    }
+    activity = next;
+    if (Object.keys(previews).some((id) => !(id in next))) {
+      const kept: Record<string, string[]> = {};
+      for (const [id, lines] of Object.entries(previews)) if (id in next) kept[id] = lines;
+      previews = kept;
+    }
+    flushSync();
+    for (const id of Object.keys(next)) if (!(id in places)) placeSoon(id);
+    void pollPreviews();
+  }
+
   async function refresh(): Promise<void> {
     void listDesktops();
+    void listActivity();
     if (retry) {
       clearTimeout(retry);
       retry = null;
@@ -363,9 +409,12 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
           put(p.post ?? p.notice, stampOf(p));
           flushSync();
         }),
-        transport.on<Stamped & { id?: string }>('post:removed', (p) => {
-          if (!p.id || !(p.id in posts)) return;
-          const { [p.id]: _gone, ...rest } = posts;
+        // `{ ids, reason }` (W3-contract.md §3.5); a single `id` is read too.
+        transport.on<Stamped & { id?: unknown; ids?: unknown }>('post:removed', (p) => {
+          const ids = [...(Array.isArray(p.ids) ? p.ids : []), p.id].filter((id): id is string => typeof id === 'string' && id in posts);
+          if (!ids.length) return;
+          const rest = { ...posts };
+          for (const id of ids) delete rest[id];
           posts = rest;
           flushSync();
         }),

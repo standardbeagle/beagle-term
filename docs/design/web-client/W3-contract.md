@@ -183,7 +183,7 @@ Outbound is an allowlist (`DeviceGate.MaySend`), applied to every frame before i
   §3.1, the generic `error` and `rpc:progress`, and `desktop:listed` (the legacy name `desktop:list` answers with);
 - the pushes of §3.5.
 
-Everything else is dropped: terminal output (`process:output`, `sm:*`), credential prompts (`auth:*`), `secret:*`,
+Everything else is dropped: terminal output (`process:output`, `sm:*` other than `sm:daemon-stopped`), credential prompts (`auth:*`), `secret:*`,
 `dialog:*`, `webdevice:*`, `remote:*`, file-tree events, and replies to requests no device may make.
 
 ### 3.3 Routing: which host a read goes to
@@ -199,7 +199,8 @@ the same bootstrap the desktop window uses).
 v1 covers **this computer's daemon**. Terminals and agents on WSL or SSH hosts are not reachable from a phone yet:
 reaching a remote daemon means a connect (and possibly a deploy), which is exactly what a device may not start.
 A `sessionManagerId` a phone learned from a push is harmless — one this backend did not register routes to the
-local daemon, which answers for what it holds and nothing else.
+local daemon, which answers for what it holds and nothing else. A device never sees `sm:connected`: the web host
+connects no session manager for it, and another window's connects happen in that window's own backend.
 
 ### 3.4 Current state on connect
 
@@ -209,7 +210,7 @@ On every (re)connect a device asks for the state it shows; each of these also (r
 | --- | --- |
 | `post:list {}` | every open post (notices and agent questions), then `post:changed` / `post:removed` (§3.5) |
 | `surface:list {}` | every pinned surface (agent questions, plans, notes), then `surface:changed` / `surface:removed` |
-| `process:listActivity {}` (`{ needsInput: true }` for only what waits on the user) | `{ processes: [{ processId, sessionManagerId, name, state, phase, startedAt, lastOutputAt, background, tags, readonly, ended, badges, programStatus, agent, title, status }], daemonInstanceId }` |
+| `process:listActivity {}` (`{ needsInput: true }` for only what waits on the user) | `{ processes: [{ processId, sessionManagerId, name, state, phase, startedAt, lastOutputAt, evidence, background, tags, readonly, ended, badges, programStatus, agent, title, status }], daemonInstanceId }` |
 | `project:list {}` | the host's projects, then `project:changed` / `project:removed` |
 
 The web host also makes itself a (remote) window on the daemon and subscribes to surfaces, posts and projects as
@@ -225,6 +226,8 @@ Sent to every connected device socket (all devices share one router in v1; a pus
 | Push | When |
 | --- | --- |
 | `process:activity` `{ processId, sessionManagerId, state, phase, agent, title, status, badges, background, outcome?, … }` | a terminal's activity changes (needs-input / working / idle / …), and once for each terminal when this backend first becomes a window; `state: "unknown"` when it is gone |
+| `process:exited` `{ processId, exitCode }` | a terminal this backend relayed ended (`process:activity` with `state: "unknown"` says the same for every terminal) |
+| `sm:daemon-stopped` `{ sessionManagerId, reason }` | this computer's session server announced it is stopping |
 | `post:changed` `{ post }` / `post:removed` `{ ids, reason }` | a post is created, answered, read, dismissed or closed / withdrawn |
 | `notice:changed` / `notice:removed` | the same, under the old name, once a device has sent `notice:list` (prefer `post:*`) |
 | `surface:changed` / `surface:removed`, `surface:archived` / `surface:archiveRemoved` | an agent's question or note appears, changes, is answered or closes |

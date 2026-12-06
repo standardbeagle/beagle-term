@@ -419,6 +419,9 @@ public sealed class DeviceGateTests
     [InlineData("rpc:progress", true)]
     [InlineData("surface:changed", true)]
     [InlineData("process:activity", true)]
+    [InlineData("process:exited", true)]
+    [InlineData("sm:daemon-stopped", true)]
+    [InlineData("sm:connected", false)]
     [InlineData("post:changed", true)]
     [InlineData("notice:removed", true)]
     public void OnlyRepliesToWhatADeviceMayAsk_AndTheListedPushes_AreSent(string type, bool sent) => Assert.Equal(sent, DeviceGate.MaySend(type));
