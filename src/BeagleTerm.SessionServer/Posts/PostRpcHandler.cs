@@ -132,8 +132,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             ("action", HandleAction), ("answer", HandleAnswer), ("withdraw", HandleWithdraw),
         })
         {
-            Register("post." + name, handler);
-            Register("notice." + name, handler);
+            Register("post." + name, RpcWork.Plumbing, handler);
+            Register("notice." + name, RpcWork.Plumbing, handler);
         }
         Register("post.wait", RpcWork.Plumbing, HandleWaitAction);
         Register("notice.waitAction", RpcWork.Plumbing, HandleWaitAction);
