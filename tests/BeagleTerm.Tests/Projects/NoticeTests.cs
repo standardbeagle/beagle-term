@@ -247,8 +247,13 @@ public sealed class NoticeTests : IDisposable
         var other = new Notice("", rig.Handler.Store.List().Single().ProjectKey, "dev-setup", "update", "info", null, "status2", "theirs",
             null, null, [], new NoticeFrom("p-other", "other", null), default, default, null, null);
         rig.Handler.Store.Post(other);
+        var announced = new List<(IReadOnlyList<string> Ids, string Reason)>();
+        var broadcast = rig.Handler.Store.Removed;
+        rig.Handler.Store.Removed = (ids, reason) => { announced.Add((ids, reason)); broadcast?.Invoke(ids, reason); };
 
         Assert.Equal(1, Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { cwd = repo, key = "status" })).GetProperty("withdrawn").GetInt32());
+        // Announced as withdrawn, not dismissed: a window showing it says the poster took it down.
+        Assert.Equal("withdrawn", Assert.Single(announced).Reason);
         var theirs = rig.Handler.Store.List().Single();
         Assert.Equal(0, Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { id = theirs.Id })).GetProperty("withdrawn").GetInt32());
         Assert.Equal(1, rig.Handler.Store.Count);

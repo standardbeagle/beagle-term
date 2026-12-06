@@ -60,6 +60,18 @@ export interface Notice {
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
 
+/**
+ * Why a notice left: `withdrawn` (its poster took it down), `dismissed` (the user, here or in another
+ * window), `over-cap` (the host's bound evicted it), `removed` (gone from a re-list, cause unknown).
+ */
+export type NoticeGoneReason = 'withdrawn' | 'dismissed' | 'over-cap' | 'removed';
+export interface GoneNotice { notice: Notice; reason: NoticeGoneReason }
+/** How many removed notices are remembered, so a view that showed one can say it went and why. */
+export const MAX_GONE_NOTICES = 100;
+
+const goneReasonOf = (v: unknown): NoticeGoneReason =>
+  v === 'withdrawn' || v === 'dismissed' || v === 'over-cap' ? v : 'removed';
+
 const hostOf = (connectionKey: string | null | undefined) => connectionKey || 'local';
 const str = (v: unknown) => (typeof v === 'string' ? v : null);
 
@@ -116,6 +128,31 @@ function createNoticesStore() {
   let panel = $state<{ windowKey: string; noticeId: string | null; seq: number } | null>(null);
   /** Action notices whose attention is up: notice id → desktop. */
   const lit = new Map<string, string>();
+  /** Hosts whose notice list has been heard: a notice absent from one is gone, not still loading. */
+  let listedHosts = $state<Record<string, true>>({});
+  /** `host\u0000id` → the last copy of a removed notice and why it went; oldest first, bounded. */
+  let goneNotices = $state<Record<string, GoneNotice>>({});
+  const goneKey = (host: string, id: string) => `${host}\u0000${id}`;
+
+  function rememberGone(list: readonly Notice[], reason: NoticeGoneReason) {
+    if (list.length === 0) return;
+    const next = { ...goneNotices };
+    for (const n of list) {
+      delete next[goneKey(n.hostKey, n.id)];
+      next[goneKey(n.hostKey, n.id)] = { notice: n, reason };
+    }
+    const keys = Object.keys(next);
+    for (const k of keys.slice(0, Math.max(0, keys.length - MAX_GONE_NOTICES))) delete next[k];
+    goneNotices = next;
+  }
+
+  /** A notice back under its id (a re-post by key, a re-list) is no longer gone. */
+  function unforget(host: string, ids: readonly string[]) {
+    if (!ids.some((id) => goneKey(host, id) in goneNotices)) return;
+    const next = { ...goneNotices };
+    for (const id of ids) delete next[goneKey(host, id)];
+    goneNotices = next;
+  }
 
   /** An action notice raises attention until it is read or gone (§6.5). */
   function syncAttention() {
@@ -153,9 +190,10 @@ function createNoticesStore() {
     byHost = { ...byHost, [n.hostKey]: { ...prior, [n.id]: n } };
   }
 
-  function drop(host: string, ids: readonly string[]) {
+  function drop(host: string, ids: readonly string[], reason: NoticeGoneReason) {
     const prior = byHost[host];
     if (!prior || !ids.some((id) => id in prior)) return;
+    rememberGone(ids.flatMap((id) => (prior[id] ? [prior[id]] : [])), reason);
     const next = { ...prior };
     for (const id of ids) delete next[id];
     byHost = { ...byHost, [host]: next };
@@ -167,14 +205,15 @@ function createNoticesStore() {
     const n = parseNotice(p.notice, s.host, s.sm);
     if (!n) return;
     put(n);
+    unforget(n.hostKey, [n.id]);
     syncAttention();
     flushSync();
   }
 
-  function removed(p: Stamped & { ids?: unknown }) {
+  function removed(p: Stamped & { ids?: unknown; reason?: unknown }) {
     const s = stampOf(p);
     if (!s || !Array.isArray(p.ids)) return;
-    drop(s.host, p.ids.filter((x): x is string => typeof x === 'string'));
+    drop(s.host, p.ids.filter((x): x is string => typeof x === 'string'), goneReasonOf(p.reason));
     syncAttention();
     flushSync();
   }
@@ -190,7 +229,11 @@ function createNoticesStore() {
       const n = parseNotice(raw, host, sessionManagerId);
       if (n && Object.keys(next).length < MAX_NOTICES_PER_HOST) next[n.id] = n;
     }
+    // What left while this window was not listening: gone, for a reason nobody told us.
+    rememberGone(Object.values(byHost[host] ?? {}).filter((n) => !(n.id in next)), 'removed');
+    unforget(host, Object.keys(next));
     byHost = { ...byHost, [host]: next };
+    if (!listedHosts[host]) listedHosts = { ...listedHosts, [host]: true };
     syncAttention();
     flushSync();
   }
@@ -221,6 +264,18 @@ function createNoticesStore() {
     forProject(windowKey: string): Notice[] {
       return allNotices().filter((n) => n.windowKey === windowKey);
     },
+    /** One notice by its host and id (ids are per host). */
+    find(hostKey: string, id: string): Notice | undefined {
+      return byHost[hostKey]?.[id];
+    },
+    /** Whether the host's list has been heard, so a notice absent from it is gone rather than loading. */
+    listed(hostKey: string): boolean {
+      return listedHosts[hostKey] === true;
+    },
+    /** The last copy of a notice that left, and why; undefined while it is live or never seen. */
+    gone(hostKey: string, id: string): GoneNotice | undefined {
+      return goneNotices[goneKey(hostKey, id)];
+    },
     unreadCount(windowKey: string): number {
       let count = 0;
       for (const h of Object.values(byHost)) for (const n of Object.values(h)) if (n.windowKey === windowKey && !n.readAt) count++;
@@ -246,7 +301,7 @@ function createNoticesStore() {
       let refused: string | null = null;
       for (const [sessionManagerId, group] of byManager(list)) {
         const outcome = await tryRequest('notice:dismiss', { sessionManagerId, ids: group.map((n) => n.id) });
-        if (outcome.ok) drop(group[0].hostKey, group.map((n) => n.id));
+        if (outcome.ok) drop(group[0].hostKey, group.map((n) => n.id), 'dismissed');
         else refused ??= outcome.error.message;
       }
       syncAttention();
@@ -283,7 +338,7 @@ function createNoticesStore() {
       if (unsubs.length) return;
       unsubs = [
         on<Stamped & { notice?: unknown }>('notice:changed', changed),
-        on<Stamped & { ids?: unknown }>('notice:removed', removed),
+        on<Stamped & { ids?: unknown; reason?: unknown }>('notice:removed', removed),
         on<{ sessionManagerId?: string; connectionKey?: string | null }>('sm:connected', (p) => {
           if (p.sessionManagerId) void refresh(p.sessionManagerId, p.connectionKey);
         }),
@@ -297,6 +352,8 @@ function createNoticesStore() {
     /** Test seam. */
     reset() {
       byHost = {};
+      listedHosts = {};
+      goneNotices = {};
       hostOfManager.clear();
       for (const [id, desktopId] of lit) attentionStore.clear(desktopId, `notice:${id}`);
       lit.clear();

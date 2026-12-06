@@ -1,31 +1,6 @@
 <script lang="ts" module>
-  import type { Notice } from '$lib/stores/notices.svelte';
-
-  /** What the window does itself when an action is pressed; the press is reported to the poster either way. */
-  export type WindowEffect = { open: 'file'; path: string; line: number | null } | null;
-
-  /**
-   * `open-file:<path>[:<line>]` is the one effect the window performs (it opens the file in the viewer,
-   * through the posting terminal's host). `command:` is never run by the window — the poster hears the
-   * press and runs it — and `open-panel:` / `event` are reported only.
-   */
-  export function windowEffectOf(effect: string): WindowEffect {
-    if (!effect.startsWith('open-file:')) return null;
-    const rest = effect.slice('open-file:'.length);
-    const m = /^(.*):(\d+)$/.exec(rest);
-    // A Windows drive letter ("C:\x") is a path, not a line.
-    if (m && m[1].length > 1) return { open: 'file', path: m[1], line: Number(m[2]) };
-    return rest ? { open: 'file', path: rest, line: null } : null;
-  }
-
-  export function noticeHeadline(n: Notice): string {
-    if (n.title) return n.title;
-    const text = (n.body ?? '').replace(/\s+/g, ' ').trim();
-    if (text) return text.length > 80 ? `${text.slice(0, 79)}…` : text;
-    return n.hasHtml ? 'Page' : 'Notice';
-  }
-
-  export const KIND_WORD: Record<Notice['kind'], string> = { update: 'Update', answer: 'Answer', action: 'Action needed' };
+  // What a notice's controls do lives in notice-acts.ts, shared with the desktop's notice column.
+  export { windowEffectOf, noticeHeadline, KIND_WORD, type WindowEffect } from '$lib/utils/notice-acts';
 </script>
 
 <script lang="ts">
@@ -36,7 +11,8 @@
    * terminal's host owns every notice; this only renders and sends the user's acts.
    */
   import { tick, untrack } from 'svelte';
-  import { notices } from '$lib/stores/notices.svelte';
+  import { notices, type Notice } from '$lib/stores/notices.svelte';
+  import { noticeColumn } from '$lib/stores/notice-column.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { railClock } from '$lib/stores/rail.svelte';
@@ -44,6 +20,7 @@
   import { handleMarkdownClick } from '$lib/utils/markdown-actions';
   import { ago } from '$lib/utils/review-list';
   import { frameDocument } from '$lib/components/surfaces/SurfaceFrame.svelte';
+  import { KIND_WORD, noticeHeadline, openNoticePage, pressNoticeAction } from '$lib/utils/notice-acts';
 
   interface Props {
     windowKey: string;
@@ -108,37 +85,30 @@
     open = next;
   }
 
-  /** The poster's terminal on an open desktop: where its host's files are opened from. */
-  function ownerPane(n: Notice) {
-    return n.from.processId ? desktopStore.locateDaemonProcessPane(n.from.processId) : undefined;
-  }
-
-  function openOnHost(n: Notice, path: string): boolean {
-    const pane = ownerPane(n);
-    if (!pane || !overlays) return false;
-    overlays.openViewer(overlays.getOrCreateOverlay(pane.desktopId), path, { ownerProcessId: pane.processId });
-    return true;
-  }
-
   async function openPage(n: Notice) {
     if (!n.readAt) void notices.markRead([n]).then(report);
-    if (n.htmlPath && openOnHost(n, n.htmlPath)) return;
     // No terminal of that host on screen: the page is shown here, sandboxed as a frame surface is.
-    const got = await notices.get(n);
-    if (got?.html) {
+    const got = await openNoticePage(n, overlays);
+    if (!got) error = 'That page could not be loaded.';
+    else if ('html' in got) {
       pages = { ...pages, [n.id]: got.html };
       open = new Set([...open, n.id]);
-    } else error = 'That page could not be loaded.';
+    }
   }
 
   async function press(n: Notice, actionId: string, effect: string) {
-    const refused = await notices.press(n, actionId);
-    if (refused) {
-      error = refused;
+    error = await pressNoticeAction(n, actionId, effect, overlays);
+  }
+
+  /** Reads the notice in the active desktop's column, at a readable width; opening another switches it. */
+  function openBeside(n: Notice) {
+    const desktopId = desktopStore.activeDesktopId;
+    if (!desktopId) {
+      error = 'No desktop is open to show it beside.';
       return;
     }
-    const fx = windowEffectOf(effect);
-    if (fx?.open === 'file' && !openOnHost(n, fx.path)) error = 'Its terminal is not on an open desktop, so the file cannot be opened here.';
+    noticeColumn.open(desktopId, n);
+    if (!n.readAt) void notices.markRead([n]).then(report);
   }
 
   function bodyHtml(n: Notice): string | null {
@@ -167,12 +137,22 @@
     {#each list as n (n.id)}
       {@const expanded = open.has(n.id)}
       <li class="notice" class:unread={!n.readAt} class:action={n.kind === 'action'} data-notice={n.id} data-testid="project-notice">
-        <button type="button" class="head" aria-expanded={expanded} onclick={() => toggle(n)}>
-          <span class="dot" aria-hidden="true"></span>
-          <span class="kind" class:warn={n.severity !== 'info'}>{KIND_WORD[n.kind]}</span>
-          <span class="t">{noticeHeadline(n)}</span>
-          <span class="when">{ago(n.updatedAt, railClock.now)}</span>
-        </button>
+        <div class="row">
+          <button type="button" class="head" aria-expanded={expanded} onclick={() => toggle(n)}>
+            <span class="dot" aria-hidden="true"></span>
+            <span class="kind" class:warn={n.severity !== 'info'}>{KIND_WORD[n.kind]}</span>
+            <span class="t">{noticeHeadline(n)}</span>
+            <span class="when">{ago(n.updatedAt, railClock.now)}</span>
+          </button>
+          <button
+            type="button"
+            class="beside"
+            aria-label={`Open ${noticeHeadline(n)} beside the terminals`}
+            title="Open beside the terminals"
+            data-testid="notice-open-beside"
+            onclick={() => openBeside(n)}
+          >{'⇥'}</button>
+        </div>
         {#if expanded}
           <div class="detail">
             <p class="from">
@@ -192,6 +172,7 @@
               <iframe class="page" title={noticeHeadline(n)} sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc={frameDocument(pages[n.id])}></iframe>
             {/if}
             <div class="acts">
+              <button type="button" data-testid="notice-open-column" onclick={() => openBeside(n)}>Open beside</button>
               {#if n.hasHtml && !pages[n.id]}
                 <button type="button" onclick={() => void openPage(n)}>Open page</button>
               {/if}
@@ -255,8 +236,33 @@
     flex-direction: column;
     gap: 2px;
   }
+  .row {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .beside {
+    flex: none;
+    padding: 0 4px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    cursor: pointer;
+    opacity: 0;
+  }
+  .row:hover .beside,
+  .beside:focus-visible {
+    opacity: 1;
+  }
+  .beside:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
   .head {
     display: flex;
+    flex: 1;
     align-items: baseline;
     gap: 6px;
     width: 100%;

@@ -33,6 +33,7 @@ import { hostRecovery } from '$lib/stores/host-recovery.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
 import { taskStore } from '$lib/stores/tasks.svelte';
+import { noticeColumn } from '$lib/stores/notice-column.svelte';
 import { restoreResults } from '$lib/stores/restore-results.svelte';
 import { turnIndex, commandWorkKey, ptyWorkKey } from '$lib/stores/turn-index.svelte';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
@@ -670,6 +671,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // for ITS owner (or a same-host adopter) to connect — `bindOwner` below — and never takes
       // whichever process on the desktop happens to have a session: that was another host's.
       taskStore.restore(d.id, attachments, ctx.getDesktops().find((x) => x.id === d.id)?.processes ?? []);
+
+      // The notice column is a binding too (a host and a notice id): restored at once, the notice
+      // re-read from the notices store, and one no longer posted comes back marked gone.
+      noticeColumn.restore(d.id, attachments);
 
        // Editors carry a durable owner as well as the path and draft. They queue immediately;
        // the editor waits for that process's session instead of using whichever tab is focused.

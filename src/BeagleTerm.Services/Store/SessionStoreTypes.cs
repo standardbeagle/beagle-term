@@ -264,6 +264,12 @@ public static class DesktopAttachmentKinds
     /// nothing else; the page is loaded again on restore. Not a session.
     /// </summary>
     public const string Browser = "browser";
+    /// <summary>
+    /// The desktop's notice column. A binding like <see cref="Widget"/>: the payload names the host and
+    /// the notice id; the notice is re-read from that host's queue, and one no longer posted is shown
+    /// as gone. One per desktop. Not a session.
+    /// </summary>
+    public const string Notice = "notice";
 
     /// <summary>
     /// True for kinds that name a live server-side session, and so must be verified against the
