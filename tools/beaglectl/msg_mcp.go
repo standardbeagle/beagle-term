@@ -27,12 +27,21 @@ func messagingMCPTools() []mcpTool {
 			Description: "List every process on the daemon you can message: its address (%N pane id, else processId), " +
 				"window (@N — a team's panes share one), kind (pty terminal or pipes process), state (needs-input, " +
 				"working, idle, unknown), title, cwd, desktop, unread mailbox count, and accepts.typed — whether a " +
-				"typed message would be accepted right now. Your own row is the one whose processId is BEAGLE_PROCESS_ID.",
-			InputSchema: schema(map[string]map[string]any{}),
+				"typed message would be accepted right now, and agent — the agent CLI running in it (claude, codex, ...). " +
+				"Your own row is the one whose processId is BEAGLE_PROCESS_ID. all_hosts=true lists every host the " +
+				"BeagleTerm window reaches instead ({hosts: [{host, label, self, processes}]}): address a process on " +
+				"another host as host/address in message_send.",
+			InputSchema: schema(map[string]map[string]any{
+				"all_hosts": flag("List every host the BeagleTerm window reaches, not only this one."),
+			}),
 			Annotations: readOnly,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				params := map[string]any{}
+				if boolArg(a, "all_hosts") {
+					params["allHosts"] = true
+				}
 				return s.withClient(a, func(c *Client) (string, error) {
-					r, err := c.Call("msg.directory", map[string]any{})
+					r, err := c.Call("msg.directory", params)
 					return string(r), err
 				})
 			},
@@ -54,8 +63,11 @@ func messagingMCPTools() []mcpTool {
 				"the target is ready, and a queued result says asksUser=true). The Enter is sent on its own and confirmed " +
 				"(pressed again while the agent's input box still holds the line): submitted=false (reason not-submitted) is " +
 				"still delivered, the text is in the box, so never resend it. Each result's note says what happened in words. " +
-				"to: %N, a processId, @N (every pane in that window except you), \"*\" (everyone but you), or a " +
-				"unique name. Reply with reply_to (to may then be omitted: it goes to the original sender). " +
+				"to: %N, a processId, @N (every pane in that window except you), \"*\" (everyone but you), a " +
+				"unique name, or host/target for a process on another host (process_list all_hosts=true; mailbox only, " +
+				"relayed by the BeagleTerm window). Reply with reply_to (to may then be omitted: it goes to the original " +
+				"sender, on whatever host it is). Never type into another agent's prompt to talk to it: mailbox messages " +
+				"reach a Claude Code agent through the beagleterm plugin's hooks. " +
 				"Each recipient's result says delivered or why not. A mailbox message to an agent that is idle at its prompt " +
 				"(or becomes idle) makes the daemon type one line `[beagleterm] 1 unread message from … : read it with message_read` " +
 				"into its terminal, once per batch; no_ping=true leaves the message unannounced. " +
@@ -149,6 +161,68 @@ func messagingMCPTools() []mcpTool {
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
 					r, err := c.Call("msg.recv", params)
+					if err != nil {
+						return "", errors.New(msgRefusalText(err))
+					}
+					return string(r), nil
+				})
+			},
+		},
+		{
+			Name: "message_deliver",
+			Description: "Deliver one message to the agent running in a terminal, without typing into it: into that " +
+				"terminal's mailbox, from where the beagleterm plugin's hooks hand it to a Claude Code agent at its next tool " +
+				"round, prompt or stop. For tools that alert an agent (a browser error, an incident). to: a processId, an OS " +
+				"pid (the agent's own, or its shell's), a name, \"self\" (your own terminal) or host/target. label names your " +
+				"tool; it is shown to the agent as a claim, while the sending process is what your token proves. " +
+				"Answers {messageId, status: queued | delivered | failed}; message_status says when it was read.",
+			InputSchema: schema(map[string]map[string]any{
+				"to":     str("processId | OS pid | name | self | host/target."),
+				"text":   str("The message."),
+				"label":  str("Your tool's name (agnt, ci, ...), shown as a claim."),
+				"thread": str("An explicit thread id."),
+			}, "to", "text"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				to, err := requireStr(a, "to")
+				if err != nil {
+					return "", err
+				}
+				text, err := requireStr(a, "text")
+				if err != nil {
+					return "", err
+				}
+				params := map[string]any{"to": deliverTarget(to), "text": text}
+				for k, wire := range map[string]string{"label": "label", "thread": "thread"} {
+					if v := strArg(a, k); v != "" {
+						params[wire] = v
+					}
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					reply, err := sendMessage(c, params)
+					if err != nil {
+						return "", errors.New(msgRefusalText(err))
+					}
+					status, d := deliverStatus(reply)
+					b, err := json.Marshal(map[string]any{"messageId": reply.MessageID, "status": status, "to": d.Address, "results": reply.Results})
+					return string(b), err
+				})
+			},
+		},
+		{
+			Name: "message_status",
+			Description: "What became of messages you sent: per message, queued (unread), read (and via: recv, ack, hook, " +
+				"socket), dropped (its recipient exited with it unread) or unknown. Works for host/mN ids from another host.",
+			InputSchema: schema(map[string]map[string]any{
+				"ids": {"type": "array", "items": map[string]any{"type": "string"}, "description": "messageIds a send or deliver returned."},
+			}, "ids"),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				ids := strListArg(a, "ids")
+				if len(ids) == 0 {
+					return "", errors.New("pass ids")
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					r, err := c.Call("msg.status", map[string]any{"ids": ids})
 					if err != nil {
 						return "", errors.New(msgRefusalText(err))
 					}

@@ -43,10 +43,10 @@ When you send, `to` can be any of these:
 | `@N` | **broadcast** to every live pane in window N except the sender (the team) |
 | `*` | **broadcast** to every live process except the sender |
 | a name | the one process whose pane title (`select-pane -T`) or process name equals it, ignoring case. If several match, the send is refused with `reason: "ambiguous"` and the candidates. |
-| an array of the above | the union, without duplicates |
-
-An address containing `/` is reserved for a host part (`devbox/%4`). v1 refuses it with
-`reason: "remote-address"`.
+| `self` | the terminal the caller's token proves (a tool such as agnt running an agent in its own PTY) |
+| `pid:N` | the terminal whose process tree holds OS pid N: the pid itself, or its nearest ancestor that is one of this daemon's terminals |
+| `host/target` | `target` (any single form above but `self`, `*`, `@N`) on another host, relayed through the window (see "Across hosts") |
+| an array of the above | the union, without duplicates (a `host/target` must be the only recipient) |
 
 ## Wire methods (daemon JSON-RPC, `msg.*`)
 
@@ -112,18 +112,27 @@ Refusals for one recipient appear in `results[].reason` and do not fail the requ
 | `draft-present` | `whenReady`: the target was ready, but the user had an unsent line in it until `timeoutMs` ran out |
 | `not-submitted` | `whenReady`: typed, but the agent's input box still held the line after every Enter (`enterPresses`) |
 
-### `msg.recv {as, max?, waitMs?, peek?}`
+### `msg.recv {as, max?, waitMs?, peek?, render?}`
 
-Returns `{address, messages: [...], remaining}`.
+Returns `{address, messages: [...], remaining, context?}`. With `render: "agent"` it peeks, and
+`context` is the messages framed for an agent (`AgentMessageFraming`, at most 48 KB). `messages` is
+then exactly the ones in `context`, which is what the plugin's hooks ack.
 
 - Without `peek`, the returned messages are removed: at-most-once.
 - With `peek: true`, nothing is removed. Pair it with `msg.ack` for at-least-once delivery.
 - `waitMs` (at most 600 000) long-polls until at least one message is present.
 - `max` defaults to 50 and is at most 100.
 
-### `msg.ack {as, ids? | all?}`
+### `msg.ack {as, ids? | all?, via?}`
 
-Returns `{acked, remaining}`. It removes the named messages, or all of them.
+Returns `{acked, remaining}`. It removes the named messages, or all of them. `via` (`ack` by default,
+or `hook` / `socket`) says how they were taken, for `msg.status`.
+
+### `msg.status {ids}`, `msg.relay {…}`, `msg.forwardResult {…}`, `msg.registerInbox {socket}`
+
+See "Across hosts" and "Delivery to an agent without typing" below. `msg.send` also takes `label` (a
+tool's own name, at most 64 printable characters, shown as a claim), and each result carries `status`:
+`queued`, `delivered` or `failed`.
 
 ### `msg.signal {channel}`, `msg.waitFor {channel, waitMs?}`, `msg.lock {channel, waitMs?}`, `msg.unlock {channel}`
 
@@ -380,28 +389,58 @@ Real tmux semantics are kept where tmux has the command. Extensions:
 
 ## MCP tools
 
-The tools are `process_list`, `message_send` (`mode`, `to`, `text`, `reply_to`, `interrupt`, `submit`),
-`message_read` (`wait_seconds`, `peek`, `max`) and `message_ack`. Broadcast is `message_send` with
+The tools are `process_list` (`all_hosts`), `message_send` (`mode`, `to`, `text`, `reply_to`, `interrupt`, `submit`),
+`message_deliver` (`to`, `text`, `label`), `message_status` (`ids`), `message_read` (`wait_seconds`, `peek`, `max`)
+and `message_ack`. Broadcast is `message_send` with
 `to: "@N"` or `"*"`, not a separate tool. The descriptions tell the agent when to choose `typed`
 (the target reads only its TUI) and when to choose `mailbox` (the default: it does not interrupt and
 survives until read). The MCP server finds its identity from its own environment
 (`BEAGLE_PROCESS_ID` / `TMUX_PANE`), like the CLI.
 
-## Cross-host (not in v1): how it would be added
+## Across hosts
 
-Addresses gain a host part, `<host>/<local>`, where `<host>` is a connection key the GUI backend
-already uses (`TransportConfig.ConnectionKey`, e.g. `wsl:Ubuntu`, `user@devbox:22`). The local part
-grammar is unchanged.
+`host/target` reaches a process on another host the BeagleTerm window is connected to. The owners are
+`MessageRpcHandler.Bridge` in the daemon and `DaemonDesktopBackend.Messages` + `MessageHosts` in the
+GUI backend. Daemons never talk to each other, as with `desktop.forward`: the window is the only
+component that reaches every host.
 
-1. `beaglectl --host` already selects which daemon to dial. Enumerating several hosts means calling
-   `msg.directory` on each daemon and prefixing the rows' addresses. No daemon change is needed.
-2. Cross-host **send**: the GUI backend, which holds a bridge to every daemon, gets a relay
-   (`msg:send` on the frontend hop, or a `msg.relay` RPC the local daemon forwards up to the GUI).
-   It splits the host part off, calls `msg.send` on the target daemon with the local part, and stamps
-   `from` with the origin host. The sender record gets an `originHost` field. A daemon's mailbox format
-   and the `from` liveness check stay per-host, since a remote sender is checked by its own daemon
-   before relaying.
-3. A reply to a relayed message carries the origin host in `from.address`, so `replyTo` routes back
-   through the same relay.
+1. The sender's daemon proves the sender by its token, exactly as for a local send. It hands
+   `msg.forwardRequested {forwardId, op: "send", host, params: {to, text, thread, label}, from}` to ONE
+   attached window (`WindowRequests`, 30 s, at most 32 waiting).
+2. The window resolves `host` among the bridges it holds (`MessageHosts.Resolve`: bridge key, then
+   connection key, then the short host name or `local` / the machine name, case-insensitive; two hosts
+   sharing a short name are `ambiguous-host`). It calls `msg.relay` on that host's daemon with the
+   sender's fields and `from.host` set to the label of the bridge the request ARRIVED on (its
+   connection key, or this computer's name), never a host the request names. It answers
+   `msg.forwardResult`.
+3. The receiving daemon takes `msg.relay` only from the local window. It records the sender as
+   `host/address` with `host` and `verified` carried over, enqueues it for one recipient (no broadcast),
+   and answers like `msg.send`.
+4. The sender gets `messageId: "host/mN"` and recipient addresses qualified the same way.
+   `msg.status host/mN` is asked of that host through the window. A reply to a relayed message goes to
+   `from.address` (`host/address`), so it routes back the same way, in the same thread.
 
-v1 already refuses `/` in an address, so adding hosts later changes no existing meaning.
+Mailbox only (`remote-typed`). With no window attached the send is refused `no-window` with
+`data.host`. A refusal is a word from `MessageRpcHandler.RemoteReasons`, never a window's free text.
+`msg.directory {allHosts: true}` (`beaglectl msg peers`, `process_list all_hosts`) asks the window for
+every host's directory: `{hosts: [{host, label, self, processes | reason}]}`. The asking host's own
+rows come from itself (with `you`). With no window it lists this host alone, with `note: "no-window"`.
+
+## Delivery to an agent without typing
+
+A mailbox message reaches an agent only when the agent reads it. The beagleterm plugin's Claude Code
+hooks (`hooks/hooks.json`, `beaglectl msg hook <event>`) do that reading for the agent:
+`SessionStart`, `UserPromptSubmit` and `PostToolUse` add unread mail as `additionalContext`, and `Stop`
+blocks with the mail as its `reason`. Each hook peeks `msg.recv {render: "agent"}`, prints the output,
+and only then acks those ids with `via: "hook"` (at least once). The framing is the daemon's
+(`AgentMessageFraming`): a preamble stating the message carries no user authority, then one
+`<beagleterm-message>` element per message whose attributes are what the daemon proved (`from`,
+`from-host`, `from-process`, `verified`, `label … (claimed)`). A body cannot close or open the element.
+
+Receipts: `msg.status {ids}` answers per recipient `queued`, `read` (`via` recv, ack, hook, socket) or
+`dropped` (the recipient exited with it unread), and `unknown` past the 4096-message receipt window.
+Only the sender may ask (its token's process, or anyone for an unproven client sender), or the window.
+An ack emits `message.read`.
+
+An experimental push into Claude Code's own inbox socket is off by default (`BEAGLE_CC_SOCKET=on`);
+see [deliver-to-agent.md](../guides/deliver-to-agent.md) for what it is and why it is off.

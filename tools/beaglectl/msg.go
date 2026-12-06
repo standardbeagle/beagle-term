@@ -39,7 +39,17 @@ const msgUsage = `Usage:
                     is an idle agent (it is told by default; see the beagleterm-messaging skill)
       --force <clientId>   typed only: type into a terminal another agent's client holds (the refusal
                     names it; your own team's panes need no force)
-  beaglectl msg reply <messageId> <text…> [--typed] To the sender of that message, in its thread
+      <to> may also be host/target: a process on another host the BeagleTerm window reaches (msg peers)
+  beaglectl msg reply <messageId> <text…> [--typed] To the sender of that message, in its thread (any host)
+  beaglectl msg peers [--agents] [--json]           Every process on every host the window reaches; agents marked
+  beaglectl msg deliver --to <x> [--from-label <tool>] [--thread <t>] [--json] -- <text…>
+                    One message into the mailbox of the agent in a terminal, never typed: <x> is a processId, an
+                    OS pid (the agent's own or its shell's), a name, self (your terminal) or host/target.
+                    Prints "<id> queued|delivered <address>"; failed exits 1. For tools such as agnt:
+                    docs/guides/deliver-to-agent.md
+  beaglectl msg status <messageId…> [--json]        queued | read (via recv, ack, hook, socket) | dropped | unknown
+  beaglectl msg hook <event>                        The beagleterm plugin's Claude Code hooks (session-start,
+                    user-prompt-submit, post-tool-use, stop): hands your unread mail to the agent, then acks it
   beaglectl msg recv [--wait <s>] [--max <n>] [--peek] [--json]   Read (and remove) your messages
   beaglectl msg peek [--max <n>] [--json]           Read without removing; then msg ack
   beaglectl msg ack <messageId…> | --all            Remove messages you have handled
@@ -58,6 +68,12 @@ type msgSender struct {
 	ProcessID *string `json:"processId"`
 	PaneID    *string `json:"paneId"`
 	Name      *string `json:"name"`
+	// The host a relayed message came from, as the window named it; empty for this host.
+	Host string `json:"host,omitempty"`
+	// A tool's own name for itself (--from-label): a claim.
+	Label string `json:"label,omitempty"`
+	// The sending process is the one its token proves.
+	Verified bool `json:"verified,omitempty"`
 }
 
 type msgDelivery struct {
@@ -85,6 +101,10 @@ type msgDelivery struct {
 	AsksUser bool `json:"asksUser,omitempty"`
 	// The daemon's own words for a refusal or a hold, with what the sender can do.
 	Note string `json:"note,omitempty"`
+	// queued (in the mailbox, or held to be typed) | delivered (typed) | failed; then msg status.
+	Status string `json:"status,omitempty"`
+	// The host a cross-host recipient runs on.
+	Host string `json:"host,omitempty"`
 }
 
 // accepted is a delivery that needs nothing more from the sender: delivered, or queued to be typed when ready.
@@ -139,6 +159,8 @@ type msgDirRow struct {
 		Typed   bool `json:"typed"`
 	} `json:"accepts"`
 	Unread int `json:"unread"`
+	// The agent CLI the daemon recognises in it (claude, codex, ...), else null.
+	Agent *string `json:"agent"`
 }
 
 type msgDirectory struct {
@@ -230,6 +252,14 @@ func senderLabel(s msgSender) string {
 	who := s.Address
 	if s.Name != nil && *s.Name != "" && *s.Name != who {
 		who += " (" + *s.Name + ")"
+	}
+	if s.Label != "" {
+		who += " [label " + s.Label + ", claimed]"
+	}
+	// An unproven client (no terminal token) is recorded as its connection; say so. An older daemon sends
+	// no verified field at all, so a terminal address is never marked.
+	if !s.Verified && strings.HasPrefix(s.Address, "client:") {
+		who += " [unverified]"
 	}
 	return who
 }
@@ -327,6 +357,10 @@ func cmdMsg(args []string) {
 		if len(args) == 0 {
 			os.Exit(1)
 		}
+		return
+	}
+	if args[0] == "hook" {
+		cmdMsgHook(args[1:])
 		return
 	}
 	host, rest := takeHostFlag(args[1:])
@@ -563,6 +597,9 @@ func runMsg(c caller, sub string, args []string, asJSON bool, stdin func() (stri
 		return code
 
 	default:
+		if code, ok := runMsgBridge(c, sub, args, asJSON, stdin, out, errOut); ok {
+			return code
+		}
 		return fail("unknown msg command %q\n%s", sub, msgUsage)
 	}
 }

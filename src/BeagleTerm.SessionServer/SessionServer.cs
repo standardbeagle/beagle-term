@@ -356,6 +356,7 @@ public sealed class SessionServer : IAsyncDisposable
         _callers.NameOf = _processHandler.NameOf;
         _processHandler.ProcessGone = pid =>
         {
+            _messageHandler.Inbox.Forget(pid);
             _surfaceHandler.OnProcessGone(pid);
             _inboxFollow?.ProcessGone(pid);
             _fleetHandler?.OnProcessGone(pid);
@@ -363,6 +364,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
         // `beaglectl term create --readonly --desktop D`: the windows place the new terminal (desktop.placeRequested).
         _processHandler.NotifyWindows = _desktopHandler.Feed.NotifyWindows;
+        _messageHandler.Feed = _desktopHandler.Feed;
         // A test daemon reads templates from its own temp root, never the developer's config.
         if (_isolatedStateRoot is { } templatesRoot)
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
@@ -451,6 +453,7 @@ public sealed class SessionServer : IAsyncDisposable
         _callers.NameOf = _processHandler.NameOf;
         _processHandler.ProcessGone = pid =>
         {
+            _messageHandler.Inbox.Forget(pid);
             _surfaceHandler.OnProcessGone(pid);
             _inboxFollow?.ProcessGone(pid);
             _fleetHandler?.OnProcessGone(pid);
@@ -458,6 +461,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
         // `beaglectl term create --readonly --desktop D`: the windows place the new terminal (desktop.placeRequested).
         _processHandler.NotifyWindows = _desktopHandler.Feed.NotifyWindows;
+        _messageHandler.Feed = _desktopHandler.Feed;
         // A test daemon reads templates from its own temp root, never the developer's config.
         if (_isolatedStateRoot is { } templatesRoot)
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
@@ -1489,6 +1493,7 @@ public sealed class SessionServer : IAsyncDisposable
         RunCleanupStep("events", () => _eventHandler.CleanupClient(client.Id));
         RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
+        RunCleanupStep("msg", () => _messageHandler.CleanupClient(client.Id));
         RunCleanupStep("browser", () => _browserWatchHandler.CleanupClient(client.Id));
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
         RunCleanupStep("project", () => _projectHandler.CleanupClient(client.Id));

@@ -309,6 +309,10 @@ internal static class DispatchOrdering
             "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction",
             "post.post", "post.list", "post.get", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait");
         Add(Unordered, "msg.directory", "msg.recv", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
+        // The cross-host bridge (MessageRpcHandler.Bridge): a relay is one enqueue, a forward result settles a
+        // pending forward (it must never queue behind the window's other requests), a status read and an inbox
+        // registration touch only thread-safe stores.
+        Add(Unordered, "msg.relay", "msg.forwardResult", "msg.status", "msg.registerInbox");
         // A one-shot command owns no stream: it runs a child to completion and returns its output.
         Add(Unordered, "process.run");
 

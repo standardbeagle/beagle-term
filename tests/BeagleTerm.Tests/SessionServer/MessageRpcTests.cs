@@ -152,7 +152,8 @@ public partial class MessageRpcTests
     {
         peer.Sink.SetLength(0);
         var node = JsonSerializer.SerializeToNode(args)!.AsObject();
-        var claimed = (node["from"] ?? node["as"])?.GetValue<string>();
+        // msg.relay's `from` is an object (the window's relayed sender), never a claim of this caller's.
+        var claimed = (node["from"] as System.Text.Json.Nodes.JsonValue ?? node["as"] as System.Text.Json.Nodes.JsonValue)?.GetValue<string>();
         if (peer != rig.Window && !node.ContainsKey(ProcessTokens.Param) && rig.Handler.Resolve(claimed) is { } self)
             node[ProcessTokens.Param] = ProcessTokens.Issue(self.Id);
         var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, node))!;
@@ -412,7 +413,7 @@ public partial class MessageRpcTests
 
     [Theory]
     [InlineData("nobody", "no-recipient")]
-    [InlineData("devbox/%4", "remote-address")]
+    [InlineData("devbox/%4", "no-window")] // another host's address, and no window to relay it
     [InlineData("@99", "no-recipient")]
     public async Task AnAddressThatNamesNothingHereIsRefused(string to, string reason)
     {

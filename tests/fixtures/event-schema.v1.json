@@ -18,7 +18,7 @@
     },
     "type": {
       "enum": ["process.started", "process.state", "process.exited", "process.turnEnded", "process.notify", "process.badgeClicked", "process.programStatus",
-               "message.received", "message.typed", "operation.finished", "desktop.changed", "pane.opened", "pane.closed",
+               "message.received", "message.typed", "message.read", "operation.finished", "desktop.changed", "pane.opened", "pane.closed",
                "fleet.queued", "fleet.leased", "fleet.released", "check.started", "check.updated", "check.finished",
                "fleet.waiting", "fleet.admitted", "fleet.ended", "fleet.cancelled", "fleet.overuse",
                "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "custom"]
@@ -63,6 +63,10 @@
     "message.received": { "type": "object", "required": ["messageId"], "properties": {
       "messageId": { "type": "string" }, "thread": { "type": ["string", "null"] },
       "from": { "type": ["string", "null"] }, "mode": { "type": ["string", "null"] } } },
+    "message.read": { "type": "object", "required": ["address", "acked", "via"], "properties": {
+      "address": { "type": "string" }, "ids": { "type": ["array", "null"], "items": { "type": "string" } },
+      "all": { "type": "boolean" }, "acked": { "type": "integer", "minimum": 1 },
+      "via": { "enum": ["ack", "hook", "socket"] } } },
     "message.typed": { "type": "object", "required": ["messageId", "outcome", "queued", "waitedMs"], "properties": {
       "messageId": { "type": "string" }, "from": { "type": ["string", "null"] },
       "outcome": { "enum": ["typed", "not-submitted", "timed-out", "exited", "draft-present", "held", "user-held",
