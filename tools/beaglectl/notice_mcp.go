@@ -27,7 +27,9 @@ func noticeMCPTools() []mcpTool {
 				"full report page pass html (or html_file) instead, which opens in the viewer. To ask the user something " +
 				"and get the answer back, pass question: options they choose from (with your recommendation), or " +
 				"free_text for their own words; they answer it in the window, in place, and wait_seconds waits for it " +
-				"(else call notice_wait). A plain kind-action notice that asks in words (\"Should I squash?\") takes a " +
+				"(else call notice_wait); a plain question (no project, severity, category, summary, html or actions) " +
+				"goes through the terminal's Program Question Protocol where it offers one, and its id is then the round's " +
+				"q_… (notice_wait takes it the same way). A plain kind-action notice that asks in words (\"Should I squash?\") takes a " +
 				"reply too, which arrives in your mailbox (message_read). Returns {notice, replaced} and, when you " +
 				"waited, the answer: {choices, labels, text} for a question, {actionId} for a pressed action.",
 			InputSchema: schema(map[string]map[string]any{
@@ -102,6 +104,14 @@ func noticeMCPTools() []mcpTool {
 					return "", err
 				}
 				wait := numArg(a, "wait_seconds", 0)
+				// A post that only asks a question is asked as a Program Question round where the terminal offers
+				// the protocol, exactly as `beaglectl notice post --option` does; otherwise, or where it is not
+				// available, it is posted as a notice.
+				if env := s.pqEnv(a); env != nil && p.questionOnly() {
+					if out, handled, err := mcpAskRound(p, env, wait); handled {
+						return out, err
+					}
+				}
 				if wait <= 0 {
 					return noticeCall(s, a, "notice.post", params)
 				}
@@ -138,6 +148,13 @@ func noticeMCPTools() []mcpTool {
 				id := strArg(a, "id")
 				if id == "" {
 					return "", errors.New("id is required")
+				}
+				if env := s.pqEnv(a); env != nil && isRoundID(id) {
+					_, r, err := pqWaitRound(id, waitDuration(numArg(a, "wait_seconds", 0)), env)
+					if err != nil {
+						return "", err
+					}
+					return roundWaitWire(r, nil)
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
 					return noticeWait(c, id, numArg(a, "wait_seconds", 0))
@@ -189,12 +206,42 @@ func noticeCall(s *mcpServer, a map[string]any, method string, params map[string
 	})
 }
 
+// mcpAskRound asks p as a round and, with wait, waits for it. Replies keep notice_post's shape ({notice: {id},
+// round} posted; {posted, answer} waited), so an agent reads either path the same way.
+func mcpAskRound(p noticePost, env func(string) string, wait float64) (string, bool, error) {
+	raw, r, handled, err := pqAskNotice(p, env)
+	if !handled {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", true, err
+	}
+	posted := fmt.Sprintf(`{"notice":{"id":%q},"round":%s}`, r.ID, raw)
+	if wait <= 0 {
+		return posted, true, nil
+	}
+	_, done, err := pqWaitRound(r.ID, waitDuration(wait), env)
+	if err != nil {
+		return "", true, err
+	}
+	answer, err := roundWaitWire(done, p.Question.Options)
+	if err != nil {
+		return "", true, err
+	}
+	return fmt.Sprintf(`{"posted":%s,"answer":%s}`, posted, answer), true, nil
+}
+
+// waitDuration is notice_wait's bound: seconds, capped at the daemon's, the cap when 0 or less.
+func waitDuration(seconds float64) time.Duration {
+	if seconds > 0 && seconds < noticeMaxWait.Seconds() {
+		return time.Duration(seconds * float64(time.Second))
+	}
+	return noticeMaxWait
+}
+
 // noticeWait waits on notice.waitAction for up to seconds (the daemon's bound when 0 or more), returning its reply.
 func noticeWait(c *Client, id string, seconds float64) (string, error) {
-	d := noticeMaxWait
-	if seconds > 0 && seconds < d.Seconds() {
-		d = time.Duration(seconds * float64(time.Second))
-	}
+	d := waitDuration(seconds)
 	r, err := c.Call("notice.waitAction", map[string]any{"id": id, "timeoutMs": d.Milliseconds()})
 	if err != nil {
 		return "", errors.New(noticeRefusalText(err))

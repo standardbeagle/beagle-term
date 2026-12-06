@@ -414,6 +414,22 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
     }
 
     [Fact]
+    public async Task Edit_ClosedOverAConflict_IsConflict_CarryingTheHashOnDiskNow_NotTheWindowsWord()
+    {
+        var conn = new PqConnection();
+        var path = File("plan.md", "mine\n");
+        var id = Ok(await Call(conn, "edit.request", new { path, title = "Plan", inline = true })).GetProperty("id").GetString()!;
+        System.IO.File.WriteAllText(path, "someone else's\n"); // changed underneath; the user did not overwrite
+        Ok(await Answer(id, new { edit = new { outcome = "conflict", hash = "not this" } }));
+        var r = Ok(await Call(conn, "edit.wait", new { id, timeout = 0 }));
+        Assert.Equal("conflict", r.GetProperty("state").GetString());
+        Assert.Equal(EditFiles.HashOf(Encoding.UTF8.GetBytes("someone else's\n")), r.GetProperty("hash").GetString());
+        // A conflict is not a save: nothing of the file is handed over, inline or not.
+        Assert.False(r.TryGetProperty("content", out _));
+        Assert.False(r.TryGetProperty("bytes", out _));
+    }
+
+    [Fact]
     public async Task Edit_DismissedOrClosedUnsaved_IsCancelled()
     {
         var conn = new PqConnection();
@@ -437,6 +453,125 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         Assert.Equal(3, post.Round.Line);
         Assert.Null(post.Round.BaseHash);
         Assert.Equal("bad-request", Err(await Call(conn, "edit.open", new { path = File("y.cs", ""), view = "diff" })).Reason);
+    }
+
+    // ---- Diff offers ------------------------------------------------------------------------------------
+
+    private async Task<JsonElement> WindowCall(string method, object payload)
+    {
+        _windowSink.SetLength(0);
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(9, method, payload))!;
+        await _posts.HandleAsync(method, _window, request, CancellationToken.None);
+        var text = Encoding.UTF8.GetString(_windowSink.ToArray());
+        return JsonDocument.Parse(text.Split('\n', StringSplitOptions.RemoveEmptyEntries).First(l => l.Contains("\"id\":9"))).RootElement.Clone();
+    }
+
+    private static string? WindowReason(JsonElement reply) =>
+        reply.TryGetProperty("error", out var e) ? e.GetProperty("data").GetProperty("reason").GetString() : null;
+
+    [Fact]
+    public async Task Hello_ListsTheDiffView_AndPathAlways()
+    {
+        var edit = Ok(await Call(new PqConnection(), "hello")).GetProperty("protocols").GetProperty("edit");
+        Assert.Contains("diff", edit.GetProperty("views").EnumerateArray().Select(v => v.GetString()));
+        var against = edit.GetProperty("diffAgainst").EnumerateArray().Select(v => v.GetString()).ToArray();
+        Assert.Contains("path", against);
+        Assert.Equal(EditDiff.GitAvailable, against.Contains("git"));
+    }
+
+    [Fact]
+    public async Task EditOpen_DiffAgainstAPath_ReadsBothSidesOnlyWhenTheWindowOpensIt()
+    {
+        var conn = new PqConnection();
+        var before = File("before.txt", "one\ntwo\n");
+        var after = File("after.txt", "one\n2\n");
+        var id = Ok(await Call(conn, "edit.open", new { path = after, view = "diff", against = new { path = before }, title = "Proposed" }))
+            .GetProperty("id").GetString()!;
+        var round = PostOf(id).Round!;
+        Assert.Equal(("diff", Path.GetFullPath(before)), (round.View, round.AgainstPath));
+        // What the user sees is what is on disk when they open it, not when it was offered.
+        System.IO.File.WriteAllText(after, "one\nTWO\n");
+        var diff = Ok(await WindowCall("post.roundDiff", new { id = PostOf(id).Id }));
+        Assert.Equal("one\ntwo\n", diff.GetProperty("left").GetProperty("content").GetString());
+        Assert.Equal("one\nTWO\n", diff.GetProperty("right").GetProperty("content").GetString());
+        Assert.Equal(Path.GetFullPath(before), diff.GetProperty("left").GetProperty("label").GetString());
+        // The other side is checked as the file is: gone since is refused, never read around.
+        System.IO.File.Delete(before);
+        Assert.Equal("not-found", WindowReason(await WindowCall("post.roundDiff", new { id = PostOf(id).Id })));
+    }
+
+    [Fact]
+    public async Task EditOpen_DiffNeedsExactlyOneValidAgainst()
+    {
+        var conn = new PqConnection();
+        var path = File("z.txt", "z");
+        async Task<string> Reason(object args) => Err(await Call(conn, "edit.open", args)).Reason;
+        Assert.Equal("bad-request", await Reason(new { path, view = "diff", against = new { path, git = "HEAD" } }));
+        Assert.Equal("bad-request", await Reason(new { path, view = "diff", against = new { } }));
+        Assert.Equal("bad-request", await Reason(new { path, against = new { path } })); // against without view: diff
+        Assert.Equal("bad-request", await Reason(new { path, view = "split" }));
+        Assert.Equal("not-found", await Reason(new { path, view = "diff", against = new { path = Path.Combine(_root, "nope.txt") } }));
+        // A revision is one name: never an option, a range, or a path of its own.
+        foreach (var rev in new[] { "--output=/tmp/x", "main..HEAD", "HEAD:../secret", "HEAD x", "" })
+            Assert.Equal("bad-request", await Reason(new { path, view = "diff", against = new { git = rev } }));
+    }
+
+    [Fact]
+    public async Task RoundDiff_IsTheWindowsOnly_AndOnlyForADiffOffer()
+    {
+        var conn = new PqConnection();
+        var id = Ok(await Call(conn, "edit.open", new { path = File("f.txt", "f") })).GetProperty("id").GetString()!;
+        Assert.Equal("not-a-diff", WindowReason(await WindowCall("post.roundDiff", new { id = PostOf(id).Id })));
+        Assert.Equal("not-found", WindowReason(await WindowCall("post.roundDiff", new { id = "nope" })));
+        var sink = new MemoryStream();
+        var agent = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(9, "post.roundDiff", new { id = PostOf(id).Id }))!;
+        await _posts.HandleAsync("post.roundDiff", agent, request, CancellationToken.None);
+        Assert.Contains("window-only", Encoding.UTF8.GetString(sink.ToArray()));
+    }
+
+    [Fact]
+    public async Task EditOpen_DiffAgainstAGitRevision_ReadsThatRevisionWithoutChangingTheRepository()
+    {
+        if (!EditDiff.GitAvailable) return; // hello does not list git here, and an against.git is refused (above)
+        var repo = Path.Combine(_root, "repo");
+        Directory.CreateDirectory(repo);
+        async Task Git(params string[] args)
+        {
+            var all = new List<string> { "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false" };
+            all.AddRange(args);
+            var (_, err, code) = await BeagleTerm.Utilities.ProcessRunner.RunAsync("git", all, CancellationToken.None, timeout: TimeSpan.FromSeconds(30));
+            Assert.True(code == 0, $"git {string.Join(' ', args)}: {err}");
+        }
+        await Git("init", "-q");
+        var file = Path.Combine(repo, "plan.md");
+        System.IO.File.WriteAllText(file, "v1\n");
+        await Git("add", "plan.md");
+        await Git("commit", "-q", "-m", "one");
+        System.IO.File.WriteAllText(file, "v2\n");
+        var added = Path.Combine(repo, "new.md");
+        System.IO.File.WriteAllText(added, "fresh\n");
+        var index = System.IO.File.ReadAllBytes(Path.Combine(repo, ".git", "index"));
+
+        var conn = new PqConnection();
+        var id = Ok(await Call(conn, "edit.open", new { path = file, view = "diff", against = new { git = "HEAD" } })).GetProperty("id").GetString()!;
+        var diff = Ok(await WindowCall("post.roundDiff", new { id = PostOf(id).Id }));
+        Assert.Equal("v1\n", diff.GetProperty("left").GetProperty("content").GetString());
+        Assert.Equal("plan.md @ HEAD", diff.GetProperty("left").GetProperty("label").GetString());
+        Assert.Equal("v2\n", diff.GetProperty("right").GetProperty("content").GetString());
+
+        // Not in that revision: the other side is empty (added), not an error.
+        var nid = Ok(await Call(conn, "edit.open", new { path = added, view = "diff", against = new { git = "HEAD" } })).GetProperty("id").GetString()!;
+        var ndiff = Ok(await WindowCall("post.roundDiff", new { id = PostOf(nid).Id }));
+        Assert.True(ndiff.GetProperty("left").GetProperty("missing").GetBoolean());
+        Assert.False(ndiff.GetProperty("left").TryGetProperty("content", out var absent) && absent.ValueKind != JsonValueKind.Null);
+        Assert.False(diff.GetProperty("left").GetProperty("missing").GetBoolean());
+
+        // A revision the repository does not have is the program's mistake.
+        var bid = Ok(await Call(conn, "edit.open", new { path = file, view = "diff", against = new { git = "no-such-branch" } })).GetProperty("id").GetString()!;
+        Assert.Equal("not-found", WindowReason(await WindowCall("post.roundDiff", new { id = PostOf(bid).Id })));
+
+        Assert.Equal(index, System.IO.File.ReadAllBytes(Path.Combine(repo, ".git", "index")));
     }
 }
 

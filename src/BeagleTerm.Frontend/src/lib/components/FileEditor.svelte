@@ -49,11 +49,20 @@
      * write|save`); returns the unregister.
      */
     controller?: (c: EditorController) => () => void;
+    /**
+     * The editor answers a Program Edit round (edit-rounds): a conflict then also offers to end the round as a
+     * conflict, keeping the draft here, instead of only overwriting or reloading.
+     */
+    answersRound?: boolean;
+    /** A conflict was raised (true) or settled — reloaded, overwritten, saved (false). */
+    onConflict?: (standing: boolean) => void;
+    /** The user ended the round from the conflict: the program hears `conflict`; the editor stays, over the draft. */
+    onEndRound?: () => void;
   }
 
   let {
     filePath, sessionId, savedContent, savedDirty, identity, onClose, onSave, onBufferChange, onIdentity, jump,
-    controller
+    controller, answersRound = false, onConflict, onEndRound
   }: Props = $props();
 
   let editorContainer: HTMLDivElement;
@@ -87,6 +96,12 @@
   let readOnlyReason = $state<string | null>(null);
   /** Non-null: a save cannot simply go ahead; the panel offers the choices. The draft is kept. */
   let conflict = $state<EditorConflict | null>(null);
+  // Report a conflict raised or settled (untracked: the listener re-records the editor's row, reading overlay state
+  // this effect must not come to depend on).
+  $effect(() => {
+    const standing = conflict !== null;
+    untrack(() => onConflict?.(standing));
+  });
   /** The disk copy for Compare: null until read; '' with `diskMissing` for a deleted file. */
   let diskContent = $state<string | null>(null);
   let diskMissing = $state(false);
@@ -679,6 +694,12 @@
         <button type="button" class="conflict-btn conflict-save-as" onclick={openSaveAs} disabled={isSaving}>
           Save as…
         </button>
+        {#if answersRound && onEndRound}
+          <button type="button" class="conflict-btn conflict-end-round" data-testid="editor-conflict-end-round" onclick={onEndRound}
+            disabled={isSaving} title="Tell the program the file changed underneath and you did not overwrite it. Your draft stays here.">
+            Cancel the edit, keep my draft
+          </button>
+        {/if}
         <button type="button" class="conflict-btn conflict-overwrite" onclick={overwrite} disabled={isSaving || isLoading}
           title="Replace what is on disk with your changes">
           {#if conflict.reason === 'deleted'}

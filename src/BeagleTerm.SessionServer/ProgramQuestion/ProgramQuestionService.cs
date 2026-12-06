@@ -62,6 +62,7 @@ internal sealed class ProgramQuestionService : IDisposable
         var previous = posts.RoundChanged;
         posts.RoundChanged = p => { previous?.Invoke(p); if (RoundState.IsClosed(p)) Wake(p); };
         posts.AnswerRound = AnswerFromWindow;
+        posts.RoundDiff = DiffForWindow;
         CloseOrphans();
         _sweep = _time.CreateTimer(_ => Sweep(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
     }
@@ -181,8 +182,8 @@ internal sealed class ProgramQuestionService : IDisposable
             ["edit"] = new Dictionary<string, object?>
             {
                 ["revision"] = Revision,
-                ["views"] = new[] { "file" },
-                ["diffAgainst"] = Array.Empty<string>(),
+                ["views"] = new[] { "file", "diff" },
+                ["diffAgainst"] = EditDiff.GitAvailable ? new[] { "path", "git" } : new[] { "path" },
                 ["limits"] = new Dictionary<string, object?>
                 {
                     ["editBytes"] = EditFiles.MaxEditBytes,
@@ -354,13 +355,16 @@ internal sealed class ProgramQuestionService : IDisposable
     {
         var path = QuestionRound.Str(p, "path") ?? throw new PqException(PqError.Bad("path is required"));
         var view = QuestionRound.Str(p, "view") ?? "file";
-        if (view != "file") throw new PqException(PqError.Bad("view: this terminal offers file (hello lists views)"));
+        if (view is not ("file" or "diff")) throw new PqException(PqError.Bad("view is file or diff (hello lists views)"));
         var (line, column) = Position(p);
         var common = Common(p, titleRequired: false);
         var opened = EditFiles.Open(path, read: false, out var err) ?? throw new PqException(err!);
+        var (againstPath, againstGit) = view == "diff" ? Against(p) : (null, null);
+        if (view == "file" && QuestionRound.Has(p, "against"))
+            throw new PqException(PqError.Bad("against goes with view: diff"));
         var post = Create(conn, owner, PostRound.OfferKind, common.Title ?? Path.GetFileName(opened.ResolvedPath), null, common.Key, null,
             common.App, null, common.BindProcess, common.Pid,
-            r => r with { Path = opened.ResolvedPath, Line = line, Column = column, View = view });
+            r => r with { Path = opened.ResolvedPath, Line = line, Column = column, View = view, AgainstPath = againstPath, AgainstGit = againstGit });
         return new Dictionary<string, object?> { ["id"] = post.Round!.RoundId };
     }
 
@@ -385,6 +389,29 @@ internal sealed class ProgramQuestionService : IDisposable
             common.BindProcess, common.Pid,
             r => r with { Path = opened.ResolvedPath, Line = line, Column = column, Inline = inline, BaseHash = opened.Hash });
         return wait is { } w ? await WaitAsync(post, w.Seconds, ct) : RoundState.Wire(post);
+    }
+
+    /// <summary>
+    /// A diff's other side: <c>{"path": …}</c> (checked as the file is: it must exist and be the user's) or
+    /// <c>{"git": "&lt;revision&gt;"}</c> (one revision name, where <c>hello</c> lists <c>git</c>). Exactly one.
+    /// </summary>
+    private static (string? Path, string? Git) Against(JsonElement p)
+    {
+        if (!p.TryGetProperty("against", out var a) || a.ValueKind != JsonValueKind.Object)
+            throw new PqException(PqError.Bad("against is required with view: diff ({\"path\": …} or {\"git\": \"<revision>\"})"));
+        var path = QuestionRound.Str(a, "path");
+        var git = QuestionRound.Str(a, "git");
+        var names = a.EnumerateObject().Select(x => x.Name).ToArray();
+        if ((path is null) == (git is null) || names.Length != 1)
+            throw new PqException(PqError.Bad("against is {\"path\": …} or {\"git\": \"<revision>\"}, one of them"));
+        if (path is not null)
+        {
+            var other = EditFiles.Open(path, read: false, out var err) ?? throw new PqException(err!);
+            return (other.ResolvedPath, null);
+        }
+        if (!EditDiff.GitAvailable) throw new PqException(PqError.Bad("against.git: this terminal cannot read Git revisions here (hello lists diffAgainst)"));
+        if (!EditDiff.IsRevision(git)) throw new PqException(PqError.Bad("against.git is one revision name (not an option, a range or a path)"));
+        return (null, git);
     }
 
     private static (int? Line, int? Column) Position(JsonElement p)
@@ -492,6 +519,41 @@ internal sealed class ProgramQuestionService : IDisposable
             return (null, "outcome is saved, cancelled or conflict", null);
         var recordedEdit = _posts.Store.RecordAnswer(post.Id, new PostAnswer(outcome, [], null, JsonSerializer.SerializeToElement(result), "protocol", Now));
         return recordedEdit is null ? (null, "This has already been answered", "answered") : (recordedEdit, null, null);
+    }
+
+    /// <summary>
+    /// <c>post.roundDiff</c>: both sides of a diff offer, read now that the user opened it — the other side
+    /// (<c>left</c>: the <c>against</c> path, or the file at the revision; <c>missing: true</c> and no content when the
+    /// file is not at that revision) and the file (<c>right</c>), each through the checked open, each bounded and text-only.
+    /// </summary>
+    private async Task<(object? Result, string? Error, string? Reason)> DiffForWindow(Post post, CancellationToken ct)
+    {
+        var round = post.Round!;
+        if (round.Protocol != PostRound.OfferKind || round.View != "diff" || round.Path is null)
+            return (null, "This is not a diff", "not-a-diff");
+        var right = EditDiff.File(round.Path, out var rerr);
+        if (right is null) return (null, rerr!.Message, rerr.Reason);
+        EditDiff.Side? left;
+        if (round.AgainstPath is { } ap)
+        {
+            left = EditDiff.File(ap, out var lerr);
+            if (left is null) return (null, lerr!.Message, lerr.Reason);
+        }
+        else
+        {
+            var (side, gerr) = await EditDiff.AtRevisionAsync(round.Path, round.AgainstGit!, ct);
+            if (side is null) return (null, gerr!.Message, gerr.Reason);
+            left = side;
+        }
+        return (new Dictionary<string, object?>
+        {
+            ["path"] = round.Path,
+            ["against"] = round.AgainstPath is { } p ? new { path = p } : new { git = round.AgainstGit },
+            // missing: the file is not at that revision (replies drop nulls, so absence is said, not implied).
+            ["left"] = new { label = left.Label, content = left.Content, missing = left.Content is null },
+            ["right"] = new { label = right.Label, content = right.Content },
+            ["line"] = round.Line,
+        }, null, null);
     }
 
     // ---- lifetime ---------------------------------------------------------------------------------------

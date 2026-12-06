@@ -28,9 +28,12 @@ var mcpSupportedVersions = map[string]bool{"2024-11-05": true, "2025-03-26": tru
 type dialFunc func(host string) (*Client, error)
 
 type mcpServer struct {
-	dial  dialFunc
-	tools []mcpTool
-	index map[string]*mcpTool
+	dial dialFunc
+	// getenv reads this terminal's environment for the Program Question endpoint (notice_post / notice_wait);
+	// nil (tests) means the endpoint is never used.
+	getenv func(string) string
+	tools  []mcpTool
+	index  map[string]*mcpTool
 
 	outMu sync.Mutex
 	out   io.Writer
@@ -61,6 +64,7 @@ func cmdMCP(args []string) {
 		}
 		return connectForOp(host)
 	}, os.Stdout)
+	s.getenv = os.Getenv
 	s.serve(os.Stdin)
 }
 
@@ -211,6 +215,18 @@ func (s *mcpServer) writeError(id json.RawMessage, code int, msg string) {
 		id = json.RawMessage("null")
 	}
 	s.write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": msg}})
+}
+
+// pqEnv is the environment to reach this terminal's Program Question endpoint with, or nil when the call names
+// another host (whose daemon is not the one that issued this terminal's token) or none is configured.
+func (s *mcpServer) pqEnv(args map[string]any) func(string) string {
+	if s.getenv == nil || strArg(args, "host") != "" {
+		return nil
+	}
+	if s.getenv("BEAGLE_HOST") != "" {
+		return nil
+	}
+	return s.getenv
 }
 
 // withClient dials the host named in args, runs fn, and closes the connection.

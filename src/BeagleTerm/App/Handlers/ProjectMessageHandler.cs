@@ -72,6 +72,9 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             q => Str(q, "id", MaxIdChars) is { } id && Str(q, "actionId", MaxIdChars) is { } action
                 ? new() { ["id"] = id, ["actionId"] = action } : null));
         register("post:answer", p => RelayAsync("post:answer", "post.answer", p, AnswerArgs));
+        // Both sides of a Program Edit diff offer, read by the daemon when the user opens it.
+        register("post:roundDiff", p => RelayAsync("post:roundDiff", "post.roundDiff", p,
+            q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null));
     }
 
     private const int MaxChoices = 8;

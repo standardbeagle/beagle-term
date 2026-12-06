@@ -25,7 +25,8 @@ import { sessionManagerStore } from './session-manager.svelte';
 import { desktopStore } from './desktop.svelte';
 import { attentionStore } from './attention.svelte';
 import { windowKeyOf } from '$lib/utils/rail-projects';
-import { parseRound, type PostRound } from '$lib/utils/post-round';
+import { editRounds } from './edit-rounds.svelte';
+import { parseRound, parseRoundDiff, type PostRound, type RoundDiff } from '$lib/utils/post-round';
 
 export type NoticeKind = 'update' | 'answer' | 'action';
 export type NoticeSeverity = 'info' | 'warning' | 'error';
@@ -547,6 +548,18 @@ export function createPostsStore() {
       }
       return null;
     },
+    /**
+     * Both sides of a Program Edit diff offer, read by its host's daemon now (the user opened it): the other side
+     * (`left`: the `against` path, or the file at the revision — `content: null` when the file is not there) and the
+     * file (`right`). A refusal is its message.
+     */
+    async roundDiff(n: Post): Promise<{ ok: true; diff: RoundDiff } | { ok: false; error: string }> {
+      const [sessionManagerId] = [...byManager([n]).keys()];
+      const outcome = await tryRequest<Record<string, unknown>>('post:roundDiff', { sessionManagerId, id: n.id });
+      if (!outcome.ok) return { ok: false, error: outcome.error.message };
+      const diff = parseRoundDiff(outcome.value);
+      return diff ? { ok: true, diff } : { ok: false, error: 'The diff could not be read.' };
+    },
     /** The full notice, with its HTML page. */
     async get(n: Notice): Promise<{ html: string | null } | null> {
       const [sessionManagerId] = [...byManager([n]).keys()];
@@ -607,6 +620,17 @@ export function createPostsStore() {
 
 export const posts = createPostsStore();
 posts.start();
+
+// An editor answering a Program Edit round answers through here — by the round's post when it is listed, else by its
+// id on its host (a reload reopened the editor before the host's list came back).
+editRounds.useAnswerer(async (link, input) => {
+  const known = posts.find(link.hostKey, link.postId);
+  if (known) return posts.answer(known, input);
+  const sessionManagerId = sessionManagerStore.managersOn(link.hostKey)[0]?.id;
+  if (!sessionManagerId) return 'Its host is not connected.';
+  const outcome = await tryRequest('post:answer', { sessionManagerId, id: link.postId, ...(input.edit ? { edit: input.edit } : {}) });
+  return outcome.ok ? null : outcome.error.message;
+});
 
 /** The store's name in the queue's views (one store: the notices are its posts). */
 export const notices = posts;

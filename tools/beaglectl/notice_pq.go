@@ -5,6 +5,7 @@ package main
 // the round's (q_…), which `notice wait` then waits on through the same protocol.
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -57,28 +58,60 @@ func noticeRoundParams(p noticePost, pid int) map[string]any {
 	return params
 }
 
-// askNoticeQuestion asks p as a round. handled is false when the protocol is not available here (the caller posts
-// a notice instead); otherwise code is the command's exit status.
-func askNoticeQuestion(p noticePost, getenv func(string) string, out, errOut io.Writer, asJSON bool) (string, int, bool) {
+// pqAskNotice asks p as a round. handled is false when the protocol is not available here (the caller posts a
+// notice instead); otherwise err is the refusal, or raw/r the round as the terminal reported it.
+func pqAskNotice(p noticePost, getenv func(string) string) (raw json.RawMessage, r *pqRound, handled bool, err error) {
 	c, err := pqConnect(getenv)
 	if err != nil {
-		return "", 0, false
+		return nil, nil, false, nil
 	}
 	defer c.Close()
 	if h, err := c.hello(); err != nil || h.Protocols["question"] == nil {
-		return "", 0, false
+		return nil, nil, false, nil
 	}
-	raw, err := c.call("question.ask", noticeRoundParams(p, askerPid()))
+	raw, err = c.call("question.ask", noticeRoundParams(p, askerPid()))
 	if err != nil {
 		if errors.Is(err, errPQUnavailable) {
-			return "", 0, false
+			return nil, nil, false, nil
 		}
-		fmt.Fprintf(errOut, "beaglectl: notice post: %v\n", err)
-		return "", 1, true
+		return nil, nil, true, err
+	}
+	r, err = decodeRound(raw)
+	if err != nil {
+		return nil, nil, true, fmt.Errorf("unreadable reply: %v", err)
+	}
+	return raw, r, true, nil
+}
+
+// pqWaitRound waits up to d on round id through the protocol.
+func pqWaitRound(id string, d time.Duration, getenv func(string) string) (json.RawMessage, *pqRound, error) {
+	c, err := pqConnect(getenv)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer c.Close()
+	raw, err := c.call("question.wait", map[string]any{"id": id, "timeout": int(d.Seconds())})
+	if err != nil {
+		return nil, nil, err
 	}
 	r, err := decodeRound(raw)
 	if err != nil {
-		fmt.Fprintf(errOut, "beaglectl: notice post: unreadable reply: %v\n", err)
+		return nil, nil, fmt.Errorf("unreadable reply: %v", err)
+	}
+	return raw, r, nil
+}
+
+// isRoundID: a notice id that is a Program Question round's, which is waited on through the protocol.
+func isRoundID(id string) bool { return strings.HasPrefix(id, "q_") }
+
+// askNoticeQuestion asks p as a round for `notice post`, printing the id (or the reply with --json).
+func askNoticeQuestion(p noticePost, getenv func(string) string, out, errOut io.Writer, asJSON bool) (string, int, bool) {
+	raw, r, handled, err := pqAskNotice(p, getenv)
+	if !handled {
+		return "", 0, false
+	}
+	if err != nil {
+		fmt.Fprintf(errOut, "beaglectl: notice post: %v\n", err)
 		return "", 1, true
 	}
 	if asJSON {
@@ -92,20 +125,9 @@ func askNoticeQuestion(p noticePost, getenv func(string) string, out, errOut io.
 // waitNoticeQuestion waits on a round and prints what `notice wait` always printed: the chosen ids comma-joined,
 // then the user's words.
 func waitNoticeQuestion(id string, d time.Duration, getenv func(string) string, out, errOut io.Writer, asJSON bool) int {
-	c, err := pqConnect(getenv)
-	if err != nil {
-		fmt.Fprintf(errOut, "beaglectl: %v\n", err)
-		return 1
-	}
-	defer c.Close()
-	raw, err := c.call("question.wait", map[string]any{"id": id, "timeout": int(d.Seconds())})
+	raw, r, err := pqWaitRound(id, d, getenv)
 	if err != nil {
 		fmt.Fprintf(errOut, "beaglectl: notice wait: %v\n", err)
-		return 1
-	}
-	r, err := decodeRound(raw)
-	if err != nil {
-		fmt.Fprintf(errOut, "beaglectl: notice wait: unreadable reply: %v\n", err)
 		return 1
 	}
 	if asJSON {
@@ -131,6 +153,48 @@ func waitNoticeQuestion(id string, d time.Duration, getenv func(string) string, 
 			fmt.Fprintf(errOut, "beaglectl: the question was %s\n", r.State)
 		}
 		return 1
+	}
+}
+
+// roundWaitWire is what notice_wait returns for a round, in notice.waitAction's shape: {actionId, answer: {choices,
+// labels, text, via}} once answered, {timedOut: true} while it is open; a round that closed without an answer is an
+// error, as a dismissed notice is. labels maps choice ids through options when the caller knows them.
+func roundWaitWire(r *pqRound, options []noticeOption) (string, error) {
+	switch r.State {
+	case "answered":
+		a := pqAnswer{Choices: []string{}}
+		if r.Answer != nil {
+			if got, ok := r.Answer.Questions[askQuestionID]; ok {
+				a = got
+				if a.Choices == nil {
+					a.Choices = []string{}
+				}
+			}
+		}
+		labels := make([]string, 0, len(a.Choices))
+		for _, c := range a.Choices {
+			label := c
+			for _, o := range options {
+				if o.ID == c {
+					label = o.Label
+				}
+			}
+			labels = append(labels, label)
+		}
+		answer := map[string]any{"noticeId": r.ID, "choices": a.Choices, "labels": labels, "text": a.Text, "via": "question"}
+		if len(a.Choices) == 1 {
+			answer["choice"] = a.Choices[0]
+		}
+		out := map[string]any{"actionId": "answer", "answer": answer}
+		if r.Answer != nil {
+			out["at"] = r.Answer.At
+		}
+		b, _ := json.Marshal(out)
+		return string(b), nil
+	case "open":
+		return `{"timedOut":true}`, nil
+	default:
+		return "", fmt.Errorf("the question was %s", r.State)
 	}
 }
 

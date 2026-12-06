@@ -695,9 +695,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
           // The editor's pinned file: a draft is restored against the absolute path and version
           // it was made on, never against what its (possibly relative) path names today.
           const identity = a.kind === 'editor' ? identityFromPayload(a.payload) : undefined;
+          const round = a.kind === 'editor' && a.payload?.round && typeof a.payload.round === 'object'
+            ? a.payload.round : undefined;
           return [{
             kind: a.kind, path, draft, ownerProcessId: a.ownerProcessId,
-            ...(identity ? { identity } : {})
+            ...(identity ? { identity } : {}),
+            ...(round ? { round } : {})
           } satisfies PendingOverlayRestore];
         });
       if (overlayRestores.length > 0) deps.queueOverlayRestores(d.id, overlayRestores);

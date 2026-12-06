@@ -41,6 +41,37 @@ export interface PostRound {
   column: number | null;
   baseHash: string | null;
   withdrawReason: string | null;
+  /** An offer's view: `file`, or `diff` against `against`. */
+  view: 'file' | 'diff';
+  against: { path: string } | { git: string } | null;
+}
+
+/** Both sides of a diff offer as the daemon read them (`post:roundDiff`): left is the other side, right the file. */
+export interface RoundDiff {
+  path: string;
+  left: { label: string; content: string | null };
+  right: { label: string; content: string };
+  line: number | null;
+}
+
+export function parseRoundDiff(raw: unknown): RoundDiff | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const side = (v: unknown): { label: string; content: string | null } | null => {
+    if (!v || typeof v !== 'object') return null;
+    const x = v as Record<string, unknown>;
+    return typeof x.label === 'string' ? { label: x.label, content: str(x.content) } : null;
+  };
+  const left = side(r.left);
+  const right = side(r.right);
+  if (typeof r.path !== 'string' || !left || !right || right.content === null) return null;
+  return { path: r.path, left, right: { label: right.label, content: right.content }, line: typeof r.line === 'number' ? r.line : null };
+}
+
+/** What a diff offer compares against, in words. */
+export function againstLabel(round: PostRound): string | null {
+  if (!round.against) return null;
+  return 'git' in round.against ? `revision ${round.against.git}` : round.against.path;
 }
 
 /** The user's work on one question: the options picked (a rank's in order) and their words. */
@@ -98,8 +129,18 @@ export function parseRound(raw: unknown): PostRound | null {
     line: typeof r.line === 'number' ? r.line : null,
     column: typeof r.column === 'number' ? r.column : null,
     baseHash: str(r.baseHash),
-    withdrawReason: str(r.withdrawReason)
+    withdrawReason: str(r.withdrawReason),
+    view: r.view === 'diff' ? 'diff' : 'file',
+    against: parseAgainst(r.against)
   };
+}
+
+function parseAgainst(v: unknown): PostRound['against'] {
+  if (!v || typeof v !== 'object') return null;
+  const a = v as Record<string, unknown>;
+  if (typeof a.path === 'string') return { path: a.path };
+  if (typeof a.git === 'string') return { git: a.git };
+  return null;
 }
 
 /**

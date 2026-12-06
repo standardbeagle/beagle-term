@@ -15,8 +15,15 @@ import (
 // runMCP feeds the lines to a server whose daemon is the fake at sock and returns the replies by id.
 func runMCP(t *testing.T, sock string, lines ...string) map[string]map[string]any {
 	t.Helper()
+	return runMCPEnv(t, sock, nil, lines...)
+}
+
+// runMCPEnv is runMCP with the terminal's environment (the Program Question endpoint) set to getenv.
+func runMCPEnv(t *testing.T, sock string, getenv func(string) string, lines ...string) map[string]map[string]any {
+	t.Helper()
 	var out bytes.Buffer
 	s := newMCPServer(func(string) (*Client, error) { return Connect(sock) }, &out)
+	s.getenv = getenv
 	s.serve(strings.NewReader(strings.Join(lines, "\n") + "\n"))
 	replies := map[string]map[string]any{}
 	for _, l := range strings.Split(strings.TrimSpace(out.String()), "\n") {
