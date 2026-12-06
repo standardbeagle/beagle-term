@@ -66,7 +66,7 @@ export function programStatusRunLines(terminals: readonly StatusTerminal[], ctx:
   const out: RunLine[] = [];
   for (const t of terminals) {
     if (!t.path) continue;
-    let key: string | null = null;
+    let key: string | null | undefined;
     let looked = false;
     for (const r of t.records) {
       const line = programStatusRunLine(t, r);
