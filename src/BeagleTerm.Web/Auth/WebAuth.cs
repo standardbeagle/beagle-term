@@ -23,12 +23,15 @@ internal sealed class WebAuth : IDisposable
         Store = store;
         Pairing = new Pairing(store, approver, _time);
         Sessions = new DeviceSessions(store, _time);
+        Approvals = new WebApprovals(store, _time);
         Hub = hub ?? new DeviceSocketHub(_time);
     }
 
     public SessionStore Store { get; }
     public Pairing Pairing { get; }
     public DeviceSessions Sessions { get; }
+    /// <summary>Consent approvals with WebAuthn user verification (registration, challenges, the relay).</summary>
+    public WebApprovals Approvals { get; }
     public DeviceSocketHub Hub { get; }
     public TimeProvider Time => _time;
 
@@ -44,6 +47,7 @@ internal sealed class WebAuth : IDisposable
     {
         var revoked = Store.RevokeWebDevice(deviceId, _time.GetUtcNow().UtcDateTime);
         Sessions.Forget(deviceId);
+        Approvals.Forget(deviceId);
         var cut = Hub.Cut(deviceId, DeviceSocketHub.ClosedRevoked, "revoked");
         if (revoked) DiagnosticLog.Log($"[WebAuth] revoked {deviceId}");
         return (revoked, cut);
@@ -58,6 +62,7 @@ internal sealed class WebAuth : IDisposable
     {
         Pairing.Sweep();
         Sessions.Sweep();
+        Approvals.Sweep();
         try
         {
             var (expired, deleted) = Store.PruneWebDevices(_time.GetUtcNow().UtcDateTime);
@@ -68,6 +73,7 @@ internal sealed class WebAuth : IDisposable
                 if (Store.GetWebDevice(id) is not { IsActive: true } device)
                 {
                     Sessions.Forget(id);
+                    Approvals.Forget(id);
                     Hub.Cut(id, DeviceSocketHub.ClosedRevoked, "revoked");
                 }
                 // A scope change written while web.sock was unreachable reaches the open sockets here.
@@ -148,6 +154,7 @@ internal sealed class DaemonDeviceApprover(Func<CancellationToken, Task<BeagleTe
             .ConfigureAwait(false);
         if (response.Error is not null || response.Result is not { ValueKind: JsonValueKind.Object } r) return "unavailable";
         var outcome = r.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.String ? o.GetString() ?? "unavailable" : "unavailable";
-        return new DeviceApproval(outcome, r.TryGetProperty("fullTerminal", out var f) && f.ValueKind == JsonValueKind.True);
+        return new DeviceApproval(outcome, r.TryGetProperty("fullTerminal", out var f) && f.ValueKind == JsonValueKind.True,
+            r.TryGetProperty("approve", out var a) && a.ValueKind == JsonValueKind.True);
     }
 }

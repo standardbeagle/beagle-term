@@ -16,6 +16,8 @@
   import { rowKeyForRef, terminalName, type InboxHost } from './inbox-model';
   import { createPushClient, refFromHash, type PushClient } from './push-client';
   import PushControl from './components/PushControl.svelte';
+  import ApproveControl from './components/ApproveControl.svelte';
+  import { createApprovals, type Approvals } from './approvals';
 
   /** A host the inbox cannot reach, as the rest of the app names it; the link itself is "Your computer". */
   const hostName = (h: InboxHost) => (h.hostKey ? hostLabelOf(h.hostKey, h.label) : 'Your computer');
@@ -25,9 +27,14 @@
     transport?: MobileTransport;
     /** Test seam: the push client (W6) to use on the web host instead of the browser's. */
     push?: PushClient;
+    /** Test seam: consent approvals with WebAuthn, on the web host, instead of the browser's. */
+    approvals?: Approvals;
   }
 
-  let { transport: given, push: givenPush }: Props = $props();
+  let { transport: given, push: givenPush, approvals: givenApprovals }: Props = $props();
+
+  /** Consent approvals (Face ID / fingerprint): only on the web host — the dev server has no /api/consent. */
+  let approvals = $state.raw<Approvals | null>(null);
 
   /** Web Push (W6): only on the web host — the dev server has no /api/push. */
   let pushClient = $state.raw<PushClient | null>(null);
@@ -54,8 +61,9 @@
       client.onFocusRequest((ref) => (focusRef = ref));
       void client.clearShown().catch(() => {});
     }
+    if (transport.name === 'paired') approvals ??= givenApprovals ?? createApprovals();
     store?.stop();
-    const next = createMobileInbox(transport);
+    const next = createMobileInbox(transport, { approvals });
     next.start();
     store = next;
     // A device revoked (or expired) while the page is open: back to the pairing screen, nothing more asked.
@@ -143,6 +151,9 @@
       {/if}
       {#if pushClient}
         <PushControl client={pushClient} />
+      {/if}
+      {#if approvals}
+        <ApproveControl {approvals} />
       {/if}
     {/if}
   </main>

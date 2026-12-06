@@ -48,6 +48,9 @@ internal sealed class FakeApprover : IDeviceApprover
     /// <summary>The Full terminal box the user ticks with an Allow.</summary>
     public bool FullTerminal { get; set; }
 
+    /// <summary>The Approve box (consent cards with Face ID) the user ticks with an Allow.</summary>
+    public bool Approve { get; set; }
+
     public async Task<DeviceApproval> AskAsync(string label, string fingerprint, CancellationToken ct)
     {
         Interlocked.Increment(ref Asked);
@@ -66,7 +69,7 @@ internal sealed class FakeApprover : IDeviceApprover
                     next = tcs.Task.WaitAsync(ct);
                 }
             }
-        return new DeviceApproval(await next.ConfigureAwait(false), FullTerminal);
+        return new DeviceApproval(await next.ConfigureAwait(false), FullTerminal, Approve);
     }
 
     public void Answer(string outcome)
@@ -447,6 +450,9 @@ public sealed class DeviceGateTests
         Assert.Equal("approve", DeviceGate.Refuse(Phone, "surface:action", P(new { })));
         Assert.Null(DeviceGate.Refuse(Phone, "surface:action", P(new { id = "agent-plan-7" })));
         Assert.Null(DeviceGate.Refuse(Phone, "surface:dismiss", P(new { id = "beagle-consent-12" })));
+        // The approve scope answers a consent card only over /api/consent with a verified assertion — never a frame.
+        Assert.Equal("approve", DeviceGate.Refuse([.. Phone, DeviceGate.Approve], "surface:action", P(new { id = "beagle-consent-12" })));
+        Assert.Equal("approve", DeviceGate.Refuse([.. Phone, DeviceGate.Approve, DeviceGate.Terminal], "surface:action", P(new { id = "beagle-overuse-3" })));
     }
 
     [Fact]

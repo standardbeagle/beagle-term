@@ -40,9 +40,9 @@ internal static class Base64Url
     public static string Encode(ReadOnlySpan<byte> bytes) =>
         Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    public static byte[]? Decode(string? s)
+    public static byte[]? Decode(string? s, int maxChars = 4096)
     {
-        if (string.IsNullOrEmpty(s) || s.Length > 4096) return null;
+        if (string.IsNullOrEmpty(s) || s.Length > maxChars) return null;
         foreach (var c in s)
             if (!(char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) return null;
         var b = s.Replace('-', '+').Replace('_', '/');

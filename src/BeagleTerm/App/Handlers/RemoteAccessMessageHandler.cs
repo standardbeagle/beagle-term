@@ -39,6 +39,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         register("remote:devices", p => Guard("remote:devices", p, DevicesAsync));
         register("remote:revoke", p => Guard("remote:revoke", p, RevokeAsync));
         register("remote:setFullTerminal", p => Guard("remote:setFullTerminal", p, SetFullTerminalAsync));
+        register("remote:setApprove", p => Guard("remote:setApprove", p, SetApproveAsync));
         register("remote:testPush", p => Guard("remote:testPush", p, TestPushAsync));
     }
 
@@ -148,6 +149,8 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
             push = t.Push?.State ?? "none",
             pushLastOkAt = t.Push?.LastOkAt?.ToString("o"),
             pushLastStatus = t.Push?.LastStatus,
+            // Approvals: whether the phone registered its Face ID / fingerprint (the credential itself never leaves the store).
+            webauthn = _store.GetWebDeviceCredential(t.Device.Id) is not null,
         }).ToArray();
         return new Dictionary<string, object?> { ["devices"] = devices };
     }
@@ -192,7 +195,24 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
     /// shells) on or off. Written to the device row, then a running host is told to give the device's open sockets
     /// the new scopes at once (<c>device.rescope</c>); a host that could not be told picks it up on its next sweep.
     /// </summary>
-    private async Task SetFullTerminalAsync(string method, RequestIds ids, JsonElement payload)
+    private Task SetFullTerminalAsync(string method, RequestIds ids, JsonElement payload) =>
+        SetScopeAsync(method, ids, payload, FullTerminalScope, "full terminal");
+
+    /// <summary>The device scope for typing into plain shells (the web host's <c>DeviceGate.Terminal</c>).</summary>
+    internal const string FullTerminalScope = "terminal";
+
+    /// <summary>The device scope for answering consent cards with WebAuthn (the web host's <c>DeviceGate.Approve</c>).</summary>
+    internal const string ApproveScope = "approve";
+
+    /// <summary>
+    /// <c>remote:setApprove {deviceId, enabled}</c>: turns a device's approve scope (answering a consent card from the
+    /// phone, each answer verified there with Face ID or a fingerprint) on or off. The web host re-reads the device row
+    /// on every consent request, so a revoked scope refuses the very next one; open sockets are told too.
+    /// </summary>
+    private Task SetApproveAsync(string method, RequestIds ids, JsonElement payload) =>
+        SetScopeAsync(method, ids, payload, ApproveScope, "approve");
+
+    private async Task SetScopeAsync(string method, RequestIds ids, JsonElement payload, string scope, string what)
     {
         var id = payload.TryGetProperty("deviceId", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
         var enabled = payload.TryGetProperty("enabled", out var e) && e.ValueKind == JsonValueKind.True;
@@ -201,16 +221,13 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
             _sender.ReplyError(method, ids, "Which device?");
             return;
         }
-        var scopes = device.Scopes.Where(s => s != FullTerminalScope).ToList();
-        if (enabled) scopes.Add(FullTerminalScope);
+        var scopes = device.Scopes.Where(s => s != scope).ToList();
+        if (enabled) scopes.Add(scope);
         _store.SetWebDeviceScopes(id, scopes);
         if (_host.Running() is not null) await _host.RescopeAsync(id, CancellationToken.None);
-        DiagnosticLog.Log($"[RemoteAccess] full terminal {(enabled ? "on" : "off")} for {id}");
+        DiagnosticLog.Log($"[RemoteAccess] {what} {(enabled ? "on" : "off")} for {id}");
         _sender.Reply(method, ids, await DeviceListAsync());
     }
-
-    /// <summary>The device scope for typing into plain shells (the web host's <c>DeviceGate.Terminal</c>).</summary>
-    internal const string FullTerminalScope = "terminal";
 
     private async Task RevokeAsync(string method, RequestIds ids, JsonElement payload)
     {

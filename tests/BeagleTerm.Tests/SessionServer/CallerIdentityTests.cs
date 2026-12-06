@@ -493,4 +493,88 @@ public class CallerIdentityTests
         Assert.Equal("user", data.GetProperty("heldBy").GetString());
         Assert.Equal(rig.Window.Client.Id, rig.Held.AttachedClientId);
     }
+
+    // ---- a consent card answered from the phone (approve scope, WebAuthn) --------------------------------------------
+
+    private static Peer RemoteWindow(Rig rig)
+    {
+        var clients = new ConcurrentDictionary<string, ServerClient>();
+        var peer = NewPeer(clients, rig.Window.Client.Callers!);
+        Assert.True(peer.Client.TryDeclareWindow(WindowOrigin.Remote));
+        return peer;
+    }
+
+    [Fact]
+    public async Task AConsentCard_FromARemoteWindow_NeedsTheVerifiedDevice_AndIsRecordedWithIt()
+    {
+        var rig = NewRig();
+        var phone = RemoteWindow(rig);
+        var kill = CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+
+        // The web host relays only after verifying an assertion, and says whose. Without that word: refused.
+        Assert.Equal("verification-required", ErrorData(await CallAsync(rig, phone, "surface.action",
+            new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.AllowAction })).GetProperty("reason").GetString());
+        Assert.Equal("verification-required", ErrorData(await CallAsync(rig, phone, "surface.action",
+            new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.AllowAction,
+                  approvedBy = new { deviceId = "d_0123456789abcdefghjkmnpqrs", method = "tap" } })).GetProperty("reason").GetString());
+        Assert.False(kill.IsCompleted);
+
+        Result(await CallAsync(rig, phone, "surface.action", new
+        {
+            ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.AllowAction,
+            approvedBy = new { deviceId = "d_0123456789abcdefghjkmnpqrs", method = "webauthn" },
+        }));
+        Assert.True(Result(await kill.WaitAsync(Bound)).GetProperty("killed").GetBoolean());
+        var answer = rig.Surfaces.Consent.Recent[^1];
+        Assert.Equal(q.Id, answer.Id);
+        Assert.Equal(UserConsent.Outcome.Allowed, answer.Outcome);
+        Assert.Equal("device d_0123456789abcdefghjkmnpqrs (webauthn)", answer.By);
+    }
+
+    [Fact]
+    public async Task AVerifiedDeny_FromARemoteWindow_Declines_AndTheLocalWindowIsRecordedAsItself()
+    {
+        var rig = NewRig();
+        var phone = RemoteWindow(rig);
+        var kill = CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Result(await CallAsync(rig, phone, "surface.action", new
+        {
+            ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.DenyAction,
+            approvedBy = new { deviceId = "d_0123456789abcdefghjkmnpqrs", method = "webauthn" },
+        }));
+        Assert.Equal("user-declined", ErrorData(await kill.WaitAsync(Bound)).GetProperty("reason").GetString());
+        Assert.Equal(UserConsent.Outcome.Declined, rig.Surfaces.Consent.Recent[^1].Outcome);
+        Assert.StartsWith("device d_", rig.Surfaces.Consent.Recent[^1].By);
+
+        var again = CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        var q2 = await QuestionAsync(rig, rig.Held.Model.Id);
+        Result(await CallAsync(rig, rig.Window, "surface.action",
+            new { ownerProcessId = q2.OwnerProcessId, id = q2.Id, actionId = UserConsent.DenyAction }));
+        await again.WaitAsync(Bound);
+        Assert.Equal("window", rig.Surfaces.Consent.Recent[^1].By);
+    }
+
+    [Fact]
+    public async Task ARemoteWindow_NeverAnswersAnotherSessionServerQuestion_EvenVerified()
+    {
+        var rig = NewRig();
+        var phone = RemoteWindow(rig);
+        var answered = 0;
+        using var _ = rig.Surfaces.RegisterDaemonQuestions("beagle-test-", (_, _, _) => Interlocked.Increment(ref answered) > 0);
+        var id = "beagle-test-1";
+        var record = new SurfaceRecord(id, rig.Held.Model.Id, new SurfaceEmitter(UserConsent.Carrier, "test", null),
+            UserConsent.Carrier, "markdown", "Q", "panel", JsonSerializer.SerializeToElement(new { markdown = "?" }),
+            [new SurfaceAction("allow", "Allow", null, new SurfaceEffect("event", null, null), null)], "fresh",
+            rig.Surfaces.Store.NextSeq(), DateTime.UtcNow, 300);
+        Assert.Equal(SurfaceStore.PutResult.Ok, rig.Surfaces.Store.Put(record, byUser: true));
+
+        Assert.Equal("verification-required", ErrorData(await CallAsync(rig, phone, "surface.action", new
+        {
+            ownerProcessId = rig.Held.Model.Id, id, actionId = "allow",
+            approvedBy = new { deviceId = "d_0123456789abcdefghjkmnpqrs", method = "webauthn" },
+        })).GetProperty("reason").GetString());
+        Assert.Equal(0, answered);
+    }
 }

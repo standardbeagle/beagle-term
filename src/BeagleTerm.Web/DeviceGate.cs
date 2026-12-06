@@ -18,7 +18,10 @@ namespace BeagleTerm.Web;
 /// A surface the session server itself posted (its ids are under
 /// <c>SurfaceRpcHandler.DaemonQuestionNamespace</c>: consent, overuse, auto-continue) is not an agent's
 /// question; acting on it is an <b>approve</b> act.</item>
-/// <item><b>approve</b>: empty in v1 (consent needs WebAuthn user verification, W6).</item>
+/// <item><b>approve</b> (off unless the user gives it, on the approval card or in Settings): a <c>UserConsent</c> card —
+/// and ONLY through <c>/api/consent/*</c>, each answer carrying a fresh WebAuthn assertion with user verification
+/// (<see cref="Auth.WebApprovals"/>). No socket type is approve's: a consent card is never answered by a frame, whatever
+/// the device's scopes, so its list is empty and <c>surface:action</c> on a session-server question is refused to all.</item>
 /// <item><b>terminal</b> ("Full terminal", W5; off unless the user ticks it on the approval card or in Settings):
 /// typing into PLAIN SHELLS (<c>screen:inputAny</c>). Typing into an agent's terminal is respond's
 /// (<c>screen:input</c>, <c>msg:send</c>): the type says which a device asked for, and the session server holds the
@@ -103,9 +106,10 @@ internal static partial class DeviceGate
     public static string? Refuse(IReadOnlyCollection<string> scopes, string type, JsonElement payload)
     {
         if (!scopes.Any(s => Scopes.TryGetValue(s, out var types) && types.Contains(type))) return "scope";
-        // An action on a session-server question (consent, overuse, auto-continue) is an approve act, not an
-        // answer to an agent: refused until approve exists. Dismissing one declines it, which stays allowed.
-        if (type == "surface:action" && !scopes.Contains(Approve))
+        // An action on a session-server question (consent, overuse, auto-continue) is not an answer to an agent. A
+        // consent card is approve's, and approve answers only with a verified assertion over /api/consent — never a
+        // frame, so this refuses whatever the scopes. Dismissing one declines it, which stays allowed.
+        if (type == "surface:action")
         {
             var id = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("id", out var i)
                 && i.ValueKind == JsonValueKind.String ? i.GetString() : null;

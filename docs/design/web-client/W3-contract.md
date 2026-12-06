@@ -134,6 +134,56 @@ the item's process id): `{ "kind", "ref", "count" }`, plus `"name"` only for a d
 `post:<postId>` (null for a test); `count` is how many items need the user now. Nothing from the screen. A tap opens
 `/m/#ref=<ref>`. The service worker is `/m/sw.js` (scope `/m/`), the manifest `/m/manifest.webmanifest`.
 
+### 2.5 Approving consent cards (WebAuthn)
+
+A consent card is the session server asking the user whether another client may act on a terminal the window holds
+(`UserConsent`, `force:"user"`; AGENTS.md security item 6): a surface with id `beagle-consent-<n>` and carrier `daemon`
+on that terminal. A phone answers one only with all three of: the device's `approve` scope (§3.1), a platform credential
+it registered (below), and a fresh assertion with user verification for that one answer. Every request here needs a live
+session cookie (`401 no-session`); a POST also needs the exact Origin. The RP ID is the host of the request's Origin
+(the ts.net name, no port).
+
+**`GET /api/webauthn`** → `{ "registered": bool, "approve": bool, "createdAt": "<ISO-8601>"|null }` — `registered` is
+true only for a credential made under this origin's RP ID.
+
+**`POST /api/webauthn/register/options`** `{}` → a `PublicKeyCredentialCreationOptions` with the binary members as
+base64url: `{ challenge, rp: { id, name }, user: { id, name, displayName }, pubKeyCredParams: [ES256 (-7), RS256
+(-257)], timeout, attestation: "none", authenticatorSelection: { authenticatorAttachment: "platform", userVerification:
+"required", residentKey: "discouraged" } }`. The challenge is single use and lives 120 s. Called from the user's tap in
+the phone's settings ("Set up Face ID").
+
+**`POST /api/webauthn/register`** `{ clientDataJSON, attestationObject }` (base64url, from the authenticator's
+response) → `{ registered: true, approve }`. Verified: `type` `webauthn.create`, our challenge, the exact origin, the RP
+ID hash, user presence AND user verification, an attested ES256 or RS256 key. The attestation statement is not checked
+("none"). One credential per device: a new one replaces it. Refusals: `401 bad-challenge` | `expired` | `bad-origin` |
+`bad-rp` | `no-user-presence` | `no-user-verification` | `bad-attestation`, `400 unsupported-key`.
+
+**`POST /api/webauthn/forget`** `{}` → the `GET` payload; the device's credential is deleted.
+
+**`POST /api/consent/challenge`** `{ ownerProcessId, id, decision: "allow"|"deny", sessionManagerId? }` →
+`{ challenge, rpId, allowCredentials: [{ type: "public-key", id }], userVerification: "required", timeout }`. The
+challenge is `nonce(16) ‖ SHA-256("beagleterm-consent-v1\n" deviceId "\n" ownerProcessId "\n" id "\n" decision)`: single
+use, 60 s, bound to the device, the question and the decision. Refusals: `403 forbidden` (no `approve` scope),
+`403 remote-host` (any `sessionManagerId`: a remote host's consent is answered at that computer), `403 not-consent`
+(an id that is not `beagle-consent-<digits>` — overuse, auto-continue, an agent's surface), `409 not-registered`,
+`400 bad-request`, `429 rate-limited`.
+
+**`POST /api/consent/answer`** `{ ownerProcessId, id, decision, credentialId, clientDataJSON, authenticatorData,
+signature }` (the last four base64url from `navigator.credentials.get`) → `{ delivered: true, decision }`. The web host
+recomputes the challenge from the request's own question and decision, so an assertion made for another card or the
+other decision fails; then checks `type` `webauthn.get`, the exact origin and not cross-origin, the credential's RP ID,
+UP and UV, the signature over `authenticatorData ‖ SHA-256(clientDataJSON)` (ES256 DER or RS256 PKCS#1 v1.5), and that
+the signature counter moved forward when either side is nonzero; the counter is advanced (compare-and-set) before the
+answer is relayed. The answer goes to this computer's session server as the remote window, `surface.action` with
+`approvedBy: { deviceId, method: "webauthn" }`; the session server refuses a remote window's consent answer without it
+(`verification-required`) and records the device with the outcome. Every refusal consumes the challenge. Refusals: the
+challenge ones above, `401 bad-challenge` (unknown, used, or for another card/decision) | `expired` | `bad-credential`
+| `bad-signature` | `bad-origin` | `bad-rp` | `no-user-verification` | `sign-count`, `410 gone` (the card is no longer
+open), `503 unavailable`.
+
+Secrets and SSH credential prompts are not consent cards: no scope or assertion reaches `secret:*` or `auth:*`, and a
+secret store is approved only by the local window.
+
 ## 3. The WebSocket
 
 `wss://<host>/ws` (`ws://127.0.0.1:<port>/ws` in tests) — exactly the URL `messages.ts` already derives.
@@ -165,7 +215,10 @@ device's own scopes. A refusal is `{ "type": "error", "payload": { "message": "N
 
 Scopes: `observe` and `respond` are granted on approval. `terminal` ("Full terminal", W5) is off unless the user
 ticks it on the approval card, and can be turned on or off per device in Settings › Remote access at any time
-(§3.6). `approve` is off and cannot be turned on in v1 (WebAuthn lands with W6); its list is empty.
+(§3.6). `approve` is off unless the user ticks it on the approval card or turns it on per device in Settings › Remote
+access (`remote:setApprove`), and is revocable the same way. Its socket list is empty: a consent card is answered only
+over `/api/consent/*` with a fresh WebAuthn assertion (§2.5), never by a frame — `surface:action` on a `beagle-` id is
+refused whatever the device's scopes.
 
 **observe** — read what needs the user, never act:
 
@@ -187,7 +240,7 @@ ticks it on the approval card, and can be turned on or off per device in Setting
 
 | Type | Rule |
 | --- | --- |
-| `surface:action` | refused when the surface is a session-server question (id under the reserved `beagle-` prefix: `UserConsent`, overuse) — those need `approve` |
+| `surface:action` | refused when the surface is a session-server question (id under the reserved `beagle-` prefix: `UserConsent`, overuse), whatever the scopes — a consent card is answered over §2.5 |
 | `surface:dismiss` | allowed for any surface (dismissing a consent card declines it) |
 | `notice:answer`, `notice:action`, `notice:dismiss`, `notice:read` | an agent's notice question |
 | `post:answer`, `post:action`, `post:dismiss`, `post:read` | the same, under the new name |
@@ -393,11 +446,13 @@ port, url } }`.
 | `remote:revoke` `{ deviceId }` | the `remote:devices` payload | cuts that device's sockets at once (`web.sock`); with no host running, the row is revoked directly |
 | `webdevice:pending` | `{ requests: [{ id, label, fingerprint, expiresAt }] }` | approval cards |
 | `remote:setFullTerminal` `{ deviceId, enabled }` | the `remote:devices` payload | W5: the device's `terminal` scope on or off; its open sockets take it at once |
-| `webdevice:answer` `{ id, allow, fullTerminal? }` | `{ answered: true }` | `fullTerminal` (with an allow only): grant the `terminal` scope |
+| `webdevice:answer` `{ id, allow, fullTerminal?, approve? }` | `{ answered: true }` | `fullTerminal` / `approve` (with an allow only): grant the `terminal` / `approve` scope |
+| `remote:setApprove` `{ deviceId, enabled }` | the `remote:devices` payload | the device's `approve` scope on or off; the web host re-reads it on every consent request |
 | (push) `webdevice:changed` | `{ requests: [...] }` | the open approval cards |
 | `remote:testPush` `{ deviceId }` | the `remote:devices` payload plus `test: { ok, message }` | W6: the running host pushes that device now (`web.sock` `push.test`) |
 
-`remote:devices` rows also carry `push` (`subscribed` / `failing` / `none`), `pushLastOkAt` and `pushLastStatus`.
+`remote:devices` rows also carry `push` (`subscribed` / `failing` / `none`), `pushLastOkAt` and `pushLastStatus`, and
+`webauthn` (bool: the phone registered its Face ID / fingerprint).
 
 `BEAGLE_TAILSCALE` names the tailscale executable (tests point it at a fake; nothing in the test suite runs the
 real one), and `BEAGLE_WEB_PORT` the port a started host binds (default 5290).
@@ -411,5 +466,8 @@ real one), and `BEAGLE_WEB_PORT` the port a started host binds (default 5290).
 - Terminal views: 4 per device (web host), 64 per window connection, 256 per daemon (session server).
 - Devices: 20 active. A revoked or expired device row is deleted 30 days later.
 - Push subscriptions: one per device, deleted with the device (revoke, expiry) and on a 404/410 from the push service.
-- Never logged: codes, cookies, nonces, signatures, pairing ids, push endpoints, push keys, VAPID keys. Logs carry
-  the device id only.
+- WebAuthn: one credential per device (`web_device_credentials`, migration 18), deleted with the device. Open challenges
+  (registration and consent): 4 per device, 1024 in all; 30 a minute per device. Registration 120 s, consent 60 s.
+- Never logged: codes, cookies, nonces, signatures, pairing ids, push endpoints, push keys, VAPID keys, WebAuthn
+  challenges, credential ids, user handles and assertions. Logs carry the device id (and, for an approval, the consent
+  id and the decision) only.

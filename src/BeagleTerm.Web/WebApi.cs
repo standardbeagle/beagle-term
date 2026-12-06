@@ -51,6 +51,7 @@ internal sealed class WebApi
         {
             if (path == "/api/session") await GetSessionAsync(context);
             else if (path == "/api/push") await PushAsync(context, path, default);
+            else if (path == "/api/webauthn") await ApprovalsAsync(context, path, default, origin);
             else await ErrorAsync(context, 404, "not-found");
             return;
         }
@@ -90,6 +91,13 @@ internal sealed class WebApi
             case "/api/push/unsubscribe":
             case "/api/push/settings":
                 await PushAsync(context, path, root);
+                break;
+            case "/api/webauthn/register/options":
+            case "/api/webauthn/register":
+            case "/api/webauthn/forget":
+            case "/api/consent/challenge":
+            case "/api/consent/answer":
+                await ApprovalsAsync(context, path, root, origin!);
                 break;
             case "/api/session/end":
                 _auth.Sessions.End(request.Cookies[DeviceSessions.CookieName]);
@@ -215,6 +223,45 @@ internal sealed class WebApi
                 break;
         }
         await JsonAsync(context, 200, _push.Describe(device));
+    }
+
+    /// <summary>
+    /// <c>/api/webauthn*</c> and <c>/api/consent/*</c> (contract §2.5): the device's own authenticator, and answering a
+    /// consent card with a fresh assertion. Every one needs a live session; the consent ones also need the
+    /// <c>approve</c> scope, re-read from the device row on this very request (a revoked scope or device refuses at once).
+    /// Nothing from the body is logged.
+    /// </summary>
+    private async Task ApprovalsAsync(HttpContext context, string path, JsonElement root, string? origin)
+    {
+        if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } session)
+        {
+            await ErrorAsync(context, 401, "no-session");
+            return;
+        }
+        var approvals = _auth.Approvals;
+        if (path == "/api/webauthn")
+        {
+            await JsonAsync(context, 200, approvals.Status(session, origin?.ToLowerInvariant()));
+            return;
+        }
+        var o = origin!.ToLowerInvariant();
+        var result = path switch
+        {
+            "/api/webauthn/register/options" => approvals.RegisterOptions(session, o),
+            "/api/webauthn/register" => approvals.Register(session, o, Str(root, "clientDataJSON"), Str(root, "attestationObject")),
+            "/api/webauthn/forget" => ApprovalResult.Ok(approvals.Forget(session)),
+            "/api/consent/challenge" => approvals.ConsentChallenge(session, o, Str(root, "ownerProcessId"), Str(root, "id"),
+                Str(root, "decision"), Str(root, "sessionManagerId")),
+            _ => await approvals.AnswerAsync(session, o, Str(root, "ownerProcessId"), Str(root, "id"), Str(root, "decision"),
+                Str(root, "sessionManagerId"), Str(root, "credentialId"), Str(root, "clientDataJSON"), Str(root, "authenticatorData"),
+                Str(root, "signature"), context.RequestAborted),
+        };
+        if (result.Error is not null)
+        {
+            await ErrorAsync(context, result.Status, result.Error, result.RetryAfter);
+            return;
+        }
+        await JsonAsync(context, 200, result.Value!);
     }
 
     private static object Describe(DeviceSession s) =>

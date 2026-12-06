@@ -89,11 +89,18 @@ function createWebDeviceApprovals() {
 
     /**
      * Allow or deny. `fullTerminal` (allowed only) gives the device the Full terminal scope: it may type into plain
-     * shells, not only agents' terminals. Off unless the user ticks it; Settings › Remote access turns it off again.
+     * shells, not only agents' terminals. `approve` (allowed only) gives it the approve scope: it may answer consent
+     * cards, each answer verified on the phone with Face ID or a fingerprint. Both off unless the user ticks them;
+     * Settings › Remote access turns either off again.
      */
-    async answer(id: string, allow: boolean, fullTerminal = false): Promise<boolean> {
+    async answer(id: string, allow: boolean, fullTerminal = false, approve = false): Promise<boolean> {
       apply(requests.filter((r) => r.id !== id));
-      const outcome = await tryRequest('webdevice:answer', { id, allow, fullTerminal: allow && fullTerminal });
+      const outcome = await tryRequest('webdevice:answer', {
+        id,
+        allow,
+        fullTerminal: allow && fullTerminal,
+        approve: allow && approve
+      });
       if (!outcome.ok) void refresh();
       return outcome.ok;
     },

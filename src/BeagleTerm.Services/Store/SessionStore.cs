@@ -1529,5 +1529,23 @@ public sealed partial class SessionStore : IDisposable
                 last_failed_at TEXT
             );
             """),
+
+        // WebAuthn credentials (docs/design/web-client/DESIGN.md, approvals): the platform authenticator a paired
+        // device registered so its user can approve a consent card with Face ID or a fingerprint. One per device
+        // (a re-registration replaces it), deleted with its device (revoke, expiry). Only public material: the
+        // credential id, its COSE public key, the RP ID it is bound to and its signature counter. A new table, so an
+        // older build never reads it. See SessionStore.WebAuthnCredentials.cs.
+        (18, """
+            CREATE TABLE web_device_credentials (
+                device_id TEXT PRIMARY KEY,
+                credential_id TEXT NOT NULL,
+                public_key_cose TEXT NOT NULL,
+                alg INTEGER NOT NULL,
+                rp_id TEXT NOT NULL,
+                sign_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                last_used_at TEXT
+            );
+            """),
     ];
 }

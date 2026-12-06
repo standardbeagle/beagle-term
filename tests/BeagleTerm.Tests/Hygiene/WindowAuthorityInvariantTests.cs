@@ -58,6 +58,10 @@ public class WindowAuthorityInvariantTests
         [Ss + "TerminalInputWriter.cs::if (client.IsLocalWindow && !device) return UserKeys;"] =
             (Needs.Local, "process.input: the local window's keys are the draft; a remote window's (or a relayed device's) take the device keys"),
 
+        [Ss + "Surfaces/SurfaceRpcHandler.cs::if (!client.IsLocalWindow)"] =
+            (Needs.Local, "a consent card answered by a remote window: only a UserConsent question, and only with the web host's " +
+                          "verified device (approvedBy, a WebAuthn assertion) — recorded with it; the local window answers as itself"),
+
         [Ss + "MessageRpcHandler.Bridge.cs::if (!client.IsLocalWindow)"] =
             (Needs.Local, "msg.relay: enqueueing a message as another host's process, which only the desktop window can vouch for (as fleet onBehalfOf)"),
         [Ss + "MessageRpcHandler.Bridge.cs::if (!client.IsLocalWindow && from.ProcessId is { } owner && from.Host is null && caller.ProcessId != owner)"] =
@@ -67,7 +71,8 @@ public class WindowAuthorityInvariantTests
         // ---- any window, remote included --------------------------------------------------------
         [Ss + "Surfaces/SurfaceRpcHandler.cs::if (!client.IsWindow) { await WindowOnlyAsync(client, request, ct); return; }"] =
             (Needs.Any, "surface.action and close by:\"user\": answering an agent's question is what a phone is for; " +
-                        "a consent card's extra proof (WebAuthn) is the web host's, before it relays"),
+                        "a consent card's extra proof (WebAuthn) is the web host's, before it relays, and the daemon " +
+                        "requires the verified device a remote window names (the IsLocalWindow site below)"),
         [Ss + "Posts/PostRpcHandler.cs::var all = request.GetParam(\"all\") is { ValueKind: JsonValueKind.True } || client.IsWindow;"] =
             (Needs.Any, "the user reads every project's notices"),
         [Ss + "Posts/PostRpcHandler.cs::if (client.IsWindow) return true;"] =

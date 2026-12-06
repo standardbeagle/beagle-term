@@ -8,6 +8,9 @@
  * (respond scope): `post:answer` for a question or a surface the agent waits on, `post:action` / `post:read`
  * for a call to act. It never connects a session, attaches a terminal or touches a desktop.
  *
+ * Consent cards (the session server's `beagle-consent-` surfaces, from `surface:list` / `surface:changed`) are held
+ * too, and answered only through `approvals.ts` — a fresh Face ID / fingerprint assertion each time, never a frame.
+ *
  * Every host the web host is attached to is read the same way (W3-contract.md §3.3): this computer by naming
  * no host, each remote WSL/SSH host by naming its route id (`hosts:list` / `hosts:changed`) as `sessionManagerId`.
  * A push from a remote host carries that id as `sessionId`; its rows carry the host, and answers go back to it.
@@ -20,8 +23,12 @@ import { parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-mod
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
+import type { Approvals } from './approvals';
 import {
   buildMobileInbox,
+  consentKey,
+  parseConsent,
+  type ConsentCard,
   LOCAL_HOST,
   parseActivity,
   THIS_COMPUTER,
@@ -130,6 +137,8 @@ export interface MobileInboxOptions {
   now?: () => number;
   /** Whether anyone can see the page: previews are not polled for nobody. */
   visible?: () => boolean;
+  /** Answers consent cards with WebAuthn (the web host only); without it a consent card says to answer at the computer. */
+  approvals?: Pick<Approvals, 'answer'> | null;
 }
 
 export function createMobileInbox(transport: MobileTransport, options: MobileInboxOptions = {}) {
@@ -137,6 +146,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   const visible = options.visible ?? (() => typeof document === 'undefined' || document.visibilityState !== 'hidden');
 
   let posts = $state<Record<string, Post>>({});
+  /** Open consent questions, by `consentKey`. */
+  let consents = $state<Record<string, ConsentCard>>({});
   let activity = $state<Record<string, TerminalActivity>>({});
   let previews = $state<Record<string, string[]>>({});
   let link = $state<LinkStatus>('connecting');
@@ -272,9 +283,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
    */
   async function listActivity(routing: string | null = null): Promise<void> {
     const via = routing ? { sessionManagerId: routing } : {};
-    void transport.request('surface:list', via);
-    void transport.request('project:list', via);
     const host = rowHostVia(routing);
+    void listConsents(via, host);
+    void transport.request('project:list', via);
     const asked = activity;
     const outcome = await transport.request<ActivityListReply>('process:listActivity', via);
     if (stoppedStore || !outcome.ok) return;
@@ -310,6 +321,44 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     void pollPreviews();
   }
 
+  /** `surface:list` (which also subscribes): the host's open consent questions, replacing what it had. */
+  async function listConsents(via: Record<string, unknown>, host: RowHost): Promise<void> {
+    const outcome = await transport.request<{ surfaces?: unknown[] }>('surface:list', via);
+    if (stoppedStore || !outcome.ok) return;
+    const at = clock();
+    const next: Record<string, ConsentCard> = {};
+    for (const [k, c] of Object.entries(consents)) if (c.hostKey !== host.key) next[k] = c;
+    for (const raw of outcome.value?.surfaces ?? []) {
+      const c = parseConsent(raw, at, host, consents[consentKey((raw ?? {}) as ConsentCard)]);
+      if (c) next[consentKey(c)] = c;
+    }
+    consents = next;
+    flushSync();
+  }
+
+  function onSurfaceChanged(p: Stamped & { surface?: unknown }): void {
+    if (fromHiddenHost(p) || !p.surface || typeof p.surface !== 'object') return;
+    const s = p.surface as { id?: unknown; ownerProcessId?: unknown };
+    if (typeof s.id !== 'string' || typeof s.ownerProcessId !== 'string') return;
+    const key = consentKey({ id: s.id, ownerProcessId: s.ownerProcessId });
+    const c = parseConsent(p.surface, clock(), rowHostOf(p), consents[key]);
+    if (c) consents = { ...consents, [key]: c };
+    else if (key in consents) {
+      const { [key]: _gone, ...rest } = consents;
+      consents = rest;
+    } else return;
+    flushSync();
+  }
+
+  function onSurfaceRemoved(p: { id?: unknown; ownerProcessId?: unknown }): void {
+    if (typeof p.id !== 'string' || typeof p.ownerProcessId !== 'string') return;
+    const key = consentKey({ id: p.id, ownerProcessId: p.ownerProcessId });
+    if (!(key in consents)) return;
+    const { [key]: _gone, ...rest } = consents;
+    consents = rest;
+    flushSync();
+  }
+
   async function refresh(): Promise<void> {
     void listDesktops();
     void listRemoteHosts();
@@ -343,9 +392,12 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     for (const [id, a] of Object.entries(activity)) if (a.hostKey !== key) keptActivity[id] = a;
     const keptPreviews: Record<string, string[]> = {};
     for (const [id, lines] of Object.entries(previews)) if (id in keptActivity) keptPreviews[id] = lines;
+    const keptConsents: Record<string, ConsentCard> = {};
+    for (const [k, c] of Object.entries(consents)) if (c.hostKey !== key) keptConsents[k] = c;
     posts = keptPosts;
     activity = keptActivity;
     previews = keptPreviews;
+    consents = keptConsents;
   }
 
   /**
@@ -509,7 +561,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     if (link === 'disconnected') {
       hostList.push({ sessionManagerId: null, hostKey: null, label: null, reachable: false, reason: 'The connection dropped. Reconnecting…' });
     }
-    return buildMobileInbox({ posts: Object.values(posts), activity: Object.values(activity), hosts: hostList, now });
+    return buildMobileInbox({ posts: Object.values(posts), activity: Object.values(activity), hosts: hostList, now, consents: Object.values(consents) });
   }
 
   return {
@@ -569,6 +621,36 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         ...(input.actionId ? { actionId: input.actionId } : {})
       });
     },
+    /** Whether consent cards can be answered from this page at all (the web host, with WebAuthn). */
+    get canApprove(): boolean {
+      return !!options.approvals;
+    },
+    /**
+     * Answer a consent card: Face ID / a fingerprint, then the web host verifies and relays it. Must be called straight
+     * from the tap. Resolves to a refusal in words, or null when the computer took the answer.
+     */
+    async answerConsent(card: ConsentCard, allow: boolean): Promise<string | null> {
+      const key = consentKey(card);
+      if (rowStatus[key]?.busy) return null;
+      if (!options.approvals) return 'Answer this one on your computer.';
+      setRow(key, { busy: true, error: null });
+      flushSync();
+      let error: string | null;
+      try {
+        error = await options.approvals.answer({ id: card.id, ownerProcessId: card.ownerProcessId, via: card.via }, allow);
+      } catch {
+        error = 'Your computer did not take the answer. Try again.';
+      }
+      if (stoppedStore) return error;
+      if (error) setRow(key, { busy: false, error });
+      else {
+        setRow(key, null);
+        const { [key]: _gone, ...rest } = consents;
+        consents = rest;
+      }
+      flushSync();
+      return error;
+    },
     /** Press one of a notice's own actions. */
     press(p: Post, actionId: string): Promise<string | null> {
       return act(p, 'post:action', { id: p.id, actionId });
@@ -599,6 +681,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
           flushSync();
         }),
         transport.on('process:activity', onActivity),
+        transport.on<Stamped & { surface?: unknown }>('surface:changed', onSurfaceChanged),
+        transport.on<{ id?: unknown; ownerProcessId?: unknown }>('surface:removed', onSurfaceRemoved),
         transport.on<{ processId?: string }>('process:exited', (p) => {
           if (p.processId) forgetProcess(p.processId);
         }),

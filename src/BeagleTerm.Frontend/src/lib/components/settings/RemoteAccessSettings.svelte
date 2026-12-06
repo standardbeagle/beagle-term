@@ -25,6 +25,8 @@
     /** W6: whether the device gets notifications — `failing` when the last one did not land. */
     push?: 'subscribed' | 'failing' | 'none';
     pushLastOkAt?: string | null;
+    /** Approvals: whether the phone registered its Face ID / fingerprint for consent cards. */
+    webauthn?: boolean;
   }
   interface PairCode {
     code: string;
@@ -89,6 +91,11 @@
   const setFullTerminal = (d: Device, enabled: boolean) =>
     run(`full:${d.id}`, async () => {
       devices = (await request<{ devices: Device[] }>('remote:setFullTerminal', { deviceId: d.id, enabled })).devices ?? [];
+    });
+  /** Approve: the device may answer consent cards, each answer verified on the phone (Face ID / fingerprint). */
+  const setApprove = (d: Device, enabled: boolean) =>
+    run(`approve:${d.id}`, async () => {
+      devices = (await request<{ devices: Device[] }>('remote:setApprove', { deviceId: d.id, enabled })).devices ?? [];
     });
 
   /** What the last test push said, per device. */
@@ -227,6 +234,16 @@
                 onchange={(e) => setFullTerminal(d, e.currentTarget.checked)} data-testid="remote-full-terminal" />
               Full terminal: also type into plain shells
             </label>
+            <label class="ra-scope">
+              <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}
+                onchange={(e) => setApprove(d, e.currentTarget.checked)} data-testid="remote-approve" />
+              Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time
+            </label>
+            {#if d.scopes?.includes('approve')}
+              <span class="ra-note" data-testid="remote-webauthn-state">
+                {d.webauthn ? 'Face ID / fingerprint set up on the phone.' : 'Not set up yet: on the phone, tap “Set up Face ID” at the bottom of the inbox.'}
+              </span>
+            {/if}
             <span class="ra-push" data-push={d.push ?? 'none'} data-testid="remote-push-state">
               {PUSH_WORDS[d.push ?? 'none']}{#if d.push === 'none'} (turn them on from the phone){/if}
             </span>

@@ -213,5 +213,31 @@ Paths are relative to the repository root.
   (`push-client.ts`, `PushControl.svelte`) asks permission only from the Enable tap, says "add to Home Screen" on iOS
   in a tab, re-subscribes quietly when permission stands but the host lost the subscription, focuses `#ref=` rows and
   clears shown notifications when the inbox is visible.
-- **Deferred**: WebAuthn for consent cards (approve scope stays empty, so consent pushes say the agent needs you and the
-  phone still cannot answer them); closing a notification when its item is answered elsewhere (needs a second push).
+- **Deferred**: closing a notification when its item is answered elsewhere (needs a second push). (WebAuthn for
+  consent cards landed afterwards; see Approvals below.)
+
+### Approvals (consent cards with WebAuthn)
+
+- **Two halves, both required.** The web host verifies; the session server insists. `WebApprovals`
+  (`src/BeagleTerm.Web/Auth/`) checks a fresh assertion and relays `surface.action {approvedBy: {deviceId, method:
+  "webauthn"}}` over its own local bridge; `SurfaceRpcHandler` refuses a remote window's consent answer without that
+  word (`verification-required`), answers only a `UserConsent` question with it (never overuse or auto-continue), and
+  `UserConsent` records who answered each question (`Recent`, bounded at 64, and the daemon log: `allowed by device d_…
+  (webauthn)`). The socket never carries an approve act: `surface:action` on a `beagle-` id is refused to every device.
+- **Registration** is the phone's, from a tap in its settings (`ApproveControl.svelte`): a platform credential,
+  `userVerification: "required"`, attestation "none", RP ID = the Origin's host. One per device in
+  `web_device_credentials` (migration 18), deleted with the device in the same transaction as a revoke or expiry.
+- **Each answer** has its own challenge, `nonce ‖ SHA-256(domain, device, owner, consent id, decision)`, single use,
+  60 s; the host recomputes it from what the answer claims, so an assertion answers one card one way. Allow and Deny both
+  ask for Face ID (the audit names the device either way); dismissing a card still declines it without one.
+- **Verification by hand** on `System.Security.Cryptography`: a definite-length CBOR reader (`Cbor.cs`), COSE ES256 /
+  RS256 keys, authenticator data, clientDataJSON; ES256 signatures are DER. Tested against fixed vectors generated with
+  Python's `cryptography` (`WebAuthnVectorTests`) and end to end with a hand-written authenticator (`WebApprovalsApiTests`).
+- **The scope** is granted on the approval card ("Approve") or per device in Settings › Remote access, off by default,
+  revocable; the host re-reads the device row on every consent request.
+- **Remote hosts:** not answerable from the phone. The design gives the phone consent cards and is silent on a remote
+  daemon's; W5 kept those at that computer, and so does this (`remote-host`). An older remote daemon would also not know
+  `approvedBy`.
+- **Never:** secrets and SSH credential prompts are not consent cards — `secret:*` and `auth:*` stay off every scope,
+  and the secret store needs the local window. Tests hold that an approve-scoped device with a valid assertion reaches
+  neither.
