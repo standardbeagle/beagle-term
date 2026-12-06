@@ -156,6 +156,9 @@ public sealed class SessionServer : IAsyncDisposable
     private IDisposable? _autoContinueRegistration;
     private readonly Projects.ProjectRpcHandler _projectHandler;
     private readonly Posts.PostRpcHandler _noticeHandler;
+    // The open Program Question / Edit protocol over the posts (docs/protocols), and its endpoint (production only).
+    private ProgramQuestion.ProgramQuestionService? _pqService;
+    private ProgramQuestion.ProgramQuestionListener? _pqListener;
     private readonly SmRpcHandler _smHandler;
     // The daemon's one ready-built PowerShell host (SpareHostPool). Only Program enables it.
     private SpareHostPool<SpareHost>? _spareHosts;
@@ -318,6 +321,29 @@ public sealed class SessionServer : IAsyncDisposable
             p.BeginUserWait(evidence);
             return answered => p.EndUserWait(answered, DateTime.UtcNow);
         };
+        _pqService = new ProgramQuestion.ProgramQuestionService(_noticeHandler);
+    }
+
+    /// <summary>
+    /// Opens the Program Question endpoint beside this daemon's socket and names it to its terminals. A production
+    /// daemon only — like <see cref="PtyEnvironment.DaemonSocketPath"/>, the endpoint is process-wide. A failure
+    /// leaves the daemon running without the protocol (programs fall back), never stops it.
+    /// </summary>
+    private async Task StartProgramQuestionAsync(CancellationToken ct)
+    {
+        if (_isolatedStateRoot is not null || _pqService is null) return;
+        try
+        {
+            var listener = new ProgramQuestion.ProgramQuestionListener(_pqService,
+                ProgramQuestion.ProgramQuestionListener.EndpointFor(_socketPath));
+            await listener.StartAsync(ct);
+            _pqListener = listener;
+            PtyEnvironment.ProgramQuestionEndpoint = listener.Endpoint;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"program question: endpoint not opened ({ex.GetType().Name}: {ex.Message}); programs fall back");
+        }
     }
 
     internal static SessionServer CreateIsolatedForTests() =>
@@ -534,6 +560,7 @@ public sealed class SessionServer : IAsyncDisposable
             // runspace open warmed 32ms of a ~6.5s cold session and measured as no improvement.
 
             PtyEnvironment.DaemonSocketPath = _socketPath;
+            await StartProgramQuestionAsync(cancellationToken);
             ServerLog.Log($"StartAsync bound socket {_socketPath}, accept loop running");
         }
         catch (Exception ex)
@@ -572,6 +599,7 @@ public sealed class SessionServer : IAsyncDisposable
         // Only the production local daemon names itself to its terminals; a test daemon must not
         // repoint a process-wide value under its siblings.
         if (_isolatedStateRoot is null) PtyEnvironment.DaemonSocketPath = _socketPath;
+        await StartProgramQuestionAsync(cancellationToken);
 
         _acceptCts = new CancellationTokenSource();
         _acceptTask = AcceptLoopAsync(_acceptCts.Token);
@@ -1927,6 +1955,8 @@ public sealed class SessionServer : IAsyncDisposable
 
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
+        _pqService?.Dispose();
+        if (_pqListener is not null) await _pqListener.DisposeAsync();
         _activityPublisher?.Dispose();
         _inboxFollow?.Dispose();
         _autoContinueRegistration?.Dispose();

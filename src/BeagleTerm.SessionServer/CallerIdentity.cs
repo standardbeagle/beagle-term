@@ -60,11 +60,46 @@ internal static partial class ProcessTokens
     /// <summary>Forgets a process's token. Called when the process leaves the index.</summary>
     public static void Revoke(string processId)
     {
+        var revoked = false;
         if (s_tokenByProcess.TryRemove(processId, out var token))
         {
             s_processByToken.TryRemove(token, out _);
-            UntrackLive();
+            revoked = true;
         }
+        if (s_questionTokenByProcess.TryRemove(processId, out var question))
+        {
+            s_processByQuestionToken.TryRemove(question, out _);
+            revoked = true;
+        }
+        if (revoked) UntrackLive();
+    }
+
+    // ---- the Program Question token (docs/protocols/program-question.md, Token) ---------------------------
+
+    /// <summary>The variable a terminal's programs find their Program Question / Edit token in.</summary>
+    public const string QuestionEnvVar = "PROGRAM_QUESTION_TOKEN";
+
+    private static readonly ConcurrentDictionary<string, string> s_processByQuestionToken = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, string> s_questionTokenByProcess = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The terminal's Program Question token, minted on first use: a DIFFERENT secret from <see cref="EnvVar"/>, so a
+    /// program handed only the open protocol's token (a script, a tool from another vendor) cannot act as the
+    /// terminal on the daemon's own RPC. Same format, so the same redaction hides it; revoked with the process.
+    /// </summary>
+    public static string IssueQuestion(string processId)
+    {
+        var token = s_questionTokenByProcess.GetOrAdd(processId, _ => NewToken());
+        s_processByQuestionToken[token] = processId;
+        TrackLive(token);
+        return token;
+    }
+
+    /// <summary>The process a Program Question token was issued to; null for none, an unknown or a revoked one.</summary>
+    public static string? ProcessOfQuestion(string? token)
+    {
+        if (token is not { Length: > 0 and <= MaxTokenChars }) return null;
+        return s_processByQuestionToken.TryGetValue(token, out var processId) ? processId : null;
     }
 
     /// <summary>Test seam: how many tokens are live.</summary>

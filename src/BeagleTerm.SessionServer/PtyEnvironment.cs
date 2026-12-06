@@ -71,6 +71,10 @@ internal static class PtyEnvironment
         // OSC 7577: a terminal never passes on a token from its own environment. A process.spawn
         // terminal gets its own (SessionManagerInstance); every other terminal gets none.
         env.Remove(Osc7577.TokenEnvVar);
+        // The Program Question endpoint and token are the terminal's own, never inherited (ApplyProgramQuestion).
+        env.Remove(ProgramQuestionSocketEnvVar);
+        env.Remove(ProcessTokens.QuestionEnvVar);
+        env.Remove(ProgramQuestionAskEnvVar);
 
         // PTY-specific vars
         TerminalIdentity.Apply(env, overlay);
@@ -146,7 +150,7 @@ internal static class PtyEnvironment
     {
         if (OperatingSystem.IsWindows() || string.IsNullOrEmpty(directory)) return 0;
         var changed = 0;
-        foreach (var tool in new[] { Path.Combine(directory, "beaglectl"), FakeTmuxEnvironment.ShimPath(directory) })
+        foreach (var tool in new[] { Path.Combine(directory, "beaglectl"), FakeTmuxEnvironment.ShimPath(directory), Path.Combine(directory, ProgramAskName) })
         {
             try
             {
@@ -166,6 +170,37 @@ internal static class PtyEnvironment
             }
         }
         return changed;
+    }
+
+    internal const string ProgramQuestionSocketEnvVar = "PROGRAM_QUESTION_SOCKET";
+    internal const string ProgramQuestionAskEnvVar = "PROGRAM_QUESTION_ASK";
+    /// <summary>The Program Question Protocol's standard helper, shipped beside beaglectl as a copy of it.</summary>
+    internal const string ProgramAskName = "program-ask";
+
+    /// <summary>
+    /// This daemon's Program Question endpoint (<see cref="ProgramQuestion.ProgramQuestionListener"/>), set once it
+    /// listens — by a production daemon only, as <see cref="DaemonSocketPath"/>. Null: no terminal is told of one.
+    /// </summary>
+    internal static string? ProgramQuestionEndpoint
+    {
+        get => Volatile.Read(ref _programQuestionEndpoint);
+        set => Volatile.Write(ref _programQuestionEndpoint, value);
+    }
+    private static string? _programQuestionEndpoint;
+
+    /// <summary>
+    /// Gives a terminal the Program Question Protocol (docs/protocols/program-question.md, Token): the endpoint, ITS
+    /// token, and the helper's path. Only where there is an endpoint and the terminal has a daemon process id (the
+    /// owner every round is filed under and revoked with).
+    /// </summary>
+    internal static void ApplyProgramQuestion(IDictionary<string, string> env, string processId, string? toolDir = null)
+    {
+        if (ProgramQuestionEndpoint is not { Length: > 0 } endpoint) return;
+        env[ProgramQuestionSocketEnvVar] = endpoint;
+        env[ProcessTokens.QuestionEnvVar] = ProcessTokens.IssueQuestion(processId);
+        var dir = toolDir ?? AppContext.BaseDirectory;
+        foreach (var name in OperatingSystem.IsWindows() ? new[] { ProgramAskName + ".exe" } : [ProgramAskName])
+            if (File.Exists(Path.Combine(dir, name))) env[ProgramQuestionAskEnvVar] = Path.Combine(dir, name);
     }
 
     internal const string DaemonSocketEnvVar = "BEAGLE_DAEMON_SOCKET";

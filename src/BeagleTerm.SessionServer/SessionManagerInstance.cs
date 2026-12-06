@@ -1305,6 +1305,8 @@ internal sealed class SessionManagerInstance : IDisposable
             env[ProcessIdEnvVar] = processId;
             // The secret that proves it (CallerIdentity): the id alone is public.
             env[ProcessTokens.EnvVar] = ProcessTokens.Issue(processId);
+            // The open Program Question / Edit protocol: endpoint, this terminal's own token, the helper.
+            PtyEnvironment.ApplyProgramQuestion(env, processId);
             // OSC 7577 (program resume): a fresh per-terminal token, only where owners can be verified
             // and the record can be kept. Never one inherited or named by anyone else.
             env.Remove(Osc7577.TokenEnvVar);

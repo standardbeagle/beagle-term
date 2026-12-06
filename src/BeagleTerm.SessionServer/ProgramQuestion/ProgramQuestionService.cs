@@ -1,0 +1,563 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.Terminal;
+using BeagleTerm.SessionServer.Posts;
+
+namespace BeagleTerm.SessionServer.ProgramQuestion;
+
+/// <summary>One connection to the Program Question endpoint: what it asked while bound to it.</summary>
+internal sealed class PqConnection
+{
+    private static long s_next;
+    internal long Id { get; } = Interlocked.Increment(ref s_next);
+    /// <summary>Posts of the connection-bound rounds it asked: they close <c>owner-gone</c> when it ends.</summary>
+    internal ConcurrentDictionary<string, byte> Bound { get; } = new(StringComparer.Ordinal);
+}
+
+/// <summary>
+/// The Program Question and Program Open/Edit protocols (docs/protocols/program-question.md, program-edit.md) over
+/// the daemon's posts. Transport-free: the listener (<see cref="ProgramQuestionListener"/>) hands it one line and
+/// writes back what it returns, and the conformance tests drive it the same way.
+///
+/// <para>
+/// A round IS a post (<see cref="PostRound"/>): filed under its terminal's project, marked on the terminal, shown in
+/// the window's column, dismissed and resolved by the post store's own rules — the window answers it with
+/// <c>post.answer</c> like any question. This class owns only what the protocol adds: the token, the strict wire, the
+/// round id, key-replace per owner, binding, expiry, waiting, and the per-token limits. There is no answer or dismiss
+/// METHOD here: only the window answers.
+/// </para>
+/// </summary>
+internal sealed class ProgramQuestionService : IDisposable
+{
+    internal const string Revision = "0.1";
+    internal const int MaxMessageBytes = 1024 * 1024;
+    internal const int MaxOpenRounds = 4;
+    internal const int MaxOpenOffers = 16;
+    internal const int MaxClosedListed = 16;
+    internal const int MaxAsksPerMinute = 30;
+    internal const int MaxExpiresSeconds = 7 * 24 * 3600;
+
+    private static readonly JsonSerializerOptions WireJson = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    private readonly PostRpcHandler _posts;
+    private readonly TimeProvider _time;
+    private readonly ConcurrentDictionary<string, List<TaskCompletionSource<Post>>> _waiters = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Queue<DateTime>> _asks = new(StringComparer.Ordinal);
+    private readonly object _gate = new();
+    private readonly ITimer _sweep;
+
+    /// <summary>An OS process's start time by pid, or null when there is no such process (test seam).</summary>
+    internal Func<int, ulong?> ProcessStart { get; set; } = OsProcessStart;
+
+    /// <summary>The token's process: the daemon's process id it was issued to (test seam over <see cref="ProcessTokens"/>).</summary>
+    internal Func<string?, string?> OwnerOf { get; set; } = ProcessTokens.ProcessOfQuestion;
+
+    public ProgramQuestionService(PostRpcHandler posts, TimeProvider? time = null)
+    {
+        _posts = posts;
+        _time = time ?? TimeProvider.System;
+        var previous = posts.RoundChanged;
+        posts.RoundChanged = p => { previous?.Invoke(p); if (RoundState.IsClosed(p)) Wake(p); };
+        posts.AnswerRound = AnswerFromWindow;
+        CloseOrphans();
+        _sweep = _time.CreateTimer(_ => Sweep(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+    }
+
+    public void Dispose() => _sweep.Dispose();
+
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    // ---- the wire ---------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Handles one request line; returns the reply line, or null when there is none (a notification). Never throws
+    /// for anything a client sends.
+    /// </summary>
+    internal async Task<string?> HandleLineAsync(PqConnection conn, string line, CancellationToken ct)
+    {
+        if (Encoding.UTF8.GetByteCount(line) > MaxMessageBytes)
+            return Error(null, new PqError(PqError.TooLarge, $"A message is at most {MaxMessageBytes} bytes"));
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(line); }
+        catch (JsonException) { return Raw(null, -32700, "Parse error", null); }
+        using (doc)
+        {
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("method", out var m) || m.ValueKind != JsonValueKind.String
+                || (root.TryGetProperty("jsonrpc", out var v) && v.GetString() != "2.0"))
+                return Raw(null, -32600, "Invalid request", null);
+            JsonElement? id = root.TryGetProperty("id", out var idEl) && idEl.ValueKind is JsonValueKind.String or JsonValueKind.Number
+                ? idEl.Clone() : null;
+            var p = root.TryGetProperty("params", out var pe) && pe.ValueKind == JsonValueKind.Object ? pe.Clone() : default;
+            if (p.ValueKind != JsonValueKind.Object) p = JsonDocument.Parse("{}").RootElement.Clone();
+            var method = m.GetString()!;
+            object? result;
+            try
+            {
+                var owner = OwnerOf(QuestionRound.Str(p, "token"));
+                if (owner is null || _posts.DescribeProcess(owner) is null)
+                    throw new PqException(new PqError(PqError.BadToken, "Unknown token"));
+                result = method switch
+                {
+                    "hello" => Hello(),
+                    "question.ask" => await AskAsync(conn, owner, p, ct),
+                    "question.wait" or "edit.wait" => await WaitMethodAsync(owner, p, Protocols(method), ct),
+                    "question.withdraw" or "edit.withdraw" => Withdraw(owner, p, Protocols(method)),
+                    "question.list" or "edit.list" => List(owner, Protocols(method)),
+                    "edit.open" => Offer(conn, owner, p),
+                    "edit.request" => await EditAsync(conn, owner, p, ct),
+                    _ => throw new PqException(null),
+                };
+            }
+            catch (PqException ex) when (ex.Error is null)
+            {
+                return id is null ? null : Raw(id, -32601, "Method not found", null);
+            }
+            catch (PqException ex)
+            {
+                return id is null ? null : Error(id, ex.Error!);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return null;
+            }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"program question: {method} failed ({ex.GetType().Name})");
+                return id is null ? null : Raw(id, -32603, "Internal error", null);
+            }
+            return id is null ? null : JsonSerializer.Serialize(new Dictionary<string, object?> { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result }, WireJson);
+        }
+    }
+
+    private static string[] Protocols(string method) =>
+        method.StartsWith("edit.", StringComparison.Ordinal) ? [PostRound.EditKind, PostRound.OfferKind] : [PostRound.QuestionKind];
+
+    private sealed class PqException(PqError? error) : Exception(error?.Message)
+    {
+        internal PqError? Error { get; } = error;
+    }
+
+    private static string Error(JsonElement? id, PqError e)
+    {
+        var data = new Dictionary<string, object?> { ["reason"] = e.Reason };
+        if (e.RetryAfter is { } r) data["retryAfter"] = r;
+        if (e.Hash is { } h) data["hash"] = h;
+        return Raw(id, e.Code, e.Message, data);
+    }
+
+    private static string Raw(JsonElement? id, int code, string message, object? data)
+    {
+        var err = new Dictionary<string, object?> { ["code"] = code, ["message"] = message };
+        if (data is not null) err["data"] = data;
+        return JsonSerializer.Serialize(new Dictionary<string, object?> { ["jsonrpc"] = "2.0", ["id"] = id, ["error"] = err }, WireJson);
+    }
+
+    private static object Hello() => new Dictionary<string, object?>
+    {
+        ["terminal"] = "BeagleTerm " + (typeof(ProgramQuestionService).Assembly.GetName().Version?.ToString(3) ?? "dev"),
+        ["protocols"] = new Dictionary<string, object?>
+        {
+            ["question"] = new Dictionary<string, object?>
+            {
+                ["revision"] = Revision,
+                ["kinds"] = QuestionRound.Kinds,
+                ["limits"] = new Dictionary<string, object?>
+                {
+                    ["messageBytes"] = MaxMessageBytes,
+                    ["questions"] = QuestionRound.MaxQuestions,
+                    ["options"] = QuestionRound.MaxOptions,
+                    ["bodyBytes"] = QuestionRound.MaxBodyBytes,
+                    ["openRounds"] = MaxOpenRounds,
+                    ["closedKept"] = MaxClosedListed,
+                    ["expires"] = MaxExpiresSeconds,
+                    ["answerText"] = QuestionRound.MaxAnswerTextChars,
+                },
+            },
+            ["edit"] = new Dictionary<string, object?>
+            {
+                ["revision"] = Revision,
+                ["views"] = new[] { "file" },
+                ["diffAgainst"] = Array.Empty<string>(),
+                ["limits"] = new Dictionary<string, object?>
+                {
+                    ["editBytes"] = EditFiles.MaxEditBytes,
+                    ["inlineBytes"] = EditFiles.MaxInlineBytes,
+                    ["openRounds"] = MaxOpenRounds,
+                    ["openOffers"] = MaxOpenOffers,
+                },
+            },
+        },
+    };
+
+    // ---- question.ask -----------------------------------------------------------------------------------
+
+    private async Task<object> AskAsync(PqConnection conn, string owner, JsonElement p, CancellationToken ct)
+    {
+        var req = QuestionRound.ParseAsk(p, out var error) ?? throw new PqException(error!);
+        var post = Create(conn, owner, PostRound.QuestionKind, req.Title, req.Body, req.Key, req.Thread, req.App, req.Expires,
+            req.BindProcess, req.Pid, r => r with { Questions = req.Questions });
+        return req.Wait is { } w ? await WaitAsync(post, w.Seconds, ct) : RoundState.Wire(post);
+    }
+
+    /// <summary>
+    /// Makes a round, or (same owner, same protocol, same <c>key</c>, still open) updates it in place keeping its id,
+    /// <c>createdAt</c> and waiters. Limits are checked first, so a refused request changes nothing.
+    /// </summary>
+    private Post Create(PqConnection conn, string owner, string protocol, string title, string? body, string? key, string? thread,
+        string? app, int? expires, bool bindProcess, int? pid, Func<PostRound, PostRound> fill)
+    {
+        ulong? pidStart = null;
+        if (bindProcess && pid is { } watched)
+            pidStart = ProcessStart(watched);
+        var expiresAt = expires is { } secs ? Now.AddSeconds(Math.Min(secs, MaxExpiresSeconds)) : (DateTime?)null;
+        lock (_gate)
+        {
+            var mine = Owned(owner, protocol == PostRound.QuestionKind ? [PostRound.QuestionKind] : [PostRound.EditKind, PostRound.OfferKind]);
+            var replacing = key is null ? null
+                : mine.LastOrDefault(x => x.Round!.Protocol == protocol && x.Round.Key == key && !RoundState.IsClosed(x));
+            if (replacing is null)
+            {
+                var open = mine.Count(x => x.Round!.Protocol == protocol && !RoundState.IsClosed(x));
+                if (open >= (protocol == PostRound.OfferKind ? MaxOpenOffers : MaxOpenRounds))
+                    throw new PqException(new PqError(PqError.RateLimited,
+                        "Too many open rounds: wait for one to close, or withdraw one", RetryAfter: 30));
+                Throttle(owner);
+            }
+            var bind = bindProcess ? PostRound.BindProcess : PostRound.BindConnection;
+            var who = _posts.DescribeProcess(owner);
+            Post stored;
+            if (replacing is not null)
+            {
+                stored = _posts.Store.Update(replacing.Id, old => RoundState.IsClosed(old) ? null : old with
+                {
+                    Title = title,
+                    Body = body,
+                    Thread = thread,
+                    Round = fill(old.Round! with
+                    {
+                        App = app, ExpiresAt = expiresAt, Bind = bind, Pid = bindProcess ? pid : null, PidStart = pidStart,
+                    }),
+                }) ?? throw new PqException(new PqError(PqError.Unavailable, "The round closed while it was being updated"));
+            }
+            else
+            {
+                var (projectKey, projectName) = _posts.ProjectFor(null, who?.LaunchCwd);
+                var round = fill(new PostRound(protocol, NewRoundId(protocol), bind, key, App: app, ExpiresAt: expiresAt,
+                    Pid: bindProcess ? pid : null, PidStart: pidStart));
+                (stored, _) = _posts.Store.Add(new Post("", projectKey, projectName, "action", "info", null, null, title, body, null, [],
+                    new PostFrom(owner, who?.Name, who?.Agent), default, default, null, null, Thread: thread, Cwd: who?.LaunchCwd,
+                    Round: round));
+            }
+            if (bind == PostRound.BindConnection) conn.Bound[stored.Id] = 0;
+            else conn.Bound.TryRemove(stored.Id, out _);
+            return stored;
+        }
+    }
+
+    private void Throttle(string owner)
+    {
+        var q = _asks.GetOrAdd(owner, _ => new Queue<DateTime>());
+        lock (q)
+        {
+            var now = Now;
+            while (q.Count > 0 && now - q.Peek() > TimeSpan.FromMinutes(1)) q.Dequeue();
+            if (q.Count >= MaxAsksPerMinute)
+                throw new PqException(new PqError(PqError.RateLimited, "Asking too often",
+                    RetryAfter: (int)Math.Ceiling((TimeSpan.FromMinutes(1) - (now - q.Peek())).TotalSeconds)));
+            q.Enqueue(now);
+        }
+    }
+
+    /// <summary>A round id: the protocol's prefix and 128 random bits, base64url (≥96 required).</summary>
+    internal static string NewRoundId(string protocol) =>
+        (protocol == PostRound.QuestionKind ? "q_" : "e_")
+        + Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    /// <summary>This owner's rounds of the given protocols, oldest first.</summary>
+    private List<Post> Owned(string owner, string[] protocols) =>
+        _posts.Store.List(filter: x => x.Round is { } r && x.From.ProcessId == owner && protocols.Contains(r.Protocol))
+            .OrderBy(x => x.CreatedAt).ToList();
+
+    private Post Find(string owner, JsonElement p, string[] protocols)
+    {
+        var id = QuestionRound.Str(p, "id");
+        // Another owner's id answers exactly as one that never existed.
+        return (id is null ? null : Owned(owner, protocols).LastOrDefault(x => x.Round!.RoundId == id))
+            ?? throw new PqException(new PqError(PqError.NotFound, "No such round"));
+    }
+
+    // ---- wait / withdraw / list -------------------------------------------------------------------------
+
+    private async Task<object> WaitMethodAsync(string owner, JsonElement p, string[] protocols, CancellationToken ct)
+    {
+        var post = Find(owner, p, protocols);
+        var spec = QuestionRound.ParseWait(p, "timeout", out var err);
+        if (err is not null) throw new PqException(err);
+        return await WaitAsync(post, spec?.Seconds, ct);
+    }
+
+    /// <summary>The round's state when it closes, or when <paramref name="seconds"/> run out (null: until it closes).</summary>
+    private async Task<object> WaitAsync(Post post, int? seconds, CancellationToken ct)
+    {
+        var tcs = new TaskCompletionSource<Post>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var list = _waiters.GetOrAdd(post.Id, _ => []);
+        lock (list) list.Add(tcs);
+        try
+        {
+            // Re-read after registering: a close between the caller's read and here is not missed.
+            var now = _posts.Store.Get(post.Id) ?? post;
+            if (RoundState.IsClosed(now) || seconds == 0) return RoundState.Wire(now);
+            var wait = seconds is { } s ? tcs.Task.WaitAsync(TimeSpan.FromSeconds(s), _time, ct) : tcs.Task.WaitAsync(ct);
+            try { return RoundState.Wire(await wait); }
+            catch (TimeoutException) { return RoundState.Wire(_posts.Store.Get(post.Id) ?? post); }
+        }
+        finally
+        {
+            lock (list) list.Remove(tcs);
+        }
+    }
+
+    private void Wake(Post p)
+    {
+        if (!_waiters.TryGetValue(p.Id, out var list)) return;
+        lock (list) foreach (var w in list.ToArray()) w.TrySetResult(p);
+    }
+
+    private object Withdraw(string owner, JsonElement p, string[] protocols)
+    {
+        var post = Find(owner, p, protocols);
+        var reason = QuestionRound.Str(p, "reason");
+        if (reason is not null && !QuestionRound.IsLine(reason, QuestionRound.MaxTitleChars))
+            throw new PqException(PqError.Bad("reason is one line of at most 200 characters"));
+        if (RoundState.IsClosed(post)) return RoundState.Wire(post);
+        _posts.Store.Update(post.Id, old => RoundState.IsClosed(old) ? null : old with { Round = old.Round! with { WithdrawReason = reason } });
+        _posts.Store.Dismiss([post.Id], null, allow: x => !RoundState.IsClosed(x), reason: "withdrawn");
+        return RoundState.Wire(_posts.Store.Get(post.Id) ?? post);
+    }
+
+    private object List(string owner, string[] protocols)
+    {
+        var mine = Owned(owner, protocols);
+        var open = mine.Where(x => !RoundState.IsClosed(x));
+        var closed = mine.Where(RoundState.IsClosed).TakeLast(MaxClosedListed);
+        return new Dictionary<string, object?> { ["rounds"] = open.Concat(closed).Select(RoundState.Wire).ToArray() };
+    }
+
+    // ---- edit.open / edit.request -----------------------------------------------------------------------
+
+    private object? Offer(PqConnection conn, string owner, JsonElement p)
+    {
+        var path = QuestionRound.Str(p, "path") ?? throw new PqException(PqError.Bad("path is required"));
+        var view = QuestionRound.Str(p, "view") ?? "file";
+        if (view != "file") throw new PqException(PqError.Bad("view: this terminal offers file (hello lists views)"));
+        var (line, column) = Position(p);
+        var common = Common(p, titleRequired: false);
+        var opened = EditFiles.Open(path, read: false, out var err) ?? throw new PqException(err!);
+        var post = Create(conn, owner, PostRound.OfferKind, common.Title ?? Path.GetFileName(opened.ResolvedPath), null, common.Key, null,
+            common.App, null, common.BindProcess, common.Pid,
+            r => r with { Path = opened.ResolvedPath, Line = line, Column = column, View = view });
+        return new Dictionary<string, object?> { ["id"] = post.Round!.RoundId };
+    }
+
+    private async Task<object> EditAsync(PqConnection conn, string owner, JsonElement p, CancellationToken ct)
+    {
+        var path = QuestionRound.Str(p, "path") ?? throw new PqException(PqError.Bad("path is required"));
+        var (line, column) = Position(p);
+        var common = Common(p, titleRequired: true);
+        var body = QuestionRound.Str(p, "body");
+        if (body is not null && Encoding.UTF8.GetByteCount(body) > QuestionRound.MaxBodyBytes)
+            throw new PqException(PqError.Large($"body is at most {QuestionRound.MaxBodyBytes} bytes"));
+        var baseHash = QuestionRound.Str(p, "baseHash");
+        if (baseHash is not null && (baseHash.Length != 64 || !baseHash.All(Uri.IsHexDigit) || baseHash.Any(char.IsUpper)))
+            throw new PqException(PqError.Bad("baseHash is 64 lowercase hex digits (SHA-256)"));
+        var inline = p.TryGetProperty("inline", out var il) && il.ValueKind == JsonValueKind.True;
+        var wait = QuestionRound.ParseWait(p, "wait", out var werr);
+        if (werr is not null) throw new PqException(werr);
+        var opened = EditFiles.Open(path, read: true, out var err) ?? throw new PqException(err!);
+        if (baseHash is not null && baseHash != opened.Hash)
+            throw new PqException(new PqError(PqError.Conflict, "The file is not the one you expected") { Hash = opened.Hash });
+        var post = Create(conn, owner, PostRound.EditKind, common.Title!, body, common.Key, common.Thread, common.App, common.Expires,
+            common.BindProcess, common.Pid,
+            r => r with { Path = opened.ResolvedPath, Line = line, Column = column, Inline = inline, BaseHash = opened.Hash });
+        return wait is { } w ? await WaitAsync(post, w.Seconds, ct) : RoundState.Wire(post);
+    }
+
+    private static (int? Line, int? Column) Position(JsonElement p)
+    {
+        int? Get(string name)
+        {
+            if (!QuestionRound.Has(p, name)) return null;
+            if (!QuestionRound.TryInt(p, name, out var n) || n < 1) throw new PqException(PqError.Bad($"{name} is an integer ≥ 1"));
+            return n;
+        }
+        return (Get("line"), Get("column"));
+    }
+
+    private sealed record CommonKeys(string? Title, string? App, string? Key, string? Thread, int? Expires, bool BindProcess, int? Pid);
+
+    /// <summary>The keys edit requests share with questions, by the question rules (<see cref="QuestionRound.ParseAsk"/>'s).</summary>
+    private static CommonKeys Common(JsonElement p, bool titleRequired)
+    {
+        // Validate through the question parser with a stand-in question, so the rules live once.
+        var probe = new Dictionary<string, object?>();
+        foreach (var name in new[] { "title", "app", "key", "thread", "expires", "bind", "pid" })
+            if (p.TryGetProperty(name, out var v)) probe[name] = v;
+        if (!probe.ContainsKey("title"))
+        {
+            if (titleRequired) throw new PqException(PqError.Bad("title is required: say what the user is being asked to write"));
+            probe["title"] = "x";
+        }
+        probe["questions"] = new[] { new Dictionary<string, object?> { ["id"] = "x", ["kind"] = "text" } };
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(probe));
+        var req = QuestionRound.ParseAsk(doc.RootElement, out var err) ?? throw new PqException(err!);
+        return new CommonKeys(p.TryGetProperty("title", out _) ? req.Title : null, req.App, req.Key, req.Thread, req.Expires, req.BindProcess, req.Pid);
+    }
+
+    // ---- the window's answer ----------------------------------------------------------------------------
+
+    /// <summary>
+    /// <c>post.answer</c> on a round's post: <c>answers</c> (<c>{questionId: {choices, text}}</c>) for a question,
+    /// <c>edit: {outcome}</c> for an edit round or an offer. Validated whole, recorded once, then reported.
+    /// </summary>
+    private (Post?, string?, string?) AnswerFromWindow(Post post, JsonRpcRequest request)
+    {
+        var round = post.Round!;
+        if (RoundState.IsClosed(post)) return (null, "This round has closed", "answered");
+        if (round.Protocol == PostRound.QuestionKind)
+        {
+            if (request.GetParam("answers") is not { ValueKind: JsonValueKind.Object } raw)
+                return (null, "answers is {questionId: {choices, text}}", null);
+            var given = new Dictionary<string, QuestionAnswer>(StringComparer.Ordinal);
+            foreach (var q in raw.EnumerateObject())
+            {
+                if (q.Value.ValueKind != JsonValueKind.Object) return (null, "Each answer is {choices, text}", null);
+                var choices = new List<string>();
+                if (q.Value.TryGetProperty("choices", out var c) && c.ValueKind != JsonValueKind.Null)
+                {
+                    if (c.ValueKind != JsonValueKind.Array || c.GetArrayLength() > QuestionRound.MaxOptions) return (null, "choices is a list of option ids", null);
+                    foreach (var el in c.EnumerateArray())
+                    {
+                        if (el.ValueKind != JsonValueKind.String) return (null, "choices is a list of option ids", null);
+                        choices.Add(el.GetString()!);
+                    }
+                }
+                string? text = null;
+                if (q.Value.TryGetProperty("text", out var t) && t.ValueKind != JsonValueKind.Null)
+                {
+                    if (t.ValueKind != JsonValueKind.String) return (null, "text is a string", null);
+                    text = t.GetString();
+                }
+                given[q.Name] = new QuestionAnswer(choices, text);
+            }
+            var clean = QuestionRound.CheckAnswer(round.Questions ?? [], given, out var error);
+            if (clean is null) return (null, error, null);
+            var wire = clean.ToDictionary(kv => kv.Key, kv => new Dictionary<string, object?> { ["choices"] = kv.Value.Choices, ["text"] = kv.Value.Text });
+            var values = JsonSerializer.SerializeToElement(wire);
+            var recorded = _posts.Store.RecordAnswer(post.Id, new PostAnswer("answer", [], null, values, "protocol", Now));
+            return recorded is null ? (null, "This has already been answered", "answered") : (recorded, null, null);
+        }
+
+        if (request.GetParam("edit") is not { ValueKind: JsonValueKind.Object } edit
+            || !edit.TryGetProperty("outcome", out var o) || o.ValueKind != JsonValueKind.String)
+            return (null, "edit is {outcome}", null);
+        var outcome = o.GetString();
+        var result = new Dictionary<string, object?> { ["outcome"] = outcome };
+        if (round.Protocol == PostRound.OfferKind)
+        {
+            if (outcome != RoundState.Opened) return (null, "An offer is opened or dismissed", null);
+        }
+        else if (outcome == RoundState.Saved || outcome == RoundState.Conflict)
+        {
+            // What the program hears is what is on disk now, read through the same checked open — never the
+            // window's word for it.
+            var now = EditFiles.Open(round.Path!, read: true, out var err);
+            if (now is null) return (null, err?.Message ?? "The file cannot be read", "unreadable");
+            result["hash"] = now.Hash;
+            if (outcome == RoundState.Saved)
+            {
+                result["bytes"] = now.Bytes!.Length;
+                if (round.Inline)
+                {
+                    if (now.Bytes.Length <= EditFiles.MaxInlineBytes) result["content"] = Encoding.UTF8.GetString(now.Bytes);
+                    else result["inlineOmitted"] = true;
+                }
+            }
+        }
+        else if (outcome != RoundState.Cancelled)
+            return (null, "outcome is saved, cancelled or conflict", null);
+        var recordedEdit = _posts.Store.RecordAnswer(post.Id, new PostAnswer(outcome, [], null, JsonSerializer.SerializeToElement(result), "protocol", Now));
+        return recordedEdit is null ? (null, "This has already been answered", "answered") : (recordedEdit, null, null);
+    }
+
+    // ---- lifetime ---------------------------------------------------------------------------------------
+
+    /// <summary>The connection ended: its connection-bound rounds that are still open close <c>owner-gone</c>.</summary>
+    internal void ConnectionClosed(PqConnection conn)
+    {
+        var ids = conn.Bound.Keys.ToArray();
+        conn.Bound.Clear();
+        var open = ids.Where(id => _posts.Store.Get(id) is { } x && !RoundState.IsClosed(x) && x.Round!.Bind == PostRound.BindConnection).ToArray();
+        if (open.Length > 0) _posts.Store.Resolve(open, InboxRule.PosterGoneReason);
+    }
+
+    /// <summary>
+    /// At start: a round whose connection or owner did not survive the daemon is closed <c>owner-gone</c> — nothing
+    /// could still hear its answer.
+    /// </summary>
+    private void CloseOrphans()
+    {
+        var gone = _posts.Store.List(filter: x => x.Round is not null && !RoundState.IsClosed(x)
+                && (x.Round.Bind == PostRound.BindConnection || x.From.ProcessId is not { } o || _posts.DescribeProcess(o) is null))
+            .Select(x => x.Id).ToArray();
+        if (gone.Length > 0) _posts.Store.Resolve(gone, InboxRule.PosterGoneReason);
+    }
+
+    /// <summary>Once a second: expiry, and process-bound rounds whose process ended (or whose pid was reused).</summary>
+    internal void Sweep()
+    {
+        try
+        {
+            var now = Now;
+            var open = _posts.Store.List(filter: x => x.Round is not null && !RoundState.IsClosed(x));
+            var expired = open.Where(x => x.Round!.ExpiresAt is { } e && e <= now).Select(x => x.Id).ToArray();
+            if (expired.Length > 0) _posts.Store.Resolve(expired, PostRound.ExpiredReason);
+            var gone = open.Where(x => !expired.Contains(x.Id) && x.Round!.Bind == PostRound.BindProcess && x.Round.Pid is { } pid
+                    && ProcessStart(pid) is var start && (start is null || (x.Round.PidStart is { } was && start != was)))
+                .Select(x => x.Id).ToArray();
+            if (gone.Length > 0) _posts.Store.Resolve(gone, InboxRule.PosterGoneReason);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"program question: sweep failed ({ex.GetType().Name})");
+        }
+    }
+
+    /// <summary>
+    /// A process's start time: Linux <c>/proc/&lt;pid&gt;/stat</c> field 22 (what OSC 7577's owner check reads), elsewhere
+    /// the runtime's. Null when there is no such process. A host that cannot tell keeps the round (spec, Binding).
+    /// </summary>
+    internal static ulong? OsProcessStart(int pid)
+    {
+        if (pid <= 0) return null;
+        try
+        {
+            if (OperatingSystem.IsLinux())
+            {
+                var stat = File.ReadAllText($"/proc/{pid}/stat");
+                var fields = stat[(stat.LastIndexOf(')') + 2)..].Split(' ');
+                return ulong.Parse(fields[19], CultureInfo.InvariantCulture);
+            }
+            using var proc = Process.GetProcessById(pid);
+            return (ulong)proc.StartTime.ToUniversalTime().Ticks;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+}

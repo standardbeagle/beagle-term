@@ -96,7 +96,26 @@ internal sealed partial class PostRpcHandler
                 return;
             }
 
-            if (post.Surface is { } surface)
+            if (post.Round is not null)
+            {
+                via = "protocol";
+                if (AnswerRound is null)
+                {
+                    await RefuseAsync(client, request, "This does not take an answer", new { reason = "not-a-question" }, ct);
+                    return;
+                }
+                var (recorded, error, reason) = AnswerRound(post, request);
+                if (recorded is null)
+                {
+                    if (reason is null) await BadAsync(client, request, error ?? "That answer does not fit the question", ct);
+                    else await RefuseAsync(client, request, error ?? "Not answered", new { reason }, ct);
+                    return;
+                }
+                answered = recorded;
+                try { Delivery.Answered?.Invoke(poster); }
+                catch (Exception ex) { ServerLog.Log($"post.answer: answered observer failed ({ex.GetType().Name})"); }
+            }
+            else if (post.Surface is { } surface)
             {
                 via = "event";
                 if (actionId is null || !AnswerDelivery.IsSurfaceEvent(surface, actionId))
