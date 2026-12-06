@@ -7,6 +7,16 @@
  * `sm:shutdown-proceeding`) and passes the user's three choices back — Replace now (the daemon proceeds), Replace when
  * all idle (it waits for every terminal to be idle or waiting on you, or the deadline), Cancel. It raises no attention
  * per terminal: one alert for the host, shown by `ShutdownAlertBar`.
+ *
+ * **An alert is the live state of ONE daemon's plan, and goes when that plan ends — whichever way it ends.** A plan lives
+ * only in its daemon's memory (`ShutdownPlanner`; nothing persists it), so any proof that a different daemon now answers
+ * for the host is proof the plan is over: `connection:daemonRestarted`, `sm:retired` (a manager gone with its replaced
+ * daemon), an `sm:connected` stamped with another instance, and above all the daemon's own `shutdown:status` asked on
+ * every connect — "no plan" from the daemon that answers for the host ends an alert that was there before the question.
+ * Frames are applied monotonically per plan: a plan seen proceeding never goes back to pending, and a plan that ended is
+ * never revived by a late frame. Before this, a replace that found every terminal idle sent pending and proceeding 5ms
+ * apart, they could arrive either way round, the daemon was then replaced and said nothing more — and the alert sat at
+ * "will be replaced now" with its three buttons for as long as the window lived.
  */
 import { flushSync } from 'svelte';
 import { on } from './messages';
@@ -24,10 +34,15 @@ export interface HostShutdown extends ShutdownPlan {
   busy: ShutdownChoice | null;
   /** The last choice's failure, in words. */
   error: string | null;
+  /** When the window last heard about this plan, in the store's own order (`learn` compares against it). */
+  seq: number;
 }
 
 /** A proceeding plan is forgotten after this: the stop either took the host down or did not. */
 export const PROCEEDING_SHOWN_MS = 30_000;
+
+/** Ended plan ids remembered, so a late frame of one cannot bring it back. Ids are per plan; old ones age out. */
+export const MAX_ENDED_PLANS = 64;
 
 type Stamped = { sessionId?: string; sessionManagerId?: string };
 
@@ -39,6 +54,23 @@ function createShutdownAlertStore() {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   // Which host a session manager is on, learned from its own `sm:connected` (the model may not be stored yet).
   const hostOfManager = new Map<string, string>();
+  // Managers retired with a replaced daemon: never addressed again (the backend refuses them anyway).
+  const retired = new Set<string>();
+  // Plans that are over (cancelled, proceeded and forgotten, or found gone), and plans seen proceeding: a frame that
+  // arrives after either is not news. Bounded; insertion order is age.
+  const ended = new Set<string>();
+  const proceeded = new Set<string>();
+  let seq = 0;
+
+  function remember(set: Set<string>, id: string) {
+    set.delete(id);
+    set.add(id);
+    while (set.size > MAX_ENDED_PLANS) {
+      const oldest = set.values().next().value;
+      if (oldest === undefined) break;
+      set.delete(oldest);
+    }
+  }
 
   function stamp(p: Stamped): { hostKey: string; sessionId: string } | null {
     const sessionId = p.sessionId ?? p.sessionManagerId;
@@ -48,6 +80,14 @@ function createShutdownAlertStore() {
     // A manager nothing has placed on a host cannot be shown as a host's alert.
     const model = sessionManagerStore.getSessionManager(sessionId);
     return model ? { hostKey: hostOf(model.connectionKey), sessionId } : null;
+  }
+
+  /** A live manager on the host to address its daemon through: the alert's own unless it was retired. */
+  function addressFor(alert: HostShutdown): string | null {
+    if (!retired.has(alert.sessionId)) return alert.sessionId;
+    let latest: string | null = null;
+    for (const [id, host] of hostOfManager) if (host === alert.hostKey && !retired.has(id)) latest = id;
+    return latest;
   }
 
   function set(hostKey: string, next: HostShutdown | null) {
@@ -60,60 +100,117 @@ function createShutdownAlertStore() {
     if (next?.state === 'proceeding') {
       timers.set(hostKey, setTimeout(() => {
         timers.delete(hostKey);
-        if (byHost[hostKey]?.id === next.id) { set(hostKey, null); flushSync(); }
+        if (byHost[hostKey]?.id === next.id) { end(hostKey); flushSync(); }
       }, PROCEEDING_SHOWN_MS));
     }
   }
 
-  function pending(p: Stamped & Record<string, unknown>) {
+  /** The host's plan is over: the alert goes, and its id is not shown again. */
+  function end(hostKey: string) {
+    const prior = byHost[hostKey];
+    if (!prior) return;
+    remember(ended, prior.id);
+    set(hostKey, null);
+  }
+
+  function pending(p: Stamped & Record<string, unknown>, fallbackInstance: string | null = null) {
     const where = stamp(p);
-    const plan = parseShutdownPlan(p, Date.now());
-    if (!where || !plan) return;
+    const parsed = parseShutdownPlan(p, Date.now());
+    if (!where || !parsed || ended.has(parsed.id)) return;
+    const plan = { ...parsed, instanceId: parsed.instanceId ?? fallbackInstance };
     const prior = byHost[where.hostKey];
+    const same = prior?.id === plan.id;
+    // Monotonic: a plan already seen proceeding stays proceeding (a pending frame that lost the race is old news).
+    const state = (same && prior.state === 'proceeding') || proceeded.has(plan.id) ? 'proceeding' : plan.state;
+    // Keep the proceeding timer running from when it began, not from each late frame.
+    if (same && prior.state === 'proceeding' && state === 'proceeding') return;
     set(where.hostKey, {
       ...plan,
       ...where,
-      busy: prior?.id === plan.id ? prior.busy : null,
-      error: null
+      state,
+      busy: same ? prior.busy : null,
+      error: null,
+      seq: ++seq
     });
     flushSync();
   }
 
-  function ended(p: Stamped & { id?: string }) {
+  function cancelled(p: Stamped & { id?: string }) {
+    if (typeof p.id === 'string') remember(ended, p.id);
     const where = stamp(p);
     if (!where) return;
     const prior = byHost[where.hostKey];
     if (!prior || (typeof p.id === 'string' && prior.id !== p.id)) return;
-    set(where.hostKey, null);
+    end(where.hostKey);
     flushSync();
   }
 
   function proceeding(p: Stamped & { id?: string }) {
+    // Remembered even with nothing shown: the pending frame it raced may still be on its way.
+    if (typeof p.id === 'string') remember(proceeded, p.id);
     const where = stamp(p);
     if (!where) return;
     const prior = byHost[where.hostKey];
     if (!prior || (typeof p.id === 'string' && prior.id !== p.id)) return;
-    set(where.hostKey, { ...prior, state: 'proceeding', busy: null, error: null });
+    if (prior.state === 'proceeding') return;
+    set(where.hostKey, { ...prior, state: 'proceeding', busy: null, error: null, seq: ++seq });
     flushSync();
   }
 
-  /** A window that connects while a plan is already pending (started elsewhere, or before a reload) still shows it. */
+  /**
+   * Another daemon answers for the host: whatever plan the alert shows is gone with the one that held it. An alert
+   * already stamped with the daemon that answers now is kept (that daemon's own plan).
+   */
+  function daemonIs(hostKey: string, instanceId: string | null | undefined) {
+    const alert = byHost[hostKey];
+    if (!alert || !instanceId || alert.instanceId === instanceId) return;
+    end(hostKey);
+    flushSync();
+  }
+
+  /**
+   * Asks the host's daemon for its plan on every connect. It answers for the host as it is now, so it both shows a plan
+   * the window missed (started elsewhere, or before a reload) and ENDS one the window still shows that is gone: "no
+   * plan" from the daemon ends an alert the window held before it asked.
+   */
   async function learn(sessionId: string) {
-    const outcome = await tryRequest<{ plan?: unknown }>('shutdown:status', { sessionId });
-    // A daemon that predates shutdown plans refuses the method: it simply has none.
-    if (!outcome.ok || !outcome.value?.plan) return;
-    pending({ ...(outcome.value.plan as Record<string, unknown>), sessionId });
+    const host = hostOfManager.get(sessionId);
+    const asked = seq;
+    const outcome = await tryRequest<{ plan?: unknown; instanceId?: string }>('shutdown:status', { sessionId });
+    // A daemon that predates shutdown plans refuses the method: it has none, and proves nothing about another daemon's.
+    if (!outcome.ok) return;
+    const instance = typeof outcome.value?.instanceId === 'string' ? outcome.value.instanceId : null;
+    if (outcome.value?.plan) {
+      pending({ ...(outcome.value.plan as Record<string, unknown>), sessionId }, instance);
+      // The daemon's plan replaced whatever the alert held for this host, or it is the same plan.
+      return;
+    }
+    if (!host) return;
+    const alert = byHost[host];
+    if (!alert) return;
+    const otherDaemon = !!instance && !!alert.instanceId && alert.instanceId !== instance;
+    if (otherDaemon || alert.seq <= asked) {
+      end(host);
+      flushSync();
+    }
   }
 
   async function choose(hostKey: string, choice: ShutdownChoice): Promise<void> {
     const alert = byHost[hostKey];
     if (!alert || alert.busy) return;
+    const sessionId = addressFor(alert);
+    if (!sessionId) {
+      // Nothing on the host is left to ask: the daemon that held the plan is gone with every manager on it.
+      end(hostKey);
+      flushSync();
+      return;
+    }
     set(hostKey, { ...alert, busy: choice, error: null });
     flushSync();
     const outcome = choice === 'cancel'
-      ? await tryRequest('shutdown:cancel', { sessionId: alert.sessionId, id: alert.id })
+      ? await tryRequest('shutdown:cancel', { sessionId, id: alert.id })
       : await tryRequest('shutdown:announce', {
-          sessionId: alert.sessionId,
+          sessionId,
           action: alert.action,
           reason: alert.reason,
           // "When idle" has no deadline: the daemon waits for no terminal to be working or waiting for input.
@@ -123,6 +220,18 @@ function createShutdownAlertStore() {
     if (!now || now.id !== alert.id) return;
     // The daemon's `sm:shutdown-*` frames carry the new state; this only reports a refusal.
     set(hostKey, { ...now, busy: null, error: outcome.ok ? null : outcome.error.message });
+    flushSync();
+  }
+
+  /** The page no longer holds this manager. A host left with none is not one this window can show a plan for. */
+  function forgetManager(sessionManagerId: string) {
+    const host = hostOfManager.get(sessionManagerId);
+    hostOfManager.delete(sessionManagerId);
+    if (!host || !byHost[host]) return;
+    for (const [id, h] of hostOfManager) if (h === host && !retired.has(id)) return;
+    const others = typeof sessionManagerStore.managersOn === 'function' ? sessionManagerStore.managersOn(host) : [];
+    if (others.some((m) => m.id !== sessionManagerId && !retired.has(m.id))) return;
+    end(host);
     flushSync();
   }
 
@@ -139,15 +248,41 @@ function createShutdownAlertStore() {
     start() {
       if (unsubs.length) return;
       unsubs.push(
-        on<Stamped & Record<string, unknown>>('sm:shutdown-pending', pending),
-        on<Stamped & { id?: string }>('sm:shutdown-cancelled', ended),
+        on<Stamped & Record<string, unknown>>('sm:shutdown-pending', (p) => pending(p)),
+        on<Stamped & { id?: string }>('sm:shutdown-cancelled', cancelled),
         on<Stamped & { id?: string }>('sm:shutdown-proceeding', proceeding),
         // The daemon is gone: whatever it was waiting on is over.
-        on<Stamped>('sm:daemon-stopped', (p) => ended(p)),
-        on<{ sessionManagerId?: string; connectionKey?: string | null }>('sm:connected', (p) => {
+        on<Stamped>('sm:daemon-stopped', (p) => {
+          const where = stamp(p);
+          if (where && byHost[where.hostKey]) { end(where.hostKey); flushSync(); }
+        }),
+        on<{ sessionManagerId?: string; connectionKey?: string | null; daemonInstanceId?: string }>('sm:connected', (p) => {
           if (!p.sessionManagerId) return;
-          hostOfManager.set(p.sessionManagerId, hostOf(p.connectionKey));
+          const host = hostOf(p.connectionKey);
+          hostOfManager.set(p.sessionManagerId, host);
+          retired.delete(p.sessionManagerId);
+          daemonIs(host, p.daemonInstanceId);
           void learn(p.sessionManagerId);
+        }),
+        // The host came back on a different daemon (a reconnect after the installer, a crash, a replace).
+        on<{ connectionKey?: string; daemonInstanceId?: string }>('connection:daemonRestarted', (p) => {
+          if (p.connectionKey) daemonIs(hostOf(p.connectionKey), p.daemonInstanceId);
+        }),
+        // A manager died with its replaced daemon: a plan that daemon held died with it.
+        on<{ sessionManagerId?: string; connectionKey?: string | null; previousDaemonInstanceId?: string }>('sm:retired', (p) => {
+          if (!p.sessionManagerId) return;
+          retired.add(p.sessionManagerId);
+          const host = hostOfManager.get(p.sessionManagerId) ?? (p.connectionKey ? hostOf(p.connectionKey) : null);
+          hostOfManager.delete(p.sessionManagerId);
+          const alert = host ? byHost[host] : undefined;
+          if (!host || !alert) return;
+          const fromThatDaemon = alert.instanceId
+            ? alert.instanceId === p.previousDaemonInstanceId
+            : alert.sessionId === p.sessionManagerId;
+          if (fromThatDaemon) { end(host); flushSync(); }
+        }),
+        on<{ sessionManagerId?: string }>('sm:disconnected', (p) => {
+          if (p?.sessionManagerId) forgetManager(p.sessionManagerId);
         })
       );
     },
@@ -158,6 +293,10 @@ function createShutdownAlertStore() {
     reset() {
       byHost = {};
       hostOfManager.clear();
+      retired.clear();
+      ended.clear();
+      proceeded.clear();
+      seq = 0;
       for (const t of timers.values()) clearTimeout(t);
       timers.clear();
     }

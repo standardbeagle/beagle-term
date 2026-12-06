@@ -39,6 +39,11 @@ function createReplaceFlowStore() {
     if (flow.phase === 'drain' && !connectionStore.replacements.has(flow.connectionKey)) {
       connectionStore.noteReplaceChosen(flow.connectionKey, 'idle');
     }
+    // The flow ended without this page's replace going in flight (continued on a daemon that came up some other way,
+    // cancelled, failed): the window's "will be replaced once its terminals are idle" ends with it.
+    if (flow.phase === 'continue' || flow.phase === 'cancelled' || flow.phase === 'failed') {
+      connectionStore.endWaitingReplace(flow.connectionKey);
+    }
     if (flow.phase === 'replace' && prior?.phase !== 'replace') {
       // What the replace stops is expected: it continues (restarts in place) instead of being toasted.
       interruptions.expectReplacement([flow.connectionKey]);

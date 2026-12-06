@@ -17,7 +17,8 @@ const h = vi.hoisted(() => ({
   ask: vi.fn(),
   cancel: vi.fn(),
   dismissOlder: vi.fn(),
-  dismissFailure: vi.fn()
+  dismissFailure: vi.fn(),
+  alerts: new Map<string, Record<string, unknown>>()
 }));
 
 vi.mock('$lib/stores/connection.svelte', () => ({
@@ -33,7 +34,7 @@ vi.mock('$lib/stores/connection.svelte', () => ({
   describeOlderServer: (key: string) => `${key} is running an older session server`
 }));
 vi.mock('$lib/utils/host-name', () => ({ hostLabelOf: (k: string) => k }));
-vi.mock('$lib/stores/shutdown-alerts.svelte', () => ({ shutdownAlerts: { get: () => undefined } }));
+vi.mock('$lib/stores/shutdown-alerts.svelte', () => ({ shutdownAlerts: { get: (k: string) => h.alerts.get(k) } }));
 vi.mock('$lib/stores/replace-choice.svelte', () => ({
   replaceChoice: { checking: false, ask: (...a: unknown[]) => h.ask(...a) }
 }));
@@ -61,6 +62,7 @@ afterEach(() => {
   h.replaceAll.mockClear();
   h.ask.mockClear();
   h.cancel.mockClear();
+  h.alerts.clear();
 });
 
 describe('ReplaceServersBar', () => {
@@ -110,5 +112,27 @@ describe('ReplaceServersBar', () => {
     expect(row.textContent).toContain('no room');
     row.querySelector('button')!.click();
     expect(h.ask).toHaveBeenCalledWith(['b']);
+  });
+
+  // One owner per host: while its daemon holds a replace plan, the shutdown alert is the host's banner.
+  it('says nothing about a host whose daemon holds a replace plan — not its offer, not its waiting line', () => {
+    h.older.set('build3', { reason: 'unanswered' });
+    h.replacements.set('build3', { key: 'build3', phase: 'waiting', seenDown: false, startedAt: 0 });
+    h.alerts.set('build3', { action: 'replace', state: 'pending', untilIdle: true });
+    const el = render();
+    expect(el.querySelector('[data-testid="replace-servers-bar"]')).toBeNull();
+  });
+
+  it('speaks for the host again once its plan has ended', () => {
+    h.replacements.set('build3', { key: 'build3', phase: 'waiting', seenDown: false, startedAt: 0 });
+    const el = render();
+    expect(el.textContent).toContain('build3 will be replaced once its terminals are idle');
+  });
+
+  it('still shows a failed replace beside a plan, with its own Retry', () => {
+    h.replacements.set('b', { key: 'b', phase: 'failed', error: 'no room', seenDown: true, startedAt: 0 });
+    h.alerts.set('b', { action: 'replace', state: 'proceeding' });
+    const el = render();
+    expect(el.querySelector('[data-testid="replace-servers-failed"]')).not.toBeNull();
   });
 });

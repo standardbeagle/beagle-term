@@ -1,11 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
+  alertPhase,
   alertSummary,
   busyPhrase,
   formatCountdown,
   labelsFor,
   parseShutdownPlan,
   remainingSeconds,
+  shownReason,
   terminalGroups,
   terminalLine
 } from './shutdown-alert';
@@ -93,7 +95,7 @@ describe('words', () => {
     expect(plan.untilIdle).toBe(true);
     expect(plan.terminals[0].cwd).toBeNull();
     expect(alertSummary(plan, 'hub', 0)).toBe('Drain: the session server on hub will be replaced when its terminals are idle - waiting on 1 working, 1 waiting for you. New terminals wait; running ones continue');
-    expect(alertSummary({ ...plan, working: 0, needsInput: 0 }, 'hub', 0)).toContain('every terminal is idle');
+    expect(alertSummary({ ...plan, working: 0, needsInput: 0 }, 'hub', 0)).toBe('Replacing the session server on hub now - every terminal is idle');
   });
 
   it('says who is still working and how long is left', () => {
@@ -101,5 +103,34 @@ describe('words', () => {
     expect(alertSummary(plan, 'devbox', 0)).toBe('The session server on devbox will be replaced in 0:24 - 1 still working');
     expect(alertSummary({ ...plan, whenIdle: true, working: 0 }, 'devbox', 0)).toContain('when every terminal is idle, or in 0:24 - nothing is working');
     expect(alertSummary({ ...plan, state: 'proceeding' }, 'devbox', 0)).toBe('Replacing the session server on devbox now');
+  });
+});
+
+describe('the phase decides the words and the buttons together', () => {
+  const base = { state: 'pending' as const, untilIdle: false, working: 1, needsInput: 0 };
+
+  it('offers the choices while the daemon waits', () => {
+    expect(alertPhase(base)).toBe('choose');
+    expect(alertPhase({ ...base, untilIdle: true })).toBe('choose');
+    expect(alertPhase({ ...base, untilIdle: true, working: 0, needsInput: 1 })).toBe('choose');
+  });
+
+  it('shows progress, with nothing to choose, once the wait is over', () => {
+    expect(alertPhase({ ...base, state: 'proceeding' })).toBe('going');
+    // Until-idle with nothing busy proceeds on the daemon's next tick: "will be replaced now" beside Replace now and
+    // Keep older server offered a choice already made.
+    expect(alertPhase({ ...base, untilIdle: true, working: 0, needsInput: 0 })).toBe('going');
+  });
+
+  it('does not repeat the default replace reason the summary already says', () => {
+    expect(shownReason({ action: 'replace', reason: 'replaced by a newer build' })).toBeNull();
+    expect(shownReason({ action: 'replace', reason: '' })).toBeNull();
+    expect(shownReason({ action: 'replace', reason: 'moving to the new disk' })).toBe('moving to the new disk');
+    expect(shownReason({ action: 'stop', reason: 'replaced by a newer build' })).toBe('replaced by a newer build');
+  });
+
+  it('carries the instance that holds the plan', () => {
+    expect(parseShutdownPlan({ id: 'sd-1', instanceId: 'd1' }, 0)!.instanceId).toBe('d1');
+    expect(parseShutdownPlan({ id: 'sd-1' }, 0)!.instanceId).toBeNull();
   });
 });

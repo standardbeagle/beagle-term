@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App.Handlers;
@@ -338,10 +339,17 @@ internal sealed class DaemonInstanceLedger
 {
     private readonly ConcurrentDictionary<string, string> _byConnectionKey = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The replace flows told which daemon answers for a host (<see cref="ReplaceFlows.DaemonSeen"/>): every place that learns
+    /// it notes it here, so a flow whose daemon was replaced — by the flow or by anything else — ends on the same fact.
+    /// </summary>
+    public ReplaceFlows Flows { get; init; } = ReplaceFlows.Default;
+
     public void Note(string? connectionKey, string? daemonInstanceId)
     {
         if (string.IsNullOrEmpty(connectionKey) || string.IsNullOrEmpty(daemonInstanceId)) return;
         _byConnectionKey[connectionKey] = daemonInstanceId;
+        Flows.DaemonSeen(connectionKey, daemonInstanceId);
     }
 
     public string? For(string? connectionKey)
