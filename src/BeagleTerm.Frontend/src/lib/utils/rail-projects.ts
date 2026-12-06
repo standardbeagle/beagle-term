@@ -5,8 +5,11 @@
  *
  * - Key (§6.3): normalised `originUrl`, else host + `mainRoot`. One repository on two hosts is ONE
  *   project; it gets a checkout level only when it has more than one checkout.
- * - A folder that is in no repository (`state: 'none'`) is its own project, keyed host + path and
- *   single-system: it never merges across hosts (§6.4). It replaced the "No repository" bucket.
+ * - A terminal in no project is not a project (§6.6): one the daemon said is in no repository
+ *   (`state: 'none'`) goes to `other` — ONE section at the bottom of the lens, folded by
+ *   default. Only a PINNED folder is a project (keyed host + path, single-system, §6.4); an unpinned
+ *   folder the registry recorded is not listed under Recent either. This reverses v11's "every folder
+ *   is its own project", which filled the lens with a row per shell in `~` and `/tmp`.
  * - No identity yet (or a read that failed) is "Unknown repository" — never a guess. Grouped by
  *   host + path. The store asks the host for every path it can (`project.identify`), so this holds
  *   only what is in flight or could not be read.
@@ -14,10 +17,14 @@
  *   the open project (pinned if the registry says so); a pinned one with nothing open is an empty
  *   pinned project; the rest are Recent, most recently active first.
  * - Order: pinned, then alphabetical. Never by attention (the Inbox is for that).
+ * - Runs (§6.6): each build/test/lint/CI run the window knows of is attributed to a project here, by
+ *   the key its path resolved to, else (a fleet run, which names only its repository) by a project
+ *   name only one project has; `selectRunLines` decides which of a project's runs are shown.
  */
 import type { RailNode } from './rail-nodes';
 import type { RepoIdentity } from '$lib/types';
 import type { RegistryProject } from '$lib/stores/project-registry.svelte';
+import { selectRunLines, type RunLine } from './project-runs';
 
 /** One node with where it is bound (§6.2): a shell by its current identity, the rest by launch. */
 export interface ProjectMember {
@@ -70,6 +77,10 @@ export interface ProjectGroup {
   checkouts: CheckoutGroup[];
   /** Each host's registry entry for it, when its daemon has recorded it. */
   registry: RegistryProject[];
+  /** Its builds, tests, lints and CI runs to show, already bounded (`selectRunLines`). */
+  runs: RunLine[];
+  /** How many more runs `selectRunLines` held back. */
+  moreRuns: number;
 }
 
 /** A project in some host's registry with nothing open in it now. */
@@ -97,6 +108,8 @@ export interface ProjectsView {
   projects: ProjectGroup[];
   unknown: FolderGroup[];
   recent: RecentProject[];
+  /** Terminals in no project (a folder in no repository, or no path): the folded "Other terminals". */
+  other: ProjectMember[];
 }
 
 /** A project's grouping key (§6.3). Null when the identity is not a repository. */
@@ -153,11 +166,16 @@ const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensiti
 export function buildProjects(
   members: readonly ProjectMember[],
   pins: readonly ProjectPin[] = [],
-  registry: readonly RegistryProject[] = []
+  registry: readonly RegistryProject[] = [],
+  runs: readonly RunLine[] = [],
+  now = Date.now()
 ): ProjectsView {
   const projects = new Map<string, ProjectGroup>();
   const checkouts = new Map<string, CheckoutGroup>();
   const unknown = new Map<string, FolderGroup>();
+  const other: ProjectMember[] = [];
+  // A folder is a project only when it is pinned: by this window, or by its host's registry.
+  const pinnedKeys = new Set([...pins.map((p) => p.projectKey), ...registry.filter((e) => e.pinned).map((e) => e.key)]);
 
   const folder = (into: Map<string, FolderGroup>, m: ProjectMember) => {
     const key = `${m.hostKey ?? 'local'}|${m.path ?? ''}`;
@@ -177,15 +195,16 @@ export function buildProjects(
       continue;
     }
     if (repo.state === 'none' || !key) {
-      if (!m.path) {
-        folder(unknown, m);
+      const fKey = m.path ? folderKeyOf(m.hostKey, m.path) : null;
+      if (!m.path || !fKey || !pinnedKeys.has(fKey)) {
+        // A raw terminal: in no repository and no pinned folder (§6.6).
+        other.push(m);
         continue;
       }
-      // A folder in no repository is its own project on its own host (§6.4).
-      const fKey = folderKeyOf(m.hostKey, m.path);
+      // A pinned folder in no repository is a project on its own host (§6.4).
       let fp = projects.get(fKey);
       if (!fp) {
-        fp = { key: fKey, kind: 'folder', name: basename(m.path) || m.path, pinned: false, checkouts: [], registry: [] };
+        fp = { key: fKey, kind: 'folder', name: basename(m.path) || m.path, pinned: false, checkouts: [], registry: [], runs: [], moreRuns: 0 };
         projects.set(fKey, fp);
       }
       const fcKey = `${fKey}#`;
@@ -200,7 +219,7 @@ export function buildProjects(
     }
     let p = projects.get(key);
     if (!p) {
-      p = { key, kind: 'git', name: projectNameOf(repo), originUrl: repo.originUrl, pinned: false, checkouts: [], registry: [] };
+      p = { key, kind: 'git', name: projectNameOf(repo), originUrl: repo.originUrl, pinned: false, checkouts: [], registry: [], runs: [], moreRuns: 0 };
       projects.set(key, p);
     }
     const root = repo.root ?? repo.mainRoot ?? m.path ?? '';
@@ -232,13 +251,14 @@ export function buildProjects(
     } else {
       projects.set(pin.projectKey, {
         key: pin.projectKey, kind: pin.projectKey.startsWith('folder:') ? 'folder' : 'git', name: pin.name,
-        pinned: true, pin, checkouts: [], registry: []
+        pinned: true, pin, checkouts: [], registry: [], runs: [], moreRuns: 0
       });
     }
   }
 
   // The registry: an open project learns it is recorded (and pinned); a pinned one with nothing
-  // open is an empty pinned project; anything else is Recent.
+  // open is an empty pinned project; anything else is Recent — except an unpinned folder, which is
+  // where a raw terminal once was, not a project (§6.6).
   const recent = new Map<string, RecentProject>();
   for (const entry of registry) {
     const open = projects.get(entry.key);
@@ -253,10 +273,11 @@ export function buildProjects(
     if (entry.pinned) {
       projects.set(entry.key, {
         key: entry.key, kind: entry.kind, name: entry.name, originUrl: entry.originUrl ?? undefined,
-        pinned: true, pin: pinOf(entry), checkouts: [], registry: [entry]
+        pinned: true, pin: pinOf(entry), checkouts: [], registry: [entry], runs: [], moreRuns: 0
       });
       continue;
     }
+    if (entry.kind === 'folder') continue;
     const r = recent.get(entry.key);
     if (r) {
       r.registry.push(entry);
@@ -293,6 +314,8 @@ export function buildProjects(
     p.checkouts.sort((a, b) => byName(a.hostLabel ?? '', b.hostLabel ?? '') || byName(a.branch ?? '', b.branch ?? '') || byName(a.root, b.root));
   }
 
+  attachRuns(projects, runs, now);
+
   const ordered = [...projects.values()].sort(
     (a, b) => Number(b.pinned) - Number(a.pinned) || byName(a.name, b.name) || byName(a.owner ?? '', b.owner ?? '')
   );
@@ -300,7 +323,35 @@ export function buildProjects(
     [...m.values()].sort((a, b) => byName(a.hostLabel ?? '', b.hostLabel ?? '') || byName(a.path ?? '', b.path ?? ''));
 
   const recents = [...recent.values()].sort((a, b) => b.lastActive.localeCompare(a.lastActive) || byName(a.name, b.name));
-  return { projects: ordered, unknown: folders(unknown), recent: recents };
+  other.sort((a, b) => byName(a.desktopName, b.desktopName) || byName(a.node.title ?? '', b.node.title ?? ''));
+  return { projects: ordered, unknown: folders(unknown), recent: recents, other };
+}
+
+/**
+ * Hands each run to its project (§6.6): by the project key its path resolved to; else, for a run that
+ * names only its repository (a fleet run on another machine), to the one git project of that name —
+ * two projects of one name get neither, never a guess. A run whose project is not listed is not shown.
+ */
+function attachRuns(projects: Map<string, ProjectGroup>, runs: readonly RunLine[], now: number): void {
+  if (runs.length === 0) return;
+  const byName = new Map<string, ProjectGroup | null>();
+  for (const p of projects.values()) {
+    if (p.kind !== 'git') continue;
+    const n = p.name.toLowerCase();
+    byName.set(n, byName.has(n) ? null : p);
+  }
+  const per = new Map<ProjectGroup, RunLine[]>();
+  for (const run of runs) {
+    const p = run.projectKey ? projects.get(run.projectKey)
+      : run.repoName ? byName.get(run.repoName.toLowerCase()) ?? undefined : undefined;
+    if (!p) continue;
+    per.set(p, [...(per.get(p) ?? []), run]);
+  }
+  for (const [p, list] of per) {
+    const { lines, more } = selectRunLines(list, now);
+    p.runs = lines;
+    p.moreRuns = more;
+  }
 }
 
 /** A registry entry's pin: its most recently active checkout on its host. */

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildProjects, folderKeyOf, isEmptyPinned, projectKeyOf, windowKeyOf, type ProjectMember } from './rail-projects';
+import type { RunLine } from './project-runs';
 import type { RegistryProject } from '$lib/stores/project-registry.svelte';
 import type { RailNode } from './rail-nodes';
 import type { RepoIdentity } from '$lib/types';
@@ -35,19 +36,52 @@ describe('buildProjects (spec v11 §6)', () => {
     expect(projectKeyOf(repo({ root: '/x' }), 'h')).toBe('local:h|/x');
   });
 
-  it('no identity yet is Unknown repository, never a guess; a folder in no repository is its own project', () => {
+  it('no identity yet is Unknown repository, never a guess; a terminal in no repository is not a project', () => {
     const v = buildProjects([m('a', undefined, 'devbox', '/w/x'), m('b', { state: 'error' }), m('c', { state: 'none' }, null, '/tmp/notes')]);
     expect(v.unknown.map((g) => g.members.map((x) => x.node.key))).toEqual([['b'], ['a']]);
-    expect(v.projects.map((p) => [p.key, p.kind, p.name])).toEqual([['folder:local|/tmp/notes', 'folder', 'notes']]);
-    expect(v.projects[0].checkouts[0].members.map((x) => x.node.key)).toEqual(['c']);
+    expect(v.projects).toEqual([]);
+    expect(v.other.map((x) => x.node.key)).toEqual(['c']);
   });
 
-  it('a folder project is single-system: the same path on two hosts is two projects', () => {
+  it('raw terminals (home, /tmp, no path) all land in the one Other terminals list, never as project rows', () => {
+    const v = buildProjects([
+      m('home', { state: 'none' }, null, '/home/u'),
+      m('tmp', { state: 'none' }, 'devbox', '/tmp'),
+      m('nopath', { state: 'none' }, null, null),
+      m('app', repo({ originUrl: 'x.com/o/app', root: '/w/app' }))
+    ]);
+    expect(v.projects.map((p) => p.name)).toEqual(['app']);
+    expect(v.other.map((x) => x.node.key).sort()).toEqual(['home', 'nopath', 'tmp']);
+  });
+
+  it('a PINNED folder stays a project: by a window pin or by its registry entry, with or without terminals in it', () => {
+    const regEntry = (key: string, name: string, folder: string, pinned: boolean): RegistryProject => ({
+      key, daemonKey: key, hostKey: 'devbox', kind: 'folder', name, folder,
+      checkouts: [{ root: folder, lastActive: '2026-11-01' }], firstSeen: '2026-11-01', lastActive: '2026-11-01', pinned
+    });
+    const v = buildProjects(
+      [m('a', { state: 'none' }, 'devbox', '/srv/app'), m('b', { state: 'none' }, 'devbox', '/srv/notes/')],
+      [{ projectKey: folderKeyOf('devbox', '/srv/notes'), name: 'notes', hostKey: 'devbox', hostLabel: 'devbox', path: '/srv/notes', verified: true }],
+      [regEntry('folder:devbox|/srv/app', 'app', '/srv/app', true), regEntry('folder:devbox|/srv/empty', 'empty', '/srv/empty', true),
+        regEntry('folder:devbox|/srv/scratch', 'scratch', '/srv/scratch', false)]
+    );
+    expect(v.projects.map((p) => [p.key, p.kind, p.pinned, p.checkouts.length])).toEqual([
+      ['folder:devbox|/srv/app', 'folder', true, 1],
+      ['folder:devbox|/srv/empty', 'folder', true, 0],
+      ['folder:devbox|/srv/notes', 'folder', true, 1]
+    ]);
+    expect(v.other).toEqual([]);
+    // An unpinned folder the host recorded is where a raw terminal was: not a Recent project either.
+    expect(v.recent).toEqual([]);
+  });
+
+  it('a pinned folder project is single-system: the same path on two hosts is two projects', () => {
+    const pin = (host: string) => ({ projectKey: folderKeyOf(host, '/srv/app'), name: 'app', hostKey: host, hostLabel: host, path: '/srv/app', verified: true });
     const v = buildProjects([
       m('a', { state: 'none' }, 'devbox', '/srv/app'),
       m('b', { state: 'none' }, 'staging', '/srv/app/'),
       m('c', { state: 'none' }, 'devbox', '/srv/app')
-    ]);
+    ], [pin('devbox'), pin('staging')]);
     expect(v.projects.map((p) => p.key)).toEqual(['folder:devbox|/srv/app', 'folder:staging|/srv/app']);
     expect(v.projects[0].checkouts[0].members).toHaveLength(2);
     expect(folderKeyOf(null, '/x/')).toBe('folder:local|/x');
@@ -114,5 +148,49 @@ describe('buildProjects (spec v11 §6)', () => {
     expect(v.projects).toHaveLength(1);
     expect(v.projects[0].pinned).toBe(true);
     expect(v.projects[0].checkouts[0].members).toHaveLength(1);
+  });
+
+  describe('runs as info lines (§6.6)', () => {
+    const now = Date.parse('2026-12-06T12:00:00Z');
+    const run = (id: string, over: Partial<RunLine>): RunLine => ({
+      id, source: 'check', kind: 'test', name: 'vitest', state: 'passed', detail: '10 passed',
+      startedAt: now - 60_000, endedAt: now - 30_000, open: { to: 'fleet', host: 'build3' }, ...over
+    });
+
+    it('a run goes to the project its path resolved to; a fleet run to the one project of its name', () => {
+      const v = buildProjects(
+        [m('a', repo({ originUrl: 'github.com/acme/app', root: '/w/app' })), m('b', repo({ originUrl: 'github.com/acme/docs', root: '/w/docs' }))],
+        [], [],
+        [
+          run('c1', { projectKey: 'origin:github.com/acme/app' }),
+          run('f1', { source: 'fleet', kind: 'build', name: 'tman build', state: 'running', repoName: 'Docs' })
+        ],
+        now
+      );
+      const byName = Object.fromEntries(v.projects.map((p) => [p.name, p.runs.map((r) => r.id)]));
+      expect(byName).toEqual({ app: ['c1'], docs: ['f1'] });
+    });
+
+    it('a run whose project is not listed, or whose name two projects share, is shown nowhere', () => {
+      const v = buildProjects(
+        [m('a', repo({ originUrl: 'github.com/acme/web', root: '/a' })), m('b', repo({ originUrl: 'github.com/jdoe/web', root: '/b' }))],
+        [], [],
+        [run('f1', { source: 'fleet', repoName: 'web' }), run('c1', { projectKey: 'origin:github.com/acme/other' })],
+        now
+      );
+      expect(v.projects.flatMap((p) => p.runs)).toEqual([]);
+    });
+
+    it('a raw terminal\'s run (a folder that is not pinned) has no project row to go under', () => {
+      const v = buildProjects([m('a', { state: 'none' }, null, '/tmp')], [], [], [run('c1', { projectKey: folderKeyOf(null, '/tmp') })], now);
+      expect(v.projects).toEqual([]);
+    });
+
+    it('an empty pinned project still shows its runs', () => {
+      const v = buildProjects([], [{ projectKey: 'origin:x.com/o/zeta', name: 'zeta', hostKey: null, hostLabel: null, path: '/z', verified: true }],
+        [], [run('c1', { projectKey: 'origin:x.com/o/zeta', state: 'failed', detail: '2 failed' })], now);
+      expect(isEmptyPinned(v.projects[0])).toBe(true);
+      expect(v.projects[0].runs.map((r) => r.id)).toEqual(['c1']);
+    });
   });
 });

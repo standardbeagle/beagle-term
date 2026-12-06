@@ -1,30 +1,41 @@
 <script lang="ts" module>
   import { hostLabelOf } from '$lib/utils/host-name';
   import type { CheckoutGroup, FolderGroup, ProjectGroup, ProjectMember, ProjectsView, RecentProject } from '$lib/utils/rail-projects';
+  import type { RunLine } from '$lib/utils/project-runs';
 
   export type ProjectRow =
     | { kind: 'project'; key: string; level: 1; tree: 'projects'; group: ProjectGroup; open: boolean; parent: null }
     | { kind: 'checkout'; key: string; level: 2; tree: 'projects'; group: ProjectGroup; checkout: CheckoutGroup; open: boolean; parent: string }
     | { kind: 'folder'; key: string; level: 1; tree: 'unknown'; folder: FolderGroup; open: boolean; parent: null }
     | { kind: 'recent'; key: string; level: 1; tree: 'recent'; recent: RecentProject; open: false; parent: null }
-    | { kind: 'leaf'; key: string; level: 2 | 3; tree: 'projects' | 'unknown'; member: ProjectMember; parent: string };
+    | { kind: 'run'; key: string; level: 2; tree: 'projects'; group: ProjectGroup; run: RunLine; last: boolean; parent: string }
+    | { kind: 'other'; key: string; level: 1; tree: 'other'; count: number; open: boolean; parent: null }
+    | { kind: 'leaf'; key: string; level: 2 | 3; tree: 'projects' | 'unknown' | 'other'; member: ProjectMember; parent: string };
+
+  export const OTHER_ROW_KEY = 'other-terminals';
 
   /** Recent projects listed before "Show all". */
   export const RECENT_PREVIEW = 12;
 
   /**
-   * The visible rows, in order (§5.3 roles): a project (L1) > a checkout (L2, only when it has more
-   * than one) > its leaves; then Unknown repository; then Recent (§6.4), the registry's projects with
-   * nothing open, most recently active first. Folded rows hide their children. Pure, so ordering is
-   * tested directly.
+   * The visible rows, in order (§5.3 roles): a project (L1) > its run info lines (§6.6) > a checkout
+   * (L2, only when it has more than one) > its leaves; then Unknown repository; then Recent (§6.4),
+   * the registry's projects with nothing open, most recently active first; then "Other terminals"
+   * (§6.6), one row folded unless `otherOpen`, over the terminals in no project. Folded rows hide their
+   * children. Pure, so ordering is tested directly.
    */
-  export function projectRows(view: ProjectsView, isFolded: (key: string) => boolean, recentLimit = RECENT_PREVIEW): ProjectRow[] {
+  export function projectRows(view: ProjectsView, isFolded: (key: string) => boolean, recentLimit = RECENT_PREVIEW, otherOpen = false): ProjectRow[] {
     const rows: ProjectRow[] = [];
     for (const group of view.projects) {
-      const open = group.checkouts.length > 0 && !isFolded(group.key);
+      const open = (group.checkouts.length > 0 || group.runs.length > 0) && !isFolded(group.key);
       rows.push({ kind: 'project', key: `project:${group.key}`, level: 1, tree: 'projects', group, open, parent: null });
       if (!open) continue;
       const parentKey = `project:${group.key}`;
+      group.runs.forEach((run, i) => rows.push({
+        kind: 'run', key: `${parentKey}/run:${run.id}`, level: 2, tree: 'projects', group, run,
+        last: i === group.runs.length - 1, parent: parentKey
+      }));
+      if (group.checkouts.length === 0) continue;
       if (group.checkouts.length === 1) {
         for (const member of group.checkouts[0].members)
           rows.push({ kind: 'leaf', key: `${parentKey}/${member.node.key}`, level: 2, tree: 'projects', member, parent: parentKey });
@@ -49,14 +60,22 @@
     }
     for (const recent of view.recent.slice(0, recentLimit))
       rows.push({ kind: 'recent', key: `recent:${recent.key}`, level: 1, tree: 'recent', recent, open: false, parent: null });
+    if (view.other.length > 0) {
+      rows.push({ kind: 'other', key: OTHER_ROW_KEY, level: 1, tree: 'other', count: view.other.length, open: otherOpen, parent: null });
+      if (otherOpen)
+        for (const member of view.other)
+          rows.push({ kind: 'leaf', key: `${OTHER_ROW_KEY}/${member.node.key}`, level: 2, tree: 'other', member, parent: OTHER_ROW_KEY });
+    }
     return rows;
   }
 </script>
 
 <script lang="ts">
   /**
-   * The Projects lens (spec v11 §6, phase 3): the same work as Sessions, by repository. Three trees
-   * — Projects, Unknown repository, No repository — under one roving tab stop.
+   * The Projects lens (spec v11 §6, phase 3): the same work as Sessions, by repository. Four trees
+   * — Projects, Unknown repository, Recent, Other terminals — under one roving tab stop. A project's
+   * builds, tests and CI runs are info lines under it (§6.6): one line each; Enter opens the run's
+   * own view (the Checks panel, the Fleet panel).
    *
    * Row contract (§6): a project, checkout or folder row EXPANDS on click/Enter (a repository is not
    * a place); its chevron leads the row, and it has no "open" affordance. A leaf goes to its work
@@ -80,6 +99,9 @@
   import ReviewsSection from './ReviewsSection.svelte';
   import ProjectNotices from './ProjectNotices.svelte';
   import { notices } from '$lib/stores/notices.svelte';
+  import { fleetAllocationStore, fleetPanel } from '$lib/stores/fleet-allocation.svelte';
+  import { openChecksPanel } from '$lib/utils/checks-open';
+  import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 
   interface Props {
     onFocusWork?: () => void;
@@ -92,16 +114,19 @@
   const projects = projectsStore();
   const view = $derived(projects.view);
   let showAllRecent = $state(false);
-  const rows = $derived(projectRows(view, (k) => projects.isFolded(k), showAllRecent ? Infinity : RECENT_PREVIEW));
-  const empty = $derived(rows.length === 0);
+  const rows = $derived(projectRows(view, (k) => projects.isFolded(k), showAllRecent ? Infinity : RECENT_PREVIEW, projects.otherOpen));
+  const empty = $derived(!rows.some((r) => r.tree !== 'other'));
 
   $effect(() => {
     const lifetime = new AbortController();
     void projects.load(lifetime.signal);
+    void projects.loadOtherOpen(lifetime.signal);
     return () => lifetime.abort();
   });
+  // Fleet runs are info lines too: the store is ref-counted, so this only adds a viewer.
+  $effect(() => fleetAllocationStore.start());
   // A boolean, so a rows rebuild that leaves it true does not release and re-acquire the clock.
-  const hasLeaf = $derived(rows.some((r) => r.kind === 'leaf'));
+  const hasLeaf = $derived(rows.some((r) => r.kind === 'leaf' || r.kind === 'run'));
   $effect(() => {
     if (!hasLeaf) return;
     return railClock.acquire();
@@ -196,8 +221,33 @@
     });
   }
 
+  /** An info line opens its run's own view: the Checks panel for a check, the Fleet panel for a fleet run. */
+  function openRun(run: RunLine) {
+    if (run.open.to === 'fleet') {
+      fleetPanel.open(run.open.host);
+      return;
+    }
+    const panel = openChecksPanel(run.open.run);
+    if (!panel) {
+      railStore.say(`Couldn't open the checks for ${run.name}: its host is not connected.`);
+      return;
+    }
+    // Opened beside the terminal the run was in, which may be another desktop: go there.
+    const at = desktopStore.desktops.find((d) => widgetPanelStore.panelsFor(d.id).includes(panel));
+    if (at && at.id !== desktopStore.activeDesktopId) desktopStore.setActiveDesktop(at.id);
+  }
+
   function activate(row: ProjectRow, stay = false) {
     stopKey = row.key;
+    if (row.kind === 'run') {
+      openRun(row.run);
+      if (!stay && row.run.open.to === 'check') onFocusWork?.();
+      return;
+    }
+    if (row.kind === 'other') {
+      projects.setOtherOpen(!row.open);
+      return;
+    }
     if (row.kind === 'leaf') {
       openNode(row.member.node.activate, overlayManager);
       if (!stay) onFocusWork?.();
@@ -215,7 +265,11 @@
   }
 
   function toggle(row: ProjectRow, value?: boolean) {
-    if (row.kind === 'leaf' || row.kind === 'recent') return;
+    if (row.kind === 'leaf' || row.kind === 'recent' || row.kind === 'run') return;
+    if (row.kind === 'other') {
+      projects.setOtherOpen(value ?? !row.open);
+      return;
+    }
     const key = row.kind === 'project' ? row.group.key : row.key;
     const fold = value === undefined ? row.open : !value;
     projects.setFolded(key, fold);
@@ -280,6 +334,9 @@
       if (r.originUrl) items.push({ label: 'Copy remote URL', action: () => copy(r.originUrl!) });
       if (pin?.path) items.push({ label: 'Copy path', action: () => copy(pin.path) });
       items.push({ label: 'Forget project', action: () => void forget(r.registry) });
+    } else if (row.kind === 'run') {
+      const run = row.run;
+      items.push({ label: run.open.to === 'fleet' ? 'Open in Fleet' : 'Open checks', action: () => openRun(run) });
     } else if (row.kind === 'checkout') {
       items.push({ label: 'Copy path', action: () => copy(row.checkout.root) });
     } else if (row.kind === 'folder' && row.folder.path) {
@@ -303,13 +360,13 @@
       case 'Home': next = rows[0]; break;
       case 'End': next = rows[rows.length - 1]; break;
       case 'ArrowRight':
-        if (row.kind !== 'leaf' && row.kind !== 'recent') {
+        if (row.kind !== 'leaf' && row.kind !== 'recent' && row.kind !== 'run') {
           if (!row.open && !(row.kind === 'project' && isEmptyPinned(row.group))) toggle(row, true);
           else next = rows[at + 1]?.parent === row.key ? rows[at + 1] : undefined;
         }
         break;
       case 'ArrowLeft':
-        if (row.kind !== 'leaf' && row.kind !== 'recent' && row.open) toggle(row, false);
+        if (row.kind !== 'leaf' && row.kind !== 'recent' && row.kind !== 'run' && row.open) toggle(row, false);
         else if (row.parent) next = rows.find((r) => r.key === row.parent);
         break;
       case 'Enter':
@@ -354,15 +411,51 @@
     if (isEmptyPinned(g)) {
       const pinnedAt = g.pin ? [`on ${pinHost(g.pin.hostKey, g.pin.hostLabel)}`, g.pin.path] : [];
       const tail = state === 'connecting' ? 'connecting.' : state ? `${state.failed}. Enter retries.` : 'no sessions. Enter starts a session here.';
-      return [g.name, 'pinned project', ...pinnedAt, unreadPhrase(g.key), tail].filter(Boolean).join(', ');
+      return [g.name, 'pinned project', ...pinnedAt, unreadPhrase(g.key), runsPhrase(g), tail].filter(Boolean).join(', ');
     }
     const count = g.checkouts.reduce((n, c) => n + c.members.length, 0);
     const what = g.kind === 'folder' ? 'folder' : 'project';
     const where = g.kind === 'folder' && g.checkouts[0]
       ? `on ${pinHost(g.checkouts[0].hostKey, g.checkouts[0].hostLabel)}, ${g.checkouts[0].root}`
       : g.checkouts.map((c) => c.branch).filter(Boolean)[0];
-    return [g.name, g.owner, g.pinned ? `pinned ${what}` : what, where, `${count} ${count === 1 ? 'item' : 'items'}`, unreadPhrase(g.key)]
+    return [g.name, g.owner, g.pinned ? `pinned ${what}` : what, where, `${count} ${count === 1 ? 'item' : 'items'}`, unreadPhrase(g.key), runsPhrase(g)]
       .filter(Boolean).join(', ');
+  }
+
+  /** "1 run failing, 2 running" for the project's name: what its info lines say, in a phrase. */
+  function runsPhrase(g: ProjectGroup): string | null {
+    const failed = g.runs.filter((r) => r.state === 'failed').length;
+    const live = g.runs.filter((r) => r.state === 'running' || r.state === 'waiting').length;
+    const parts = [failed ? `${failed} ${failed === 1 ? 'run' : 'runs'} failing` : '', live ? `${live} running` : ''].filter(Boolean);
+    return parts.length ? parts.join(', ') : null;
+  }
+
+  const RUN_STATE_WORD: Record<RunLine['state'], string> = {
+    running: 'running', waiting: 'waiting', passed: 'passed', failed: 'failed', cancelled: 'cancelled'
+  };
+
+  /** A run line's text after its name: the counts when they say more than the state word. */
+  function runText(run: RunLine): string {
+    if (run.state === 'running' || run.state === 'waiting') return run.detail === 'running' ? RUN_STATE_WORD[run.state] : run.detail;
+    if (run.detail === run.state) return RUN_STATE_WORD[run.state];
+    return run.state === 'failed' || run.state === 'passed' ? run.detail : RUN_STATE_WORD[run.state];
+  }
+
+  function runName(row: Extract<ProjectRow, { kind: 'run' }>): string {
+    const r = row.run;
+    const target = r.open.to === 'fleet' ? 'Enter opens the Fleet panel.' : 'Enter opens its checks.';
+    const more = row.last && row.group.moreRuns ? `${row.group.moreRuns} more not shown` : null;
+    return [`${r.kind} ${r.name}`, RUN_STATE_WORD[r.state], r.detail !== r.state && r.detail !== RUN_STATE_WORD[r.state] ? r.detail : null,
+      agoText(new Date(r.endedAt ?? r.startedAt).toISOString()), more, target].filter(Boolean).join(', ');
+  }
+
+  /** "3m", "2h", "4d": the age at the end of a run line, as short as the rail needs. */
+  function shortAgo(ms: number): string {
+    const s = Math.max(0, (railClock.now - ms) / 1000);
+    if (s < 60) return 'now';
+    if (s < 3600) return `${Math.round(s / 60)}m`;
+    if (s < 86400) return `${Math.round(s / 3600)}h`;
+    return `${Math.round(s / 86400)}d`;
   }
 
   function recentHosts(r: RecentProject): string {
@@ -390,7 +483,7 @@
 <div class="projects" bind:this={rootEl} data-testid="projects-lens">
   {#if empty}
     <div class="empty" data-testid="projects-empty">
-      <span>Projects appear when a session is open in a repository or folder.</span>
+      <span>Projects appear when a session is open in a repository, or in a folder you pin.</span>
       {#if activeShell?.cwd}
         {@const shell = activeShell}
         <button
@@ -413,7 +506,7 @@
     {/key}
   {/if}
 
-  {#each [['projects', 'Projects', null], ['unknown', 'Unknown repository', 'Unknown repository'], ['recent', 'Recent projects', 'Recent']] as const as [tree, label, heading] (tree)}
+  {#each [['projects', 'Projects', null], ['unknown', 'Unknown repository', 'Unknown repository'], ['recent', 'Recent projects', 'Recent'], ['other', 'Other terminals', null]] as const as [tree, label, heading] (tree)}
     {@const treeRows = rows.filter((r) => r.tree === tree)}
     {#if treeRows.length > 0}
       {#if heading}
@@ -422,7 +515,62 @@
       <div role="tree" aria-label={label} data-testid="projects-tree-{tree}">
         {#each treeRows as row (row.key)}
           {@const sib = siblings(row)}
-          {#if row.kind === 'leaf'}
+          {#if row.kind === 'run'}
+            {@const r = row.run}
+            <!-- svelte-ignore a11y_click_events_have_key_events (keys on keydown) -->
+            <div
+              class="run"
+              class:failed={r.state === 'failed'}
+              class:live={r.state === 'running' || r.state === 'waiting'}
+              role="treeitem"
+              aria-level={2}
+              aria-posinset={sib.pos}
+              aria-setsize={sib.size}
+              aria-selected={false}
+              aria-label={runName(row)}
+              tabindex={row.key === stop ? 0 : -1}
+              data-prow={row.key}
+              data-kind="run"
+              data-state={r.state}
+              data-testid="project-run"
+              title={`${r.kind} ${r.name}: ${r.detail}`}
+              onkeydown={(e) => handleKeydown(e, row)}
+              onfocus={() => { stopKey = row.key; }}
+              onclick={() => activate(row)}
+              oncontextmenu={(e) => { e.preventDefault(); openMenu(row, e.clientX, e.clientY); }}
+            >
+              <span class="rk" aria-hidden="true"><RailIcon name={r.kind} size={11} /></span>
+              <span class="rn">{r.name}</span>
+              <span class="rs">{runText(r)}</span>
+              <span class="ra" aria-hidden="true">{shortAgo(r.endedAt ?? r.startedAt)}</span>
+            </div>
+            {#if row.last && row.group.moreRuns > 0}
+              <div class="run-more" aria-hidden="true">+{row.group.moreRuns} more</div>
+            {/if}
+          {:else if row.kind === 'other'}
+            <!-- svelte-ignore a11y_click_events_have_key_events (keys on keydown) -->
+            <div
+              class="parent other"
+              role="treeitem"
+              aria-level={1}
+              aria-posinset={sib.pos}
+              aria-setsize={sib.size}
+              aria-selected={false}
+              aria-expanded={row.open}
+              aria-label={`Other terminals, not in a project, ${row.count} ${row.count === 1 ? 'terminal' : 'terminals'}`}
+              tabindex={row.key === stop ? 0 : -1}
+              data-prow={row.key}
+              data-kind="other"
+              data-testid="projects-other"
+              onkeydown={(e) => handleKeydown(e, row)}
+              onfocus={() => { stopKey = row.key; }}
+              onclick={() => activate(row)}
+            >
+              <span class="chev" class:open={row.open} aria-hidden="true"><RailIcon name="chev" /></span>
+              <span class="tile" aria-hidden="true"><RailIcon name="shell" /></span>
+              <span class="tx"><span class="l1"><span class="t">Other terminals</span>{#if !row.open}<span class="count" data-testid="projects-other-count">{row.count}</span>{/if}</span></span>
+            </div>
+          {:else if row.kind === 'leaf'}
             <!-- svelte-ignore a11y_no_static_element_interactions (the treeitem inside owns the role) -->
             <div
               class="leaf-wrap"
@@ -730,6 +878,84 @@
   .leaf-wrap {
     padding-left: var(--indent);
     outline: none;
+  }
+
+  /* An info line: one line, quieter than a leaf. Name elides first; state and age never do. */
+  .run {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 20px;
+    margin: 0 6px 0 0;
+    padding: 1px 6px 1px 18px;
+    border-radius: 4px;
+    font-size: var(--fs-meta);
+    line-height: 1.3;
+    color: var(--text-muted);
+    cursor: pointer;
+    outline: none;
+  }
+
+  .run:hover {
+    background: var(--rail-hover);
+    color: var(--text-primary);
+  }
+
+  .run:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  .rk {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 12px;
+  }
+
+  .rn {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .rs {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .run.failed .rs,
+  .run.failed .rk {
+    color: var(--tx-error);
+  }
+
+  .run.live .rs {
+    color: var(--text-primary);
+  }
+
+  .ra {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .run-more {
+    padding: 0 6px 2px 36px;
+    font-size: var(--fs-meta);
+    color: var(--text-muted);
+  }
+
+  .parent.other {
+    margin-top: 6px;
+  }
+
+  .count {
+    flex: none;
+    color: var(--text-muted);
+    font-weight: 400;
   }
 
   .empty {

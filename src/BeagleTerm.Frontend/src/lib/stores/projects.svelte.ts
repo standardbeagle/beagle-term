@@ -21,6 +21,12 @@
  * is asked again after `IDENTIFY_TTL_MS` (the branch moves, and the answer is what keeps the host's
  * registry's last-active current); a failed read after `IDENTIFY_RETRY_MS`. "Unknown repository"
  * is now only an answer in flight, a read that failed, or a host no session reaches.
+ *
+ * A terminal in no project is not a project (§6.6): `buildProjects` puts it in `other`, shown as one
+ * "Other terminals" section folded by default; whether the user unfolded it is a UI preference held
+ * here. And the window's builds, tests and CI runs are attributed here by the same rules — a check
+ * run's path resolves through `launchIdentity` exactly as a tile's does — and shown under their
+ * project as info lines.
  */
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
@@ -31,11 +37,17 @@ import { railGraph } from './rail.svelte';
 import { on, send } from './messages';
 import { loadUiPrefs } from './ui-prefs';
 import { projectRegistry } from './project-registry.svelte';
-import { buildProjects, projectKeyOf, projectNameOf, type ProjectMember, type ProjectPin, type ProjectsView } from '$lib/utils/rail-projects';
+import { checksStore } from './checks.svelte';
+import { fleetAllocationStore } from './fleet-allocation.svelte';
+import { buildProjects, folderKeyOf, projectKeyOf, projectNameOf, type ProjectMember, type ProjectPin, type ProjectsView } from '$lib/utils/rail-projects';
+import { checkRunLine, fleetRunLine, type RunLine } from '$lib/utils/project-runs';
+import { machineHostName } from '$lib/utils/fleet-view';
 import type { RailNode } from '$lib/utils/rail-nodes';
 import type { RepoIdentity } from '$lib/types';
 
 export const PREF_KEY_PROJECT_PINS = 'rail.projectPins';
+/** Whether the user unfolded "Other terminals" (folded by default). */
+export const PREF_KEY_OTHER_TERMINALS_OPEN = 'rail.otherTerminalsOpen';
 
 /** How long a launch path's identity is trusted before the host is asked again. */
 export const IDENTIFY_TTL_MS = 10 * 60_000;
@@ -237,7 +249,43 @@ function createProjectsStore() {
     return out;
   }
 
-  const view = $derived.by<ProjectsView>(() => buildProjects(membersOf(), pins, projectRegistry.all));
+  /**
+   * The runs the window knows of, each with what it can say about its project: a check run's key from
+   * its path on its host (asked of the host like any launch path); a fleet run only names its repository.
+   */
+  function runsOf(): RunLine[] {
+    void answers;
+    const out: RunLine[] = [];
+    for (const run of checksStore.all) {
+      const line = checkRunLine(run);
+      const path = run.repoRoot ?? run.cwd;
+      if (!line || !path || !run.hostSessionManagerId) continue;
+      const sm = sessionManagerStore.getSessionManager(run.hostSessionManagerId);
+      // Its host is no longer reachable from here: no host to ask, so no project to name.
+      if (!sm) continue;
+      const host = sm.connectionKey ?? null;
+      const repo = launchIdentity(host, path);
+      const key = repo?.state === 'repo' ? projectKeyOf(repo, host) : repo?.state === 'none' ? folderKeyOf(host, path) : null;
+      if (key) out.push({ ...line, projectKey: key });
+    }
+    const snap = fleetAllocationStore.snapshot;
+    if (snap) {
+      const hostOf = new Map(snap.machines.map((m) => [m.name, machineHostName(m) ?? m.name]));
+      for (const a of snap.allocations) {
+        const line = fleetRunLine(a, hostOf.get(a.machine) ?? a.machine);
+        if (line) out.push(line);
+      }
+    }
+    return out;
+  }
+
+  const view = $derived.by<ProjectsView>(() => buildProjects(membersOf(), pins, projectRegistry.all, runsOf(), Date.now()));
+
+  /** "Other terminals" unfolded: false until the user opens it; remembered as a UI preference. */
+  let otherOpen = $state(false);
+  let otherTouched = false;
+  let otherLoaded = false;
+  let otherLoading: Promise<void> | null = null;
 
   function persist() {
     if (pinsLoaded) send('ui:pref:set', { key: PREF_KEY_PROJECT_PINS, value: JSON.stringify(pins) });
@@ -298,6 +346,26 @@ function createProjectsStore() {
       });
       return loading;
     },
+    get otherOpen(): boolean {
+      return otherOpen;
+    },
+    /** Loads whether "Other terminals" was left open, once per page. A choice made before it answers wins. */
+    loadOtherOpen(signal: AbortSignal): Promise<void> {
+      otherLoading ??= loadUiPrefs([PREF_KEY_OTHER_TERMINALS_OPEN], (_k, value) => {
+        if (!otherTouched) otherOpen = value === 'true';
+      }, { signal, label: 'projects' }).then((complete) => {
+        otherLoaded = complete;
+        if (!complete) otherLoading = null;
+        if (complete && otherTouched) send('ui:pref:set', { key: PREF_KEY_OTHER_TERMINALS_OPEN, value: String(otherOpen) });
+      });
+      return otherLoading;
+    },
+    setOtherOpen(value: boolean): void {
+      otherTouched = true;
+      if (otherOpen === value) return;
+      otherOpen = value;
+      if (otherLoaded) send('ui:pref:set', { key: PREF_KEY_OTHER_TERMINALS_OPEN, value: String(value) });
+    },
     /** "Pin project": a repository the user wants listed even with nothing running in it. */
     pinRepo(repo: RepoIdentity, hostKey: string | null, hostLabel: string | null, uri?: string): boolean {
       const projectKey = projectKeyOf(repo, hostKey);
@@ -350,6 +418,10 @@ function createProjectsStore() {
       wanted.clear();
       migrating.clear();
       folded = new Set();
+      otherOpen = false;
+      otherTouched = false;
+      otherLoaded = false;
+      otherLoading = null;
       pins = [];
       pinsLoaded = false;
       loading = null;
