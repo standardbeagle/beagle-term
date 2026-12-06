@@ -188,6 +188,45 @@ public sealed class FleetPairsTests
     }
 
     [Fact]
+    public void TheMachinesTotal_IsEverySideSummed_WhenEachIsKnown()
+    {
+        var total = Snapshot(s => PollFor(s, FreshWindowsPeer)).Hosts.Single(h => h.Name == "box").Split!.Total!;
+        // WSL measures itself (5 cores, 12144 MB); Windows without the VM is its peer reading (8, 22048).
+        Assert.Equal(("measured", (double?)13, (long?)34192), (total.State, total.Cores, total.MemMb));
+        Assert.Null(total.Missing);
+    }
+
+    [Fact]
+    public void TheMachinesTotal_WithASideUnknown_IsPartial_TheKnownSum_NamingWhatIsMissing()
+    {
+        var total = Snapshot(s => PollFor(s, StaleWindowsPeer)).Hosts.Single(h => h.Name == "box").Split!.Total!;
+        Assert.Equal(("partial", (double?)5, (long?)12144), (total.State, total.Cores, total.MemMb));
+        Assert.Equal(["box-win"], total.Missing!);
+        Assert.Contains("box-win unknown", total.Source);
+    }
+
+    [Fact]
+    public void TheMachinesTotal_IsAWindowsSidesSystemWideReading_WhenItMeasuresItself()
+    {
+        // A Windows tman that reports physical.measured: its counters already hold the WSL VM, so that is the machine.
+        var selfMeasured = WinQueue.Replace("\"physical\":{\"name\":\"box\",", "\"physical\":{\"name\":\"box\",\"measured\":{\"cores\":9.5,\"memMb\":40000},",
+            StringComparison.Ordinal);
+        Assert.NotEqual(WinQueue, selfMeasured);
+        var total = Snapshot(s => s.Name == "box-win" ? Ok(selfMeasured) : PollFor(s, StaleWindowsPeer)).Hosts.Single(h => h.Name == "box").Split!.Total!;
+        Assert.Equal(("measured", (double?)9.5, (long?)40000), (total.State, total.Cores, total.MemMb));
+        Assert.Contains("system-wide", total.Source);
+    }
+
+    [Fact]
+    public void TheMachinesTotal_WithNothingKnown_IsUnknown_NeverZero()
+    {
+        var down = new MachinePoll("unreachable", "could not be reached", Now, null, null, TmanCaps.Unknown);
+        var total = Snapshot(s => s.Name is "box" or "box-win" ? down : PollFor(s, FreshWindowsPeer)).Hosts.Single(h => h.Name == "box").Split!.Total!;
+        Assert.Equal(("unknown", (double?)null, (long?)null), (total.State, total.Cores, total.MemMb));
+        Assert.Equal(["box", "box-win"], total.Missing!);
+    }
+
+    [Fact]
     public void WithoutTmansPhysicalHost_TheInventorysCapacityAndShareSplitTheHost()
     {
         var plain = """
