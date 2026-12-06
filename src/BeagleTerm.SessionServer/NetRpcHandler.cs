@@ -24,9 +24,9 @@ internal sealed class NetRpcHandler : RpcHandlerBase
 
     public NetRpcHandler()
     {
-        Register("net.listeners", HandleListeners);
-        Register("net.watch", HandleWatch);
-        Register("net.unwatch", HandleUnwatch);
+        Register("net.listeners", RpcWork.Plumbing, HandleListeners);
+        Register("net.watch", RpcWork.Plumbing, HandleWatch);
+        Register("net.unwatch", RpcWork.Plumbing, HandleUnwatch);
     }
 
     /// <summary>

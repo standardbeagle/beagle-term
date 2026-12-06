@@ -172,7 +172,7 @@ describe('modal dialogs', () => {
     await settled();
     pretendVisible(root);
     const items = focusables(root);
-    expect(items.length).toBe(3); // Keep, Replace now, Replace when idle
+    expect(items.length).toBe(3); // Keep, Replace now, Drain, then replace
     const first = items[0];
     const last = items[items.length - 1];
     last.focus();

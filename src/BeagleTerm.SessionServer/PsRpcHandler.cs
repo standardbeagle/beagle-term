@@ -28,18 +28,18 @@ internal sealed class PsRpcHandler : RpcHandlerBase
     {
         _registry = registry;
 
-        Register("ps.execute", HandlePsExecute);
-        Register("ps.cancel", HandlePsCancel);
-        Register("ps.getCompletions", HandlePsGetCompletions);
-        Register("ps.getChildren", HandlePsGetChildren);
-        Register("ps.resolveCommand", HandlePsResolveCommand);
-        Register("ps.resolveLaunch", HandlePsResolveLaunch);
-        Register("ps.resolveEditor", HandlePsResolveEditor);
-        Register("ps.getEnvironment", HandlePsGetEnvironment);
-        Register("ps.getEnvVars", HandlePsGetEnvVars);
-        Register("ps.setEnvVar", HandlePsSetEnvVar);
-        Register("ps.deleteEnvVar", HandlePsDeleteEnvVar);
-        Register("ps.getHistory", HandlePsGetHistory);
+        Register("ps.execute", RpcWork.Plumbing, HandlePsExecute);
+        Register("ps.cancel", RpcWork.Plumbing, HandlePsCancel);
+        Register("ps.getCompletions", RpcWork.Plumbing, HandlePsGetCompletions);
+        Register("ps.getChildren", RpcWork.Plumbing, HandlePsGetChildren);
+        Register("ps.resolveCommand", RpcWork.Plumbing, HandlePsResolveCommand);
+        Register("ps.resolveLaunch", RpcWork.Plumbing, HandlePsResolveLaunch);
+        Register("ps.resolveEditor", RpcWork.Plumbing, HandlePsResolveEditor);
+        Register("ps.getEnvironment", RpcWork.Plumbing, HandlePsGetEnvironment);
+        Register("ps.getEnvVars", RpcWork.Plumbing, HandlePsGetEnvVars);
+        Register("ps.setEnvVar", RpcWork.Plumbing, HandlePsSetEnvVar);
+        Register("ps.deleteEnvVar", RpcWork.Plumbing, HandlePsDeleteEnvVar);
+        Register("ps.getHistory", RpcWork.Plumbing, HandlePsGetHistory);
     }
 
     /// <summary>The client's default (unnamed) session manager, built on first use.</summary>

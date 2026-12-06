@@ -37,8 +37,8 @@ internal sealed partial class ProcessRpcHandler
 
     private void RegisterWatchMethods()
     {
-        Register("process.watch", HandleWatch);
-        Register("process.unwatch", HandleUnwatch);
+        Register("process.watch", RpcWork.Plumbing, HandleWatch);
+        Register("process.unwatch", RpcWork.Plumbing, HandleUnwatch);
     }
 
     private async Task HandleWatch(ServerClient client, JsonRpcRequest request, CancellationToken ct)

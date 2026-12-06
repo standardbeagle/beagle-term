@@ -138,12 +138,12 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             ("action", HandleAction), ("answer", HandleAnswer), ("withdraw", HandleWithdraw),
         })
         {
-            Register("post." + name, handler);
-            Register("notice." + name, handler);
+            Register("post." + name, RpcWork.Plumbing, handler);
+            Register("notice." + name, RpcWork.Plumbing, handler);
         }
-        Register("post.wait", HandleWaitAction);
-        Register("post.roundDiff", HandleRoundDiff);
-        Register("notice.waitAction", HandleWaitAction);
+        Register("post.wait", RpcWork.Plumbing, HandleWaitAction);
+        Register("post.roundDiff", RpcWork.Plumbing, HandleRoundDiff);
+        Register("notice.waitAction", RpcWork.Plumbing, HandleWaitAction);
     }
 
     /// <summary>Puts this handler on the daemon's one answer path (the surface event queue it shares).</summary>

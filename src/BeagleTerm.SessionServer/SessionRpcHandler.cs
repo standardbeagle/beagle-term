@@ -34,14 +34,14 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         _sessionManagers = sessionManagers;
         _psHandler = psHandler;
 
-        Register("session.create", HandleSessionCreate);
-        Register("session.attach", HandleSessionAttach);
-        Register("session.detach", HandleSessionDetach);
-        Register("session.close", HandleSessionClose);
-        Register("session.list", HandleSessionList);
-        Register("session.rename", HandleSessionRename);
-        Register("session.resize", HandleSessionResize);
-        Register("session.input", HandleSessionInput);
+        Register("session.create", RpcWork.NewWork, HandleSessionCreate);
+        Register("session.attach", RpcWork.Plumbing, HandleSessionAttach);
+        Register("session.detach", RpcWork.Plumbing, HandleSessionDetach);
+        Register("session.close", RpcWork.Plumbing, HandleSessionClose);
+        Register("session.list", RpcWork.Plumbing, HandleSessionList);
+        Register("session.rename", RpcWork.Plumbing, HandleSessionRename);
+        Register("session.resize", RpcWork.Plumbing, HandleSessionResize);
+        Register("session.input", RpcWork.Plumbing, HandleSessionInput);
     }
 
     /// <summary>

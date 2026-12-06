@@ -54,9 +54,9 @@ internal sealed partial class SecretRpcHandler
 
     private void RegisterStore()
     {
-        Register("secret.store", HandleStore);
-        Register("secret.takeStore", HandleTakeStore);
-        Register("secret.answerStore", HandleAnswerStore);
+        Register("secret.store", RpcWork.Plumbing, HandleStore);
+        Register("secret.takeStore", RpcWork.Plumbing, HandleTakeStore);
+        Register("secret.answerStore", RpcWork.Plumbing, HandleAnswerStore);
     }
 
     private async Task HandleStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)

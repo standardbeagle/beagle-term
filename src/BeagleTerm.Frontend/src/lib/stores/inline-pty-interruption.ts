@@ -15,6 +15,7 @@
  */
 
 import type { Execution } from '$lib/types';
+import type { ResumeTarget } from './resume-records';
 import { interruptions } from './interruptions.svelte';
 import { parseResumable, type RestartChoice, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
 
@@ -45,6 +46,12 @@ export interface InlinePtyInterruptionDeps {
     choice?: RestartChoice): RestartResult | Promise<RestartResult>;
   /** Runs a recorded OSC 7577 resume command as a fresh inline terminal under `ownerProcessId`. */
   resumeInline?(ownerProcessId: string, cmd: ResumeCommand, sessionManagerId?: string): RestartResult | Promise<RestartResult>;
+  /**
+   * Appends a fresh terminal block under `ownerProcessId` and returns its id (null when the owner is gone): the
+   * spawn a resume target runs (`resume-records.ts`), for a replace's Continue.
+   */
+  spawnTerminal?(ownerProcessId: string, label: string,
+    info: { command: string; args: string[]; sessionManagerId?: string; cwd?: string }): string | null;
   /** Whether restarting this session will have to ask where (see `Interruption.restartNeedsCwd`). */
   restartNeedsCwd?(sessionId: string, commandLine: string): boolean;
   /**
@@ -120,6 +127,18 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
             const result = deps.resumeInline!(ownerProcessId, cmd, payload.sessionManagerId);
             return result instanceof Promise ? result.then(replaced(sessionId)) : replaced(sessionId)(result);
           }
+          : undefined,
+        // Continue's target: a fresh block under the same owner, on the session as it is now; the lost block goes
+        // once the new one is there, as for a resume from the marker.
+        resumeTarget: deps.spawnTerminal
+          ? (sessionId): ResumeTarget => ({
+            surface: 'terminal',
+            spawn: (label, info) => {
+              const id = deps.spawnTerminal!(ownerProcessId, label, { ...info, sessionManagerId: payload.sessionManagerId });
+              if (id) replaced(sessionId)({ ok: true });
+              return id;
+            }
+          })
           : undefined
       });
     }

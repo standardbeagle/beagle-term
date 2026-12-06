@@ -46,7 +46,7 @@ internal sealed class CodeIntelRpcHandler : CapabilityHandler
     public CodeIntelRpcHandler(CodeIntelRegistry registry)
     {
         _registry = registry;
-        foreach (var method in M.All) Register(method, Handle);
+        foreach (var method in M.All) Register(method, RpcWork.Plumbing, Handle);
     }
 
     public override string CapabilityId => CapabilityIds.CodeIntel;

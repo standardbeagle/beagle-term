@@ -66,12 +66,12 @@ internal sealed class BrowserWatchRpcHandler : RpcHandlerBase
     public BrowserWatchRpcHandler(WindowCallRpcHandler windows)
     {
         _windows = windows;
-        Register("browser.watch", HandleWatch);
+        Register("browser.watch", RpcWork.Plumbing, HandleWatch);
         // The opt-in a client cannot learn from the method's name: `bodies: true` adds headers and text
         // bodies, credential headers and keys still redacted (BrowserTelemetry.Sanitize).
         Feature("browser.watch.bodies");
-        Register("browser.unwatch", HandleUnwatch);
-        Register("browser.telemetry", HandleTelemetry);
+        Register("browser.unwatch", RpcWork.Plumbing, HandleUnwatch);
+        Register("browser.telemetry", RpcWork.Plumbing, HandleTelemetry);
     }
 
     private static Task Refuse(ServerClient client, JsonRpcRequest request, string reason, string message, CancellationToken ct) =>

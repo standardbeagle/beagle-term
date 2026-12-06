@@ -40,17 +40,17 @@ internal sealed class HttpClientRpcHandler : CapabilityHandler, IDisposable
     {
         _store = store;
         Runner = runner;
-        Register(HttpCapabilityMethods.Send, HandleSend);
-        Register(HttpCapabilityMethods.History, HandleHistory);
-        Register(HttpCapabilityMethods.Parse, HandleParse);
-        Register(HttpCapabilityMethods.Format, HandleFormat);
-        Register(HttpCapabilityMethods.Request, HandleRequest);
-        Register(HttpCapabilityMethods.CollectionsList, (c, r, ct) => c.ReplyAsync(r, Listed(_store.ListCollections()), ct));
-        Register(HttpCapabilityMethods.EnvironmentsList, (c, r, ct) => c.ReplyAsync(r, Listed(_store.ListEnvironments()), ct));
-        Register(HttpCapabilityMethods.CollectionsSave, (c, r, ct) => SaveAsync<HttpCollection>(c, r, "collection", _store.SaveCollection, ct));
-        Register(HttpCapabilityMethods.EnvironmentsSave, (c, r, ct) => SaveAsync<HttpEnvironment>(c, r, "environment", _store.SaveEnvironment, ct));
-        Register(HttpCapabilityMethods.CollectionsDelete, (c, r, ct) => DeleteAsync(c, r, _store.DeleteCollection, ct));
-        Register(HttpCapabilityMethods.EnvironmentsDelete, (c, r, ct) => DeleteAsync(c, r, _store.DeleteEnvironment, ct));
+        Register(HttpCapabilityMethods.Send, RpcWork.Plumbing, HandleSend);
+        Register(HttpCapabilityMethods.History, RpcWork.Plumbing, HandleHistory);
+        Register(HttpCapabilityMethods.Parse, RpcWork.Plumbing, HandleParse);
+        Register(HttpCapabilityMethods.Format, RpcWork.Plumbing, HandleFormat);
+        Register(HttpCapabilityMethods.Request, RpcWork.Plumbing, HandleRequest);
+        Register(HttpCapabilityMethods.CollectionsList, RpcWork.Plumbing, (c, r, ct) => c.ReplyAsync(r, Listed(_store.ListCollections()), ct));
+        Register(HttpCapabilityMethods.EnvironmentsList, RpcWork.Plumbing, (c, r, ct) => c.ReplyAsync(r, Listed(_store.ListEnvironments()), ct));
+        Register(HttpCapabilityMethods.CollectionsSave, RpcWork.Plumbing, (c, r, ct) => SaveAsync<HttpCollection>(c, r, "collection", _store.SaveCollection, ct));
+        Register(HttpCapabilityMethods.EnvironmentsSave, RpcWork.Plumbing, (c, r, ct) => SaveAsync<HttpEnvironment>(c, r, "environment", _store.SaveEnvironment, ct));
+        Register(HttpCapabilityMethods.CollectionsDelete, RpcWork.Plumbing, (c, r, ct) => DeleteAsync(c, r, _store.DeleteCollection, ct));
+        Register(HttpCapabilityMethods.EnvironmentsDelete, RpcWork.Plumbing, (c, r, ct) => DeleteAsync(c, r, _store.DeleteEnvironment, ct));
     }
 
     public void Dispose() => Runner.Dispose();

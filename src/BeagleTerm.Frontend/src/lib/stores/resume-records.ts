@@ -118,7 +118,8 @@ export function resumeFromRecord(record: ResumeRecord, target: ResumeTarget): Re
       args: record.argv.slice(1),
       ...(record.cwd ? { cwd: record.cwd } : {})
     });
-    return id ? { ok: true } : { ok: false, message: RESUME_NOWHERE };
+    // The new block: a flow that resumed it (replace → continue) marks it continued.
+    return id ? { ok: true, executionId: id } : { ok: false, message: RESUME_NOWHERE };
   }
   const init = chatInitFromRecord(target.surface, record, target.fresh);
   if (!init) return { ok: false, message: RESUME_UNFIT };

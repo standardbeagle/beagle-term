@@ -51,7 +51,7 @@ describe('inline PTY daemon-restart interruption: OSC 7577 Resume', () => {
     expect(entry.resumeCommand?.('p-1')).toEqual({ argv: ['nvim', '-S', '/tmp/s.vim'], cwd: '/src' });
     expect(entry.resumeCommand?.('p-2')).toBeUndefined();
 
-    expect(entry.resume?.('p-1')).toEqual({ ok: true });
+    expect(entry.resume?.('p-1')).toMatchObject({ ok: true });
     expect(deps.resumeInline).toHaveBeenCalledWith('proc-a', { argv: ['nvim', '-S', '/tmp/s.vim'], cwd: '/src' }, 'sm-1');
     expect(deps.spawnInline).not.toHaveBeenCalled();
     expect(deps.removeBlock).toHaveBeenCalledWith('proc-a', 'e1');
@@ -110,7 +110,7 @@ describe('inline PTY daemon-restart interruption', () => {
     handler.handle({ sessionManagerId: 'sm-1', processIds: ['p-1', 'p-2'], reason: 'daemon-restarted' });
     const entry = interruptions.interruptions[0];
 
-    expect(entry.restart?.('p-1')).toEqual({ ok: true });
+    expect(entry.restart?.('p-1')).toMatchObject({ ok: true });
     expect(deps.removeBlock).toHaveBeenCalledWith('proc-a', 'e1');
     // Only the restarted session's block: the other loss is still waiting on its own marker.
     expect(deps.removeBlock).not.toHaveBeenCalledWith('proc-a', 'e2');

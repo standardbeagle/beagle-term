@@ -15,7 +15,7 @@ internal sealed class CapabilitiesRpcHandler : RpcHandlerBase
     public CapabilitiesRpcHandler(CapabilityCatalog catalog)
     {
         _catalog = catalog;
-        Register(CapabilityMethods.List, HandleList);
+        Register(CapabilityMethods.List, RpcWork.Plumbing, HandleList);
     }
 
     private async Task HandleList(ServerClient client, JsonRpcRequest request,

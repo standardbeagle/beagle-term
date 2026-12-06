@@ -72,7 +72,7 @@ describe('terminalGroups', () => {
 
 describe('words', () => {
   it('names the three choices for a replace and for a stop', () => {
-    expect(labelsFor('replace')).toMatchObject({ now: 'Replace now', whenIdle: 'Replace when idle', cancel: 'Keep older server' });
+    expect(labelsFor('replace')).toMatchObject({ now: 'Replace now', whenIdle: 'Drain, then replace', cancel: 'Keep older server' });
     expect(labelsFor('stop')).toMatchObject({ now: 'Stop now', whenIdle: 'Stop when idle', cancel: 'Cancel' });
   });
 
@@ -92,7 +92,7 @@ describe('words', () => {
     const plan = { ...parseShutdownPlan({ ...wire, untilIdle: true, needsInput: 1 }, 0)! };
     expect(plan.untilIdle).toBe(true);
     expect(plan.terminals[0].cwd).toBeNull();
-    expect(alertSummary(plan, 'hub', 0)).toBe('The session server on hub will be replaced when its terminals are idle - waiting on 1 working, 1 waiting for you');
+    expect(alertSummary(plan, 'hub', 0)).toBe('Drain: the session server on hub will be replaced when its terminals are idle - waiting on 1 working, 1 waiting for you. New terminals wait; running ones continue');
     expect(alertSummary({ ...plan, working: 0, needsInput: 0 }, 'hub', 0)).toContain('every terminal is idle');
   });
 

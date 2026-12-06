@@ -27,6 +27,7 @@ import { createEarlyExecutionEvents } from './early-execution-events';
 import { expandObjectsBatch, type SmObjectsPayload } from './object-batch';
 import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, type EndReason } from './desktop-shared';
 import { turnIndex } from './turn-index.svelte';
+import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { coalesceText } from './text-coalesce';
 
@@ -818,7 +819,21 @@ export function createExecutionActions(ctx: DesktopContext) {
   }
   // A replace the user asked for restarts its casualties itself; a restart that started settles
   // its tombstone exactly as the marker's Restart does.
-  interruptions.setLostSessionSettler(dismissLostSession);
+  interruptions.setLostSessionSettler((sessionId, continuedAs) => {
+    dismissLostSession(sessionId);
+    if (continuedAs) noteContinued(continuedAs);
+  });
+
+  /** "Continued after the server update" on a block a replace's Continue started in a stopped terminal's place. */
+  function noteContinued(executionId: string) {
+    const processId = ctx.getExecutionProcess(executionId);
+    if (!processId) return;
+    ctx.updateProcessState(processId, (s) => {
+      const e = s.executions.find((x) => x.id === executionId);
+      if (!e || e.outputs.some((o) => o.type === 'info' && o.message === CONTINUED_NOTE)) return;
+      e.outputs = [...e.outputs, { type: 'info', message: CONTINUED_NOTE }];
+    });
+  }
 
   /**
    * A terminal block ended: its process exited (`pty-exit`), or the daemon that owned it is gone

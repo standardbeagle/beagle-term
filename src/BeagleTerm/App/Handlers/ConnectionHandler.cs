@@ -60,6 +60,8 @@ internal sealed class ConnectionHandler : IMessageHandler
         register("connection:replaceServer", p => { HandleReplaceOlderServer(p); return Task.CompletedTask; });
         register("connection:cancelReplace", p => { HandleCancelPendingReplace(p); return Task.CompletedTask; });
         register("connection:replacePreview", HandleReplacePreviewAsync);
+        register("connection:replaceFlows", p => { HandleReplaceFlows(p); return Task.CompletedTask; });
+        register("connection:drainStartNow", p => { HandleDrainStartNow(p); return Task.CompletedTask; });
         register("connection:detach", p => { HandleConnectionDetach(p); return Task.CompletedTask; });
         // DESIGN-2: Cancel an in-progress initial bootstrap. Tries both workspace
         // and WSL managers; at most one will have a live in-progress CTS for the key.
@@ -220,6 +222,41 @@ internal sealed class ConnectionHandler : IMessageHandler
         DiagnosticLog.Log($"[ConnectionHandler] connection:cancelReplace for '{connectionKey}': {(cancelled ? "cancelled" : "nothing waiting")}");
         _sender.Reply("connection:cancelReplace", ids,
             new Dictionary<string, object?> { ["connectionKey"] = connectionKey, ["cancelled"] = cancelled });
+    }
+
+    /// <summary>Where held work and replace flows live (<see cref="ReplaceFlows"/>). Process-wide; a test gives its own.</summary>
+    internal ReplaceFlows Flows { get; init; } = ReplaceFlows.Default;
+
+    /// <summary>
+    /// Every replace flow still worth showing and every held request, whole: what a page that (re)loaded mid-flow renders
+    /// its Drain / Replace / Continue state from. The flows and holds are the backend's; a reload loses neither.
+    /// </summary>
+    private void HandleReplaceFlows(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var flows = Flows.Flows();
+        var byKey = flows.ToDictionary(f => f.ConnectionKey, StringComparer.Ordinal);
+        _sender.Reply("connection:replaceFlows", ids, new Dictionary<string, object?>
+        {
+            ["flows"] = flows.Select(f => f.Wire()).ToArray(),
+            ["held"] = Flows.Held().Select(h => ReplaceFlows.HeldWire(h, byKey.GetValueOrDefault(h.Key))).ToArray(),
+        });
+    }
+
+    /// <summary>"Start now on the current server" on one held request: decided for that request only, by the user.</summary>
+    private void HandleDrainStartNow(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var id = payload.TryGetProperty("heldId", out var h) && h.ValueKind == System.Text.Json.JsonValueKind.String ? h.GetString()
+            : payload.TryGetProperty("heldCorrelationId", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.String ? c.GetString() : null;
+        if (string.IsNullOrEmpty(id))
+        {
+            _sender.ReplyError("connection:drainStartNow", ids, "connection:drainStartNow requires heldId or heldCorrelationId");
+            return;
+        }
+        var started = Flows.StartNow(id);
+        DiagnosticLog.Log($"[ConnectionHandler] connection:drainStartNow: {(started ? "starting a held request now" : "nothing held under that id")}");
+        _sender.Reply("connection:drainStartNow", ids, new Dictionary<string, object?> { ["started"] = started });
     }
 
     /// <summary>

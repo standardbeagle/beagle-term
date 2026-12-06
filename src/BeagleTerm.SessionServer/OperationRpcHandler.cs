@@ -38,11 +38,11 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         _processes = processes;
         _clients = clients;
         _store.Finished = PushFinished;
-        Register("operation.subscribe", HandleSubscribe);
-        Register("operation.get", HandleGet);
-        Register("operation.list", HandleList);
-        Register("operation.wait", HandleWait);
-        Register("operation.cancel", HandleCancel);
+        Register("operation.subscribe", RpcWork.Plumbing, HandleSubscribe);
+        Register("operation.get", RpcWork.Plumbing, HandleGet);
+        Register("operation.list", RpcWork.Plumbing, HandleList);
+        Register("operation.wait", RpcWork.Plumbing, HandleWait);
+        Register("operation.cancel", RpcWork.Plumbing, HandleCancel);
     }
 
     private static object Project(OperationStore.Operation op) => new

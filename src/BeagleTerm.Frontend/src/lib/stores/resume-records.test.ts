@@ -84,7 +84,7 @@ describe('a chat restart from its record', () => {
 describe('resumeFromRecord / resumeRecords — the one path', () => {
   it('runs a terminal record as a fresh terminal, argv element by element', () => {
     const spawn = vi.fn(() => 'blk-1');
-    expect(resumeFromRecord(terminal, { surface: 'terminal', spawn })).toEqual({ ok: true });
+    expect(resumeFromRecord(terminal, { surface: 'terminal', spawn })).toEqual({ ok: true, executionId: 'blk-1' });
     expect(spawn).toHaveBeenCalledWith('claude --dangerously-skip-permissions --resume ' + ID, {
       command: 'claude', args: ['--dangerously-skip-permissions', '--resume', ID], cwd: '/src'
     });

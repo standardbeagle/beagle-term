@@ -18,7 +18,7 @@
  * page still holds when a tab is detached, and the reattach path rebinds to it instead — the cold
  * path runs only when that memory is missing or its session managers are gone.
  */
-import { resumeFromRecord } from './resume-records';
+import { resumeFromRecord, type ResumeTarget } from './resume-records';
 import { flushSync } from 'svelte';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { correlationOf, tryRequest } from '$lib/stores/rpc';
@@ -234,6 +234,9 @@ export interface RestoreDeps {
    * `resumable` answer) as a fresh terminal under its owner. Absent: the marker offers Restart only.
    */
   resumeInlinePty?(ownerProcessId: string, cmd: ResumeCommand, sessionManagerId: string): RestartResult | Promise<RestartResult>;
+  /** Appends a fresh terminal block under its owner, returning its id: the spawn a replace's Continue resumes into. */
+  spawnInlineTerminal?(ownerProcessId: string, label: string,
+    info: { command: string; args: string[]; sessionManagerId?: string; cwd?: string }): string | null;
   /** How a tile with no recorded directory gets one (restart-cwd.ts); defaults to the host lookup and no suggestion. */
   restartCwd?: StartCwdDeps;
   /** The desktop's pane layout, from its `panes` attachment (desktop-panes.ts). */
@@ -2063,6 +2066,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
               ? resumeInline(ownerProcessId, cmd, sessionManagerId)
               : { ok: false, message: 'Not resumed: no resume command was recorded for this terminal.' };
           }
+          : undefined,
+        // Continue's target (a replace's last phase): a fresh block under the same owner.
+        resumeTarget: deps.spawnInlineTerminal
+          ? (): ResumeTarget => ({
+            surface: 'terminal',
+            spawn: (label, info) => deps.spawnInlineTerminal!(ownerProcessId, label, { ...info, sessionManagerId })
+          })
           : undefined
       });
     }
@@ -2534,6 +2544,28 @@ export function createDesktopRestore(deps: RestoreDeps) {
               });
               flushSync();
               return outcome;
+            }
+            : undefined,
+          // Continue's target: this tile, once (as for its own Resume).
+          resumeTarget: tileResume
+            ? (): ResumeTarget | undefined => {
+              if (restarted) return undefined;
+              return {
+                surface: 'terminal',
+                spawn: (_label, info) => {
+                  if (restarted) return null;
+                  restarted = true;
+                  ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
+                  const current = ctx.getDesktops().find((d) => d.id === desktopId)
+                    ?.processes.find((x) => x.id === processId)?.sessionManagerId ?? sessionManagerId;
+                  exec.createDesktopPtyTerminal(
+                    processId,
+                    { command: info.command, args: info.args },
+                    { sessionManagerId: current, ...(info.cwd ? { cwd: info.cwd } : {}) });
+                  flushSync();
+                  return processId;
+                }
+              };
             }
             : undefined
         });

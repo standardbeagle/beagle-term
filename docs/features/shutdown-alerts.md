@@ -52,8 +52,49 @@ would read it as a 30 s replace): the preview and the when-idle wait are taken f
 
 `shutdown-alerts.svelte.ts` keeps one alert per host (`sm:shutdown-pending|cancelled|proceeding`, all host-wide);
 `ShutdownAlertBar.svelte` shows the terminals by state (name and cwd), a countdown — none for `untilIdle` — and
-Replace now — stops N terminals / Replace when idle / Keep older server (Cancel for a stop)
+Replace now — stops N terminals / Drain, then replace / Keep older server (Cancel for a stop)
 (`shutdown:announce`, `shutdown:cancel`, `shutdown:status` to the backend). It raises no per-terminal attention.
+
+## Drain, replace, continue
+
+An `untilIdle` replace is one flow in three phases, with the plan id carried through all of them.
+
+- **Drain.** While the plan is pending the daemon refuses NEW work and nothing else. Each RPC method declares what it
+  is where it is registered (`Register(method, RpcWork, handler)` — the flag is required, so there is no central list
+  of methods or families, and a handler that later moves to a plugin declares its own); `DrainPolicyTests` pins the
+  methods that create work and fails a registration named like it spawns, creates or starts something that is declared
+  plumbing without a stated reason. New work today is `process.spawn`, `process.run`, `session.create`,
+  `pane.split|newWindow|respawn`, `acp|ai|copilot.create`, and an `sm.connect` that would make a new manager
+  (`RpcWork.NewSessionManager`; a reattach to an indexed one is plumbing). The refusal is JSON-RPC error
+  `-32050` with `data {reason:"draining", planId, action, working, needsInput, daemonInstanceId}`; its message tells an
+  in-terminal caller (tmux, beaglectl, MCP) to retry after the update — those are refused, never held, because holding
+  them would keep their own terminal working and the drain would wait on itself. A request carrying
+  `drainOverride: <planId>` (exactly the pending plan's) is started anyway. Running terminals continue untouched.
+- **Replace.** The old daemon stops and the new one starts (`RemoteConnectionManagerBase`). Replace now during a drain
+  proceeds the same plan (`server.announceShutdown {immediately:true}`).
+- **Continue.** The backend starts each held spawn itself on the new daemon: it waits (90 s at most) for the session
+  the spawn was typed in to be connected again there under the same session key, sends the same request through the
+  normal spawn path, answers the block that asked (`process:spawned`), records the terminal on its desktop
+  (`desktop_attachments`, kind `pty`), and tells every page `process:drainContinued` — a page that reloaded while it was
+  held renders it in place the way restore renders a terminal it did not spawn. The page sends the block's place with
+  every inline spawn (`placement {desktopId, ownerProcessId, executionId}`) for this. If the session never comes back,
+  the block's own recovery (`session-manager-gone`, rebind and resend) is what is left. Terminals the replace stopped
+  come back through the expected-replacement auto-restart, resumed from their OSC 7577 record when they have one,
+  restarted the standard way otherwise; one with neither keeps its restart tombstone. Every terminal Continue brought
+  back carries the note "Continued after the server update".
+
+**Where held work lives: the GUI backend** (`ReplaceFlows.Default`, process-wide beside the connection managers). Not
+the page, which a reload ends; not the old daemon, which is the thing being replaced. Bounds: 32 per host, 128 in all,
+4 h each (`drain-full` / `drain-expired` refusals), retried every 15 s while draining. A cancelled replace releases each
+hold to start on the old daemon. A daemon older than the drain is held on the plan the GUI scheduled (`legacy`). A GUI
+process restart loses held requests (their pages are gone too); the daemon's plan survives it and the wait resumes.
+
+Wire to the window: `connection:replaceFlow` (a host's phase and counts), `process:drainHeld` / `process:drainReleased`
+(one spawn, by correlation id), `connection:replaceFlows` (everything, read on load), `connection:drainStartNow
+{heldId|heldCorrelationId}` ("Start now on the current server", one request). `replace-flows.svelte.ts` mirrors them;
+`DrainHoldStrip.svelte` shows a held block ("Waiting for the server update on <host> — starts when N working terminals
+finish", Start now on the current server / Replace now); the host row says "draining: N held, M working" and the
+Inbox row names the phase.
 
 ## CLI / MCP
 

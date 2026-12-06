@@ -190,6 +190,15 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _idleWaits = new();
 
     /// <summary>
+    /// The Drain → Replace → Continue flows this manager's replaces move through, and the requests held while a host drains
+    /// (<see cref="ReplaceFlows"/>). Process-wide by default, like the managers; a test gives its own.
+    /// </summary>
+    public ReplaceFlows Flows { get; set; } = ReplaceFlows.Default;
+
+    private Action<string?, int, int, bool> DrainReporter(string key) => (plan, working, needsInput, legacy) =>
+        Flows.Drain(key, plan, working, needsInput, legacy);
+
+    /// <summary>
     /// Raises <see cref="OlderServerAttached"/> for a connection that just came up on an older server. A connect whose
     /// question was answered "replace when idle" / "replace after a warning" starts that replace instead (once —
     /// <paramref name="actOnAnswer"/> is false for the report that follows a cancelled wait). Either way a when-idle
@@ -234,11 +243,29 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 try
                 {
                     outcome = await ShutdownNegotiation.WaitUntilIdleAsync(
-                        (m, a, t) => attached.SendRequestAsync(m, a, t), "replaced by a newer build", null, Log, cts.Token).ConfigureAwait(false);
+                        (m, a, t) => attached.SendRequestAsync(m, a, t), "replaced by a newer build", null, Log, cts.Token,
+                        onDrain: DrainReporter(connectionKey)).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
                 catch (Exception ex) { Log($"waiting for idle failed: {ex.Message}"); outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
                 await FinishIdleWaitAsync(connectionKey, attached, config, cts, outcome).ConfigureAwait(false);
+            });
+            return true;
+        }
+
+        // "Replace now" while the host drains: the user confirmed stopping its terminals, so the daemon's until-idle plan
+        // proceeds at once, and the drain's own wait carries the replace out (one path, not two racing replaces).
+        if (_idleWaits.ContainsKey(connectionKey))
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    await attached.SendRequestAsync("server.announceShutdown",
+                        new { action = "replace", reason = "replaced by a newer build", immediately = true }, timeout.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { Log($"replacing now during the drain failed: {ex.GetType().Name}"); }
             });
             return true;
         }
@@ -257,8 +284,10 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                     ReportOlderServer(connectionKey, attached, actOnAnswer: false);
                     return;
                 }
+                Flows.Replace(connectionKey);
                 RaiseReplacing(connectionKey, attached);
                 await ReplaceBridgeAsync(config).ConfigureAwait(false);
+                Flows.Continue(connectionKey);
             }
             catch (Exception ex)
             {
@@ -288,7 +317,8 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             try
             {
                 outcome = await ShutdownNegotiation.ResumeUntilIdleAsync((m, a, t) => attached.SendRequestAsync(m, a, t), null,
-                    m => Console.Error.WriteLine($"[{LogPrefix}] {connectionKey}: {m}"), cts.Token).ConfigureAwait(false);
+                    m => Console.Error.WriteLine($"[{LogPrefix}] {connectionKey}: {m}"), cts.Token,
+                    onDrain: DrainReporter(connectionKey)).ConfigureAwait(false);
             }
             catch (Exception) { outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
             if (outcome is null)
@@ -315,8 +345,11 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 _replaceApproved[connectionKey] = 0;
                 try
                 {
+                    Flows.Replace(connectionKey);
                     RaiseReplacing(connectionKey, attached);
                     await ReplaceBridgeAsync(config).ConfigureAwait(false);
+                    // The new daemon is up: what the drain held starts on it.
+                    Flows.Continue(connectionKey);
                 }
                 catch (Exception ex)
                 {
@@ -325,7 +358,9 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 finally { _replaceApproved.TryRemove(connectionKey, out _); }
                 break;
             case ShutdownNegotiation.IdleWaitOutcome.Keep:
-                // The user kept the older server (the plan was cancelled): the host is offered again.
+                // The user kept the older server (the plan was cancelled): the host is offered again, and what the drain
+                // held starts on it now.
+                Flows.Cancel(connectionKey);
                 ReportOlderServer(connectionKey, attached, actOnAnswer: false);
                 break;
             case ShutdownNegotiation.IdleWaitOutcome.Abandoned:
@@ -351,6 +386,9 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         {
             try { cts!.Cancel(); } catch (ObjectDisposedException) { }
         }
+        // Held work starts on the old daemon: its plan is being cancelled below (a held request that races the cancel is
+        // refused once more, and looks again on its next retry).
+        Flows.Cancel(connectionKey);
         if (!owned) return waited;
         // The daemon's plan goes too, whoever started it (a wait this GUI lost on a restart is still the daemon's).
         _ = Task.Run(async () =>
@@ -1231,6 +1269,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             if (owed)
             {
                 OnReconnected(key, connection);
+                Flows.Continue(key);
                 BridgeReconnected?.Invoke(this, new SessionBridgeReconnectedEventArgs(key, connection));
             }
             return connection;
@@ -1551,6 +1590,8 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                     key, ConnectionStateKind.Connected));
                 ReportOlderServer(key, reconnected);
                 OnReconnected(key, reconnected);
+                // A host that was being replaced is back on its new server: the flow continues (a no-op otherwise).
+                Flows.Continue(key);
                 BridgeReconnected?.Invoke(this,
                     new SessionBridgeReconnectedEventArgs(key, reconnected));
                 return;
@@ -1595,6 +1636,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
                 key, ConnectionStateKind.Failed, error: App.ErrorSanitizer.ForClient(lastException)));
             OnReconnectFailed(key, lastException);
+            if (Flows.PhaseOf(key) == ReplaceFlowPhase.Replace) Flows.Fail(key, "The host could not be reconnected after the update.");
             BridgeReconnectFailed?.Invoke(this,
                 new SessionBridgeReconnectFailedEventArgs(key, lastException));
         }

@@ -159,7 +159,7 @@ export function restartInlinePty(
       const run = plan.run;
       const id = spawnRun(run);
       if (id) followBackgroundRefusal(id, run, spawnRun, deps.onceExited);
-      return id ? { ok: true } : { ok: false, message: RESTART_OWNER_GONE };
+      return id ? { ok: true, executionId: id } : { ok: false, message: RESTART_OWNER_GONE };
     };
 
     // Nothing to resolve: argv recorded, or an empty line.

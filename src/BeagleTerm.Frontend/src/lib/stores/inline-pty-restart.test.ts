@@ -18,7 +18,7 @@ describe('restartInlinePty', () => {
       command: 'cdsp -c', argv: ['claude', '--dangerously-skip-permissions', '-c'], cwd: '/w'
     }, 'sm-1');
 
-    expect(result).toEqual({ ok: true });
+    expect(result).toMatchObject({ ok: true });
     expect(resolve).not.toHaveBeenCalled();
     expect(spawn).toHaveBeenCalledWith('owner', 'claude --dangerously-skip-permissions -c', {
       command: 'claude', args: ['--dangerously-skip-permissions', '-c'], sessionManagerId: 'sm-1', cwd: '/w'
@@ -31,7 +31,7 @@ describe('restartInlinePty', () => {
     const result = await restartInlinePty(d, 'owner', { command: '/x cdsp', cwd: '/w' }, 'sm-1');
 
     expect(resolve).toHaveBeenCalledWith('cdsp', { sessionManagerId: 'sm-1', cwd: '/w' });
-    expect(result).toEqual({ ok: true });
+    expect(result).toMatchObject({ ok: true });
     expect(spawn.mock.calls[0][2]).toMatchObject({ command: 'claude', args: ['--continue', '--dangerously-skip-permissions'] });
   });
 
@@ -46,7 +46,7 @@ describe('restartInlinePty', () => {
   it('runs the typed line when the host has no answer or cannot be reached', async () => {
     for (const resolve of [vi.fn(async () => null), vi.fn(async () => { throw new Error('no reply'); })]) {
       const { spawn, d } = deps({ resolve });
-      expect(await restartInlinePty(d, 'owner', { command: 'htop -d 5', cwd: '/w' })).toEqual({ ok: true });
+      expect(await restartInlinePty(d, 'owner', { command: 'htop -d 5', cwd: '/w' })).toMatchObject({ ok: true });
       expect(spawn.mock.calls[0][2]).toMatchObject({ command: 'htop', args: ['-d', '5'] });
     }
   });
@@ -82,7 +82,7 @@ describe('restartInlinePty', () => {
     const { spawn, d } = deps({ resolve });
     const result = await restartInlinePty(d, 'owner',
       { command: 'claude --continue --dangerously-skip-permissions' }, 'sm-1', { cwd: '  /home/u/proj ' });
-    expect(result).toEqual({ ok: true });
+    expect(result).toMatchObject({ ok: true });
     expect(resolve).toHaveBeenCalledWith('claude --continue --dangerously-skip-permissions', { sessionManagerId: 'sm-1', cwd: '/home/u/proj' });
     expect(spawn.mock.calls[0][2]).toMatchObject({
       command: 'claude', args: ['--continue', '--dangerously-skip-permissions'], cwd: '/home/u/proj'
@@ -102,7 +102,7 @@ describe('restartInlinePty', () => {
     const result = await restartInlinePty(d, 'owner',
       { command: `claude --resume ${id}`, argv: ['claude', '--resume', id] }, 'sm-1');
     expect(locate).toHaveBeenCalledWith(id, 'sm-1');
-    expect(result).toEqual({ ok: true });
+    expect(result).toMatchObject({ ok: true });
     expect(spawn.mock.calls[0][2]).toMatchObject({ command: 'claude', args: ['--resume', id], cwd: '/home/u/proj' });
   });
 

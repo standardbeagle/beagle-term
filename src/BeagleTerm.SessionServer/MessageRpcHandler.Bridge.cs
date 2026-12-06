@@ -88,10 +88,10 @@ internal sealed partial class MessageRpcHandler
 
     private void RegisterBridge()
     {
-        Register("msg.relay", HandleRelay);
-        Register("msg.status", HandleStatus);
-        Register("msg.forwardResult", HandleForwardResult);
-        Register("msg.registerInbox", HandleRegisterInbox);
+        Register("msg.relay", RpcWork.Plumbing, HandleRelay);
+        Register("msg.status", RpcWork.Plumbing, HandleStatus);
+        Register("msg.forwardResult", RpcWork.Plumbing, HandleForwardResult);
+        Register("msg.registerInbox", RpcWork.Plumbing, HandleRegisterInbox);
         // `self` / `pid:N` / `label`, msg.status and render "agent": what `beaglectl msg deliver` needs.
         Feature("msg.deliver");
         // host/target addresses, relayed through the window.

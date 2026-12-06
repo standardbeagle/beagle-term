@@ -606,6 +606,36 @@ describe('a replace the user asked for', () => {
     expect(interruptions.reasonFor('p-1')).toBeUndefined();
   });
 
+  it('continues a terminal with a resume record through the one resume path, and restarts the rest', async () => {
+    interruptions.setLostSessionSettler((id) => interruptions.dismissSession(id));
+    interruptions.expectReplacement(['me@buildhost2:22']);
+    const restart = vi.fn(() => ({ ok: true as const }));
+    const spawned: Array<{ label: string; info: unknown }> = [];
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2'], reason: 'daemon-restarted', connectionKey: 'me@buildhost2:22',
+      restart,
+      resumeCommand: (id: string) => (id === 'p-1' ? { argv: ['claude', '--resume', 'abc'], cwd: '/w' } : undefined),
+      resumeTarget: () => ({ surface: 'terminal' as const, spawn: (label: string, info: unknown) => { spawned.push({ label, info }); return 'exec-new'; } })
+    });
+    await settle();
+
+    expect(spawned).toEqual([{ label: expect.any(String), info: { command: 'claude', args: ['--resume', 'abc'], cwd: '/w' } }]);
+    expect(restart.mock.calls.map((c) => (c as unknown[])[0])).toEqual(['p-2']);
+    expect(interruptions.reasonFor('p-1')).toBeUndefined();
+  });
+
+  it('hands the block each restart made to the settler, which marks it continued after the server update', async () => {
+    const continued: Array<[string, string | undefined]> = [];
+    interruptions.setLostSessionSettler((id, as) => { continued.push([id, as]); interruptions.dismissSession(id); });
+    interruptions.expectReplacement(['me@buildhost2:22']);
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted', connectionKey: 'me@buildhost2:22',
+      restart: () => ({ ok: true as const, executionId: 'exec-new' })
+    });
+    await settle();
+    expect(continued).toEqual([['p-1', 'exec-new']]);
+  });
+
   it('says a restart that was refused, once, and leaves its marker', async () => {
     const toast = vi.mocked(notificationStore.showToast);
     toast.mockClear();

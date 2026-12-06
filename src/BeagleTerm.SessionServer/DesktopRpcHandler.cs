@@ -67,29 +67,29 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         _layout = layout;
         _forwarding = new DesktopForwarding(_feed);
         Window = new WindowCallRpcHandler(_feed);
-        Register("desktop.list", HandleList);
-        Register("desktop.resolve", HandleResolve);
-        Register("desktop.create", Mutate("create", HandleCreate));
-        Register("desktop.detach", Mutate("detach", HandleDetach));
-        Register("desktop.reattach", HandleReattach);
-        Register("desktop.shutdown", HandleShutdown);
-        Register("desktop.rename", Mutate("rename", HandleRename));
-        Register("desktop.reorder", Mutate("reorder", HandleReorder));
-        Register("desktop.addProcess", Mutate("addProcess", HandleAddProcess));
-        Register("desktop.removeProcess", Mutate("removeProcess", HandleRemoveProcess));
-        Register("desktop.setForeground", Mutate("setForeground", HandleSetForeground));
-        Register("desktop.updateProcess", Mutate("updateProcess", HandleUpdateProcess));
-        Register("desktop.recordAttachment", Mutate("recordAttachment", HandleRecordAttachment));
-        Register("desktop.forgetAttachment", Mutate("forgetAttachment", HandleForgetAttachment));
-        Register("desktop.moveProcess", Mutate("moveProcess", HandleMoveProcess));
-        Register("desktop.setPlacement", Mutate("setPlacement", HandleSetPlacement));
+        Register("desktop.list", RpcWork.Plumbing, HandleList);
+        Register("desktop.resolve", RpcWork.Plumbing, HandleResolve);
+        Register("desktop.create", RpcWork.Plumbing, Mutate("create", HandleCreate));
+        Register("desktop.detach", RpcWork.Plumbing, Mutate("detach", HandleDetach));
+        Register("desktop.reattach", RpcWork.Plumbing, HandleReattach);
+        Register("desktop.shutdown", RpcWork.Plumbing, HandleShutdown);
+        Register("desktop.rename", RpcWork.Plumbing, Mutate("rename", HandleRename));
+        Register("desktop.reorder", RpcWork.Plumbing, Mutate("reorder", HandleReorder));
+        Register("desktop.addProcess", RpcWork.Plumbing, Mutate("addProcess", HandleAddProcess));
+        Register("desktop.removeProcess", RpcWork.Plumbing, Mutate("removeProcess", HandleRemoveProcess));
+        Register("desktop.setForeground", RpcWork.Plumbing, Mutate("setForeground", HandleSetForeground));
+        Register("desktop.updateProcess", RpcWork.Plumbing, Mutate("updateProcess", HandleUpdateProcess));
+        Register("desktop.recordAttachment", RpcWork.Plumbing, Mutate("recordAttachment", HandleRecordAttachment));
+        Register("desktop.forgetAttachment", RpcWork.Plumbing, Mutate("forgetAttachment", HandleForgetAttachment));
+        Register("desktop.moveProcess", RpcWork.Plumbing, Mutate("moveProcess", HandleMoveProcess));
+        Register("desktop.setPlacement", RpcWork.Plumbing, Mutate("setPlacement", HandleSetPlacement));
         // Live updates, window requests and cross-host forwarding (DesktopRpcHandler.Live.cs).
-        Register("desktop.subscribe", HandleSubscribe);
-        Register("desktop.focus", HandleFocus);
-        Register("desktop.split", HandleSplit);
-        Register("desktop.directory", HandleDirectory);
-        Register("desktop.forward", HandleForward);
-        Register("desktop.forwardResult", HandleForwardResult);
+        Register("desktop.subscribe", RpcWork.Plumbing, HandleSubscribe);
+        Register("desktop.focus", RpcWork.Plumbing, HandleFocus);
+        Register("desktop.split", RpcWork.Plumbing, HandleSplit);
+        Register("desktop.directory", RpcWork.Plumbing, HandleDirectory);
+        Register("desktop.forward", RpcWork.Plumbing, HandleForward);
+        Register("desktop.forwardResult", RpcWork.Plumbing, HandleForwardResult);
     }
 
     /// <summary>A disconnecting client's subscription, and any forward or window call it was asked to perform, end with it.</summary>

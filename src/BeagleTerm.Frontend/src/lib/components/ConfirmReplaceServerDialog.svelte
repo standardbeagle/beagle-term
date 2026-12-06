@@ -119,8 +119,9 @@
       {many ? 'These connections are' : 'This connection is'} running a different build of the
       session server. Replacing one restarts its daemon and stops every terminal and agent chat it is
       running. Either way BeagleTerm connects first, so nothing stops unannounced:
-      <strong>Replace when idle</strong> waits — with no deadline — until no terminal there is working or
-      waiting for you; <strong>Replace now</strong> warns them and lists each one with a countdown you can
+      <strong>Drain, then replace</strong> holds new terminals for the update while running ones continue — with no
+      deadline — until no terminal there is working or waiting for you, then continues on the new server;
+      <strong>Replace now</strong> warns them and lists each one with a countdown you can
       still cancel. Keeping it leaves them alive on the older build.
     </p>
 
@@ -158,7 +159,7 @@
               <button type="button" class="now-btn" onclick={() => onAnswer(p.requestId, REPLACE_ANSWER_AFTER_WARNING)}
                 aria-label={`Replace now on ${hostLabelOf(p.connectionKey)}, after warning its terminals`}>Now</button>
               <button type="button" class="replace-btn" onclick={() => onAnswer(p.requestId, REPLACE_ANSWER_WHEN_IDLE)}
-                aria-label={`Replace when idle on ${hostLabelOf(p.connectionKey)}`}>When idle</button>
+                aria-label={`Drain, then replace on ${hostLabelOf(p.connectionKey)}`}>Drain</button>
             </div>
           {/if}
         </li>
@@ -180,7 +181,7 @@
       </button>
       <button bind:this={idleRef} type="button" class="replace-btn" data-testid="replace-when-idle"
         onclick={() => onAnswerAll(REPLACE_ANSWER_WHEN_IDLE)}>
-        {many ? 'Replace all when idle' : 'Replace when idle'}
+        {many ? 'Drain all, then replace' : 'Drain, then replace'}
       </button>
     </div>
   </div>

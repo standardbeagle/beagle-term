@@ -27,6 +27,7 @@
   import DockSidebar from '$lib/components/DockSidebar.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
+  import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { taskOrderStore } from '$lib/stores/task-order.svelte';
   import ProcessPicker from '$lib/components/ProcessPicker.svelte';
   import GotoOverlay from '$lib/components/GotoOverlay.svelte';
@@ -609,6 +610,9 @@
     transferStore.initialize();
     // A terminal waiting for an agent slot (fleet allocation) shows the wait and a Cancel on its block.
     const stopSlotWaits = slotWaitStore.initialize();
+    // Drain → Replace → Continue: a host whose server is replaced once idle holds new terminals; their blocks, the
+    // Inbox and the host row show the phase. Read whole on load, so a reload mid-flow loses nothing.
+    const stopReplaceFlows = replaceFlows.initialize();
     // Terminals raise attention like the agent chats do: `claude` typed at the command bar asks
     // and finishes on its tab too, whether it is a tile, a docked card or a block's terminal.
     const terminalAttention = createProcessAttention({
@@ -790,6 +794,7 @@
       stopHostNames();
       stopHostIdentity();
       stopSlotWaits();
+      stopReplaceFlows();
       stopProcessLook();
       sessionStore.cleanup();
       sessionManagerStore.cleanup();

@@ -1269,3 +1269,97 @@ describe('a terminal Ctrl+Z suspended', () => {
     expect(processSuspension.isSuspended('process:x')).toBe(false);
   });
 });
+
+/**
+ * Drain → Replace → Continue: a spawn held for a server update continues on the new server. The backend starts it
+ * itself and tells every page (`process:drainContinued`), so a page that reloaded while it was held — and so no longer
+ * has the block — gets it back in place, and the block says it continued.
+ */
+describe('a held spawn that continued after the server update', () => {
+  const continuedPayload = (over: Record<string, unknown> = {}) => ({
+    correlationId: 'c-gone', processId: 'process:held', sessionManagerId: 'sm-d1', connectionKey: 'u@hub:22',
+    desktopId: 'd1', ownerProcessId: 'd1-p0', executionId: 'exec-from-before-the-reload',
+    command: 'htop', args: ['-d', '5'], cwd: '/srv', ...over
+  });
+
+  const blocksOf = (_processId: string) => desktopStore.executionsForDesktop('d1');
+
+  it('a page without the block renders it in place, attached to the new process, with the Continue note', () => {
+    restoreTwoDesktops();
+    emit('process:drainContinued', continuedPayload());
+
+    const block = blocksOf('d1-p0').find((e) => e.outputs.some((o) => o.type === 'pty'));
+    expect(block).toBeTruthy();
+    const pty = block!.outputs.find((o) => o.type === 'pty') as { attachSessionId?: string; sessionManagerId?: string; cwd?: string };
+    expect(pty.attachSessionId).toBe('process:held');
+    expect(pty.sessionManagerId).toBe('sm-d1');
+    expect(pty.cwd).toBe('/srv');
+    expect(block!.outputs).toContainEqual({ type: 'info', message: 'Continued after the server update' });
+    expect(processStore.getProcess('process:held')?.sessionManagerId).toBe('sm-d1');
+    // It was never spawned again by this page.
+    expect(sent('process:spawn')).toEqual([]);
+  });
+
+  it('the page that still has the block only notes it: no second block', () => {
+    restoreTwoDesktops();
+    const executionId = startInlinePty('process:held');
+    const before = blocksOf('d1-p0').length;
+    emit('process:drainContinued', continuedPayload({ executionId }));
+
+    expect(blocksOf('d1-p0').length).toBe(before);
+    expect(blocksOf('d1-p0').find((e) => e.id === executionId)!.outputs)
+      .toContainEqual({ type: 'info', message: 'Continued after the server update' });
+  });
+
+  it('a page that does not show the owning process leaves it alone', () => {
+    restoreTwoDesktops();
+    // Its own process id: the process store is shared across this file's tests.
+    emit('process:drainContinued', continuedPayload({ ownerProcessId: 'not-here', processId: 'process:elsewhere' }));
+    expect(processStore.getProcess('process:elsewhere')).toBeUndefined();
+  });
+
+  it('an inline spawn carries where its block lives, so a held one can be brought back after a reload', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    expect(desktopStore.inlineSpawnPlacement(executionId)).toEqual({ desktopId: 'd1', ownerProcessId: 'd1-p0', executionId });
+  });
+});
+
+/**
+ * Replace → Continue with a working claude terminal: the daemon's own shutdown takes it down (never a process.kill,
+ * which would end it as the user and delete its record), the replacement daemon answers its resume record
+ * (`claude --resume <id>`, synthesised or reported), and Continue resumes it from that record in place, through
+ * the one resume path — with the note on the new block.
+ */
+describe('a replace with a working claude terminal', () => {
+  it('ends with that terminal resumed from its record, in its directory, marked continued', async () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('claude', { command: 'claude', args: [] })!;
+    processStore.adoptProcess('process:claude-1', 'sm-1', 'claude');
+    desktopStore.recordInlinePtySession(executionId, 'process:claude-1');
+    mockSend.mockClear();
+
+    // The user chose the replace: its casualties are expected, and continued.
+    interruptions.expectReplacement(['u@hub:22']);
+    emit('process:interrupted', {
+      reason: 'daemon-restarted', sessionManagerId: 'sm-1', connectionKey: 'u@hub:22', processIds: ['process:claude-1'],
+      resumable: { 'process:claude-1': { argv: ['claude', '--resume', 'sess-42'], cwd: '/home/u/work' } }
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Nothing was killed one by one: the daemon's shutdown ended it.
+    expect(sent('process:kill')).toEqual([]);
+    // Resumed from its record, in place: one new block running claude --resume, in the recorded directory.
+    const blocks = desktopStore.executionsForDesktop('d1');
+    const resumed = blocks.filter((e) => e.id !== executionId)
+      .find((e) => e.outputs.some((o) => o.type === 'pty' && (o as { command?: string }).command === 'claude'));
+    expect(resumed).toBeTruthy();
+    const pty = resumed!.outputs.find((o) => o.type === 'pty') as { command?: string; args?: string[]; cwd?: string };
+    expect(pty.args).toEqual(['--resume', 'sess-42']);
+    expect(pty.cwd).toBe('/home/u/work');
+    expect(resumed!.outputs).toContainEqual({ type: 'info', message: 'Continued after the server update' });
+    // The lost block is gone and nothing is left to answer.
+    expect(blocks.some((e) => e.id === executionId)).toBe(false);
+    expect(interruptions.reasonFor('process:claude-1')).toBeUndefined();
+  });
+});

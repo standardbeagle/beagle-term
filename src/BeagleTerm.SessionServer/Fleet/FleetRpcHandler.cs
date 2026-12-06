@@ -126,22 +126,22 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
             _table.Changed = Announce;
             _sweep = _time.CreateTimer(_ => _table.ExpireStale(), null, SweepEvery, SweepEvery);
         }
-        Register("fleet.lease", (c, r, ct) => Route(c, r, "fleet.lease", needsHolder: true, ct));
-        Register("fleet.renew", (c, r, ct) => Route(c, r, "fleet.renew", needsHolder: true, ct));
-        Register("fleet.release", (c, r, ct) => Route(c, r, "fleet.release", needsHolder: false, ct));
-        Register("fleet.status", (c, r, ct) => Route(c, r, "fleet.status", needsHolder: false, ct));
-        Register("fleet.resources", (c, r, ct) => Route(c, r, "fleet.resources", needsHolder: false, ct));
-        Register("fleet.addResource", (c, r, ct) => Route(c, r, "fleet.addResource", needsHolder: false, ct));
-        Register("fleet.removeResource", (c, r, ct) => Route(c, r, "fleet.removeResource", needsHolder: false, ct));
-        Register("fleet.forwardResult", HandleForwardResult);
-        Register("fleet.allocation", (c, r, ct) => RouteAllocation(c, r, "fleet.allocation", ct));
-        Register("fleet.subscribe", (c, r, ct) => RouteAllocation(c, r, "fleet.subscribe", ct));
-        Register("fleet.unsubscribe", (c, r, ct) => RouteAllocation(c, r, "fleet.unsubscribe", ct));
-        Register("fleet.reserve", (c, r, ct) => RouteAllocation(c, r, "fleet.reserve", ct));
-        Register("fleet.unreserve", (c, r, ct) => RouteAllocation(c, r, "fleet.unreserve", ct));
-        Register("fleet.cancel", (c, r, ct) => RouteAllocation(c, r, "fleet.cancel", ct));
-        Register("fleet.retry", (c, r, ct) => RouteAllocation(c, r, "fleet.retry", ct));
-        Register("fleet.stats", (c, r, ct) => RouteAllocation(c, r, "fleet.stats", ct));
+        Register("fleet.lease", RpcWork.Plumbing, (c, r, ct) => Route(c, r, "fleet.lease", needsHolder: true, ct));
+        Register("fleet.renew", RpcWork.Plumbing, (c, r, ct) => Route(c, r, "fleet.renew", needsHolder: true, ct));
+        Register("fleet.release", RpcWork.Plumbing, (c, r, ct) => Route(c, r, "fleet.release", needsHolder: false, ct));
+        Register("fleet.status", RpcWork.Plumbing, (c, r, ct) => Route(c, r, "fleet.status", needsHolder: false, ct));
+        Register("fleet.resources", RpcWork.Plumbing, (c, r, ct) => Route(c, r, "fleet.resources", needsHolder: false, ct));
+        Register("fleet.addResource", RpcWork.Plumbing, (c, r, ct) => Route(c, r, "fleet.addResource", needsHolder: false, ct));
+        Register("fleet.removeResource", RpcWork.Plumbing, (c, r, ct) => Route(c, r, "fleet.removeResource", needsHolder: false, ct));
+        Register("fleet.forwardResult", RpcWork.Plumbing, HandleForwardResult);
+        Register("fleet.allocation", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.allocation", ct));
+        Register("fleet.subscribe", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.subscribe", ct));
+        Register("fleet.unsubscribe", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.unsubscribe", ct));
+        Register("fleet.reserve", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.reserve", ct));
+        Register("fleet.unreserve", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.unreserve", ct));
+        Register("fleet.cancel", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.cancel", ct));
+        Register("fleet.retry", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.retry", ct));
+        Register("fleet.stats", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.stats", ct));
     }
 
     public void Dispose()

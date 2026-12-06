@@ -42,7 +42,7 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>The most ids a window may name; a window shows far fewer terminals than this.</summary>
     internal const int MaxPlacedIds = 4096;
 
-    private void RegisterUnplacedMethods() => Register("process.unplaced", HandleUnplaced);
+    private void RegisterUnplacedMethods() => Register("process.unplaced", RpcWork.Plumbing, HandleUnplaced);
 
     private async Task HandleUnplaced(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
     {

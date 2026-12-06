@@ -19,7 +19,7 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>A window's look (client id, viewer, seq, process ids); set by the daemon to <see cref="InboxFollow.Look"/>.</summary>
     internal Func<string, string, long, IReadOnlyCollection<string>, bool>? Looked { get; set; }
 
-    private void RegisterLookMethods() => Register("process.look", HandleLook);
+    private void RegisterLookMethods() => Register("process.look", RpcWork.Plumbing, HandleLook);
 
     private async Task HandleLook(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
     {

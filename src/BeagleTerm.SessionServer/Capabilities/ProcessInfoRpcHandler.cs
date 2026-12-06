@@ -26,9 +26,9 @@ internal sealed class ProcessInfoRpcHandler : CapabilityHandler
 
     public ProcessInfoRpcHandler()
     {
-        Register(ProcessInfoCapabilityMethods.Sample, HandleSample);
-        Register(ProcessInfoCapabilityMethods.ClaudeSessionCwd, HandleClaudeSessionCwd);
-        Register(ProcessInfoCapabilityMethods.Host, HandleHost);
+        Register(ProcessInfoCapabilityMethods.Sample, RpcWork.Plumbing, HandleSample);
+        Register(ProcessInfoCapabilityMethods.ClaudeSessionCwd, RpcWork.Plumbing, HandleClaudeSessionCwd);
+        Register(ProcessInfoCapabilityMethods.Host, RpcWork.Plumbing, HandleHost);
     }
 
     /// <summary>How this host is measured; a test seam.</summary>

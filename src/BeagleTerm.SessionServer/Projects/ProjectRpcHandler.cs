@@ -48,11 +48,11 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
         Registry = registry ?? new ProjectRegistry(null);
         Registry.Changed = e => Broadcast("project.changed", new { project = ProjectRegistry.Wire(e) });
         Registry.Removed = (key, reason) => Broadcast("project.removed", new { key, reason });
-        Register("project.identify", HandleIdentify);
-        Register("project.list", HandleList);
-        Register("project.pin", HandlePin);
-        Register("project.forget", HandleForget);
-        Register("project.config", HandleConfig);
+        Register("project.identify", RpcWork.Plumbing, HandleIdentify);
+        Register("project.list", RpcWork.Plumbing, HandleList);
+        Register("project.pin", RpcWork.Plumbing, HandlePin);
+        Register("project.forget", RpcWork.Plumbing, HandleForget);
+        Register("project.config", RpcWork.Plumbing, HandleConfig);
     }
 
     private static RepoIdentity SafeResolve(string? cwd)

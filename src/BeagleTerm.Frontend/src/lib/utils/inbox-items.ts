@@ -14,6 +14,7 @@
  *   - a shell and the command turn running in it are one thread: the turn is listed, the shell
  *     is not, unless the shell itself is what asks (a prompt read at its cursor).
  */
+import { inboxFlowWords } from './replace-flow';
 import type { ActivateRef, AgentProvider, LeafStatus, RailNode } from './rail-nodes';
 import { IN_BACKGROUND_WORD, isBlockedNode, LEAF_ORB, lostReason, STATUS_WORD } from './rail-nodes';
 import type { HostCell } from '$lib/stores/rail-cells';
@@ -139,6 +140,10 @@ export interface InboxPendingReplace {
   /** What the daemon says is still keeping it — null when it has not said (an older daemon, or not yet told). */
   working: number | null;
   needsInput: number | null;
+  /** The Drain → Replace → Continue phase (absent: drain). */
+  phase?: 'drain' | 'replace' | 'continue';
+  /** New terminals held for the update on the host. */
+  held?: number;
 }
 
 export interface InboxHost {
@@ -693,20 +698,20 @@ export function buildInbox(src: InboxSources): InboxLists {
     waitingOn.add(p.hostKey);
     const label = labelOf(p.hostKey, hostByKey.get(p.hostKey)?.label ?? null) ?? p.hostKey;
     const key = `notice:replace-when-idle:${p.hostKey}`;
-    const busy = [
-      p.working ? `${p.working} working` : null,
-      p.needsInput ? `${p.needsInput} waiting for you` : null
-    ].filter((x): x is string => !!x);
+    const phase = p.phase ?? 'drain';
+    const words = inboxFlowWords({ phase, held: p.held ?? 0, working: p.working ?? 0, needsInput: p.needsInput ?? 0 }, label);
+    if (!words) continue;
     review.push({
       key,
       item: { kind: 'notice', key, notice: 'replace-when-idle', hostKey: p.hostKey },
       section: 'review',
-      title: `${label} replaces its server when idle`,
+      title: words.title,
       orb: 'unv',
-      phrases: busy.length ? ['waiting on ' + busy.join(', ')] : ['waiting for its terminals'],
+      phrases: words.phrases,
       where: [],
       since: src.returnedAt(key, src.now),
-      act: { act: 'keep-older', hostKey: p.hostKey },
+      // Keep older server takes a DRAIN back (held terminals then start on the current server); past it, nothing is left to take back.
+      act: phase === 'drain' ? { act: 'keep-older', hostKey: p.hostKey } : null,
       open: null
     });
   }

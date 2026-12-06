@@ -22,6 +22,9 @@ internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string
     public object Wire() => new { processId = ProcessId, paneId = PaneId, name = Name, state = State, cwd = Cwd };
 }
 
+/// <summary>What a draining daemon says about itself: the plan it drains for, and what that plan is still waiting on.</summary>
+internal sealed record DrainState(string PlanId, string Action, int Working, int NeedsInput);
+
 /// <summary>The daemon's own parts a <see cref="ShutdownPlanner"/> acts through. A test gives it a fake.</summary>
 internal interface IShutdownHost
 {
@@ -60,8 +63,12 @@ internal sealed record ShutdownRequest(string Action, string Reason, TimeSpan Gr
 /// <remarks>An until-idle plan has no deadline: <see cref="Deadline"/> and <see cref="RemainingMs"/> are -1 and the wire omits them.</remarks>
 internal sealed record ShutdownPlanView(string Id, string Action, string Reason, string RequestedBy, string State,
     string? Trigger, long StartedAt, long Deadline, long RemainingMs, int GraceSeconds, bool WhenIdle, string? ReplaceWith,
-    int Working, bool Ready, IReadOnlyList<ShutdownTerminal> Terminals, bool UntilIdle = false, int NeedsInput = 0)
+    int Working, bool Ready, IReadOnlyList<ShutdownTerminal> Terminals, bool UntilIdle = false, int NeedsInput = 0,
+    int Refused = 0)
 {
+    /// <summary>A pending until-idle plan drains: new work is refused until it proceeds or is cancelled (<see cref="DrainPolicy"/>).</summary>
+    public bool Draining => UntilIdle && State == ShutdownPlanner.StatePending;
+
     public object Wire(bool update = false) => new
     {
         id = Id,
@@ -80,6 +87,8 @@ internal sealed record ShutdownPlanView(string Id, string Action, string Reason,
         working = Working,
         needsInput = NeedsInput,
         ready = Ready,
+        draining = Draining,
+        refused = Refused,
         update,
         instanceId = SessionServer.InstanceId,
         terminals = Terminals.Select(t => t.Wire()).ToArray(),
@@ -196,6 +205,7 @@ internal sealed class ShutdownPlanner : IDisposable
         public DateTimeOffset ProceededAt;
         public readonly HashSet<string> Mailed = new(StringComparer.Ordinal);
         public string LastSignature = "";
+        public int Refused;
     }
 
     private readonly IShutdownHost _host;
@@ -214,6 +224,30 @@ internal sealed class ShutdownPlanner : IDisposable
     }
 
     public void Dispose() => _timer?.Dispose();
+
+    /// <summary>
+    /// The plan this daemon is DRAINING for, or null: a pending until-idle plan. While it waits for every terminal to go
+    /// idle, new work is refused here (<see cref="DrainPolicy"/>) — a new terminal is one more thing to wait for, and on a
+    /// busy host the plan would never proceed. A grace plan has a deadline and does not drain; a proceeding plan is past
+    /// waiting (the replacer is on its way), and new work then fails with the daemon like everything else.
+    /// </summary>
+    public DrainState? Draining()
+    {
+        Plan? plan;
+        lock (_gate)
+        {
+            plan = _plan;
+            if (plan is null || plan.State != StatePending || !plan.UntilIdle) return null;
+        }
+        var terminals = _host.Terminals();
+        return new DrainState(plan.Id, plan.Action, terminals.Count(t => t.IsWorking), terminals.Count(t => t.NeedsInput));
+    }
+
+    /// <summary>Counts one new-work request refused while draining, for the plan's view (<c>refused</c>).</summary>
+    public void NoteRefused(string planId)
+    {
+        lock (_gate) if (_plan is { } plan && plan.Id == planId) plan.Refused++;
+    }
 
     /// <summary>Whether anything is running that a stop would end, so there is someone to warn.</summary>
     public bool HasTerminals() => _host.Terminals().Count > 0;
@@ -373,6 +407,8 @@ internal sealed class ShutdownPlanner : IDisposable
         var what = action == ActionReplace ? "replaced by a newer build" : "stopped";
         return $"[beagleterm shutdown] This BeagleTerm session server will be {what} ({reason}) once no terminal on this host " +
             "is working or waiting for input. There is no deadline: nothing will be cut short, so finish your current task normally. " +
+            "Until then the server drains: new terminals wait for the update (tmux split-window, beaglectl run and new agent chats " +
+            "are refused with 'draining'), while running terminals - this one included - continue as usual. " +
             "When you are done, go idle rather than starting long new work; the server (and every terminal on it) is replaced " +
             "as soon as every terminal is idle. " +
             "Watch for the outcome: beaglectl events watch --type 'server.*' (server.shutdownCancelled means carry on). " +
@@ -516,7 +552,7 @@ internal sealed class ShutdownPlanner : IDisposable
                 untilIdle ? working + needsInput == 0 : working == 0,
                 terminals.OrderByDescending(t => t.IsWorking).ThenByDescending(t => t.NeedsInput).ThenBy(t => t.Name, StringComparer.Ordinal)
                     .Take(MaxTerminalsListed).ToArray(),
-                untilIdle, needsInput);
+                untilIdle, needsInput, plan.Refused);
         }
     }
 
@@ -530,6 +566,7 @@ internal sealed class ShutdownPlanner : IDisposable
         graceSeconds = v.GraceSeconds,
         whenIdle = v.WhenIdle,
         untilIdle = v.UntilIdle,
+        draining = v.Draining,
         needsInput = v.NeedsInput,
         replaceWith = v.ReplaceWith,
         instanceId = SessionServer.InstanceId,

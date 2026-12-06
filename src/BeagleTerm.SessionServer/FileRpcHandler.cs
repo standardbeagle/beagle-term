@@ -118,10 +118,10 @@ internal sealed class FileRpcHandler : RpcHandlerBase
         _budget = budget ?? new ByteBudget(DefaultInFlightBudgetBytes);
         BudgetWait = budgetWait ?? DefaultBudgetWait;
         _managerCwd = managerCwd;
-        Register("file.stat", HandleFileStat);
-        Register("file.read", HandleFileRead);
-        Register("file.write", HandleFileWrite);
-        Register("file.serve", HandleFileServe);
+        Register("file.stat", RpcWork.Plumbing, HandleFileStat);
+        Register("file.read", RpcWork.Plumbing, HandleFileRead);
+        Register("file.write", RpcWork.Plumbing, HandleFileWrite);
+        Register("file.serve", RpcWork.Plumbing, HandleFileServe);
     }
 
     /// <summary>
