@@ -63,7 +63,7 @@ public sealed class MessageRouter : IDisposable
         // Registry is created here so EventBridge can fan-out sm:state-changed
         // when a connection transitions. Shared with RegisterDomainHandlers below.
         _sessionTransportRegistry = new SessionTransportRegistry();
-        _eventBridge = new EventBridge(_dispatcher.Sender, _services, _sessionTransportRegistry);
+        _eventBridge = new EventBridge(_dispatcher.Sender, _services, _sessionTransportRegistry) { Window = _window };
         _eventBridge.WireAll();
 
         _browserHub = new Browser.BrowserHub(_dispatcher.Sender);

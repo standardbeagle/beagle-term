@@ -49,6 +49,7 @@ import { createTmuxPanes } from './tmux-panes';
 import { processSuspension } from './process-suspension.svelte';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
+import { interruptions } from './interruptions.svelte';
 import { DAEMON_RESTARTED_CODE } from '$lib/utils/pty-attach';
 import { createInlineAttachFailure } from './inline-attach-failure';
 import { ptyReattach } from './pty-reattach';
@@ -1364,6 +1365,19 @@ function createDesktopStore() {
       on<ProcessInterruptedPayload>('process:interrupted', (payload) => {
         if (inlinePtyInterruption.handle(payload)) flushSync();
       }),
+      // The backend told a host whose link came back that this window's previous connection there is
+      // dead (EventBridge: client.supersede), and the host released what it held. A pane refused as
+      // "held by another window" was refused by THAT connection — this window's own — so it is
+      // reattached now, with no takeover to ask for (heldByOwnPreviousConnection).
+      on<{ connectionKey?: string; clientIds?: string[] }>('connection:holderReleased', (payload) => {
+        for (const sessionId of heldByOwnPreviousConnection(payload?.clientIds ?? [])) {
+          // As a successful Take over does (a held-elsewhere report retires no record). If the
+          // attach is refused again, the refusal reports afresh, naming whoever holds it now.
+          interruptions.dismissSession(sessionId);
+          reattachProcess(sessionId);
+        }
+        flushSync();
+      }),
       // The backend retired a session manager because its daemon was REPLACED (SmConnectHandler.
       // RetireSuperseded). Every terminal this page still has under that id died with the daemon:
       // the same casualty `process:interrupted` reports, said once for the manager.
@@ -1515,16 +1529,29 @@ function createDesktopStore() {
     return changed;
   }
 
+  /** The sessions standing as `held-elsewhere` whose holder is one of `clientIds`. */
+  function heldByOwnPreviousConnection(clientIds: string[]): string[] {
+    if (clientIds.length === 0) return [];
+    const released = new Set(clientIds);
+    return interruptions.interruptions
+      .filter((i) => i.reason === 'held-elsewhere' && !!i.holderClientId && released.has(i.holderClientId))
+      .flatMap((i) => i.sessionIds);
+  }
+
+  /**
+   * Attaches a process again: the mounted block resets its terminal and attaches under the process's
+   * current manager (pty-reattach.ts); with no block mounted, the store attaches and the next mount paints.
+   */
+  function reattachProcess(processId: string) {
+    ptyReattach.expect([processId]);
+    if (!ptyReattach.request(processId)) processStore.attachProcess(processId);
+  }
+
   // An attach that failed without proving the process gone (inline-attach-failure.ts).
   const inlineAttachFailure = createInlineAttachFailure({
     ownerOf: (executionId) => ctx.getExecutionProcess(executionId) ?? undefined,
     sessionManagerOf: (processId) => processStore.getProcess(processId)?.sessionManagerId,
-    reattach: (processId) => {
-      // The mounted block resets its terminal and attaches under the process's current manager
-      // (pty-reattach.ts); with no block mounted, the store attaches and the next mount paints.
-      ptyReattach.expect([processId]);
-      if (!ptyReattach.request(processId)) processStore.attachProcess(processId);
-    },
+    reattach: (processId) => reattachProcess(processId),
     endBlock: (executionId) => exec.completePtyExecution(executionId, null, 'lost'),
     forgetRecord: (processId) => forgetInlinePtySession(processId)
   });

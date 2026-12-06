@@ -356,6 +356,10 @@ internal sealed class SmConnectHandler : IMessageHandler
                 // that daemon restarting from a session ending (SessionReconciler).
                 _registry.Daemons.Note((transportConfig ?? new LocalTransportConfig()).ConnectionKey,
                     daemonInstanceId);
+                // Which connection of ours the host knows us by, so that after a drop the next one can
+                // tell the host the old one is dead (EventBridge: client.supersede).
+                _registry.BridgeClients.Note((transportConfig ?? new LocalTransportConfig()).ConnectionKey,
+                    bridge.ClientId);
                 RetireSuperseded(bridge, connectedSmId);
                 // DESIGN-1a: wire with session ID so every forwarded notification carries it.
                 _wire(bridge, connectedSmId);

@@ -85,7 +85,7 @@ public sealed class SessionServer : IAsyncDisposable
     internal int KeptAbandonedLogEmissions { get; private set; }
 
     /// <summary>The daemon's own methods, dispatched in <see cref="DispatchAsync"/> rather than by a handler.</summary>
-    private static readonly string[] OwnMethods = ["health", "auth", "server.shutdown", ServerCapabilities.Method];
+    private static readonly string[] OwnMethods = ["health", "auth", "server.shutdown", ClientSupersedeMethod, ServerCapabilities.Method];
 
     private RpcHandlerBase[] Handlers() =>
     [
@@ -1620,6 +1620,9 @@ public sealed class SessionServer : IAsyncDisposable
                 case "server.shutdown":
                     await HandleServerShutdown(client, request, cancellationToken);
                     break;
+                case ClientSupersedeMethod:
+                    await HandleClientSupersede(client, request, cancellationToken);
+                    break;
                 case var m when Shutdown.ShutdownRpcHandler.Handles(m):
                     await _shutdownHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
@@ -1750,6 +1753,43 @@ public sealed class SessionServer : IAsyncDisposable
                     RpcErrorScrub.PublicInternalError, cancellationToken);
             }
         }
+    }
+
+    internal const string ClientSupersedeMethod = "client.supersede";
+
+    /// <summary>
+    /// <c>client.supersede {clientIds, window: true}</c>: a window says that these connections were
+    /// ITS OWN, from before its link to this host dropped and came back, and are dead. Each named
+    /// connection that is a window of the same origin is faulted here, and the ordinary disconnect
+    /// cleanup releases everything it held, at once.
+    ///
+    /// <para>
+    /// Why: a GUI's SSH link dropped and reconnected in seconds, but this host never saw the old
+    /// connection end — its relay sat half-open for six minutes — so it stayed the live holder of
+    /// every terminal. The window's own new connection was refused as "held by another window", the
+    /// user was offered a takeover of terminals nobody else had, and typing did nothing until each
+    /// pane was taken over by hand. A window that names its predecessor gains nothing it did not
+    /// already have: naming a holder in a takeover is already enough to displace it.
+    /// </para>
+    /// <para>
+    /// Only a window may ask, and only windows of its own origin are faulted: a terminal's or an
+    /// agent's connection is never ended this way, and a remote window (the user's phone) cannot end
+    /// the desktop's connection, nor the reverse.
+    /// </para>
+    /// </summary>
+    private async Task HandleClientSupersede(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (!client.TryDeclareWindow(request))
+        {
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Only a window may supersede its earlier connections", ct);
+            return;
+        }
+
+        var superseded = ClientSupersession.Apply(client, request, _clients);
+        if (!request.IsNotification)
+            await client.WriteResponseAsync(request.Id, new { superseded }, ct);
     }
 
     private async Task HandleHealth(ServerClient client, JsonRpcRequest request,
@@ -2448,6 +2488,13 @@ internal sealed class ServerClient : IAsyncDisposable
     /// reader stayed parked forever and the client never left the set — defeating the exact
     /// hard-crash guard the send timeout exists for.
     /// </summary>
+    /// <summary>
+    /// Ends this connection because the window it belonged to has a new one to the same host
+    /// (<c>client.supersede</c>). The same as a dead transport: the read loop unwinds and the
+    /// disconnect cleanup releases — never closes — what it held.
+    /// </summary>
+    internal void Supersede() => MarkFaulted();
+
     private void MarkFaulted()
     {
         if (Interlocked.Exchange(ref _faulted, 1) == 1) return;

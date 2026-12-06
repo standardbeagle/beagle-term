@@ -79,6 +79,11 @@ public class WindowAuthorityInvariantTests
                         "only by naming the holder (RemoteUserKeys.HolderMustBeNamed)"),
         [Ss + "OwnershipGuard.cs::&& caller.Callers?.IsWindow(holder) == true;"] =
             (Needs.Any, "the holder is the user's window; remote windows never hold a terminal"),
+        [Ss + "ClientSupersession.cs::if (!caller.IsWindow) return superseded;"] =
+            (Needs.Any, "client.supersede: only a window may end its own earlier connection"),
+        [Ss + "ClientSupersession.cs::if (!earlier.IsWindow || earlier.WindowOrigin != caller.WindowOrigin || earlier.IsFaulted) continue;"] =
+            (Needs.Any, "client.supersede: a window ends only its OWN earlier connection, a window of the same origin; " +
+                        "naming a holder in a takeover already displaces it, so this grants nothing new"),
         [Ss + "Shutdown/ShutdownRpcHandler.cs::requestedBy = caller.IsWindow ? \"window\" : \"operator\";"] =
             (Needs.Any, "a label only; any non-terminal client may already announce a shutdown"),
 

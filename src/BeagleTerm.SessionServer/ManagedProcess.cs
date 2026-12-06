@@ -32,6 +32,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>Id of the client currently holding this process, or null when detached.</summary>
     public string? AttachedClientId => _pump.AttachedClientId;
 
+    /// <summary>
+    /// The holder as the ownership rules must read it: <see cref="AttachedClientId"/> while that client
+    /// is still a live holder (<see cref="ServerClient.IsLiveHolder"/>), null once its connection has
+    /// ended or faulted. An attach already claimed from a dead holder without naming it
+    /// (<see cref="PtyOutputPump.TryClaim"/>); input read the raw id, so the user's own window was
+    /// refused keys as "held by another window" by a connection that no longer existed.
+    /// </summary>
+    public string? LiveHolderId => _pump.Client is { IsLiveHolder: true } holder ? holder.Id : null;
+
     private CancellationTokenSource? _readCts;
     private Task? _readTask;
     private int _disposed;

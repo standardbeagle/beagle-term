@@ -502,6 +502,29 @@ public class ManagedProcessReattachTests
         Assert.Fail("condition not met within the timeout");
     }
 
+    /// <summary>
+    /// The holder the ownership rules read is a LIVE one. A holder whose connection ended — here
+    /// superseded by its own window's new connection, before any output had a chance to fault it —
+    /// still names the process in <see cref="ManagedProcess.AttachedClientId"/>, but input must not be
+    /// refused for it: attach already claims from it without naming it, and the user's window was
+    /// refused keys as "held by another window" by a connection that no longer existed.
+    /// </summary>
+    [Fact]
+    public void LiveHolderId_IsNullOnceTheHoldersConnectionHasEnded_WhileAttachedClientIdStillNamesIt()
+    {
+        using var h = Harness.Create();
+        Assert.Equal(h.Client.Id, h.Process.LiveHolderId);
+
+        h.Client.Supersede();
+
+        Assert.Equal(h.Client.Id, h.Process.AttachedClientId);
+        Assert.Null(h.Process.LiveHolderId);
+        // And the claim rule agrees: a new client attaches without naming the dead holder.
+        var (newClient, _) = Harness.NewClient();
+        Assert.True(h.Process.TryClaim(newClient, cols: null, rows: null));
+        Assert.Equal(newClient.Id, h.Process.LiveHolderId);
+    }
+
     private sealed class Harness : IDisposable
     {
         public required ScriptedPty Pty { get; init; }

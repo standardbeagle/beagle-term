@@ -350,7 +350,8 @@ internal sealed class EventBridge : IDisposable
             // records the new daemon in the same ledger — read after the health round trip, the
             // "before" could already be the "after".
             EventHandler<SessionBridgeReconnectedEventArgs> onReconnected = (_, e) =>
-                _ = ReportDaemonOnReconnectAsync(e.Key, e.NewBridge, _registry?.Daemons.For(e.Key));
+                _ = ReportDaemonOnReconnectAsync(e.Key, e.NewBridge, _registry?.Daemons.For(e.Key),
+                    _registry?.BridgeClients.For(e.Key));
             _tracker.Track(
                 () => manager.BridgeReconnected += onReconnected,
                 () => manager.BridgeReconnected -= onReconnected);
@@ -362,7 +363,8 @@ internal sealed class EventBridge : IDisposable
     /// answered for this host, sends <c>connection:daemonRestarted</c>. Best effort: a health
     /// call that fails proves nothing, and the per-session verdicts still decide every pane.
     /// </summary>
-    private async Task ReportDaemonOnReconnectAsync(string connectionKey, ISessionBridge bridge, string? before)
+    private async Task ReportDaemonOnReconnectAsync(string connectionKey, ISessionBridge bridge, string? before,
+        string? previousClient = null)
     {
         if (_registry is null || _disposed) return;
         try
@@ -370,6 +372,10 @@ internal sealed class EventBridge : IDisposable
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var response = await bridge.SendRequestAsync("health", null, cts.Token).ConfigureAwait(false);
             if (response.IsError || response.Result is not { ValueKind: System.Text.Json.JsonValueKind.Object } result) return;
+            var currentClient = result.TryGetProperty("clientId", out var clientEl)
+                && clientEl.ValueKind == System.Text.Json.JsonValueKind.String ? clientEl.GetString() : bridge.ClientId;
+            await SupersedePreviousConnectionAsync(connectionKey, bridge, previousClient, currentClient, cts.Token)
+                .ConfigureAwait(false);
             if (!result.TryGetProperty("instanceId", out var idEl)
                 || idEl.ValueKind != System.Text.Json.JsonValueKind.String) return;
             var instanceId = idEl.GetString();
@@ -391,6 +397,52 @@ internal sealed class EventBridge : IDisposable
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[EventBridge] Could not ask {connectionKey}'s daemon who it is: {ex.Message}");
+        }
+    }
+
+    /// <summary>How this backend declares itself a window to a session server (local, or the web host's remote).</summary>
+    public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
+
+    /// <summary>
+    /// Tells a host whose link came back that this window's PREVIOUS connection to it is dead
+    /// (<c>client.supersede</c>), so everything it held is released at once.
+    ///
+    /// <para>
+    /// The host often does not know: the tablet's SSH link dropped and was back in a minute, while the
+    /// hub kept the old relay half-open for six more, and with it the old connection as the live
+    /// holder of every terminal. This window's new connection was refused as "held by another
+    /// window" — by itself — and each pane had to be taken over by hand before it took a key. Then
+    /// <c>connection:holderReleased</c> lets the page reattach the panes it was refused, with no
+    /// takeover to ask for.
+    /// </para>
+    /// </summary>
+    internal async Task SupersedePreviousConnectionAsync(string connectionKey, ISessionBridge bridge,
+        string? previousClient, string? currentClient, CancellationToken ct)
+    {
+        if (_registry is null) return;
+        if (!string.IsNullOrEmpty(currentClient)) _registry.BridgeClients.Note(connectionKey, currentClient);
+        if (string.IsNullOrEmpty(previousClient) || string.Equals(previousClient, currentClient, StringComparison.Ordinal))
+            return;
+        try
+        {
+            var args = Window.Params();
+            args["clientIds"] = new[] { previousClient };
+            var reply = await bridge.SendRequestAsync("client.supersede", args, ct).ConfigureAwait(false);
+            // An older daemon has no such method: nothing changes, and a takeover still works.
+            if (reply.IsError || reply.Result is not { ValueKind: System.Text.Json.JsonValueKind.Object } r
+                || !r.TryGetProperty("superseded", out var list) || list.ValueKind != System.Text.Json.JsonValueKind.Array)
+                return;
+            var released = list.EnumerateArray()
+                .Where(x => x.ValueKind == System.Text.Json.JsonValueKind.String)
+                .Select(x => x.GetString()!)
+                .ToArray();
+            if (released.Length == 0 || _disposed) return;
+            DiagnosticLog.Log($"[EventBridge] {connectionKey}: ended this window's earlier connection {string.Join(", ", released)}");
+            _sender.Send("connection:holderReleased", new { connectionKey, clientIds = released });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            DiagnosticLog.Log($"[EventBridge] Could not tell {connectionKey} our earlier connection is gone: {ex.Message}");
         }
     }
 

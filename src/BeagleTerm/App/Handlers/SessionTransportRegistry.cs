@@ -30,6 +30,14 @@ internal sealed class SessionTransportRegistry
     public DaemonInstanceLedger Daemons { get; } = new();
 
     /// <summary>
+    /// This backend's own client id on each host's daemon (the <c>clientId</c> a <c>health</c> reply
+    /// names), per connection key. After the link to a host comes back, the id recorded here is this
+    /// window's PREVIOUS connection there, which the host may not yet know is dead — see
+    /// <c>EventBridge</c>'s <c>client.supersede</c>. Same shape as <see cref="Daemons"/>.
+    /// </summary>
+    public DaemonInstanceLedger BridgeClients { get; } = new();
+
+    /// <summary>
     /// The default session manager ID: a registered LOCAL manager (the earliest still registered),
     /// or null while none is. Never a remote one — an unnamed request must not reach another host.
     /// </summary>
