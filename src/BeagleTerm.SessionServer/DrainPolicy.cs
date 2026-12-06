@@ -40,6 +40,9 @@ internal static class DrainPolicy
     /// The request parameter that starts new work while draining: the pending plan's id, exactly ("start now on the
     /// current server", decided per request by the user). An override naming another plan is not one — a stale override
     /// must never bypass a newer drain.
+    /// </summary>
+    public const string OverrideParam = "drainOverride";
+
     /// <summary>
     /// Whether this request would start new work here, given what its method declared at registration
     /// (<paramref name="work"/>; null for a method no handler registered). A
