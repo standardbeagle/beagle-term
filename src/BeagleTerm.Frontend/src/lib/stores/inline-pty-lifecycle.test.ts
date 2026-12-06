@@ -1313,8 +1313,9 @@ describe('a held spawn that continued after the server update', () => {
 
   it('a page that does not show the owning process leaves it alone', () => {
     restoreTwoDesktops();
-    emit('process:drainContinued', continuedPayload({ ownerProcessId: 'not-here' }));
-    expect(processStore.getProcess('process:held')).toBeUndefined();
+    // Its own process id: the process store is shared across this file's tests.
+    emit('process:drainContinued', continuedPayload({ ownerProcessId: 'not-here', processId: 'process:elsewhere' }));
+    expect(processStore.getProcess('process:elsewhere')).toBeUndefined();
   });
 
   it('an inline spawn carries where its block lives, so a held one can be brought back after a reload', () => {
