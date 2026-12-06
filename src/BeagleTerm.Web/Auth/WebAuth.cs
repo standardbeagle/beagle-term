@@ -32,6 +32,9 @@ internal sealed class WebAuth : IDisposable
     public DeviceSocketHub Hub { get; }
     public TimeProvider Time => _time;
 
+    /// <summary>Web Push, when the host has its keys (W6): <c>push.test</c> on web.sock sends through it.</summary>
+    public Push.WebPushService? Push { get; set; }
+
     /// <summary>
     /// Revokes a device: the row is marked, its sessions and nonces are dropped, its sockets are closed with
     /// 4403. True when the row was active. The desktop window reaches this through web.sock; when no web host
@@ -89,9 +92,11 @@ internal sealed class WebAuth : IDisposable
     }
 
     /// <summary>One web.sock request (<see cref="WebControlSocket"/>).</summary>
-    public Task<object> HandleControlAsync(JsonElement request)
+    public async Task<object> HandleControlAsync(JsonElement request)
     {
         var method = request.TryGetProperty("method", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
+        if (method == "push.test")
+            return await TestPushAsync(request).ConfigureAwait(false);
         object reply = method switch
         {
             "code.create" => Pairing.CreateCode() is { } c
@@ -105,7 +110,28 @@ internal sealed class WebAuth : IDisposable
                     ? new { revoked = r.Revoked, cut = r.Cut } : null!,
             _ => new { error = "bad-request" },
         };
-        return Task.FromResult(reply);
+        return reply;
+    }
+
+    /// <summary>
+    /// <c>{"method":"push.test","id":"d_…"}</c>: Settings' "Send a test push", now, to that device. Answers
+    /// <c>{sent: true, status}</c>, or <c>{error}</c>: <c>no-push</c> (this host has no push keys),
+    /// <c>not-subscribed</c>, <c>gone</c> (the push service dropped the subscription; it was removed) or
+    /// <c>failed</c> (with the push service's status when it answered).
+    /// </summary>
+    private async Task<object> TestPushAsync(JsonElement request)
+    {
+        if (!(request.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String && DeviceSessions.IsDeviceId(id.GetString())))
+            return new { error = "bad-request" };
+        if (Push is null) return new { error = "no-push" };
+        var (outcome, status) = await Push.Notifier.SendTestAsync(id.GetString()!, CancellationToken.None).ConfigureAwait(false);
+        return outcome switch
+        {
+            null => new { error = "not-subscribed" },
+            Web.Push.PushOutcome.Delivered => new { sent = true, status },
+            Web.Push.PushOutcome.Gone => new { error = "gone", status },
+            _ => (object)new { error = "failed", status },
+        };
     }
 
     public void Dispose() => Hub.Dispose();

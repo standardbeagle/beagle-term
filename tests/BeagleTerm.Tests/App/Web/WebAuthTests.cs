@@ -31,11 +31,15 @@ internal sealed class TestDevice : IDisposable
     public void Dispose() => _key.Dispose();
 }
 
-/// <summary>Answers the approval question with whatever the test says, when it says.</summary>
+/// <summary>
+/// Answers the approval question with whatever the test says, when it says. An answer given before the question
+/// is asked waits for it (the question is asked on a background task, so a test can get there first).
+/// </summary>
 internal sealed class FakeApprover : IDeviceApprover
 {
     private readonly object _lock = new();
-    private TaskCompletionSource<string> _next = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Queue<string> _answers = new();
+    private readonly Queue<TaskCompletionSource<string>> _waiting = new();
     public int Asked;
     public string? LastFingerprint;
     public string? LastLabel;
@@ -51,7 +55,17 @@ internal sealed class FakeApprover : IDeviceApprover
         LastFingerprint = fingerprint;
         Task<string> next;
         if (Fixed is not null) next = Task.FromResult(Fixed);
-        else lock (_lock) next = _next.Task.WaitAsync(ct);
+        else
+            lock (_lock)
+            {
+                if (_answers.TryDequeue(out var early)) next = Task.FromResult(early);
+                else
+                {
+                    var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _waiting.Enqueue(tcs);
+                    next = tcs.Task.WaitAsync(ct);
+                }
+            }
         return new DeviceApproval(await next.ConfigureAwait(false), FullTerminal);
     }
 
@@ -59,8 +73,9 @@ internal sealed class FakeApprover : IDeviceApprover
     {
         lock (_lock)
         {
-            _next.TrySetResult(outcome);
-            _next = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            while (_waiting.TryDequeue(out var waiter))
+                if (waiter.TrySetResult(outcome)) return;
+            _answers.Enqueue(outcome);
         }
     }
 }

@@ -550,7 +550,7 @@ public sealed class SessionServer : IAsyncDisposable
         // an in-process test daemon (nonzero seed) must never open the real one, and has nothing to lend.
         if (port == 0)
         {
-            var (vault, problem) = Secrets.SecretRpcHandler.TryOpen(BeagleTermPaths.SecretsDirectory, Secrets.SecretKeyProtectors.ForPlatform());
+            var (vault, problem) = Secrets.SecretRpcHandler.TryOpen(BeagleTermPaths.SecretsDirectory, BeagleTerm.Secrets.SecretKeyProtectors.ForPlatform(m => ServerLog.Log(m)));
             _secretHandler = new Secrets.SecretRpcHandler(vault, Secrets.SecretLeaseCache.Process, vaultProblem: problem, clients: _clients);
             // psremote:// sessions: a credential may come from the vault, and a WinRM session id is
             // remembered so a restart reattaches the same remote session.

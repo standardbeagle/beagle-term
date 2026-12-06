@@ -142,6 +142,13 @@ internal sealed class WebHostControl
         return reply is { } r && r.TryGetProperty("rescoped", out _);
     }
 
+    /// <summary>
+    /// Asks the running host to send a device a test push now. Null when no host answered; else the host's answer
+    /// (<c>{sent, status}</c> or <c>{error, status?}</c>).
+    /// </summary>
+    public async Task<JsonElement?> TestPushAsync(string deviceId, CancellationToken ct) =>
+        await WebControlClient.CallAsync(_socketPath, new { method = "push.test", id = deviceId }, ct).ConfigureAwait(false);
+
     /// <summary>Asks the running host to revoke a device and cut its sockets. False when no host answered.</summary>
     public async Task<bool> RevokeAsync(string deviceId, CancellationToken ct)
     {

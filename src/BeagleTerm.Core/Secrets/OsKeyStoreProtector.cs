@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace BeagleTerm.SessionServer.Secrets;
+namespace BeagleTerm.Secrets;
 
 /// <summary>
 /// One program run for a key store: its exit code and standard output. The key only ever travels on
@@ -134,7 +134,7 @@ internal sealed class LibsecretStore(KeyStoreRun run, Func<string, string?> env)
 /// <see cref="Kind"/> and <see cref="IsOsProtected"/> describe what was actually used, read after
 /// <see cref="LoadOrCreateKey"/>.
 /// </summary>
-internal sealed class OsKeyStoreProtector(IOsKeyStore store) : ISecretKeyProtector
+internal sealed class OsKeyStoreProtector(IOsKeyStore store, Action<string>? log = null) : ISecretKeyProtector
 {
     internal const string MarkerName = "vault.key.os";
     private readonly OwnerOnlyFileKeyProtector _file = new();
@@ -173,7 +173,7 @@ internal sealed class OsKeyStoreProtector(IOsKeyStore store) : ISecretKeyProtect
                 _usedStore = true;
                 return key;
             }
-            ServerLog.Log($"[secrets] the {store.Kind} key store did not keep the vault key; using an owner-only key file");
+            log?.Invoke($"[secrets] the {store.Kind} key store did not keep the key; using an owner-only key file");
         }
         return _file.LoadOrCreateKey(vaultDirectory);
     }

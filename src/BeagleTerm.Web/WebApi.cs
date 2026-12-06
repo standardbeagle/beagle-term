@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.Web.Auth;
+using BeagleTerm.Web.Push;
 using Microsoft.AspNetCore.Http;
 
 namespace BeagleTerm.Web;
@@ -15,11 +16,13 @@ internal sealed class WebApi
 
     private readonly WebRequestPolicy _policy;
     private readonly WebAuth _auth;
+    private readonly WebPushService? _push;
 
-    public WebApi(WebRequestPolicy policy, WebAuth auth)
+    public WebApi(WebRequestPolicy policy, WebAuth auth, WebPushService? push = null)
     {
         _policy = policy;
         _auth = auth;
+        _push = push;
     }
 
     public async Task HandleAsync(HttpContext context, string path, string? origin)
@@ -47,6 +50,7 @@ internal sealed class WebApi
         if (get)
         {
             if (path == "/api/session") await GetSessionAsync(context);
+            else if (path == "/api/push") await PushAsync(context, path, default);
             else await ErrorAsync(context, 404, "not-found");
             return;
         }
@@ -81,6 +85,11 @@ internal sealed class WebApi
                 break;
             case "/api/session":
                 await SignInAsync(context, root, origin!);
+                break;
+            case "/api/push/subscribe":
+            case "/api/push/unsubscribe":
+            case "/api/push/settings":
+                await PushAsync(context, path, root);
                 break;
             case "/api/session/end":
                 _auth.Sessions.End(request.Cookies[DeviceSessions.CookieName]);
@@ -151,6 +160,63 @@ internal sealed class WebApi
         await JsonAsync(context, 200, Describe(s));
     }
 
+    /// <summary>
+    /// <c>/api/push*</c> (W6): the device's own push subscription, for the device its cookie proves. <c>GET</c> tells
+    /// the page the web host's public key and whether this device is subscribed; <c>subscribe</c> takes the browser's
+    /// <c>PushSubscription.toJSON()</c> (<c>endpoint</c>, <c>keys.p256dh</c>, <c>keys.auth</c>) and the name opt-in;
+    /// <c>settings</c> changes the opt-in; <c>unsubscribe</c> deletes it. The endpoint and keys are never logged.
+    /// </summary>
+    private async Task PushAsync(HttpContext context, string path, JsonElement root)
+    {
+        if (_push is null)
+        {
+            await ErrorAsync(context, 404, "not-found");
+            return;
+        }
+        if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } session)
+        {
+            await ErrorAsync(context, 401, "no-session");
+            return;
+        }
+        if (!session.Scopes.Contains(DeviceGate.Observe))
+        {
+            await ErrorAsync(context, 403, "forbidden");
+            return;
+        }
+        var device = session.DeviceId;
+        switch (path)
+        {
+            case "/api/push/subscribe":
+            {
+                var keys = root.TryGetProperty("keys", out var k) && k.ValueKind == JsonValueKind.Object ? k : default;
+                var error = _push.Subscribe(device, Str(root, "endpoint"), Str(keys, "p256dh"), Str(keys, "auth"),
+                    root.TryGetProperty("includeName", out var n) && n.ValueKind == JsonValueKind.True);
+                if (error is not null)
+                {
+                    await ErrorAsync(context, error == "unknown-device" ? 401 : 400, error);
+                    return;
+                }
+                break;
+            }
+            case "/api/push/unsubscribe":
+                _push.Unsubscribe(device);
+                break;
+            case "/api/push/settings":
+                if (!root.TryGetProperty("includeName", out var name) || name.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                {
+                    await ErrorAsync(context, 400, "bad-request");
+                    return;
+                }
+                if (!_push.SetIncludeName(device, name.ValueKind == JsonValueKind.True))
+                {
+                    await ErrorAsync(context, 409, "not-subscribed");
+                    return;
+                }
+                break;
+        }
+        await JsonAsync(context, 200, _push.Describe(device));
+    }
+
     private static object Describe(DeviceSession s) =>
         new { deviceId = s.DeviceId, label = s.Label, scopes = s.Scopes, expiresAt = s.ExpiresAt.ToString("o") };
 
@@ -194,7 +260,7 @@ internal sealed class WebApi
     }
 
     private static string? Str(JsonElement e, string name) =>
-        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     private static Task JsonAsync(HttpContext context, int status, object body)
     {

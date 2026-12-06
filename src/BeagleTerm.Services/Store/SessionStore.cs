@@ -1509,5 +1509,25 @@ public sealed partial class SessionStore : IDisposable
                 revoked_reason TEXT
             );
             """),
+
+        // Web Push subscriptions (docs/design/web-client/DESIGN.md, W6): at most one per paired device (a
+        // device is one browser, and a browser has one subscription per service worker). A new table, so an
+        // older build never reads it. Deleted with its device (revoke, expiry) and on a 404/410 from its push
+        // service. See SessionStore.WebPush.cs.
+        (17, """
+            CREATE TABLE web_push_subscriptions (
+                device_id TEXT PRIMARY KEY,
+                endpoint TEXT NOT NULL,
+                p256dh TEXT NOT NULL,
+                auth TEXT NOT NULL,
+                vapid_key_id TEXT NOT NULL,
+                include_name INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                last_ok_at TEXT,
+                failures INTEGER NOT NULL DEFAULT 0,
+                last_status INTEGER,
+                last_failed_at TEXT
+            );
+            """),
     ];
 }

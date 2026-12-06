@@ -91,7 +91,7 @@
   <Target Name="BuildFrontend" BeforeTargets="Build"
           Condition="Exists('..\BeagleTerm.Frontend\package.json') AND '$(SkipFrontend)' != 'true'"
           Inputs="@(_FrontendInput)"
-          Outputs="$(IntermediateOutputPath)frontend.build.stamp;wwwroot\index.html;wwwroot\mobile.html">
+          Outputs="$(IntermediateOutputPath)frontend.build.stamp;wwwroot\index.html;wwwroot\mobile.html;wwwroot\m\sw.js">
     <!-- Frozen: a build installs what the lockfile says and never rewrites it. A plain
          `pnpm install` re-resolved whenever package.json and the lockfile disagreed (or pnpm
          itself changed), so lockfile churn rode along in unrelated feature diffs. A

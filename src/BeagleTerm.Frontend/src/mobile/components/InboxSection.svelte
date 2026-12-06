@@ -10,9 +10,11 @@
     title: string;
     rows: InboxRow[];
     empty?: string;
+    /** The row a tapped notification points at, if it is in this section. */
+    focusKey?: string | null;
   }
 
-  let { store, id, title, rows, empty }: Props = $props();
+  let { store, id, title, rows, empty, focusKey = null }: Props = $props();
 </script>
 
 <section class="section" data-testid="mobile-section-{id}" data-section={id} aria-labelledby="mobile-h-{id}">
@@ -23,7 +25,7 @@
   {#if rows.length}
     <ul class="rows">
       {#each rows as row (row.key)}
-        <li><InboxItem {store} {row} /></li>
+        <li><InboxItem {store} {row} focused={row.key === focusKey} /></li>
       {/each}
     </ul>
   {:else if empty}

@@ -1,0 +1,464 @@
+using BeagleTerm.App;
+using System.Text.Json;
+using BeagleTerm.Store;
+
+namespace BeagleTerm.Web.Push;
+
+/// <summary>
+/// Decides when a paired phone is pushed, from what the web host already relays to devices (DESIGN.md "Push (W6)").
+/// It invents no classification of its own: the facts are the daemon's — a terminal's activity state and kept turn
+/// outcome (<c>process:activity</c>, the <c>resolveActivityState</c> vocabulary: <c>needs-input</c>), an agent's open
+/// question (<c>post:changed</c>, the same "needs you" rule the phone's inbox uses), and the session server's own
+/// questions (<c>surface:changed</c> under <c>beagle-</c>: consent) — across this computer and every remote host the
+/// web host watches (their frames carry <c>sessionId: "host:…"</c>).
+///
+/// <list type="bullet">
+/// <item><b>One item per terminal.</b> Facts are grouped by the process they are about (a post with no terminal is
+/// its own item); the item's kind is its most pressing fact (consent, ask, needs-input, turn-ended), and its Topic is
+/// a hash of the process id, so a newer push replaces an undelivered older one at the push service.</item>
+/// <item><b>10 s, cancelled by an answer.</b> An item that starts to need the user is pushed <see cref="Delay"/> later,
+/// and only if it still does then — a question answered at the computer within it is never pushed.</item>
+/// <item><b>Once per change.</b> An item already pushed is not pushed again until it changes or is answered and
+/// comes back. A host that drops and replays its state on reconnect does not re-notify what was already sent.</item>
+/// <item><b>Catch-up, not a burst.</b> When state arrives in bulk — the web host starting, a remote host coming
+/// online, this computer's session server restarting, the computer waking from sleep — the items that turn out to
+/// need the user over the next <see cref="CatchUpWindow"/> go out as ONE push (<c>kind: "catch-up"</c>, with the
+/// count), not one each.</item>
+/// </list>
+///
+/// The payload is <c>{kind, ref, count}</c> and nothing from the screen; a device that opted in also gets the
+/// terminal's <c>name</c>. Bounded: at most <see cref="MaxItems"/> items are remembered.
+/// </summary>
+internal sealed class PushNotifier : IDisposable
+{
+    public static readonly TimeSpan Delay = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan CatchUpWindow = TimeSpan.FromSeconds(10);
+    /// <summary>How often the clock is checked for a jump (the computer slept).</summary>
+    public static readonly TimeSpan WakeCheckEvery = TimeSpan.FromSeconds(30);
+    public const int MaxItems = 1024;
+    public const int MaxNameLength = 60;
+    public const string LocalRoute = "local";
+
+    /// <summary>The kinds, most pressing first.</summary>
+    public static readonly string[] Kinds = ["consent", "ask", "needs-input", "turn-ended"];
+
+    private sealed record Fact(string Kind, string Signature, string? Name);
+
+    private sealed class Item(string key)
+    {
+        public string Key { get; } = key;
+        /// <summary>The <c>ref</c> a tap opens: <c>term:&lt;processId&gt;</c> or <c>post:&lt;postId&gt;</c>.</summary>
+        public string Ref = "";
+        public string Route = LocalRoute;
+        public readonly Dictionary<string, Fact> Facts = new(StringComparer.Ordinal);
+        public DateTimeOffset Since;
+        /// <summary>The signature last pushed; kept while a host is down so a replay does not re-notify.</summary>
+        public string? Notified;
+        public ITimer? Timer;
+        public long Touched;
+    }
+
+    private readonly object _lock = new();
+    private readonly Dictionary<string, Item> _items = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _routesDown = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _hostStates = new(StringComparer.Ordinal);
+    private readonly SessionStore _store;
+    private readonly PushSender _sender;
+    private readonly TimeProvider _time;
+    private readonly List<Task> _inflight = [];
+    private readonly ITimer _wakeTimer;
+    private ITimer? _catchUpTimer;
+    private DateTimeOffset _lastWakeCheck;
+    private long _touch;
+    private bool _disposed;
+
+    public PushNotifier(SessionStore store, PushSender sender, TimeProvider time)
+    {
+        _store = store;
+        _sender = sender;
+        _time = time;
+        _lastWakeCheck = time.GetUtcNow();
+        _wakeTimer = time.CreateTimer(_ => CheckForWake(_time.GetUtcNow()), null, WakeCheckEvery, WakeCheckEvery);
+        // Starting is the first bulk arrival: the session server replays every terminal's activity to a new window.
+        BeginCatchUp("start");
+    }
+
+    public PushSender Sender => _sender;
+
+    /// <summary>Whether a catch-up window is open (tests).</summary>
+    internal bool CatchingUp { get { lock (_lock) return _catchUpTimer is not null; } }
+
+    /// <summary>How many items need the user now (the payload's <c>count</c>).</summary>
+    internal int AttentionCount { get { lock (_lock) return _items.Values.Count(i => i.Facts.Count > 0); } }
+
+    /// <summary>
+    /// One frame the web host is about to send to devices (<see cref="DeviceSocketHub"/>'s observer). Cheap for
+    /// frames it does not read, never throws.
+    /// </summary>
+    public void Observe(string type, string json)
+    {
+        if (type is not ("process:activity" or "process:exited" or "post:changed" or "post:removed"
+            or "surface:changed" or "surface:removed" or "hosts:changed" or "sm:daemon-stopped")) return;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("payload", out var p) || p.ValueKind != JsonValueKind.Object) return;
+            lock (_lock)
+            {
+                if (_disposed) return;
+                Apply(type, p);
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+        {
+            DiagnosticLog.Log($"[WebPush] could not read a {type} frame: {ex.GetType().Name}");
+        }
+    }
+
+    private static string? Str(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    /// <summary>The host a frame came from: a remote host's route id, else this computer.</summary>
+    private static string RouteOf(JsonElement p) =>
+        Str(p, "sessionId") is { } s && s.StartsWith("host:", StringComparison.Ordinal) ? s : LocalRoute;
+
+    private static string? NameOf(string? title, string? agent)
+    {
+        var name = !string.IsNullOrWhiteSpace(title) ? title.Trim()
+            : !string.IsNullOrWhiteSpace(agent) ? char.ToUpperInvariant(agent[0]) + agent[1..] : null;
+        if (name is null) return null;
+        name = new string(name.Where(c => !char.IsControl(c)).ToArray());
+        return name.Length > MaxNameLength ? name[..MaxNameLength] + "…" : name;
+    }
+
+    private void Apply(string type, JsonElement p)
+    {
+        var route = RouteOf(p);
+        switch (type)
+        {
+            case "process:activity":
+            {
+                if (Str(p, "processId") is not { Length: > 0 } pid) return;
+                ArriveFrom(route);
+                var state = Str(p, "state");
+                var key = TermKey(route, pid);
+                if (state is null or "unknown")
+                {
+                    Forget(key);
+                    return;
+                }
+                Fact? fact = null;
+                var name = NameOf(Str(p, "title"), Str(p, "agent"));
+                if (state == "needs-input") fact = new Fact("needs-input", "n", name);
+                else if (state != "working" && p.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.Object)
+                {
+                    var at = o.TryGetProperty("at", out var a) ? a.ToString() : "";
+                    // A turn that ended on a question asks the user; one that finished is news.
+                    fact = Str(o, "kind") == "asked"
+                        ? new Fact("needs-input", "o:" + at, name)
+                        : new Fact("turn-ended", "o:" + at, name);
+                }
+                Set(key, "term:" + pid, route, "activity", fact);
+                return;
+            }
+            case "process:exited":
+                if (Str(p, "processId") is { Length: > 0 } gone) Forget(TermKey(route, gone));
+                return;
+            case "post:changed":
+            {
+                var post = p.TryGetProperty("post", out var x) && x.ValueKind == JsonValueKind.Object ? x : default;
+                if (Str(post, "id") is not { Length: > 0 } id) return;
+                ArriveFrom(route);
+                var from = post.TryGetProperty("from", out var f) && f.ValueKind == JsonValueKind.Object ? f : default;
+                var (key, itemRef) = PostItem(route, id, Str(from, "processId"));
+                Set(key, itemRef, route, "post:" + id,
+                    PostNeedsYou(post) ? new Fact("ask", "p:" + id, NameOf(Str(from, "name"), Str(from, "agent"))) : null);
+                return;
+            }
+            case "post:removed":
+                if (p.TryGetProperty("ids", out var ids) && ids.ValueKind == JsonValueKind.Array)
+                    foreach (var e in ids.EnumerateArray())
+                        if (e.ValueKind == JsonValueKind.String) RemoveFactEverywhere(route, "post:" + e.GetString());
+                return;
+            case "surface:changed":
+            {
+                var s = p.TryGetProperty("surface", out var x) && x.ValueKind == JsonValueKind.Object ? x : default;
+                if (Str(s, "id") is not { } id || Str(s, "ownerProcessId") is not { Length: > 0 } owner) return;
+                // Only the session server's own questions: an agent's question reaches the inbox as a post.
+                if (!id.StartsWith(DeviceGate.DaemonQuestionNamespace, StringComparison.Ordinal)) return;
+                ArriveFrom(route);
+                var kind = id.StartsWith(ConsentPrefix, StringComparison.Ordinal) ? "consent" : "ask";
+                Set(TermKey(route, owner), "term:" + owner, route, "surface:" + id, new Fact(kind, "s:" + id, null));
+                return;
+            }
+            case "surface:removed":
+                if (Str(p, "ownerProcessId") is { } o2 && Str(p, "id") is { } sid)
+                    Set(TermKey(route, o2), "term:" + o2, route, "surface:" + sid, null);
+                return;
+            case "hosts:changed":
+                if (p.TryGetProperty("hosts", out var hosts) && hosts.ValueKind == JsonValueKind.Array)
+                    foreach (var h in hosts.EnumerateArray())
+                        if (Str(h, "sessionManagerId") is { } hostRoute && Str(h, "state") is { } st)
+                        {
+                            var was = _hostStates.GetValueOrDefault(hostRoute);
+                            _hostStates[hostRoute] = st;
+                            if (st == "online" && was != "online") BeginCatchUp("host online");
+                            else if (st == "offline" && was != "offline") RouteDown(hostRoute);
+                        }
+                return;
+            case "sm:daemon-stopped":
+                RouteDown(LocalRoute);
+                return;
+        }
+    }
+
+    /// <summary>The prefix of the session server's consent questions (<c>UserConsent.IdPrefix</c>).</summary>
+    internal const string ConsentPrefix = "beagle-consent-";
+
+    /// <summary>
+    /// A post waits on the user: open, not dismissed or resolved, it asks (a question, a surface it waits on, a round,
+    /// or a reply in words), and the daemon says it takes an answer now — the phone inbox's <c>postNeedsYou</c>.
+    /// </summary>
+    internal static bool PostNeedsYou(JsonElement post)
+    {
+        if (Str(post, "state") != "open") return false;
+        if (post.TryGetProperty("dismissedAt", out var d) && d.ValueKind != JsonValueKind.Null) return false;
+        if (post.TryGetProperty("resolved", out var r) && r.ValueKind == JsonValueKind.Object) return false;
+        static bool Has(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Object;
+        var asks = Has(post, "question") || Has(post, "surface") || Has(post, "round")
+                   || (post.TryGetProperty("replyable", out var rp) && rp.ValueKind == JsonValueKind.True);
+        return asks && post.TryGetProperty("answerable", out var a) && a.ValueKind == JsonValueKind.True;
+    }
+
+    private static string TermKey(string route, string pid) => route + "|" + pid;
+
+    private static (string Key, string Ref) PostItem(string route, string id, string? processId) =>
+        processId is { Length: > 0 } pid ? (TermKey(route, pid), "term:" + pid) : (route + "|post:" + id, "post:" + id);
+
+    /// <summary>Sets (or with null, clears) one fact of an item, and reschedules the item if what it shows changed.</summary>
+    private void Set(string key, string itemRef, string route, string factKey, Fact? fact)
+    {
+        if (!_items.TryGetValue(key, out var item))
+        {
+            if (fact is null) return;
+            item = new Item(key) { Ref = itemRef, Route = route, Since = _time.GetUtcNow() };
+            _items[key] = item;
+            Bound();
+        }
+        var before = Signature(item);
+        if (fact is null) item.Facts.Remove(factKey);
+        else item.Facts[factKey] = fact;
+        item.Ref = itemRef;
+        item.Touched = ++_touch;
+        var after = Signature(item);
+        if (before == after) return;
+
+        if (after is null)
+        {
+            // Answered (or no longer needs anyone): nothing is pushed, and a later need is news again.
+            Cancel(item);
+            item.Notified = null;
+            _items.Remove(key);
+            return;
+        }
+        if (before is null) item.Since = _time.GetUtcNow();
+        if (after == item.Notified) { Cancel(item); return; }
+        Schedule(item);
+    }
+
+    private void RemoveFactEverywhere(string route, string factKey)
+    {
+        foreach (var item in _items.Values.Where(i => i.Route == route && i.Facts.ContainsKey(factKey)).ToList())
+            Set(item.Key, item.Ref, route, factKey, null);
+    }
+
+    /// <summary>The terminal is gone: its item goes, pushed or not.</summary>
+    private void Forget(string key)
+    {
+        if (!_items.Remove(key, out var item)) return;
+        Cancel(item);
+    }
+
+    /// <summary>The item's kind and what it is about, or null when it needs nobody.</summary>
+    private static string? Signature(Item item)
+    {
+        if (item.Facts.Count == 0) return null;
+        return string.Join(";", item.Facts.OrderBy(f => f.Key, StringComparer.Ordinal).Select(f => f.Value.Kind + "=" + f.Value.Signature));
+    }
+
+    private static Fact? Lead(Item item) =>
+        item.Facts.Values.OrderBy(f => Array.IndexOf(Kinds, f.Kind)).FirstOrDefault();
+
+    private void Schedule(Item item)
+    {
+        Cancel(item);
+        if (_catchUpTimer is not null) return;   // the catch-up push will carry it
+        var key = item.Key;
+        item.Timer = _time.CreateTimer(_ => Fire(key), null, Delay, Timeout.InfiniteTimeSpan);
+    }
+
+    private static void Cancel(Item item)
+    {
+        item.Timer?.Dispose();
+        item.Timer = null;
+    }
+
+    /// <summary>An item's delay ran out: push it if it still needs the user and has not been pushed as it is.</summary>
+    private void Fire(string key)
+    {
+        lock (_lock)
+        {
+            if (_disposed || !_items.TryGetValue(key, out var item)) return;
+            Cancel(item);
+            var sig = Signature(item);
+            if (sig is null || sig == item.Notified || _catchUpTimer is not null) return;
+            item.Notified = sig;
+            var lead = Lead(item)!;
+            Dispatch(lead.Kind, item.Ref, lead.Name, PushSender.TopicFor(item.Key.Split('|', 2)[1]));
+        }
+    }
+
+    // ---- catch-up --------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// State is about to arrive in bulk (start, a host online, the local daemon back, a wake): for
+    /// <see cref="CatchUpWindow"/>, collect instead of pushing, then push once.
+    /// </summary>
+    internal void BeginCatchUp(string why)
+    {
+        lock (_lock)
+        {
+            if (_disposed || _catchUpTimer is not null) return;
+            foreach (var item in _items.Values) Cancel(item);
+            _catchUpTimer = _time.CreateTimer(_ => EndCatchUp(), null, CatchUpWindow, Timeout.InfiniteTimeSpan);
+            DiagnosticLog.Log($"[WebPush] catching up ({why})");
+        }
+    }
+
+    private void EndCatchUp()
+    {
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _catchUpTimer?.Dispose();
+            _catchUpTimer = null;
+            var fresh = _items.Values
+                .Select(i => (Item: i, Sig: Signature(i)))
+                .Where(x => x.Sig is not null && x.Sig != x.Item.Notified)
+                .OrderBy(x => x.Item.Since)
+                .ToList();
+            if (fresh.Count == 0) return;
+            foreach (var (item, sig) in fresh) item.Notified = sig;
+            if (fresh.Count == 1)
+            {
+                var only = fresh[0].Item;
+                var lead = Lead(only)!;
+                Dispatch(lead.Kind, only.Ref, lead.Name, PushSender.TopicFor(only.Key.Split('|', 2)[1]));
+            }
+            else Dispatch("catch-up", fresh[0].Item.Ref, null, CatchUpTopic);
+        }
+    }
+
+    internal const string CatchUpTopic = "catch-up";
+
+    /// <summary>A host went away: its items are dropped (nobody can answer them there), their pushed marks kept aside.</summary>
+    private void RouteDown(string route)
+    {
+        _routesDown.Add(route);
+        foreach (var item in _items.Values.Where(i => i.Route == route).ToList())
+        {
+            Cancel(item);
+            item.Facts.Clear();   // kept, empty, with Notified: a replay of the same state is not news
+        }
+    }
+
+    /// <summary>The first frame from a host that went away: it is replaying its state, so catch up.</summary>
+    private void ArriveFrom(string route)
+    {
+        if (_routesDown.Remove(route)) BeginCatchUp(route == LocalRoute ? "session server back" : "host back");
+    }
+
+    /// <summary>A clock that jumped past the check interval: the computer slept, and its links will replay.</summary>
+    internal void CheckForWake(DateTimeOffset now)
+    {
+        var gap = now - _lastWakeCheck;
+        _lastWakeCheck = now;
+        if (gap > WakeCheckEvery * 3) BeginCatchUp("wake");
+    }
+
+    /// <summary>Keeps at most <see cref="MaxItems"/>: the least recently touched empty ones go first, then any.</summary>
+    private void Bound()
+    {
+        if (_items.Count <= MaxItems) return;
+        var victim = _items.Values.OrderBy(i => i.Facts.Count > 0).ThenBy(i => i.Touched).First();
+        Cancel(victim);
+        _items.Remove(victim.Key);
+    }
+
+    // ---- sending ---------------------------------------------------------------------------------------------
+
+    /// <summary>The payload a device is pushed; <c>name</c> only for a device that opted in.</summary>
+    internal static string Payload(string kind, string? itemRef, int count, string? name) =>
+        JsonSerializer.Serialize(name is null
+            ? new Dictionary<string, object?> { ["kind"] = kind, ["ref"] = itemRef, ["count"] = count }
+            : new Dictionary<string, object?> { ["kind"] = kind, ["ref"] = itemRef, ["count"] = count, ["name"] = name });
+
+    private void Dispatch(string kind, string itemRef, string? name, string topic)
+    {
+        var count = _items.Values.Count(i => i.Facts.Count > 0);
+        var task = Task.Run(() => SendToAllAsync(kind, itemRef, count, name, topic));
+        lock (_inflight)
+        {
+            _inflight.RemoveAll(t => t.IsCompleted);
+            _inflight.Add(task);
+        }
+    }
+
+    private async Task SendToAllAsync(string kind, string itemRef, int count, string? name, string topic)
+    {
+        try
+        {
+            var subscriptions = _store.ListWebPushSubscriptions();
+            var sends = new List<Task>();
+            foreach (var s in subscriptions)
+            {
+                if (_store.GetWebDevice(s.DeviceId) is not { IsActive: true } device || !device.Scopes.Contains(DeviceGate.Observe)) continue;
+                var payload = Payload(kind, itemRef, count, s.IncludeName ? name : null);
+                sends.Add(_sender.SendAsync(s, payload, topic, CancellationToken.None));
+            }
+            await Task.WhenAll(sends).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DiagnosticLog.Log($"[WebPush] send failed: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>Settings' "Send a test push": now, to one device, no delay.</summary>
+    public async Task<(PushOutcome? Outcome, int? Status)> SendTestAsync(string deviceId, CancellationToken ct)
+    {
+        if (_store.GetWebDevice(deviceId) is not { IsActive: true } || _store.GetWebPushSubscription(deviceId) is not { } s)
+            return (null, null);
+        var (outcome, status) = await _sender.SendAsync(s, Payload("test", null, 0, null), "test", ct, TimeSpan.FromSeconds(4)).ConfigureAwait(false);
+        return (outcome, status);
+    }
+
+    /// <summary>Waits for every send started so far (tests).</summary>
+    internal async Task DrainAsync()
+    {
+        Task[] pending;
+        lock (_inflight) pending = [.. _inflight];
+        await Task.WhenAll(pending).ConfigureAwait(false);
+    }
+
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            _disposed = true;
+            _wakeTimer.Dispose();
+            _catchUpTimer?.Dispose();
+            foreach (var item in _items.Values) Cancel(item);
+        }
+    }
+}
