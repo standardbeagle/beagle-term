@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/standardbeagle/beagle-term/docs/protocols/program-question.schema.json",
+  "title": "Program Question Protocol, revision 0.1 (draft)",
+  "description": "Messages of the Program Question Protocol. Each message is one JSON-RPC 2.0 object on one line. Limits here are the minimums a terminal accepts; a terminal reports its own in question.hello. Rules that JSON Schema cannot express (no control characters in text, ids unique within a round, recommended ids naming real options) are in program-question.md.",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/response" }
+  ],
+  "$defs": {
+    "token": { "type": "string", "pattern": "^[A-Za-z0-9_-]{22,64}$" },
+    "text200": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "optionId": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+    "keyLike": { "type": "string", "pattern": "^[A-Za-z0-9_.:/-]{1,128}$" },
+    "roundId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{16,64}$" },
+    "timestamp": { "type": "string", "format": "date-time" },
+
+    "request": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "method", "params"],
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "type": ["integer", "string"] }
+      },
+      "oneOf": [
+        { "properties": { "method": { "const": "question.hello" }, "params": { "$ref": "#/$defs/helloParams" } } },
+        { "properties": { "method": { "const": "question.ask" }, "params": { "$ref": "#/$defs/askParams" } } },
+        { "properties": { "method": { "const": "question.wait" }, "params": { "$ref": "#/$defs/waitParams" } } },
+        { "properties": { "method": { "const": "question.withdraw" }, "params": { "$ref": "#/$defs/withdrawParams" } } },
+        { "properties": { "method": { "const": "question.list" }, "params": { "$ref": "#/$defs/helloParams" } } }
+      ]
+    },
+
+    "helloParams": {
+      "type": "object",
+      "required": ["token"],
+      "properties": { "token": { "$ref": "#/$defs/token" } }
+    },
+
+    "askParams": {
+      "type": "object",
+      "required": ["token", "title", "questions"],
+      "properties": {
+        "token": { "$ref": "#/$defs/token" },
+        "title": { "$ref": "#/$defs/text200" },
+        "questions": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "$ref": "#/$defs/question" } },
+        "app": { "type": "string", "pattern": "^[A-Za-z0-9_.+-]{1,32}$" },
+        "body": { "type": "string", "description": "CommonMark, at most 16384 bytes of UTF-8. No raw HTML is interpreted and nothing is fetched." },
+        "key": { "$ref": "#/$defs/keyLike" },
+        "thread": { "$ref": "#/$defs/keyLike" },
+        "expires": { "type": "integer", "minimum": 1, "maximum": 604800 },
+        "bind": { "enum": ["connection", "process"], "default": "connection" },
+        "pid": { "type": "integer", "minimum": 1 },
+        "wait": { "oneOf": [ { "const": true }, { "type": "integer", "minimum": 0 } ] }
+      },
+      "if": { "properties": { "bind": { "const": "process" } }, "required": ["bind"] },
+      "then": { "required": ["pid"] }
+    },
+
+    "question": {
+      "type": "object",
+      "required": ["id", "kind"],
+      "properties": {
+        "id": { "$ref": "#/$defs/optionId" },
+        "kind": { "type": "string", "description": "choice, multi, text or confirm; a vendor kind is <vendor>.<name>." },
+        "prompt": { "$ref": "#/$defs/text200" },
+        "options": { "type": "array", "items": { "$ref": "#/$defs/option" } },
+        "recommended": { "type": "array", "items": { "$ref": "#/$defs/optionId" } },
+        "freeText": { "type": "boolean", "default": false },
+        "multiline": { "type": "boolean" },
+        "min": { "type": "integer", "minimum": 0 },
+        "max": { "type": "integer", "minimum": 1 },
+        "required": { "type": "boolean", "default": true },
+        "default": {
+          "oneOf": [
+            { "type": "array", "items": { "$ref": "#/$defs/optionId" } },
+            { "type": "string", "maxLength": 4000 }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "enum": ["choice", "multi"] } } },
+          "then": { "required": ["options"], "properties": { "options": { "minItems": 2, "maxItems": 8 } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "choice" } } },
+          "then": { "properties": { "recommended": { "maxItems": 1 } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "confirm" } } },
+          "then": {
+            "properties": {
+              "recommended": { "maxItems": 1, "items": { "enum": ["yes", "no"] } },
+              "options": {
+                "maxItems": 2,
+                "items": { "properties": { "id": { "enum": ["yes", "no"] } } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "text" } } },
+          "then": { "not": { "required": ["options"] } }
+        }
+      ]
+    },
+
+    "option": {
+      "type": "object",
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "$ref": "#/$defs/optionId" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "detail": { "type": "string", "maxLength": 300 }
+      }
+    },
+
+    "waitParams": {
+      "type": "object",
+      "required": ["token", "id"],
+      "properties": {
+        "token": { "$ref": "#/$defs/token" },
+        "id": { "$ref": "#/$defs/roundId" },
+        "timeout": { "type": "integer", "minimum": 0 }
+      }
+    },
+
+    "withdrawParams": {
+      "type": "object",
+      "required": ["token"],
+      "properties": {
+        "token": { "$ref": "#/$defs/token" },
+        "id": { "$ref": "#/$defs/roundId" },
+        "key": { "$ref": "#/$defs/keyLike" },
+        "reason": { "$ref": "#/$defs/text200" }
+      },
+      "anyOf": [ { "required": ["id"] }, { "required": ["key"] } ]
+    },
+
+    "response": {
+      "type": "object",
+      "required": ["jsonrpc", "id"],
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "type": ["integer", "string", "null"] }
+      },
+      "oneOf": [
+        { "required": ["result"], "properties": { "result": { "oneOf": [
+          { "$ref": "#/$defs/roundState" },
+          { "$ref": "#/$defs/helloResult" },
+          { "$ref": "#/$defs/listResult" }
+        ] } } },
+        { "required": ["error"], "properties": { "error": { "$ref": "#/$defs/error" } } }
+      ]
+    },
+
+    "helloResult": {
+      "type": "object",
+      "required": ["protocol", "revision", "kinds", "limits"],
+      "properties": {
+        "protocol": { "const": "program-question" },
+        "revision": { "type": "string" },
+        "kinds": { "type": "array", "items": { "type": "string" } },
+        "limits": {
+          "type": "object",
+          "properties": {
+            "message": { "type": "integer", "minimum": 65536 },
+            "body": { "type": "integer", "minimum": 16384 },
+            "questions": { "type": "integer", "minimum": 8 },
+            "options": { "type": "integer", "minimum": 8 },
+            "open": { "type": "integer", "minimum": 4 },
+            "expires": { "type": "integer", "minimum": 86400 }
+          }
+        },
+        "terminal": { "type": "string" }
+      }
+    },
+
+    "listResult": {
+      "type": "object",
+      "required": ["rounds"],
+      "properties": { "rounds": { "type": "array", "items": { "$ref": "#/$defs/roundState" } } }
+    },
+
+    "roundState": {
+      "type": "object",
+      "required": ["id", "state", "createdAt"],
+      "properties": {
+        "id": { "$ref": "#/$defs/roundId" },
+        "state": { "type": "string", "description": "open, answered, dismissed, withdrawn, expired or owner-gone. A program treats any other value as closed with no answer." },
+        "key": { "oneOf": [ { "$ref": "#/$defs/keyLike" }, { "type": "null" } ] },
+        "thread": { "oneOf": [ { "$ref": "#/$defs/keyLike" }, { "type": "null" } ] },
+        "createdAt": { "$ref": "#/$defs/timestamp" },
+        "expiresAt": { "oneOf": [ { "$ref": "#/$defs/timestamp" }, { "type": "null" } ] },
+        "closedAt": { "oneOf": [ { "$ref": "#/$defs/timestamp" }, { "type": "null" } ] },
+        "reason": { "type": "string", "maxLength": 200 },
+        "answer": { "$ref": "#/$defs/answer" }
+      },
+      "if": { "properties": { "state": { "const": "answered" } } },
+      "then": { "required": ["answer"] },
+      "else": { "not": { "required": ["answer"] } }
+    },
+
+    "answer": {
+      "type": "object",
+      "required": ["questions", "at"],
+      "properties": {
+        "questions": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/optionId" },
+          "additionalProperties": {
+            "type": "object",
+            "required": ["choices", "text"],
+            "properties": {
+              "choices": { "type": "array", "items": { "$ref": "#/$defs/optionId" } },
+              "text": { "type": ["string", "null"], "maxLength": 4000 }
+            },
+            "additionalProperties": false
+          }
+        },
+        "at": { "$ref": "#/$defs/timestamp" }
+      }
+    },
+
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "integer" },
+        "message": { "type": "string" },
+        "data": {
+          "type": "object",
+          "properties": {
+            "reason": { "enum": ["bad-token", "bad-request", "too-large", "unsupported-kind", "not-found", "rate-limited", "unavailable"] },
+            "retryAfter": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    }
+  }
+}
