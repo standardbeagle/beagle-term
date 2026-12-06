@@ -980,6 +980,14 @@ subagents run in-process and leave nothing there, and Toolhelp on Windows has no
 dev server left running keeps its row in Working, saying so — the price of never calling a paused
 turn finished.
 
+**A program's own word is OSC 7501, and its precedence is written once.** The daemon implements the
+Program Status Protocol (`ProgramStatus.cs`, docs/features/program-status.md): a per-terminal record
+set, kept in the session server, that is dropped on exit, at `OSC 133;A` and on RIS. `blocked` maps to
+needs-input, `working` to working, and `idle`/`done`/`error` to idle. `OSC 9;4` and `OSC 1337;BeagleState=` /
+`BeagleStatus=` are aliases that produce the same records. `ProgramStatusActivity` is the ONE place
+that ranks records, an RPC report and the screen classifier. Never add a second place to read a
+program's self-report; add an alias that maps onto the records instead.
+
 **The agent chats are one shell, so the state lives in the shell.** `/acp`, `/claude` and
 `/copilot` are three protocols behind `AiChat.svelte`, which owns the ring and the attention
 escalation for all three. The shared `AiChatSession` carries what the states are made of —

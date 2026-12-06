@@ -38,8 +38,10 @@ import { on, send } from './messages';
 import { loadUiPrefs } from './ui-prefs';
 import { projectRegistry } from './project-registry.svelte';
 import { runLineSources } from './run-line-sources.svelte';
-// Core's own source of info lines: the check runs. Others register from their own code.
+// Core's own sources of info lines: the check runs, and finished program-status records (OSC 7501).
+// Others register from their own code.
 import '$lib/utils/check-run-lines';
+import '$lib/utils/program-status-run-lines';
 import { buildProjects, folderKeyOf, projectKeyOf, projectNameOf, type ProjectMember, type ProjectPin, type ProjectsView } from '$lib/utils/rail-projects';
 import type { RunLine } from '$lib/utils/project-runs';
 import type { RailNode } from '$lib/utils/rail-nodes';

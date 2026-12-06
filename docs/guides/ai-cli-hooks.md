@@ -8,17 +8,54 @@ Everything travels **in-band**: the program writes an escape sequence to its own
 session server already reads every byte, so this works locally, in WSL and over SSH with nothing
 installed on the host.
 
+## Recommended: the Program Status Protocol (OSC 7501)
+
+To say what your program is doing, write
+[OSC 7501](https://www.superlogical.com/rex/docs/build/program-status) reports. The same reports work
+in Rex and any other terminal that implements the protocol, and terminals that don't ignore them.
+Each report carries a state (`idle`, `working`, `done`, `blocked`, `error`, or `clear`). It can also
+carry a `kind` (what a `blocked` program needs: `permission`, `question` or `auth`), a `progress`
+percentage, a stable `app` name, and a base64 one-line `title` and `msg`. With an `id`, a report
+becomes a separate task record, such as `build/test`.
+
+```sh
+beaglectl activity status working --app cargo --msg "Compiling 12 crates" --progress 40
+beaglectl activity status blocked --kind permission --app terraform --msg "Apply 3 to add?"
+beaglectl activity status blocked --kind question --msg "Which branch should I rebase onto?"
+beaglectl activity status done  --app cargo --msg "Built in 41s"
+beaglectl activity status error --app cargo --msg "2 errors in src/main.rs"
+
+# Without beaglectl:
+printf '\033]7501;state=working:app=cargo:progress=40:msg=%s\033\\' \
+  "$(printf %s 'Compiling 12 crates' | base64 | tr -d '\n')" > /dev/tty
+```
+
+Here is how each state shows in BeagleTerm:
+
+- `blocked` is needs-input. The kind is named, and it gets the same tab and OS attention as any
+  needs-input.
+- `working` is working, with the progress bar.
+- `idle` is idle.
+- `done` and `error` are idle, with the result as the status line. A `done` or `error` record with
+  an `app` is also listed as a run on the Projects lens.
+- Records with an id are task lines on the dock card.
+
+`working`, `blocked` and `idle` go when the program exits or the shell shows its next prompt.
+`done` and `error` stay. Each report replaces its record, so repeat `app` and `title` every time.
+For the full rules, the record shape, the `process.programStatus` event and the precedence against
+screen-reading, see [docs/features/program-status.md](../features/program-status.md).
+
 ## The sequences
 
 | Write to the tty | Effect |
 |---|---|
 | `OSC 9 ; text` | Notification (iTerm2/ConEmu style; Claude Code and Codex already emit it) |
-| `OSC 9 ; 4 ; st ; pct` | Progress bar. `st`: 0 clear, 1 normal, 2 error, 3 indeterminate, 4 paused. `pct` 0-100 |
+| `OSC 9 ; 4 ; st ; pct` | Progress bar. `st`: 0 clear, 1 normal, 2 error, 3 indeterminate, 4 paused. `pct` 0-100. An alias of an OSC 7501 root record (0 clears it, 1 and 4 are `working` at pct, 2 is `error`, 3 is `working` with no percentage) |
 | `OSC 777 ; notify ; title ; body` | Notification (urxvt/kitty style) |
 | `OSC 99 ; i=ID:p=title\|body ; text` | Notification in the kitty protocol. `p` defaults to `title`; `e=1` means the text is base64. A title and a body arrive as two sequences. Other parts (icons, buttons, queries) are ignored |
-| `OSC 7501 ; state=S:app=NAME` | Agent self-report (herdr). `S` is `blocked` (needs you), `working`, `idle` or `done`. An unknown state is ignored |
-| `OSC 1337 ; BeagleState=<needs-input\|working\|idle>[;evidence]` | Explicit state. Wins over screen-reading until the user types or the program prints fresh output |
-| `OSC 1337 ; BeagleStatus=<text>` | One-line status on the card. Empty clears it |
+| `OSC 7501 ; pairs` | **Program Status Protocol, recommended** (see above). herdr's `state=blocked:app=claude` is a report in it. `OSC 7501 ; ?` is answered with the states and kinds supported |
+| `OSC 1337 ; BeagleState=<needs-input\|working\|idle>[;evidence]` | Explicit state, as an alias of an OSC 7501 root record (`blocked`, `working` or `idle`, with msg = evidence). Wins over screen-reading until the user types or the program prints fresh output |
+| `OSC 1337 ; BeagleStatus=<text>` | One-line status on the card: the root record's msg. Empty clears it |
 | `OSC 7577 ; pid=P:time=T:argv=B64,B64…[:cwd=B64]:mac=HEX` | [Program resume](https://www.superlogical.com/rex/docs/build/program-resume): how to start this program again. `mac` is `sha256(<body before :mac=> + ":" + $OSC7577_TOKEN)` in lowercase hex; `…:clear=1:mac=…` withdraws it. See below |
 
 Wrap with `ESC ]` ... `BEL`:
@@ -32,7 +69,11 @@ printf '\033]777;notify;Build;Finished\007'                        > /dev/tty
 
 Write to `/dev/tty`, not stdout: hooks usually have their stdout captured by the CLI.
 
-Limits: title 80 characters, everything else 200, control characters stripped. A flood of
+The aliases stop mapping onto the records once the program sends an OSC 7501 report, until the
+next full reset (RIS). Otherwise a progress update would wipe the `kind` and `msg` of a real report.
+
+Limits: title 80 characters, everything else 200, control characters stripped (OSC 7501 has its own
+limits; see above). A flood of
 notifications keeps only the newest 8 and delivers them once.
 
 ### Program resume (OSC 7577)

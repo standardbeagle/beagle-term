@@ -225,6 +225,7 @@ internal sealed class ActivityPublisher : IDisposable
                 if (process.CurrentActivity(now) is not { } verdict) continue;
 
                 var surface = process.CurrentSurface();
+                EmitProgramStatus(process, surface.ProgramStatus);
                 // Which agent CLI runs here (claude, codex, …), decided by the daemon's own rule.
                 var agent = process.DetectedAgent;
                 var outcome = TrackTurn(id, verdict, now);
@@ -290,6 +291,9 @@ internal sealed class ActivityPublisher : IDisposable
                     // The program's own status badges (ProcessBadges): bounded, sanitized display text; a
                     // badge with an action is pressable (process.pressBadge). Never an attention state.
                     badges = ProcessBadges.Wire(surface.Badges),
+                    // The program's own status records (OSC 7501 and its aliases; ProgramStatus.cs): the documented
+                    // public shape, root first. Untrusted display text — never markup.
+                    programStatus = ProgramStatusActivity.Wire(surface.ProgramStatus),
                     background = BackgroundPayload(verdict.Background),
                     outcome = outcome is null ? null : new
                     {
@@ -311,6 +315,7 @@ internal sealed class ActivityPublisher : IDisposable
                 _sent.Remove(id);
             }
             foreach (var id in _emitted.Keys.Where(k => !seen.Contains(k)).ToList()) _emitted.Remove(id);
+            foreach (var id in _statusEmitted.Keys.Where(k => !seen.Contains(k)).ToList()) _statusEmitted.Remove(id);
             lock (_turnsLock)
             {
                 foreach (var id in _turns.Keys.Where(k => !seen.Contains(k)).ToList()) _turns.Remove(id);
@@ -361,6 +366,60 @@ internal sealed class ActivityPublisher : IDisposable
             bus.Emit(Events.EventTypes.ProcessTurnEnded, _processes.EventSubjectOf(process),
                 new { said = Events.EventTypes.Bound(outcome.Said) });
     }
+
+    /// <summary>
+    /// A program-status record changed (OSC 7501 or an alias; <see cref="ProgramStatusRecord"/>): one event per record
+    /// that is new or different since the last tick, and <c>state: "clear"</c> for one that is gone. THE extension
+    /// point for anything that reacts to a program's own word — the posts system reads a
+    /// <c>blocked kind=question</c> record from here. Emitted from the tick, so it is rate-limited with the push:
+    /// a program flipping state faster than the tick is seen at the tick's rate, and at most
+    /// <see cref="MaxStatusEventsPerTick"/> records per process per tick.
+    /// </summary>
+    [Events.DaemonEventType]
+    internal const string ProgramStatusEventType = "process.programStatus";
+
+    internal const int MaxStatusEventsPerTick = 16;
+
+    private readonly Dictionary<string, IReadOnlyList<ProgramStatusView>> _statusEmitted = new();
+
+    private void EmitProgramStatus(ManagedProcess process, IReadOnlyList<ProgramStatusView>? records)
+    {
+        var id = process.Model.Id;
+        records ??= [];
+        _statusEmitted.TryGetValue(id, out var last);
+        last ??= [];
+        if (ReferenceEquals(last, records) || (last.Count == 0 && records.Count == 0)) return;
+        _statusEmitted[id] = records;
+        if (Bus is not { } bus) return;
+        var before = last.ToDictionary(v => v.Record.Id ?? "", StringComparer.Ordinal);
+        var now = records.Select(v => v.Record.Id ?? "").ToHashSet(StringComparer.Ordinal);
+        var sent = 0;
+        foreach (var v in records)
+        {
+            if (before.TryGetValue(v.Record.Id ?? "", out var was) && was == v) continue;
+            if (sent++ >= MaxStatusEventsPerTick) return;
+            bus.Emit(ProgramStatusEventType, _processes.EventSubjectOf(process), ProgramStatusEventData(v));
+        }
+        foreach (var gone in before.Keys.Where(k => !now.Contains(k)))
+        {
+            if (sent++ >= MaxStatusEventsPerTick) return;
+            bus.Emit(ProgramStatusEventType, _processes.EventSubjectOf(process),
+                new { id = gone.Length == 0 ? null : gone, state = ProgramStatusProtocol.Clear });
+        }
+    }
+
+    /// <summary>A record as the event carries it: the wire shape, its text bounded for the event stream.</summary>
+    internal static object ProgramStatusEventData(ProgramStatusView v) => new
+    {
+        id = v.Record.Id,
+        state = v.Record.State,
+        kind = v.Record.Kind,
+        progress = v.Record.Progress,
+        app = v.EffectiveApp,
+        title = Events.EventTypes.Bound(v.Record.Title, ProgramStatusProtocol.MaxTitleDecoded),
+        msg = Events.EventTypes.Bound(v.Record.Msg, ProgramStatusProtocol.MaxMsgDecoded),
+        source = v.Record.Source,
+    };
 
     /// <summary>The verdict's phase on the wire: <c>background</c>, or null for an ordinary verdict.</summary>
     internal static string? PhaseOf(ActivityClassifier.Verdict? verdict) => verdict is { InBackground: true } ? "background" : null;

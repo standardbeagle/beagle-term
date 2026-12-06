@@ -11,6 +11,7 @@ import { SvelteMap } from 'svelte/reactivity';
 import { on } from './messages';
 import { readUserVars, sameUserVars } from '$lib/terminal/user-vars';
 import { readBadges, sameBadges, type ActivityBadge } from '$lib/terminal/activity-badges';
+import { readProgramStatus, sameProgramStatus, type ProgramStatusRecord } from '$lib/terminal/program-status';
 
 export type DaemonActivity = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -52,6 +53,11 @@ export interface ProcessActivity {
    * pressable when they carry an action (activity-badges.ts). Never an attention state.
    */
   badges?: ActivityBadge[];
+  /**
+   * The program's own status records (OSC 7501 and the aliases the daemon maps onto it), root first, as the daemon
+   * keeps them: display text, re-checked here (program-status.ts). The state above already reflects them.
+   */
+  programStatus?: ProgramStatusRecord[];
 }
 
 export interface ActivityOutcome {
@@ -100,6 +106,7 @@ interface ActivityPayload {
   outcome?: { at?: number | null; said?: string | null; kind?: string | null } | null;
   userVars?: unknown;
   badges?: unknown;
+  programStatus?: unknown;
 }
 
 function outcomeOf(p: ActivityPayload): ActivityOutcome | undefined {
@@ -168,7 +175,8 @@ function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
     && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title
     && a.agent === b.agent
     && sameBackground(a.background, b.background) && a.outcome?.at === b.outcome?.at
-    && sameUserVars(a.userVars, b.userVars) && sameBadges(a.badges, b.badges);
+    && sameUserVars(a.userVars, b.userVars) && sameBadges(a.badges, b.badges)
+    && sameProgramStatus(a.programStatus, b.programStatus);
 }
 
 /** Told of every change, in order — for a consumer that reacts to transitions, not to the latest value. */
@@ -219,9 +227,10 @@ function createProcessActivityStore() {
     const known = !!payload.state && KNOWN.has(payload.state);
     const userVars = readUserVars(payload.userVars);
     const badges = readBadges(payload.badges);
+    const programStatus = readProgramStatus(payload.programStatus);
     const agent = typeof payload.agent === 'string' && payload.agent ? payload.agent : undefined;
     const hasOwnWords = !!agent || !!payload.status || typeof payload.progress === 'number' ||
-      (!!payload.progressState && payload.progressState !== 'clear') || !!userVars || !!badges;
+      (!!payload.progressState && payload.progressState !== 'clear') || !!userVars || !!badges || !!programStatus;
     if (!known && !hasOwnWords) {
       forget(id);
       return;
@@ -239,7 +248,8 @@ function createProcessActivityStore() {
       background: backgroundOf(payload.background),
       outcome: outcomeOf(payload),
       userVars,
-      badges
+      badges,
+      programStatus
     };
     byProcess = { ...byProcess, [id]: next };
     if (id in held) return;
