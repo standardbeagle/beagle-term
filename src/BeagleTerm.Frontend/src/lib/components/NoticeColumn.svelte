@@ -15,8 +15,7 @@
   import { noticeColumn, NOTICE_COLUMN_MIN_WIDTH, NOTICE_COLUMN_MAX_WIDTH, NOTICE_COLUMN_DEFAULT_WIDTH } from '$lib/stores/notice-column.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { railClock } from '$lib/stores/rail.svelte';
-  import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
-  import { handleMarkdownClick } from '$lib/utils/markdown-actions';
+  import RichBody from '$lib/components/rich/RichBody.svelte';
   import { ago } from '$lib/utils/review-list';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { frameDocument } from '$lib/components/surfaces/SurfaceFrame.svelte';
@@ -50,17 +49,12 @@
   const status = $derived<'live' | 'waiting' | 'missing' | NoticeGoneReason>(
     live ? 'live' : gone ? gone.reason : ref && notices.listed(ref.hostKey) ? 'missing' : 'waiting'
   );
-  const bodyHtml = $derived(shown?.body && markdownRenderer.renderSurface ? markdownRenderer.renderSurface(shown.body) : null);
 
   let error = $state<string | null>(null);
   /** The HTML page fetched to show here, for the notice version it was fetched for. */
   let page = $state<{ key: string; html: string } | null>(null);
   const pageKey = $derived(shown ? `${shown.hostKey}\u0000${shown.id}\u0000${shown.updatedAt}` : '');
   const pageHtml = $derived(page && page.key === pageKey ? page.html : null);
-
-  $effect(() => {
-    if (shown?.body) void markdownRenderer.ensure();
-  });
 
   // A different notice is a fresh start: an error about the last one is not about this one.
   let errorFor = '';
@@ -191,13 +185,8 @@
           </p>
           {#if shown.summary && shown.title}<p class="summary" data-testid="notice-column-summary">{shown.summary}</p>{/if}
           {#if shown.body}
-            {#if bodyHtml}
-              <!-- Sanitized by renderSurfaceMarkdown: raw HTML escaped, forms, frames and images removed. -->
-              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-              <div class="md" data-testid="notice-column-body" onclick={(e) => handleMarkdownClick(e)}>{@html bodyHtml}</div>
-            {:else}
-              <pre class="plain" data-testid="notice-column-body">{shown.body}</pre>
-            {/if}
+            <!-- Markdown with diagrams, charts, trees and math; untrusted, sanitized (RichBody). -->
+            <RichBody markdown={shown.body} testid="notice-column-body" />
           {/if}
         </article>
         {#if pageHtml}
@@ -331,17 +320,6 @@
     margin: 0 0 10px;
     color: var(--text-muted);
     font-size: var(--fs-meta);
-  }
-  .md :global(p) {
-    margin: 0 0 8px;
-  }
-  .md :global(pre) {
-    overflow-x: auto;
-  }
-  .plain {
-    white-space: pre-wrap;
-    margin: 0;
-    font: inherit;
   }
   .page {
     flex: 1;

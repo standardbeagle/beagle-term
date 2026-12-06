@@ -40,7 +40,7 @@ internal static class PublishedWidget
     internal static readonly string[] Statuses = ["ok", "info", "warn", "error", "muted"];
 
     private static readonly string[] Aligns = ["left", "right", "center"];
-    private static readonly string[] ChartTypes = ["line", "area", "bar"];
+    private static readonly string[] ChartTypes = ["line", "area", "bar", "scatter", "pie"];
 
     /// <summary>What a document came to: the surface it is stored as, or what was wrong with it.</summary>
     internal sealed record Outcome(string? Kind, string? Title, JsonElement Data, JsonElement? Actions, string? Error);
@@ -183,7 +183,7 @@ internal static class PublishedWidget
     private static string? Chart(JsonElement d, JsonObject data)
     {
         var type = Str(d, "type") ?? "line";
-        if (!ChartTypes.Contains(type)) return "document.type must be line, area or bar";
+        if (!ChartTypes.Contains(type)) return "document.type must be line, area, bar, scatter or pie";
         if (!d.TryGetProperty("series", out var series) || series.ValueKind != JsonValueKind.Array)
             return "a chart needs document.series: [{name, points: [[x, y], …]}]";
         var count = series.GetArrayLength();

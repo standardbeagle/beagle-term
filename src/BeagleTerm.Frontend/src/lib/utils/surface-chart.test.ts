@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseChart, layoutChart, niceTicks, MAX_POINTS } from './surface-chart';
+import { parseChart, layoutChart, layoutPie, niceTicks, MAX_POINTS, MAX_SLICES } from './surface-chart';
 
 describe('parseChart', () => {
   it('reads [x,y] and {x,y} points and drops non-finite ones', () => {
@@ -71,5 +71,39 @@ describe('niceTicks', () => {
   it('rounds to 1-2-5 steps', () => {
     expect(niceTicks(0, 100)).toEqual([0, 20, 40, 60, 80, 100]);
     expect(niceTicks(0, 0.9)).toContain(0.2);
+  });
+});
+
+describe('pie and scatter', () => {
+  it('a pie is the first series as parts; non-positive parts are left out', () => {
+    const c = parseChart({ type: 'pie', series: [{ name: 't', points: [['pass', 3], ['fail', 1], ['skip', 0], ['neg', -2]] }] })!;
+    expect(c.type).toBe('pie');
+    const pie = layoutPie(c);
+    expect(pie.slices.map((s) => [s.label, s.share])).toEqual([['pass', 0.75], ['fail', 0.25]]);
+    expect(pie.slices[0].path).toMatch(/^M[\d.]+,[\d.]+L/);
+  });
+
+  it('a pie of one part is a whole circle, and one with no positive part is nothing', () => {
+    const whole = layoutPie(parseChart({ type: 'pie', series: [{ name: 't', points: [['all', 5]] }] })!);
+    expect(whole.slices[0].share).toBe(1);
+    expect(whole.slices[0].path.match(/A/g)).toHaveLength(2);
+    expect(parseChart({ type: 'pie', series: [{ name: 't', points: [['a', 0]] }] })).toBeNull();
+  });
+
+  it(`folds parts past ${MAX_SLICES} into "other"`, () => {
+    const points = Array.from({ length: MAX_SLICES + 6 }, (_, i) => [`p${i}`, 1]);
+    const pie = layoutPie(parseChart({ type: 'pie', series: [{ name: 't', points }] })!);
+    expect(pie.slices).toHaveLength(MAX_SLICES);
+    expect(pie.slices[MAX_SLICES - 1]).toMatchObject({ label: 'other', value: 7 });
+  });
+
+  it('a scatter has points and no line', () => {
+    const l = layoutChart(parseChart({ type: 'scatter', series: [{ name: 's', points: [[3, 1], [1, 2]] }] })!);
+    expect(l.series[0].path).toBe('');
+    expect(l.series[0].points).toHaveLength(2);
+  });
+
+  it('an unknown type is drawn as a line', () => {
+    expect(parseChart({ type: 'donut', series: [{ name: 's', points: [[0, 1]] }] })!.type).toBe('line');
   });
 });
