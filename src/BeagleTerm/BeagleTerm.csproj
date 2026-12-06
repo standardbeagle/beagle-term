@@ -116,6 +116,12 @@
     </ItemGroup>
   </Target>
 
+  <PropertyGroup>
+    <!-- What the nested SessionServer builds below drop from the inherited global properties —
+         and they ADD nothing; see BuildLocalSessionServer. -->
+    <_SSRemoveProps>RuntimeIdentifier;SelfContained</_SSRemoveProps>
+  </PropertyGroup>
+
   <!-- Build session server for LocalSessionBridge (dev mode).
        In dev, FindServerBinary() looks in the sibling project's own build output
        (../BeagleTerm.SessionServer/bin/Debug/net10.0/) to avoid assembly conflicts.
@@ -131,12 +137,21 @@
          second MSBuild that contends with this parallel build for the build-server / worker
          nodes and deadlocks (scheduler waits, all worker nodes idle in RunReadLoop, 0 CPU).
          The MSBuild task runs the child build on the existing engine, properly scheduled. -->
-    <!-- RuntimeIdentifier= (empty) so a parent build invoked with an explicit -r <rid> does not
-         propagate its RID to this child and shift the output into a RID subdirectory that the
-         dev-mode FindServerBinary() probe (bin/$(Configuration)/net10.0/) would miss. The old
-         isolated `Exec dotnet build` did not inherit the parent RID; this preserves that. -->
-    <MSBuild Projects="$(_SSProj)" Targets="Build"
-             Properties="Configuration=$(Configuration);RuntimeIdentifier=;SkipSessionServer=true;SkipFrontend=true" />
+    <!-- The child MUST be the same project instance a ProjectReference to the SessionServer gets
+         (BeagleTerm.Tests has one; a solution build builds it directly), so it inherits this
+         project's global properties and ADDS NONE. MSBuild keys a project instance on (path,
+         global properties): it used to pass Configuration=;RuntimeIdentifier=;SkipSessionServer=;
+         SkipFrontend=, a different set, so `dotnet test` built the SessionServer (and Core,
+         Services, Capabilities, XTerm.NET under it) twice, on two nodes at once, into the same
+         bin/obj. On Linux both writers win quietly; on Windows the second one's GenerateDepsFile
+         failed with MSB4018 "BeagleTerm.SessionServer.deps.json ... being used by another
+         process" (CI, 2026-12-06). Never add a property here; see SessionServerBuildInstanceTests.
+         RemoveProperties drops a RID a parent invoked with `-r <rid>` carries, which would shift
+         the output into a RID subdirectory the dev-mode FindServerBinary() probe
+         (bin/$(Configuration)/net10.0/) misses. Removing only matters when the parent HAS a RID
+         (publish-windows.ps1's `-r win-x64`), and nothing else in such a build references the
+         SessionServer without one, so it cannot split an instance either. -->
+    <MSBuild Projects="$(_SSProj)" Targets="Build" RemoveProperties="$(_SSRemoveProps)" />
   </Target>
 
   <!-- Sources whose change can affect the published linux-x64 session server: the SessionServer
@@ -272,8 +287,7 @@
          instance is a cached no-op that returns its TargetPath). Never reimplement the hash here:
          a second producer is how build.sh and publish-windows.ps1 drifted apart before.
          ServerDeploymentSqlitePackagingTests pins sidecar == computed. -->
-    <MSBuild Projects="$(_SSProj)" Targets="Build"
-             Properties="Configuration=$(Configuration);RuntimeIdentifier=;SkipSessionServer=true;SkipFrontend=true">
+    <MSBuild Projects="$(_SSProj)" Targets="Build" RemoveProperties="$(_SSRemoveProps)">
       <Output TaskParameter="TargetOutputs" ItemName="_SSLocalServerDll" />
     </MSBuild>
     <Exec Command="dotnet &quot;@(_SSLocalServerDll)&quot; --hash-dir &quot;$(_SSDest)/linux-x64&quot;"

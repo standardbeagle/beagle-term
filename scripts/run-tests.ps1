@@ -177,8 +177,9 @@ if ($Runner -eq 'dotnet') {
     # A unit-test build needs the test project and its project references, nothing else. Without
     # these the GUI project's BeforeBuild targets ran for every gate: two linux `dotnet publish`
     # runs of the session-server payload after any server-side edit (121s measured of a 155s
-    # build), `pnpm install` + `vite build` after any frontend edit (~45s), and a nested second
-    # build of the SessionServer subtree under different global properties (~9s). No unit test
+    # build), `pnpm install` + `vite build` after any frontend edit (~45s), and the local-daemon
+    # build of the SessionServer (now the same project instance as the test project's own
+    # reference — it used to be a second, concurrent build of that subtree). No unit test
     # reads a fresh payload or the real wwwroot (the payload-packaging tests read whatever is
     # already there and skip without it). The dev backend and E2E build without these flags, and
     # the fixture setup refuses a stale payload, so nothing that deploys can go stale silently.
