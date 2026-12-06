@@ -227,6 +227,8 @@ public sealed class MessageRouter : IDisposable
             Window = _window,
         };
         _desktopBackend = desktopBackend;
+        // A held spawn that continued on the new server after its page went away is recorded where its block was.
+        _processHandler.RecordAttachment = desktopBackend.RecordAttachmentAsync;
         // A daemon's browser watch is a lease on the bridge it came by (BrowserTelemetryRelay).
         desktopBackend.TelemetryRelay = _browserHub.Telemetry;
         // window.call's typed desktop reference is resolved by the one rule, over every host.

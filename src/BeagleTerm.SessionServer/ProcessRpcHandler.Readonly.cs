@@ -61,8 +61,8 @@ internal sealed partial class ProcessRpcHandler
 
     private void RegisterReadonlyMethods()
     {
-        Register("process.createReadonly", HandleCreateReadonly);
-        Register("process.feed", HandleFeed);
+        Register("process.createReadonly", RpcWork.Plumbing, HandleCreateReadonly);
+        Register("process.feed", RpcWork.Plumbing, HandleFeed);
         // Its terminals are fed with process.feed, refuse input, and carry the daemon's beagle:readonly tag.
         Feature("process.createReadonly.feed");
     }

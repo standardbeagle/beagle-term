@@ -33,9 +33,9 @@ internal sealed class CheckRpcHandler : RpcHandlerBase
         _tracker = tracker;
         _repoRootOf = repoRootOf;
         Store.Changed = OnChanged;
-        Register("check.list", HandleList);
-        Register("check.get", HandleGet);
-        Register("check.report", HandleReport);
+        Register("check.list", RpcWork.Plumbing, HandleList);
+        Register("check.get", RpcWork.Plumbing, HandleGet);
+        Register("check.report", RpcWork.Plumbing, HandleReport);
     }
 
     public CheckStore Store => _tracker.Store;

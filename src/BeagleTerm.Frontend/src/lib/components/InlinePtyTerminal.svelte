@@ -1262,7 +1262,8 @@
             spawnCorrelationId = adopted;
             slotCorrelationId = adopted;
           } else {
-            spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd, respawnOf);
+            spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd, respawnOf,
+              desktopStore.inlineSpawnPlacement(_executionId));
             slotCorrelationId = spawnCorrelationId;
             // With what was asked for, so the store can send it again if the daemon answers that it
             // no longer knows the session manager (see desktopStore.respawnAfterSessionManagerGone).

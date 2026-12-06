@@ -107,6 +107,24 @@ public sealed class SessionServer : IAsyncDisposable
     internal IEnumerable<string> RegisteredMethods() =>
         OwnMethods.Concat(Handlers().SelectMany(h => h.RegisteredMethods));
 
+    private Dictionary<string, RpcWork>? _workByMethod;
+
+    /// <summary>
+    /// What a method declared at its registration (<see cref="RpcWork"/>); the daemon's own methods are plumbing, and a
+    /// method nobody registered is null. Built once: registrations happen in the handlers' constructors.
+    /// </summary>
+    internal RpcWork? WorkOf(string method)
+    {
+        var map = _workByMethod ??= RegisteredWork().ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+        return map.TryGetValue(method, out var w) ? w : null;
+    }
+
+    /// <summary>Every registered method with what it declared (<see cref="RpcWork"/>), the daemon's own included.</summary>
+    internal IEnumerable<KeyValuePair<string, RpcWork>> RegisteredWork() =>
+        OwnMethods.Select(m => new KeyValuePair<string, RpcWork>(m, RpcWork.Plumbing))
+            .Concat(Handlers().SelectMany(h => h.RegisteredWork))
+            .GroupBy(kv => kv.Key, StringComparer.Ordinal).Select(g => g.First());
+
     /// <summary>Every option-level feature a handler declared (<see cref="RpcHandlerBase.RegisteredFeatures"/>).</summary>
     internal IEnumerable<string> RegisteredFeatures() => Handlers().SelectMany(h => h.RegisteredFeatures);
 
@@ -1830,14 +1848,16 @@ public sealed class SessionServer : IAsyncDisposable
     /// </summary>
     private async Task<bool> RefuseIfDrainingAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (request.IsNotification || !DrainPolicy.IsNewWorkMethod(request.Method)) return false;
+        if (request.IsNotification) return false;
+        var work = WorkOf(request.Method);
+        if (work is null or RpcWork.Plumbing) return false;
         if (_shutdown?.Draining() is not { } drain) return false;
         if (DrainPolicy.Overrides(request, drain.PlanId))
         {
             ServerLog.Log($"drain {drain.PlanId}: {request.Method} started anyway (the user's override)");
             return false;
         }
-        if (!DrainPolicy.IsNewWork(request, key => _managerRegistry.TryGetIndexed(key, out _))) return false;
+        if (!DrainPolicy.IsNewWork(request, work, key => _managerRegistry.TryGetIndexed(key, out _))) return false;
         _shutdown.NoteRefused(drain.PlanId);
         ServerLog.Log($"drain {drain.PlanId}: refused {request.Method} id={request.Id} client={client.Id[..8]} " +
             $"({drain.Working} working, {drain.NeedsInput} needs-input)");

@@ -24,7 +24,7 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>How long a role is shown in a listing; the full text stays in the file.</summary>
     internal const int ListedRoleChars = 500;
 
-    private void RegisterTemplateMethods() => Register("template.list", HandleTemplateList);
+    private void RegisterTemplateMethods() => Register("template.list", RpcWork.Plumbing, HandleTemplateList);
 
     private async Task HandleTemplateList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {

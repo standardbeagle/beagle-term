@@ -54,8 +54,8 @@ internal sealed class WindowCallRpcHandler : RpcHandlerBase
     {
         _feed = feed;
         _calls = new WindowRequests(feed, MaxPending);
-        Register("window.call", HandleCall);
-        Register("window.callResult", HandleCallResult);
+        Register("window.call", RpcWork.Plumbing, HandleCall);
+        Register("window.callResult", RpcWork.Plumbing, HandleCallResult);
     }
 
     /// <summary>A window that disconnects fails the calls it was handed (<c>window-gone</c>).</summary>

@@ -110,6 +110,23 @@ internal sealed class SessionTransportRegistry
     }
 
     /// <summary>
+    /// The live session manager connected under <paramref name="sessionKey"/> on <paramref name="connectionKey"/> — the
+    /// successor of one retired with a replaced daemon, once its page has reconnected it (the most recent if several).
+    /// </summary>
+    public string? FindBySessionKey(string connectionKey, string sessionKey)
+    {
+        string? best = null;
+        long bestOrder = long.MinValue;
+        foreach (var id in GetSessionManagerIdsForConnectionKey(connectionKey))
+        {
+            if (!_identities.TryGetValue(id, out var identity) || identity.SessionKey != sessionKey) continue;
+            var order = _order.TryGetValue(id, out var o) ? o : 0;
+            if (order > bestOrder) (best, bestOrder) = (id, order);
+        }
+        return best;
+    }
+
+    /// <summary>
     /// Returns all session manager IDs registered against the given connection key.
     /// Used by EventBridge to fan-out sm:state-changed when a connection transitions.
     /// </summary>
@@ -170,7 +187,7 @@ internal sealed class SessionTransportRegistry
         if (!_configs.TryGetValue(sessionManagerId, out var config)) return null;
         _identities.TryGetValue(sessionManagerId, out var identity);
         var retirement = new RetiredWithDaemon(config.ConnectionKey, identity?.DaemonInstanceId,
-            Interlocked.Increment(ref _sequence));
+            Interlocked.Increment(ref _sequence)) { SessionKey = identity?.SessionKey };
         Unregister(sessionManagerId);
         _retiredWithDaemon[sessionManagerId] = retirement;
         // Bounded: a long-lived window across many replacements keeps the most recent ones only.
@@ -303,4 +320,8 @@ internal sealed class SessionTransportRegistry
 /// A session manager that left the registry because the daemon holding it was replaced: the host
 /// it lived on and the daemon instance that held it. Every process it ran is gone with that daemon.
 /// </summary>
-internal sealed record RetiredWithDaemon(string? ConnectionKey, string? DaemonInstanceId, long Sequence);
+internal sealed record RetiredWithDaemon(string? ConnectionKey, string? DaemonInstanceId, long Sequence)
+{
+    /// <summary>The session key the retired manager was connected under: how its successor on the new daemon is found.</summary>
+    public string? SessionKey { get; init; }
+}

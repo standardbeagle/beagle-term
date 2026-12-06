@@ -52,16 +52,16 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         try { _journal.RecoverFromStore(); }
         catch (Exception ex) { RpcErrorScrub.LogFault("copilot transcript recovery", ex); }
 
-        Register("copilot.create", HandleCreate);
-        Register("copilot.send", HandleSend);
-        Register("copilot.abort", HandleAbort);
-        Register("copilot.kill", HandleKill);
-        Register("copilot.listModels", HandleListModels);
-        Register("copilot.authStatus", HandleAuthStatus);
-        Register("copilot.list", HandleList);
-        Register("copilot.attach", HandleAttach);
-        Register("copilot.detach", (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
-        Register("copilot.permissionResponse", HandlePermissionResponse);
+        Register("copilot.create", RpcWork.NewWork, HandleCreate);
+        Register("copilot.send", RpcWork.Plumbing, HandleSend);
+        Register("copilot.abort", RpcWork.Plumbing, HandleAbort);
+        Register("copilot.kill", RpcWork.Plumbing, HandleKill);
+        Register("copilot.listModels", RpcWork.Plumbing, HandleListModels);
+        Register("copilot.authStatus", RpcWork.Plumbing, HandleAuthStatus);
+        Register("copilot.list", RpcWork.Plumbing, HandleList);
+        Register("copilot.attach", RpcWork.Plumbing, HandleAttach);
+        Register("copilot.detach", RpcWork.Plumbing, (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
+        Register("copilot.permissionResponse", RpcWork.Plumbing, HandlePermissionResponse);
     }
 
     /// <summary>

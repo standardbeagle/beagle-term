@@ -80,22 +80,22 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         _transcripts = transcripts;
         _clients = clients;
 
-        Register("sm.connect", HandleSmConnect);
-        Register("sm.attach", HandleSmAttach);
-        Register("sm.reconcile", HandleSmReconcile);
-        Register("sm.exec", (c, r, ct) => HandleSmExec(c, r, ct, routePty: false));
-        Register(ExecRoutedMethod, (c, r, ct) => HandleSmExec(c, r, ct, routePty: true));
-        Register("sm.cancel", HandleSmCancel);
-        Register("sm.getHistory", HandleSmGetHistory);
-        Register("sm.clearHistory", HandleSmClearHistory);
-        Register("sm.listProcesses", HandleSmListProcesses);
-        Register("sm.get-env", HandleSmGetEnv);
-        Register("sm.disconnect", HandleSmDisconnect);
-        Register("sm.stop", HandleSmStop);
-        Register("sm.getCompletions", HandleSmGetCompletions);
-        Register("sm.getChildren", HandleSmGetChildren);
-        Register("sm.commandHelp", HandleSmCommandHelp);
-        Register("sm.remoteSessions", HandleSmRemoteSessions);
+        Register("sm.connect", RpcWork.NewSessionManager, HandleSmConnect);
+        Register("sm.attach", RpcWork.Plumbing, HandleSmAttach);
+        Register("sm.reconcile", RpcWork.Plumbing, HandleSmReconcile);
+        Register("sm.exec", RpcWork.Plumbing, (c, r, ct) => HandleSmExec(c, r, ct, routePty: false));
+        Register(ExecRoutedMethod, RpcWork.Plumbing, (c, r, ct) => HandleSmExec(c, r, ct, routePty: true));
+        Register("sm.cancel", RpcWork.Plumbing, HandleSmCancel);
+        Register("sm.getHistory", RpcWork.Plumbing, HandleSmGetHistory);
+        Register("sm.clearHistory", RpcWork.Plumbing, HandleSmClearHistory);
+        Register("sm.listProcesses", RpcWork.Plumbing, HandleSmListProcesses);
+        Register("sm.get-env", RpcWork.Plumbing, HandleSmGetEnv);
+        Register("sm.disconnect", RpcWork.Plumbing, HandleSmDisconnect);
+        Register("sm.stop", RpcWork.Plumbing, HandleSmStop);
+        Register("sm.getCompletions", RpcWork.Plumbing, HandleSmGetCompletions);
+        Register("sm.getChildren", RpcWork.Plumbing, HandleSmGetChildren);
+        Register("sm.commandHelp", RpcWork.Plumbing, HandleSmCommandHelp);
+        Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
     }
 
     private async Task HandleSmConnect(ServerClient client, JsonRpcRequest request,

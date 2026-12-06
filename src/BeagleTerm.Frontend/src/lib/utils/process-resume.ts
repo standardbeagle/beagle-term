@@ -270,7 +270,8 @@ export const RESTART_CHOOSE_CWD =
  * that cannot ask (an automated restart reports it as is).
  */
 export type RestartResult =
-  | { ok: true }
+  /** Started; `executionId` is the new block when one was made (it carries the Continue note after a replace). */
+  | { ok: true; executionId?: string }
   | { ok: false; message: string; chooseCwd?: { suggested?: string } };
 
 /** A directory the user picked for a restart, explicitly, in the marker. */

@@ -33,6 +33,22 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// <summary>Where a spawn refused by a draining daemon is held until its host's replace flow moves on.</summary>
     public ReplaceFlows Flows { get; init; } = ReplaceFlows.Default;
 
+    /// <summary>
+    /// Records a terminal on a desktop (<see cref="IDesktopBackend.RecordAttachmentAsync"/>): how a held spawn that
+    /// continued on the new server is kept in place when the page that asked for it is gone — the next restore renders it.
+    /// Wired by the router once the desktop backend exists; null in tests that do not ask.
+    /// </summary>
+    internal Func<string, string, string, string?, string?, string?, string?, string?, string?, Task>? RecordAttachment { get; set; }
+
+    /// <summary>
+    /// How long Continue waits for a held spawn's session to come back on the new server (its page reconnects the shell
+    /// it was typed in, under the same session key) before falling back to the block's own recovery.
+    /// </summary>
+    internal TimeSpan SuccessorWait { get; init; } = TimeSpan.FromSeconds(90);
+
+    /// <summary>The poll Continue waits with (a seam for tests).</summary>
+    internal Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = (d, ct) => Task.Delay(d, ct);
+
     public ProcessHandler(
         MessageSender sender,
         ISessionBridgeManager localBridgeManager,
@@ -270,7 +286,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // (docs/features/fleet-allocation.md); command, args and cwd above are the block's labels only.
         if (JsonPayload.String(payload, "respawnOf") is { Length: > 0 and <= 64 } respawnOf) rpcParams["respawnOf"] = respawnOf;
 
-        var reply = await SpawnHoldingForDrainAsync(sessionManagerId, rpcParams, scope, ids.CorrelationId, command);
+        var placement = PlacementOf(payload);
+        var continued = new DrainContinuation();
+        var reply = await SpawnHoldingForDrainAsync(sessionManagerId, rpcParams, scope, ids.CorrelationId, command, placement, continued);
         if (reply.Answered) return;
 
         if (reply.IsRefused)
@@ -298,7 +316,77 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
 
-        scope.ResultAs("process:spawned", MessageSenderReplyExtensions.Flatten(result));
+        var spawned = MessageSenderReplyExtensions.Flatten(result);
+        if (continued.OnSessionManager is { } successor) spawned["sessionManagerId"] ??= successor;
+        scope.ResultAs("process:spawned", spawned);
+        if (continued.OnSessionManager is not null) await AnnounceContinuedAsync(continued, spawned, command, rpcParams, placement, ids.CorrelationId);
+    }
+
+    /// <summary>What a held spawn's Continue found: the session manager on the new server it started under.</summary>
+    private sealed class DrainContinuation
+    {
+        public string? OnSessionManager;
+        public string? ConnectionKey;
+    }
+
+    /// <summary>The page's word for where its block lives (<c>placement</c>: desktop, owning process, block), bounded.</summary>
+    internal static HeldPlacement? PlacementOf(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("placement", out var p) || p.ValueKind != JsonValueKind.Object)
+            return null;
+        var desktop = JsonPayload.String(p, "desktopId");
+        var owner = JsonPayload.String(p, "ownerProcessId");
+        var execution = JsonPayload.String(p, "executionId");
+        if (desktop is not { Length: > 0 and <= 128 } || owner is not { Length: > 0 and <= 128 }) return null;
+        return new HeldPlacement(desktop, owner, execution is { Length: > 0 and <= 128 } ? execution : null);
+    }
+
+    /// <summary>
+    /// A held spawn started on the new server: it is recorded on its desktop (so a page that reloaded meanwhile — or
+    /// reloads later — renders it like any restored terminal), and every page is told <c>process:drainContinued</c>, so
+    /// one that no longer has the block renders it in place now; the page that still has it already bound it from
+    /// <c>process:spawned</c>.
+    /// </summary>
+    private async Task AnnounceContinuedAsync(DrainContinuation continued, Dictionary<string, object?> spawned, string? command,
+        Dictionary<string, object?> rpcParams, HeldPlacement? placement, string? correlationId)
+    {
+        if (placement is null) return;
+        var processId = spawned.TryGetValue("processId", out var pid) ? pid?.ToString() : null;
+        if (string.IsNullOrEmpty(processId)) return;
+        var cwd = rpcParams.TryGetValue("cwd", out var c) ? c as string : null;
+        var args = rpcParams.TryGetValue("args", out var a) ? a as string[] : null;
+        var argv = command is { Length: > 0 } ? new[] { command }.Concat(args ?? []).ToArray() : null;
+        if (RecordAttachment is { } record)
+        {
+            try
+            {
+                var payloadJson = JsonSerializer.Serialize(new Dictionary<string, object?>
+                {
+                    ["cwd"] = cwd,
+                    ["argv"] = argv,
+                }.Where(kv => kv.Value is not null).ToDictionary(kv => kv.Key, kv => kv.Value));
+                await record(placement.DesktopId, processId, "pty", command ?? "", placement.OwnerProcessId, null, null,
+                    spawned.TryGetValue("daemonInstanceId", out var d) ? d?.ToString() : null, payloadJson).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // The terminal runs either way; a page that is open renders it from the message below.
+                DiagnosticLog.Log($"[ProcessHandler] continued spawn {processId}: could not record it on desktop {placement.DesktopId}: {ex.Message}");
+            }
+        }
+        _sender.Send("process:drainContinued", new Dictionary<string, object?>
+        {
+            ["correlationId"] = correlationId,
+            ["processId"] = processId,
+            ["sessionManagerId"] = continued.OnSessionManager,
+            ["connectionKey"] = continued.ConnectionKey,
+            ["desktopId"] = placement.DesktopId,
+            ["ownerProcessId"] = placement.OwnerProcessId,
+            ["executionId"] = placement.ExecutionId,
+            ["command"] = command,
+            ["args"] = args,
+            ["cwd"] = cwd,
+        });
     }
 
 
@@ -318,7 +406,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// </para>
     /// </summary>
     private async Task<BridgeReply> SpawnHoldingForDrainAsync(string? sessionManagerId, Dictionary<string, object?> rpcParams,
-        ReplyScope scope, string? correlationId, string? command)
+        ReplyScope scope, string? correlationId, string? command, HeldPlacement? placement, DrainContinuation continued)
     {
         var ct = GuiRequestCancellation.Token;
         HeldWork? held = null;
@@ -332,6 +420,23 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
                 // were: falling through to the local route started a stale remote id's program on the
                 // wrong machine (or had the local daemon answer "not found" about a host it is not).
                 var spawnRoute = _pipeline.RouteFor(sessionManagerId);
+                if (spawnRoute.RetiredWithDaemon is not null && held is not null
+                    && await SuccessorOfAsync(sessionManagerId, ct) is { } successor)
+                {
+                    // CONTINUE: the session this was typed in is back on the new server (its page reconnected it under
+                    // the same session key — or a page that reloaded did). Start it there, through this same path, and
+                    // say so to every page (AnnounceContinuedAsync), so the terminal comes back in place even when the
+                    // page that asked for it is gone.
+                    DiagnosticLog.Log($"[ProcessHandler] held spawn continues on the new server under {successor} (was {sessionManagerId})");
+                    sessionManagerId = successor;
+                    rpcParams["sessionManagerId"] = successor;
+                    continued.OnSessionManager = successor;
+                    continued.ConnectionKey = held.Key;
+                    released = HoldOutcome.Continue;
+                    Flows.Release(held, HoldOutcome.Continue);
+                    held = null;
+                    continue;
+                }
                 if (spawnRoute.RetiredWithDaemon is not null)
                 {
                     // The manager is gone with its replaced daemon — the same fact a daemon states as
@@ -385,7 +490,12 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
                 if (held is null)
                 {
                     held = Flows.TryHold(key, planId, new HeldRequest("process.spawn", correlationId, sessionManagerId,
-                        ProgramOf(command), rpcParams.TryGetValue("cwd", out var cwd) ? cwd as string : null));
+                        ProgramOf(command), rpcParams.TryGetValue("cwd", out var cwd) ? cwd as string : null)
+                    {
+                        Placement = placement,
+                        Command = command,
+                        Args = rpcParams.TryGetValue("args", out var heldArgs) ? heldArgs as string[] : null,
+                    });
                     if (held is null)
                     {
                         DiagnosticLog.Log($"[ProcessHandler] spawn refused while draining {key}: too many held already");
@@ -423,6 +533,26 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         finally
         {
             if (held is not null) Flows.Release(held, released);
+        }
+    }
+
+    /// <summary>
+    /// The session manager that took over from <paramref name="retiredId"/> on the new server: the one its page connected
+    /// under the same session key on the same host, waited for (bounded by <see cref="SuccessorWait"/>) while the page
+    /// reconnects. Null when the retired one carried no key, or nothing came back in time — the block's own recovery
+    /// (<c>session-manager-gone</c>) is then what is left.
+    /// </summary>
+    private async Task<string?> SuccessorOfAsync(string? retiredId, CancellationToken ct)
+    {
+        if (!_registry.TryGetRetirement(retiredId, out var retirement)
+            || retirement.SessionKey is not { Length: > 0 } sessionKey || retirement.ConnectionKey is not { } connectionKey)
+            return null;
+        var step = TimeSpan.FromMilliseconds(250);
+        for (var waited = TimeSpan.Zero; ; waited += step)
+        {
+            if (_registry.FindBySessionKey(connectionKey, sessionKey) is { } successor) return successor;
+            if (waited >= SuccessorWait) return null;
+            await Delay(step, ct).ConfigureAwait(false);
         }
     }
 

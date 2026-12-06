@@ -623,6 +623,18 @@ describe('a replace the user asked for', () => {
     expect(interruptions.reasonFor('p-1')).toBeUndefined();
   });
 
+  it('hands the block each restart made to the settler, which marks it continued after the server update', async () => {
+    const continued: Array<[string, string | undefined]> = [];
+    interruptions.setLostSessionSettler((id, as) => { continued.push([id, as]); interruptions.dismissSession(id); });
+    interruptions.expectReplacement(['me@buildhost2:22']);
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted', connectionKey: 'me@buildhost2:22',
+      restart: () => ({ ok: true as const, executionId: 'exec-new' })
+    });
+    await settle();
+    expect(continued).toEqual([['p-1', 'exec-new']]);
+  });
+
   it('says a restart that was refused, once, and leaves its marker', async () => {
     const toast = vi.mocked(notificationStore.showToast);
     toast.mockClear();

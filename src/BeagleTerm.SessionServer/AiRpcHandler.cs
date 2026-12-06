@@ -40,12 +40,12 @@ internal sealed class AiRpcHandler : RpcHandlerBase
         _aiManager.OutputReceived += OnAiOutput;
         _aiManager.SessionExited += OnAiExited;
 
-        Register("ai.create", HandleAiCreate);
-        Register("ai.input", HandleAiInput);
-        Register("ai.close", HandleAiClose);
-        Register("ai.list", HandleAiList);
-        Register("ai.attach", HandleAiAttach);
-        Register("ai.detach", (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
+        Register("ai.create", RpcWork.NewWork, HandleAiCreate);
+        Register("ai.input", RpcWork.Plumbing, HandleAiInput);
+        Register("ai.close", RpcWork.Plumbing, HandleAiClose);
+        Register("ai.list", RpcWork.Plumbing, HandleAiList);
+        Register("ai.attach", RpcWork.Plumbing, HandleAiAttach);
+        Register("ai.detach", RpcWork.Plumbing, (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
     }
 
     /// <summary>

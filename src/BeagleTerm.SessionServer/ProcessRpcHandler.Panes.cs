@@ -68,17 +68,17 @@ internal sealed partial class ProcessRpcHandler
 
     private void RegisterPaneMethods()
     {
-        Register("pane.split", HandlePaneSplit);
-        Register("pane.respawn", HandlePaneRespawn);
-        Register("pane.kill", HandlePaneKill);
-        Register("pane.list", HandlePaneList);
-        Register("pane.setTitle", HandlePaneSetTitle);
-        Register("pane.newWindow", HandlePaneNewWindow);
-        Register("pane.break", HandlePaneBreak);
-        Register("pane.join", HandlePaneJoin);
-        Register("pane.layout", HandlePaneLayout);
-        Register("pane.windows", HandlePaneWindows);
-        Register("pane.renameWindow", HandlePaneRenameWindow);
+        Register("pane.split", RpcWork.NewWork, HandlePaneSplit);
+        Register("pane.respawn", RpcWork.NewWork, HandlePaneRespawn);
+        Register("pane.kill", RpcWork.Plumbing, HandlePaneKill);
+        Register("pane.list", RpcWork.Plumbing, HandlePaneList);
+        Register("pane.setTitle", RpcWork.Plumbing, HandlePaneSetTitle);
+        Register("pane.newWindow", RpcWork.NewWork, HandlePaneNewWindow);
+        Register("pane.break", RpcWork.Plumbing, HandlePaneBreak);
+        Register("pane.join", RpcWork.Plumbing, HandlePaneJoin);
+        Register("pane.layout", RpcWork.Plumbing, HandlePaneLayout);
+        Register("pane.windows", RpcWork.Plumbing, HandlePaneWindows);
+        Register("pane.renameWindow", RpcWork.Plumbing, HandlePaneRenameWindow);
     }
 
     private Task<ManagedProcess> SpawnPaneAsync(PaneSpawn spawn, CancellationToken ct)

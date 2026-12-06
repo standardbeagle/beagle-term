@@ -128,15 +128,15 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         _tracker.Track(() => _acp.SessionUpdateReceived += onSessionUpdate,
                        () => _acp.SessionUpdateReceived -= onSessionUpdate);
 
-        Register("acp.create", HandleCreate);
-        Register("acp.input", HandleInput);
-        Register("acp.close", HandleClose);
-        Register("acp.abort", HandleAbort);
-        Register("acp.permissionResponse", HandlePermissionResponse);
-        Register("acp.setConfigOption", HandleSetConfigOption);
-        Register("acp.list", HandleList);
-        Register("acp.attach", HandleAttach);
-        Register("acp.detach", (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
+        Register("acp.create", RpcWork.NewWork, HandleCreate);
+        Register("acp.input", RpcWork.Plumbing, HandleInput);
+        Register("acp.close", RpcWork.Plumbing, HandleClose);
+        Register("acp.abort", RpcWork.Plumbing, HandleAbort);
+        Register("acp.permissionResponse", RpcWork.Plumbing, HandlePermissionResponse);
+        Register("acp.setConfigOption", RpcWork.Plumbing, HandleSetConfigOption);
+        Register("acp.list", RpcWork.Plumbing, HandleList);
+        Register("acp.attach", RpcWork.Plumbing, HandleAttach);
+        Register("acp.detach", RpcWork.Plumbing, (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
     }
 
     /// <summary>A detached-but-running agent keeps the daemon alive — see SessionServer.CheckIdle.</summary>

@@ -65,6 +65,13 @@ type OutputCallback = (data: Uint8Array, seq?: number) => void;
 interface EarlyChunk { bytes: Uint8Array; seq?: number }
 
 /** How long {@link processStore.whenRendered} waits for output to be consumed and laid out. */
+/** An inline terminal block's place, sent with its spawn (see `spawnProcess`). */
+export interface SpawnPlacement {
+  desktopId: string;
+  ownerProcessId: string;
+  executionId: string;
+}
+
 export const WHEN_RENDERED_BOUND_MS = 2_000;
 
 /** Options for {@link processStore.sendInput}. */
@@ -301,7 +308,12 @@ function createProcessStore() {
     usePty: boolean = true,
     cwd?: string,
     /** "Start again" after an agent-slot wait ended: the daemon runs the request it kept under this id. */
-    respawnOf?: string
+    respawnOf?: string,
+    /**
+     * Where the block lives (desktop, owning process, block). Carried so a spawn HELD for a server update can be
+     * brought back in place by the backend if this page is gone when it continues (a reload).
+     */
+    placement?: SpawnPlacement
   ): string {
     const correlationId = crypto.randomUUID();
     while (pendingSpawns.size >= MAX_PENDING_SPAWNS) {
@@ -324,7 +336,7 @@ function createProcessStore() {
       pendingSpawns.delete(correlationId);
     }));
     send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd,
-      ...(respawnOf ? { respawnOf } : {}), ...cellPixelFields() });
+      ...(respawnOf ? { respawnOf } : {}), ...(placement ? { placement } : {}), ...cellPixelFields() });
     return correlationId;
   }
 

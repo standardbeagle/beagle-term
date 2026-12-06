@@ -26,7 +26,7 @@ internal sealed partial class ProcessRpcHandler
 {
     private const int MaxResolvePathChars = 4096;
 
-    private void RegisterResolvePathMethods() => Register("process.resolvePath", HandleResolvePath);
+    private void RegisterResolvePathMethods() => Register("process.resolvePath", RpcWork.Plumbing, HandleResolvePath);
 
     private async Task HandleResolvePath(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
     {

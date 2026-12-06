@@ -50,16 +50,16 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         _time = time ?? TimeProvider.System;
         _vaultProblem = vaultProblem;
 
-        Register("secret.list", HandleList);
-        Register("secret.put", HandlePut);
-        Register("secret.update", HandleUpdate);
-        Register("secret.delete", HandleDelete);
-        Register("secret.leasesFor", HandleLeasesFor);
-        Register("secret.lease", HandleLease);
-        Register("secret.revoke", HandleRevoke);
-        Register("secret.status", HandleStatus);
-        Register("secret.resolve", HandleResolve);
-        Register("secret.usage", HandleUsage);
+        Register("secret.list", RpcWork.Plumbing, HandleList);
+        Register("secret.put", RpcWork.Plumbing, HandlePut);
+        Register("secret.update", RpcWork.Plumbing, HandleUpdate);
+        Register("secret.delete", RpcWork.Plumbing, HandleDelete);
+        Register("secret.leasesFor", RpcWork.Plumbing, HandleLeasesFor);
+        Register("secret.lease", RpcWork.Plumbing, HandleLease);
+        Register("secret.revoke", RpcWork.Plumbing, HandleRevoke);
+        Register("secret.status", RpcWork.Plumbing, HandleStatus);
+        Register("secret.resolve", RpcWork.Plumbing, HandleResolve);
+        Register("secret.usage", RpcWork.Plumbing, HandleUsage);
         RegisterStore();
 
         // Get-BeagleSecret in this daemon's session runspaces reads the process-wide cache — the one

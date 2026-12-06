@@ -18,22 +18,52 @@ public sealed class DrainPolicyTests
 {
     // ---- the classification invariant --------------------------------------------------------------------
 
+    /// <summary>The methods that create a process, a terminal, a pane, a session manager or an agent conversation today.</summary>
+    private static readonly Dictionary<string, RpcWork> CreatesWork = new(StringComparer.Ordinal)
+    {
+        ["process.spawn"] = RpcWork.NewWork,
+        ["process.run"] = RpcWork.NewWork,
+        ["session.create"] = RpcWork.NewWork,
+        ["pane.split"] = RpcWork.NewWork,
+        ["pane.newWindow"] = RpcWork.NewWork,
+        ["pane.respawn"] = RpcWork.NewWork,
+        ["acp.create"] = RpcWork.NewWork,
+        ["ai.create"] = RpcWork.NewWork,
+        ["copilot.create"] = RpcWork.NewWork,
+        ["sm.connect"] = RpcWork.NewSessionManager,
+    };
+
+    /// <summary>
+    /// Registrations whose handler NAME says it creates or starts something, and that are plumbing all the same — each
+    /// with why. Anything else so named must be new work (see <see cref="ARegistrationThatSoundsLikeItStartsWork_IsNewWork"/>).
+    /// </summary>
+    private static readonly Dictionary<string, string> NamedLikeWorkButPlumbing = new(StringComparer.Ordinal)
+    {
+        ["desktop.create"] = "a tab: no process",
+        ["desktop.split"] = "places an existing terminal beside another",
+        ["ps.resolveLaunch"] = "a read: how a command would launch",
+        ["sm.exec"] = "the next command of a session that exists: work inside it continues while draining",
+        ["process.createReadonly"] = "a view of a stream the caller pipes in; nothing runs here, and refusing it would break the caller's own pipeline",
+    };
+
     [Fact]
-    public async Task EveryRegisteredMethod_IsClassified_NewWorkOrPlumbing()
+    public async Task EveryRegisteredMethod_DeclaresItsWork_AndWhatCreatesWorkIsNewWork()
     {
         var server = IsolatedDaemon.Create();
         try
         {
             var registered = server.RegisteredMethods().ToHashSet(StringComparer.Ordinal);
+            var declared = server.RegisteredWork().ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
             Assert.NotEmpty(registered);
-            var unclassified = registered.Where(m => !DrainPolicy.IsClassified(m)).Order().ToArray();
-            Assert.True(unclassified.Length == 0,
-                "methods DrainPolicy does not classify (say whether each starts new work — a terminal, a process, a pane, " +
-                "an agent chat — or keeps existing work going / only reads): " + string.Join(", ", unclassified));
+            Assert.Empty(registered.Where(m => !declared.ContainsKey(m)));
 
-            // Every new-work method is one the daemon serves: a stale entry reads as a drain it is not.
-            var stale = DrainPolicy.NewWorkMethods.Where(m => !registered.Contains(m)).Order().ToArray();
-            Assert.True(stale.Length == 0, "new-work methods no handler registers: " + string.Join(", ", stale));
+            // What creates work is new work, and nothing else is: a new method that creates work is added here on
+            // purpose, and a creating method downgraded to plumbing fails.
+            var newWork = declared.Where(kv => kv.Value != RpcWork.Plumbing).ToDictionary(kv => kv.Key, kv => kv.Value);
+            Assert.Equal(CreatesWork.OrderBy(kv => kv.Key), newWork.OrderBy(kv => kv.Key));
+            foreach (var (method, work) in CreatesWork) Assert.Equal(work, server.WorkOf(method));
+            Assert.Equal(RpcWork.Plumbing, server.WorkOf("health"));
+            Assert.Null(server.WorkOf("nobody.registers.this"));
         }
         finally
         {
@@ -41,56 +71,63 @@ public sealed class DrainPolicyTests
         }
     }
 
+    /// <summary>
+    /// The structural half: a registration whose handler is named like it spawns, creates, starts or splits must be new
+    /// work, unless it is listed with why. Reads the daemon's own source, so a new handler cannot slip through as plumbing
+    /// by its registration alone.
+    /// </summary>
     [Fact]
-    public void AFamilyClassifiedWhole_HoldsNoNewWork_AndEveryNewWorkMethodIsInAMixedFamily()
+    public void ARegistrationThatSoundsLikeItStartsWork_IsNewWork()
     {
-        foreach (var method in DrainPolicy.NewWorkMethods)
+        var dir = Path.Combine(RepoRoot(), "src", "BeagleTerm.SessionServer");
+        var registration = new System.Text.RegularExpressions.Regex(
+            @"(?<![.\w])Register\(""(?<m>[^""]+)"",\s*RpcWork\.(?<w>\w+),(?<rest>.*)$");
+        var sounds = new System.Text.RegularExpressions.Regex(@"Spawn|Create|Respawn|Split|NewWindow|Launch|Start|Run\b|Exec\b");
+        var offenders = new List<string>();
+        var seen = 0;
+        foreach (var file in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
         {
-            Assert.DoesNotContain(DrainPolicy.PlumbingFamilies, f => method.StartsWith(f, StringComparison.Ordinal));
-            Assert.Contains(DrainPolicy.MixedFamilies, f => method.StartsWith(f, StringComparison.Ordinal));
+            foreach (var line in File.ReadLines(file))
+            {
+                var m = registration.Match(line);
+                if (!m.Success) continue;
+                seen++;
+                if (m.Groups["w"].Value != nameof(RpcWork.Plumbing)) continue;
+                var method = m.Groups["m"].Value;
+                if (!sounds.IsMatch(m.Groups["rest"].Value) && !sounds.IsMatch(method.Replace(".", " ").Replace("create", "Create")))
+                    continue;
+                if (NamedLikeWorkButPlumbing.ContainsKey(method)) continue;
+                offenders.Add($"{Path.GetFileName(file)}: {method}");
+            }
         }
-        Assert.Empty(DrainPolicy.MixedFamilies.Intersect(DrainPolicy.PlumbingFamilies));
-    }
-
-    [Fact]
-    public void ANewMethodInAMixedFamily_IsNotClassifiedUntilItSaysWhichItIs()
-    {
-        Assert.False(DrainPolicy.IsClassified("process.somethingNew"));
-        Assert.False(DrainPolicy.IsClassified("brandnewfamily.method"));
-        Assert.True(DrainPolicy.IsClassified("git.status"));
-        Assert.True(DrainPolicy.IsClassified("process.input"));
+        Assert.True(seen > 150, $"only {seen} registrations found: the scan no longer sees them");
+        Assert.True(offenders.Count == 0,
+            "registered as plumbing but named like it starts work — declare RpcWork.NewWork, or list it with why: " +
+            string.Join(", ", offenders));
     }
 
     [Theory]
-    [InlineData("process.spawn", true)]
-    [InlineData("process.run", true)]
-    [InlineData("pane.split", true)]
-    [InlineData("pane.newWindow", true)]
-    [InlineData("acp.create", true)]
-    [InlineData("copilot.create", true)]
-    [InlineData("session.create", true)]
-    // Work inside an existing terminal or session continues while draining.
-    [InlineData("sm.exec", false)]
-    [InlineData("acp.input", false)]
-    [InlineData("copilot.send", false)]
-    [InlineData("process.input", false)]
-    [InlineData("process.attach", false)]
-    [InlineData("process.resize", false)]
-    [InlineData("process.transcript", false)]
-    [InlineData("desktop.addProcess", false)]
-    [InlineData("file.read", false)]
-    [InlineData("health", false)]
-    public void WhatIsNewWork(string method, bool newWork)
-        => Assert.Equal(newWork, DrainPolicy.IsNewWork(Request(method), _ => false));
+    [InlineData(RpcWork.NewWork, true)]
+    [InlineData(RpcWork.Plumbing, false)]
+    [InlineData(null, false)]
+    public void WhatIsNewWork(RpcWork? work, bool newWork)
+        => Assert.Equal(newWork, DrainPolicy.IsNewWork(Request("x.y"), work, _ => false));
 
     [Fact]
     public void SmConnect_IsNewWorkOnlyWhenItWouldBuildANewManager()
     {
         var request = Request("sm.connect", new { sessionKey = "desk-1" });
         var key = SessionManagerRegistry.IndexKeyFor("desk-1", null);
-        Assert.True(DrainPolicy.IsNewWork(request, _ => false));
+        Assert.True(DrainPolicy.IsNewWork(request, RpcWork.NewSessionManager, _ => false));
         // A reload, a reconnect, a restore: all reattach to the live manager, and never wait on a drain.
-        Assert.False(DrainPolicy.IsNewWork(request, k => k == key));
+        Assert.False(DrainPolicy.IsNewWork(request, RpcWork.NewSessionManager, k => k == key));
+    }
+
+    private static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "BeagleTerm.sln"))) dir = dir.Parent;
+        return dir?.FullName ?? throw new InvalidOperationException("repo root not found");
     }
 
     [Fact]

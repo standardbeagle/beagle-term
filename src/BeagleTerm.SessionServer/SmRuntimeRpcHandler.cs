@@ -42,19 +42,19 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
     {
         _sessionManagers = sessionManagers;
 
-        Register("sm.jobs.list", HandleJobsList);
-        Register("sm.jobs.output", HandleJobsOutput);
-        Register("sm.jobs.stop", HandleJobsStop);
-        Register("sm.jobs.remove", HandleJobsRemove);
-        Register("sm.variable.get", HandleVariableGet);
-        Register("sm.widget.get", HandleWidgetGet);
-        Register("sm.status", HandleStatus);
-        Register("sm.modules.list", HandleModulesList);
-        Register("sm.modules.installed", HandleModulesInstalled);
-        Register("sm.modules.import", HandleModulesImport);
-        Register("sm.modules.remove", HandleModulesRemove);
-        Register("sm.modules.addPath", HandleModulesAddPath);
-        Register("sm.modules.install", HandleModulesInstall);
+        Register("sm.jobs.list", RpcWork.Plumbing, HandleJobsList);
+        Register("sm.jobs.output", RpcWork.Plumbing, HandleJobsOutput);
+        Register("sm.jobs.stop", RpcWork.Plumbing, HandleJobsStop);
+        Register("sm.jobs.remove", RpcWork.Plumbing, HandleJobsRemove);
+        Register("sm.variable.get", RpcWork.Plumbing, HandleVariableGet);
+        Register("sm.widget.get", RpcWork.Plumbing, HandleWidgetGet);
+        Register("sm.status", RpcWork.Plumbing, HandleStatus);
+        Register("sm.modules.list", RpcWork.Plumbing, HandleModulesList);
+        Register("sm.modules.installed", RpcWork.Plumbing, HandleModulesInstalled);
+        Register("sm.modules.import", RpcWork.Plumbing, HandleModulesImport);
+        Register("sm.modules.remove", RpcWork.Plumbing, HandleModulesRemove);
+        Register("sm.modules.addPath", RpcWork.Plumbing, HandleModulesAddPath);
+        Register("sm.modules.install", RpcWork.Plumbing, HandleModulesInstall);
     }
 
     /// <summary>Whether <paramref name="method"/> belongs to this handler (routed before the generic <c>sm.</c> case).</summary>

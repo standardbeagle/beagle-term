@@ -337,7 +337,7 @@ function createInterruptionStore() {
   };
 
   /** What a successful auto-restart settles, like the marker's own Restart (removes the tombstone). */
-  let settleLost: (sessionId: string) => void = (sessionId) => store.dismissSession(sessionId);
+  let settleLost: (sessionId: string, continuedAs?: string) => void = (sessionId) => store.dismissSession(sessionId);
 
   /**
    * Restarts each lost session of an expected replacement, after the reporter's own flow has drawn
@@ -361,7 +361,8 @@ function createInterruptionStore() {
             const recorded = resume && entry.resumeCommand?.(sessionId);
             const result = recorded ? await resume(sessionId) : run ? await run(sessionId) : null;
             if (!result) continue;
-            if (result.ok) settleLost(sessionId);
+            // The new block says it continued after the server update (the replace flow's Continue).
+            if (result.ok) settleLost(sessionId, result.executionId);
             else refused.push(result.message);
           } catch (err) {
             refused.push(err instanceof Error ? err.message : String(err));
@@ -647,7 +648,7 @@ function createInterruptionStore() {
      * actions (they own the tombstone block, which this store cannot reach). Defaults to dismissing
      * the marker alone.
      */
-    setLostSessionSettler(fn: (sessionId: string) => void) {
+    setLostSessionSettler(fn: (sessionId: string, continuedAs?: string) => void) {
       settleLost = fn;
     },
 

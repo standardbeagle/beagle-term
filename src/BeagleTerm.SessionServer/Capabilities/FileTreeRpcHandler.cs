@@ -110,10 +110,10 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
         _nativeSlots = nativeSlots;
         _listStatTimeout = listStatTimeout;
         _maxAbandoned = maxAbandoned;
-        Register("filetree.list", HandleList);
-        Register("filetree.stat", HandleStat);
-        Register("filetree.watch", HandleWatch);
-        Register("filetree.unwatch", HandleUnwatch);
+        Register("filetree.list", RpcWork.Plumbing, HandleList);
+        Register("filetree.stat", RpcWork.Plumbing, HandleStat);
+        Register("filetree.watch", RpcWork.Plumbing, HandleWatch);
+        Register("filetree.unwatch", RpcWork.Plumbing, HandleUnwatch);
     }
 
     private Task HandleList(ServerClient client, JsonRpcRequest request,

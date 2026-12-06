@@ -274,6 +274,75 @@ public sealed class DrainHoldTests
     }
 
     /// <summary>Answers each request with the next scripted reply: an error, or (null) a spawned process.</summary>
+    private const string PlacedSpawn =
+        """{ "sessionManagerId": "sm-1", "command": "htop", "args": ["-d", "5"], "cols": 80, "rows": 24, "cwd": "/srv", "correlationId": "corr-1",
+             "placement": { "desktopId": "d1", "ownerProcessId": "d1-p0", "executionId": "exec-1" } }""";
+
+    [Fact]
+    public async Task Continue_StartsTheHeldSpawnOnTheNewServer_AndBringsItBackInPlace_EvenWithItsPageGone()
+    {
+        using var rig = new Rig();
+        // The shell it was typed in is connected under a session key — how its successor is found after the replace.
+        rig.Registry.Register("sm-1", new LocalTransportConfig(), sessionKey: "d1-p0", daemonInstanceId: "old-daemon");
+        var recorded = new List<(string Desktop, string Id, string Kind, string? Command, string? Owner, string? Payload)>();
+        rig.Handler.RecordAttachment = (desktop, id, kind, command, owner, _, _, _, payload) =>
+        {
+            lock (recorded) recorded.Add((desktop, id, kind, command, owner, payload));
+            return Task.CompletedTask;
+        };
+        rig.Bridge.Replies.Enqueue(Draining());
+        rig.Bridge.Replies.Enqueue(null); // the new server starts it
+
+        var spawn = rig.Routes["process:spawn"](JsonDocument.Parse(PlacedSpawn).RootElement);
+        var held = await rig.HeldAsync();
+        // The hold carries what it takes to bring the block back: where it lives and what it runs.
+        Assert.Equal(new HeldPlacement("d1", "d1-p0", "exec-1"), held.Request.Placement);
+        Assert.Equal("htop", held.Request.Command);
+        var wire = ReplaceFlows.HeldWire(held, null);
+        Assert.Equal("d1", wire["desktopId"]);
+        Assert.Equal("d1-p0", wire["ownerProcessId"]);
+
+        rig.Flows.Replace("local");
+        rig.Registry.RetireWithDaemon("sm-1");
+        rig.Flows.Continue("local");
+        // A page (this one, or the one that reloaded) reconnects the shell on the new daemon.
+        await Task.Delay(50);
+        rig.Registry.Register("sm-2", new LocalTransportConfig(), sessionKey: "d1-p0", daemonInstanceId: "new-daemon");
+        await spawn.WaitAsync(TestTimeouts.Hang);
+
+        // Started on the new server, under the successor, with the same request.
+        Assert.Equal(2, rig.Bridge.Sent.Count);
+        Assert.Equal("sm-2", rig.Bridge.Sent[1]["sessionManagerId"]);
+        Assert.Equal("/srv", rig.Bridge.Sent[1]["cwd"]);
+        Assert.Equal(new[] { "-d", "5" }, (string[])rig.Bridge.Sent[1]["args"]!);
+        // The block that asked binds it as usual, under its new manager.
+        var spawned = rig.Single("process:spawned");
+        Assert.Equal("corr-1", spawned.GetProperty("correlationId").GetString());
+        Assert.Equal("sm-2", spawned.GetProperty("sessionManagerId").GetString());
+        // Recorded where the block was, so any later restore renders it…
+        var (desktop, id, kind, command, owner, payload) = Assert.Single(recorded);
+        Assert.Equal(("d1", "p-1", "pty", "htop", "d1-p0"), (desktop, id, kind, command, owner));
+        Assert.Contains("/srv", payload);
+        // …and every page is told, so one without the block renders it now.
+        var continued = rig.Single("process:drainContinued");
+        Assert.Equal("p-1", continued.GetProperty("processId").GetString());
+        Assert.Equal("sm-2", continued.GetProperty("sessionManagerId").GetString());
+        Assert.Equal("d1-p0", continued.GetProperty("ownerProcessId").GetString());
+        Assert.Equal("exec-1", continued.GetProperty("executionId").GetString());
+        Assert.Empty(rig.Flows.Held());
+        Assert.DoesNotContain(rig.Transport.Snapshot(), m => m.Contains("process:error"));
+    }
+
+    [Fact]
+    public void ThePlacement_IsReadBoundedAndOnlyWhole()
+    {
+        Assert.Equal(new HeldPlacement("d1", "p0", null),
+            ProcessHandler.PlacementOf(Data("""{ "placement": { "desktopId": "d1", "ownerProcessId": "p0" } }""")));
+        Assert.Null(ProcessHandler.PlacementOf(Data("""{ "placement": { "desktopId": "d1" } }""")));
+        Assert.Null(ProcessHandler.PlacementOf(Data($$"""{ "placement": { "desktopId": "{{new string('x', 200)}}", "ownerProcessId": "p0" } }""")));
+        Assert.Null(ProcessHandler.PlacementOf(Data("""{ "command": "htop" }""")));
+    }
+
     private sealed class ScriptedBridge : ISessionBridge
     {
         public readonly ConcurrentQueue<JsonRpcError?> Replies = new();

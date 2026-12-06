@@ -31,10 +31,10 @@ internal sealed class EventRpcHandler : RpcHandlerBase
     {
         _bus = bus;
         _isLiveProcess = isLiveProcess;
-        Register("events.subscribe", HandleSubscribe);
-        Register("events.unsubscribe", HandleUnsubscribe);
-        Register("events.emit", HandleEmit);
-        Register("events.query", HandleQuery);
+        Register("events.subscribe", RpcWork.Plumbing, HandleSubscribe);
+        Register("events.unsubscribe", RpcWork.Plumbing, HandleUnsubscribe);
+        Register("events.emit", RpcWork.Plumbing, HandleEmit);
+        Register("events.query", RpcWork.Plumbing, HandleQuery);
     }
 
     public void CleanupClient(string clientId) => _bus.CleanupClient(clientId);

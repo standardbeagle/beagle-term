@@ -31,10 +31,10 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
     {
         _planner = planner;
         // Literal names, beside the consts: beaglectl's capability test reads the daemon's source for them.
-        Register("server.announceShutdown", HandleAnnounce);
-        Register("server.cancelShutdown", HandleCancel);
-        Register("server.shutdownStatus", HandleStatus);
-        Register("server.shutdownPreview", HandlePreview);
+        Register("server.announceShutdown", RpcWork.Plumbing, HandleAnnounce);
+        Register("server.cancelShutdown", RpcWork.Plumbing, HandleCancel);
+        Register("server.shutdownStatus", RpcWork.Plumbing, HandleStatus);
+        Register("server.shutdownPreview", RpcWork.Plumbing, HandlePreview);
     }
 
     internal static bool Handles(string method) => method is Announce or Cancel or Status or PreviewMethod;

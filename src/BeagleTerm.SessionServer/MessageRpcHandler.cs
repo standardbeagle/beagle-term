@@ -57,16 +57,16 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         _processes.AttentionNoted = DeliverAttentionNote;
         Ping = new MailboxPing(Mailboxes, processes);
         _processes.MailboxActivity = (process, verdict) => Ping.Observe(PeerOf(process), verdict);
-        Register("msg.directory", HandleDirectory);
-        Register("msg.send", HandleSend);
+        Register("msg.directory", RpcWork.Plumbing, HandleDirectory);
+        Register("msg.send", RpcWork.Plumbing, HandleSend);
         // A typed message held until the target is ready (TerminalInputWriter.InputPolicy.ReadyWait).
         Feature("msg.send.whenReady");
-        Register("msg.recv", HandleRecv);
-        Register("msg.ack", HandleAck);
-        Register("msg.signal", HandleSignal);
-        Register("msg.waitFor", HandleWaitFor);
-        Register("msg.lock", HandleLock);
-        Register("msg.unlock", HandleUnlock);
+        Register("msg.recv", RpcWork.Plumbing, HandleRecv);
+        Register("msg.ack", RpcWork.Plumbing, HandleAck);
+        Register("msg.signal", RpcWork.Plumbing, HandleSignal);
+        Register("msg.waitFor", RpcWork.Plumbing, HandleWaitFor);
+        Register("msg.lock", RpcWork.Plumbing, HandleLock);
+        Register("msg.unlock", RpcWork.Plumbing, HandleUnlock);
         RegisterBridge();
     }
 

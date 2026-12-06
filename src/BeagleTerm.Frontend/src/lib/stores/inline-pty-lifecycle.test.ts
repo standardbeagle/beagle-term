@@ -1269,3 +1269,57 @@ describe('a terminal Ctrl+Z suspended', () => {
     expect(processSuspension.isSuspended('process:x')).toBe(false);
   });
 });
+
+/**
+ * Drain → Replace → Continue: a spawn held for a server update continues on the new server. The backend starts it
+ * itself and tells every page (`process:drainContinued`), so a page that reloaded while it was held — and so no longer
+ * has the block — gets it back in place, and the block says it continued.
+ */
+describe('a held spawn that continued after the server update', () => {
+  const continuedPayload = (over: Record<string, unknown> = {}) => ({
+    correlationId: 'c-gone', processId: 'process:held', sessionManagerId: 'sm-d1', connectionKey: 'u@hub:22',
+    desktopId: 'd1', ownerProcessId: 'd1-p0', executionId: 'exec-from-before-the-reload',
+    command: 'htop', args: ['-d', '5'], cwd: '/srv', ...over
+  });
+
+  const blocksOf = (_processId: string) => desktopStore.executionsForDesktop('d1');
+
+  it('a page without the block renders it in place, attached to the new process, with the Continue note', () => {
+    restoreTwoDesktops();
+    emit('process:drainContinued', continuedPayload());
+
+    const block = blocksOf('d1-p0').find((e) => e.outputs.some((o) => o.type === 'pty'));
+    expect(block).toBeTruthy();
+    const pty = block!.outputs.find((o) => o.type === 'pty') as { attachSessionId?: string; sessionManagerId?: string; cwd?: string };
+    expect(pty.attachSessionId).toBe('process:held');
+    expect(pty.sessionManagerId).toBe('sm-d1');
+    expect(pty.cwd).toBe('/srv');
+    expect(block!.outputs).toContainEqual({ type: 'info', message: 'Continued after the server update' });
+    expect(processStore.getProcess('process:held')?.sessionManagerId).toBe('sm-d1');
+    // It was never spawned again by this page.
+    expect(sent('process:spawn')).toEqual([]);
+  });
+
+  it('the page that still has the block only notes it: no second block', () => {
+    restoreTwoDesktops();
+    const executionId = startInlinePty('process:held');
+    const before = blocksOf('d1-p0').length;
+    emit('process:drainContinued', continuedPayload({ executionId }));
+
+    expect(blocksOf('d1-p0').length).toBe(before);
+    expect(blocksOf('d1-p0').find((e) => e.id === executionId)!.outputs)
+      .toContainEqual({ type: 'info', message: 'Continued after the server update' });
+  });
+
+  it('a page that does not show the owning process leaves it alone', () => {
+    restoreTwoDesktops();
+    emit('process:drainContinued', continuedPayload({ ownerProcessId: 'not-here' }));
+    expect(processStore.getProcess('process:held')).toBeUndefined();
+  });
+
+  it('an inline spawn carries where its block lives, so a held one can be brought back after a reload', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    expect(desktopStore.inlineSpawnPlacement(executionId)).toEqual({ desktopId: 'd1', ownerProcessId: 'd1-p0', executionId });
+  });
+});

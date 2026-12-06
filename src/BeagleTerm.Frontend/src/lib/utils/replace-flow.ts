@@ -116,6 +116,9 @@ export function heldText(h: Pick<HeldWork, 'working' | 'needsInput'>, hostLabel:
   return `Waiting for the server update on ${hostLabel} — starts when ${waitingFor(h.working, h.needsInput)}`;
 }
 
+/** The note on a terminal the replace flow's Continue brought back: a held one started there, or a stopped one resumed. */
+export const CONTINUED_NOTE = 'Continued after the server update';
+
 /** The one-line rule the drain follows, said wherever it shows. */
 export const DRAIN_RULE = 'New terminals wait; running ones continue.';
 

@@ -125,15 +125,15 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             if (r.Review is { State: SurfaceReview.Pending }) Delivery?.Refreshed(r);
         };
         Store.Removed = (owner, id, reason) => Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
-        Register("surface.post", HandlePost);
-        Register("surface.publish", HandlePublish);
-        Register("surface.update", HandleUpdate);
-        Register("surface.close", HandleClose);
-        Register("surface.list", HandleList);
-        Register("surface.action", HandleAction);
-        Register("surface.waitEvent", HandleWaitEvent);
-        Register("surface.archiveList", HandleArchiveList);
-        Register("surface.archiveGet", HandleArchiveGet);
+        Register("surface.post", RpcWork.Plumbing, HandlePost);
+        Register("surface.publish", RpcWork.Plumbing, HandlePublish);
+        Register("surface.update", RpcWork.Plumbing, HandleUpdate);
+        Register("surface.close", RpcWork.Plumbing, HandleClose);
+        Register("surface.list", RpcWork.Plumbing, HandleList);
+        Register("surface.action", RpcWork.Plumbing, HandleAction);
+        Register("surface.waitEvent", RpcWork.Plumbing, HandleWaitEvent);
+        Register("surface.archiveList", RpcWork.Plumbing, HandleArchiveList);
+        Register("surface.archiveGet", RpcWork.Plumbing, HandleArchiveGet);
     }
 
     private static BeagleTerm.Capabilities.RepoIdentity SafeResolve(string? cwd)

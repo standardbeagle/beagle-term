@@ -26,7 +26,7 @@ internal sealed partial class ProcessRpcHandler
 
     private readonly ConcurrentDictionary<string, string[]> _tags = new();
 
-    private void RegisterTagMethods() => Register("process.tag", HandleTag);
+    private void RegisterTagMethods() => Register("process.tag", RpcWork.Plumbing, HandleTag);
 
     /// <summary>A live process's tags, in the order they were added; empty when it has none.</summary>
     internal IReadOnlyList<string> TagsOf(string processId) => _tags.TryGetValue(processId, out var t) ? t : [];

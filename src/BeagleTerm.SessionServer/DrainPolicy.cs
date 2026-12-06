@@ -20,11 +20,12 @@ namespace BeagleTerm.SessionServer;
 /// <c>copilot.send</c> (an agent's next turn) — running terminals continue normally while the server drains.
 /// </para>
 /// <para>
-/// <b>One place.</b> Every method the daemon serves is classified here, next to <see cref="DispatchOrdering"/>:
-/// a method in a family that holds any new-work method (<see cref="MixedFamilies"/>) is named one by one, and every other
-/// family is plumbing as a whole (<see cref="PlumbingFamilies"/>). <c>DrainPolicyTests</c> fails on a registered method
-/// that is neither, so a new method — or a new family — has to say which it is before it ships. A plumbing family that
-/// gains a method creating work moves to <see cref="MixedFamilies"/> with its members listed.
+/// <b>Declared where it is registered.</b> Every method says what it is at its own registration
+/// (<see cref="RpcHandlerBase.Register"/>, a required <see cref="RpcWork"/>), so there is no central list of method names or
+/// families here: a handler — including one that will move out of core into a plugin — declares its own. A method that
+/// creates a process, a session or an agent conversation cannot be added without deciding it. <c>DrainPolicyTests</c> pins
+/// the methods that create work today to <see cref="RpcWork.NewWork"/>. The daemon's own handshake methods
+/// (<c>health</c>, <c>auth</c>, <c>server.shutdown</c>, …) are plumbing.
 /// </para>
 /// </summary>
 internal static class DrainPolicy
@@ -39,97 +40,25 @@ internal static class DrainPolicy
     /// The request parameter that starts new work while draining: the pending plan's id, exactly ("start now on the
     /// current server", decided per request by the user). An override naming another plan is not one — a stale override
     /// must never bypass a newer drain.
-    /// </summary>
-    public const string OverrideParam = "drainOverride";
-
-    /// <summary>Requests that create a terminal, a process, a pane or an agent conversation.</summary>
-    private static readonly HashSet<string> NewWork = new(StringComparer.Ordinal)
-    {
-        "process.spawn",
-        // A one-shot child run to completion is still a new process working on this host.
-        "process.run",
-        "session.create",
-        // tmux split-window / new-window / respawn-pane: each starts a new program in a new or reused pane.
-        "pane.split", "pane.newWindow", "pane.respawn",
-        "acp.create", "ai.create", "copilot.create",
-        // Only when it would build a NEW session manager (see IsNewWork); a reattach to a live one is plumbing.
-        "sm.connect",
-    };
-
     /// <summary>
-    /// Members of the families that hold new work, which are NOT new work, named one by one: a new method in one of these
-    /// families fails <c>DrainPolicyTests</c> until it is placed here or in <see cref="NewWork"/>.
-    /// </summary>
-    private static readonly HashSet<string> PlumbingInMixedFamilies = new(StringComparer.Ordinal)
-    {
-        // process.*: the stream of a terminal that already exists, its labels, and reads.
-        "process.list", "process.createReadonly", "process.feed", "process.transcript", "process.kill", "process.input",
-        "process.resize", "process.background", "process.foreground", "process.detach", "process.attach",
-        "process.resume", "process.reportActivity", "process.listActivity", "process.preview", "process.settleOutcome",
-        "process.look", "process.pressBadge", "process.watch", "process.unwatch", "process.unplaced",
-        "process.resolvePath", "process.tag", "process.waitActivity", "process.openUrl", "process.ackOutput",
-        // pane.*: reads and changes to panes that exist.
-        "pane.list", "pane.windows", "pane.kill", "pane.setTitle", "pane.break", "pane.join", "pane.layout",
-        "pane.renameWindow",
-        // session.*: the legacy PTY id-space's stream and reads.
-        "session.attach", "session.detach", "session.close", "session.list", "session.rename", "session.resize",
-        "session.input",
-        // sm.*: work INSIDE an existing session (exec is the shell's next command), its reads and its end.
-        "sm.stop", "sm.attach", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.cancel", "sm.getHistory",
-        "sm.clearHistory", "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren",
-        "sm.commandHelp", "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.remove", "sm.variable.get",
-        "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed", "sm.modules.import",
-        "sm.modules.remove", "sm.modules.addPath", "sm.modules.install", "sm.remoteSessions",
-        // Agent conversations that exist: the next turn, answers, and their end.
-        "acp.input", "acp.close", "acp.abort", "acp.permissionResponse", "acp.setConfigOption", "acp.list",
-        "acp.attach", "acp.detach",
-        "ai.input", "ai.close", "ai.list", "ai.attach", "ai.detach",
-        "copilot.send", "copilot.abort", "copilot.kill", "copilot.listModels", "copilot.authStatus", "copilot.list",
-        "copilot.attach", "copilot.detach", "copilot.permissionResponse",
-    };
-
-    /// <summary>The families that hold a new-work method: every member is named in one of the two sets above.</summary>
-    internal static readonly string[] MixedFamilies = ["process.", "pane.", "session.", "sm.", "acp.", "ai.", "copilot."];
-
-    /// <summary>
-    /// Families none of whose methods starts work: reads, the daemon's own control, stores, and work inside an existing
-    /// session (<c>ps.*</c> drives a session's runspace the way <c>sm.exec</c> does).
-    /// </summary>
-    internal static readonly string[] PlumbingFamilies =
-    [
-        "server.", "client.", "ps.", "template.", "events.", "fleet.", "operation.", "desktop.", "window.", "browser.",
-        "msg.", "surface.", "check.", "project.", "notice.", "post.", "file.", "filetree.", "db.", "net.", "secret.",
-        "git.", "capabilities.", "procinfo.", "code.", "paste.", "http.",
-    ];
-
-    /// <summary>Methods with no family that are plumbing: the handshake and liveness.</summary>
-    private static readonly HashSet<string> PlumbingSingles = new(StringComparer.Ordinal) { "health", "auth" };
-
-    /// <summary>Whether <paramref name="method"/> is classified at all (the invariant test).</summary>
-    internal static bool IsClassified(string method)
-    {
-        if (NewWork.Contains(method) || PlumbingInMixedFamilies.Contains(method) || PlumbingSingles.Contains(method)) return true;
-        if (MixedFamilies.Any(f => method.StartsWith(f, StringComparison.Ordinal))) return false;
-        return PlumbingFamilies.Any(f => method.StartsWith(f, StringComparison.Ordinal));
-    }
-
-    /// <summary>Whether the method is in the new-work list (whatever its parameters say).</summary>
-    internal static bool IsNewWorkMethod(string method) => NewWork.Contains(method);
-
-    /// <summary>The new-work methods, for the invariant test.</summary>
-    internal static IEnumerable<string> NewWorkMethods => NewWork;
-
-    /// <summary>
-    /// Whether this request would start new work here. <c>sm.connect</c> counts only when no live session manager is
+    /// Whether this request would start new work here, given what its method declared at registration
+    /// (<paramref name="work"/>; null for a method no handler registered). A
+    /// <see cref="RpcWork.NewSessionManager"/> method (<c>sm.connect</c>) counts only when no live session manager is
     /// published under its reattach key (<paramref name="managerIndexed"/>): a reconnecting window, a reload, a restore —
     /// all reattach, and must never wait on a drain.
     /// </summary>
-    public static bool IsNewWork(JsonRpcRequest request, Func<string, bool> managerIndexed)
+    public static bool IsNewWork(JsonRpcRequest request, RpcWork? work, Func<string, bool> managerIndexed)
     {
-        if (!NewWork.Contains(request.Method)) return false;
-        if (request.Method != "sm.connect") return true;
-        var key = SessionManagerRegistry.IndexKeyFor(request.GetStringParam("sessionKey"), request.GetStringParam("connectionUri"));
-        return !managerIndexed(key);
+        switch (work)
+        {
+            case RpcWork.NewWork:
+                return true;
+            case RpcWork.NewSessionManager:
+                var key = SessionManagerRegistry.IndexKeyFor(request.GetStringParam("sessionKey"), request.GetStringParam("connectionUri"));
+                return !managerIndexed(key);
+            default:
+                return false;
+        }
     }
 
     /// <summary>Whether the request carries the user's one-off "start now on the current server" for this plan.</summary>
@@ -148,4 +77,17 @@ internal static class DrainPolicy
         return $"This BeagleTerm session server is draining for an update: new terminals wait and start on the new server once {what} " +
             "(running ones continue). Try again after the update (beaglectl events watch --type 'server.*'), or ask the user to start it now.";
     }
+}
+
+/// <summary>What a registered RPC method does to the daemon's work — declared at its <see cref="RpcHandlerBase.Register"/>.</summary>
+internal enum RpcWork
+{
+    /// <summary>Keeps existing work going or only reads: attach, input, resize, lists, stores, work inside a session.</summary>
+    Plumbing,
+
+    /// <summary>Creates a process, a terminal, a pane or an agent conversation: a draining daemon refuses it.</summary>
+    NewWork,
+
+    /// <summary>Creates a session manager unless one is already published under the request's reattach key.</summary>
+    NewSessionManager,
 }

@@ -37,7 +37,8 @@ import { widgetPanelStore } from './widget-panels.svelte';
 import { browserPanelStore, panelLabel } from './browser-panels.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import { tryRequest, silenceDeadline } from './rpc';
-import { processStore } from './process.svelte';
+import { processStore, type SpawnPlacement } from './process.svelte';
+import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
 import { createProcessSessions } from './process-session';
 import { createDesktopMembership } from './desktop-membership';
 import { createProcessRuntime } from './process-runtime';
@@ -1257,11 +1258,64 @@ function createDesktopStore() {
         for (const o of e.outputs) if (o.type === 'pty') o.sessionManagerId = sessionManagerId;
       });
       const correlationId = processStore.spawnProcess(
-        sessionManagerId, request.command, request.cols, request.rows, request.args, true, request.cwd, request.respawnOf);
+        sessionManagerId, request.command, request.cols, request.rows, request.args, true, request.cwd, request.respawnOf,
+        inlineSpawnPlacement(executionId));
       registerInlineSpawn(executionId, correlationId, request);
       for (const listener of [...(inlineSpawnResendListeners.get(executionId) ?? [])]) listener(correlationId);
       flushSync();
     });
+  }
+
+  /**
+   * Where an inline terminal block lives, for its spawn: the desktop, the console process that holds it, and the block.
+   * Only for a block in a shell's console — a desktop-level PTY tile is brought back by its own restore.
+   */
+  function inlineSpawnPlacement(executionId: string): SpawnPlacement | undefined {
+    const ownerProcessId = ctx.getExecutionProcess(executionId);
+    if (!ownerProcessId) return undefined;
+    const owner = membership.ownerOf(ownerProcessId);
+    if (!owner || owner.process.type === 'pty') return undefined;
+    return { desktopId: owner.desktopId, ownerProcessId, executionId };
+  }
+
+  /** The note a terminal carries when the server update's Continue brought it back. */
+  function noteContinued(executionId: string): boolean {
+    const processId = ctx.getExecutionProcess(executionId);
+    if (!processId) return false;
+    let noted = false;
+    updateProcessStateFn(processId, (s) => {
+      const e = s.executions.find((x) => x.id === executionId);
+      if (!e || e.outputs.some((o) => o.type === 'info' && o.message === CONTINUED_NOTE)) return;
+      e.outputs = [...e.outputs, { type: 'info', message: CONTINUED_NOTE }];
+      noted = true;
+    });
+    return noted;
+  }
+
+  /**
+   * A held spawn started on the new server (Continue). The block that asked for it — still here — bound it from
+   * `process:spawned`; a page that no longer has it (a reload while it was held) renders it in place now, the way restore
+   * renders a terminal it did not spawn. Either way the block says it continued after the update.
+   */
+  function adoptContinuedSpawn(p: {
+    processId?: string; sessionManagerId?: string; ownerProcessId?: string; executionId?: string;
+    command?: string; args?: string[]; cwd?: string;
+  }): boolean {
+    if (!p.processId || !p.ownerProcessId) return false;
+    const own = processStore.getProcess(p.processId);
+    if (own) {
+      const executionId = p.executionId && ctx.getExecutionProcess(p.executionId) ? p.executionId : undefined;
+      return executionId ? noteContinued(executionId) : false;
+    }
+    if (!membership.ownerOf(p.ownerProcessId) || !p.sessionManagerId) return false;
+    processStore.adoptProcess(p.processId, p.sessionManagerId, p.command ?? '');
+    const executionId = exec.createPtyExecutionForProcess(p.ownerProcessId, p.command || '(continued)', {
+      args: p.args ?? [],
+      attachSessionId: p.processId,
+      sessionManagerId: p.sessionManagerId,
+      ...(p.cwd ? { cwd: p.cwd } : {})
+    });
+    return executionId ? noteContinued(executionId) : false;
   }
 
   /**
@@ -1326,6 +1380,9 @@ function createDesktopStore() {
         for (const executionId of [...pendingInlineSpawns.keys()]) {
           failInlineSpawn(executionId, 'The terminal did not start — the link to the backend dropped.');
         }
+      }),
+      on<{ processId?: string; sessionManagerId?: string; ownerProcessId?: string; executionId?: string; command?: string; args?: string[]; cwd?: string }>('process:drainContinued', (payload) => {
+        if (adoptContinuedSpawn(payload ?? {})) flushSync();
       }),
       on<{ correlationId?: string; processId: string; sessionManagerId?: string; command?: string; args?: string[]; cwd?: string }>('process:spawned', (payload) => {
         if (!payload.correlationId) return;
@@ -2250,6 +2307,10 @@ function createDesktopStore() {
     /** An inline PTY spawn in flight, so a remount adopts it rather than spawning twice. */
     registerInlineSpawn,
     getPendingInlineSpawn,
+    /** Where an inline block lives, sent with its spawn (a held spawn is brought back there after a reload). */
+    inlineSpawnPlacement,
+    /** Marks a block "continued after the server update" (the replace flow's Continue). */
+    noteContinued,
     startAgainAfterSlotWait,
     onInlineSpawnFailed,
     onInlineSpawnResent,

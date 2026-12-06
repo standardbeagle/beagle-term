@@ -40,7 +40,22 @@ public enum HoldOutcome
 }
 
 /// <summary>What a held request is, for the window: enough to label it, never its secrets (no env, no args).</summary>
-public sealed record HeldRequest(string Method, string? CorrelationId, string? SessionManagerId, string? Program, string? Cwd);
+public sealed record HeldRequest(string Method, string? CorrelationId, string? SessionManagerId, string? Program, string? Cwd)
+{
+    /// <summary>
+    /// Where its block lives, as the page that asked said (<see cref="HeldPlacement"/>) — what the backend needs to bring
+    /// it back in place when that page is gone (a reload): Continue starts it and records it on the desktop, and a page
+    /// renders it as it renders a restored terminal.
+    /// </summary>
+    public HeldPlacement? Placement { get; init; }
+
+    /// <summary>The command line and arguments asked for (the block's label, and what Continue starts).</summary>
+    public string? Command { get; init; }
+    public IReadOnlyList<string>? Args { get; init; }
+}
+
+/// <summary>An inline terminal block's place: the desktop, the process whose console holds it, and the block.</summary>
+public sealed record HeldPlacement(string DesktopId, string OwnerProcessId, string? ExecutionId);
 
 /// <summary>One request held for a drain.</summary>
 public sealed class HeldWork
@@ -364,6 +379,11 @@ public sealed class ReplaceFlows
         ["sessionManagerId"] = h.Request.SessionManagerId,
         ["program"] = h.Request.Program,
         ["cwd"] = h.Request.Cwd,
+        ["command"] = h.Request.Command,
+        ["args"] = h.Request.Args,
+        ["desktopId"] = h.Request.Placement?.DesktopId,
+        ["ownerProcessId"] = h.Request.Placement?.OwnerProcessId,
+        ["executionId"] = h.Request.Placement?.ExecutionId,
         ["since"] = h.Since.ToUnixTimeMilliseconds(),
         ["phase"] = flow?.PhaseWord ?? "drain",
         ["working"] = flow?.Working ?? 0,

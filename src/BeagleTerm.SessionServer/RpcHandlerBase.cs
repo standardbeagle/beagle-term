@@ -21,16 +21,24 @@ internal abstract class RpcHandlerBase : IRpcHandler
 {
     private readonly Dictionary<string, Func<ServerClient, JsonRpcRequest, CancellationToken, Task>> _methods = new();
 
+    private readonly Dictionary<string, RpcWork> _work = new(StringComparer.Ordinal);
+
     /// <summary>
-    /// Registers a handler for a specific RPC method name (e.g. "ps.execute").
+    /// Registers a handler for a specific RPC method name (e.g. "ps.execute"), saying whether it STARTS NEW WORK on this
+    /// daemon (<see cref="RpcWork"/>) — required, so a method that creates a process, a session or an agent cannot be
+    /// added without deciding what a draining daemon does with it (<see cref="DrainPolicy"/>).
     /// </summary>
-    protected void Register(string method, Func<ServerClient, JsonRpcRequest, CancellationToken, Task> handler)
+    protected void Register(string method, RpcWork work, Func<ServerClient, JsonRpcRequest, CancellationToken, Task> handler)
     {
         _methods[method] = handler;
+        _work[method] = work;
     }
 
     /// <summary>Every method this handler serves (the dispatch-ordering coverage test reads it).</summary>
     internal IEnumerable<string> RegisteredMethods => _methods.Keys;
+
+    /// <summary>What each method this handler serves declared at its registration.</summary>
+    internal IEnumerable<KeyValuePair<string, RpcWork>> RegisteredWork => _work;
 
     private readonly HashSet<string> _features = new(StringComparer.Ordinal);
 
