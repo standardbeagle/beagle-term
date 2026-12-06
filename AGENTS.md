@@ -1028,12 +1028,27 @@ registers the check runs (`utils/check-run-lines.ts`, placed by their path's pro
 outside core registers its own from its own code (fleet's is `components/fleet/fleet-run-lines.ts`,
 placed by the one project of its repository's name) — never a `source === '…'` branch in core.
 
-**Each project has a notice queue, and it is the daemon's** (`NoticeStore`, `notices.db`, `notice.*`;
-SPEC §6.5). An agent posts with `beaglectl notice post` / `notice_post`; its token proves who it is and
-the notice records it; the project defaults to the caller's. `key` replaces, `category` and the
-reserved `routing` are for routing, `actions[]` are reported to the poster on a press. The window
-never runs a `command:` effect — it only opens `open-file:` in the viewer — and only a window may read,
-dismiss or press. An unread `action` notice is an Inbox "Needs you" row and raises attention.
+**Everything posted to the user is one record, a post, and it is the daemon's** (`PostStore`,
+`posts.db`, `post.*`; SPEC §6.5). A notice and a question are the same `Post` with optional parts —
+`question` (options, recommended, multiple, freeText), `surface` (a surface its emitter waited on:
+`surface_ask`, a form, an interview round), `answer`, `state` (`open` / `answered` / `dismissed` /
+`withdrawn`), `thread`. An agent posts with `beaglectl notice post` / `notice_post`; its token proves who
+it is and the post records it; the project defaults to the caller's. `key` replaces, `category` and the
+reserved `routing` are for routing. The window never runs a `command:` effect — it only opens
+`open-file:` in the viewer — and only a window may read, dismiss, press or answer. An unread `action`
+post is an Inbox "Needs you" row and raises attention.
+
+Every answer travels ONE path, `AnswerDelivery`: a notice button, a question's choice, a surface action,
+an interview round and the user's dismissal are each queued as a surface event under the post's thread
+(what `surface.waitEvent` returns, so `surface_ask` and `notice wait` read the same thing) and recorded on
+the open post in that thread; a reply to a plain question (`PostAsks.IsReplyable`) goes to the poster's
+mailbox instead. A post that only informed is deleted on dismiss; one that asked is closed and kept as the
+record (what the review archive was). `notice.*` and `surface.archiveList/Get` are the same handlers seen
+the old way — `notice.list` shows only posts that are not a surface's and are in the queue — so an older
+window degrades to what it knew. A newer window on an older daemon gets `unsupported` for `post:list` and
+falls back to `notice:list`. `posts.db` imports `notices.db` and `reviews.db` once (read-only, one
+transaction, verified, then a marker): a failed import leaves the old files live and is retried next start.
+Non-asking surfaces (pins, progress, widgets, plain tables) stay in `SurfaceStore`, in memory.
 
 **Dropped files and folders go to the host by the transport's own means.** A drop on a directory
 listing (`ObjectTable`, the `Get-ChildItem` widget) or on the terminal sends `transfer:uploadTree`

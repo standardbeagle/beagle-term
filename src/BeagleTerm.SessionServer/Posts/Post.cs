@@ -1,0 +1,122 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using BeagleTerm.Capabilities;
+
+namespace BeagleTerm.SessionServer.Posts;
+
+/// <summary>A button on a post. <see cref="Effect"/>: <c>event</c>, <c>open-panel:&lt;id&gt;</c>, <c>open-file:&lt;path&gt;[:&lt;line&gt;]</c>, <c>command:&lt;line&gt;</c>.</summary>
+internal sealed record PostAction(string Id, string Label, string Effect);
+
+/// <summary>Who posted: the terminal its token proved, by name, the agent running in it, and its pane.</summary>
+internal sealed record PostFrom(string? ProcessId, string? Name, string? Agent, string? PaneId = null);
+
+/// <summary>The user pressed one of a post's actions.</summary>
+internal sealed record PostPressed(string ActionId, DateTime At);
+
+/// <summary>
+/// What a post asked for no longer applies, and why (<see cref="InboxRule"/> decides): <c>pressed</c>,
+/// <c>answered</c> (the user answered it, or answered its terminal after it was posted), <c>poster-gone</c>.
+/// Distinct from <see cref="Post.ReadAt"/>: read is "seen", resolved is "handled". A resolved post is also read.
+/// </summary>
+internal sealed record PostResolved(string Reason, DateTime At);
+
+/// <summary>One choice a question offers: its id (what the poster hears), its label, an optional detail line.</summary>
+internal sealed record PostOption(string Id, string Label, string? Detail);
+
+/// <summary>
+/// A simple question a post asks (<c>notice.post {question}</c>): options, the poster's recommendation (option
+/// ids), whether several may be chosen, whether the user may write their own answer. No options: free text.
+/// </summary>
+internal sealed record PostAsk(IReadOnlyList<PostOption> Options, IReadOnlyList<string> Recommended, bool Multiple, bool FreeText);
+
+/// <summary>
+/// What a post shows when it came from a surface that asks (<c>surface_ask</c>, a form, an interview round): the
+/// surface's id (also the post's <see cref="Post.Thread"/>), kind, placement, data and actions as the emitter
+/// sent them. A frame's page (<c>data.html</c>) is held once per distinct page by <see cref="PageHash"/>, never in
+/// <see cref="Data"/>: every interview round is the same page.
+/// </summary>
+internal sealed record PostSurface(string Id, string Kind, string Placement, JsonElement Data, JsonElement Actions, string? PageHash = null);
+
+/// <summary>
+/// The user's answer: the action pressed (<c>answer</c> for a question, a surface action's id), the option ids
+/// chosen, the text written, the values sent (a form's fields, an interview round), and how it reached the poster
+/// — <c>event</c> (queued as a surface event under <see cref="Post.Thread"/>, what <c>surface.waitEvent</c> and
+/// <c>notice.waitAction</c> return) or <c>mailbox</c> (a reply to a post that asked without options).
+/// </summary>
+internal sealed record PostAnswer(string? ActionId, IReadOnlyList<string> Choices, string? Text, JsonElement? Values, string Via, DateTime At, string? Label = null);
+
+/// <summary>
+/// ONE thing posted to the user (<see cref="PostStore"/>): a notice in a project's queue and a question beside a
+/// terminal are the same record with optional parts.
+///
+/// <list type="bullet">
+/// <item><see cref="Kind"/> is what it asks of the user: <c>update</c> (status), <c>answer</c> (a direct reply),
+/// <c>action</c> (do something — every post that asks is one).</item>
+/// <item>Content: a markdown <see cref="Body"/>, a whole <see cref="Html"/> page, or a <see cref="Surface"/>'s
+/// display (table, chart, form, frame…), with a <see cref="Title"/> and a one-line <see cref="Summary"/>.</item>
+/// <item>Asking: <see cref="Actions"/> (buttons), a simple <see cref="Ask"/> (options and/or free text), or the
+/// surface's own actions and fields.</item>
+/// <item>Lifecycle: <see cref="State"/> <c>open</c> → <c>answered</c> | <c>dismissed</c> | <c>withdrawn</c>;
+/// <see cref="ReadAt"/>; <see cref="Resolved"/> (<see cref="InboxRule"/>); the <see cref="Answer"/>;
+/// <see cref="DismissedAt"/> — out of the queue, kept as a record (a post that asked).</item>
+/// <item>Where: its project (<see cref="ProjectKey"/>), its poster (<see cref="From"/>), its
+/// <see cref="Thread"/> — the id its answer is queued under, shared by every round of one interview.</item>
+/// </list>
+/// <see cref="Key"/> de-duplicates: a post with the same project and key replaces it in place.
+/// </summary>
+internal sealed record Post(
+    string Id,
+    string ProjectKey,
+    string ProjectName,
+    string Kind,
+    string Severity,
+    string? Category,
+    string? Key,
+    string? Title,
+    string? Body,
+    string? Html,
+    IReadOnlyList<PostAction> Actions,
+    PostFrom From,
+    DateTime CreatedAt,
+    DateTime UpdatedAt,
+    DateTime? ReadAt,
+    PostPressed? Pressed,
+    string? Routing = null,
+    string? Summary = null,
+    PostResolved? Resolved = null,
+    PostAsk? Ask = null,
+    PostAnswer? Answer = null,
+    PostSurface? Surface = null,
+    string? Thread = null,
+    string State = Post.Open,
+    string? Cwd = null,
+    RepoIdentity? Repo = null,
+    DateTime? DismissedAt = null)
+{
+    internal const string Open = "open";
+    internal const string Answered = "answered";
+    internal const string Dismissed = "dismissed";
+    internal const string Withdrawn = "withdrawn";
+
+    /// <summary>Whether it asks the user something they answer in it: a question, or a surface that asks.</summary>
+    [JsonIgnore]
+    public bool Asks => Ask is not null || Surface is not null;
+
+    /// <summary>The surface id the poster hears its answer under (<c>surface.waitEvent</c>).</summary>
+    /// <summary>Whether it is in the queue: not dismissed or withdrawn out of it.</summary>
+    [JsonIgnore]
+    public bool InQueue => DismissedAt is null;
+
+    [JsonIgnore]
+    public string AnswerThread => Thread ?? PostAsks.ThreadOf(Id);
+
+    /// <summary>What it costs the store's byte bound (a surface's page is counted once per page, by the store).</summary>
+    [JsonIgnore]
+    public int Bytes => Encoding.UTF8.GetByteCount(Body ?? "") + Encoding.UTF8.GetByteCount(Html ?? "")
+        + Encoding.UTF8.GetByteCount(Title ?? "") + Encoding.UTF8.GetByteCount(Summary ?? "")
+        + (Ask?.Options.Sum(o => Encoding.UTF8.GetByteCount(o.Label) + Encoding.UTF8.GetByteCount(o.Detail ?? "") + 64) ?? 0)
+        + (Surface is { } s ? Encoding.UTF8.GetByteCount(s.Data.GetRawText()) + Encoding.UTF8.GetByteCount(s.Actions.GetRawText()) : 0)
+        + Encoding.UTF8.GetByteCount(Answer?.Text ?? "")
+        + (Answer?.Values is { } v ? Encoding.UTF8.GetByteCount(v.GetRawText()) : 0) + 256;
+}

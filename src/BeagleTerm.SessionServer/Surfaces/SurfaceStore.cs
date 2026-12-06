@@ -46,7 +46,7 @@ internal sealed record SurfaceRecord(
 /// that already makes the terminal "needs input" — never from a flag a caller sets.
 /// <para>
 /// <c>pending</c>: waiting on the user, listed under To review. <c>submitted</c>: the user answered;
-/// the answer is archived (<see cref="ReviewArchive"/>) and the surface leaves the strip until its
+/// the answer is recorded on its post (<see cref="Posts.PostStore"/>) and the surface leaves the strip until its
 /// emitter publishes it again (an interview's next round), which clears the mark; its next wait makes
 /// it pending once more.
 /// </para>
@@ -339,13 +339,23 @@ internal sealed class SurfaceStore
         Expired(expired, "over the cap");
     }
 
-    /// <summary>Queues a user act for the owner. False when the owner is gone or its queue is full.</summary>
-    public bool Raise(string ownerProcessId, string surfaceId, string type, string? actionId, JsonElement? values)
+    /// <summary>
+    /// Queues a user act for the owner. False when the owner is gone or its queue is full.
+    /// <paramref name="liveOwner"/>: the caller knows the process is alive (a notice's answer, whose poster may
+    /// never have posted a surface), so an owner with nothing here yet gets a queue; its exit removes it as any.
+    /// </summary>
+    public bool Raise(string ownerProcessId, string surfaceId, string type, string? actionId, JsonElement? values, bool liveOwner = false)
     {
         TaskCompletionSource arrived;
         lock (_lock)
         {
-            if (!_owners.TryGetValue(ownerProcessId, out var owner) || owner.Gone) return false;
+            if (!_owners.TryGetValue(ownerProcessId, out var owner))
+            {
+                if (!liveOwner) return false;
+                owner = new Owner();
+                _owners[ownerProcessId] = owner;
+            }
+            if (owner.Gone) return false;
             if (owner.Events.Count >= MaxEventsPerOwner) return false;
             owner.Events.Add(new SurfaceEvent("e" + Interlocked.Increment(ref _eventSeq), surfaceId, type, actionId,
                 values?.Clone(), _now()));
@@ -389,6 +399,13 @@ internal sealed class SurfaceStore
             try { await arrived.WaitAsync(remaining, ct).ConfigureAwait(false); }
             catch (TimeoutException) { }
         }
+    }
+
+    /// <summary>Removes the owner's queued events for one surface id, unread (a question taken back or re-asked).</summary>
+    public int Drain(string ownerProcessId, string surfaceId)
+    {
+        lock (_lock)
+            return _owners.TryGetValue(ownerProcessId, out var owner) ? owner.Events.RemoveAll(e => e.SurfaceId == surfaceId) : 0;
     }
 
     /// <summary>Test seam: bytes held.</summary>

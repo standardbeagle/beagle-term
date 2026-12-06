@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
@@ -45,9 +46,9 @@ public sealed class NoticeTests : IDisposable
 
     private sealed record Peer(ServerClient Client, MemoryStream Sink, string? Token);
 
-    private sealed class Rig(NoticeRpcHandler h, ProjectRpcHandler projects, Peer window, Peer agent, Peer stranger)
+    private sealed class Rig(PostRpcHandler h, ProjectRpcHandler projects, Peer window, Peer agent, Peer stranger)
     {
-        public NoticeRpcHandler Handler { get; } = h;
+        public PostRpcHandler Handler { get; } = h;
         public ProjectRpcHandler Projects { get; } = projects;
         public Peer Window { get; } = window;
         public Peer Agent { get; } = agent;
@@ -65,8 +66,8 @@ public sealed class NoticeTests : IDisposable
     private Rig NewRig(string? launchCwd = null, string? dataDir = null)
     {
         var projects = new ProjectRpcHandler(new ProjectRegistry(dataDir is null ? null : Path.Combine(dataDir, "projects.db"), _time, home: Path.Combine(_root, "home")));
-        var store = new NoticeStore(dataDir is null ? null : Path.Combine(dataDir, "notices.db"), _time);
-        var h = new NoticeRpcHandler(store, projects)
+        var store = new PostStore(dataDir is null ? null : Path.Combine(dataDir, "notices.db"), _time);
+        var h = new PostRpcHandler(store, projects)
         {
             DescribeProcess = pid => pid == Agent ? ("claude · beagle-term", "claude", launchCwd) : null,
         };
@@ -192,7 +193,7 @@ public sealed class NoticeTests : IDisposable
             new { cwd = repo, title = "x", severity = "fatal" },
             new { cwd = repo, title = "x", category = "Has Spaces" },
             new { cwd = repo, title = "x", body = "a", html = "<p>b</p>" },
-            new { cwd = repo, title = "x", summary = new string('s', NoticeRpcHandler.MaxSummaryChars + 1) },
+            new { cwd = repo, title = "x", summary = new string('s', PostRpcHandler.MaxSummaryChars + 1) },
             new { cwd = repo, title = "x", summary = "two\nlines" },
             new { cwd = repo, title = "x", actions = new[] { new { id = "a b", label = "x", effect = "event" } } },
             new { cwd = repo, title = "x", actions = new[] { new { id = "a", label = "x", effect = "rm:-rf" } } },
@@ -200,7 +201,7 @@ public sealed class NoticeTests : IDisposable
         ];
         foreach (var args in bad) Assert.Equal("bad-request", Reason(await CallAsync(rig, rig.Agent, "notice.post", args)));
         Assert.Equal("too-large", Reason(await CallAsync(rig, rig.Agent, "notice.post",
-            new { cwd = repo, body = new string('x', NoticeRpcHandler.MaxBodyBytes + 1) })));
+            new { cwd = repo, body = new string('x', PostRpcHandler.MaxBodyBytes + 1) })));
         Assert.Equal(0, rig.Handler.Store.Count);
     }
 
@@ -237,8 +238,8 @@ public sealed class NoticeTests : IDisposable
     private static async Task WaitForWaiterAsync(Rig rig, string id)
     {
         using var cts = TestTimeouts.HangToken();
-        var field = typeof(NoticeRpcHandler).GetField("_waiters", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-        var waiters = (ConcurrentDictionary<string, List<TaskCompletionSource<NoticePressed>>>)field.GetValue(rig.Handler)!;
+        var field = typeof(PostRpcHandler).GetField("_waiters", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var waiters = (ConcurrentDictionary<string, List<TaskCompletionSource<Post>>>)field.GetValue(rig.Handler)!;
         while (!(waiters.TryGetValue(id, out var l) && l.Count > 0)) await Task.Delay(10, cts.Token);
     }
 
@@ -248,12 +249,12 @@ public sealed class NoticeTests : IDisposable
         var repo = Repo("dev-setup");
         var rig = NewRig();
         Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, key = "status", title = "working" }));
-        var other = new Notice("", rig.Handler.Store.List().Single().ProjectKey, "dev-setup", "update", "info", null, "status2", "theirs",
-            null, null, [], new NoticeFrom("p-other", "other", null), default, default, null, null);
-        rig.Handler.Store.Post(other);
+        var other = new Post("", rig.Handler.Store.List().Single().ProjectKey, "dev-setup", "update", "info", null, "status2", "theirs",
+            null, null, [], new PostFrom("p-other", "other", null), default, default, null, null);
+        rig.Handler.Store.Add(other);
         var announced = new List<(IReadOnlyList<string> Ids, string Reason)>();
         var broadcast = rig.Handler.Store.Removed;
-        rig.Handler.Store.Removed = (ids, reason) => { announced.Add((ids, reason)); broadcast?.Invoke(ids, reason); };
+        rig.Handler.Store.Removed = (ids, reason) => { announced.Add((ids.Select(p => p.Id).ToList(), reason)); broadcast?.Invoke(ids, reason); };
 
         Assert.Equal(1, Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { cwd = repo, key = "status" })).GetProperty("withdrawn").GetInt32());
         // Announced as withdrawn, not dismissed: a window showing it says the poster took it down.
@@ -290,19 +291,19 @@ public sealed class NoticeTests : IDisposable
     [Fact]
     public void Over_a_projects_bound_the_oldest_read_notice_goes_first_then_the_oldest_unread()
     {
-        var store = new NoticeStore(null, _time, maxPerProject: 3);
+        var store = new PostStore(null, _time, maxPerProject: 3);
         var removed = new List<string>();
-        store.Removed = (ids, _) => removed.AddRange(ids);
-        Notice N(string title) => new("", "repo:/w/a", "a", "update", "info", null, null, title, null, null, [],
-            new NoticeFrom("p", "p", null), default, default, null, null);
-        var a = store.Post(N("a")).Notice; _time.Advance(TimeSpan.FromSeconds(1));
-        var b = store.Post(N("b")).Notice; _time.Advance(TimeSpan.FromSeconds(1));
-        var c = store.Post(N("c")).Notice; _time.Advance(TimeSpan.FromSeconds(1));
+        store.Removed = (ids, _) => removed.AddRange(ids.Select(p => p.Id));
+        Post N(string title) => new("", "repo:/w/a", "a", "update", "info", null, null, title, null, null, [],
+            new PostFrom("p", "p", null), default, default, null, null);
+        var a = store.Add(N("a")).Post; _time.Advance(TimeSpan.FromSeconds(1));
+        var b = store.Add(N("b")).Post; _time.Advance(TimeSpan.FromSeconds(1));
+        var c = store.Add(N("c")).Post; _time.Advance(TimeSpan.FromSeconds(1));
         store.MarkRead([b.Id], null);
 
-        store.Post(N("d")); _time.Advance(TimeSpan.FromSeconds(1));
+        store.Add(N("d")); _time.Advance(TimeSpan.FromSeconds(1));
         Assert.Equal([b.Id], removed);
-        store.Post(N("e"));
+        store.Add(N("e"));
         Assert.Equal([b.Id, a.Id], removed);
         Assert.Equal(["e", "d", "c"], store.List().Select(n => n.Title));
     }
@@ -313,8 +314,8 @@ public sealed class NoticeTests : IDisposable
         var rig = NewRig();
         var repo = Repo("gone");
         var key = rig.Projects.Registry.Record(repo, RepoIdentityResolverOf(repo), true)!;
-        rig.Handler.Store.Post(new Notice("", key, "gone", "update", "info", null, null, "x", null, null, [],
-            new NoticeFrom("p", "p", null), default, default, null, null));
+        rig.Handler.Store.Add(new Post("", key, "gone", "update", "info", null, null, "x", null, null, [],
+            new PostFrom("p", "p", null), default, default, null, null));
         Assert.True(rig.Projects.Registry.Forget(key));
         Assert.Equal(0, rig.Handler.Store.Count);
     }

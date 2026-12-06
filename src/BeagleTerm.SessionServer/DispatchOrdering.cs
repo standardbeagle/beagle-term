@@ -303,10 +303,11 @@ internal static class DispatchOrdering
         Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.archiveList", "surface.archiveGet");
         // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
-        // notice.*: the store locks for itself; waitAction holds its reply for a press, so it must not
+        // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
         Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",
-            "notice.action", "notice.withdraw", "notice.waitAction");
+            "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction",
+            "post.post", "post.list", "post.get", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait");
         Add(Unordered, "msg.directory", "msg.recv", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
         // A one-shot command owns no stream: it runs a child to completion and returns its output.
         Add(Unordered, "process.run");

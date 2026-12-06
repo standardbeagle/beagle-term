@@ -1,0 +1,180 @@
+using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Surfaces;
+
+namespace BeagleTerm.SessionServer.Posts;
+
+/// <summary>
+/// The ONE way the user's answer reaches the terminal that asked, whatever it asked with: a notice's question or
+/// button (<c>notice.answer</c>, <c>notice.action</c>), a surface's action or form (<c>surface.action</c>), an
+/// interview round, or the window's <c>post.answer</c>. Each is queued as a surface event under the post's thread
+/// (<see cref="SurfaceStore.Raise"/>) — what <c>surface.waitEvent</c> returns and <c>surface_ask</c> reads — and,
+/// when a post is open in that thread, recorded on it (answered, resolved) and handed to whoever waits on it. The
+/// same goes for the user's dismissal. Nothing else delivers an answer.
+///
+/// <para>It also opens the post for a surface its emitter waits on — the daemon's own evidence that the surface
+/// asks (<see cref="SurfaceReview"/>) — and keeps that post's content in step while it is open.</para>
+/// </summary>
+internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
+{
+    internal enum Result { Delivered, OwnerGone, QueueFull }
+
+    internal SurfaceStore Surfaces { get; } = surfaces;
+    internal PostStore Posts { get; } = posts;
+
+    /// <summary>Whether a terminal is alive (a terminal that never posted a surface has no event queue yet).</summary>
+    internal Func<string, bool> IsLive { get; set; } = _ => false;
+
+    /// <summary>The agent running in a terminal, for a post's <see cref="PostFrom.Agent"/>.</summary>
+    internal Func<string, string?> AgentOf { get; set; } = _ => null;
+
+    /// <summary>The project a question is filed under: (cwd, launch cwd) → key and name. Never fails.</summary>
+    internal Func<string?, string?, (string Key, string Name)> ProjectOf { get; set; } = (_, _) => (UnfiledKey, UnfiledName);
+
+    /// <summary>The user answered something a terminal asked: its id (<see cref="InboxFollow.Acted"/>).</summary>
+    internal Action<string>? Answered { get; set; }
+
+    /// <summary>A post was answered, pressed or closed: whoever waits on it hears (<c>notice.waitAction</c>).</summary>
+    internal Action<Post>? Settled { get; set; }
+
+    /// <summary>A post that came from a surface closed: an older window's review archive hears it (<c>surface.archived</c>).</summary>
+    internal Action<Post>? SurfacePostClosed { get; set; }
+
+    /// <summary>The project a question goes under when its terminal is in no folder the registry can name.</summary>
+    internal const string UnfiledKey = "unfiled:";
+    internal const string UnfiledName = "Other";
+
+    /// <summary>
+    /// Delivers the user's act to <paramref name="ownerId"/> under <paramref name="thread"/>. <paramref name="answer"/>
+    /// is what is recorded on the open post (default: the action and values). <paramref name="partial"/>: a piece of
+    /// an answer still being sent (an interview sketch's upload) — queued, completes nothing.
+    /// </summary>
+    internal (Result Result, Post? Post) Deliver(string ownerId, string thread, string actionId, JsonElement? values,
+        PostAnswer? answer = null, bool partial = false)
+    {
+        var live = IsLive(ownerId);
+        if (!Surfaces.Raise(ownerId, thread, "action", actionId, values, liveOwner: live))
+            return (Surfaces.IsOwnerGone(ownerId) || (!live && Surfaces.Get(ownerId, thread) is null) ? Result.OwnerGone : Result.QueueFull, null);
+        if (partial) return (Result.Delivered, null);
+        Surfaces.SetReview(ownerId, thread, r => r.Review is { State: SurfaceReview.Pending } rv
+            ? rv with { State = SurfaceReview.Submitted } : r.Review);
+        Post? post = null;
+        if (Posts.OpenIn(ownerId, thread) is { } open)
+            post = Posts.RecordAnswer(open.Id, answer ?? new PostAnswer(actionId, [], null, values?.Clone(), "event", default, LabelOf(open, actionId)));
+        if (post is not null) Closed(post);
+        try { Answered?.Invoke(ownerId); }
+        catch (Exception ex) { ServerLog.Log($"answer delivery: answered observer failed ({ex.GetType().Name})"); }
+        return (Result.Delivered, post);
+    }
+
+    /// <summary>
+    /// A button press on a post that is not an answer (a notice's event action): queued for the poster as an event
+    /// under its thread, beside the press the store records.
+    /// </summary>
+    internal void Pressed(Post pressed, string actionId)
+    {
+        if (pressed.From.ProcessId is { } owner)
+            Surfaces.Raise(owner, pressed.AnswerThread, "action", actionId, null, liveOwner: IsLive(owner));
+        Settled?.Invoke(pressed);
+    }
+
+    /// <summary>
+    /// The user dismissed what <paramref name="ownerId"/> asks in <paramref name="thread"/>: the surface (if it is up)
+    /// leaves, the terminal hears <c>dismissed</c>, and the open post closes as dismissed. False when there was
+    /// neither a surface nor an open post to dismiss.
+    /// </summary>
+    internal bool Dismiss(string ownerId, string thread)
+    {
+        var removed = Surfaces.Remove(ownerId, thread, "dismissed");
+        var open = Posts.OpenIn(ownerId, thread);
+        if (!removed && open is null) return false;
+        Surfaces.Raise(ownerId, thread, "dismissed", null, null, liveOwner: IsLive(ownerId));
+        if (open is not null && Posts.Dismiss([open.Id], null, reason: "dismissed").Count > 0 && Posts.Get(open.Id) is { } closed)
+            Closed(closed);
+        return true;
+    }
+
+    /// <summary>The terminal took back what it asked in <paramref name="thread"/> (closed the surface): its open post closes as withdrawn.</summary>
+    internal void Withdrawn(string ownerId, string thread)
+    {
+        if (Posts.OpenIn(ownerId, thread) is not { } open) return;
+        if (Posts.Dismiss([open.Id], null, reason: "withdrawn").Count > 0 && Posts.Get(open.Id) is { } closed) Closed(closed);
+    }
+
+    /// <summary>
+    /// The terminal ended: nobody is left to hear an answer to what it asked, so its open questions are resolved
+    /// <c>poster-gone</c> — kept, as the record of the question (<see cref="InboxRule"/>'s PosterGone, said at once).
+    /// </summary>
+    internal void OwnerGone(string ownerId)
+    {
+        var open = Posts.OpenFrom(ownerId).Where(p => p.Asks && p.Answer is null).Select(p => p.Id).ToArray();
+        foreach (var p in Posts.Resolve(open, InboxRule.PosterGoneReason)) Closed(p);
+    }
+
+    private void Closed(Post post)
+    {
+        Settled?.Invoke(post);
+        if (post.Surface is not null)
+        {
+            try { SurfacePostClosed?.Invoke(post); }
+            catch (Exception ex) { ServerLog.Log($"answer delivery: archive observer failed ({ex.GetType().Name})"); }
+        }
+    }
+
+    // ---- surfaces that ask ------------------------------------------------------------------------
+
+    /// <summary>
+    /// The emitter waits on <paramref name="r"/>: it asks. Opens its post in the surface's thread (or returns the one
+    /// already open — a wait retried after a timeout), filed under the project its terminal is in now.
+    /// </summary>
+    internal Post? Opened(SurfaceRecord r, string? cwd, RepoIdentity? repo, string? launchCwd)
+    {
+        if (UserConsent.IsConsent(r)) return null;
+        if (Posts.OpenIn(r.OwnerProcessId, r.Id) is { } open) return Refreshed(r) ?? open;
+        var (key, name) = ProjectOf(cwd, launchCwd);
+        var surface = Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions));
+        var body = r.Kind == "markdown" && r.Data.TryGetProperty("markdown", out var md) && md.ValueKind == JsonValueKind.String
+            ? md.GetString() : null;
+        var draft = new Post("", key, name, "action", "info", null, null, r.Title, body, null, [],
+            new PostFrom(r.OwnerProcessId, r.Emitter.Name, AgentOf(r.OwnerProcessId), r.Emitter.PaneId), default, default, null, null,
+            Surface: surface, Thread: r.Id, Cwd: cwd, Repo: repo);
+        return Posts.Add(draft).Post;
+    }
+
+    /// <summary>The emitter redrew a surface whose post is open: the post shows what the surface shows now.</summary>
+    internal Post? Refreshed(SurfaceRecord r)
+    {
+        if (UserConsent.IsConsent(r) || Posts.OpenIn(r.OwnerProcessId, r.Id) is not { } open) return null;
+        return Posts.Refresh(open.Id, r.Title, Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions)));
+    }
+
+    internal static JsonElement ActionsJson(IReadOnlyList<SurfaceAction> actions) =>
+        JsonSerializer.SerializeToElement(actions.Select(a => new
+        {
+            id = a.Id, label = a.Label, key = a.Key, style = a.Style,
+            effect = new { type = a.Effect.Type, target = a.Effect.Target, command = a.Effect.Command },
+        }).ToArray(), PostStore.Json);
+
+    /// <summary>The label of a post's action by id: a notice button, or one of its surface's actions.</summary>
+    internal static string? LabelOf(Post p, string? actionId)
+    {
+        if (actionId is null) return null;
+        if (p.Actions.FirstOrDefault(a => a.Id == actionId) is { } a) return a.Label;
+        if (p.Surface?.Actions is { ValueKind: JsonValueKind.Array } list)
+            foreach (var el in list.EnumerateArray())
+                if (el.TryGetProperty("id", out var id) && id.GetString() == actionId
+                    && el.TryGetProperty("label", out var label) && label.ValueKind == JsonValueKind.String)
+                    return label.GetString();
+        return null;
+    }
+
+    /// <summary>Whether <paramref name="actionId"/> is an event action of a surface post (or a frame's own event).</summary>
+    internal static bool IsSurfaceEvent(PostSurface s, string actionId)
+    {
+        if (s.Actions.ValueKind == JsonValueKind.Array)
+            foreach (var el in s.Actions.EnumerateArray())
+                if (el.TryGetProperty("id", out var id) && id.GetString() == actionId)
+                    return el.TryGetProperty("effect", out var e) && e.TryGetProperty("type", out var t) && t.GetString() == "event";
+        return s.Kind == "frame" && SurfaceRpcHandler.IsCleanId(actionId);
+    }
+}

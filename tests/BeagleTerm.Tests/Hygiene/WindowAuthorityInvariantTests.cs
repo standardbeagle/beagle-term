@@ -62,9 +62,9 @@ public class WindowAuthorityInvariantTests
         [Ss + "Surfaces/SurfaceRpcHandler.cs::if (!client.IsWindow) { await WindowOnlyAsync(client, request, ct); return; }"] =
             (Needs.Any, "surface.action and close by:\"user\": answering an agent's question is what a phone is for; " +
                         "a consent card's extra proof (WebAuthn) is the web host's, before it relays"),
-        [Ss + "Projects/NoticeRpcHandler.cs::var all = request.GetParam(\"all\") is { ValueKind: JsonValueKind.True } || client.IsWindow;"] =
+        [Ss + "Posts/PostRpcHandler.cs::var all = request.GetParam(\"all\") is { ValueKind: JsonValueKind.True } || client.IsWindow;"] =
             (Needs.Any, "the user reads every project's notices"),
-        [Ss + "Projects/NoticeRpcHandler.cs::if (client.IsWindow) return true;"] =
+        [Ss + "Posts/PostRpcHandler.cs::if (client.IsWindow) return true;"] =
             (Needs.Any, "notice read / dismiss / action are the user's; the web host's gate decides which a device may send"),
         [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =
             (Needs.Any, "pressing a terminal's badge is the user's, like a surface action"),

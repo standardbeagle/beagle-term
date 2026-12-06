@@ -31,6 +31,8 @@ namespace BeagleTerm.SessionServer.Surfaces;
 internal sealed class SurfaceRpcHandler : RpcHandlerBase
 {
     internal const int MaxIdChars = 64;
+    /// <summary>The most closed questions <c>surface.archiveList</c> returns (the post store bounds what is kept).</summary>
+    internal const int MaxArchived = 1000;
     internal const int MaxTitleChars = 200;
     internal const int MaxLabelChars = 80;
     internal const int MaxTargetChars = 2048;
@@ -60,8 +62,12 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     /// <summary>Asks the user in the window, on a surface of the terminal concerned (<see cref="OwnershipGuard"/>).</summary>
     internal UserConsent Consent { get; }
 
-    /// <summary>Closed review panels (<see cref="ReviewArchive"/>): answered, dismissed or withdrawn.</summary>
-    internal ReviewArchive Archive { get; }
+    /// <summary>
+    /// The one answer path (<see cref="Posts.AnswerDelivery"/>): every user act on a surface is delivered through it, and
+    /// a surface its emitter waits on becomes a post there (open, then answered, dismissed or withdrawn) — what the
+    /// review archive used to keep. The daemon wires the shared one; a handler built alone gets a private post store.
+    /// </summary>
+    internal Posts.AnswerDelivery Delivery { get; set; }
 
     /// <summary>
     /// Questions a part of the daemon asks the user on a surface, besides consent's own: posted with the consent
@@ -106,15 +112,19 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     internal Func<string?, BeagleTerm.Capabilities.RepoIdentity> ResolveRepo { get; set; } = SafeResolve;
 
     public SurfaceRpcHandler(Func<string, MessageRpcHandler.Peer?> resolve, SurfaceStore? store = null,
-        ReviewArchive? archive = null)
+        Posts.PostStore? posts = null)
     {
         _resolve = resolve;
         Store = store ?? new SurfaceStore();
-        Archive = archive ?? new ReviewArchive(null);
+        Delivery = new Posts.AnswerDelivery(Store, posts ?? new Posts.PostStore(null)) { SurfacePostClosed = Archived };
         Consent = new UserConsent(Store);
-        Store.Changed = r => Broadcast("surface.changed", new { surface = Wire(r) });
+        Store.Changed = r =>
+        {
+            Broadcast("surface.changed", new { surface = Wire(r) });
+            // A question redrawn while it waits on the user: its post shows what it shows now.
+            if (r.Review is { State: SurfaceReview.Pending }) Delivery?.Refreshed(r);
+        };
         Store.Removed = (owner, id, reason) => Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
-        Archive.Evicted = (ids, reason) => Broadcast("surface.archiveRemoved", new { archiveIds = ids, reason });
         Register("surface.post", HandlePost);
         Register("surface.publish", HandlePublish);
         Register("surface.update", HandleUpdate);
@@ -141,35 +151,54 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     /// <see cref="InboxFollow.Acted"/> hears — answering an agent's question here is answering the agent.
     /// A consent question is not the asker's: it is not reported.
     /// </summary>
-    internal Action<string>? Answered { get; set; }
+    internal Action<string>? Answered
+    {
+        get => Delivery.Answered;
+        set => Delivery.Answered = value;
+    }
+
+    /// <summary>
+    /// Puts this handler's answers on the daemon's post store (the one shared with <c>post.*</c>): returns the delivery,
+    /// which the post handler uses too, so there is one answer path.
+    /// </summary>
+    internal Posts.AnswerDelivery UsePosts(Posts.PostStore posts)
+    {
+        Delivery = new Posts.AnswerDelivery(Store, posts) { SurfacePostClosed = Archived, Answered = Delivery.Answered };
+        return Delivery;
+    }
 
     /// <summary>The owner process has gone (exit or prune). Wired from <see cref="ProcessRpcHandler.ProcessGone"/>.</summary>
     internal void OnProcessGone(string processId)
     {
         Consent.ForgetProcess(processId);
-        // A question its asker can no longer take an answer to: kept, as withdrawn, before the store drops it.
-        foreach (var r in Store.List().Where(r => r.OwnerProcessId == processId)) ArchiveReview(r, "withdrawn", null, null);
+        // What it asked can no longer take an answer: its posts are resolved, kept as the record, before the store drops it.
+        Delivery.OwnerGone(processId);
         Store.OwnerGone(processId);
     }
 
     // ---- reviews ------------------------------------------------------------------------------
 
-    /// <summary>
-    /// Files <paramref name="r"/> in the archive when it is a pending review. The one place an entry
-    /// is made, for every way a review ends: <c>submitted</c> (the user answered), <c>dismissed</c>
-    /// (the user closed it unanswered), <c>withdrawn</c> (the emitter closed it, or exited, first).
-    /// </summary>
-    private ReviewEntry? ArchiveReview(SurfaceRecord r, string outcome, string? actionId, JsonElement? values)
+    /// <summary>A question's post closed: an older window's review archive hears it as an entry (<c>surface.archived</c>).</summary>
+    private void Archived(Posts.Post p)
     {
-        if (r.Review is not { State: SurfaceReview.Pending } review || UserConsent.IsConsent(r)) return null;
-        var label = actionId is null ? null : r.Actions.FirstOrDefault(a => a.Id == actionId)?.Label;
-        var entry = Archive.Add(new ReviewEntry(ReviewArchive.NewId(), r.Id, r.OwnerProcessId, r.Emitter.Name,
-            r.Emitter.PaneId, r.Kind, r.Title, outcome, actionId, label, values?.Clone(), r.Data, review.Cwd, review.Repo,
-            review.Since, DateTime.UtcNow));
-        ServerLog.Log($"surface: review {r.OwnerProcessId}/{r.Id} {outcome} → archive {entry.ArchiveId}{(entry.Saved ? "" : " (memory only)")}");
-        Broadcast("surface.archived", new { entry = ArchiveWire(entry, withData: false) });
-        return entry;
+        ServerLog.Log($"surface: review {p.From.ProcessId}/{p.AnswerThread} {ArchiveOutcome(p)} → post {p.Id}");
+        Broadcast("surface.archived", new { entry = ArchiveWire(p, withData: false) });
     }
+
+    /// <summary>Posts that left the store (over the cap): an older window's review archive drops them.</summary>
+    internal void ArchiveRemoved(IReadOnlyList<string> ids, string reason) =>
+        Broadcast("surface.archiveRemoved", new { archiveIds = ids, reason });
+
+    /// <summary>What the review archive called the way a question ended.</summary>
+    internal static string ArchiveOutcome(Posts.Post p) => p.State switch
+    {
+        Posts.Post.Answered => "submitted",
+        Posts.Post.Dismissed => "dismissed",
+        _ => "withdrawn",
+    };
+
+    /// <summary>Whether a post is what the review archive listed: a surface's question, closed or past answering.</summary>
+    internal static bool IsArchived(Posts.Post p) => p.Surface is not null && (p.State != Posts.Post.Open || p.Resolved is not null);
 
     private SurfaceReview NewReview(MessageRpcHandler.Peer owner)
     {
@@ -190,24 +219,24 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     /// <summary>Where a terminal is now: its pane's cwd (kept current), else where it was started.</summary>
     private static string? CwdOf(MessageRpcHandler.Peer owner) => owner.Pane?.Cwd ?? owner.Process.LaunchCwd;
 
-    internal static object ArchiveWire(ReviewEntry e, bool withData) => new
+    internal object ArchiveWire(Posts.Post p, bool withData) => new
     {
-        archiveId = e.ArchiveId,
-        id = e.SurfaceId,
-        ownerProcessId = e.OwnerProcessId,
-        emitter = new { processId = e.OwnerProcessId, name = e.EmitterName, paneId = e.PaneId },
-        kind = e.Kind,
-        title = e.Title,
-        outcome = e.Outcome,
-        actionId = e.ActionId,
-        actionLabel = e.ActionLabel,
-        values = e.Values,
-        data = withData ? e.Data : (JsonElement?)null,
-        cwd = e.Cwd,
-        repo = e.Repo,
-        askedAt = e.AskedAt.ToString("O"),
-        closedAt = e.ClosedAt.ToString("O"),
-        saved = e.Saved,
+        archiveId = p.Id,
+        id = p.Surface?.Id ?? p.AnswerThread,
+        ownerProcessId = p.From.ProcessId,
+        emitter = new { processId = p.From.ProcessId, name = p.From.Name, paneId = p.From.PaneId },
+        kind = p.Surface?.Kind,
+        title = p.Title,
+        outcome = ArchiveOutcome(p),
+        actionId = p.Answer?.ActionId,
+        actionLabel = p.Answer?.Label ?? Posts.AnswerDelivery.LabelOf(p, p.Answer?.ActionId),
+        values = p.Answer?.Values,
+        data = withData && p.Surface is { } s ? Delivery.Posts.DataWithPage(s) : (JsonElement?)null,
+        cwd = p.Cwd,
+        repo = p.Repo,
+        askedAt = p.CreatedAt.ToString("O"),
+        closedAt = (p.Answer?.At ?? p.Resolved?.At ?? p.UpdatedAt).ToString("O"),
+        saved = Delivery.Posts.IsPersistent,
     };
 
     /// <summary>
@@ -216,12 +245,12 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     /// </summary>
     private async Task HandleArchiveList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        var limit = Math.Clamp(GetIntParam(request, "limit") ?? ReviewArchive.MaxEntries, 1, ReviewArchive.MaxEntries);
+        var limit = Math.Clamp(GetIntParam(request, "limit") ?? MaxArchived, 1, MaxArchived);
         await client.ReplyAsync(request, new
         {
-            entries = Archive.List(limit).Select(e => ArchiveWire(e, withData: false)).ToArray(),
-            persistent = Archive.IsPersistent,
-            maxEntries = ReviewArchive.MaxEntries,
+            entries = Delivery.Posts.List(limit: limit, filter: IsArchived).Select(p => ArchiveWire(p, withData: false)).ToArray(),
+            persistent = Delivery.Posts.IsPersistent,
+            maxEntries = MaxArchived,
         }, ct);
     }
 
@@ -229,12 +258,12 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     private async Task HandleArchiveGet(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var id = request.GetStringParam("archiveId");
-        if (!IsCleanId(id) || Archive.Get(id!) is not { } entry)
+        if (!IsCleanId(id) || Delivery.Posts.Get(id!) is not { } post || !IsArchived(post))
         {
             await RefuseAsync(client, request, new("No such review", new { reason = "no-review" }), ct);
             return;
         }
-        await client.ReplyAsync(request, new { entry = ArchiveWire(entry, withData: true) }, ct);
+        await client.ReplyAsync(request, new { entry = ArchiveWire(post, withData: true) }, ct);
     }
 
     /// <summary>Clients subscribed to surface changes now (tests).</summary>
@@ -659,15 +688,15 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             return;
         }
         var closing = IsCleanId(id) ? Store.Get(ownerId, id!) : null;
-        if (closing is null || !Store.Remove(ownerId, id!, reason))
+        // The user's dismissal goes the one answer path (the surface leaves, the emitter hears it, its post closes);
+        // the emitter closing its own surface withdraws its question.
+        if (closing is null || !(byUser ? Delivery.Dismiss(ownerId, id!) : Store.Remove(ownerId, id!, reason)))
         {
             await NoSurfaceAsync(client, request, ct);
             return;
         }
-        // A review closed unanswered is still a review: the user's dismissal, or its asker withdrawing it.
-        ArchiveReview(closing, byUser ? "dismissed" : "withdrawn", null, null);
-        if (byUser) Store.Raise(ownerId, id!, "dismissed", null, null);
-        else if (named is not null && ownerId == named && Store.IsOwnerGone(named))
+        if (!byUser) Delivery.Withdrawn(ownerId, id!);
+        if (!byUser && named is not null && ownerId == named && Store.IsOwnerGone(named))
             ServerLog.Log($"surface.close: {named}/{id} closed for its gone owner by client {client.Id[..Math.Min(8, client.Id.Length)]}");
         await client.ReplyAsync(request, new { closed = true, id, ownerProcessId = ownerId }, ct);
     }
@@ -745,25 +774,17 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
                 new { reason = "too-large", maxBytes = SurfaceStore.MaxValuesBytes }), ct);
             return;
         }
-        if (!Store.Raise(ownerId, id!, "action", actionId, values))
+        // The answer is the emitter's now, through the one answer path: queued, its review submitted, its post
+        // answered. A PART of an answer still being sent (an interview sketch's upload, `partial`) completes nothing.
+        var partial = request.GetParam("partial") is { ValueKind: JsonValueKind.True };
+        var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial);
+        if (result != Posts.AnswerDelivery.Result.Delivered)
         {
             await RefuseAsync(client, request, new("The emitter is not taking events", new { reason = "queue-full" }), ct);
             return;
         }
         ServerLog.Log($"surface.action: {ownerId}/{id} action={actionId}");
-        // The answer is the emitter's now. A pending review is filed and leaves the strip; a PART of
-        // an answer still being sent (an interview sketch's upload, `partial`) completes nothing.
-        var partial = request.GetParam("partial") is { ValueKind: JsonValueKind.True };
-        // Pending → submitted under the store's lock first, so two presses racing file it once.
-        string? archiveId = null;
-        if (!partial && Store.SetReview(ownerId, id!, r => r.Review is { State: SurfaceReview.Pending } rv
-                ? rv with { State = SurfaceReview.Submitted } : r.Review) is { } changed)
-            archiveId = ArchiveReview(changed.Before, "submitted", actionId, values)?.ArchiveId;
-        if (!partial)
-        {
-            try { Answered?.Invoke(ownerId); }
-            catch (Exception ex) { ServerLog.Log($"surface.action: answered observer failed ({ex.GetType().Name})"); }
-        }
+        var archiveId = answered?.Id;
         await client.ReplyAsync(request, new { delivered = true, archiveId }, ct);
     }
 
@@ -788,9 +809,14 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         // filed under the project its terminal is in now. A wait on a review already pending (a retry
         // after a timeout) keeps its first moment and its project.
         if (asks is not null && Store.Get(owner.Id, surfaceId!) is { } asked && !UserConsent.IsConsent(asked))
+        {
             Store.SetReview(owner.Id, surfaceId!, r => r.Review is { State: SurfaceReview.Pending } pending
                 ? pending
                 : NewReview(owner));
+            // Waiting on it is the daemon's proof it asks: it is a post now, in its project's queue.
+            if (Store.Get(owner.Id, surfaceId!) is { Review: { State: SurfaceReview.Pending } review } waited)
+                Delivery.Opened(waited, review.Cwd, review.Repo, owner.Process.LaunchCwd);
+        }
         if (asks is not null) owner.Process.BeginUserWait(asks);
         try
         {

@@ -155,7 +155,7 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
     private IDisposable? _autoContinueRegistration;
     private readonly Projects.ProjectRpcHandler _projectHandler;
-    private readonly Projects.NoticeRpcHandler _noticeHandler;
+    private readonly Posts.PostRpcHandler _noticeHandler;
     private readonly SmRpcHandler _smHandler;
     // The daemon's one ready-built PowerShell host (SpareHostPool). Only Program enables it.
     private SpareHostPool<SpareHost>? _spareHosts;
@@ -229,18 +229,12 @@ public sealed class SessionServer : IAsyncDisposable
     /// parameterless constructor.
     /// </summary>
     /// <summary>The review archive (<c>reviews.db</c>) beside this daemon's other data; a test daemon's in its temp root.</summary>
-    private static Surfaces.ReviewArchive OpenReviewArchive(string? isolatedStateRoot)
-    {
-        var path = Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "reviews.db");
-        return new Surfaces.ReviewArchive(path, new DiskSpaceGuard(path, DiskSpaceGuard.FloorFromEnvironment(), "review archive writes"));
-    }
-
     /// <summary>
     /// This host's project registry (<c>projects.db</c>) beside its other data — a test daemon's in its
     /// temp root, or in memory for a seeded local test daemon with no root — fed by every repository
     /// identity the daemon reads and every program it starts.
     /// </summary>
-    private static (Projects.ProjectRpcHandler Projects, Projects.NoticeRpcHandler Notices) OpenProjects(string? isolatedStateRoot,
+    private static (Projects.ProjectRpcHandler Projects, Posts.PostRpcHandler Notices) OpenProjects(string? isolatedStateRoot,
         Capabilities.RepoIdentityCache repos, ProcessRpcHandler processes)
     {
         var dir = isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
@@ -250,8 +244,13 @@ public sealed class SessionServer : IAsyncDisposable
         };
         repos.Observed = (cwd, identity) => handler.Observe(cwd, identity, opened: false);
         processes.Opened = (cwd, identity) => handler.Observe(cwd, identity, opened: true);
-        // Each project's notice queue, beside the registry it is keyed by.
-        var notices = new Projects.NoticeRpcHandler(new Projects.NoticeStore(Path.Combine(dir, "notices.db")), handler)
+        // Everything posted to the user — each project's notices and every question asked beside a terminal — beside
+        // the registry it is keyed by. posts.db imports notices.db and reviews.db once (copy, never move).
+        var postsPath = Path.Combine(dir, "posts.db");
+        var posts = new Posts.PostStore(postsPath,
+            legacy: new Posts.PostLegacySources(Path.Combine(dir, "notices.db"), Path.Combine(dir, "reviews.db"), Posts.PostRpcHandler.LegacyProjectOf),
+            disk: new DiskSpaceGuard(postsPath, DiskSpaceGuard.FloorFromEnvironment(), "post store writes"));
+        var notices = new Posts.PostRpcHandler(posts, handler)
         {
             DescribeProcess = pid => processes.TryGetLiveProcess(pid, out var p)
                 ? (processes.NameOf(pid) ?? p.Model.Name, p.DetectedAgent, p.LaunchCwd)
@@ -299,6 +298,28 @@ public sealed class SessionServer : IAsyncDisposable
         return follow;
     }
 
+    /// <summary>
+    /// A post answered in place reaches its poster the way every answer to an agent does: through the one
+    /// <see cref="Posts.AnswerDelivery"/> (a surface event, what <c>surface.waitEvent</c> returns, as for
+    /// <c>surface_ask</c>), a reply to a post without a question goes to the poster's mailbox, and a wait on the answer
+    /// is a wait on the user.
+    /// </summary>
+    private void WireNoticeAnswers()
+    {
+        // One answer path: the surface handler and the post handler share one delivery over one post store.
+        _noticeHandler.UseDelivery(_surfaceHandler.UsePosts(_noticeHandler.Store));
+        _noticeHandler.Delivery.IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _);
+        _noticeHandler.SurfacePostsRemoved = _surfaceHandler.ArchiveRemoved;
+        _noticeHandler.MailReply = async (pid, sender, text, ct) =>
+            (await _messageHandler.SendFromDaemonAsync(pid, sender, text, typed: false, ct).ConfigureAwait(false)).Delivered;
+        _noticeHandler.WaitOnUser = (pid, evidence) =>
+        {
+            if (!_processHandler.TryGetLiveProcess(pid, out var p)) return null;
+            p.BeginUserWait(evidence);
+            return answered => p.EndUserWait(answered, DateTime.UtcNow);
+        };
+    }
+
     internal static SessionServer CreateIsolatedForTests() =>
         new(Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
             $"remote-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}"));
@@ -330,7 +351,7 @@ public sealed class SessionServer : IAsyncDisposable
         _desktopStore = new SessionStore(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
         _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
-        _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve, archive: OpenReviewArchive(_isolatedStateRoot));
+        _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
         _callers.NameOf = _processHandler.NameOf;
         _processHandler.ProcessGone = pid =>
@@ -357,6 +378,7 @@ public sealed class SessionServer : IAsyncDisposable
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
         (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
         _inboxFollow = WireInboxFollow();
+        WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
@@ -424,7 +446,7 @@ public sealed class SessionServer : IAsyncDisposable
         _desktopStore = new SessionStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
         _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
-        _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve, archive: OpenReviewArchive(_isolatedStateRoot));
+        _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
         _callers.NameOf = _processHandler.NameOf;
         _processHandler.ProcessGone = pid =>
@@ -451,6 +473,7 @@ public sealed class SessionServer : IAsyncDisposable
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
         (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
         _inboxFollow = WireInboxFollow();
+        WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
@@ -1695,7 +1718,7 @@ public sealed class SessionServer : IAsyncDisposable
                 case var m when m.StartsWith("project."):
                     await _projectHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
-                case var m when m.StartsWith("notice."):
+                case var m when m.StartsWith("notice.") || m.StartsWith("post."):
                     await _noticeHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
                 case var m when m.StartsWith("operation."):
