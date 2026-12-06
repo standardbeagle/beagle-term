@@ -1,0 +1,187 @@
+package main
+
+// `beaglectl notice post --option …` / `notice wait` over the open Program Question Protocol: a notice that is only
+// a question (title, body, options, key) is asked as a protocol round where the terminal offers one, and its id is
+// the round's (q_…), which `notice wait` then waits on through the same protocol.
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+)
+
+// questionOnly: the post asks a question and uses nothing the protocol lacks.
+func (p noticePost) questionOnly() bool {
+	return p.Question != nil && p.Title != "" && p.Project == "" && p.Severity == "" && p.Category == "" &&
+		p.Summary == "" && p.HTML == "" && len(p.Actions) == 0 && (p.Kind == "" || p.Kind == "action")
+}
+
+// noticeRoundParams turns a notice question into question.ask params: one question, id "answer".
+func noticeRoundParams(p noticePost, pid int) map[string]any {
+	q := p.Question
+	kind := "text"
+	switch {
+	case len(q.Options) > 0 && q.Multiple:
+		kind = "multi"
+	case len(q.Options) > 0:
+		kind = "choice"
+	}
+	question := map[string]any{"id": askQuestionID, "kind": kind}
+	if len(q.Options) > 0 {
+		opts := make([]map[string]any, 0, len(q.Options))
+		for _, o := range q.Options {
+			m := map[string]any{"id": o.ID, "label": o.Label}
+			if o.Detail != "" {
+				m["detail"] = o.Detail
+			}
+			opts = append(opts, m)
+		}
+		question["options"] = opts
+		if len(q.Recommended) > 0 {
+			question["recommended"] = q.Recommended
+		}
+		if q.FreeText != nil && *q.FreeText {
+			question["freeText"] = true
+		}
+	}
+	params := map[string]any{"title": p.Title, "questions": []any{question}, "app": "beaglectl", "bind": "process", "pid": pid}
+	if p.Body != "" {
+		params["body"] = p.Body
+	}
+	if p.Key != "" {
+		params["key"] = p.Key
+	}
+	return params
+}
+
+// askNoticeQuestion asks p as a round. handled is false when the protocol is not available here (the caller posts
+// a notice instead); otherwise code is the command's exit status.
+func askNoticeQuestion(p noticePost, getenv func(string) string, out, errOut io.Writer, asJSON bool) (string, int, bool) {
+	c, err := pqConnect(getenv)
+	if err != nil {
+		return "", 0, false
+	}
+	defer c.Close()
+	if h, err := c.hello(); err != nil || h.Protocols["question"] == nil {
+		return "", 0, false
+	}
+	raw, err := c.call("question.ask", noticeRoundParams(p, askerPid()))
+	if err != nil {
+		if errors.Is(err, errPQUnavailable) {
+			return "", 0, false
+		}
+		fmt.Fprintf(errOut, "beaglectl: notice post: %v\n", err)
+		return "", 1, true
+	}
+	r, err := decodeRound(raw)
+	if err != nil {
+		fmt.Fprintf(errOut, "beaglectl: notice post: unreadable reply: %v\n", err)
+		return "", 1, true
+	}
+	if asJSON {
+		fmt.Fprintln(out, string(raw))
+	} else {
+		fmt.Fprintln(out, r.ID)
+	}
+	return r.ID, 0, true
+}
+
+// waitNoticeQuestion waits on a round and prints what `notice wait` always printed: the chosen ids comma-joined,
+// then the user's words.
+func waitNoticeQuestion(id string, d time.Duration, getenv func(string) string, out, errOut io.Writer, asJSON bool) int {
+	c, err := pqConnect(getenv)
+	if err != nil {
+		fmt.Fprintf(errOut, "beaglectl: %v\n", err)
+		return 1
+	}
+	defer c.Close()
+	raw, err := c.call("question.wait", map[string]any{"id": id, "timeout": int(d.Seconds())})
+	if err != nil {
+		fmt.Fprintf(errOut, "beaglectl: notice wait: %v\n", err)
+		return 1
+	}
+	r, err := decodeRound(raw)
+	if err != nil {
+		fmt.Fprintf(errOut, "beaglectl: notice wait: unreadable reply: %v\n", err)
+		return 1
+	}
+	if asJSON {
+		fmt.Fprintln(out, string(raw))
+	}
+	switch r.State {
+	case "answered":
+		if !asJSON && r.Answer != nil {
+			a := r.Answer.Questions[askQuestionID]
+			fmt.Fprintln(out, strings.Join(a.Choices, ","))
+			if a.Text != nil && *a.Text != "" {
+				fmt.Fprintln(out, *a.Text)
+			}
+		}
+		return 0
+	case "open":
+		if !asJSON {
+			fmt.Fprintln(errOut, "beaglectl: no answer before the timeout")
+		}
+		return exitTimedOut
+	default:
+		if !asJSON {
+			fmt.Fprintf(errOut, "beaglectl: the question was %s\n", r.State)
+		}
+		return 1
+	}
+}
+
+// askerPid is the process a posted question lives as long as: the program that ran beaglectl, past the throwaway
+// shells an agent runs each command in (bash -c …), but never past the terminal's own shell (the session leader).
+var askerPid = func() int { return askerPidFrom(os.Getppid(), readAskerStat) }
+
+type askerStat struct {
+	comm          string
+	ppid, session int
+}
+
+func askerPidFrom(pid int, stat func(int) (askerStat, bool)) int {
+	start := pid
+	for i := 0; i < 8; i++ {
+		s, ok := stat(pid)
+		if !ok {
+			return start
+		}
+		if !isShellName(s.comm) || s.session == pid || s.ppid <= 1 {
+			return pid
+		}
+		pid = s.ppid
+	}
+	return start
+}
+
+func isShellName(comm string) bool {
+	switch comm {
+	case "sh", "bash", "dash", "zsh", "fish", "ksh", "ash", "busybox":
+		return true
+	}
+	return false
+}
+
+// readAskerStat reads /proc/<pid>/stat (Linux; elsewhere nothing, and the parent is used as it is).
+func readAskerStat(pid int) (askerStat, bool) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return askerStat{}, false
+	}
+	s := string(b)
+	open, close := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
+	if open < 0 || close < open || close+2 > len(s) {
+		return askerStat{}, false
+	}
+	var st askerStat
+	st.comm = s[open+1 : close]
+	var state string
+	if _, err := fmt.Sscanf(s[close+2:], "%s %d %d %d", &state, &st.ppid, new(int), &st.session); err != nil {
+		return askerStat{}, false
+	}
+	return st, true
+}

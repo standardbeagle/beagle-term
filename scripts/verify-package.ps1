@@ -114,6 +114,9 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     if (-not (Test-Path (Join-Path $Path "session-server/$variant/tmux-shim/tmux"))) {
         $problems += "session-server/$variant missing tmux-shim/tmux"
     }
+    if (-not (Test-Path (Join-Path $Path "session-server/$variant/program-ask"))) {
+        $problems += "session-server/$variant missing program-ask"
+    }
     # ...and the agent plugin the daemon names in CLAUDE_CODE_PLUGIN_DIRS. Absent, an agent on the
     # host simply does not see BeagleTerm's skills until the user runs `beaglectl plugin install`.
     if (-not (Test-Path (Join-Path $Path "session-server/$variant/agent-plugin/beagleterm/.claude-plugin/plugin.json"))) {
@@ -127,6 +130,8 @@ $ctl = Join-Path $Path ($(if ($Rid -like 'win-*') { 'beaglectl.exe' } else { 'be
 if (-not (Test-Path $ctl)) { $problems += "missing $(Split-Path $ctl -Leaf)" }
 $shim = Join-Path $Path ($(if ($Rid -like 'win-*') { 'tmux-shim/tmux.exe' } else { 'tmux-shim/tmux' }))
 if (-not (Test-Path $shim)) { $problems += "missing tmux-shim/$(Split-Path $shim -Leaf)" }
+$ask = Join-Path $Path ($(if ($Rid -like 'win-*') { 'program-ask.exe' } else { 'program-ask' }))
+if (-not (Test-Path $ask)) { $problems += "missing $(Split-Path $ask -Leaf) (the Program Question helper)" }
 if (-not (Test-Path (Join-Path $Path 'agent-plugin/beagleterm/.claude-plugin/plugin.json'))) {
     $problems += 'missing agent-plugin/beagleterm'
 }
