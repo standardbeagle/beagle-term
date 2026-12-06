@@ -89,7 +89,8 @@
             }
           }
         ],
-        "imbalanced": false
+        "imbalanced": false,
+        "total": { "state": "measured", "cores": 5, "memMb": 6144, "at": 1796119198000, "source": "e2e-hub's system-wide counters (WSL VM included)" }
       }
     },
     {

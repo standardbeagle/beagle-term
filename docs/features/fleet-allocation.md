@@ -112,12 +112,33 @@ measures itself (`physical.measured`, or queues with `unattributed`) wins, less 
 `imbalanced` is any side over: the panel draws the pair's connector as out of balance. `peerError` is a
 side's tman failing to read its sibling's store, which leaves it booking blind to the other side.
 
-**What BeagleTerm measures itself is layered in.** The panel and the dock draw a host as rows joined by a
-connector (`components/hosts/HostRows.svelte`), from BeagleTerm's own `host:resources` (every connected
-host's daemon answers `procinfo.host`: cores, memory, busiest processes, containers with their limits)
-merged with this snapshot (`components/fleet/fleet-host-view.ts`): this computer's row is the surface
-reached locally, a distro's the WSL surface; containers attach to their row, and BeagleTerm's figures fill
-a side tman cannot measure. Without tman or an inventory, this computer and its distros still pair.
+**The machine total** (`hosts[].split.total`, `FleetPairs.Total`): a Windows side's own system-wide reading
+when its tman measures itself (its counters include the WSL VM), else every side summed — a Windows side read
+from its sibling is Windows without the VM and the WSL side is the VM's inside, so the sum is the machine.
+A side unknown makes it `partial`: the sum of what is known, `missing` naming the rest, a floor and never the
+whole. Nothing known is `unknown`.
+
+**One row per physical machine, its work targets under it.** The dock and the panel list machines
+(`components/hosts/HostRows.svelte`, `FleetDockLines.svelte`): the machine's line is its total against its
+cap (`≥` and `?` when partial), and expanding it shows one line per WORK TARGET — a tman surface or runner,
+this computer and its WSL distros, an inventory entry or connection that is a container — each with its use
+against its share and its bookings, hung off the tree's guide line. Supporting containers (a database, a
+tunnel: what runs on a host, not what work is sent to) are never rows; they are on the machine's details
+screen (`HostDetails.svelte`, "Details ›") with their use, their limit or "no limit", and their share of the
+host. Open or closed is remembered per machine and place (`hostTreeStore`, the `ui:pref` key
+`hostTree.open`); the dock starts closed, the panel open. A closed machine is coloured and flagged `!` when a
+target is over its share, unknown or alerting, and shows every target's icons bubbled up.
+
+**Overload, IO and drive space** are the daemon's verdicts (`HostHealth`, on every host's `procinfo.host`:
+`pressure`, `disks`, `volumes`, `alerts`), drawn as icons in the line and hidden when all is well: ▲ load
+(CPU 90% of cores, PSI `some` avg60 ≥ 40, a run queue of 2 per core on Windows; memory 95% used or under
+1 GB available, PSI memory some ≥ 40 or full ≥ 10, an error at 98%), ⇅ IO (PSI io some ≥ 40 or full ≥ 20, a
+disk busy 90% of the window, a Windows disk queue ≥ 2), ◧ drive space (the volumes holding `/` or the system
+drive, home, the cache, temp and any `BEAGLE_DISK_WATCH` path, plus every fixed Windows drive: low under 10%
+or 20 GB free, an error under 3% or 5 GB; an absolute bar is at most a quarter of the volume). Being over its
+share is a load alert too. The disk bars move with `BEAGLE_DISK_LOW_PERCENT`, `BEAGLE_DISK_LOW_GB`,
+`BEAGLE_DISK_CRITICAL_PERCENT`, `BEAGLE_DISK_CRITICAL_GB`, and PSI's with `BEAGLE_HOST_PSI_BUSY`, set on the
+daemon of the host they judge.
 
 ## Runs: builds, tests and CI now
 

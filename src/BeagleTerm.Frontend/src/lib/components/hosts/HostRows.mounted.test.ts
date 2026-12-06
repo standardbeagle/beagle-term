@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 // Mounts the REAL component; force Svelte's client build (see file-editor.test.ts).
 vi.mock('svelte', async () => {
@@ -10,53 +10,71 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
-import { mount, unmount, flushSync } from 'svelte';
+const h = vi.hoisted(() => ({ stored: null as string | null, sent: [] as Array<[string, unknown]> }));
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (type: string, payload: unknown) => { h.sent.push([type, payload]); },
+  on: () => () => {},
+  onConnectionChange: () => () => {},
+  discardQueued: () => {}
+}));
+vi.mock('$lib/stores/rpc', () => ({
+  tryRequest: async (_type: string, payload: { key: string }) => ({ ok: true, value: { key: payload.key, value: h.stored } })
+}));
+
+import { mount, unmount, flushSync, tick } from 'svelte';
 import HostRows from './HostRows.svelte';
-import { containerGroup, type HostGroupView } from './host-rows';
+import HostDetails from './HostDetails.svelte';
+import { containerGroup, finishGroup, sumTotal, type HostGroupView, type HostRowView } from './host-rows';
+import { hostTreeStore, HOST_TREE_PREF_KEY } from '$lib/stores/host-tree.svelte';
 
 const NOW = Date.parse('2026-12-05T22:00:00Z');
 const HOUR = 3_600_000;
 
-function pair(over: boolean): HostGroupView {
-  return {
-    id: 'beagle-ab',
-    name: 'beagle-ab',
-    capCores: 12,
-    capMemMb: 65536,
-    imbalanced: over,
-    rows: [
-      {
-        id: 'beagle-ab', name: 'beagle-ab', tag: 'linux · wsl', state: 'ok', capCores: 12, capMemMb: 48174,
-        measured: { state: 'measured', cores: 4.2, memMb: 12144, at: NOW - 5_000 },
-        booked: { cores: 4, memMb: 6144 }, share: { fraction: 0.5, cores: 5, memMb: 28672 },
-        containers: containerGroup({
-          runtime: 'docker', measuredAtMs: NOW, items: [
-            { id: 'a1', name: 'wp-db', cpuCores: 2.5, memMb: 1800, uncapped: true },
-            { id: 'b2', name: 'runfast-images', cpuCores: 0.1, memMb: 300, cpuLimitCores: 2, memLimitMb: 2048, uncapped: false }
-          ]
-        }, 12, 48174)
-      },
-      {
-        id: 'beagle-ab-win', name: 'beagle-ab-win', tag: 'windows', state: 'ok',
-        measured: over
-          ? { state: 'measured', cores: 8, memMb: 22048, at: NOW - 30_000 }
-          : { state: 'unknown', at: NOW - 27 * HOUR, reason: "beagle-ab-win's last host-load reading is too old to count" },
-        booked: { cores: 1, memMb: 2048 }, share: { fraction: 0.5, cores: 5, memMb: 28672 },
-        over: over ? ['cores'] : undefined
-      }
-    ]
-  };
+function rows(winKnown: boolean): HostRowView[] {
+  return [
+    {
+      id: 'box', name: 'box', tag: 'linux · wsl', state: 'ok', capCores: 12, capMemMb: 48174,
+      measured: { state: 'measured', cores: 4.2, memMb: 12144, at: NOW - 5_000 },
+      booked: { cores: 4, memMb: 6144 }, share: { fraction: 0.5, cores: 5, memMb: 28672 },
+      alerts: [{ kind: 'disk', level: 'error', reason: '/ 0 MB free (0%)' }],
+      containers: containerGroup({ runtime: 'docker', measuredAtMs: NOW, items: [
+        { id: 'a1', name: 'wp-db', cpuCores: 2.5, memMb: 1800, uncapped: true },
+        { id: 'b2', name: 'runfast-images', cpuCores: 0.1, memMb: 300, cpuLimitCores: 2, memLimitMb: 2048, uncapped: false }
+      ] }, 12, 48174)
+    },
+    {
+      id: 'box-win', name: 'box-win', tag: 'windows', state: 'ok',
+      measured: winKnown
+        ? { state: 'measured', cores: 8, memMb: 22048, at: NOW - 30_000 }
+        : { state: 'unknown', at: NOW - 27 * HOUR, reason: "box-win's last host-load reading is too old to count" },
+      booked: { cores: 1, memMb: 2048 }, share: { fraction: 0.5, cores: 5, memMb: 28672 },
+      over: winKnown ? ['cores'] : undefined,
+      alerts: winKnown ? [{ kind: 'cpu', level: 'warning', reason: 'over its share (cores)' }] : []
+    }
+  ];
+}
+
+function machine(winKnown: boolean): HostGroupView {
+  const r = rows(winKnown);
+  return finishGroup({ id: 'box', name: 'box', capCores: 12, capMemMb: 65536, imbalanced: winKnown, total: sumTotal(r), rows: r });
 }
 
 let target: HTMLElement;
 let app: ReturnType<typeof mount> | null = null;
 
-function render(group: HostGroupView, compact = false) {
+function render(component: typeof HostRows | typeof HostDetails, props: Record<string, unknown>) {
   target = document.createElement('div');
   document.body.appendChild(target);
-  app = mount(HostRows, { target, props: { group, now: NOW, compact } });
+  app = mount(component as typeof HostRows, { target, props: props as never });
   flushSync();
 }
+
+beforeEach(() => {
+  hostTreeStore.resetForTests();
+  h.stored = null;
+  h.sent = [];
+});
 
 afterEach(() => {
   if (app) unmount(app);
@@ -64,99 +82,87 @@ afterEach(() => {
   target?.remove();
 });
 
-describe('HostRows', () => {
-  it('draws a pair as two adjacent rows joined by a connector naming the machine and its combined cap', () => {
-    render(pair(false));
-    const group = target.querySelector('[data-testid="host-group"]')!;
-    const rows = [...group.querySelectorAll<HTMLElement>('[data-testid="host-row"]')];
-    expect(rows.map((r) => r.dataset.row)).toEqual(['beagle-ab', 'beagle-ab-win']);
-    // Adjacent: one list, the Windows row the WSL row's next sibling — never merged into one row.
-    expect(rows[0].parentElement).toBe(rows[1].parentElement);
-    expect(rows[0].nextElementSibling).toBe(rows[1]);
-    const connector = group.querySelector('[data-testid="host-connector"]')!;
-    expect(connector.textContent).toContain('beagle-ab');
-    expect(connector.textContent).toContain('12 cores · 64.0 GB');
-    expect(group.querySelector('[data-testid="host-imbalance"]')).toBeNull();
-    // Each row keeps its own figures: booked and share beside the measured use.
-    expect(rows[0].querySelector('[data-testid="host-row-booked"]')!.textContent).toContain('booked 4 cores');
-    expect(rows[0].querySelector('[data-testid="host-row-share"]')!.textContent).toContain('share 50% (5 cores');
+describe('HostRows (a machine as a tree)', () => {
+  it('in the panel, a machine is its total line with its work targets under it — and no supporting containers', () => {
+    render(HostRows, { group: machine(true), now: NOW, place: 'panel' });
+    const total = target.querySelector<HTMLElement>('[data-testid="host-total"]')!;
+    expect(total.dataset.totalState).toBe('measured');
+    expect(total.textContent).toBe('12.2 cores · 33.4 GB');
+    const kids = [...target.querySelectorAll<HTMLElement>('[data-testid="host-row"]')];
+    expect(kids.map((k) => k.dataset.row)).toEqual(['box', 'box-win']);
+    // Each child: its use against its share, its share, its bookings.
+    expect(kids[0].querySelector('[data-testid="host-row-measured"]')!.textContent).toBe('4.2 of 5 cores · 11.9 GB of 28.0 GB');
+    expect(kids[0].querySelector('[data-testid="host-row-booked"]')!.textContent).toBe('booked 4 cores · 6.0 GB');
+    expect(kids[1].dataset.over).toBe('true');
+    // The containers on box are details, not rows.
+    expect(target.querySelector('[data-testid="host-container"]')).toBeNull();
+    expect(target.textContent).not.toContain('wp-db');
   });
 
-  it('shows a stale Windows reading as unknown with its age, never as zero', () => {
-    render(pair(false));
-    const win = target.querySelector<HTMLElement>('[data-row="beagle-ab-win"]')!;
-    expect(win.dataset.measured).toBe('unknown');
-    const text = win.querySelector('[data-testid="host-row-measured"]')!.textContent!;
-    expect(text).toBe('unknown (last reading 27h old)');
-    expect(text).not.toMatch(/\b0 cores\b/);
+  it('a machine with a target unknown shows the known sum as partial, never as the whole', () => {
+    render(HostRows, { group: machine(false), now: NOW, place: 'panel' });
+    const total = target.querySelector<HTMLElement>('[data-testid="host-total"]')!;
+    expect(total.dataset.totalState).toBe('partial');
+    expect(total.textContent).toBe('≥ 4.2 cores · 11.9 GB (partial: box-win unknown)');
+    const win = target.querySelector<HTMLElement>('[data-row="box-win"]')!;
+    expect(win.querySelector('[data-testid="host-row-measured"]')!.textContent).toBe('unknown (last reading 27h old)');
   });
 
-  it('marks the row over its share, and the connector shows the imbalance', () => {
-    render(pair(true));
-    const group = target.querySelector<HTMLElement>('[data-testid="host-group"]')!;
-    expect(group.dataset.imbalanced).toBe('true');
-    expect(group.querySelector('[data-testid="host-imbalance"]')!.textContent).toContain('beagle-ab-win over its share');
-    const win = target.querySelector<HTMLElement>('[data-row="beagle-ab-win"]')!;
-    expect(win.dataset.over).toBe('true');
-    expect(win.querySelector('[data-testid="host-row-over"]')!.textContent).toContain('cores');
-    expect(target.querySelector<HTMLElement>('[data-row="beagle-ab"]')!.dataset.over).toBeUndefined();
+  it("closed, it is one line that still shows its children's icons, bubbled, and a flag", () => {
+    hostTreeStore.set('panel', 'box', false);
+    render(HostRows, { group: machine(true), now: NOW, place: 'panel' });
+    expect(target.querySelectorAll('[data-testid="host-row"]')).toHaveLength(0);
+    const icons = [...target.querySelectorAll<HTMLElement>('[data-testid="host-machine"] [data-testid="host-indicator"]')];
+    expect(icons.map((i) => [i.dataset.kind, i.dataset.level])).toEqual([['load', 'warning'], ['disk', 'error']]);
+    expect(icons[0].title).toContain('box-win: over its share (cores)');
+    expect(icons[1].title).toContain('box: / 0 MB free');
+    expect(target.querySelector('[data-testid="host-flag"]')).not.toBeNull();
   });
 
-  it('a reading relayed through peer-load.json is fresh but secondhand, its explanation shown as detail, never as an error', () => {
-    const g = pair(false);
-    const why = "listing the peer's runs timed out after 2s; read peer-load.json instead";
-    g.rows[1] = { ...g.rows[1], measured: { state: 'measured', cores: 8, memMb: 22048, at: NOW - 20_000, secondhand: true, detail: why }, peerNote: why };
-    render(g);
-    const win = target.querySelector<HTMLElement>('[data-row="beagle-ab-win"]')!;
-    expect(win.dataset.measured).toBe('measured');
-    expect(win.querySelector('[data-testid="host-row-measured"]')!.textContent).toBe('8 cores · 21.5 GB (secondhand)');
-    expect(win.querySelector('[data-testid="host-row-secondhand"]')!.textContent).toContain(why);
-    expect(win.querySelector('[data-testid="host-row-peer-note"]')!.textContent).toContain(why);
-    expect(win.querySelector('.error')).toBeNull();
+  it('remembers open or closed per machine and place, and writes it as a UI preference', async () => {
+    render(HostRows, { group: machine(true), now: NOW, place: 'panel' });
+    const toggle = target.querySelector<HTMLButtonElement>('[data-testid="host-toggle"]')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    toggle.click();
+    flushSync();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(hostTreeStore.choice('panel', 'box')).toBe(false);
+    expect(hostTreeStore.choice('dock', 'box')).toBeUndefined();
+    await tick();
+    await new Promise((r) => setTimeout(r, 0));
+    const write = h.sent.filter(([t]) => t === 'ui:pref:set').at(-1)!;
+    expect(write[1]).toEqual({ key: HOST_TREE_PREF_KEY, value: JSON.stringify({ 'panel:box': false }) });
   });
 
-  it('a host alone is a plain row with no connector', () => {
-    render({ id: 'build3', name: 'build3', capCores: 32, imbalanced: false,
-      rows: [{ id: 'build3', name: 'build3', tag: 'linux', state: 'ok', measured: { state: 'measured', cores: 3, memMb: 9000 } }] });
-    expect(target.querySelectorAll('[data-testid="host-row"]')).toHaveLength(1);
-    expect(target.querySelector('[data-testid="host-connector"]')).toBeNull();
+  it('a stored choice wins over the default when it loads', async () => {
+    h.stored = JSON.stringify({ 'panel:box': false });
+    render(HostRows, { group: machine(true), now: NOW, place: 'panel' });
+    await new Promise((r) => setTimeout(r, 0));
+    flushSync();
+    expect(target.querySelector('[data-testid="host-toggle"]')!.getAttribute('aria-expanded')).toBe('false');
   });
 
-  it("attaches a row's containers under it: flagged uncapped use opens the group, each container shows its limit or no limit", () => {
-    render(pair(false));
-    const wsl = target.querySelector<HTMLElement>('[data-row="beagle-ab"]')!;
-    const group = wsl.querySelector<HTMLElement>('[data-testid="host-containers"]')!;
-    // 2.5 uncapped cores of 12 is past the 10% bar: flagged, and open without a click.
+  it('a machine with one target is a single line, no toggle', () => {
+    const only = rows(true).slice(0, 1);
+    render(HostRows, { group: finishGroup({ id: 'lone', name: 'lone', imbalanced: false, total: sumTotal(only), rows: only }), now: NOW, place: 'panel' });
+    expect(target.querySelector('[data-testid="host-toggle"]')).toBeNull();
+    expect(target.querySelectorAll('[data-testid="host-row"]')).toHaveLength(0);
+    expect(target.querySelector('[data-testid="host-total"]')!.textContent).toBe('4.2 cores · 11.9 GB');
+  });
+});
+
+describe('HostDetails', () => {
+  it("shows the supporting containers with their use, limit or no limit, and their total share of the host", () => {
+    render(HostDetails, { group: machine(true), now: NOW, onBack: () => {} });
+    const group = target.querySelector<HTMLElement>('[data-testid="host-containers"]')!;
     expect(group.dataset.flagged).toBe('true');
-    expect(group.querySelector('button')!.getAttribute('aria-expanded')).toBe('true');
-    expect(group.querySelector('button')!.textContent).toContain('2 containers · 2.6 cores · 2.1 GB of 12 · 1 with no limit');
+    expect(group.querySelector('[data-testid="host-containers-share"]')!.textContent)
+      .toBe('Supporting containers (docker): 2 containers use 2.6 cores (22% of 12) · 2.1 GB (4% of 47.0 GB)');
     const items = [...group.querySelectorAll<HTMLElement>('[data-testid="host-container"]')];
     expect(items.map((i) => i.querySelector('.name')!.textContent)).toEqual(['wp-db', 'runfast-images']);
     expect(items[0].dataset.uncapped).toBe('true');
     expect(items[0].textContent).toContain('no limit');
     expect(items[1].textContent).toContain('2 cores · 2.0 GB');
-    // The Windows row has no containers.
-    expect(target.querySelector('[data-row="beagle-ab-win"] [data-testid="host-containers"]')).toBeNull();
-  });
-
-  it('a quiet container group stays collapsed until opened', () => {
-    const g = pair(false);
-    g.rows[0].containers = containerGroup({ runtime: 'podman', measuredAtMs: NOW,
-      items: [{ id: 'c', name: 'tunnel', cpuCores: 0.01, memMb: 40, uncapped: true }] }, 12, 48174);
-    render(g);
-    const head = target.querySelector<HTMLButtonElement>('[data-testid="host-containers"] button')!;
-    expect(head.getAttribute('aria-expanded')).toBe('false');
-    expect(target.querySelector('[data-testid="host-container"]')).toBeNull();
-    head.click();
-    flushSync();
-    expect(head.getAttribute('aria-expanded')).toBe('true');
-    expect(target.querySelectorAll('[data-testid="host-container"]')).toHaveLength(1);
-  });
-
-  it('compact (the dock) keeps both rows and the connector, without the booking detail', () => {
-    render(pair(true), true);
-    expect(target.querySelectorAll('[data-testid="host-row"]')).toHaveLength(2);
-    expect(target.querySelector('[data-testid="host-connector"]')).not.toBeNull();
-    expect(target.querySelector('[data-testid="host-row-booked"]')).toBeNull();
+    expect(target.querySelector('[data-testid="host-details-alert"]')!.textContent).toContain('/ 0 MB free');
   });
 });

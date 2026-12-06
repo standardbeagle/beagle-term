@@ -11,7 +11,8 @@ namespace BeagleTerm.SessionServer.Capabilities;
 /// the busiest processes over the same window, and the containers (<see cref="HostContainerReader"/>).
 /// Linux reads <c>/proc/stat</c> and <c>/proc/meminfo</c> (in a WSL distro those are the VM's, which is what
 /// the distro uses); Windows asks <c>GetSystemTimes</c> and <c>GlobalMemoryStatusEx</c> (the whole machine,
-/// the WSL VM included). Anything it cannot read is null, never zero.
+/// the WSL VM included). Pressure, disk load and drive space come from <see cref="HostLoadSignals"/> over the same
+/// window, and <see cref="HostHealth"/> turns the lot into alerts. Anything it cannot read is null, never zero.
 /// </summary>
 internal sealed class HostResourceMeter
 {
@@ -25,12 +26,18 @@ internal sealed class HostResourceMeter
     internal const int MaxProcesses = 4000;
 
     private readonly HostContainerReader _containers;
+    private readonly HostHealthThresholds _thresholds;
 
-    public HostResourceMeter(HostContainerReader? containers = null) => _containers = containers ?? new HostContainerReader();
+    public HostResourceMeter(HostContainerReader? containers = null, HostHealthThresholds? thresholds = null)
+    {
+        _containers = containers ?? new HostContainerReader();
+        _thresholds = thresholds ?? HostHealthThresholds.FromEnvironment();
+    }
 
     public async Task<HostResourcesResponse> MeasureAsync(bool withContainers, CancellationToken ct)
     {
         var containers = withContainers ? _containers.ReadAsync(ct) : Task.FromResult<HostContainers?>(null);
+        using var signals = HostLoadSignals.Begin();
         var cpu0 = CpuTimes();
         var procs0 = ProcessTimes();
         var sw = Stopwatch.StartNew();
@@ -45,11 +52,14 @@ internal sealed class HostResourceMeter
             : null;
         var (total, used) = Memory();
         var top = TopOf(procs0, procs1, elapsed);
+        var (pressure, disks, volumes) = signals.End(_thresholds);
+        var alerts = HostHealth.Evaluate(cores, busy, total, used, pressure, disks, volumes, _thresholds);
         return new HostResourcesResponse(
             Environment.MachineName.ToLowerInvariant(),
             OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux",
             WslDistro(), cores, total, busy is { } x ? Math.Round(x, 2) : null, used,
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), top, await containers.ConfigureAwait(false));
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), top, await containers.ConfigureAwait(false),
+            pressure, disks, volumes, alerts.Count > 0 ? alerts : null);
     }
 
     /// <summary>The distro's name when this host is a WSL VM; null otherwise.</summary>

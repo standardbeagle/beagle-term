@@ -24,11 +24,13 @@
     onReserve?: (params: FleetReserveParams) => Promise<string | null>;
     /** The host the panel was opened at (a dock line): drawn as the one asked about. */
     focused?: boolean;
-    /** Its surfaces as rows — shares, bookings, measured use, containers (fleet-host-view.ts). */
+    /** The machine as a tree — its total, its work targets with shares and bookings (fleet-host-view.ts). */
     view?: HostGroupView;
+    /** Opens the machine's details screen. */
+    onDetails?: (group: HostGroupView) => void;
   }
 
-  let { group, now, counts, onReserve, focused = false, view }: Props = $props();
+  let { group, now, counts, onReserve, focused = false, view, onDetails }: Props = $props();
 
   const RESOURCES: BarResource[] = ['cores', 'memMb', 'slots'];
   const bars = $derived(RESOURCES.map((r) => hostBar(group, r)).filter((b) => b !== null));
@@ -103,7 +105,7 @@
   </header>
 
   {#if view}
-    <HostRows group={view} {now} />
+    <HostRows group={view} {now} place="panel" {onDetails} />
   {/if}
 
   {#if bars.length > 0}

@@ -42,6 +42,42 @@ export interface HostReading {
   measuredAtMs: number;
   processes: HostProcessUse[];
   containers?: HostContainers | null;
+  /** Linux PSI avg60 (percent of the last minute tasks waited), or Windows' processor queue. */
+  pressure?: HostPressure | null;
+  /** Each physical disk's busy share of the sample window (and its queue, on Windows). */
+  disks?: HostDiskIo[] | null;
+  /** The volumes that matter on this host, with the daemon's verdict on each. */
+  volumes?: HostVolume[] | null;
+  /** What the daemon judged wrong (HostHealth.cs); absent when all is well. */
+  alerts?: HostAlert[] | null;
+}
+
+export interface HostPressure {
+  cpuSome?: number | null;
+  memorySome?: number | null;
+  memoryFull?: number | null;
+  ioSome?: number | null;
+  ioFull?: number | null;
+  processorQueue?: number | null;
+}
+
+export interface HostDiskIo {
+  name: string;
+  busyPercent?: number | null;
+  queue?: number | null;
+}
+
+export interface HostVolume {
+  mount: string;
+  totalMb: number;
+  freeMb: number;
+  level: 'ok' | 'warning' | 'error' | string;
+}
+
+export interface HostAlert {
+  kind: 'cpu' | 'memory' | 'io' | 'disk' | string;
+  level: 'warning' | 'error' | string;
+  reason: string;
 }
 
 export interface HostRowWire {

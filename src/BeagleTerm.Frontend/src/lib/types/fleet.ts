@@ -154,6 +154,17 @@ export interface FleetSplit {
   sides: FleetSide[];
   /** A side uses more than its share. */
   imbalanced: boolean;
+  /** The whole machine's measured use (FleetTotalWire): system-wide, or the sides summed; `partial` names what is missing. */
+  total?: FleetTotal;
+}
+
+export interface FleetTotal {
+  state: 'measured' | 'stale' | 'partial' | 'unknown' | string;
+  cores?: number;
+  memMb?: number;
+  at?: number;
+  source: string;
+  missing?: string[];
 }
 
 export interface FleetOwner {

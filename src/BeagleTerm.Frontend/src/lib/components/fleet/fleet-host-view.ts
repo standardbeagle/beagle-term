@@ -6,9 +6,10 @@
  * tman has none. A machine BeagleTerm is connected to that the inventory does not name keeps its own group.
  */
 import type { FleetMachine, FleetSnapshot, FleetUsageSeries } from '$lib/types/fleet';
-import type { HostGroupView, HostRowView, MeasureView } from '$lib/components/hosts/host-rows';
+import { finishGroup, shareAlerts, sumTotal, type HostGroupView, type HostRowView, type MeasureView } from '$lib/components/hosts/host-rows';
 import { groupHosts, machineCapacity, surfaceBooked, type HostGroup } from '$lib/utils/fleet-view';
 
+/** A work target's tag: its OS, and its surface when it is not the machine itself (a WSL distro, a container). */
 function surfaceTag(m: FleetMachine): string {
   return [m.os, m.surface && m.surface !== 'native' ? m.surface : null].filter(Boolean).join(' · ');
 }
@@ -45,19 +46,27 @@ export function fleetGroupView(group: HostGroup, snapshot: Pick<FleetSnapshot, '
         ? { fraction: side.share, cores: side.shareCap?.cores, memMb: split?.memMb !== undefined ? side.shareCap?.memMb : undefined }
         : undefined,
       over: side?.over && side.over.length > 0 ? side.over : undefined,
+      alerts: shareAlerts(side?.over),
       peerError: side?.peerError ?? undefined,
       peerNote: side?.peerNote ?? undefined
     };
   });
-  return {
+  const t = split?.total;
+  const total: MeasureView = t
+    ? { state: (['measured', 'stale', 'partial', 'unknown'].includes(t.state) ? t.state : 'unknown') as MeasureView['state'],
+        cores: t.cores, memMb: t.memMb, at: t.at, source: t.source, missing: t.missing,
+        reason: t.state === 'unknown' ? t.source : undefined }
+    : sumTotal(rows);
+  return finishGroup({
     id: group.name,
     name: group.name,
     capCores: split?.cores ?? group.cores,
     capMemMb: split?.memMb ?? group.memMb,
     reserve: split?.userReserve ?? (group.userReserve?.cores !== undefined ? { cores: group.userReserve.cores ?? 0, memMb: group.userReserve.memMb ?? 0 } : undefined),
+    total,
     imbalanced: split?.imbalanced ?? false,
     rows
-  };
+  });
 }
 
 const short = (s: string) => s.toLowerCase().split('.')[0];
@@ -72,6 +81,9 @@ function matchRow(core: HostRowView, fleet: HostGroupView, machines: Map<string,
   return fleet.rows.find((r) => short(r.name) === short(core.name));
 }
 
+/** A total that is not the whole machine yet (partial, unknown) gives way to a complete one. */
+const complete = (m: MeasureView) => m.state === 'measured' || m.state === 'stale';
+
 /**
  * The fleet's groups with BeagleTerm's measurement layered in, and BeagleTerm's machines the fleet does not
  * name ahead of them. A core machine joins the fleet group that holds its rows (this computer's group is the
@@ -80,7 +92,7 @@ function matchRow(core: HostRowView, fleet: HostGroupView, machines: Map<string,
  */
 export function mergeHostViews(fleet: HostGroupView[], core: HostGroupView[], snapshot: Pick<FleetSnapshot, 'machines'>): HostGroupView[] {
   const machines = new Map(snapshot.machines.map((m) => [m.name, m]));
-  const out = fleet.map((g) => ({ ...g, rows: g.rows.map((r) => ({ ...r })) }));
+  const out = fleet.map((g) => ({ ...g, rows: g.rows.map((r) => ({ ...r, alerts: [...r.alerts] })) }));
   const alone: HostGroupView[] = [];
   for (const c of core) {
     const target = out.find((g) => c.rows.some((r) => matchRow(r, g, machines)))
@@ -96,12 +108,18 @@ export function mergeHostViews(fleet: HostGroupView[], core: HostGroupView[], sn
         continue;
       }
       hit.containers = r.containers;
+      hit.volumes = r.volumes;
+      hit.disks = r.disks;
+      hit.pressure = r.pressure;
+      hit.alerts = [...r.alerts, ...hit.alerts];
       if (hit.measured.state === 'unknown' && r.measured.state !== 'unknown') hit.measured = { ...r.measured, source: 'measured by BeagleTerm' };
       hit.capCores ??= r.capCores;
       hit.capMemMb ??= r.capMemMb;
     }
+    // This computer's system-wide counters are the machine, where the fleet could only sum part of it.
+    if (!complete(target.total) && complete(c.total)) target.total = { ...c.total, source: `${c.total.source} (measured by BeagleTerm)` };
   }
-  return [...alone, ...out];
+  return [...alone, ...out.map((g) => finishGroup(g))];
 }
 
 /** Every group the panel shows: the snapshot's hosts, merged with what BeagleTerm measured. */

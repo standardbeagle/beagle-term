@@ -58,7 +58,12 @@ function createHostResourcesStore() {
     get reply() { return reply; },
     get error() { return error; },
     start,
-    refresh
+    refresh,
+    /** Tests: forget the last answer. */
+    resetForTests() {
+      reply = null;
+      error = null;
+    }
   };
 }
 

@@ -44,7 +44,46 @@ public sealed record HostResourcesResponse(
     [property: JsonPropertyName("memUsedMb")] long? MemUsedMb,
     [property: JsonPropertyName("measuredAtMs")] long MeasuredAtMs,
     [property: JsonPropertyName("processes")] IReadOnlyList<HostProcessUse> Processes,
-    [property: JsonPropertyName("containers")] HostContainers? Containers);
+    [property: JsonPropertyName("containers")] HostContainers? Containers,
+    [property: JsonPropertyName("pressure")] HostPressure? Pressure = null,
+    [property: JsonPropertyName("disks")] IReadOnlyList<HostDiskIo>? Disks = null,
+    [property: JsonPropertyName("volumes")] IReadOnlyList<HostVolume>? Volumes = null,
+    [property: JsonPropertyName("alerts")] IReadOnlyList<HostAlert>? Alerts = null);
+
+/// <summary>
+/// How starved the host is, as its own kernel says (Linux PSI <c>/proc/pressure/*</c>, the <c>avg60</c> figures, percent
+/// of the last minute some or all tasks waited), or, on Windows, its processor queue length. Null figures were not readable.
+/// </summary>
+public sealed record HostPressure(
+    [property: JsonPropertyName("cpuSome")] double? CpuSome = null,
+    [property: JsonPropertyName("memorySome")] double? MemorySome = null,
+    [property: JsonPropertyName("memoryFull")] double? MemoryFull = null,
+    [property: JsonPropertyName("ioSome")] double? IoSome = null,
+    [property: JsonPropertyName("ioFull")] double? IoFull = null,
+    [property: JsonPropertyName("processorQueue")] double? ProcessorQueue = null);
+
+/// <summary>One physical disk's load over the sample window: percent of the time it was busy, and its queue (Windows).</summary>
+public sealed record HostDiskIo(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("busyPercent")] double? BusyPercent,
+    [property: JsonPropertyName("queue")] double? Queue = null);
+
+/// <summary>A volume that matters (the root/system drive, the ones holding home, caches, temp and work): its size, what is free, and the verdict.</summary>
+public sealed record HostVolume(
+    [property: JsonPropertyName("mount")] string Mount,
+    [property: JsonPropertyName("totalMb")] long TotalMb,
+    [property: JsonPropertyName("freeMb")] long FreeMb,
+    [property: JsonPropertyName("level")] string Level);
+
+/// <summary>
+/// The daemon's verdict on something wrong with the host (HostHealth): <c>kind</c> is <c>cpu</c>, <c>memory</c>, <c>io</c> or
+/// <c>disk</c>; <c>level</c> is <c>warning</c> or <c>error</c>; <c>reason</c> says why in words ("CPU 96% / PSI 57").
+/// Absent when all is well — a window shows nothing for a host with no alerts.
+/// </summary>
+public sealed record HostAlert(
+    [property: JsonPropertyName("kind")] string Kind,
+    [property: JsonPropertyName("level")] string Level,
+    [property: JsonPropertyName("reason")] string Reason);
 
 /// <summary>One of the host's busiest processes: name only (never its command line), busy cores, resident memory.</summary>
 public sealed record HostProcessUse(

@@ -37,7 +37,17 @@ internal sealed record FleetSideWire(
 /// reserve taken off it once, and each side. <see cref="Imbalanced"/>: a side uses more than its share.
 /// </summary>
 internal sealed record FleetSplitWire(
-    double? Cores, long? MemMb, string CapSource, FleetCostWire? UserReserve, List<FleetSideWire> Sides, bool Imbalanced);
+    double? Cores, long? MemMb, string CapSource, FleetCostWire? UserReserve, List<FleetSideWire> Sides, bool Imbalanced,
+    FleetTotalWire? Total = null);
+
+/// <summary>
+/// What the whole physical machine measurably uses. <c>measured</c> (or <c>stale</c>): a system-wide reading —
+/// a Windows side's own counters, which include the WSL VM — else every side's figure, summed (a Windows side
+/// read from its sibling is Windows without the VM, and the WSL side is the VM's inside, so the sum is the
+/// machine). <c>partial</c>: some side is unknown, so this is the sum of what is known and
+/// <see cref="Missing"/> names the rest — a floor, never the machine. <c>unknown</c>: nothing is known.
+/// </summary>
+internal sealed record FleetTotalWire(string State, double? Cores, long? MemMb, long? At, string Source, List<string>? Missing = null);
 
 /// <summary>
 /// Builds a host's <see cref="FleetSplitWire"/> from its surfaces' polls — a pure function.
@@ -110,7 +120,37 @@ internal static class FleetPairs
             sides.Add(new FleetSideWire(s.Name, s.Os, s.Surface, poll.State, shares[i], shareCap, booked, measured,
                 ci, s.CiRunners.Count > 0 ? s.CiRunners.Count : null, over, peerError, peerNote));
         }
-        return new FleetSplitWire(cores, mem, source, userReserve, sides, sides.Any(x => x.Over is not null));
+        return new FleetSplitWire(cores, mem, source, userReserve, sides, sides.Any(x => x.Over is not null), Total(members, sides));
+    }
+
+    /// <summary>The machine's total: a system-wide Windows reading when there is one, else the sides summed (<see cref="FleetTotalWire"/>).</summary>
+    internal static FleetTotalWire Total(IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> members, IReadOnlyList<FleetSideWire> sides)
+    {
+        foreach (var (spec, poll) in members)
+        {
+            if (spec.Os != "windows" || SystemWide(poll) is not { } w) continue;
+            return new FleetTotalWire(poll.State == "stale" ? "stale" : "measured", Math.Round(w.Cores, 2), w.MemMb,
+                w.At.ToUnixTimeMilliseconds(), $"{spec.Name}'s system-wide counters (WSL VM included)");
+        }
+        var known = sides.Where(x => x.Measured.State != "unknown").ToList();
+        var missing = sides.Where(x => x.Measured.State == "unknown").Select(x => x.Machine).ToList();
+        if (known.Count == 0)
+            return new FleetTotalWire("unknown", null, null, null, "no side of it could be measured", missing);
+        var cores = known.All(x => x.Measured.Cores is not null) ? Math.Round(known.Sum(x => x.Measured.Cores!.Value), 2) : (double?)null;
+        var mem = known.All(x => x.Measured.MemMb is not null) ? known.Sum(x => x.Measured.MemMb!.Value) : (long?)null;
+        var at = known.Select(x => x.Measured.At).Where(a => a is not null).DefaultIfEmpty(null).Min();
+        var state = missing.Count > 0 ? "partial" : known.Any(x => x.Measured.State == "stale") ? "stale" : "measured";
+        return new FleetTotalWire(state, cores, mem, at, missing.Count > 0
+            ? $"the sum of {string.Join(", ", known.Select(x => x.Machine))}; {string.Join(", ", missing)} unknown"
+            : $"the sum of {string.Join(", ", known.Select(x => x.Machine))}", missing.Count > 0 ? missing : null);
+    }
+
+    /// <summary>A Windows tman's reading of its whole machine (WSL VM included), when it measures itself.</summary>
+    private static FleetUsageSample? SystemWide(MachinePoll poll)
+    {
+        if (poll.State is not ("ok" or "stale") || poll.Queue is not { } q || poll.PolledAt is not { } at) return null;
+        if (q.Physical?.Measured is { } pm) return new FleetUsageSample(at, pm.Cores, pm.MemMb, null, null, true);
+        return FleetUsageSample.From(at, q) is { Measured: true } own ? own : null;
     }
 
     /// <summary>
