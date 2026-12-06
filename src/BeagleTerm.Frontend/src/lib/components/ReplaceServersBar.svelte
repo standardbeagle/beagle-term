@@ -12,12 +12,20 @@
    */
   import { connectionStore, describeOlderServer } from '$lib/stores/connection.svelte';
   import { replaceChoice } from '$lib/stores/replace-choice.svelte';
+  import { shutdownAlerts } from '$lib/stores/shutdown-alerts.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { headerReplaceModel } from '$lib/utils/server-replacement';
   import { nameList } from '$lib/utils/notification-coalesce';
 
+  // A host whose daemon already holds a replace-when-idle (started before a restart, or from another window) is not
+  // offered again: the shutdown alert shows it, with Replace now and Keep older server.
   const older = $derived(
-    [...connectionStore.olderServers.keys()].map((key) => ({ key, label: hostLabelOf(key) }))
+    [...connectionStore.olderServers.keys()]
+      .filter((key) => {
+        const plan = shutdownAlerts.get(key);
+        return !(plan?.action === 'replace' && plan.untilIdle && plan.state === 'pending');
+      })
+      .map((key) => ({ key, label: hostLabelOf(key) }))
   );
   const items = $derived(
     [...connectionStore.replacements.values()].map((i) => ({ ...i, label: hostLabelOf(i.key) }))

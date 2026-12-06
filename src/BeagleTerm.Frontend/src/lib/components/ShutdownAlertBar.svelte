@@ -72,7 +72,7 @@
           {#each terminalGroups(alert.terminals) as group (group.state)}
             {#each group.terminals as t (t.processId)}
               <li class="terminal {group.state}" data-testid="shutdown-terminal" data-state={t.state}>
-                <span class="name" title={terminalLine(t)}>{t.name}{#if t.cwd}<span class="cwd"> in {t.cwd}</span>{/if}</span>
+                <span class="name" title={terminalLine(t)}>{t.name}{#if t.cwd}<span class="cwd">{` in ${t.cwd}`}</span>{/if}</span>
                 <span class="state">{group.label}</span>
               </li>
             {/each}

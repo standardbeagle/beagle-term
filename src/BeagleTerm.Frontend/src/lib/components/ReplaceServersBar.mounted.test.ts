@@ -33,6 +33,7 @@ vi.mock('$lib/stores/connection.svelte', () => ({
   describeOlderServer: (key: string) => `${key} is running an older session server`
 }));
 vi.mock('$lib/utils/host-name', () => ({ hostLabelOf: (k: string) => k }));
+vi.mock('$lib/stores/shutdown-alerts.svelte', () => ({ shutdownAlerts: { get: () => undefined } }));
 vi.mock('$lib/stores/replace-choice.svelte', () => ({
   replaceChoice: { checking: false, ask: (...a: unknown[]) => h.ask(...a) }
 }));
