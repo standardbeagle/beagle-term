@@ -186,10 +186,10 @@ public sealed class DrainPolicyTests
             Assert.Contains("running ones continue", error.GetProperty("message").GetString());
             Assert.Equal(1, planner.Current()!.Refused);
 
-            // Plumbing and reads go through while draining.
-            Assert.False(Errored(await client.RequestAsync("process.list")));
-            Assert.False(Errored(await client.RequestAsync("pane.list")));
-            Assert.False(Errored(await client.RequestAsync("health")));
+            // Plumbing and reads are never refused for the drain (they may still fail on their own terms: no session here).
+            Assert.NotEqual(DrainPolicy.DrainingCode, ErrorCode(await client.RequestAsync("process.list")));
+            Assert.NotEqual(DrainPolicy.DrainingCode, ErrorCode(await client.RequestAsync("pane.list")));
+            Assert.NotEqual(DrainPolicy.DrainingCode, ErrorCode(await client.RequestAsync("health")));
 
             // The user's one-off override starts it here — only when it names THIS plan.
             Assert.Equal(DrainPolicy.DrainingCode,
@@ -216,7 +216,6 @@ public sealed class DrainPolicyTests
         return JsonRpcProtocol.TryParseRequest(line) ?? throw new InvalidOperationException("unparseable request");
     }
 
-    private static bool Errored(JsonElement doc) => doc.TryGetProperty("error", out _);
 
     private static int? ErrorCode(JsonElement doc)
         => doc.TryGetProperty("error", out var e) && e.TryGetProperty("code", out var c) ? c.GetInt32() : null;
