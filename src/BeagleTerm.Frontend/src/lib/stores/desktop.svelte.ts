@@ -1545,7 +1545,12 @@ function createDesktopStore() {
       const rec = restore.recordedPty(sessionId);
       return restartNeedsChoice(rec?.cwd, recordArgv({ command: commandLine, argv: rec?.argv }));
     },
-    removeBlock: (ownerProcessId, executionId) => exec.removeExecutions(ownerProcessId, (e) => e.id !== executionId)
+    // The lost block lets go of its process WITHOUT a kill: the daemon's restart (or a replace's shutdown) already
+    // ended it, and a process.kill is the user's end, which would forget its resume record and its layout row.
+    removeBlock: (ownerProcessId, executionId) => {
+      runtime.takeLiveSession(executionId);
+      exec.removeExecutions(ownerProcessId, (e) => e.id !== executionId);
+    }
   });
 
   /**
