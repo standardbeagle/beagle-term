@@ -66,6 +66,22 @@ internal sealed class ShutdownRelay
             scope.Error($"{message} needs the sessionId of a session on the host");
             return;
         }
+        // A plan belongs to ONE daemon. An id this backend does not know, or retired with its daemon, must never fall
+        // through to the local route the way an unregistered id does elsewhere: "Replace now" on a stale banner for a
+        // remote host whose daemon had already been replaced reached the LOCAL daemon as an immediate replace — a plan
+        // nobody carries out, shown as "Replacing the session server on <this computer> now" — and a Stop would have
+        // stopped this computer's daemon and every terminal on it.
+        var route = _pipeline.RouteFor(sessionId);
+        if (route.RetiredWithDaemon is not null)
+        {
+            scope.Error("That host's session server was replaced; the plan ended with it", BridgeRefusals.DaemonRestartedCode);
+            return;
+        }
+        if (!route.IsKnown)
+        {
+            scope.Error("Unknown session server; nothing was sent", "unknown-session-manager");
+            return;
+        }
         var reply = await _pipeline.SendAsync(sessionId, rpcMethod, build(payload), scope);
         if (reply.Answered) return;
         if (reply.IsRefused)

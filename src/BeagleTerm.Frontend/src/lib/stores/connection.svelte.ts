@@ -371,6 +371,17 @@ function createConnectionStore() {
     void tryRequest('connection:cancelReplace', { connectionKey });
   }
 
+  /**
+   * The host's drain is over without this page's replace having started (the backend's flow continued, was cancelled or
+   * failed; or the host came back on another daemon — replaced by the installer, `tman stop-daemon`, a crash). A
+   * `waiting` item has nothing left to wait for, so it goes; an item already in flight reports through connection state.
+   */
+  function endWaitingReplace(connectionKey: string): void {
+    if (replacements.get(connectionKey)?.phase !== 'waiting') return;
+    setReplacement(connectionKey, null);
+    flushSync();
+  }
+
   /** What replacing a host's server would stop, from its daemon. Null when it could not be asked. */
   async function previewReplace(connectionKey: string): Promise<{ preview: ReplacePreview | null; error?: string }> {
     const r = await tryRequest<Record<string, unknown>>('connection:replacePreview', { connectionKey }, { timeoutMs: 15_000 });
@@ -568,6 +579,10 @@ function createConnectionStore() {
         if (replacing) setReplacement(key, onOlderServerAgain(replacing, payload.detail));
         flushSync();
       }),
+      // The host answers from a different daemon now: a replace that was waiting on the old one has nothing to wait for.
+      on<{ connectionKey?: string }>('connection:daemonRestarted', (payload) => {
+        if (payload?.connectionKey) endWaitingReplace(payload.connectionKey);
+      }),
       // A waiting replace got the daemon's go-ahead: it is in flight now, with the answer cap.
       on<{ connectionKey?: string }>('connection:replaceStarted', (payload) => {
         const key = payload?.connectionKey;
@@ -664,6 +679,7 @@ function createConnectionStore() {
     replaceOlderServers,
     noteReplaceChosen,
     cancelPendingReplace,
+    endWaitingReplace,
     previewReplace,
     dismissOlderServer,
     dismissReplaceFailure,

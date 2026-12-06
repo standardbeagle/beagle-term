@@ -144,3 +144,127 @@ describe('a window that connects mid-plan', () => {
     expect(shutdownAlerts.alerts).toHaveLength(0);
   });
 });
+
+/**
+ * An alert is one daemon's plan, live: it goes when that plan ends, whichever way it ends. These are the ways it used to
+ * stay on screen after the plan was over (the tablet's four stuck banners).
+ */
+describe('the alert ends with its plan', () => {
+  const fromOld = (over: Record<string, unknown> = {}) => pending({ instanceId: 'd-old', ...over });
+
+  it('a proceeding frame that overtook its pending frame still wins: no choices come back, and it is forgotten', () => {
+    vi.useFakeTimers();
+    emit('sm:shutdown-proceeding', { sessionId: 'sm-wsl', id: 'sd-1', trigger: 'idle' });
+    emit('sm:shutdown-pending', fromOld({ untilIdle: true, working: 0, needsInput: 0, terminals: [] }));
+    expect(shutdownAlerts.get('Ubuntu')!.state).toBe('proceeding');
+    vi.advanceTimersByTime(PROCEEDING_SHOWN_MS + 1);
+    expect(shutdownAlerts.alerts).toHaveLength(0);
+    // A further late frame of the same plan does not bring it back.
+    emit('sm:shutdown-pending', fromOld());
+    expect(shutdownAlerts.alerts).toHaveLength(0);
+  });
+
+  it('a pending frame never takes a proceeding plan back to pending, nor restarts its timer', () => {
+    vi.useFakeTimers();
+    emit('sm:shutdown-pending', fromOld());
+    emit('sm:shutdown-proceeding', { sessionId: 'sm-wsl', id: 'sd-1' });
+    vi.advanceTimersByTime(PROCEEDING_SHOWN_MS - 1000);
+    emit('sm:shutdown-pending', fromOld({ update: true }));
+    expect(shutdownAlerts.get('Ubuntu')!.state).toBe('proceeding');
+    vi.advanceTimersByTime(1001);
+    expect(shutdownAlerts.alerts).toHaveLength(0);
+  });
+
+  it('a cancelled plan is not revived by a late pending frame', () => {
+    emit('sm:shutdown-pending', fromOld());
+    emit('sm:shutdown-cancelled', { sessionId: 'sm-wsl', id: 'sd-1' });
+    emit('sm:shutdown-pending', fromOld({ update: true }));
+    expect(shutdownAlerts.alerts).toHaveLength(0);
+  });
+
+  it('ends when the host connects on another daemon (replaced by the flow, the installer, a restart)', () => {
+    emit('sm:shutdown-pending', fromOld());
+    request.mockReturnValue(new Promise(() => {}));
+    emit('sm:connected', { sessionManagerId: 'sm-wsl-2', connectionKey: 'Ubuntu', daemonInstanceId: 'd-new' });
+    expect(shutdownAlerts.alerts).toHaveLength(0);
+  });
+
+  it('is kept when the host connects again to the SAME daemon (a network blip)', () => {
+    emit('sm:shutdown-pending', fromOld());
+    request.mockReturnValue(new Promise(() => {}));
+    emit('sm:connected', { sessionManagerId: 'sm-wsl-2', connectionKey: 'Ubuntu', daemonInstanceId: 'd-old' });
+    expect(shutdownAlerts.get('Ubuntu')?.id).toBe('sd-1');
+  });
+
+  it('ends when the daemon says it holds no plan — an alert from before the question is stale', async () => {
+    emit('sm:shutdown-pending', pending()); // no instance id on the wire: only the daemon's answer can end it
+    request.mockResolvedValueOnce({ ok: true, value: { pending: false, instanceId: 'd-old' } });
+    emit('sm:connected', { sessionManagerId: 'sm-wsl', connectionKey: 'Ubuntu' });
+    await vi.waitFor(() => expect(shutdownAlerts.alerts).toHaveLength(0));
+  });
+
+  it('keeps a plan that arrived while the question was in flight', async () => {
+    let answer!: (v: unknown) => void;
+    request.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    emit('sm:connected', { sessionManagerId: 'sm-wsl', connectionKey: 'Ubuntu', daemonInstanceId: 'd-old' });
+    emit('sm:shutdown-pending', fromOld());
+    answer({ ok: true, value: { pending: false, instanceId: 'd-old' } });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(shutdownAlerts.get('Ubuntu')?.id).toBe('sd-1');
+  });
+
+  it('shows the new daemon\'s own plan in place of the old one', async () => {
+    emit('sm:shutdown-pending', fromOld());
+    request.mockResolvedValueOnce({ ok: true, value: { plan: pending({ sessionId: undefined, id: 'sd-9' }), instanceId: 'd-new' } });
+    emit('sm:connected', { sessionManagerId: 'sm-wsl-2', connectionKey: 'Ubuntu', daemonInstanceId: 'd-new' });
+    await vi.waitFor(() => expect(shutdownAlerts.get('Ubuntu')?.id).toBe('sd-9'));
+    expect(shutdownAlerts.get('Ubuntu')!.instanceId).toBe('d-new');
+  });
+
+  it('ends on connection:daemonRestarted', () => {
+    emit('sm:shutdown-pending', fromOld());
+    emit('connection:daemonRestarted', { connectionKey: 'Ubuntu', daemonInstanceId: 'd-new', previousDaemonInstanceId: 'd-old' });
+    expect(shutdownAlerts.alerts).toHaveLength(0);
+  });
+
+  it('ends when its manager is retired with the daemon that held the plan, not with another', () => {
+    emit('sm:shutdown-pending', fromOld());
+    emit('sm:retired', { sessionManagerId: 'sm-other', connectionKey: 'Ubuntu', previousDaemonInstanceId: 'd-older' });
+    expect(shutdownAlerts.get('Ubuntu')?.id).toBe('sd-1');
+    emit('sm:retired', { sessionManagerId: 'sm-wsl', connectionKey: 'Ubuntu', previousDaemonInstanceId: 'd-old' });
+    expect(shutdownAlerts.alerts).toHaveLength(0);
+  });
+
+  it('a choice is sent through a live manager on the host, never one retired with its daemon', async () => {
+    request.mockReturnValue(new Promise(() => {}));
+    emit('sm:connected', { sessionManagerId: 'sm-wsl', connectionKey: 'Ubuntu', daemonInstanceId: 'd-new' });
+    emit('sm:connected', { sessionManagerId: 'sm-wsl-2', connectionKey: 'Ubuntu', daemonInstanceId: 'd-new' });
+    emit('sm:shutdown-pending', pending({ instanceId: 'd-new' }));
+    // The alert's own manager goes (its daemon instance was not the plan's: the alert stays).
+    emit('sm:retired', { sessionManagerId: 'sm-wsl', connectionKey: 'Ubuntu', previousDaemonInstanceId: 'd-gone' });
+    request.mockReset();
+    request.mockResolvedValue({ ok: true, value: {} });
+    await shutdownAlerts.choose('Ubuntu', 'now');
+    expect(request).toHaveBeenCalledWith('shutdown:announce', expect.objectContaining({ sessionId: 'sm-wsl-2' }));
+  });
+
+  it('with no live manager left on the host, a choice sends nothing and the alert goes', async () => {
+    emit('sm:shutdown-pending', pending({ instanceId: 'd-new' }));
+    emit('sm:retired', { sessionManagerId: 'sm-wsl', connectionKey: 'Ubuntu', previousDaemonInstanceId: 'd-gone' });
+    request.mockClear();
+    await shutdownAlerts.choose('Ubuntu', 'now');
+    expect(request).not.toHaveBeenCalled();
+    expect(shutdownAlerts.alerts).toHaveLength(0);
+  });
+
+  it('ends when the window lets go of the last manager on the host (the host was removed)', () => {
+    request.mockReturnValue(new Promise(() => {}));
+    emit('sm:connected', { sessionManagerId: 'sm-wsl', connectionKey: 'Ubuntu', daemonInstanceId: 'd-old' });
+    emit('sm:connected', { sessionManagerId: 'sm-wsl-2', connectionKey: 'Ubuntu', daemonInstanceId: 'd-old' });
+    emit('sm:shutdown-pending', fromOld());
+    emit('sm:disconnected', { sessionManagerId: 'sm-wsl' });
+    expect(shutdownAlerts.get('Ubuntu')?.id).toBe('sd-1');
+    emit('sm:disconnected', { sessionManagerId: 'sm-wsl-2' });
+    expect(shutdownAlerts.alerts).toHaveLength(0);
+  });
+});

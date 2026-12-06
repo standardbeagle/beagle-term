@@ -40,6 +40,11 @@ export interface ShutdownPlan {
   /** How many terminals are still working. */
   working: number;
   terminals: ShutdownTerminal[];
+  /**
+   * The daemon process that holds the plan (`SessionServer.InstanceId`), or null from a daemon that did not say. A plan
+   * lives in that process's memory only: once another instance answers for the host, the plan is gone with it.
+   */
+  instanceId: string | null;
 }
 
 const STATES: readonly ShutdownTerminalState[] = ['working', 'needs-input', 'idle', 'unknown'];
@@ -88,7 +93,8 @@ export function parseShutdownPlan(raw: unknown, now: number): ShutdownPlan | nul
     needsInput: typeof r.needsInput === 'number' ? r.needsInput : terminals.filter((t) => t.state === 'needs-input').length,
     deadlineAt: now + remaining,
     working: typeof r.working === 'number' ? r.working : terminals.filter((t) => t.state === 'working').length,
-    terminals
+    terminals,
+    instanceId: typeof r.instanceId === 'string' && r.instanceId !== '' ? r.instanceId : null
   };
 }
 
@@ -166,20 +172,49 @@ export function busyPhrase(working: number, needsInput: number): string | null {
   return parts.length ? parts.join(', ') : null;
 }
 
+/**
+ * Which part of a plan the alert is in, and so which controls it offers — the words and the buttons are decided from this
+ * one value, never separately:
+ *
+ * - `choose`: the daemon is waiting (a deadline, or until-idle with something still busy) — Now / When idle / Cancel;
+ * - `going`: the wait is over — the daemon is proceeding, or an until-idle plan has nothing left to wait for and proceeds
+ *   on its next tick. Progress only: offering "Replace now" or "Keep older server" here is offering a choice that has
+ *   already been made, which is what read as "will be replaced now" beside three buttons.
+ */
+export type AlertPhase = 'choose' | 'going';
+
+export function alertPhase(plan: Pick<ShutdownPlan, 'state' | 'untilIdle' | 'working' | 'needsInput'>): AlertPhase {
+  if (plan.state === 'proceeding') return 'going';
+  if (plan.untilIdle && plan.working === 0 && plan.needsInput === 0) return 'going';
+  return 'choose';
+}
+
+/** The daemon's default reason for a replace: the summary already says it, so the alert does not repeat it. */
+export const REPLACE_REASON = 'replaced by a newer build';
+
+/** The reason to show beside the summary, or null when there is none worth showing. */
+export function shownReason(plan: Pick<ShutdownPlan, 'action' | 'reason'>): string | null {
+  const reason = plan.reason.trim();
+  if (!reason) return null;
+  if (plan.action === 'replace' && reason.toLowerCase() === REPLACE_REASON) return null;
+  return reason;
+}
+
 /** The one line the alert leads with. */
 export function alertSummary(plan: ShutdownPlan, hostLabel: string, now: number): string {
   const what = plan.action === 'replace' ? 'be replaced' : 'stop';
-  if (plan.state === 'proceeding') {
-    return plan.action === 'replace' ? `Replacing the session server on ${hostLabel} now` : `The session server on ${hostLabel} is stopping now`;
+  if (alertPhase(plan) === 'going') {
+    const idle = plan.state === 'pending' ? ' - every terminal is idle' : '';
+    return plan.action === 'replace'
+      ? `Replacing the session server on ${hostLabel} now${idle}`
+      : `The session server on ${hostLabel} is stopping now${idle}`;
   }
   if (plan.untilIdle) {
-    const busy = busyPhrase(plan.working, plan.needsInput);
+    const busy = busyPhrase(plan.working, plan.needsInput) ?? 'its terminals';
     // A replace that waits for idle is the Drain phase: it says so, and what draining means for the user's terminals.
     const drain = plan.action === 'replace' ? 'Drain: ' : '';
     const rule = plan.action === 'replace' ? '. New terminals wait; running ones continue' : '';
-    return busy
-      ? `${drain}the session server on ${hostLabel} will ${what} when its terminals are idle - waiting on ${busy}${rule}`
-      : `${drain}the session server on ${hostLabel} will ${what} now - every terminal is idle`;
+    return `${drain}the session server on ${hostLabel} will ${what} when its terminals are idle - waiting on ${busy}${rule}`;
   }
   const wait = plan.whenIdle ? 'when every terminal is idle, or in ' : 'in ';
   const left = formatCountdown(remainingSeconds(plan, now));

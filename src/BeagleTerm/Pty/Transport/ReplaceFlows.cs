@@ -165,11 +165,16 @@ public sealed class ReplaceFlows
         public DateTimeOffset StartedAt;
         public DateTimeOffset PhaseAt;
         public string? Detail;
+
+        /// <summary>The daemon instance the flow began on, when it was known: a different one answering means it is gone.</summary>
+        public string? Instance;
     }
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Flow> _flows = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, HeldWork> _held = new(StringComparer.Ordinal);
+    // The daemon instance last seen answering for each host (DaemonSeen). Hosts, so it stays small.
+    private readonly Dictionary<string, string> _instances = new(StringComparer.Ordinal);
     private readonly TimeProvider _time;
     private long _seq;
 
@@ -189,7 +194,7 @@ public sealed class ReplaceFlows
             var now = _time.GetUtcNow();
             if (!_flows.TryGetValue(key, out var flow) || flow.Phase != ReplaceFlowPhase.Drain)
             {
-                flow = new Flow { Key = key, Phase = ReplaceFlowPhase.Drain, StartedAt = now, PhaseAt = now };
+                flow = new Flow { Key = key, Phase = ReplaceFlowPhase.Drain, StartedAt = now, PhaseAt = now, Instance = InstanceOf(key) };
                 _flows[key] = flow;
             }
             else if (flow.PlanId == (planId ?? flow.PlanId) && flow.Working == working && flow.NeedsInput == needsInput && flow.Legacy == legacy)
@@ -215,6 +220,31 @@ public sealed class ReplaceFlows
         Move(key, ReplaceFlowPhase.Continue, null, HoldOutcome.Continue, createIfMissing: false);
     }
 
+    /// <summary>
+    /// The daemon now answering for <paramref name="key"/> (<c>sm.connect</c>, a reconnect's <c>health</c>). A flow still
+    /// draining or replacing whose daemon is no longer the one it began on is over, however the old daemon went: replaced by
+    /// this flow, by the installer, by <c>tman stop-daemon</c>, or by a crash and a restart. Its plan died with that
+    /// daemon (plans are never persisted), so the flow continues — what it held starts on the daemon that is up now, which
+    /// is not draining. Without this a flow whose replace happened outside it stayed in Drain for as long as the backend
+    /// lived, and the window said the host "will be replaced once its terminals are idle" about a host already replaced.
+    /// Unknown on either side proves nothing: a flow that began before any daemon was seen takes this one as its own.
+    /// </summary>
+    public void DaemonSeen(string key, string? instanceId)
+    {
+        if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(instanceId)) return;
+        lock (_gate)
+        {
+            _instances.TryGetValue(key, out var before);
+            _instances[key] = instanceId;
+            if (!_flows.TryGetValue(key, out var flow) || Ended(flow.Phase)) return;
+            flow.Instance ??= before ?? instanceId;
+            if (string.Equals(flow.Instance, instanceId, StringComparison.Ordinal)) return;
+        }
+        Move(key, ReplaceFlowPhase.Continue, null, HoldOutcome.Continue, createIfMissing: false);
+    }
+
+    private string? InstanceOf(string key) => _instances.TryGetValue(key, out var i) ? i : null;
+
     /// <summary>The replace was taken back: held work starts on the old daemon, which no longer drains.</summary>
     public void Cancel(string key) => Move(key, ReplaceFlowPhase.Cancelled, null, HoldOutcome.Retry, createIfMissing: false);
 
@@ -230,7 +260,7 @@ public sealed class ReplaceFlows
             if (!_flows.TryGetValue(key, out var flow))
             {
                 if (!createIfMissing) { ReleaseAll(key, release); return; }
-                flow = new Flow { Key = key, StartedAt = now };
+                flow = new Flow { Key = key, StartedAt = now, Instance = InstanceOf(key) };
                 _flows[key] = flow;
             }
             if (flow.Phase == phase && detail is null) { ReleaseAll(key, release); return; }
@@ -278,7 +308,7 @@ public sealed class ReplaceFlows
             if (!_flows.TryGetValue(key, out var flow) || flow.Phase != ReplaceFlowPhase.Drain)
             {
                 var now = _time.GetUtcNow();
-                _flows[key] = new Flow { Key = key, PlanId = planId, Phase = ReplaceFlowPhase.Drain, StartedAt = now, PhaseAt = now };
+                _flows[key] = new Flow { Key = key, PlanId = planId, Phase = ReplaceFlowPhase.Drain, StartedAt = now, PhaseAt = now, Instance = InstanceOf(key) };
             }
             else flow.PlanId ??= planId;
         }

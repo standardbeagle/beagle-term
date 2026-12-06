@@ -17,18 +17,21 @@
   import { headerReplaceModel } from '$lib/utils/server-replacement';
   import { nameList } from '$lib/utils/notification-coalesce';
 
-  // A host whose daemon already holds a replace-when-idle (started before a restart, or from another window) is not
-  // offered again: the shutdown alert shows it, with Replace now and Keep older server.
+  // One owner per host. While the host's DAEMON holds a replace plan, the shutdown alert is that host's banner — it is
+  // the daemon's live state, with the choices that apply to it — and this bar says nothing about the host: neither an
+  // offer nor its waiting/progress line. Both used to render, so a host draining for a replace read as two banners that
+  // could disagree, and one of them outlived the plan. Once the plan ends the alert goes and this bar speaks for the host
+  // again (a host still on the older build). A failed replace is always shown: it has its own Retry.
+  const ownedByAlert = (key: string) => shutdownAlerts.get(key)?.action === 'replace';
   const older = $derived(
     [...connectionStore.olderServers.keys()]
-      .filter((key) => {
-        const plan = shutdownAlerts.get(key);
-        return !(plan?.action === 'replace' && plan.untilIdle && plan.state === 'pending');
-      })
+      .filter((key) => !ownedByAlert(key))
       .map((key) => ({ key, label: hostLabelOf(key) }))
   );
   const items = $derived(
-    [...connectionStore.replacements.values()].map((i) => ({ ...i, label: hostLabelOf(i.key) }))
+    [...connectionStore.replacements.values()]
+      .filter((i) => i.phase === 'failed' || !ownedByAlert(i.key))
+      .map((i) => ({ ...i, label: hostLabelOf(i.key) }))
   );
   const model = $derived(headerReplaceModel(older, items));
 

@@ -122,4 +122,25 @@ describe('ShutdownAlertBar', () => {
     h.alerts = [alert(), alert({ hostKey: 'other', id: 'sd-9' })];
     expect(render().querySelectorAll('[data-testid="shutdown-alert"]')).toHaveLength(2);
   });
+
+  it('an until-idle replace with nothing left to wait for shows progress, not the choices', () => {
+    h.alerts = [alert({ untilIdle: true, working: 0, needsInput: 0, reason: 'replaced by a newer build', terminals: [] })];
+    const el = render();
+    const bar = el.querySelector('[data-testid="shutdown-alert"]')!;
+    expect(bar.getAttribute('data-phase')).toBe('going');
+    expect(el.querySelector('[data-testid="shutdown-summary"]')!.textContent).toBe('Replacing the session server on devbox now - every terminal is idle');
+    expect(el.querySelector('[data-testid="shutdown-now"]')).toBeNull();
+    expect(el.querySelector('[data-testid="shutdown-idle"]')).toBeNull();
+    expect(el.querySelector('[data-testid="shutdown-cancel"]')).toBeNull();
+    // "replaced by a newer build" beside "Replacing … now" said the same thing twice, and read as already done.
+    expect(el.querySelector('.reason')).toBeNull();
+  });
+
+  it('a draining replace offers its three choices', () => {
+    h.alerts = [alert({ untilIdle: true, working: 2, needsInput: 0 })];
+    const el = render();
+    expect(el.querySelector('[data-testid="shutdown-alert"]')!.getAttribute('data-phase')).toBe('choose');
+    expect(el.querySelector('[data-testid="shutdown-now"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="shutdown-cancel"]')!.textContent).toBe('Keep older server');
+  });
 });

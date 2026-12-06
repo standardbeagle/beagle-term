@@ -308,6 +308,25 @@ describe('connectionStore', () => {
       expect(connectionStore.getOlderServer('w')).toBeDefined();
     });
 
+    it('a waiting replace ends when the host answers from another daemon (installer, stop-daemon, a crash)', () => {
+      emit('connection:olderServerAttached', { connectionKey: 'i', reason: 'unanswered' });
+      connectionStore.replaceOlderServer('i', 'idle');
+      expect(connectionStore.replacements.get('i')?.phase).toBe('waiting');
+      emit('connection:daemonRestarted', { connectionKey: 'i', daemonInstanceId: 'd2', previousDaemonInstanceId: 'd1' });
+      expect(connectionStore.replacements.has('i')).toBe(false);
+    });
+
+    it('endWaitingReplace ends only a waiting replace: one in flight reports through connection state', () => {
+      connectionStore.noteReplaceChosen('x', 'idle');
+      connectionStore.noteReplaceChosen('y', 'now');
+      connectionStore.endWaitingReplace('x');
+      connectionStore.endWaitingReplace('y');
+      expect(connectionStore.replacements.has('x')).toBe(false);
+      expect(connectionStore.replacements.get('y')?.phase).toBe('sent');
+      emit('connection:stateChanged', { connectionKey: 'y', state: 'failed', error: 'gone' });
+      connectionStore.dismissReplaceFailure('y');
+    });
+
     it('ignores a notice with no connection key', () => {
       emit('connection:olderServerAttached', { reason: 'unanswered' });
       expect(connectionStore.getOlderServer('')).toBeUndefined();

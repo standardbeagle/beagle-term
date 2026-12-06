@@ -15,6 +15,9 @@ internal sealed class DaemonShutdownHost(
     Func<IReadOnlyCollection<ServerClient>> clients,
     Func<string, Task> finalStop) : IShutdownHost
 {
+    // The plan's notices in the order the planner raised them (pending before proceeding): see OrderedNotifier.
+    private readonly OrderedNotifier _notices = new();
+
     public IReadOnlyList<ShutdownTerminal> Terminals()
     {
         var now = DateTime.UtcNow;
@@ -63,8 +66,9 @@ internal sealed class DaemonShutdownHost(
     public void NotifyClients(string method, object payload)
     {
         var line = JsonRpcProtocol.SerializeNotification(method, payload);
-        // Bounded and unawaited: one wedged client must neither delay the others nor the plan.
-        _ = SessionServer.NotifyAllBoundedAsync(clients(), line, SessionServer.ShutdownNotifyBound);
+        // Bounded and unawaited: one wedged client must neither delay the others nor the plan. Ordered: a notice is
+        // written only after the one before it, or "proceeding" can reach a window ahead of "pending".
+        _ = _notices.Enqueue(() => SessionServer.NotifyAllBoundedAsync(clients(), line, SessionServer.ShutdownNotifyBound));
     }
 
     public Task FinalStopAsync(string reason, CancellationToken ct) => finalStop(reason);

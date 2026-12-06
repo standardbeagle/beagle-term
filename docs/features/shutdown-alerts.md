@@ -55,6 +55,17 @@ would read it as a 30 s replace): the preview and the when-idle wait are taken f
 Replace now — stops N terminals / Drain, then replace / Keep older server (Cancel for a stop)
 (`shutdown:announce`, `shutdown:cancel`, `shutdown:status` to the backend). It raises no per-terminal attention.
 
+**An alert is one daemon's plan, live, and goes when the plan ends — whichever way.** Plans live only in their daemon's
+memory (nothing persists them), so a different daemon answering for the host proves the plan is over:
+`connection:daemonRestarted`, `sm:retired`, an `sm:connected` stamped with another `daemonInstanceId` than the plan's
+`instanceId`, and the daemon's own `shutdown:status` asked on every connect — "no plan" ends an alert held before the
+question. Frames apply monotonically per plan id: proceeding never goes back to pending, an ended plan is never revived
+by a late frame (the daemon also sends a plan's notices in order now: `OrderedNotifier`). Phase and buttons come from one
+value (`alertPhase`): `choose` offers the three choices; `going` — proceeding, or an until-idle plan with nothing left to
+wait for — shows progress only. A choice is sent through a live manager on the host; the backend refuses one addressed
+by a retired or unknown manager instead of falling through to the local daemon (`ShutdownRelay`). While a host's daemon
+holds a replace plan, this alert is its only banner: `ReplaceServersBar` says nothing about that host until it ends.
+
 ## Drain, replace, continue
 
 An `untilIdle` replace is one flow in three phases, with the plan id carried through all of them.
@@ -86,7 +97,10 @@ An `untilIdle` replace is one flow in three phases, with the plan id carried thr
 **Where held work lives: the GUI backend** (`ReplaceFlows.Default`, process-wide beside the connection managers). Not
 the page, which a reload ends; not the old daemon, which is the thing being replaced. Bounds: 32 per host, 128 in all,
 4 h each (`drain-full` / `drain-expired` refusals), retried every 15 s while draining. A cancelled replace releases each
-hold to start on the old daemon. A daemon older than the drain is held on the plan the GUI scheduled (`legacy`). A GUI
+hold to start on the old daemon. A flow still draining or replacing when a DIFFERENT daemon instance answers for its host
+(`ReplaceFlows.DaemonSeen`, fed by every place that learns the instance through `DaemonInstanceLedger`) continues: its
+plan died with the old daemon however that went (this flow, the installer, `tman stop-daemon`, a crash), and the page's
+"will be replaced once its terminals are idle" ends with the flow. A daemon older than the drain is held on the plan the GUI scheduled (`legacy`). A GUI
 process restart loses held requests (their pages are gone too); the daemon's plan survives it and the wait resumes.
 
 Wire to the window: `connection:replaceFlow` (a host's phase and counts), `process:drainHeld` / `process:drainReleased`

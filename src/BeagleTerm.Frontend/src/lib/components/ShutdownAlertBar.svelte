@@ -6,10 +6,14 @@
    * warned every terminal on the host and decides when it proceeds; this shows its deadline as a countdown, which
    * terminals are still working, and the user's three choices: Replace (Stop) now, Replace (Stop) when all idle,
    * Cancel. See `shutdown-alerts.svelte.ts`.
+   *
+   * The words and the buttons come from one value, the plan's phase (`alertPhase`): the choices while the daemon waits,
+   * progress and nothing to press once the wait is over — including an until-idle replace with nothing left to wait for,
+   * which proceeds on the daemon's next tick.
    */
   import { shutdownAlerts } from '$lib/stores/shutdown-alerts.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { alertSummary, labelsFor, terminalGroups, terminalLine } from '$lib/utils/shutdown-alert';
+  import { alertPhase, alertSummary, labelsFor, shownReason, terminalGroups, terminalLine } from '$lib/utils/shutdown-alert';
 
   // The countdown redraws once a second while anything is pending; nothing ticks otherwise.
   let now = $state(Date.now());
@@ -25,16 +29,19 @@
 {#each alerts as alert (alert.hostKey)}
   {@const labels = labelsFor(alert.action, alert.terminals.length)}
   {@const host = hostLabelOf(alert.hostKey)}
+  {@const phase = alertPhase(alert)}
+  {@const reason = shownReason(alert)}
   <div
     class="shutdown-bar"
     role="alert"
     data-testid="shutdown-alert"
     data-host={alert.hostKey}
     data-state={alert.state}
+    data-phase={phase}
   >
     <span class="icon" aria-hidden="true">!</span>
     <span class="summary" data-testid="shutdown-summary">{alertSummary(alert, host, now)}</span>
-    {#if alert.state === 'pending'}
+    {#if phase === 'choose'}
       <button
         type="button"
         class="primary"
@@ -62,8 +69,8 @@
     {#if alert.error}
       <span class="error" role="status" data-testid="shutdown-error">{alert.error}</span>
     {/if}
-    {#if alert.reason}
-      <span class="reason" title="Why">{alert.reason}</span>
+    {#if reason}
+      <span class="reason" title="Why">{reason}</span>
     {/if}
     {#if alert.terminals.length > 0}
       <details class="terminals" open={alert.working > 0}>
@@ -96,7 +103,7 @@
     font-size: var(--fs-meta, 0.85em);
   }
 
-  .shutdown-bar[data-state='proceeding'] {
+  .shutdown-bar[data-phase='going'] {
     background: color-mix(in srgb, var(--intent-error) 12%, var(--surface-raised));
   }
 
