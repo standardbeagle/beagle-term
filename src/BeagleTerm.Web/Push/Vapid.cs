@@ -151,7 +151,9 @@ internal static class VapidKeyStore
             gcm.Decrypt(sealedBytes.AsSpan(0, 12), sealedBytes.AsSpan(28), sealedBytes.AsSpan(12, 16), raw, AssociatedData);
             return VapidKey.FromRaw(raw);
         }
-        catch (CryptographicException)
+        // Windows CNG refuses a point that is not on the curve with PlatformNotSupportedException ("curve
+        // or its parameters are not valid"), not CryptographicException; both mean "not a key".
+        catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException)
         {
             return null;
         }

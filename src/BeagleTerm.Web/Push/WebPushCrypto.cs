@@ -106,7 +106,9 @@ internal static class WebPushCrypto
                 Q = new ECPoint { X = point[1..33], Y = point[33..] },
             });
         }
-        catch (CryptographicException)
+        // Windows CNG refuses a point that is not on the curve with PlatformNotSupportedException ("curve
+        // or its parameters are not valid"), not CryptographicException; both mean "not a key".
+        catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException)
         {
             return null;
         }

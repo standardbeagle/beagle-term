@@ -67,7 +67,9 @@ internal sealed class CoseKey
                 return new CoseKey(Rs256, cose, null, p);
             }
         }
-        catch (CryptographicException)
+        // Windows CNG refuses a point that is not on the curve with PlatformNotSupportedException ("curve
+        // or its parameters are not valid"), not CryptographicException; both mean "not a key".
+        catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException)
         {
             return null;
         }
@@ -93,7 +95,9 @@ internal sealed class CoseKey
                 return rsa.VerifyData(data, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             }
         }
-        catch (CryptographicException)
+        // Windows CNG refuses a point that is not on the curve with PlatformNotSupportedException ("curve
+        // or its parameters are not valid"), not CryptographicException; both mean "not a key".
+        catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException)
         {
         }
         return false;
