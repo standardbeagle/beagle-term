@@ -111,7 +111,7 @@ describe('the three choices', () => {
   it('Replace when all idle asks the daemon to wait for every terminal', async () => {
     emit('sm:shutdown-pending', pending());
     await shutdownAlerts.choose('Ubuntu', 'idle');
-    expect(request).toHaveBeenCalledWith('shutdown:announce', expect.objectContaining({ whenIdle: true }));
+    expect(request).toHaveBeenCalledWith('shutdown:announce', expect.objectContaining({ untilIdle: true }));
     expect(request.mock.calls[0][1]).not.toHaveProperty('immediately');
   });
 

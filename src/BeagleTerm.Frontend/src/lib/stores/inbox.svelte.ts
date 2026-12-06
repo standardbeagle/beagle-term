@@ -15,6 +15,7 @@ import { connectionStore } from './connection.svelte';
 import { interruptions } from './interruptions.svelte';
 import { authPromptStore } from './auth-prompts.svelte';
 import { serverReplacePromptStore } from './server-replace-prompt.svelte';
+import { shutdownAlerts } from './shutdown-alerts.svelte';
 import { railClock, railGraph } from './rail.svelte';
 import { turnOutcomes } from './turn-outcomes.svelte';
 import { processActivity } from './process-activity.svelte';
@@ -30,10 +31,27 @@ import {
   type InboxEntry,
   type InboxHost,
   type InboxLists,
+  type InboxPendingReplace,
   type InboxReview,
   type InboxSources,
   type InboxUnowned
 } from '$lib/utils/inbox-items';
+
+/**
+ * Replaces waiting for their host's terminals to go idle: the daemon's until-idle replace plans (which survive a reload
+ * and are seen from every window), and the ones this page started that the daemon has not reported yet.
+ */
+export function pendingReplaces(): InboxPendingReplace[] {
+  const out = new Map<string, InboxPendingReplace>();
+  for (const a of shutdownAlerts.alerts) {
+    if (a.action !== 'replace' || !a.untilIdle || a.state !== 'pending') continue;
+    out.set(a.hostKey, { hostKey: a.hostKey, working: a.working, needsInput: a.needsInput });
+  }
+  for (const i of connectionStore.replacements.values()) {
+    if (i.phase === 'waiting' && !out.has(i.key)) out.set(i.key, { hostKey: i.key, working: null, needsInput: null });
+  }
+  return [...out.values()];
+}
 
 /** The app's stores, as the Inbox reads them. */
 export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSources {
@@ -77,6 +95,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
     hosts,
     unowned,
     daemonStops,
+    pendingReplaces: pendingReplaces(),
     outcomes: turnOutcomes.all.flatMap((o) => {
       const where = desktopStore.locateDaemonProcess(o.daemonProcessId);
       if (!where) return [];

@@ -74,6 +74,18 @@ public enum ServerReplacementAnswer
     /// offers to replace it later.
     /// </summary>
     Unanswered = 2,
+
+    /// <summary>
+    /// "Replace when idle": keep the running server for now — attach to it — and have its daemon replace it once no
+    /// terminal on it is working or waiting for input. Never cuts work short.
+    /// </summary>
+    ReplaceWhenIdle = 3,
+
+    /// <summary>
+    /// "Replace now": attach first, then the daemon warns every terminal, lists them in the window with a countdown the
+    /// user can still cancel, and proceeds after its grace. A connect never ends a serving daemon's work unannounced.
+    /// </summary>
+    ReplaceAfterWarning = 4,
 }
 
 /// <summary>

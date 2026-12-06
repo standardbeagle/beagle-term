@@ -5,11 +5,13 @@
    * After an upgrade every connected host is found running the previous build. That is one
    * question for the user, so it is asked once, above every desktop — not as a banner on whichever
    * tab happens to be open, which hid it on every other desktop and asked it once per host. The
-   * button is the same act as the Inbox's Replace all (`connectionStore.replaceOlderServers`, the
-   * one owner); while it runs it shows progress, it disappears when nothing is left, and a host
-   * whose replace failed stays listed with its own Retry.
+   * button is the same act as the Inbox's Replace all (`replaceChoice.ask`, the one owner: it shows
+   * what each host would stop and asks when); while it runs it shows progress, a host waiting for
+   * its terminals to go idle is listed with Keep older server, it disappears when nothing is left,
+   * and a host whose replace failed stays listed with its own Retry.
    */
   import { connectionStore, describeOlderServer } from '$lib/stores/connection.svelte';
+  import { replaceChoice } from '$lib/stores/replace-choice.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { headerReplaceModel } from '$lib/utils/server-replacement';
   import { nameList } from '$lib/utils/notification-coalesce';
@@ -33,6 +35,12 @@
         ? `${model.offer[0].label} is running an older session server`
         : `${n} hosts are running an older session server`;
     }
+    if (model.failed.length === 0) {
+      const w = model.waiting;
+      return w.length === 1
+        ? `${w[0].label} will be replaced once its terminals are idle`
+        : `${nameList(w.map((x) => x.label))} will be replaced once their terminals are idle`;
+    }
     const f = model.failed.length;
     return f === 1
       ? `Replacing the server on ${model.failed[0].label} failed`
@@ -41,7 +49,11 @@
 
   function runPrimary() {
     if (!model || model.primary.kind === 'progress') return;
-    connectionStore.replaceOlderServers(model.primary.keys);
+    if (model.primary.kind === 'keep') {
+      for (const k of model.primary.keys) connectionStore.cancelPendingReplace(k);
+      return;
+    }
+    void replaceChoice.ask(model.primary.keys);
   }
 
   function keepAll() {
@@ -63,8 +75,8 @@
       type="button"
       class="primary"
       data-testid="replace-servers-primary"
-      disabled={model.primary.kind === 'progress'}
-      aria-busy={model.primary.kind === 'progress'}
+      disabled={model.primary.kind === 'progress' || replaceChoice.checking}
+      aria-busy={model.primary.kind === 'progress' || replaceChoice.checking}
       title={model.primary.title}
       aria-label="{model.primary.label}. {model.primary.title}"
       onclick={runPrimary}
@@ -86,7 +98,7 @@
             <button
               type="button"
               title="Try replacing the session server on {f.label} again"
-              onclick={() => connectionStore.replaceOlderServers([f.key])}
+              onclick={() => void replaceChoice.ask([f.key])}
             >Retry</button>
             <button
               type="button"
@@ -103,9 +115,19 @@
               <button
                 type="button"
                 title="Replace the session server on {h.label} only"
-                onclick={() => connectionStore.replaceOlderServers([h.key])}
-              >Replace</button>
+                onclick={() => void replaceChoice.ask([h.key])}
+              >Replace…</button>
             {/if}
+          </li>
+        {/each}
+        {#each model.waiting as w (w.key)}
+          <li class="host" data-testid="replace-servers-waiting">
+            <span class="text"><strong>{w.label}</strong>: replaces once its terminals are idle</span>
+            <button
+              type="button"
+              title="Cancel the replace and keep the older server on {w.label}, with everything running on it"
+              onclick={() => connectionStore.cancelPendingReplace(w.key)}
+            >Keep older server</button>
           </li>
         {/each}
         {#each items.filter((i) => i.phase === 'sent' || i.phase === 'running') as i (i.key)}

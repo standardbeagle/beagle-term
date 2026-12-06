@@ -8,6 +8,7 @@
  * leads.
  */
 import { connectionStore } from '$lib/stores/connection.svelte';
+import { replaceChoice } from '$lib/stores/replace-choice.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
 import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
@@ -86,11 +87,15 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       return;
     }
     case 'replace-now':
-      connectionStore.replaceOlderServer(act.hostKey);
+      // Never straight to a replace: the choice says what would stop, and offers when-idle first.
+      void replaceChoice.ask([act.hostKey]);
       return;
     case 'replace-all':
-      connectionStore.replaceOlderServers(act.hostKeys);
-      ctx.say?.(`Replacing the server on ${act.hostKeys.length} hosts.`);
+      void replaceChoice.ask(act.hostKeys);
+      return;
+    case 'keep-older':
+      connectionStore.cancelPendingReplace(act.hostKey);
+      ctx.say?.(`Kept the older server on ${hostLabelOf(act.hostKey)}.`);
       return;
     case 'retry': {
       const i = interruptions.interruptions.find((x) => x.id === act.interruptionId);

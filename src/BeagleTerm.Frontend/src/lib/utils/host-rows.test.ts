@@ -8,6 +8,7 @@ vi.mock('$lib/stores/connection.svelte', () => ({
 vi.mock('$lib/stores/desktop.svelte', () => ({ desktopStore: { desktops: [] } }));
 vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { sessionManagers: new Map() } }));
 vi.mock('$lib/stores/host-desktops.svelte', () => ({ hostDesktopsStore: { listings: {} } }));
+vi.mock('$lib/stores/shutdown-alerts.svelte', () => ({ shutdownAlerts: { get: () => undefined } }));
 vi.mock('./connection-summary', () => ({
   hostLabelOf: (k: string, l?: string) => l ?? k,
   isHostDown: (s: string) => s === 'disconnected' || s === 'failed',
@@ -30,6 +31,11 @@ describe('buildHostRow', () => {
     expect(buildHostRow({ ...base, openDesktops: 1, notOpen: 1, listing: 'ok' }).phrases).toEqual(['1 open', '1 not open here']);
     expect(buildHostRow({ ...base, notOpen: 0, listing: 'ok' }).phrases).toEqual(['no desktops']);
     expect(buildHostRow({ ...base }).phrases).toEqual(['connected']);
+  });
+
+  it('says a host replaces its server when idle, until it does', () => {
+    expect(buildHostRow({ ...base, openDesktops: 2, replacesWhenIdle: true }).phrases).toEqual(['2 open', 'replaces when idle']);
+    expect(buildHostRow({ ...base, state: 'disconnected', replacesWhenIdle: true }).phrases).not.toContain('replaces when idle');
   });
 
   it('offers Disconnect on a connected host, and nowhere else (§4.2)', () => {

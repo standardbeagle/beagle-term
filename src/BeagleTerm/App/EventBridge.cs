@@ -342,6 +342,17 @@ internal sealed class EventBridge : IDisposable
                 () => manager.OlderServerAttached += onOlder,
                 () => manager.OlderServerAttached -= onOlder);
 
+            // A replace stopped waiting and started (the daemon's grace ran out, every terminal went idle, or the
+            // user said now): the window turns "replaces when idle" into progress.
+            EventHandler<OlderServerAttachedEventArgs> onReplacing = (_, e) =>
+            {
+                try { _sender.Send("connection:replaceStarted", new { connectionKey = e.ConnectionKey }); }
+                catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:replaceStarted for {e.ConnectionKey}: {ex.Message}"); }
+            };
+            _tracker.Track(
+                () => manager.OlderServerReplacing += onReplacing,
+                () => manager.OlderServerReplacing -= onReplacing);
+
             // Which daemon answers on the bridge that came back. A different one than before
             // means every session on the host died with the old daemon — a fact about the HOST,
             // said once here, instead of being rediscovered by each process's re-verify.

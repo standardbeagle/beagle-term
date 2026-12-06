@@ -5,7 +5,7 @@ namespace BeagleTerm.App.Handlers;
 
 /// <summary>
 /// <c>shutdown:announce</c>, <c>shutdown:cancel</c>, <c>shutdown:status</c>: the window's three choices on a pending
-/// shutdown (Replace now / Replace when all idle / Cancel), relayed to the host's daemon as
+/// shutdown (Replace now / Replace when idle / Keep older server), relayed to the host's daemon as
 /// <c>server.announceShutdown</c> / <c>server.cancelShutdown</c> / <c>server.shutdownStatus</c>. The daemon owns the plan,
 /// its deadline and its verdict; this passes the user's choice and the facts the user chose it on, and decides nothing.
 ///
@@ -41,6 +41,7 @@ internal sealed class ShutdownRelay
             ["reason"] = Str(payload, "reason") ?? "requested from the window",
         };
         if (Flag(payload, "whenIdle")) p["whenIdle"] = true;
+        if (Flag(payload, "untilIdle")) p["untilIdle"] = true;
         if (Flag(payload, "immediately")) p["immediately"] = true;
         if (payload.TryGetProperty("graceSeconds", out var g) && g.ValueKind == JsonValueKind.Number) p["graceSeconds"] = g.GetDouble();
         return p;

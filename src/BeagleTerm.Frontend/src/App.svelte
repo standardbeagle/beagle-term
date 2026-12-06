@@ -48,10 +48,14 @@
   import KeybindingsHelp from '$lib/components/KeybindingsHelp.svelte';
   import AuthDialog from '$lib/components/AuthDialog.svelte';
   import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
+  import ReplaceServerChoiceDialog from '$lib/components/ReplaceServerChoiceDialog.svelte';
+  import { replaceChoice } from '$lib/stores/replace-choice.svelte';
   import ReplaceServersBar from '$lib/components/ReplaceServersBar.svelte';
   import ShutdownAlertBar from '$lib/components/ShutdownAlertBar.svelte';
   import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
-  import { serverReplacePromptStore, REPLACE_ANSWER_YES } from '$lib/stores/server-replace-prompt.svelte';
+  import {
+    serverReplacePromptStore, REPLACE_ANSWER_AFTER_WARNING, REPLACE_ANSWER_WHEN_IDLE, REPLACE_ANSWER_YES
+  } from '$lib/stores/server-replace-prompt.svelte';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
   import { subscribeIframeRouting } from '$lib/stores/iframe-routing';
@@ -172,6 +176,16 @@
 
   // The window's own life, owned by the host (AppHost): Exit leaves sessions running in the
   // daemon; Close all stops the local daemon too, so it asks first.
+  /**
+   * The connect-time replace question was answered: a straight yes is expected to restart what it ends; the two safe
+   * replaces attach first and are shown as the replace they started (waiting for idle, or warned and counting down).
+   */
+  function noteConnectTimeReplace(keys: readonly string[], credential: string) {
+    if (credential === REPLACE_ANSWER_YES) interruptions.expectReplacement(keys);
+    else if (credential === REPLACE_ANSWER_WHEN_IDLE) for (const k of keys) connectionStore.noteReplaceChosen(k, 'idle');
+    else if (credential === REPLACE_ANSWER_AFTER_WARNING) for (const k of keys) connectionStore.noteReplaceChosen(k, 'now');
+  }
+
   function appExit() {
     showPowerMenu = false;
     sendMessage('app:exit', {});
@@ -1098,17 +1112,23 @@
       onAnswer={(id, credential) => {
         // Approved: what this replace ends restarts on its own, without a toast per part of it.
         const asked = serverReplacePromptStore.pending.find((p) => p.requestId === id);
-        if (asked && credential === REPLACE_ANSWER_YES) interruptions.expectReplacement([asked.connectionKey]);
+        if (asked) noteConnectTimeReplace([asked.connectionKey], credential);
         serverReplacePromptStore.answerOne(id, credential);
       }}
       onAnswerAll={(credential) => {
-        if (credential === REPLACE_ANSWER_YES) {
-          interruptions.expectReplacement(serverReplacePromptStore.pending.map((p) => p.connectionKey));
-        }
+        noteConnectTimeReplace(serverReplacePromptStore.pending.map((p) => p.connectionKey), credential);
         serverReplacePromptStore.answerAll(credential);
       }}
       onExpire={(id) => serverReplacePromptStore.dismissOne(id)}
       onPutOff={() => serverReplacePromptStore.putOff()}
+    />
+  {/if}
+  <!-- Replace / Replace all on hosts kept on an older server: what each would stop, and when (replace-choice). -->
+  {#if replaceChoice.hosts}
+    <ReplaceServerChoiceDialog
+      hosts={replaceChoice.hosts}
+      onChoose={(c) => replaceChoice.choose(c)}
+      onClose={() => replaceChoice.close()}
     />
   {/if}
   <!-- Secrets reaching a host only through hosts:* (SPEC §6.2). Subscribes its own store. -->

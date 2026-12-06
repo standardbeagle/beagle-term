@@ -180,38 +180,84 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 : inner.AskReplaceAsync(connectionKey, context, ct);
     }
 
-    /// <summary>Raises <see cref="OlderServerAttached"/> for a connection that just came up on an older server.</summary>
-    private void ReportOlderServer(string key, TConn connection)
+    /// <inheritdoc cref="ISessionBridgeManager.OlderServerReplacing"/>
+    public event EventHandler<OlderServerAttachedEventArgs>? OlderServerReplacing;
+
+    /// <summary>
+    /// The when-idle waits in progress, by key: what <see cref="CancelPendingReplace"/> ends, and what stops a second wait
+    /// (a resume on reconnect, a second click) from starting beside the first.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _idleWaits = new();
+
+    /// <summary>
+    /// Raises <see cref="OlderServerAttached"/> for a connection that just came up on an older server. A connect whose
+    /// question was answered "replace when idle" / "replace after a warning" starts that replace instead (once —
+    /// <paramref name="actOnAnswer"/> is false for the report that follows a cancelled wait). Either way a when-idle
+    /// replace the DAEMON still holds is picked up again: the GUI restarted, or the bridge it waited on broke.
+    /// </summary>
+    private void ReportOlderServer(string key, TConn connection, bool actOnAnswer = true)
     {
         if (connection.OlderServer is not { } notice) return;
+        if (actOnAnswer && notice.Answer is Utilities.ServerReplacementAnswer.ReplaceWhenIdle or Utilities.ServerReplacementAnswer.ReplaceAfterWarning)
+        {
+            var mode = notice.Answer == Utilities.ServerReplacementAnswer.ReplaceWhenIdle ? ServerReplaceMode.WhenIdle : ServerReplaceMode.Warned;
+            if (StartReplace(key, connection, mode)) return;
+        }
         try { OlderServerAttached?.Invoke(this, new OlderServerAttachedEventArgs(key, notice)); }
         catch (Exception ex) { Console.Error.WriteLine($"[{LogPrefix}] OlderServerAttached handler failed for {key}: {ex.Message}"); }
+        if (!_idleWaits.ContainsKey(key)) ResumeIdleWait(key, connection);
     }
 
     /// <inheritdoc cref="ISessionBridgeManager.ReplaceOlderServer"/>
-    public bool ReplaceOlderServer(string connectionKey, bool immediately = false)
+    public bool ReplaceOlderServer(string connectionKey, ServerReplaceMode mode = ServerReplaceMode.Warned)
     {
         if (IsDisposed || string.IsNullOrEmpty(connectionKey)) return false;
         if (!Connections.TryGetValue(connectionKey, out var existing) || existing.OlderServer is null)
             return false;
+        return StartReplace(connectionKey, existing, mode);
+    }
 
-        var config = GetConfig(existing);
-        var attached = existing;
+    private bool StartReplace(string connectionKey, TConn attached, ServerReplaceMode mode)
+    {
+        if (IsDisposed) return false;
+        var config = GetConfig(attached);
+        void Log(string m) => Console.Error.WriteLine($"[{LogPrefix}] {connectionKey}: {m}");
+
+        if (mode == ServerReplaceMode.WhenIdle)
+        {
+            var cts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+            // One wait per key: a second "when idle" joins the one already waiting.
+            if (!_idleWaits.TryAdd(connectionKey, cts)) { cts.Dispose(); return true; }
+            _ = Task.Run(async () =>
+            {
+                ShutdownNegotiation.IdleWaitOutcome outcome;
+                try
+                {
+                    outcome = await ShutdownNegotiation.WaitUntilIdleAsync(
+                        (m, a, t) => attached.SendRequestAsync(m, a, t), "replaced by a newer build", null, Log, cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
+                catch (Exception ex) { Log($"waiting for idle failed: {ex.Message}"); outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
+                await FinishIdleWaitAsync(connectionKey, attached, config, cts, outcome).ConfigureAwait(false);
+            });
+            return true;
+        }
+
         _replaceApproved[connectionKey] = 0;
         _ = Task.Run(async () =>
         {
             try
             {
                 // Every terminal on the host is warned first, and the daemon says when to go (its deadline, or every
-                // terminal idle, or the user's Replace now). `immediately` is the force behaviour, and an older daemon
+                // terminal idle, or the user's Replace now). `Immediately` is the force behaviour, and an older daemon
                 // that cannot warn is replaced as before. A cancelled shutdown keeps the server the user was told is older.
-                if (!immediately
-                    && !await ShutdownNegotiation.WaitForGoAheadAsync(attached, "replaced by a newer build", null,
-                        m => Console.Error.WriteLine($"[{LogPrefix}] {connectionKey}: {m}"), CancellationToken.None).ConfigureAwait(false))
+                if (mode != ServerReplaceMode.Immediately
+                    && !await ShutdownNegotiation.WaitForGoAheadAsync(attached, "replaced by a newer build", null, Log, CancellationToken.None).ConfigureAwait(false))
                 {
-                    ReportOlderServer(connectionKey, attached);
+                    ReportOlderServer(connectionKey, attached, actOnAnswer: false);
                     return;
                 }
+                RaiseReplacing(connectionKey, attached);
                 await ReplaceBridgeAsync(config).ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -227,6 +273,120 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             }
         });
         return true;
+    }
+
+    /// <summary>A when-idle wait the daemon holds, picked up on a connection that did not start it.</summary>
+    private void ResumeIdleWait(string connectionKey, TConn attached)
+    {
+        if (IsDisposed) return;
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+        if (!_idleWaits.TryAdd(connectionKey, cts)) { cts.Dispose(); return; }
+        var config = GetConfig(attached);
+        _ = Task.Run(async () =>
+        {
+            ShutdownNegotiation.IdleWaitOutcome? outcome;
+            try
+            {
+                outcome = await ShutdownNegotiation.ResumeUntilIdleAsync((m, a, t) => attached.SendRequestAsync(m, a, t), null,
+                    m => Console.Error.WriteLine($"[{LogPrefix}] {connectionKey}: {m}"), cts.Token).ConfigureAwait(false);
+            }
+            catch (Exception) { outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
+            if (outcome is null)
+            {
+                // Nothing to resume: the slot goes quietly, and nothing is reported (the older-server notice already was).
+                if (_idleWaits.TryRemove(new KeyValuePair<string, CancellationTokenSource>(connectionKey, cts))) cts.Dispose();
+                return;
+            }
+            await FinishIdleWaitAsync(connectionKey, attached, config, cts, outcome.Value, reportKeep: false).ConfigureAwait(false);
+        });
+    }
+
+    private async Task FinishIdleWaitAsync(string connectionKey, TConn attached, TConfig config, CancellationTokenSource cts,
+        ShutdownNegotiation.IdleWaitOutcome outcome, bool reportKeep = true)
+    {
+        var mine = _idleWaits.TryRemove(new KeyValuePair<string, CancellationTokenSource>(connectionKey, cts));
+        var cancelled = cts.IsCancellationRequested;
+        cts.Dispose();
+        // Cancelled from here (CancelPendingReplace), or superseded: whoever ended it reports.
+        if (!mine || cancelled) return;
+        switch (outcome)
+        {
+            case ShutdownNegotiation.IdleWaitOutcome.Replace:
+                _replaceApproved[connectionKey] = 0;
+                try
+                {
+                    RaiseReplacing(connectionKey, attached);
+                    await ReplaceBridgeAsync(config).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[{LogPrefix}] Replacing the older session server on {connectionKey} failed: {ex.Message}");
+                }
+                finally { _replaceApproved.TryRemove(connectionKey, out _); }
+                break;
+            case ShutdownNegotiation.IdleWaitOutcome.Keep:
+                // The user kept the older server (the plan was cancelled): the host is offered again.
+                ReportOlderServer(connectionKey, attached, actOnAnswer: false);
+                break;
+            case ShutdownNegotiation.IdleWaitOutcome.Abandoned:
+                // Never a go-ahead. The daemon still holds the plan; the next connection resumes it.
+                break;
+        }
+    }
+
+    private void RaiseReplacing(string key, TConn connection)
+    {
+        if (connection.OlderServer is not { } notice) return;
+        try { OlderServerReplacing?.Invoke(this, new OlderServerAttachedEventArgs(key, notice)); }
+        catch (Exception ex) { Console.Error.WriteLine($"[{LogPrefix}] OlderServerReplacing handler failed for {key}: {ex.Message}"); }
+    }
+
+    /// <inheritdoc cref="ISessionBridgeManager.CancelPendingReplace"/>
+    public bool CancelPendingReplace(string connectionKey)
+    {
+        if (IsDisposed || string.IsNullOrEmpty(connectionKey)) return false;
+        var owned = Connections.TryGetValue(connectionKey, out var attached);
+        var waited = _idleWaits.TryRemove(connectionKey, out var cts);
+        if (waited)
+        {
+            try { cts!.Cancel(); } catch (ObjectDisposedException) { }
+        }
+        if (!owned) return waited;
+        // The daemon's plan goes too, whoever started it (a wait this GUI lost on a restart is still the daemon's).
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await attached!.SendRequestAsync("server.cancelShutdown", new { reason = "kept the older server" }, timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Console.Error.WriteLine($"[{LogPrefix}] {connectionKey}: cancelling the pending replace on the daemon failed: {ex.GetType().Name}");
+            }
+            ReportOlderServer(connectionKey, attached!, actOnAnswer: false);
+        });
+        return true;
+    }
+
+    /// <inheritdoc cref="ISessionBridgeManager.PreviewReplaceAsync"/>
+    public async Task<System.Text.Json.JsonElement?> PreviewReplaceAsync(string connectionKey, CancellationToken ct)
+    {
+        if (IsDisposed || string.IsNullOrEmpty(connectionKey) || !Connections.TryGetValue(connectionKey, out var attached)) return null;
+        try
+        {
+            var reply = await attached.SendRequestAsync("server.shutdownPreview", null, ct).ConfigureAwait(false);
+            if (!reply.IsError && reply.Result is { } preview) return preview.Clone();
+            // A daemon that predates the preview: the same answer, from what it can say.
+            var list = await attached.SendRequestAsync("process.listActivity", null, ct).ConfigureAwait(false);
+            if (list.IsError || list.Result is not { } rows) return null;
+            return System.Text.Json.JsonSerializer.SerializeToElement(LegacyPreview.FromActivity(rows).Wire());
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.Error.WriteLine($"[{LogPrefix}] {connectionKey}: asking what a replace would end failed: {ex.GetType().Name}");
+            return null;
+        }
     }
 
     /// <summary>Fired when a connection is re-established after a drop.</summary>

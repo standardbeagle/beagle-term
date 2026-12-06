@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { ServerReplacePrompt } from '$lib/stores/server-replace-prompt.svelte';
-  import { REPLACE_ANSWER_NO, REPLACE_ANSWER_YES } from '$lib/stores/server-replace-prompt.svelte';
+  import {
+    REPLACE_ANSWER_AFTER_WARNING, REPLACE_ANSWER_NO, REPLACE_ANSWER_WHEN_IDLE
+  } from '$lib/stores/server-replace-prompt.svelte';
   import type { DesktopOnConnection } from '$lib/stores/connection.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
@@ -26,7 +28,7 @@
 
   let { prompts, attachedTo = () => [], onAnswer, onAnswerAll, onExpire, onPutOff }: Props = $props();
 
-  let keepRef: HTMLButtonElement | undefined;
+  let idleRef: HTMLButtonElement | undefined = $state();
   const many = $derived(prompts.length > 1);
 
   /**
@@ -57,11 +59,11 @@
     return () => clearInterval(tick);
   });
 
-  // Focus the safe choice once: Replace ends live sessions, Keep does not. Not on every arrival — a
-  // question landing mid-click must not move the focus under the user.
+  // Focus the recommended choice once: Replace when idle never stops work in progress. Not on every
+  // arrival — a question landing mid-click must not move the focus under the user.
   $effect(() => {
-    if (!keepRef) return;
-    const asked = keepRef;
+    if (!idleRef) return;
+    const asked = idleRef;
     // Not from under the user's typing either (center-focus claimDialog).
     untrack(() => centerFocus.claimDialog(asked));
     return () => centerFocus.releaseDialog(asked);
@@ -114,8 +116,11 @@
     </h2>
     <p class="lead">
       {many ? 'These connections are' : 'This connection is'} running a different build of the
-      session server. Replacing one restarts its daemon and ends every terminal and agent chat it is
-      running; keeping it leaves them alive on the older build.
+      session server. Replacing one restarts its daemon and stops every terminal and agent chat it is
+      running. Either way BeagleTerm connects first, so nothing stops unannounced:
+      <strong>Replace when idle</strong> waits — with no deadline — until no terminal there is working or
+      waiting for you; <strong>Replace now</strong> warns them and lists each one with a countdown you can
+      still cancel. Keeping it leaves them alive on the older build.
     </p>
 
     <ul class="hosts">
@@ -147,9 +152,11 @@
           {#if many}
             <div class="row-actions">
               <button type="button" class="keep-btn" onclick={() => onAnswer(p.requestId, REPLACE_ANSWER_NO)}
-                aria-label={`Keep running on ${p.connectionKey}`}>Keep</button>
-              <button type="button" class="replace-btn" onclick={() => onAnswer(p.requestId, REPLACE_ANSWER_YES)}
-                aria-label={`Replace on ${p.connectionKey}`}>Replace</button>
+                aria-label={`Keep the older server on ${p.connectionKey}`}>Keep</button>
+              <button type="button" class="now-btn" onclick={() => onAnswer(p.requestId, REPLACE_ANSWER_AFTER_WARNING)}
+                aria-label={`Replace now on ${p.connectionKey}, after warning its terminals`}>Now</button>
+              <button type="button" class="replace-btn" onclick={() => onAnswer(p.requestId, REPLACE_ANSWER_WHEN_IDLE)}
+                aria-label={`Replace when idle on ${p.connectionKey}`}>When idle</button>
             </div>
           {/if}
         </li>
@@ -163,11 +170,15 @@
       </button>
       <span class="later-left">keeps the older server in {soonest}s</span>
       <span class="spacer"></span>
-      <button bind:this={keepRef} type="button" class="keep-btn" onclick={() => onAnswerAll(REPLACE_ANSWER_NO)}>
-        {many ? 'Keep all' : 'Keep running'}
+      <button type="button" class="keep-btn" onclick={() => onAnswerAll(REPLACE_ANSWER_NO)}>
+        {many ? 'Keep all' : 'Keep older server'}
       </button>
-      <button type="button" class="replace-btn" onclick={() => onAnswerAll(REPLACE_ANSWER_YES)}>
-        {many ? 'Replace all' : 'Replace'}
+      <button type="button" class="now-btn" data-testid="replace-now" onclick={() => onAnswerAll(REPLACE_ANSWER_AFTER_WARNING)}>
+        {many ? 'Replace all now' : 'Replace now'}
+      </button>
+      <button bind:this={idleRef} type="button" class="replace-btn" data-testid="replace-when-idle"
+        onclick={() => onAnswerAll(REPLACE_ANSWER_WHEN_IDLE)}>
+        {many ? 'Replace all when idle' : 'Replace when idle'}
       </button>
     </div>
   </div>
@@ -323,7 +334,7 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .keep-btn, .replace-btn {
+  .keep-btn, .replace-btn, .now-btn {
     padding: 6px 16px;
     border-radius: 4px;
     font-size: 0.9em;
@@ -331,7 +342,7 @@
     border: 1px solid var(--border);
   }
 
-  .row-actions .keep-btn, .row-actions .replace-btn {
+  .row-actions .keep-btn, .row-actions .replace-btn, .row-actions .now-btn {
     padding: 2px 10px;
     font-size: 0.8em;
   }
@@ -345,14 +356,21 @@
     background-color: var(--surface-hover);
   }
 
+  /* The recommended choice: it waits for idle, so it is the accent, not the danger colour. */
   .replace-btn {
-    background-color: var(--intent-error);
+    background-color: var(--accent);
     color: var(--text-on-accent);
-    border-color: var(--intent-error);
+    border-color: var(--accent);
     font-weight: 500;
   }
 
-  .replace-btn:hover {
-    background-color: color-mix(in srgb, var(--intent-error) 85%, white);
+  .now-btn {
+    background-color: transparent;
+    color: var(--intent-error);
+    border-color: var(--intent-error);
+  }
+
+  .now-btn:hover {
+    background-color: color-mix(in srgb, var(--intent-error) 12%, transparent);
   }
 </style>

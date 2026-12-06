@@ -72,15 +72,15 @@ describe('ShutdownAlertBar', () => {
     expect(rows.map((r) => r.getAttribute('data-state'))).toEqual(['working', 'idle']);
   });
 
-  it('offers Replace now, Replace when all idle and Cancel, each sent for that host', () => {
+  it('offers Replace now (saying what it stops), Replace when idle and Keep older server, each sent for that host', () => {
     h.alerts = [alert()];
     const el = render();
     const now = el.querySelector<HTMLButtonElement>('[data-testid="shutdown-now"]')!;
     const idle = el.querySelector<HTMLButtonElement>('[data-testid="shutdown-idle"]')!;
     const cancel = el.querySelector<HTMLButtonElement>('[data-testid="shutdown-cancel"]')!;
-    expect(now.textContent).toBe('Replace now');
-    expect(idle.textContent).toBe('Replace when all idle');
-    expect(cancel.textContent).toBe('Cancel');
+    expect(now.textContent).toBe('Replace now — stops 2 terminals');
+    expect(idle.textContent).toBe('Replace when idle');
+    expect(cancel.textContent).toBe('Keep older server');
     now.click();
     idle.click();
     cancel.click();
@@ -88,9 +88,9 @@ describe('ShutdownAlertBar', () => {
   });
 
   it('words a stop as Stop, and disables when-idle once it is chosen', () => {
-    h.alerts = [alert({ action: 'stop', whenIdle: true })];
+    h.alerts = [alert({ action: 'stop', untilIdle: true })];
     const el = render();
-    expect(el.querySelector('[data-testid="shutdown-now"]')!.textContent).toBe('Stop now');
+    expect(el.querySelector('[data-testid="shutdown-now"]')!.textContent).toBe('Stop now — stops 2 terminals');
     expect(el.querySelector<HTMLButtonElement>('[data-testid="shutdown-idle"]')!.disabled).toBe(true);
   });
 
@@ -100,6 +100,22 @@ describe('ShutdownAlertBar', () => {
     expect(el.querySelector('[data-testid="shutdown-now"]')).toBeNull();
     expect(el.querySelector('[data-testid="shutdown-error"]')!.textContent).toBe('too late');
     expect(el.querySelector('[data-testid="shutdown-summary"]')!.textContent).toContain('now');
+  });
+
+  it('shows an until-idle replace with no countdown, naming where each terminal runs', () => {
+    h.alerts = [alert({
+      untilIdle: true, needsInput: 1,
+      terminals: [
+        { processId: 'p1', paneId: null, name: 'claude', state: 'working', cwd: '~/work/core/agnt' },
+        { processId: 'p2', paneId: null, name: 'codex', state: 'needs-input', cwd: null }
+      ]
+    })];
+    const el = render();
+    const summary = el.querySelector('[data-testid="shutdown-summary"]')!.textContent!;
+    expect(summary).toBe('The session server on devbox will be replaced when its terminals are idle - waiting on 1 working, 1 waiting for you');
+    expect(summary).not.toMatch(/\d:\d\d/);
+    expect(el.querySelector('[data-testid="shutdown-terminal"]')!.textContent).toContain('claude in ~/work/core/agnt');
+    expect(el.querySelector<HTMLButtonElement>('[data-testid="shutdown-idle"]')!.disabled).toBe(true);
   });
 
   it('is one alert per host, not one per terminal', () => {

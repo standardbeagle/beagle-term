@@ -14,6 +14,8 @@ export interface ShutdownTerminal {
   paneId: string | null;
   name: string;
   state: ShutdownTerminalState;
+  /** Where it runs, the host's home as `~`; null when the daemon did not say. */
+  cwd: string | null;
 }
 
 export type ShutdownAction = 'stop' | 'replace';
@@ -26,6 +28,13 @@ export interface ShutdownPlan {
   requestedBy: string;
   state: 'pending' | 'proceeding';
   whenIdle: boolean;
+  /**
+   * No deadline: the daemon proceeds only once no terminal is working or waiting for input ("Replace when idle").
+   * `deadlineAt` means nothing then.
+   */
+  untilIdle: boolean;
+  /** How many terminals are waiting on the user. */
+  needsInput: number;
   /** When the daemon proceeds, on THIS machine's clock (host clocks are not compared). */
   deadlineAt: number;
   /** How many terminals are still working. */
@@ -51,7 +60,8 @@ export function parseTerminals(raw: unknown): ShutdownTerminal[] {
       processId: r.processId,
       paneId: typeof r.paneId === 'string' ? r.paneId : null,
       name: typeof r.name === 'string' && r.name !== '' ? r.name : r.processId,
-      state: asState(r.state)
+      state: asState(r.state),
+      cwd: typeof r.cwd === 'string' && r.cwd !== '' ? r.cwd : null
     });
   }
   return out;
@@ -74,6 +84,8 @@ export function parseShutdownPlan(raw: unknown, now: number): ShutdownPlan | nul
     requestedBy: typeof r.requestedBy === 'string' ? r.requestedBy : 'operator',
     state: r.state === 'proceeding' ? 'proceeding' : 'pending',
     whenIdle: r.whenIdle === true,
+    untilIdle: r.untilIdle === true,
+    needsInput: typeof r.needsInput === 'number' ? r.needsInput : terminals.filter((t) => t.state === 'needs-input').length,
     deadlineAt: now + remaining,
     working: typeof r.working === 'number' ? r.working : terminals.filter((t) => t.state === 'working').length,
     terminals
@@ -121,9 +133,36 @@ export interface ShutdownLabels {
   cancel: string;
 }
 
-export function labelsFor(action: ShutdownAction): ShutdownLabels {
+export function labelsFor(action: ShutdownAction, terminals = 0): ShutdownLabels {
   const verb = action === 'replace' ? 'Replace' : 'Stop';
-  return { verb, now: `${verb} now`, whenIdle: `${verb} when all idle`, cancel: 'Cancel' };
+  const stops = terminals > 0 ? ` — stops ${terminals} ${terminals === 1 ? 'terminal' : 'terminals'}` : '';
+  return {
+    verb,
+    now: `${verb} now${stops}`,
+    whenIdle: `${verb} when idle`,
+    cancel: action === 'replace' ? 'Keep older server' : 'Cancel'
+  };
+}
+
+/** "claude in ~/work/core/agnt — working": a terminal as a person recognises it. */
+export function terminalLine(t: Pick<ShutdownTerminal, 'name' | 'cwd' | 'state'>): string {
+  const where = t.cwd ? ` in ${t.cwd}` : '';
+  return `${t.name}${where} — ${STATE_WORDS[t.state]}`;
+}
+
+const STATE_WORDS: Record<ShutdownTerminalState, string> = {
+  working: 'working',
+  'needs-input': 'waiting for you',
+  idle: 'idle',
+  unknown: 'running'
+};
+
+/** "2 working, 1 waiting for you": what is busy, or null when nothing is. */
+export function busyPhrase(working: number, needsInput: number): string | null {
+  const parts: string[] = [];
+  if (working > 0) parts.push(`${working} working`);
+  if (needsInput > 0) parts.push(`${needsInput} waiting for you`);
+  return parts.length ? parts.join(', ') : null;
 }
 
 /** The one line the alert leads with. */
@@ -131,6 +170,12 @@ export function alertSummary(plan: ShutdownPlan, hostLabel: string, now: number)
   const what = plan.action === 'replace' ? 'be replaced' : 'stop';
   if (plan.state === 'proceeding') {
     return plan.action === 'replace' ? `Replacing the session server on ${hostLabel} now` : `The session server on ${hostLabel} is stopping now`;
+  }
+  if (plan.untilIdle) {
+    const busy = busyPhrase(plan.working, plan.needsInput);
+    return busy
+      ? `The session server on ${hostLabel} will ${what} when its terminals are idle - waiting on ${busy}`
+      : `The session server on ${hostLabel} will ${what} now - every terminal is idle`;
   }
   const wait = plan.whenIdle ? 'when every terminal is idle, or in ' : 'in ';
   const left = formatCountdown(remainingSeconds(plan, now));

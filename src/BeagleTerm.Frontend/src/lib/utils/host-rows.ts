@@ -10,6 +10,7 @@ import { connectionStore, processConnectionKey, LOCAL_CONNECTION_KEY } from '$li
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { hostDesktopsStore, type HostStatus } from '$lib/stores/host-desktops.svelte';
+import { shutdownAlerts } from '$lib/stores/shutdown-alerts.svelte';
 import { managerConnectionKey } from '$lib/utils/connection';
 import { hostLabelOf, hostNote, isHostDown, type HostActButton, type HostActView } from './connection-summary';
 
@@ -33,6 +34,8 @@ export interface HostRowFacts {
   listing: HostStatus | undefined;
   /** The reconnect act's view for the key. */
   view?: HostActView;
+  /** Its session server is replaced once its terminals are idle (the daemon's until-idle plan, or this page's wait). */
+  replacesWhenIdle?: boolean;
 }
 
 export interface HostRow {
@@ -76,6 +79,7 @@ export function buildHostRow(f: HostRowFacts): HostRow {
     if (f.notOpen) phrases.push(`${f.notOpen} not open here`);
     if (phrases.length === 0) phrases.push(f.notOpen === null ? 'connected' : 'no desktops');
   }
+  if (f.replacesWhenIdle && !isHostDown(state)) phrases.push('replaces when idle');
   // The acts a host note would offer for this state, minus Diagnose: the popover is a list, and
   // Diagnose is one row-menu or note away. A connected host has no note; its act is Disconnect
   // (§4.2), which asks first.
@@ -144,8 +148,16 @@ export function appHostFacts(view: (key: string) => HostActView | undefined): Ho
       notOpen: listing ? listing.desktops.filter((d) => !openIds.has(d.id)).length : null,
       sessions: sessionsOn.get(key) ?? 0,
       listing: listing?.status,
-      view: view(key)
+      view: view(key),
+      replacesWhenIdle: replacesWhenIdle(key)
     });
   }
   return out;
+}
+
+/** A replace of the key's server waits for its terminals to go idle: the daemon says so, or this page started one. */
+function replacesWhenIdle(key: string): boolean {
+  const plan = shutdownAlerts.get(key);
+  if (plan?.action === 'replace' && plan.untilIdle && plan.state === 'pending') return true;
+  return connectionStore.replacements?.get(key)?.phase === 'waiting';
 }

@@ -9,7 +9,7 @@
    */
   import { shutdownAlerts } from '$lib/stores/shutdown-alerts.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { alertSummary, labelsFor, terminalGroups } from '$lib/utils/shutdown-alert';
+  import { alertSummary, labelsFor, terminalGroups, terminalLine } from '$lib/utils/shutdown-alert';
 
   // The countdown redraws once a second while anything is pending; nothing ticks otherwise.
   let now = $state(Date.now());
@@ -23,7 +23,7 @@
 </script>
 
 {#each alerts as alert (alert.hostKey)}
-  {@const labels = labelsFor(alert.action)}
+  {@const labels = labelsFor(alert.action, alert.terminals.length)}
   {@const host = hostLabelOf(alert.hostKey)}
   <div
     class="shutdown-bar"
@@ -40,22 +40,22 @@
         class="primary"
         data-testid="shutdown-now"
         disabled={alert.busy !== null}
-        title="Do not wait for the terminals: {labels.verb.toLowerCase()} the session server now"
+        title="Do not wait for the terminals: {labels.verb.toLowerCase()} the session server now, ending every terminal on it"
         onclick={() => shutdownAlerts.choose(alert.hostKey, 'now')}
       >{labels.now}</button>
       <button
         type="button"
         data-testid="shutdown-idle"
-        aria-pressed={alert.whenIdle}
-        disabled={alert.busy !== null || alert.whenIdle}
-        title="Wait until every terminal is idle or waiting on you, or the countdown ends"
+        aria-pressed={alert.untilIdle}
+        disabled={alert.busy !== null || alert.untilIdle}
+        title="No deadline: wait until no terminal is working or waiting for you"
         onclick={() => shutdownAlerts.choose(alert.hostKey, 'idle')}
       >{labels.whenIdle}</button>
       <button
         type="button"
         data-testid="shutdown-cancel"
         disabled={alert.busy !== null}
-        title="Keep the session server and everything running on it"
+        title="Cancel: keep the session server and everything running on it"
         onclick={() => shutdownAlerts.choose(alert.hostKey, 'cancel')}
       >{labels.cancel}</button>
     {/if}
@@ -72,7 +72,7 @@
           {#each terminalGroups(alert.terminals) as group (group.state)}
             {#each group.terminals as t (t.processId)}
               <li class="terminal {group.state}" data-testid="shutdown-terminal" data-state={t.state}>
-                <span class="name">{t.name}</span>
+                <span class="name" title={terminalLine(t)}>{t.name}{#if t.cwd}<span class="cwd"> in {t.cwd}</span>{/if}</span>
                 <span class="state">{group.label}</span>
               </li>
             {/each}
@@ -112,6 +112,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
+  }
+
+  .cwd {
+    color: var(--text-muted);
   }
 
   .reason {

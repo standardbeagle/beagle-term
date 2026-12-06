@@ -116,7 +116,8 @@ function createShutdownAlertStore() {
           sessionId: alert.sessionId,
           action: alert.action,
           reason: alert.reason,
-          ...(choice === 'now' ? { immediately: true } : { whenIdle: true })
+          // "When idle" has no deadline: the daemon waits for no terminal to be working or waiting for input.
+          ...(choice === 'now' ? { immediately: true } : { untilIdle: true })
         });
     const now = byHost[hostKey];
     if (!now || now.id !== alert.id) return;

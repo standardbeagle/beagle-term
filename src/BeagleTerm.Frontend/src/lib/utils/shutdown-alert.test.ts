@@ -1,11 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
   alertSummary,
+  busyPhrase,
   formatCountdown,
   labelsFor,
   parseShutdownPlan,
   remainingSeconds,
-  terminalGroups
+  terminalGroups,
+  terminalLine
 } from './shutdown-alert';
 
 const wire = {
@@ -70,8 +72,28 @@ describe('terminalGroups', () => {
 
 describe('words', () => {
   it('names the three choices for a replace and for a stop', () => {
-    expect(labelsFor('replace')).toMatchObject({ now: 'Replace now', whenIdle: 'Replace when all idle', cancel: 'Cancel' });
-    expect(labelsFor('stop')).toMatchObject({ now: 'Stop now', whenIdle: 'Stop when all idle' });
+    expect(labelsFor('replace')).toMatchObject({ now: 'Replace now', whenIdle: 'Replace when idle', cancel: 'Keep older server' });
+    expect(labelsFor('stop')).toMatchObject({ now: 'Stop now', whenIdle: 'Stop when idle', cancel: 'Cancel' });
+  });
+
+  it('says how many terminals Replace now stops', () => {
+    expect(labelsFor('replace', 4).now).toBe('Replace now — stops 4 terminals');
+    expect(labelsFor('replace', 1).now).toBe('Replace now — stops 1 terminal');
+  });
+
+  it('names a terminal by what it runs, where, and what it is doing', () => {
+    expect(terminalLine({ name: 'claude', cwd: '~/work/core/agnt', state: 'working' })).toBe('claude in ~/work/core/agnt — working');
+    expect(terminalLine({ name: 'codex', cwd: null, state: 'needs-input' })).toBe('codex — waiting for you');
+    expect(busyPhrase(2, 1)).toBe('2 working, 1 waiting for you');
+    expect(busyPhrase(0, 0)).toBeNull();
+  });
+
+  it('words an until-idle plan with no countdown', () => {
+    const plan = { ...parseShutdownPlan({ ...wire, untilIdle: true, needsInput: 1 }, 0)! };
+    expect(plan.untilIdle).toBe(true);
+    expect(plan.terminals[0].cwd).toBeNull();
+    expect(alertSummary(plan, 'hub', 0)).toBe('The session server on hub will be replaced when its terminals are idle - waiting on 1 working, 1 waiting for you');
+    expect(alertSummary({ ...plan, working: 0, needsInput: 0 }, 'hub', 0)).toContain('every terminal is idle');
   });
 
   it('says who is still working and how long is left', () => {

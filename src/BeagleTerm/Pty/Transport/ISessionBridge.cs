@@ -135,13 +135,35 @@ public interface ISessionBridgeManager
     event EventHandler<OlderServerAttachedEventArgs>? OlderServerAttached { add { } remove { } }
 
     /// <summary>
-    /// The user's "replace it now" for a connection that kept an older server: reconnects the key
-    /// as a replacement (<see cref="ReplaceBridgeAsync"/>) with the version question approved for
-    /// that one connect — the click IS the approval, so it is not asked again. Runs in the
-    /// background; the outcome arrives as ordinary connection state. False when this manager does
-    /// not own the key or the key is not on an older server.
+    /// The user's replace for a connection that kept an older server: reconnects the key as a
+    /// replacement with the version question approved for that one connect — the click IS the
+    /// approval, so it is not asked again. WHEN is the daemon's (<see cref="ServerReplaceMode"/>):
+    /// after its warning and grace, or once no terminal on it is working or waiting for input.
+    /// Runs in the background; the outcome arrives as ordinary connection state. False when this
+    /// manager does not own the key or the key is not on an older server.
     /// </summary>
-    bool ReplaceOlderServer(string connectionKey, bool immediately = false) => false;
+    bool ReplaceOlderServer(string connectionKey, ServerReplaceMode mode = ServerReplaceMode.Warned) => false;
+
+    /// <summary>
+    /// Takes back a replace that is waiting (<see cref="ServerReplaceMode.WhenIdle"/>): the wait
+    /// ends, the daemon's plan is cancelled, and the key is reported on its older server again.
+    /// False when this manager does not own the key.
+    /// </summary>
+    bool CancelPendingReplace(string connectionKey) => false;
+
+    /// <summary>
+    /// What replacing the key's server would end, from its daemon (<c>server.shutdownPreview</c>):
+    /// every live terminal with its activity state, and the counts. Null when this manager does not
+    /// own the key, the key is not connected, or the daemon could not say.
+    /// </summary>
+    Task<System.Text.Json.JsonElement?> PreviewReplaceAsync(string connectionKey, CancellationToken ct)
+        => Task.FromResult<System.Text.Json.JsonElement?>(null);
+
+    /// <summary>
+    /// Fired when a replace of an older server stops waiting and starts: the daemon gave the
+    /// go-ahead (its grace ran out, every terminal went idle, or the user said now).
+    /// </summary>
+    event EventHandler<OlderServerAttachedEventArgs>? OlderServerReplacing { add { } remove { } }
 
     /// <summary>Fired when a connection is re-established after a drop.</summary>
     event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
@@ -159,6 +181,19 @@ public interface ISessionBridgeManager
     /// connected (no loop was running, so nobody was waiting).</para>
     /// </summary>
     event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed;
+}
+
+/// <summary>When a replace of an older session server happens (<see cref="ISessionBridgeManager.ReplaceOlderServer"/>).</summary>
+public enum ServerReplaceMode
+{
+    /// <summary>"Replace now": the daemon warns every terminal and proceeds after its grace (or at once when nothing runs).</summary>
+    Warned = 0,
+
+    /// <summary>"Replace when idle": the daemon waits, with no deadline, until no terminal is working or waiting for input.</summary>
+    WhenIdle = 1,
+
+    /// <summary>No warning and no wait — the force behaviour, for a caller that already has the user's consent to cut work short.</summary>
+    Immediately = 2,
 }
 
 /// <summary>A connection that came up on an older session server (<see cref="ISessionBridgeManager.OlderServerAttached"/>).</summary>

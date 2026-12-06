@@ -41,7 +41,185 @@ public sealed class ShutdownPlannerTests
     }
 
     private static ShutdownRequest Req(string action = ShutdownPlanner.ActionStop, int graceSeconds = 30, bool whenIdle = false,
-        bool immediately = false) => new(action, "test reason", TimeSpan.FromSeconds(graceSeconds), whenIdle, immediately, null, "window");
+        bool immediately = false, bool untilIdle = false)
+        => new(action, "test reason", TimeSpan.FromSeconds(graceSeconds), whenIdle, immediately, null, "window", untilIdle);
+
+    private static ShutdownRequest UntilIdle() => Req(ShutdownPlanner.ActionReplace, untilIdle: true);
+
+    private static string Json(object o) => System.Text.Json.JsonSerializer.Serialize(o);
+
+    // ---- the dry run --------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Preview_SaysWhatWouldStop_BusyFirst_WithCounts_AndAnnouncesNothing()
+    {
+        var (planner, host, _) = Make();
+        host.Live.Add(new ShutdownTerminal("a", "%1", "bash", "idle", "~"));
+        host.Live.Add(new ShutdownTerminal("b", "%2", "codex", "needs-input", "~/work/x"));
+        host.Live.Add(new ShutdownTerminal("c", "%3", "claude", "working", "~/work/core/agnt"));
+        host.Live.Add(new ShutdownTerminal("d", null, "top", "unknown"));
+
+        var preview = planner.Preview();
+
+        Assert.Equal(4, preview.Total);
+        Assert.Equal(1, preview.Working);
+        Assert.Equal(1, preview.NeedsInput);
+        Assert.Equal(1, preview.Idle);
+        Assert.False(preview.Quiet);
+        Assert.Equal(["c", "b"], preview.Terminals.Take(2).Select(t => t.ProcessId));
+        Assert.Null(preview.Plan);
+        var wire = Json(preview.Wire());
+        Assert.Contains("\"cwd\":\"~/work/core/agnt\"", wire);
+        Assert.Contains("\"other\":1", wire);
+        // A dry run: nobody was told anything.
+        Assert.Empty(host.Mail);
+        Assert.Empty(host.Emitted);
+        Assert.Empty(host.Notified);
+
+        await planner.AnnounceAsync(UntilIdle());
+        Assert.NotNull(planner.Preview().Plan);
+    }
+
+    [Fact]
+    public void Preview_OfAnEmptyHost_IsQuiet()
+    {
+        var (planner, _, _) = Make();
+        var preview = planner.Preview();
+        Assert.Equal(0, preview.Total);
+        Assert.True(preview.Quiet);
+    }
+
+    // ---- replace when idle (until-idle: no deadline) ------------------------------------------------------
+
+    [Fact]
+    public async Task UntilIdle_HasNoDeadline_AndFiresWhenTheLastWorkingTerminalGoesIdle()
+    {
+        var (planner, host, time) = Make();
+        host.Set("a", "working");
+        host.Set("b", "working");
+        host.Set("c", "idle");
+        var r = await planner.AnnounceAsync(UntilIdle());
+
+        Assert.Equal(ShutdownPlanner.StatePending, r.Plan.State);
+        Assert.True(r.Plan.UntilIdle);
+        var wire = Json(r.Plan.Wire());
+        Assert.Contains("\"untilIdle\":true", wire);
+        Assert.DoesNotContain("\"remainingMs\"", wire);
+        Assert.DoesNotContain("\"deadline\"", wire);
+        Assert.All(host.Mail, m => Assert.Contains("no deadline", m.Text));
+
+        // Far past any grace, even the longest: still waiting for the agents.
+        time.Advance(ShutdownPlanner.MaxGrace + TimeSpan.FromHours(3));
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+
+        host.Set("a", "idle");
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+
+        host.Set("b", "idle");
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+        Assert.Contains("\"trigger\":\"idle\"", Json(host.Emitted.Single(e => e.Type == ShutdownPlanner.ProceedingEvent).Data));
+        // A replace is the replacer's act: the daemon never stops itself for one.
+        Assert.Empty(host.FinalStops);
+    }
+
+    [Fact]
+    public async Task UntilIdle_NeverFiresWhileATerminalNeedsInput()
+    {
+        var (planner, host, time) = Make();
+        host.Set("a", "working");
+        host.Set("b", "needs-input");
+        await planner.AnnounceAsync(UntilIdle());
+
+        host.Set("a", "idle");
+        for (var i = 0; i < 10; i++)
+        {
+            time.Advance(TimeSpan.FromMinutes(30));
+            await planner.TickAsync();
+        }
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+        Assert.DoesNotContain(host.Emitted, e => e.Type == ShutdownPlanner.ProceedingEvent);
+        Assert.Equal(1, planner.Current()!.NeedsInput);
+
+        // The user answered; the agent went idle.
+        host.Set("b", "idle");
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+    }
+
+    [Fact]
+    public async Task UntilIdle_CancelsCleanly_AndNothingProceedsAfter()
+    {
+        var (planner, host, time) = Make();
+        host.Set("a", "working");
+        var r = await planner.AnnounceAsync(UntilIdle());
+
+        var cancelled = planner.Cancel(r.Plan.Id, "window", "kept the older server");
+        Assert.True(cancelled.Cancelled);
+        Assert.Null(planner.Current());
+        Assert.Contains(host.Notified, n => n.Method == ShutdownPlanner.CancelledEvent);
+
+        host.Set("a", "idle");
+        time.Advance(TimeSpan.FromHours(2));
+        await planner.TickAsync();
+        Assert.DoesNotContain(host.Emitted, e => e.Type == ShutdownPlanner.ProceedingEvent);
+    }
+
+    [Fact]
+    public async Task UntilIdle_OnAHostWithNothingBusy_ProceedsInsideTheAnnounce()
+    {
+        var (planner, host, _) = Make();
+        var empty = await planner.AnnounceAsync(UntilIdle());
+        Assert.Equal(ShutdownPlanner.StateProceeding, empty.Plan.State);
+
+        var (planner2, host2, _) = Make();
+        host2.Set("a", "idle");
+        var quiet = await planner2.AnnounceAsync(UntilIdle());
+        Assert.Equal(ShutdownPlanner.StateProceeding, quiet.Plan.State);
+        Assert.Empty(host.FinalStops);
+    }
+
+    [Fact]
+    public async Task UntilIdle_ReplaceNowStillProceedsAtOnce()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "working");
+        await planner.AnnounceAsync(UntilIdle());
+
+        var now = await planner.AnnounceAsync(Req(ShutdownPlanner.ActionReplace, immediately: true));
+        Assert.True(now.AlreadyPending);
+        Assert.Equal(ShutdownPlanner.StateProceeding, now.Plan.State);
+    }
+
+    [Fact]
+    public async Task SwitchingAGracePlanToUntilIdle_LiftsItsDeadline_AndTellsTheTerminals()
+    {
+        var (planner, host, time) = Make();
+        host.Set("a", "working");
+        await planner.AnnounceAsync(Req(ShutdownPlanner.ActionReplace, graceSeconds: 30));
+        Assert.Single(host.Mail);
+
+        var switched = await planner.AnnounceAsync(UntilIdle());
+        Assert.True(switched.AlreadyPending);
+        Assert.True(switched.Plan.UntilIdle);
+        Assert.Equal(2, host.Mail.Count);
+        Assert.Contains("no deadline", host.Mail[1].Text);
+
+        time.Advance(TimeSpan.FromMinutes(10));
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+    }
+
+    [Theory]
+    [InlineData("/home/u/work/agnt", "/home/u", "~/work/agnt")]
+    [InlineData("/home/u", "/home/u", "~")]
+    [InlineData("/home/uu/x", "/home/u", "/home/uu/x")]
+    [InlineData("/srv/x", "/home/u/", "/srv/x")]
+    [InlineData(null, "/home/u", null)]
+    public void Cwd_IsShownWithTheHostsHomeAsTilde(string? path, string home, string? expected)
+        => Assert.Equal(expected, DaemonShutdownHost.Tilde(path, home));
 
     private static (ShutdownPlanner Planner, FakeHost Host, FakeTimeProvider Time) Make()
     {
