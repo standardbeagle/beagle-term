@@ -29,6 +29,17 @@ leaves the change unsaved on purpose: the user sees it and decides. `close` refu
 unsaved changes (reason `dirty`) and never discards them for you: save it, or ask the user to
 close it in the window.
 
+### Have the user edit a file and wait for it
+
+    beaglectl edit --wait PLAN.md          # offers it; returns when the user closes the editor
+    EDITOR="beaglectl edit --wait" git commit   # git, crontab, an agent's external editor
+
+This is the open Program Open/Edit Protocol (docs/protocols/program-edit.md): the editor is never
+opened for the user - they open it from the offer on your terminal, edit, save, close. Exit 0 when
+they saved or closed it, 1 when the file changed underneath or the request ended. Where the protocol
+is not available it runs `$PROGRAM_EDIT_EDITOR`, else `vi`, in the terminal. Without `--wait`,
+`beaglectl edit FILE` only offers the file to look at.
+
 ## Viewers
 
     beaglectl viewer open docs/diagram.png
