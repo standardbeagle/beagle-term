@@ -252,9 +252,12 @@ function createDesktopStore() {
 
   /**
    * The dock is a drawer for the processes that are NOT panes. Docking one (here, from the daemon,
-   * or from another window) takes it out of the pane tree; this window restoring one puts it back as
-   * a pane beside the focused one. A placement applied from the daemon never ADDS a pane: a restore
-   * row saying "pane" is every ordinary process, and the stored tree already says which are panes.
+   * or from another window) takes it out of the pane tree. This window undocking one drops it at the
+   * END of the desktop's process list — the daemon's SetPlacement moves its row there too, so a
+   * reload agrees — and adds no pane: whoever undocked it says where it shows (a dock card's click
+   * brings it to the front; tileProcess and a tmux split lay it out). A placement applied from the
+   * daemon never touches the list or the panes: a restore row saying "pane" is every ordinary
+   * process, and the rows and the stored tree already say where each one is.
    */
   function onPlacement(desktopId: string, processId: string, kind: 'drawer' | 'pane', origin: 'local' | 'applied') {
     if (kind === 'drawer') {
@@ -271,17 +274,17 @@ function createDesktopStore() {
       return;
     }
     if (origin !== 'local') return;
-    const d = desktops.find((x) => x.id === desktopId);
-    const fg = d?.foregroundProcessId;
-    if (!d || !fg || fg === processId) return;
-    panes.addPane(desktopId, processId, fg, { dir: 'h' });
+    updateDesktop(desktopId, (d) => {
+      const moving = d.processes.find((p) => p.id === processId);
+      if (!moving || d.processes[d.processes.length - 1] === moving) return d;
+      return { ...d, processes: [...d.processes.filter((p) => p !== moving), moving] };
+    });
   }
   const { splitWith, closeSplit, toggleSplit, splitPairFor, splitRatio, setSplitRatio } = panes;
 
   /**
-   * Shows a process as a pane beside what is in front: off the dock first (which places it beside
-   * the front, onPlacement), else split in. With nothing else in front — or past the pane limit — it
-   * takes the front instead, so it is on screen either way.
+   * Shows a process as a pane beside what is in front, taking it off the dock first. With nothing
+   * else in front — or past the pane limit — it takes the front instead, so it is on screen either way.
    */
   function tileProcess(desktopId: string, processId: string) {
     const d = desktops.find((x) => x.id === desktopId);
@@ -747,7 +750,9 @@ function createDesktopStore() {
     addPane: (desktopId, processId, targetId) => panes.addPane(desktopId, processId, targetId, { dir: 'h' }),
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
-    dock: (desktopId, processId) => dockStore.dock(desktopId, processId)
+    dock: (desktopId, processId) => dockStore.dock(desktopId, processId),
+    isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
+    undock: (desktopId, processId) => dockStore.undock(desktopId, processId)
   });
   const hist = createHistoryStore(ctx);
   // Docking a terminal that runs inside a block (inline-pty-dock.ts).
@@ -769,7 +774,7 @@ function createDesktopStore() {
     createDesktop: (name, host, opts) => core.createDesktop(name, host, opts),
     moveProcess: moveProcessToDesktop,
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
-    undock: (desktopId, processId) => dockStore.undock(desktopId, processId, { besideFront: false }),
+    undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
     dock: (desktopId, processId) => dockStore.dock(desktopId, processId),
     windowFocused: () => typeof document === 'undefined' || document.hasFocus(),
     lightDesktop: (desktopId, reason) => attentionStore.request(desktopId, `tmux-window:${desktopId}`, reason, {
@@ -2033,9 +2038,8 @@ function createDesktopStore() {
       },
       focus: (panelId) => {
         const d = desktops.find((x) => x.processes.some((p) => p.id === panelId));
-        if (!d) return;
-        if (dockStore.isDocked(d.id, panelId)) dockStore.undock(d.id, panelId);
-        proc.foregroundProcess(d.id, panelId);
+        // Off the dock too, if it was there (foregroundProcess).
+        if (d) proc.foregroundProcess(d.id, panelId);
       },
       tile: (panelId) => {
         const d = desktops.find((x) => x.processes.some((p) => p.id === panelId));

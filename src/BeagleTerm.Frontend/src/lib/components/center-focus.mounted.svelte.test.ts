@@ -174,16 +174,16 @@ describe('the way back puts the keyboard in the center agent', () => {
         isForeground: false,
         executing: false,
         collapsed: false,
-        onActivate: () => {},
-        // App.handleProcessForeground after dockStore.undock: foreground, then the center.
-        onRestore: () => centerFocus.request('d1')
+        // App.handleProcessForeground: foreground (which undocks), then the center.
+        onUndock: () => centerFocus.request('d1')
       }
     } as never) as Record<string, unknown>);
     await tick();
 
-    const restore = dock.querySelector<HTMLButtonElement>('.dock-restore')!;
-    restore.focus();
-    restore.click();
+    // The card itself: a click on it undocks.
+    const card = dock.querySelector<HTMLElement>('[data-testid="dock-card"]')!;
+    card.focus();
+    card.click();
     await new Promise((r) => setTimeout(r, 150));
     // The chat body moves into its pane only now.
     mountChat(root, 'agent-1');

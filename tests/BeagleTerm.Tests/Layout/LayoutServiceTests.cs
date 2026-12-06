@@ -324,6 +324,41 @@ public class LayoutServiceTests : IDisposable
     }
 
     [Fact]
+    public void SetPlacement_LeavingTheDrawer_DropsTheProcessAtTheEndOfItsDesktop_AndAReloadAgrees()
+    {
+        var svc = new LayoutService(_store);
+        var d = svc.GetLayout().Desktops[0].Id;
+        svc.AddProcess(d, Proc("p1", d));
+        svc.AddProcess(d, Proc("p2", d));
+        svc.AddProcess(d, Proc("p3", d));
+
+        svc.SetPlacement("p1", ProcessPlacement.Drawer);
+        // Docking does not move it: it keeps its slot while it is on the dock.
+        Assert.Equal(new[] { "p1", "p2", "p3" }, svc.GetLayout().Desktops[0].Processes.Select(p => p.Id));
+
+        svc.SetPlacement("p1", ProcessPlacement.Pane);
+        Assert.Equal(new[] { "p2", "p3", "p1" }, svc.GetLayout().Desktops[0].Processes.Select(p => p.Id));
+        Assert.Equal(ProcessPlacement.Pane, svc.GetLayout().Desktops[0].Processes[2].Placement?.Kind);
+
+        var reloaded = new LayoutService(_store).GetLayout().Desktops.Single(x => x.Id == d);
+        Assert.Equal(new[] { "p2", "p3", "p1" }, reloaded.Processes.Select(p => p.Id));
+    }
+
+    [Fact]
+    public void SetPlacement_PaneOnAProcessThatWasNeverDocked_KeepsItsPlace()
+    {
+        var svc = new LayoutService(_store);
+        var d = svc.GetLayout().Desktops[0].Id;
+        svc.AddProcess(d, Proc("p1", d));
+        svc.AddProcess(d, Proc("p2", d));
+
+        // A restore row or a size change says "pane" about a process that never left the panes.
+        svc.SetPlacement("p1", ProcessPlacement.Pane, size: 40);
+
+        Assert.Equal(new[] { "p1", "p2" }, svc.GetLayout().Desktops[0].Processes.Select(p => p.Id));
+    }
+
+    [Fact]
     public void UpdateProcess_ChangesState()
     {
         var svc = new LayoutService(_store);

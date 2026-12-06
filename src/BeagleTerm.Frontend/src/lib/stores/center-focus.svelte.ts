@@ -6,7 +6,7 @@
  * element that last had focus on it (a pane, an inline terminal block, a chat, the editor).
  *
  * Every way back to a desktop asks here: the rail and its lenses (Inbox, Projects) opening an item,
- * a dock card's Restore or Show, a desktop switch, an overlay or panel closing, Go To, the window
+ * a dock card's click (which undocks it), a desktop switch, an overlay or panel closing, Go To, the window
  * regaining focus. They used to each call the console's `focusInput()`, which is `display: none`
  * whenever a terminal or a chat is in front — so going back to an agent left focus on the body.
  *

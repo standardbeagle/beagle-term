@@ -1430,11 +1430,12 @@ import type { Execution } from '$lib/types';
     });
   });
 
-  // A docked terminal in front fills, whatever put it there. The dock card's click was the only
-  // asker, so a docked terminal that was in front when the window opened (restore) came up as a
-  // 300px inline block until the user clicked another card and back. Asked once per arrival in
-  // front — leaving full screen by hand is not undone — and again whenever the dock list lands
-  // later (it is a persisted preference, loaded after the layout).
+  // A docked terminal in front fills, whatever put it there. Bringing a docked process to the
+  // front undocks it now (foregroundProcess), so this is what is left: a desktop whose only
+  // process is docked keeps it in front, and a restore can come up with a docked front — either
+  // was a 300px inline block until the user clicked its card. Asked once per arrival in front —
+  // leaving full screen by hand is not undone — and again whenever the dock list lands later (it
+  // is a persisted preference, loaded after the layout).
   let fillAskedFor: string | null = null;
   $effect(() => {
     const fg = foregroundId;

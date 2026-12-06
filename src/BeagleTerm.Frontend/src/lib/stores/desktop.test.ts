@@ -544,6 +544,38 @@ describe('workspace:progress process matching', () => {
     expect(dockStore.isDocked(desktopId, proc!.id)).toBe(true);
     dockStore.cleanup();
   });
+
+  it('bringing a docked process to the front undocks it: off the dock, foreground, and LAST in the desktop\'s process order', async () => {
+    const { dockStore } = await import('./dock.svelte');
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManagers([
+      { id: 'sm-a', connectionKind: 'local', connectionUri: 'local://' },
+      { id: 'sm-b', connectionKind: 'local', connectionUri: 'local://' },
+      { id: 'sm-c', connectionKind: 'local', connectionUri: 'local://' }
+    ]);
+    desktopStore.createPowerShellProcess(desktopId, 'sm-a');
+    const docked = foregroundProcess()!.id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-b');
+    desktopStore.createPowerShellProcess(desktopId, 'sm-c');
+    desktopStore.backgroundProcess(desktopId, docked);
+    expect(dockStore.isDocked(desktopId, docked)).toBe(true);
+    const order = () => desktopStore.desktops.find((d) => d.id === desktopId)!.processes.map((p) => p.id);
+    // Docking does not move it: it keeps its slot while on the dock.
+    expect(order()[0]).toBe(docked);
+    mockSend.mockClear();
+
+    // A dock card's click (DockSidebar → App.handleProcessForeground → foregroundProcess).
+    desktopStore.foregroundProcess(desktopId, docked);
+
+    expect(dockStore.isDocked(desktopId, docked)).toBe(false);
+    const d = desktopStore.desktops.find((x) => x.id === desktopId)!;
+    expect(d.foregroundProcessId).toBe(docked);
+    expect(order()).toHaveLength(3);
+    expect(order().at(-1)).toBe(docked);
+    // Persisted through the daemon's placement, which moves the row to the end the same way.
+    expect(mockSend).toHaveBeenCalledWith('desktop:setPlacement', expect.objectContaining({ processId: docked, placement: 'pane' }));
+    dockStore.cleanup();
+  });
 });
 
 describe('desktop:restored focus selection', () => {

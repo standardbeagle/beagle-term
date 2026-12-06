@@ -1,8 +1,8 @@
 /**
  * A terminal process brought up from the dock takes the whole content area.
  *
- * The dock card is a glance at a terminal nobody is looking at; activating it means "show me
- * that terminal", and a tile in front rendered as one inline block among the transcript, sized for
+ * The dock card is a glance at a terminal nobody is looking at; clicking it undocks it and means
+ * "show me that terminal", and a tile in front rendered as one inline block among the transcript, sized for
  * a transcript. Full screen is owned by the desktop's Terminal (it is a view of ONE block, and the
  * Terminal is the one that knows which blocks are mounted), so the dock does not set it: it asks,
  * and the Terminal of that desktop answers once it has the process's live terminal on screen.
