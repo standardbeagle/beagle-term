@@ -75,6 +75,7 @@ func init() {
 		{name: "plugin", run: cmdPlugin},
 		{name: "agents", run: cmdAgents},
 		{name: "activity", run: cmdActivity},
+		{name: "resume", run: cmdResume},
 		{name: "op", run: cmdOp},
 		{name: "check", run: cmdCheck},
 		{name: "templates", aliases: []string{"template"}, run: cmdTemplates},
@@ -200,6 +201,10 @@ Usage:
                                 wget-style arguments (parsed by this host's session server), without
                                 sending; --send sends it from this host, --send --json prints the response
                                 and opens nothing. A curl or wget you type yourself runs the real program
+  beaglectl resume set [--pid N] [--cwd DIR] -- PROGRAM [ARGS...]   Tell this terminal how to start a program again
+                                after the session server restarts (OSC 7577; each word is one argument)
+  beaglectl resume clear [--pid N]   Withdraw it. Both do nothing outside a terminal that offers resume
+  beaglectl resume claude-hook       Claude Code SessionStart hook: records 'claude ... --resume <session>'
   beaglectl hooks print <claude|codex|gemini>  Print the hook config that makes that AI CLI report to BeagleTerm
   beaglectl hooks install <claude|codex|gemini> [--dry-run] [--project]   Merge it into that CLI's settings (keeps your config, saves a backup)
   beaglectl skill print|install [--dry-run] [--project]   Teach Claude Code these commands (writes .claude/skills/beaglectl/SKILL.md; saves a backup)

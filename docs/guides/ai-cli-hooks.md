@@ -98,8 +98,49 @@ or you close it. It survives the daemon restarting: it is kept in the daemon's t
 After a restart, the lost terminal's marker offers **Resume** instead of **Restart**. Resume runs
 that argv in that directory as a new terminal in the same place. Nothing is relaunched
 automatically. Without a record, the marker offers Restart, which runs the recorded command line.
-The token is a secret: it never appears in logs, events or RPC replies. A daemon that runs as
-root, or on a host where owners cannot be checked (macOS, Windows), sets no token.
+The token is a secret: it never appears in logs, events or RPC replies, and `beaglectl` never
+prints it. A daemon that runs as root, or on a host where owners cannot be checked (macOS,
+Windows), sets no token.
+
+#### Reporting from a script: `beaglectl resume`
+
+```sh
+beaglectl resume set --cwd "$PWD" -- nvim -S "$HOME/.local/state/nvim/session.vim"
+beaglectl resume clear
+```
+
+`set` writes the report to `/dev/tty` with the MAC computed from `$OSC7577_TOKEN`. Each word after
+`--` is one argument, never shell text. The program must be a bare command name or an absolute
+path: a relative path is refused, because it would mean something else wherever the resume runs.
+`--cwd` must be absolute, and no environment variables are ever sent. The owner is the caller's
+parent process (the shell or program that ran `beaglectl`); name another with `--pid N`. Outside
+a terminal that offers resume (no token) both verbs do nothing and succeed, unless `--strict`.
+
+#### Claude Code: the SessionStart hook
+
+`beaglectl resume claude-hook` is a Claude Code `SessionStart` hook. It reads the hook's JSON on
+stdin and reports `claude <the flags your claude had> --resume <session_id>`, in the session's
+directory. The flags are your own: `--dangerously-skip-permissions` comes back only if the claude
+you started had it, `--model` and `--add-dir` keep their values, and the options that pick a
+conversation (`--continue`, `--resume`, `--session-id`, `--fork-session`) are replaced. Your
+first prompt is not sent again. The record's owner is the claude process itself, found by walking
+up from the hook through its shell, so the record clears when claude exits. A new session after
+`/clear` reports again, so the record always names the conversation on screen. The hook never
+writes to stdout (that becomes Claude's context) and always succeeds.
+
+The beagleterm agent plugin installs it, and so does `beaglectl hooks install claude`.
+
+#### Agent chats use the same records
+
+A `/claude` chat's record is synthesised by the daemon from the CLI's init message:
+`claude … --resume <id>` with the chat's own flags. Copilot and ACP chats get a record of kind
+`copilot` or `acp` naming the provider's conversation id. Restore and the Resume button read only
+these records. A chat or terminal offers **Resume** when a record exists, and **Start over** when
+none does.
+
+A record is cleared when its program exits on its own, after a 2s grace. It is kept across app
+and daemon restarts, and discarded when you close the chat or terminal or shut the desktop down. A
+daemon running as root or elevated keeps no records unless `BEAGLE_RESUME_ALLOW_ELEVATED=1`.
 
 ## Ready-made hooks
 
@@ -109,7 +150,7 @@ root, or on a host where owners cannot be checked (macOS, Windows), sets no toke
 
 | CLI | Mapping |
 |---|---|
-| Claude Code | `UserPromptSubmit` -> working, `Notification` -> needs-input (with Claude's message), `Stop` -> idle |
+| Claude Code | `UserPromptSubmit` -> working, `Notification` -> needs-input (with Claude's message), `Stop` -> idle, `SessionStart` -> resume record (`beaglectl resume claude-hook`) |
 | Codex | `notify` program: turn complete -> idle + a notification |
 | Gemini CLI | notification hook -> needs-input, after-agent hook -> idle (event names vary by release; check your version) |
 

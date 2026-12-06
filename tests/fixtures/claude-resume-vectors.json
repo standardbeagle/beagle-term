@@ -1,0 +1,110 @@
+{
+  "_comment": "The resume command BeagleTerm synthesises for a Claude Code conversation, held by the daemon (ClaudeResumeArgvTests, ClaudeResumeArgv.Build) and by beaglectl's SessionStart hook (resume_test.go, claudeResumeArgv). Input: the argv claude ran with (program first), the conversation's session id, and keepPrint (true for a /claude pipes chat, whose -p stream-json protocol is part of the program; false for a terminal). Rule: the program stays (absolute path or bare name; a relative path becomes the bare name 'claude'); options that choose a conversation (--resume/-r [id], --session-id id, --continue/-c, --fork-session, their '=' forms) go; -p/--print goes unless keepPrint; an option known to take a value keeps it, a variadic one keeps every word up to the next option; every other option is kept as given; positional words (a prompt, a subcommand) and everything after '--' go; then '--resume <id>' is appended. 'want' null: nothing is synthesised (not claude, or the id is not a UUID).",
+  "cases": [
+    {
+      "name": "bare claude",
+      "argv": ["claude"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": false,
+      "want": ["claude", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
+    },
+    {
+      "name": "keeps skip-permissions only because the original had it",
+      "argv": ["claude", "--dangerously-skip-permissions", "--model", "opus"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": false,
+      "want": ["claude", "--dangerously-skip-permissions", "--model", "opus", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
+    },
+    {
+      "name": "replaces continue and an earlier resume",
+      "argv": ["claude", "-c", "--resume", "11111111-2222-4333-8444-555555555555", "--verbose"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": false,
+      "want": ["claude", "--verbose", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
+    },
+    {
+      "name": "drops equals forms, session-id and fork-session",
+      "argv": ["claude", "--resume=11111111-2222-4333-8444-555555555555", "--session-id", "11111111-2222-4333-8444-555555555555", "--fork-session", "--permission-mode=plan"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": false,
+      "want": ["claude", "--permission-mode=plan", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
+    },
+    {
+      "name": "a bare -r picker drops no flag after it",
+      "argv": ["claude", "-r", "--ide"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": false,
+      "want": ["claude", "--ide", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
+    },
+    {
+      "name": "the initial prompt is not sent again",
+      "argv": ["claude", "--model", "sonnet", "fix the failing test"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": false,
+      "want": ["claude", "--model", "sonnet", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
+    },
+    {
+      "name": "variadic options keep their words, a prompt after them is theirs too",
+      "argv": ["claude", "--add-dir", "/a", "/b", "--allowedTools", "Bash", "Edit", "--verbose"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": false,
+      "want": ["claude", "--add-dir", "/a", "/b", "--allowedTools", "Bash", "Edit", "--verbose", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
+    },
+    {
+      "name": "words after -- are operands",
+      "argv": ["claude", "--verbose", "--", "--not-a-flag"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": false,
+      "want": ["claude", "--verbose", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
+    },
+    {
+      "name": "a terminal drops print",
+      "argv": ["claude", "-p", "--output-format", "json", "hello"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": false,
+      "want": ["claude", "--output-format", "json", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
+    },
+    {
+      "name": "a pipes chat keeps its stream-json protocol",
+      "argv": ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", "opus"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": true,
+      "want": ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", "opus", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
+    },
+    {
+      "name": "an absolute program stays absolute",
+      "argv": ["/home/u/.local/bin/claude", "--verbose"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": false,
+      "want": ["/home/u/.local/bin/claude", "--verbose", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
+    },
+    {
+      "name": "a relative program becomes the bare name",
+      "argv": ["./node_modules/.bin/claude"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": false,
+      "want": ["claude", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
+    },
+    {
+      "name": "a Windows program name",
+      "argv": ["claude.exe", "--verbose"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": false,
+      "want": ["claude.exe", "--verbose", "--resume", "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b"]
+    },
+    {
+      "name": "not claude",
+      "argv": ["opencode", "--continue"],
+      "sessionId": "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+      "keepPrint": false,
+      "want": null
+    },
+    {
+      "name": "an id that is not a UUID",
+      "argv": ["claude"],
+      "sessionId": "../../etc/passwd",
+      "keepPrint": false,
+      "want": null
+    }
+  ]
+}
