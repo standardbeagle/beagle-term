@@ -35,6 +35,7 @@
     <ProjectReference Include="..\..\src\BeagleTerm.Services\BeagleTerm.Services.csproj" />
     <ProjectReference Include="..\..\src\BeagleTerm\BeagleTerm.csproj" />
     <ProjectReference Include="..\..\src\BeagleTerm.SessionServer\BeagleTerm.SessionServer.csproj" />
+    <ProjectReference Include="..\..\src\BeagleTerm.Web\BeagleTerm.Web.csproj" />
   </ItemGroup>
 
   <ItemGroup>

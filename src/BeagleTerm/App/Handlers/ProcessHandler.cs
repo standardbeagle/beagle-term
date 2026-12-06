@@ -27,6 +27,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     private readonly BridgeRequestPipeline _pipeline;
     private readonly BridgeNotificationRouter _notificationRouter;
 
+    /// <summary>How this backend declares itself a window to a session server (local, or the web host's remote).</summary>
+    public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
+
     public ProcessHandler(
         MessageSender sender,
         ISessionBridgeManager localBridgeManager,
@@ -738,7 +741,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         }
 
         var reply = await _pipeline.SendAsync(sessionManagerId, "process.pressBadge",
-            new Dictionary<string, object?> { ["processId"] = processId, ["key"] = key, ["window"] = true }, scope);
+            Window.Into(new Dictionary<string, object?> { ["processId"] = processId, ["key"] = key }), scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {

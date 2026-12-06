@@ -88,7 +88,7 @@ internal sealed class PackagedResourceServer
         if (path.StartsWith("/plugins/", StringComparison.Ordinal))
             return ResolvePluginAsset(path["/plugins/".Length..]);
 
-        return ResolveStaticFile(path);
+        return ResolveStaticFile(_wwwroot, path);
     }
 
     private ServedContent ResolvePluginAsset(string remaining)
@@ -103,17 +103,34 @@ internal sealed class PackagedResourceServer
             : ServedContent.Ok(asset.Value.content, asset.Value.contentType);
     }
 
-    private ServedContent ResolveStaticFile(string path)
+    /// <summary>
+    /// A file under <paramref name="wwwroot"/> for a request path (already unescaped), or 404. Shared by the
+    /// packaged window and the web host (<c>WebHost</c> (src/BeagleTerm.Web)), which serves only this.
+    ///
+    /// <para>
+    /// Containment is a prefix test on the normalised full path, compared the way the file system compares
+    /// names: case-insensitively on Windows and macOS, ordinally on Linux, where <c>WWWROOT2</c> beside
+    /// <c>wwwroot</c> is a different directory (the test used to be case-insensitive everywhere). A NUL or a
+    /// backslash in the request path is refused outright rather than left to the platform's reading of it.
+    /// </para>
+    /// </summary>
+    internal static ServedContent ResolveStaticFile(string wwwroot, string path)
     {
+        if (path.Contains('\0') || path.Contains('\\'))
+            return ServedContent.Error(404, "Not found");
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(wwwroot));
         var relative = path.TrimStart('/');
         if (relative.Length == 0) relative = "index.html";
 
-        var full = Path.GetFullPath(Path.Combine(_wwwroot, relative));
-        if (!full.StartsWith(_wwwroot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        var full = Path.GetFullPath(Path.Combine(root, relative));
+        if (!full.StartsWith(root + Path.DirectorySeparatorChar, PathComparison))
             return ServedContent.Error(404, "Not found");
 
         return File.Exists(full)
             ? ServedContent.Ok(File.ReadAllBytes(full), MimeTypes.GetMimeType(full))
             : ServedContent.Error(404, "Not found");
     }
+
+    private static StringComparison PathComparison =>
+        OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 }

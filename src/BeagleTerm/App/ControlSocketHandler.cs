@@ -60,11 +60,15 @@ internal sealed class ControlSocketHandler
         throw new ControlCommandException(WindowCallContract.Reasons[reason], reason, answer.Detail);
     }
 
+    /// <summary>The control socket this handler wires; only a backend that owns one builds this handler.</summary>
+    private ControlSocket Socket => _services.ControlSocket
+        ?? throw new InvalidOperationException("This backend has no control socket (MessageRouterOptions.ControlSocket)");
+
     public void Wire()
     {
         if (_browser is { } hub)
         {
-            _services.ControlSocket.BrowserHandler = async (p, ct) =>
+            Socket.BrowserHandler = async (p, ct) =>
             {
                 var cmd = p.GetProperty("cmd").GetString()!;
                 var panelId = p.TryGetProperty("panelId", out var pid) && pid.ValueKind == JsonValueKind.String ? pid.GetString() : null;
@@ -76,10 +80,10 @@ internal sealed class ControlSocketHandler
 
             // The same request a daemon's window.call relays, straight to the page: this machine's
             // CLI needs no daemon round trip. No host (the page reads that as this computer).
-            _services.ControlSocket.WindowHandler = (p, ct) => CallWindowAsync(hub.Windows, p, ct);
+            Socket.WindowHandler = (p, ct) => CallWindowAsync(hub.Windows, p, ct);
         }
 
-        _services.ControlSocket.ExecHandler = async (command, sessionId) =>
+        Socket.ExecHandler = async (command, sessionId) =>
         {
             var context = _services.SessionContextManager.GetContextForSession(sessionId);
             var result = new ControlExecResult();
@@ -94,7 +98,7 @@ internal sealed class ControlSocketHandler
 
         // var / widget / job / status read the SAME session manager exec runs on (the daemon's),
         // not the GUI's companion runspace, so `bt exec '$x=1'; bt var x` agree.
-        _services.ControlSocket.VarGetHandler = async (name, sessionId) =>
+        Socket.VarGetHandler = async (name, sessionId) =>
         {
             var proxy = await RuntimeProxyAsync(sessionId).ConfigureAwait(false);
             var result = await proxy.GetVariableAsync(name).ConfigureAwait(false);
@@ -114,7 +118,7 @@ internal sealed class ControlSocketHandler
         // The sessions the GUI routes — every tab's, local and remote — with the cwd last reported
         // by the host the session runs on. This used to list the GUI's in-process companion
         // runspaces (local tabs only), whose cwd never moved, since no command ever ran on them.
-        _services.ControlSocket.SessionListHandler = () =>
+        Socket.SessionListHandler = () =>
         {
             return _services.SessionContextManager.ListSessions()
                 .Select(s => new ControlSessionInfo
@@ -126,7 +130,7 @@ internal sealed class ControlSocketHandler
                 .ToList();
         };
 
-        _services.ControlSocket.BgListHandler = () =>
+        Socket.BgListHandler = () =>
         {
             return _services.BackgroundManager.List()
                 .Select(p => (object)new
@@ -139,7 +143,7 @@ internal sealed class ControlSocketHandler
                 .ToList();
         };
 
-        _services.ControlSocket.JobListHandler = async sessionId =>
+        Socket.JobListHandler = async sessionId =>
         {
             var proxy = await RuntimeProxyAsync(sessionId).ConfigureAwait(false);
             var result = await proxy.ListJobsAsync().ConfigureAwait(false);
@@ -149,7 +153,7 @@ internal sealed class ControlSocketHandler
                 : new List<object>();
         };
 
-        _services.ControlSocket.StatusHandler = async (sessionId) =>
+        Socket.StatusHandler = async (sessionId) =>
         {
             var context = _services.SessionContextManager.GetContextForSession(sessionId);
             var isRunning = false;
@@ -177,7 +181,7 @@ internal sealed class ControlSocketHandler
             };
         };
 
-        _services.ControlSocket.WidgetGetHandler = async (id, sessionId) =>
+        Socket.WidgetGetHandler = async (id, sessionId) =>
         {
             var proxy = await RuntimeProxyAsync(sessionId).ConfigureAwait(false);
             var result = await proxy.GetWidgetAsync(id).ConfigureAwait(false);
@@ -189,6 +193,6 @@ internal sealed class ControlSocketHandler
 
         // Route through MessageSender (the single synchronized writer) rather than writing to
         // the transport directly — avoids a second unsynchronized writer racing the dispatcher.
-        _services.ControlSocket.SendHandler = (type, data) => _sender.Send(type, data);
+        Socket.SendHandler = (type, data) => _sender.Send(type, data);
     }
 }

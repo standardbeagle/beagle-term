@@ -20,7 +20,7 @@ src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::OnFleetAllocationChang
 src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::OnFleetEvent();  # phase 3/4: generic extension point replaces it
 src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::&& p.TryGetProperty("subscriptionId", out var fsub) && fsub.GetString() == FleetSubscriptionId:  # phase 3/4: generic extension point replaces it
 src/BeagleTerm/App/Handlers/FleetMessageHandler.cs::*  # phase 1: generic plugin:rpc relay
-src/BeagleTerm/App/MessageRouter.cs::new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),  # phase 1: generic plugin:rpc relay
+src/BeagleTerm/App/MessageRouter.cs::new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },  # phase 1: generic plugin:rpc relay
 src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::Environment.GetEnvironmentVariable("FLEET_MACHINES_FILE") is { Length: > 0 } file  # phase 3/4: generic extension point replaces it
 src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::: Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "fleet", "machines.kdl");  # phase 3/4: generic extension point replaces it
 src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::public static string FleetMachinesPath =>  # phase 3/4: generic extension point replaces it

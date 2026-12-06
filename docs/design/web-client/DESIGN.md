@@ -128,3 +128,33 @@ Paths are relative to the repository root.
   - `InputPolicy.RemoteUserKeys` carries `HolderMustBeNamed`: a held terminal takes a remote window's keys only with the holder named in `force`. There is no related-terminal pass and no consent question.
   - The GUI side of `remote: true` (the backend sites that send `window: true`) lands with W2's `MessageRouterOptions.RemoteWindow`, the only thing that knows a backend is a web host.
 - `WindowAuthorityInvariantTests` lists every window check and whether it needs the local window. A new check fails it until someone decides which it is.
+
+### W2 (web host)
+
+- **Spike result: Kestrel.** The managed `HttpListener` matches prefixes on the Host header. With prefix
+  `http://127.0.0.1:<port>/` it answered `Host: box.tailnet.ts.net` and `…:8443` with 404 (it served
+  `127.0.0.1:<port>` and `localhost:<port>`). The only prefixes that accept any name, `+` and `*`, bind every
+  interface. Kestrel bound to `IPAddress.Loopback` served the forwarded Host, and `WebRequestPolicy` checks it.
+- **An add-on, in its own executable.** BeagleTerm is a terminal first, so Kestrel's framework must not
+  become a launch requirement of the app. The web host is `src/BeagleTerm.Web`, built as `beagle-web`
+  (framework-dependent). It is the only project with `FrameworkReference Microsoft.AspNetCore.App`, and it
+  references the app for the router, gate and static resolver; the app never references it.
+  - `BeagleTerm --serve` (`WebHostLauncher`) and `beaglectl web start` find `beagle-web`: the dev tree's
+    own build, else beside the app or beaglectl, or `BEAGLE_WEB`. When it is missing, or exits with the
+    host's framework-missing code (no ASP.NET Core runtime), they say so plainly. The desktop window never
+    loads it.
+  - `scripts/build.sh` and `scripts/publish-windows.ps1` ship it beside the app (`BEAGLE_NO_WEB=1` /
+    `-NoWeb` leave it out). `verify-package.ps1` treats it as optional, checks that a shipped one is whole,
+    and fails any package whose `BeagleTerm.runtimeconfig.json` names ASP.NET Core.
+  - `WebAddonBoundaryTests` fails on an AspNetCore or `BeagleTerm.Web` reference in the app or anything it
+    references.
+- **No router in W2.** Every WebSocket gets 403, so `beagle-web` builds no `MessageRouter`. A router would start
+  the local bridge and serve nothing. `WebHost.RouterOptions` (no control socket, remote window, `WebHost.Gate`
+  with an empty list) is what W3 builds it with.
+- **Host allowlist is exact:** `127.0.0.1:<port>` plus each `--allow-host name[:port]`, written as the browser
+  sends it. `localhost` is not accepted. Origin must be `http://127.0.0.1:<port>` or `https://<configured name>`.
+  Only GET/HEAD of static files is served.
+- **GUI-side declarations** go through `WindowDeclaration` (`window: true`, plus `remote: true` from the web host).
+  `WindowDeclarationTests` fails on a hand-written `window = true` in the GUI backend.
+- **Static containment fix:** `PackagedResourceServer.ResolveStaticFile` compared case-insensitively on every
+  platform. It now compares ordinally on Linux and refuses NUL and backslash.

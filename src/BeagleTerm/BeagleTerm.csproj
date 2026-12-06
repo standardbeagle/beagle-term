@@ -15,6 +15,9 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="BeagleTerm.Tests" />
+    <!-- The optional web host add-on (src/BeagleTerm.Web). It references this project, never the reverse:
+         this app must not need ASP.NET Core to launch (WebAddonBoundaryTests). -->
+    <InternalsVisibleTo Include="beagle-web" />
   </ItemGroup>
 
   <ItemGroup>

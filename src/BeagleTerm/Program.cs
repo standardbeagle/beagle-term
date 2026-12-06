@@ -130,6 +130,14 @@ public static class Program
         if (GetStringArg(args, "--crash-test") is { } crashTest)
             throw CrashTest(crashTest);
 
+        if (HasFlag(args, "--serve"))
+        {
+            // The optional web host add-on (src/BeagleTerm.Web, beagle-web), run in the foreground. It is its
+            // own executable because it alone needs ASP.NET Core; a missing add-on or runtime is reported here.
+            Environment.ExitCode = App.WebHostLauncher.Run(args);
+            return;
+        }
+
         if (HasFlag(args, "--dev-server"))
         {
             var port = GetIntArg(args, "--port") ?? 5280;

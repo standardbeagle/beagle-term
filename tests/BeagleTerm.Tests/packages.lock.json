@@ -1045,6 +1045,13 @@
           "xunit.extensibility.core": "[2.9.3]"
         }
       },
+      "beagle-web": {
+        "type": "Project",
+        "dependencies": {
+          "BeagleTerm": "[1.0.0, )",
+          "BeagleTerm.Core": "[1.0.0, )"
+        }
+      },
       "beagleterm": {
         "type": "Project",
         "dependencies": {

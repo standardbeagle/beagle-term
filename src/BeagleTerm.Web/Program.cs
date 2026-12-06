@@ -1,0 +1,56 @@
+using System.Runtime.InteropServices;
+
+namespace BeagleTerm.Web;
+
+/// <summary>
+/// <c>beagle-web [--port N] [--allow-host name[:port]]... [--wwwroot dir]</c>. Exit codes: 0 stopped,
+/// 1 could not start (bad argument, port taken), 2 another web host holds this instance's lock. The
+/// app's <c>WebHostLauncher</c> and <c>beaglectl web</c> read these.
+/// </summary>
+internal static class Program
+{
+    public static int Main(string[] args)
+    {
+        if (args.Contains("--version"))
+        {
+            Console.WriteLine("beagle-web " + (typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.0.0"));
+            return 0;
+        }
+
+        var hosts = new List<string>();
+        int? port = null;
+        string? wwwroot = null;
+        for (var i = 0; i < args.Length; i++)
+        {
+            var value = i + 1 < args.Length ? args[i + 1] : null;
+            switch (args[i])
+            {
+                case "--serve": break;   // tolerated: the app forwards its own command line
+                case "--allow-host" when value is not null: hosts.Add(value); i++; break;
+                case "--port" when int.TryParse(value, out var p) && p is > 0 and <= 65535: port = p; i++; break;
+                case "--wwwroot" when value is not null: wwwroot = value; i++; break;
+                default:
+                    Console.Error.WriteLine($"beagle-web: unknown or incomplete argument {args[i]}");
+                    return 1;
+            }
+        }
+
+        WebHostOptions options;
+        try
+        {
+            options = new WebHostOptions(port ?? WebHostOptions.DefaultPort, hosts,
+                wwwroot ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"));
+            _ = new WebRequestPolicy(() => 0, hosts);   // a bad --allow-host: say which, never start
+        }
+        catch (ArgumentException ex)
+        {
+            Console.Error.WriteLine("beagle-web: " + ex.Message);
+            return 1;
+        }
+
+        using var cts = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+        using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; cts.Cancel(); });
+        return WebHost.RunAsync(options, cts.Token).GetAwaiter().GetResult();
+    }
+}

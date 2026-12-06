@@ -1,0 +1,155 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using BeagleTerm.Web;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+
+namespace BeagleTerm.Tests.App.Web;
+
+/// <summary>
+/// The web host over a real loopback socket: the forwarded ts.net Host is served (the reason it is Kestrel),
+/// every response carries the security headers and no CORS header, and a WebSocket is refused with 403.
+/// </summary>
+public sealed class WebHostHttpTests : IAsyncLifetime
+{
+    private const string Name = "mybox.tail1234.ts.net:8443";
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-webhost-" + Guid.NewGuid().ToString("N"));
+    private WebHost? _host;
+
+    public async Task InitializeAsync()
+    {
+        var root = Path.Combine(_dir, "wwwroot");
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root, "index.html"), "<html>hello</html>");
+        File.WriteAllText(Path.Combine(_dir, "secret.txt"), "secret");
+        _host = new WebHost(new WebHostOptions(0, [Name], root));
+        using var cts = TestTimeouts.HangToken();
+        await _host.StartAsync(cts.Token);
+    }
+
+    public async Task DisposeAsync()
+    {
+        if (_host is not null) await _host.DisposeAsync();
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+    }
+
+    /// <summary>One raw HTTP/1.1 exchange, the connection closed by the server; bounded.</summary>
+    private async Task<(int Status, string Head, string Body)> SendAsync(string method, string path, string host, params string[] headers)
+    {
+        using var cts = TestTimeouts.HangToken();
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, _host!.Port, cts.Token);
+        var stream = client.GetStream();
+        var request = new StringBuilder($"{method} {path} HTTP/1.1\r\nHost: {host}\r\n");
+        foreach (var h in headers) request.Append(h).Append("\r\n");
+        if (!headers.Any(h => h.StartsWith("Connection:", StringComparison.OrdinalIgnoreCase)))
+            request.Append("Connection: close\r\n");
+        request.Append("\r\n");
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(request.ToString()), cts.Token);
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer, cts.Token);
+        var text = Encoding.UTF8.GetString(buffer.ToArray());
+        var split = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+        var head = split < 0 ? text : text[..split];
+        var body = split < 0 ? "" : text[(split + 4)..];
+        var status = int.Parse(head.Split(' ', 3)[1]);
+        return (status, head, body);
+    }
+
+    [Fact]
+    public async Task TheForwardedTsNetHost_IsServed_AsIsTheLoopbackLiteral()
+    {
+        var forwarded = await SendAsync("GET", "/", Name);
+        Assert.Equal(200, forwarded.Status);
+        Assert.Equal("<html>hello</html>", forwarded.Body);
+
+        var loopback = await SendAsync("GET", "/index.html", $"127.0.0.1:{_host!.Port}");
+        Assert.Equal(200, loopback.Status);
+    }
+
+    [Fact]
+    public async Task AnyOtherHost_IsRefused()
+    {
+        Assert.Equal(400, (await SendAsync("GET", "/", "evil.example")).Status);
+        Assert.Equal(400, (await SendAsync("GET", "/", $"localhost:{_host!.Port}")).Status);
+    }
+
+    [Fact]
+    public async Task AForeignOrigin_IsRefused_AndNoResponseEverCarriesCors()
+    {
+        var foreign = await SendAsync("GET", "/", Name, "Origin: https://evil.example");
+        Assert.Equal(403, foreign.Status);
+        var good = await SendAsync("GET", "/", Name, "Origin: https://" + Name);
+        Assert.Equal(200, good.Status);
+        var preflight = await SendAsync("OPTIONS", "/", Name, "Origin: https://evil.example", "Access-Control-Request-Method: POST");
+        Assert.NotEqual(200, preflight.Status);
+        foreach (var r in new[] { foreign, good, preflight })
+            Assert.DoesNotContain("access-control-", r.Head, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task EveryResponse_CarriesTheSecurityHeaders_RefusalsIncluded()
+    {
+        foreach (var r in new[] { await SendAsync("GET", "/", Name), await SendAsync("GET", "/", "evil.example"), await SendAsync("GET", "/missing", Name) })
+        {
+            Assert.Contains("Content-Security-Policy: default-src 'self'", r.Head);
+            Assert.Contains("Referrer-Policy: no-referrer", r.Head);
+            Assert.Contains("X-Frame-Options: DENY", r.Head);
+            Assert.DoesNotContain("Server:", r.Head);
+        }
+    }
+
+    [Fact]
+    public async Task AnUnauthenticatedWebSocket_GetsA403_FromTheRightOriginToo()
+    {
+        var ws = await SendAsync("GET", "/ws", Name,
+            "Origin: https://" + Name,
+            "Connection: Upgrade",
+            "Upgrade: websocket",
+            "Sec-WebSocket-Version: 13",
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==");
+        Assert.Equal(403, ws.Status);
+        Assert.DoesNotContain("101", ws.Head.Split("\r\n")[0]);
+    }
+
+    [Theory]
+    [InlineData("/session-file?path=/etc/passwd")]
+    [InlineData("/plugins/git/widget.js")]
+    [InlineData("/../secret.txt")]
+    [InlineData("/%2e%2e/secret.txt")]
+    [InlineData("/%2e%2e%2fsecret.txt")]
+    public async Task TheWindowsBackendRoutes_AndAnythingOutsideWwwroot_AreNotServed(string path)
+    {
+        var r = await SendAsync("GET", path, Name);
+        Assert.NotEqual(200, r.Status);
+        Assert.DoesNotContain("secret", r.Body);
+    }
+
+    [Fact]
+    public async Task OnlyGetAndHead_AreServed()
+    {
+        Assert.Equal(405, (await SendAsync("POST", "/", Name, "Content-Length: 0")).Status);
+        var head = await SendAsync("HEAD", "/", Name);
+        Assert.Equal(200, head.Status);
+        Assert.Equal("", head.Body);
+    }
+
+    [Fact]
+    public async Task ItListensOnLoopbackOnly()
+    {
+        // Every address this machine answers on, other than loopback, must refuse a connection.
+        var others = (await Dns.GetHostAddressesAsync(Dns.GetHostName()))
+            .Where(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a)).ToList();
+        foreach (var address in others)
+        {
+            using var client = new TcpClient();
+            // Proves a connection did NOT happen: a refusal is immediate, a drop is waited out briefly.
+            var connect = client.ConnectAsync(address, _host!.Port);
+            var finished = await Task.WhenAny(connect, Task.Delay(TimeSpan.FromSeconds(3)));
+            var connected = finished == connect && connect.IsCompletedSuccessfully;
+            _ = connect.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
+            Assert.False(connected, $"the web host answered on {address}");
+        }
+    }
+}

@@ -4,6 +4,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECT="$REPO_ROOT/src/BeagleTerm/BeagleTerm.csproj"
 SESSION_SERVER="$REPO_ROOT/src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj"
+# The optional web host add-on (beagle-web). BEAGLE_NO_WEB=1 leaves it out; the package is complete without it.
+WEB_HOST="$REPO_ROOT/src/BeagleTerm.Web/BeagleTerm.Web.csproj"
 PUBLISH_DIR="$REPO_ROOT/publish"
 CONFIGURATION="${1:-Release}"
 
@@ -121,6 +123,7 @@ rm -rf "$REPO_ROOT/src/BeagleTerm/wwwroot"
 echo "==> Restoring packages..."
 dotnet restore "$PROJECT"
 dotnet restore "$SESSION_SERVER"
+[ "${BEAGLE_NO_WEB:-}" = "1" ] || dotnet restore "$WEB_HOST"
 
 for rid in "${RIDS[@]}"; do
     outdir="$PUBLISH_DIR/$rid"
@@ -173,6 +176,34 @@ for rid in "${RIDS[@]}"; do
         done
     )
     rm -rf "$local_srv_stage"
+
+    # The web host add-on, beside the app: an executable of its own because it alone needs the ASP.NET
+    # Core runtime, so the app launches without it. Same copy rule as the local server: its own files
+    # always, shared ones only if absent. Never its BeagleTerm.* copies — the app's must stay the app's
+    # (BeagleTerm.runtimeconfig.json in particular names no ASP.NET Core; verify-package checks).
+    if [ "${BEAGLE_NO_WEB:-}" != "1" ]; then
+        echo "==> Publishing web host add-on (beagle-web) for $rid"
+        web_stage="$(mktemp -d)"
+        dotnet publish "$WEB_HOST" \
+            -c "$CONFIGURATION" \
+            -r "$rid" \
+            -p:SkipSessionServer=true \
+            -p:SkipFrontend=true \
+            -o "$web_stage" \
+            --no-restore \
+            --nologo -v:q
+        (
+            cd "$web_stage"
+            find . -type f ! -name '*.pdb' -print0 | while IFS= read -r -d '' f; do
+                rel="${f#./}"
+                case "$rel" in
+                    beagle-web|beagle-web.*) cp -f "$f" "$outdir/$rel" ;;
+                    *) [ -e "$outdir/$rel" ] || { mkdir -p "$outdir/$(dirname "$rel")"; cp -f "$f" "$outdir/$rel"; } ;;
+                esac
+            done
+        )
+        rm -rf "$web_stage"
+    fi
 
     # The command-line tool, beside the app (where the local daemon runs from).
     case "$rid" in

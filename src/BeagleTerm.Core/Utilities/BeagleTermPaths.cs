@@ -164,6 +164,20 @@ public static class BeagleTermPaths
     /// <summary>This instance's <see cref="StateDirectoryFor"/>.</summary>
     public static string StateDirectory(PathSettings settings) => StateDirectoryFor(InstanceName, settings);
 
+    /// <summary>
+    /// The web host's single-instance lock (<c>BeagleTerm --serve</c>): one per instance, in its state
+    /// directory. Held for the life of the process, so a second web host on the instance refuses to start.
+    /// </summary>
+    public static string WebLockPathFor(string? instance, PathSettings settings)
+        => Path.Combine(StateDirectoryFor(instance, settings), "web.lock");
+
+    /// <summary>
+    /// What a running web host publishes about itself (pid, port, url) beside its lock, for
+    /// <c>beaglectl web status|stop</c> (<c>tools/beaglectl/web.go</c> reads the same path).
+    /// </summary>
+    public static string WebInfoPathFor(string? instance, PathSettings settings)
+        => Path.Combine(StateDirectoryFor(instance, settings), "web.json");
+
     /// <summary>The state root before the instance is applied. Pure: the environment is passed in.</summary>
     public static string StateRoot(PathSettings settings, string? xdgStateHome, string homeDirectory)
     {
