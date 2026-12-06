@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { notices } from '$lib/stores/notices.svelte';
+  import { notices } from '$lib/stores/posts.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';

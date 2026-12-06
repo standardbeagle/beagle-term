@@ -9,17 +9,18 @@
    * a re-post under the same key updates it in place, and a notice that leaves stays on screen as its
    * last copy, marked withdrawn / dismissed / removed — never vanishing under the reader. Actions,
    * Mark read and Dismiss do what they do in the rail (notice-acts.ts is the one copy).
+   *
+   * The post itself is the one card (PostCard): a question is answered here, in place, and the answer
+   * goes to the agent that asked. A post that asked and was closed (answered, dismissed, withdrawn) stays
+   * on screen as the record of how it ended.
    */
   import { onMount } from 'svelte';
-  import { notices, type NoticeGoneReason } from '$lib/stores/notices.svelte';
+  import { notices, inQueue, type NoticeGoneReason } from '$lib/stores/posts.svelte';
+  import PostCard from '$lib/components/posts/PostCard.svelte';
   import { noticeColumn, NOTICE_COLUMN_MIN_WIDTH, NOTICE_COLUMN_MAX_WIDTH, NOTICE_COLUMN_DEFAULT_WIDTH } from '$lib/stores/notice-column.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
-  import { railClock } from '$lib/stores/rail.svelte';
-  import RichBody from '$lib/components/rich/RichBody.svelte';
-  import { ago } from '$lib/utils/review-list';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { frameDocument } from '$lib/components/surfaces/SurfaceFrame.svelte';
-  import { KIND_WORD, noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction } from '$lib/utils/notice-acts';
+  import { KIND_WORD, noticeHeadline } from '$lib/utils/notice-acts';
 
   interface Props {
     desktopId: string;
@@ -27,12 +28,13 @@
 
   let { desktopId }: Props = $props();
 
-  let overlays: ReturnType<typeof getOverlayManager> | undefined;
-  try {
-    overlays = getOverlayManager();
-  } catch {
-    overlays = undefined;
-  }
+  const overlays: ReturnType<typeof getOverlayManager> | undefined = (() => {
+    try {
+      return getOverlayManager();
+    } catch {
+      return undefined;
+    }
+  })();
 
   const GONE_WORD: Record<NoticeGoneReason, string> = {
     withdrawn: 'Withdrawn by the agent that posted it.',
@@ -42,19 +44,19 @@
   };
 
   const ref = $derived(noticeColumn.refOf(desktopId));
-  const live = $derived(ref ? notices.find(ref.hostKey, ref.noticeId) : undefined);
-  const gone = $derived(ref && !live ? notices.gone(ref.hostKey, ref.noticeId) : undefined);
-  const shown = $derived(live ?? gone?.notice);
+  const held = $derived(ref ? notices.find(ref.hostKey, ref.noticeId) : undefined);
+  /** In the queue: a post that asked and was closed is still held (the record), but it left the queue. */
+  const live = $derived(held && inQueue(held) ? held : undefined);
+  const gone = $derived(ref && !held ? notices.gone(ref.hostKey, ref.noticeId) : undefined);
+  const shown = $derived(held ?? gone?.notice);
   /** `live`, a reason it left, `missing` (its host listed without it) or `waiting` (host not heard yet). */
   const status = $derived<'live' | 'waiting' | 'missing' | NoticeGoneReason>(
-    live ? 'live' : gone ? gone.reason : ref && notices.listed(ref.hostKey) ? 'missing' : 'waiting'
+    live ? 'live'
+      : held ? (held.state === 'withdrawn' ? 'withdrawn' : 'dismissed')
+      : gone ? gone.reason : ref && notices.listed(ref.hostKey) ? 'missing' : 'waiting'
   );
 
   let error = $state<string | null>(null);
-  /** The HTML page fetched to show here, for the notice version it was fetched for. */
-  let page = $state<{ key: string; html: string } | null>(null);
-  const pageKey = $derived(shown ? `${shown.hostKey}\u0000${shown.id}\u0000${shown.updatedAt}` : '');
-  const pageHtml = $derived(page && page.key === pageKey ? page.html : null);
 
   // A different notice is a fresh start: an error about the last one is not about this one.
   let errorFor = '';
@@ -81,22 +83,6 @@
 
   function close() {
     noticeColumn.close(desktopId);
-  }
-
-  async function dismiss() {
-    if (!live) return;
-    const refused = await notices.dismiss([live]);
-    if (refused) error = refused;
-    else close();
-  }
-
-  async function openPage() {
-    if (!live) return;
-    if (!live.readAt) void notices.markRead([live]).then(report);
-    const key = pageKey;
-    const got = await openNoticePage(live, overlays);
-    if (!got) error = 'That page could not be loaded.';
-    else if ('html' in got) page = { key, html: got.html };
   }
 
   function startResize(e: MouseEvent) {
@@ -176,43 +162,7 @@
     {#if error}<p class="err" role="alert">{error}</p>{/if}
 
     {#if shown}
-      <div class="scroll" class:stale={status !== 'live'}>
-        <article class="doc">
-          <h2 class="title" class:unread={!shown.readAt && status === 'live'}>{noticeHeadline(shown)}</h2>
-          <p class="meta">
-            {shown.from.name ?? shown.from.agent ?? 'a terminal'}{#if shown.category} · {shown.category}{/if}
-            · {ago(shown.updatedAt, railClock.now)}{#if shown.updatedAt !== shown.createdAt} (updated){/if}{#if noticeStateWord(shown)} · {noticeStateWord(shown)}{/if}
-          </p>
-          {#if shown.summary && shown.title}<p class="summary" data-testid="notice-column-summary">{shown.summary}</p>{/if}
-          {#if shown.body}
-            <!-- Markdown with diagrams, charts, trees and math; untrusted, sanitized (RichBody). -->
-            <RichBody markdown={shown.body} testid="notice-column-body" />
-          {/if}
-        </article>
-        {#if pageHtml}
-          <iframe class="page" title={noticeHeadline(shown)} sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc={frameDocument(pageHtml)}></iframe>
-        {/if}
-      </div>
-      {#if live}
-        <div class="acts">
-          {#if live.hasHtml && !pageHtml}
-            <button type="button" onclick={() => void openPage()}>Open page</button>
-          {/if}
-          {#each live.actions as a (a.id)}
-            <button
-              type="button"
-              class:pressed={live.pressed?.actionId === a.id}
-              title={a.effect === 'event' ? undefined : a.effect}
-              onclick={() => void pressNoticeAction(live, a.id, a.effect, overlays).then(report)}
-            >{a.label}</button>
-          {/each}
-          <span class="grow"></span>
-          {#if !live.readAt}
-            <button type="button" class="link" onclick={() => void notices.markRead([live]).then(report)}>Mark read</button>
-          {/if}
-          <button type="button" class="link" onclick={() => void dismiss()}>Dismiss</button>
-        </div>
-      {/if}
+      <PostCard post={shown} live={status === 'live'} {overlays} onError={report} onDismissed={close} />
     {/if}
   </aside>
 {/if}
@@ -284,70 +234,6 @@
   }
   .err {
     color: var(--accent-red);
-  }
-  .scroll {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-    padding: 10px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .scroll.stale {
-    opacity: 0.75;
-  }
-  .doc {
-    max-width: 72ch;
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--text-primary);
-  }
-  .title {
-    margin: 0 0 2px;
-    font-size: 1.15em;
-    font-weight: 500;
-  }
-  .title.unread {
-    font-weight: 700;
-  }
-  .summary {
-    margin: 0 0 10px;
-    color: var(--text-primary);
-    font-style: italic;
-  }
-  .meta {
-    margin: 0 0 10px;
-    color: var(--text-muted);
-    font-size: var(--fs-meta);
-  }
-  .page {
-    flex: 1;
-    min-height: 320px;
-    width: 100%;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    background: var(--bg-primary);
-  }
-  .acts {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 10px;
-    border-top: 1px solid var(--border);
-  }
-  .acts button:not(.link) {
-    padding: 2px 10px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    background: var(--bg-primary);
-    color: var(--text-primary);
-    font: inherit;
-    cursor: pointer;
-  }
-  .acts button.pressed {
-    border-color: var(--accent-blue);
   }
   .link,
   .close {

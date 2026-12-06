@@ -7,11 +7,18 @@
    * An interview is never drawn here, whatever its placement: it gets a button attached to the pane
    * (`InterviewChip`) that opens the interview popup. Drawn inline it took a fixed-height block of
    * the pane with its own scrollbar, and a second question's inputs ended up under the terminal.
+   *
+   * A surface that ASKS (an interview, one its emitter waits on) is a post, and a post never renders among
+   * the terminals: on a host that keeps posts it shows only as this terminal's marker (PostMarker), which
+   * opens it in the post column, whatever placement it asked for. Where each goes is post-placement.ts's
+   * decision. A host from before posts keeps the old placement (`legacy`).
    */
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { isInterview } from '$lib/stores/interview-popup.svelte';
   import SurfaceCard from './SurfaceCard.svelte';
   import InterviewChip from './interview/InterviewChip.svelte';
+  import PostMarker from '../posts/PostMarker.svelte';
+  import { surfaceRoute } from '$lib/utils/post-open';
 
   interface Props {
     processId: string | null | undefined;
@@ -23,13 +30,17 @@
 
   // An interview's button stays while its answer is with the agent ("Sent — waiting for the agent");
   // anything else that was answered has left for its project's archive.
-  const mine = $derived(surfaces.forProcess(processId, undefined, owners, { includeAnswered: true }));
+  const all = $derived(surfaces.forProcess(processId, undefined, owners, { includeAnswered: true }));
+  // Posts go to the column; what remains here is live displays (and an old host's questions).
+  const mine = $derived(all.filter((s) => surfaceRoute(s) !== 'post'));
+  const markerOwners = $derived([processId, ...owners]);
   const interviews = $derived(mine.filter(isInterview));
   const rest = $derived(mine.filter((s) => !isInterview(s) && s.review?.state !== 'submitted'));
   const pinned = $derived(rest.filter((s) => s.placement === 'pinned'));
   const panels = $derived(rest.filter((s) => s.placement === 'panel'));
 </script>
 
+<div class="post-marker-row"><PostMarker owners={markerOwners} /></div>
 {#if interviews.length || pinned.length || panels.length}
   <div class="surface-strip" data-testid="surface-strip">
     {#if interviews.length}
@@ -49,6 +60,15 @@
 {/if}
 
 <style>
+  .post-marker-row:empty {
+    display: none;
+  }
+  .post-marker-row {
+    flex: 0 0 auto;
+    padding: 2px var(--spacing-sm);
+    background-color: var(--bg-secondary);
+    border-bottom: 1px solid var(--border-color);
+  }
   .chips {
     display: flex;
     flex-wrap: wrap;

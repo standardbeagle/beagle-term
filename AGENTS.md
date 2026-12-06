@@ -1050,6 +1050,18 @@ falls back to `notice:list`. `posts.db` imports `notices.db` and `reviews.db` on
 transaction, verified, then a marker): a failed import leaves the old files live and is retried next start.
 Non-asking surfaces (pins, progress, widgets, plain tables) stay in `SurfaceStore`, in memory.
 
+**A post never renders among the terminals.** Mixing questions in with agent tiles confused which
+terminal had asked, so a post (question or update) lives only in the post column (the desktop's notice
+column), the Inbox and the rail. A terminal, chat or dock card shows only a marker ("Asks you
+something", with a count) for the posts it OWNS (`from.processId`), and a click opens the column at
+that post, focused. Nothing opens or takes focus on its own. The decision is one pure function,
+`post-placement.ts`, over facts the daemon supplies (a post's owner, a surface's `review` mark, whether
+the host keeps posts). A surface that asks (an interview, or one its emitter waits on) is routed to the
+column whatever `placement` it asked for, including `panel` and `overlay`, and the interview popup and the
+Inbox's open-review act redirect there. Surfaces that ask nothing keep their placement. A host from before
+posts has no post to open, so its questions keep the old placement. Every card names the agent, project
+and host, links to the owner, and answers go to that owner, never to the focused terminal.
+
 **Dropped files and folders go to the host by the transport's own means.** A drop on a directory
 listing (`ObjectTable`, the `Get-ChildItem` widget) or on the terminal sends `transfer:uploadTree`
 with the real OS paths WebView2 attaches to dropped items — folders included, as ONE path each; a

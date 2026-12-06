@@ -98,7 +98,7 @@
   import RailIcon from './rail-icons.svelte';
   import ReviewsSection from './ReviewsSection.svelte';
   import ProjectNotices from './ProjectNotices.svelte';
-  import { notices } from '$lib/stores/notices.svelte';
+  import { notices } from '$lib/stores/posts.svelte';
   import { runLineSources } from '$lib/stores/run-line-sources.svelte';
 
   interface Props {

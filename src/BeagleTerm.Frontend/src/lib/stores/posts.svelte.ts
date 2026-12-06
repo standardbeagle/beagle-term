@@ -1,12 +1,17 @@
 /**
- * Each project's notice queue (spec §6.5): what agents posted for the user — status updates, direct
- * answers, "your action needed" — mirrored per host. The daemon of the host whose terminal posted a
- * notice owns it (`notice.*`, `notices.db`); this store holds each host's set, merges hosts by the
- * window's project key, and sends the user's acts back: read, dismiss, press an action.
+ * Everything posted to the user (spec §6.5), mirrored per host: each project's notices — status updates,
+ * direct answers, "your action needed" — and every question an agent asked (a notice with a question, a
+ * reply box, a surface its emitter waits on: `surface_ask`, a form, an interview round), open or closed.
+ * A notice and a question are ONE record, a post (`post.*`, the daemon's `posts.db`); this store holds each
+ * host's set, merges hosts by the window's project key, and sends the user's acts back: read, dismiss,
+ * press an action, answer. The notice column, the rail's queue, the Inbox and the review archive are views
+ * over it (`all` is the queue, `closed` the record of what was asked and how it ended).
  *
- * On every `sm:connected` it asks `notice:list`, which also subscribes this window to
- * `notice:changed` / `notice:removed` for that host. Unread notices survive a reload and a daemon
- * restart because the daemon keeps them; nothing here is persisted.
+ * On every `sm:connected` it asks `post:list`, which also subscribes this window to `post:changed` /
+ * `post:removed` for that host. A host whose daemon predates posts answers `unsupported`, and the store
+ * falls back to `notice:list` (and `notice:changed` / `notice:removed`), where a notice is a post with fewer
+ * parts and nothing in it asks a question (its questions are still the live surfaces). Unread posts survive
+ * a reload and a daemon restart because the daemon keeps them; nothing here is persisted.
  *
  * An unread `action` notice asks the user to do something, so it raises attention on the desktop
  * that shows the terminal which posted it (like needs-input), and is listed under Inbox › Needs you.
@@ -31,7 +36,48 @@ export interface NoticeAction {
   effect: string;
 }
 
-export interface Notice {
+export interface PostOption {
+  id: string;
+  label: string;
+  detail: string | null;
+}
+
+/** A post's question: options to choose from (one, or several when `multiple`), and/or free text. */
+export interface PostQuestion {
+  options: PostOption[];
+  /** The poster's recommendation: option ids. */
+  recommended: string[];
+  multiple: boolean;
+  freeText: boolean;
+}
+
+/** How the user answered: the action (or `answer`), the chosen options, the text, the values sent. */
+export interface PostAnswer {
+  actionId: string | null;
+  choices: string[];
+  text: string | null;
+  values: Record<string, unknown> | null;
+  /** `event` (queued for the poster, as `surface_ask` reads it) or `mailbox` (a reply in its mailbox). */
+  via: 'event' | 'mailbox';
+  at: string;
+  label: string | null;
+}
+
+/** The surface a post was opened for (it asked by being waited on): what it showed, and its actions. */
+export interface PostSurface {
+  id: string;
+  kind: string;
+  placement: string;
+  /** Absent in a list for a closed post (`post:get` fetches it). */
+  data: Record<string, unknown> | null;
+  hasPage: boolean;
+  actions: Array<{ id: string; label: string; style: string | null; effect: { type: string; target: string | null; command: string | null } }>;
+}
+
+/** `open` until it is answered, dismissed by the user, or withdrawn by its poster. */
+export type PostState = 'open' | 'answered' | 'dismissed' | 'withdrawn';
+
+export interface Post {
   id: string;
   /** The daemon's project key; `projectKey` qualified by host is `windowKey`. */
   projectKey: string;
@@ -63,7 +109,25 @@ export interface Notice {
   resolved: { reason: string; at: string } | null;
   /** The session manager it was heard through: the host's daemon is addressed by it. */
   sessionManagerId: string;
+  state: PostState;
+  /** Set once it left the queue (dismissed, withdrawn); a post that asked is kept, closed, as the record. */
+  dismissedAt: string | null;
+  /** The poster's thread its answers are queued under (a surface's id, or `notice:<id>`). */
+  thread: string | null;
+  question: PostQuestion | null;
+  answer: PostAnswer | null;
+  surface: PostSurface | null;
+  /** It asks in plain words, with no question: the user may reply, and the reply goes to the poster's mailbox. */
+  replyable: boolean;
+  /** The daemon will take an answer to it now (open, unanswered, its poster may still hear). */
+  answerable: boolean;
+  cwd: string | null;
+  /** The repository its terminal was in when it asked (a surface's question), as the daemon resolved it. */
+  repo: Record<string, unknown> | null;
 }
+
+/** A notice is a post: the name the queue's views have always used. */
+export type Notice = Post;
 
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
@@ -82,9 +146,59 @@ const goneReasonOf = (v: unknown): NoticeGoneReason =>
 
 const hostOf = (connectionKey: string | null | undefined) => connectionKey || 'local';
 const str = (v: unknown) => (typeof v === 'string' ? v : null);
+const objOf = (v: unknown): Record<string, unknown> | null =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+const STATES = new Set<PostState>(['open', 'answered', 'dismissed', 'withdrawn']);
+
+function parseQuestion(v: unknown): PostQuestion | null {
+  const q = objOf(v);
+  if (!q) return null;
+  const options = Array.isArray(q.options)
+    ? (q.options as unknown[]).flatMap((o): PostOption[] => {
+        const x = objOf(o);
+        return x && typeof x.id === 'string' && typeof x.label === 'string' ? [{ id: x.id, label: x.label, detail: str(x.detail) }] : [];
+      })
+    : [];
+  return { options, recommended: strings(q.recommended), multiple: q.multiple === true, freeText: q.freeText === true };
+}
+
+function parseAnswer(v: unknown): PostAnswer | null {
+  const a = objOf(v);
+  if (!a) return null;
+  return {
+    actionId: str(a.actionId),
+    choices: strings(a.choices),
+    text: str(a.text),
+    values: objOf(a.values),
+    via: a.via === 'mailbox' ? 'mailbox' : 'event',
+    at: str(a.at) ?? '',
+    label: str(a.label)
+  };
+}
+
+function parseSurface(v: unknown): PostSurface | null {
+  const s = objOf(v);
+  if (!s || typeof s.id !== 'string') return null;
+  return {
+    id: s.id,
+    kind: str(s.kind) ?? 'markdown',
+    placement: str(s.placement) ?? 'panel',
+    data: objOf(s.data),
+    hasPage: s.hasPage === true,
+    actions: Array.isArray(s.actions)
+      ? (s.actions as unknown[]).flatMap((a) => {
+          const x = objOf(a);
+          if (!x || typeof x.id !== 'string' || typeof x.label !== 'string') return [];
+          const e = objOf(x.effect);
+          return [{ id: x.id, label: x.label, style: str(x.style), effect: { type: str(e?.type) ?? 'event', target: str(e?.target), command: str(e?.command) } }];
+        })
+      : []
+  };
+}
 
 /** A wire record made safe to hold, or null. */
-export function parseNotice(raw: unknown, hostKey: string, sessionManagerId: string): Notice | null {
+export function parsePost(raw: unknown, hostKey: string, sessionManagerId: string): Post | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   if (typeof r.id !== 'string' || typeof r.projectKey !== 'string') return null;
@@ -121,17 +235,46 @@ export function parseNotice(raw: unknown, hostKey: string, sessionManagerId: str
     readAt: str(r.readAt),
     pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '' } : null,
     resolved: resolved && typeof resolved.reason === 'string' ? { reason: resolved.reason, at: str(resolved.at) ?? '' } : null,
-    sessionManagerId
+    sessionManagerId,
+    // A notice from a daemon before posts carries none of these: an open post that asks nothing.
+    state: STATES.has(r.state as PostState) ? (r.state as PostState) : 'open',
+    dismissedAt: str(r.dismissedAt),
+    thread: str(r.thread),
+    question: parseQuestion(r.question),
+    answer: parseAnswer(r.answer),
+    surface: parseSurface(r.surface),
+    replyable: r.replyable === true,
+    answerable: r.answerable === true,
+    cwd: str(r.cwd),
+    repo: objOf(r.repo)
   };
 }
+
+/** A post the user answers: by choosing, writing, or pressing one of its surface's actions. */
+export interface PostAnswerInput {
+  choices?: string[];
+  text?: string;
+  actionId?: string;
+  values?: Record<string, unknown>;
+}
+
+/** Whether a post is in the queue (not dismissed or withdrawn): what the queue's views show. */
+export const inQueue = (p: Post): boolean => p.dismissedAt === null;
+
+/** Whether a post asks the user something: a question, a reply box, or a surface waiting on an answer. */
+export const asks = (p: Post): boolean => p.question !== null || p.surface !== null || p.replyable;
+
+/** The wire's word for a failure the daemon did not understand: a host from before posts. */
+const isUnsupported = (e: { message: string; payload?: unknown }): boolean =>
+  (objOf(e.payload)?.code ?? objOf(objOf(e.payload)?.payload)?.code) === 'unsupported' || /does not keep notices/.test(e.message);
 
 /** Newest first. */
 const newestFirst = (a: Notice, b: Notice) => b.updatedAt.localeCompare(a.updatedAt) || (a.id < b.id ? -1 : 1);
 
 interface Stamped { sessionId?: string; sessionManagerId?: string }
 
-/** Exported for tests that need a second window's copy; the app uses `notices`. */
-export function createNoticesStore() {
+/** Exported for tests that need a second window's copy; the app uses `posts`. */
+export function createPostsStore() {
   /** host → notice id → notice. */
   let byHost = $state<Record<string, Record<string, Notice>>>({});
   const hostOfManager = new Map<string, string>();
@@ -170,7 +313,7 @@ export function createNoticesStore() {
   function syncAttention() {
     const want = new Map<string, Notice>();
     for (const h of Object.values(byHost))
-      for (const n of Object.values(h)) if (n.kind === 'action' && !n.readAt) want.set(n.id, n);
+      for (const n of Object.values(h)) if (n.kind === 'action' && !n.readAt && inQueue(n) && n.state === 'open') want.set(n.id, n);
     for (const [id, desktopId] of lit) {
       if (want.has(id)) continue;
       attentionStore.clear(desktopId, `notice:${id}`);
@@ -211,10 +354,15 @@ export function createNoticesStore() {
     byHost = { ...byHost, [host]: next };
   }
 
-  function changed(p: Stamped & { notice?: unknown }) {
+  /** Hosts whose daemon keeps posts (`post:list` answered): their `notice:*` broadcasts are not for this window. */
+  const postHosts = new Set<string>();
+  /** How each session manager's host was listed, once it has been: resolved by `refresh`. */
+  const listing = new Map<string, Promise<'posts' | 'notices' | 'none'>>();
+
+  function changed(p: Stamped & { notice?: unknown; post?: unknown }) {
     const s = stampOf(p);
     if (!s) return;
-    const n = parseNotice(p.notice, s.host, s.sm);
+    const n = parsePost(p.post ?? p.notice, s.host, s.sm);
     if (!n) return;
     put(n);
     unforget(n.hostKey, [n.id]);
@@ -222,6 +370,9 @@ export function createNoticesStore() {
     flushSync();
   }
 
+  // notice:* reaches this window only from a host it listed with notice:list (a daemon before posts): the
+  // backend relays a host's notice.* only to a window that subscribed to it, and this one subscribes with
+  // post:list wherever posts are kept. Both pairs therefore land here, never for the same host.
   function removed(p: Stamped & { ids?: unknown; reason?: unknown }) {
     const s = stampOf(p);
     if (!s || !Array.isArray(p.ids)) return;
@@ -233,12 +384,24 @@ export function createNoticesStore() {
   async function refresh(sessionManagerId: string, connectionKey?: string | null): Promise<void> {
     const host = hostOf(connectionKey ?? sessionManagerStore.getSessionManager(sessionManagerId)?.connectionKey);
     hostOfManager.set(sessionManagerId, host);
-    const outcome = await tryRequest<{ notices?: unknown[] }>('notice:list', { sessionManagerId });
+    let done: (how: 'posts' | 'notices' | 'none') => void = () => {};
+    listing.set(sessionManagerId, new Promise((resolve) => (done = resolve)));
+    let outcome = await tryRequest<{ posts?: unknown[]; notices?: unknown[] }>('post:list', { sessionManagerId });
+    let how: 'posts' | 'notices' = 'posts';
+    if (!outcome.ok && isUnsupported(outcome.error)) {
+      // A daemon from before posts: its notices, and its questions stay the live surfaces they always were.
+      postHosts.delete(host);
+      how = 'notices';
+      outcome = await tryRequest<{ notices?: unknown[] }>('notice:list', { sessionManagerId });
+    } else if (outcome.ok) postHosts.add(host);
     // A host whose daemon predates notices simply has none.
-    if (!outcome.ok) return;
+    if (!outcome.ok) {
+      done('none');
+      return;
+    }
     const next: Record<string, Notice> = {};
-    for (const raw of outcome.value.notices ?? []) {
-      const n = parseNotice(raw, host, sessionManagerId);
+    for (const raw of outcome.value.posts ?? outcome.value.notices ?? []) {
+      const n = parsePost(raw, host, sessionManagerId);
       if (n && Object.keys(next).length < MAX_NOTICES_PER_HOST) next[n.id] = n;
     }
     // What left while this window was not listening: gone, for a reason nobody told us.
@@ -248,6 +411,7 @@ export function createNoticesStore() {
     if (!listedHosts[host]) listedHosts = { ...listedHosts, [host]: true };
     syncAttention();
     flushSync();
+    done(how);
   }
 
   /** Groups notices by the session manager to address each host's daemon through. */
@@ -262,12 +426,30 @@ export function createNoticesStore() {
     return out;
   }
 
-  const allNotices = (): Notice[] => Object.values(byHost).flatMap((h) => Object.values(h)).sort(newestFirst);
+  const everyPost = (): Post[] => Object.values(byHost).flatMap((h) => Object.values(h)).sort(newestFirst);
+  /** The queue: what is posted and not dismissed or withdrawn. */
+  const allNotices = (): Notice[] => everyPost().filter(inQueue);
 
   return {
-    /** Every notice, newest first. */
+    /** The queue — every post not dismissed or withdrawn — newest first. */
     get all(): Notice[] {
       return allNotices();
+    },
+    /** What asked and is closed (answered, dismissed, withdrawn, or past answering): the record. Newest first. */
+    get closed(): Post[] {
+      return everyPost().filter((p) => (p.surface !== null || p.question !== null || p.answer !== null) && (!inQueue(p) || p.state !== 'open' || p.resolved !== null));
+    },
+    /** Every post asking the user something it can still answer, newest first (the question views). */
+    get questions(): Post[] {
+      return allNotices().filter((p) => p.answerable);
+    },
+    /** Whether a host's daemon keeps posts (its closed questions are here, not in the old review archive). */
+    keepsPosts(hostKey: string): boolean {
+      return postHosts.has(hostKey);
+    },
+    /** How a session manager's host was listed, once it has been (`none`: not at all). */
+    whenListed(sessionManagerId: string): Promise<'posts' | 'notices' | 'none'> {
+      return listing.get(sessionManagerId) ?? Promise.resolve('none');
     },
     get unread(): Notice[] {
       return allNotices().filter((n) => !n.readAt);
@@ -303,7 +485,7 @@ export function createNoticesStore() {
       syncAttention();
       let refused: string | null = null;
       for (const [sessionManagerId, group] of byManager(todo)) {
-        const outcome = await tryRequest('notice:read', { sessionManagerId, ids: group.map((n) => n.id) });
+        const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:read' : 'notice:read', { sessionManagerId, ids: group.map((n) => n.id) });
         if (!outcome.ok) refused ??= outcome.error.message;
       }
       return refused;
@@ -312,9 +494,15 @@ export function createNoticesStore() {
     async dismiss(list: readonly Notice[]): Promise<string | null> {
       let refused: string | null = null;
       for (const [sessionManagerId, group] of byManager(list)) {
-        const outcome = await tryRequest('notice:dismiss', { sessionManagerId, ids: group.map((n) => n.id) });
-        if (outcome.ok) drop(group[0].hostKey, group.map((n) => n.id), 'dismissed');
-        else refused ??= outcome.error.message;
+        const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:dismiss' : 'notice:dismiss', { sessionManagerId, ids: group.map((n) => n.id) });
+        if (!outcome.ok) {
+          refused ??= outcome.error.message;
+          continue;
+        }
+        // What only informed is gone; what asked is closed and kept as the record (the host's post:changed confirms it).
+        const now = new Date().toISOString();
+        for (const n of group.filter(asks)) put({ ...n, dismissedAt: now, state: n.state === 'open' ? 'dismissed' : n.state });
+        drop(group[0].hostKey, group.filter((n) => !asks(n)).map((n) => n.id), 'dismissed');
       }
       syncAttention();
       flushSync();
@@ -323,14 +511,43 @@ export function createNoticesStore() {
     /** The user pressed one of a notice's actions: recorded on the host and reported to the poster. */
     async press(n: Notice, actionId: string): Promise<string | null> {
       const [sessionManagerId] = [...byManager([n]).keys()];
-      const outcome = await tryRequest('notice:action', { sessionManagerId, id: n.id, actionId });
+      const outcome = await tryRequest(postHosts.has(n.hostKey) ? 'post:action' : 'notice:action', { sessionManagerId, id: n.id, actionId });
       return outcome.ok ? null : outcome.error.message;
+    },
+    /**
+     * The user answers a post in place: options chosen and/or text written (a question, a reply box), or one of its
+     * surface's actions with the values sent. The daemon delivers it to the poster (the event `surface_ask` reads,
+     * or its mailbox) and records it; the host's post:changed brings the answered post. Resolves to a refusal, or null.
+     */
+    async answer(n: Post, input: PostAnswerInput): Promise<string | null> {
+      const [sessionManagerId] = [...byManager([n]).keys()];
+      const outcome = await tryRequest<{ post?: unknown; notice?: unknown }>(postHosts.has(n.hostKey) ? 'post:answer' : 'notice:answer', {
+        sessionManagerId, id: n.id,
+        ...(input.choices?.length ? { choices: input.choices } : {}),
+        ...(input.text?.trim() ? { text: input.text.trim() } : {}),
+        ...(input.actionId ? { actionId: input.actionId } : {}),
+        ...(input.values ? { values: input.values } : {})
+      });
+      if (!outcome.ok) return outcome.error.message;
+      const answered = parsePost(outcome.value.post ?? outcome.value.notice, n.hostKey, n.sessionManagerId);
+      if (answered) {
+        put(answered);
+        syncAttention();
+        flushSync();
+      }
+      return null;
     },
     /** The full notice, with its HTML page. */
     async get(n: Notice): Promise<{ html: string | null } | null> {
       const [sessionManagerId] = [...byManager([n]).keys()];
-      const outcome = await tryRequest<{ notice?: { html?: unknown } }>('notice:get', { sessionManagerId, id: n.id });
+      const outcome = await tryRequest<{ notice?: { html?: unknown } }>(postHosts.has(n.hostKey) ? 'post:get' : 'notice:get', { sessionManagerId, id: n.id });
       return outcome.ok ? { html: str(outcome.value.notice?.html) } : null;
+    },
+    /** The whole post — a closed one's surface data included — or null. */
+    async full(n: Post): Promise<Post | null> {
+      const [sessionManagerId] = [...byManager([n]).keys()];
+      const outcome = await tryRequest<{ post?: unknown; notice?: unknown }>(postHosts.has(n.hostKey) ? 'post:get' : 'notice:get', { sessionManagerId, id: n.id });
+      return outcome.ok ? parsePost(outcome.value.post ?? outcome.value.notice, n.hostKey, n.sessionManagerId) : null;
     },
     /** The queue the Projects lens shows (null: none). */
     get panel(): { windowKey: string; noticeId: string | null; seq: number } | null {
@@ -349,6 +566,8 @@ export function createNoticesStore() {
     start() {
       if (unsubs.length) return;
       unsubs = [
+        on<Stamped & { post?: unknown }>('post:changed', changed),
+        on<Stamped & { ids?: unknown; reason?: unknown }>('post:removed', removed),
         on<Stamped & { notice?: unknown }>('notice:changed', changed),
         on<Stamped & { ids?: unknown; reason?: unknown }>('notice:removed', removed),
         on<{ sessionManagerId?: string; connectionKey?: string | null }>('sm:connected', (p) => {
@@ -367,6 +586,8 @@ export function createNoticesStore() {
       listedHosts = {};
       goneNotices = {};
       hostOfManager.clear();
+      postHosts.clear();
+      listing.clear();
       for (const [id, desktopId] of lit) attentionStore.clear(desktopId, `notice:${id}`);
       lit.clear();
       panel = null;
@@ -374,5 +595,8 @@ export function createNoticesStore() {
   };
 }
 
-export const notices = createNoticesStore();
-notices.start();
+export const posts = createPostsStore();
+posts.start();
+
+/** The store's name in the queue's views (one store: the notices are its posts). */
+export const notices = posts;

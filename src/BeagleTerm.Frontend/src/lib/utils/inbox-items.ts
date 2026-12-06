@@ -33,7 +33,7 @@ export type InboxItem =
   | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null; hostKeys?: string[]; interruptionIds?: string[] }
   | { kind: 'outcome'; key: string; daemonProcessId: string; outcome: 'finished' | 'asked'; node: RailNode }
   | { kind: 'surface'; key: string; ownerProcessId: string; surfaceId: string }
-  /** An unread notice an agent posted to a project's queue (`notices.svelte.ts`). */
+  /** An unread notice an agent posted to a project's queue (`posts.svelte.ts`). */
   | { kind: 'project-notice'; key: string; noticeId: string; windowKey: string; action: boolean };
 
 export type InboxSection = 'needs' | 'review' | 'working';
@@ -212,7 +212,7 @@ export interface InboxSources {
   outcomes?: readonly InboxOutcome[];
   /** Review panels waiting on the user (`reviews.svelte.ts`), with where each one's terminal is. */
   reviews?: readonly InboxReview[];
-  /** Unread notices in the projects' queues (`notices.svelte.ts`). */
+  /** Unread notices in the projects' queues (`posts.svelte.ts`). */
   projectNotices?: readonly InboxProjectNotice[];
   /** What an agent terminal still has running behind its turn, by daemon id. */
   backgroundOf?(activityId: string): BackgroundWork | undefined;

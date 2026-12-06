@@ -21,7 +21,7 @@ vi.mock('./desktop.svelte', () => ({
   }
 }));
 
-import { notices, createNoticesStore } from './notices.svelte';
+import { notices, createPostsStore } from './posts.svelte';
 import { createLookReporter, LOOK_HEARTBEAT_MS, MAX_LOOK_PROCESSES, type LookPayload } from './process-look.svelte';
 import { createProcessAttention } from './process-attention';
 import type { ProcessActivityListener } from './process-activity.svelte';
@@ -97,7 +97,7 @@ describe('the Inbox follows the daemon\'s verdicts on notices', () => {
   });
 
   it('a second window applies the same frame the same way', async () => {
-    const other = createNoticesStore();
+    const other = createPostsStore();
     await listed(notices, 'sm1', [wire('a', { kind: 'action' }), wire('b')]);
     await listed(other, 'sm1', [wire('a', { kind: 'action' }), wire('b')]);
 

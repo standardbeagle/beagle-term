@@ -19,7 +19,8 @@ import type { InboxAct } from './inbox-items';
 import { openNode, type ChatSelector } from './rail-open';
 import { hostReconnect } from './connection-summary';
 import { hostLabelOf } from './host-name';
-import { notices } from '$lib/stores/notices.svelte';
+import { notices } from '$lib/stores/posts.svelte';
+import { openSurfacePost } from './post-open';
 
 export interface InboxActContext {
   chats?: ChatSelector;
@@ -49,7 +50,9 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       if (!ctx.stay) ctx.focusWork?.();
       return;
     case 'open-review': {
-      // Its terminal first (its desktop comes forward), then its card: expanded, scrolled to, flashed.
+      // A question is a post: it opens in the post column, never among the terminals (post-placement.ts).
+      if (openSurfacePost(act.ownerProcessId, act.surfaceId)) return;
+      // A host from before posts: its terminal first (its desktop comes forward), then its card: expanded, scrolled to, flashed.
       // An interview has no card in its pane, only a button: its questions open in the popup.
       const interview = surfaces.all.some((s) => s.ownerProcessId === act.ownerProcessId && s.id === act.surfaceId && isInterview(s));
       // A question no terminal carries opens where the component that asks it registered (review-homes).
@@ -65,7 +68,9 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       return;
     }
     case 'answer-interview':
-      // The popup takes focus itself and gives it back to this button when it closes.
+      // An interview is a thread of posts: its rounds open in the post column.
+      if (openSurfacePost(act.ownerProcessId, act.surfaceId)) return;
+      // A host from before posts: the popup takes focus itself and gives it back to this button when it closes.
       interviewPopup.open({ ownerProcessId: act.ownerProcessId, id: act.surfaceId });
       return;
     case 'show-dialog':

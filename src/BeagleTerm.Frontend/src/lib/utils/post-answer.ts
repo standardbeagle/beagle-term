@@ -1,0 +1,41 @@
+/**
+ * What a post's answer block shows, as pure functions over a post (PostCard renders them; the Inbox's
+ * one-line rows use the same words). The daemon decides what a post is and whether it takes an answer;
+ * these only phrase it.
+ */
+import type { Post, PostQuestion } from '$lib/stores/posts.svelte';
+
+/** The choices an answer starts from: the poster's recommendation, so Answer alone accepts it. */
+export function initialChoices(q: PostQuestion | null): string[] {
+  if (!q) return [];
+  const known = q.recommended.filter((id) => q.options.some((o) => o.id === id));
+  return q.multiple ? known : known.slice(0, 1);
+}
+
+/** A surface post's actions the user answers with (its `event` ones; the window performs no other kind here). */
+export function surfaceAnswerActions(p: Post): Array<{ id: string; label: string; style: string | null }> {
+  return (p.surface?.actions ?? []).filter((a) => a.effect.type === 'event').map(({ id, label, style }) => ({ id, label, style }));
+}
+
+/** One line for how the user answered, or null while unanswered. */
+export function answerSummary(p: Post): string | null {
+  const a = p.answer;
+  if (!a) return null;
+  const picked = a.choices.map((c) => p.question?.options.find((o) => o.id === c)?.label ?? c);
+  const what = [
+    ...(picked.length ? [picked.join(', ')] : []),
+    ...(a.label && !picked.length ? [a.label] : []),
+    ...(a.text ? [`“${a.text.length > 120 ? `${a.text.slice(0, 119)}…` : a.text}”`] : [])
+  ].join(' — ');
+  const how = a.via === 'mailbox' ? 'sent to its mailbox' : 'delivered';
+  return `You answered${what ? `: ${what}` : ''} (${how}).`;
+}
+
+/** Why a post that asked can no longer be answered, when it was not answered; null otherwise. */
+export function closedWord(p: Post): string | null {
+  if (p.answer || (!p.question && !p.surface && !p.replyable && !p.resolved)) return null;
+  if (p.state === 'dismissed') return 'Dismissed without an answer.';
+  if (p.state === 'withdrawn') return 'Withdrawn by the agent that asked.';
+  if (p.resolved?.reason === 'poster-gone') return 'Its terminal ended, so nobody is left to hear an answer.';
+  return null;
+}
