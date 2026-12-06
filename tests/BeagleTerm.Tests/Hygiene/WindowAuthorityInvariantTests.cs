@@ -68,6 +68,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "notice read / dismiss / action are the user's; the web host's gate decides which a device may send"),
         [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =
             (Needs.Any, "pressing a terminal's badge is the user's, like a surface action"),
+        [Ss + "ProcessRpcHandler.Look.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "process.look: the user looking at a terminal, on any device, is the user reading it; it only reads, never acts"),
         [Ss + "Projects/ProjectRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "project pin / forget: the user's list, nothing runs"),
         [Ss + "ProcessRpcHandler.cs::internal IEnumerable<ServerClient> WindowClients() => _clients.Values.Where(c => c.IsWindow);"] =
