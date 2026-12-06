@@ -153,6 +153,7 @@ in v1 (WebAuthn and the per-target check land with W5/W6); their lists are empty
 | `connections:list` | host state |
 | `process:preview` | the redacted prompt lines of a terminal |
 | `process:look` | "the user is looking at these terminals" (settles turn outcomes; reads, never acts) |
+| `process:listActivity` `{ needsInput? }` | every live terminal's activity now (§3.4); display fields only, no pid or command line |
 | `surface:list`, `surface:listArchive`, `surface:getArchived` | agents' surfaces |
 | `notice:list`, `notice:get`, `post:list`, `post:get`, `project:list` | the notice queue |
 
@@ -174,10 +175,65 @@ an agent from a plain shell by type alone, so it waits for W5's agent-only messa
 desktop shutdown and every other layout write (`desktop:*` except `desktop:list`), server replace
 (`connection:replaceServer` and every `connection:*`), and everything not listed above.
 
-### 3.2 What a device is never sent
+### 3.2 What a device is sent, and nothing else
 
-The host drops these outbound types before they reach any device socket: `auth:*` (SSH credential prompts),
-`secret:*`, `dialog:*`, `webdevice:*`, `remote:*`.
+Outbound is an allowlist (`DeviceGate.MaySend`), applied to every frame before it reaches any device socket:
+
+- the replies to what a device may ask: `<type>:result`, `<type>:error` and `<type>:progress` for every type in
+  §3.1, the generic `error` and `rpc:progress`, and `desktop:listed` (the legacy name `desktop:list` answers with);
+- the pushes of §3.5.
+
+Everything else is dropped: terminal output (`process:output`, `sm:*`), credential prompts (`auth:*`), `secret:*`,
+`dialog:*`, `webdevice:*`, `remote:*`, file-tree events, and replies to requests no device may make.
+
+### 3.3 Routing: which host a read goes to
+
+A device never sends `sm:connect` (the gate refuses it), so it has no session manager id of its own. It does not
+need one: every observe read (`post:*`, `notice:*`, `surface:*`, `project:list`, `process:listActivity`,
+`process:preview`, `process:look`) is routed by the request's `sessionManagerId` when it names one this backend
+knows, and **to this computer's session server when it names none** (`SessionManagerBridgeResolver.RouteFor`).
+So a phone with no desktop window open sends `post:list {}` and gets this computer's posts. The web host reaches
+that daemon over its own local bridge, which it opens at start (the daemon is started if it is not running —
+the same bootstrap the desktop window uses).
+
+v1 covers **this computer's daemon**. Terminals and agents on WSL or SSH hosts are not reachable from a phone yet:
+reaching a remote daemon means a connect (and possibly a deploy), which is exactly what a device may not start.
+A `sessionManagerId` a phone learned from a push is harmless — one this backend did not register routes to the
+local daemon, which answers for what it holds and nothing else.
+
+### 3.4 Current state on connect
+
+On every (re)connect a device asks for the state it shows; each of these also (re)subscribes this backend:
+
+| Ask | Returns |
+| --- | --- |
+| `post:list {}` | every open post (notices and agent questions), then `post:changed` / `post:removed` (§3.5) |
+| `surface:list {}` | every pinned surface (agent questions, plans, notes), then `surface:changed` / `surface:removed` |
+| `process:listActivity {}` (`{ needsInput: true }` for only what waits on the user) | `{ processes: [{ processId, sessionManagerId, name, state, phase, startedAt, lastOutputAt, background, tags, readonly, ended, badges, programStatus, agent, title, status }], daemonInstanceId }` |
+| `project:list {}` | the host's projects, then `project:changed` / `project:removed` |
+
+The web host also makes itself a (remote) window on the daemon and subscribes to surfaces, posts and projects as
+soon as it starts (`MessageRouter.AnnounceRemoteWindowAsync`), so the daemon replays every terminal's current
+activity to it as `process:activity` within one activity tick (about a second), and pushes changes from then on,
+whether or not any phone has asked yet. `process:listActivity` is what makes the first screen right without waiting
+for that tick.
+
+### 3.5 Pushes a device is guaranteed
+
+Sent to every connected device socket (all devices share one router in v1; a push is a broadcast):
+
+| Push | When |
+| --- | --- |
+| `process:activity` `{ processId, sessionManagerId, state, phase, agent, title, status, badges, background, outcome?, … }` | a terminal's activity changes (needs-input / working / idle / …), and once for each terminal when this backend first becomes a window; `state: "unknown"` when it is gone |
+| `post:changed` `{ post }` / `post:removed` `{ ids, reason }` | a post is created, answered, read, dismissed or closed / withdrawn |
+| `notice:changed` / `notice:removed` | the same, under the old name, once a device has sent `notice:list` (prefer `post:*`) |
+| `surface:changed` / `surface:removed`, `surface:archived` / `surface:archiveRemoved` | an agent's question or note appears, changes, is answered or closes |
+| `project:changed` / `project:removed` | the project list changes |
+| `desktop:changed` | a desktop on this computer was renamed, added or closed (names and processes only) |
+| `config:trace` | the reply to `config:trace:subscribe` |
+
+And on the socket itself: close `4403` when the device is revoked (from Settings, or by the sweep within 30 s of a
+revocation written elsewhere), `4401` when its session ends or expires, `1001` when the host stops.
 
 ## 4. The desktop side (for reference; W4 does not call these)
 
