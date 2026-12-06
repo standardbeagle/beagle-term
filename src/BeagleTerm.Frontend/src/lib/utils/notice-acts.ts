@@ -25,11 +25,23 @@ export function windowEffectOf(effect: string): WindowEffect {
   return rest ? { open: 'file', path: rest, line: null } : null;
 }
 
+/** The one line a notice is known by: its title, else its summary, else the start of its body. */
 export function noticeHeadline(n: Notice): string {
   if (n.title) return n.title;
+  if (n.summary) return n.summary;
   const text = (n.body ?? '').replace(/\s+/g, ' ').trim();
   if (text) return text.length > 80 ? `${text.slice(0, 79)}…` : text;
   return n.hasHtml ? 'Page' : 'Notice';
+}
+
+/**
+ * The TL;DR line under a headline in a narrow place (the rail's queue): the poster's summary when the
+ * notice also has a title it differs from. Null otherwise — the row then shows the headline alone,
+ * never the body, which is read in the notice column.
+ */
+export function noticeTldr(n: Notice): string | null {
+  const s = n.summary?.trim();
+  return s && n.title && s !== n.title.trim() ? s : null;
 }
 
 export const KIND_WORD: Record<Notice['kind'], string> = { update: 'Update', answer: 'Answer', action: 'Action needed' };
