@@ -314,6 +314,8 @@ public sealed class DrainHoldTests
 
         // Started on the new server, under the successor, with the same request.
         Assert.Equal(2, rig.Bridge.Sent.Count);
+        // The first went to the old server's manager, the replay to the NEW server's.
+        Assert.Equal("sm-1", rig.Bridge.Sent[0]["sessionManagerId"]);
         Assert.Equal("sm-2", rig.Bridge.Sent[1]["sessionManagerId"]);
         Assert.Equal("/srv", rig.Bridge.Sent[1]["cwd"]);
         Assert.Equal(new[] { "-d", "5" }, (string[])rig.Bridge.Sent[1]["args"]!);

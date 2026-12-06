@@ -317,7 +317,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         }
 
         var spawned = MessageSenderReplyExtensions.Flatten(result);
-        if (continued.OnSessionManager is { } successor) spawned["sessionManagerId"] ??= successor;
+        // TryAdd: the daemon's reply does not name the manager, and an indexer read of a missing key throws.
+        if (continued.OnSessionManager is { } successor) spawned.TryAdd("sessionManagerId", successor);
         scope.ResultAs("process:spawned", spawned);
         if (continued.OnSessionManager is not null) await AnnounceContinuedAsync(continued, spawned, command, rpcParams, placement, ids.CorrelationId);
     }
