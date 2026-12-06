@@ -606,6 +606,23 @@ describe('a replace the user asked for', () => {
     expect(interruptions.reasonFor('p-1')).toBeUndefined();
   });
 
+  it('continues a terminal that recorded how it resumes (OSC 7577) from that record, and restarts the rest', async () => {
+    interruptions.setLostSessionSettler((id) => interruptions.dismissSession(id));
+    interruptions.expectReplacement(['me@buildhost2:22']);
+    const restart = vi.fn(() => ({ ok: true as const }));
+    const resume = vi.fn(() => ({ ok: true as const }));
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2'], reason: 'daemon-restarted', connectionKey: 'me@buildhost2:22',
+      restart, resume,
+      resumeCommand: (id: string) => (id === 'p-1' ? { argv: ['claude', '--resume', 'abc'], cwd: '/w' } : undefined)
+    } as never);
+    await settle();
+
+    expect(resume.mock.calls.map((c) => (c as unknown[])[0])).toEqual(['p-1']);
+    expect(restart.mock.calls.map((c) => (c as unknown[])[0])).toEqual(['p-2']);
+    expect(interruptions.reasonFor('p-1')).toBeUndefined();
+  });
+
   it('says a restart that was refused, once, and leaves its marker', async () => {
     const toast = vi.mocked(notificationStore.showToast);
     toast.mockClear();

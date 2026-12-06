@@ -11,6 +11,8 @@ import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { hostDesktopsStore, type HostStatus } from '$lib/stores/host-desktops.svelte';
 import { shutdownAlerts } from '$lib/stores/shutdown-alerts.svelte';
+import { replaceFlows } from '$lib/stores/replace-flows.svelte';
+import { hostFlowPhrase, type ReplaceFlow } from './replace-flow';
 import { managerConnectionKey } from '$lib/utils/connection';
 import { hostLabelOf, hostNote, isHostDown, type HostActButton, type HostActView } from './connection-summary';
 
@@ -36,6 +38,8 @@ export interface HostRowFacts {
   view?: HostActView;
   /** Its session server is replaced once its terminals are idle (the daemon's until-idle plan, or this page's wait). */
   replacesWhenIdle?: boolean;
+  /** The Drain → Replace → Continue flow on the host, when one is under way: its phase and counts. */
+  replaceFlow?: Pick<ReplaceFlow, 'phase' | 'held' | 'working' | 'needsInput'>;
 }
 
 export interface HostRow {
@@ -79,7 +83,11 @@ export function buildHostRow(f: HostRowFacts): HostRow {
     if (f.notOpen) phrases.push(`${f.notOpen} not open here`);
     if (phrases.length === 0) phrases.push(f.notOpen === null ? 'connected' : 'no desktops');
   }
-  if (f.replacesWhenIdle && !isHostDown(state)) phrases.push('replaces when idle');
+  // The replace flow's phase, said on the host: "draining: 3 held, 2 working", "replacing server", "continued on the new
+  // server". A drain this page only knows of from the plan (no flow reported yet) still says it drains.
+  const flowPhrase = f.replaceFlow ? hostFlowPhrase(f.replaceFlow) : null;
+  if (flowPhrase && (f.replaceFlow?.phase === 'replace' || !isHostDown(state))) phrases.push(flowPhrase);
+  else if (f.replacesWhenIdle && !isHostDown(state)) phrases.push('draining before replace');
   // The acts a host note would offer for this state, minus Diagnose: the popover is a list, and
   // Diagnose is one row-menu or note away. A connected host has no note; its act is Disconnect
   // (§4.2), which asks first.
@@ -149,7 +157,8 @@ export function appHostFacts(view: (key: string) => HostActView | undefined): Ho
       sessions: sessionsOn.get(key) ?? 0,
       listing: listing?.status,
       view: view(key),
-      replacesWhenIdle: replacesWhenIdle(key)
+      replacesWhenIdle: replacesWhenIdle(key),
+      replaceFlow: replaceFlows.flowFor(key)
     });
   }
   return out;

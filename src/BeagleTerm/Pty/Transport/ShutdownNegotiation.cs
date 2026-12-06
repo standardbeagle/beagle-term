@@ -103,8 +103,13 @@ internal static class ShutdownNegotiation
     /// kept on this side over <c>process.listActivity</c> (<see cref="LegacyWaitAsync"/>), with the same rule.
     /// </para>
     /// </summary>
+    /// <param name="onDrain">
+    /// Told what the drain waits on, each time it is read (plan id, working, needs-input, whether this side keeps the wait
+    /// for an older daemon): the Drain phase of the window's replace flow (<see cref="ReplaceFlows"/>).
+    /// </param>
     internal static async Task<IdleWaitOutcome> WaitUntilIdleAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
-        string reason, TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null)
+        string reason, TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null,
+        Action<string?, int, int, bool>? onDrain = null)
     {
         time ??= TimeProvider.System;
         var every = pollEvery ?? IdlePollEvery;
@@ -118,7 +123,7 @@ internal static class ShutdownNegotiation
         if (preview.IsError || preview.Result is null)
         {
             log?.Invoke("the session server cannot wait for idle itself (an older build); waiting on its terminals from here");
-            return await LegacyWaitAsync(send, every, log, ct, time).ConfigureAwait(false);
+            return await LegacyWaitAsync(send, every, log, ct, time, onDrain).ConfigureAwait(false);
         }
 
         JsonRpcResponse announce;
@@ -138,15 +143,28 @@ internal static class ShutdownNegotiation
         }
         if (Flag(result, "proceeding")) return IdleWaitOutcome.Replace;
         if (!Flag(result, "pending")) return IdleWaitOutcome.Keep;
-        return await PollPlanAsync(send, every, log, ct, time).ConfigureAwait(false);
+        ReportDrain(result, onDrain);
+        return await PollPlanAsync(send, every, log, ct, time, onDrain).ConfigureAwait(false);
     }
+
+    /// <summary>The plan's id and what it waits on, off an announce or a status reply (the plan, or its top level).</summary>
+    private static void ReportDrain(JsonElement reply, Action<string?, int, int, bool>? onDrain)
+    {
+        if (onDrain is null) return;
+        var plan = reply.TryGetProperty("plan", out var p) && p.ValueKind == JsonValueKind.Object ? p : reply;
+        var id = plan.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() : null;
+        onDrain(id, Int(plan, "working"), Int(plan, "needsInput"), false);
+    }
+
+    private static int Int(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) ? n : 0;
 
     /// <summary>
     /// Picks up a when-idle wait the daemon still holds — after this GUI restarted, or after the bridge it was waiting on
     /// broke. Null when there is nothing to resume (no plan, or not an until-idle replace): never starts one.
     /// </summary>
     internal static async Task<IdleWaitOutcome?> ResumeUntilIdleAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
-        TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null)
+        TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null,
+        Action<string?, int, int, bool>? onDrain = null)
     {
         JsonRpcResponse status;
         try { status = await send("server.shutdownStatus", null, ct).ConfigureAwait(false); }
@@ -157,11 +175,12 @@ internal static class ShutdownNegotiation
         if (Flag(s, "proceeding")) return IdleWaitOutcome.Replace;
         if (!Flag(s, "pending")) return null;
         log?.Invoke("resuming the wait for every terminal to be idle before replacing the session server");
-        return await PollPlanAsync(send, pollEvery ?? IdlePollEvery, log, ct, time ?? TimeProvider.System).ConfigureAwait(false);
+        ReportDrain(s, onDrain);
+        return await PollPlanAsync(send, pollEvery ?? IdlePollEvery, log, ct, time ?? TimeProvider.System, onDrain).ConfigureAwait(false);
     }
 
     private static async Task<IdleWaitOutcome> PollPlanAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
-        TimeSpan every, Action<string>? log, CancellationToken ct, TimeProvider time)
+        TimeSpan every, Action<string>? log, CancellationToken ct, TimeProvider time, Action<string?, int, int, bool>? onDrain = null)
     {
         while (true)
         {
@@ -187,6 +206,7 @@ internal static class ShutdownNegotiation
             }
             // A plan that is pending is waited on. One that is someone else's (the user switched it to a stop) is theirs.
             if (!Flag(s, "pending")) return IdleWaitOutcome.Replace;
+            ReportDrain(s, onDrain);
         }
     }
 
@@ -195,7 +215,7 @@ internal static class ShutdownNegotiation
     /// from <c>process.listActivity</c> on every poll. There is no plan to cancel; the caller's token ends the wait.
     /// </summary>
     private static async Task<IdleWaitOutcome> LegacyWaitAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
-        TimeSpan every, Action<string>? log, CancellationToken ct, TimeProvider time)
+        TimeSpan every, Action<string>? log, CancellationToken ct, TimeProvider time, Action<string?, int, int, bool>? onDrain = null)
     {
         while (true)
         {
@@ -211,7 +231,10 @@ internal static class ShutdownNegotiation
                 log?.Invoke("the session server cannot list its terminals; nothing replaced");
                 return IdleWaitOutcome.Abandoned;
             }
-            if (!LegacyPreview.FromActivity(r).Busy) return IdleWaitOutcome.Replace;
+            var legacy = LegacyPreview.FromActivity(r);
+            if (!legacy.Busy) return IdleWaitOutcome.Replace;
+            // No daemon plan to name: this side holds new work for it (ReplaceFlows.LegacyDrainPlan).
+            onDrain?.Invoke(null, legacy.Working, legacy.NeedsInput, true);
             await Task.Delay(every, time, ct).ConfigureAwait(false);
         }
     }

@@ -415,12 +415,32 @@ describe('the state table', () => {
       pendingReplaces: [{ hostKey: 'u@hub:22', working: 2, needsInput: 1 }]
     }));
     const waiting = lists.review.find((e) => e.key === 'notice:replace-when-idle:u@hub:22')!;
-    expect(waiting.title).toBe('hub replaces its server when idle');
-    expect(waiting.phrases).toEqual(['waiting on 2 working, 1 waiting for you']);
+    expect(waiting.title).toBe('Drain: hub replaces its server when idle');
+    expect(waiting.phrases).toEqual(['waiting on 2 working, 1 waiting for you', 'new terminals wait; running ones continue']);
     expect(waiting.act).toEqual({ act: 'keep-older', hostKey: 'u@hub:22' });
     // The other host is still offered on its own; the waiting one is not offered twice.
     const older = lists.review.filter((e) => e.key.startsWith('notice:older'));
     expect(older.map((e) => e.act)).toEqual([{ act: 'replace-now', hostKey: 'u@ab:22' }]);
+  });
+
+  it('shows each phase of Drain → Replace → Continue, with the held count, and offers Keep only while it drains', () => {
+    const at = (phase: 'drain' | 'replace' | 'continue') => buildInbox(sources({
+      hosts: [{ key: 'u@hub:22', label: 'hub', cell: host('connected', { olderServer: true }), inUse: true }],
+      pendingReplaces: [{ hostKey: 'u@hub:22', working: 1, needsInput: 0, held: 3, phase }]
+    })).review.find((e) => e.key === 'notice:replace-when-idle:u@hub:22')!;
+
+    const drain = at('drain');
+    expect(drain.phrases).toEqual(['waiting on 1 working', '3 terminals held', 'new terminals wait; running ones continue']);
+    expect(drain.act).toEqual({ act: 'keep-older', hostKey: 'u@hub:22' });
+
+    const replace = at('replace');
+    expect(replace.title).toBe('Replace: hub is switching to the new server');
+    expect(replace.phrases).toEqual(['3 terminals held']);
+    expect(replace.act).toBeNull();
+
+    const cont = at('continue');
+    expect(cont.title).toBe('Continue: hub is on the new server');
+    expect(cont.act).toBeNull();
   });
 
   it('names a single older server once: the title is the host, the meta line does not repeat it', () => {

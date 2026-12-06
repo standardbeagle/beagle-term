@@ -71,7 +71,7 @@ describe('ReplaceServerChoiceDialog', () => {
     const idle = el.querySelector<HTMLButtonElement>('[data-testid="replace-choice-idle"]')!;
     const now = el.querySelector<HTMLButtonElement>('[data-testid="replace-choice-now"]')!;
     const keep = el.querySelector<HTMLButtonElement>('[data-testid="replace-choice-keep"]')!;
-    expect(idle.textContent!.trim()).toBe('Replace when idle');
+    expect(idle.textContent!.trim()).toBe('Drain, then replace');
     expect(now.textContent!.trim()).toBe('Replace now — stops 5 terminals');
     expect(keep.textContent!.trim()).toBe('Keep older server');
     expect(el.textContent).toContain('with no deadline');

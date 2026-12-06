@@ -138,6 +138,12 @@ public sealed class SessionServer : IAsyncDisposable
     /// <summary>A pending stop or replace of this daemon: the warning every terminal gets (Shutdown/).</summary>
     private Shutdown.ShutdownPlanner _shutdown = null!;
     private Shutdown.ShutdownRpcHandler _shutdownHandler = null!;
+
+    /// <summary>
+    /// Test seam: the planner the DRAIN gate asks (<see cref="RefuseIfDrainingAsync"/>), so a test can put the daemon into a
+    /// pending until-idle plan driven by a fake host instead of real working terminals. The shutdown RPCs keep the real one.
+    /// </summary>
+    internal void UseDrainPlannerForTests(Shutdown.ShutdownPlanner planner) => _shutdown = planner;
     /// <summary><c>check.*</c>: the build/test/lint runs this host's terminals ran (docs/features/checks.md).</summary>
     private Checks.CheckRpcHandler _checkHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
@@ -1664,6 +1670,10 @@ public sealed class SessionServer : IAsyncDisposable
             return;
         }
 
+        // A daemon draining for a replace starts no new work (DrainPolicy): the request is refused with the plan id, and
+        // the window's backend holds it for the replacement. Checked after auth — an unauthenticated caller learns nothing.
+        if (await RefuseIfDrainingAsync(client, request, cancellationToken)) return;
+
         try
         {
             if (DispatchFaultHookForTest is { } faultHook) await faultHook(request);
@@ -1811,6 +1821,37 @@ public sealed class SessionServer : IAsyncDisposable
                     RpcErrorScrub.PublicInternalError, cancellationToken);
             }
         }
+    }
+
+    /// <summary>
+    /// Refuses a request that would start new work while an until-idle plan drains this daemon (<see cref="DrainPolicy"/>,
+    /// <see cref="Shutdown.ShutdownPlanner.Draining"/>), unless it carries the user's override for that very plan. True when
+    /// it was refused (and answered).
+    /// </summary>
+    private async Task<bool> RefuseIfDrainingAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || !DrainPolicy.IsNewWorkMethod(request.Method)) return false;
+        if (_shutdown?.Draining() is not { } drain) return false;
+        if (DrainPolicy.Overrides(request, drain.PlanId))
+        {
+            ServerLog.Log($"drain {drain.PlanId}: {request.Method} started anyway (the user's override)");
+            return false;
+        }
+        if (!DrainPolicy.IsNewWork(request, key => _managerRegistry.TryGetIndexed(key, out _))) return false;
+        _shutdown.NoteRefused(drain.PlanId);
+        ServerLog.Log($"drain {drain.PlanId}: refused {request.Method} id={request.Id} client={client.Id[..8]} " +
+            $"({drain.Working} working, {drain.NeedsInput} needs-input)");
+        await client.WriteErrorAsync(request.Id, DrainPolicy.DrainingCode, DrainPolicy.Message(drain.Working, drain.NeedsInput), new
+        {
+            reason = DrainPolicy.DrainingReason,
+            code = DrainPolicy.DrainingReason,
+            planId = drain.PlanId,
+            action = drain.Action,
+            working = drain.Working,
+            needsInput = drain.NeedsInput,
+            daemonInstanceId = InstanceId,
+        }, ct);
+        return true;
     }
 
     internal const string ClientSupersedeMethod = "client.supersede";

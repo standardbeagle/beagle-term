@@ -15,6 +15,7 @@ import { connectionStore } from './connection.svelte';
 import { interruptions } from './interruptions.svelte';
 import { authPromptStore } from './auth-prompts.svelte';
 import { serverReplacePromptStore } from './server-replace-prompt.svelte';
+import { replaceFlows } from './replace-flows.svelte';
 import { shutdownAlerts } from './shutdown-alerts.svelte';
 import { railClock, railGraph } from './rail.svelte';
 import { turnOutcomes } from './turn-outcomes.svelte';
@@ -49,6 +50,19 @@ export function pendingReplaces(): InboxPendingReplace[] {
   }
   for (const i of connectionStore.replacements.values()) {
     if (i.phase === 'waiting' && !out.has(i.key)) out.set(i.key, { hostKey: i.key, working: null, needsInput: null });
+  }
+  // The backend's Drain → Replace → Continue flow: its phase and held count (it survives a reload; this page's own
+  // view of the replace may not).
+  for (const f of replaceFlows.flows.values()) {
+    if (f.phase !== 'drain' && f.phase !== 'replace' && f.phase !== 'continue') continue;
+    const prior = out.get(f.connectionKey);
+    out.set(f.connectionKey, {
+      hostKey: f.connectionKey,
+      working: prior?.working ?? f.working,
+      needsInput: prior?.needsInput ?? f.needsInput,
+      phase: f.phase,
+      held: f.held
+    });
   }
   return [...out.values()];
 }

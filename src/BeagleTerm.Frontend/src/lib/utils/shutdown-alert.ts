@@ -139,7 +139,8 @@ export function labelsFor(action: ShutdownAction, terminals = 0): ShutdownLabels
   return {
     verb,
     now: `${verb} now${stops}`,
-    whenIdle: `${verb} when idle`,
+    // A replace that waits for idle DRAINS first (new terminals wait, running ones continue), then continues on the new server.
+    whenIdle: action === 'replace' ? 'Drain, then replace' : `${verb} when idle`,
     cancel: action === 'replace' ? 'Keep older server' : 'Cancel'
   };
 }
@@ -173,9 +174,12 @@ export function alertSummary(plan: ShutdownPlan, hostLabel: string, now: number)
   }
   if (plan.untilIdle) {
     const busy = busyPhrase(plan.working, plan.needsInput);
+    // A replace that waits for idle is the Drain phase: it says so, and what draining means for the user's terminals.
+    const drain = plan.action === 'replace' ? 'Drain: ' : '';
+    const rule = plan.action === 'replace' ? '. New terminals wait; running ones continue' : '';
     return busy
-      ? `The session server on ${hostLabel} will ${what} when its terminals are idle - waiting on ${busy}`
-      : `The session server on ${hostLabel} will ${what} now - every terminal is idle`;
+      ? `${drain}the session server on ${hostLabel} will ${what} when its terminals are idle - waiting on ${busy}${rule}`
+      : `${drain}the session server on ${hostLabel} will ${what} now - every terminal is idle`;
   }
   const wait = plan.whenIdle ? 'when every terminal is idle, or in ' : 'in ';
   const left = formatCountdown(remainingSeconds(plan, now));

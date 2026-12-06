@@ -54,6 +54,8 @@
   import { processStore } from '$lib/stores/process.svelte';
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
   import SlotWaitStrip from './SlotWaitStrip.svelte';
+  import DrainHoldStrip from './DrainHoldStrip.svelte';
+  import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { spawnedLaunch, type SpawnedLaunch } from '$lib/stores/launch';
   import { on } from '$lib/stores/messages';
   import { perfEnabled, perfInputSent, perfOutputReceived, perfEchoPainted } from '$lib/perf/perf';
@@ -231,6 +233,11 @@
    */
   let slotCorrelationId = $state<string | null>(null);
   const slotWaiting = $derived(!exited && !completed && !spawnFailure && !!slotWaitStore.get(slotCorrelationId));
+  /*
+   * Its host's session server is being replaced once idle (Drain → Replace → Continue): the daemon starts no new work
+   * while it drains, and the backend holds this spawn until the flow moves on. Same correlation id as the slot wait.
+   */
+  const drainHeld = $derived(!exited && !completed && !spawnFailure && !!replaceFlows.heldFor(slotCorrelationId));
   let focused = $state(false);
 
   /**
@@ -1603,7 +1610,9 @@
   {/if}
   <!-- In the flow, above the terminal: the live fit counts what sits above the terminal, so the
        block grows to show it, and it is gone the moment the program draws. -->
-  {#if slotWaiting && slotCorrelationId}
+  {#if drainHeld && slotCorrelationId}
+    <DrainHoldStrip correlationId={slotCorrelationId} program={programName} />
+  {:else if slotWaiting && slotCorrelationId}
     <SlotWaitStrip correlationId={slotCorrelationId} program={programName} />
   {:else if waiting}
     <div class="pty-waiting" role="status" aria-live="polite" data-testid="pty-waiting">

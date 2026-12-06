@@ -101,6 +101,7 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
         {
             pending = plan is { State: ShutdownPlanner.StatePending },
             proceeding = plan is { State: ShutdownPlanner.StateProceeding },
+            draining = plan?.Draining == true,
             plan = plan?.Wire(),
             instanceId = SessionServer.InstanceId,
         }, ct);
@@ -124,6 +125,7 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
         remainingMs = plan.UntilIdle ? (long?)null : plan.RemainingMs,
         whenIdle = plan.WhenIdle,
         untilIdle = plan.UntilIdle,
+        draining = plan.Draining,
         working = plan.Working,
         needsInput = plan.NeedsInput,
         terminals = plan.Terminals.Select(t => t.Wire()).ToArray(),

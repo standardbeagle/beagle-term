@@ -84,8 +84,10 @@
     </ul>
 
     <p class="note">
-      <strong>Replace when idle</strong> waits — with no deadline — until no terminal is working or waiting for you,
-      then replaces the server. It shows in the Inbox and on the host until then, and you can cancel it there.
+      <strong>Drain, then replace</strong>: new terminals wait for the update while running ones continue — with no
+      deadline — until no terminal is working or waiting for you. Then the server is replaced and work continues on the
+      new one: the terminals that waited start there. The Inbox and the host show each phase (Drain, Replace, Continue),
+      and you can cancel it there.
       {#if legacy}
         An older server cannot wait by itself, so BeagleTerm watches it for as long as the app stays open.
       {/if}
@@ -105,7 +107,7 @@
         data-testid="replace-choice-idle"
         onclick={() => onChoose('idle')}
       >
-        Replace when idle
+        Drain, then replace
       </button>
     </div>
   </div>

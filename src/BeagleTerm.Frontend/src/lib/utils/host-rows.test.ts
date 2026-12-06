@@ -33,9 +33,22 @@ describe('buildHostRow', () => {
     expect(buildHostRow({ ...base }).phrases).toEqual(['connected']);
   });
 
-  it('says a host replaces its server when idle, until it does', () => {
-    expect(buildHostRow({ ...base, openDesktops: 2, replacesWhenIdle: true }).phrases).toEqual(['2 open', 'replaces when idle']);
-    expect(buildHostRow({ ...base, state: 'disconnected', replacesWhenIdle: true }).phrases).not.toContain('replaces when idle');
+  it('says a host drains before its server is replaced, until it does', () => {
+    expect(buildHostRow({ ...base, openDesktops: 2, replacesWhenIdle: true }).phrases).toEqual(['2 open', 'draining before replace']);
+    expect(buildHostRow({ ...base, state: 'disconnected', replacesWhenIdle: true }).phrases).not.toContain('draining before replace');
+  });
+
+  it('says the replace flow\'s phase: draining with its held and working counts, replacing, continued', () => {
+    const drain = { phase: 'drain' as const, held: 3, working: 2, needsInput: 0 };
+    expect(buildHostRow({ ...base, openDesktops: 1, replacesWhenIdle: true, replaceFlow: drain }).phrases)
+      .toEqual(['1 open', 'draining: 3 held, 2 working']);
+    expect(buildHostRow({ ...base, replaceFlow: { ...drain, needsInput: 1 } }).phrases)
+      .toContain('draining: 3 held, 2 working, 1 waiting for you');
+    // The host drops while its server is replaced: that is the Replace phase, and it says so.
+    expect(buildHostRow({ ...base, state: 'reconnecting', replaceFlow: { ...drain, phase: 'replace' } }).phrases)
+      .toContain('replacing server');
+    expect(buildHostRow({ ...base, replaceFlow: { ...drain, phase: 'continue' } }).phrases)
+      .toContain('continued on the new server');
   });
 
   it('offers Disconnect on a connected host, and nowhere else (§4.2)', () => {

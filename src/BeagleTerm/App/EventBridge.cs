@@ -286,6 +286,7 @@ internal sealed class EventBridge : IDisposable
     /// </summary>
     private void WireConnectionEvents()
     {
+        WireReplaceFlowEvents();
         foreach (var manager in _services.BridgeManagers)
         {
             EventHandler<ConnectionStateChangedEventArgs> onState = (_, e) =>
@@ -495,6 +496,39 @@ internal sealed class EventBridge : IDisposable
                 DiagnosticLog.Log($"Failed to send sm:state-changed for {smId}: {ex.Message}");
             }
         }
+    }
+
+    /// <summary>
+    /// The Drain → Replace → Continue flows (<see cref="ReplaceFlows"/>): each flow's phase and counts as
+    /// <c>connection:replaceFlow</c>, each held request as <c>process:drainHeld</c> (keyed by the spawn's correlation id, like
+    /// <c>process:slotWaiting</c>), each released hold as <c>process:drainReleased</c>. The flows are process-wide and
+    /// outlive this bridge (a page reload builds a new one), so the window also reads them whole with
+    /// <c>connection:replaceFlows</c>.
+    /// </summary>
+    private void WireReplaceFlowEvents()
+    {
+        var flows = ReplaceFlows.Default;
+        EventHandler<ReplaceFlowChange> onChange = (_, change) =>
+        {
+            try
+            {
+                if (change.Flow is { } flow) _sender.Send("connection:replaceFlow", flow.Wire());
+                if (change.Held is { } held)
+                {
+                    if (change.Released is { } outcome)
+                        _sender.Send("process:drainReleased", new
+                        {
+                            heldId = held.Id,
+                            correlationId = held.Request.CorrelationId,
+                            connectionKey = held.Key,
+                            outcome = ReplaceFlows.OutcomeWord(outcome),
+                        });
+                    else _sender.Send("process:drainHeld", ReplaceFlows.HeldWire(held, change.Flow));
+                }
+            }
+            catch (Exception ex) { DiagnosticLog.Log($"[EventBridge] replace flow forward failed: {ex.Message}"); }
+        };
+        _tracker.Track(() => flows.Changed += onChange, () => flows.Changed -= onChange);
     }
 
     private void WireJobManagerEvents()

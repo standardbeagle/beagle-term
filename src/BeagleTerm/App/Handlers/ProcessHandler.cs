@@ -30,6 +30,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// <summary>How this backend declares itself a window to a session server (local, or the web host's remote).</summary>
     public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
 
+    /// <summary>Where a spawn refused by a draining daemon is held until its host's replace flow moves on.</summary>
+    public ReplaceFlows Flows { get; init; } = ReplaceFlows.Default;
+
     public ProcessHandler(
         MessageSender sender,
         ISessionBridgeManager localBridgeManager,
@@ -207,29 +210,6 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         var sessionManagerId = SessionManagerIdOf(ids);
         var scope = Scope(ids, sessionManagerId);
 
-        // A NAMED manager this backend does not know is refused, as input and resize already
-        // were: falling through to the local route started a stale remote id's program on the
-        // wrong machine (or had the local daemon answer "not found" about a host it is not).
-        var spawnRoute = _pipeline.RouteFor(sessionManagerId);
-        if (spawnRoute.RetiredWithDaemon is not null)
-        {
-            // The manager is gone with its replaced daemon — the same fact a daemon states as
-            // session-manager-gone, and answered with that code so the spawner rebinds its owning
-            // process (now on the new daemon) and resends, as it does for a daemon's own answer.
-            DiagnosticLog.Log($"[ProcessHandler] refused spawn: session manager {sessionManagerId} was retired with its daemon");
-            scope.Error("The session server this was started on was replaced", BridgeRefusals.SessionManagerGoneCode);
-            return;
-        }
-        if (!spawnRoute.IsKnown)
-        {
-            DiagnosticLog.Log($"[ProcessHandler] refused spawn: unknown session manager {sessionManagerId}");
-            scope.Error("Unknown session server; the process was not started", "unknown-session-manager");
-            return;
-        }
-
-        var bridge = await _pipeline.AcquireAsync(sessionManagerId, scope);
-        if (bridge is null) return;
-
         var command = payload.TryGetProperty("command", out var cmdEl) ? cmdEl.GetString() : null;
         var cols = IntOf(payload, "cols") ?? 80;
         var rows = IntOf(payload, "rows") ?? 24;
@@ -290,7 +270,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // (docs/features/fleet-allocation.md); command, args and cwd above are the block's labels only.
         if (JsonPayload.String(payload, "respawnOf") is { Length: > 0 and <= 64 } respawnOf) rpcParams["respawnOf"] = respawnOf;
 
-        var reply = await _pipeline.CallAsync(bridge, "process.spawn", rpcParams, scope);
+        var reply = await SpawnHoldingForDrainAsync(sessionManagerId, rpcParams, scope, ids.CorrelationId, command);
         if (reply.Answered) return;
 
         if (reply.IsRefused)
@@ -319,6 +299,141 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         }
 
         scope.ResultAs("process:spawned", MessageSenderReplyExtensions.Flatten(result));
+    }
+
+
+    /// <summary>
+    /// Routes and sends one <c>process.spawn</c> — holding it while its host DRAINS for a server replace.
+    ///
+    /// <para>
+    /// A daemon draining for an until-idle replace refuses new work with a structured <c>draining</c> refusal
+    /// (<c>DrainPolicy</c>). That is not a failure to the user: the request is held in <see cref="ReplaceFlows"/>
+    /// (the window is told <c>process:drainHeld</c>, and its block shows it waiting for the update) and sent again when the
+    /// flow moves on. Sending again goes back through the ROUTE, not the old bridge: once the replacement is up, the
+    /// session manager the request names was retired with the old daemon, so it is answered
+    /// <c>session-manager-gone</c> — and the block rebinds its process on the new daemon and sends the same spawn there
+    /// (same command, cwd and placement), the recovery it already has for a daemon that restarted under it. A cancelled
+    /// replace sends it to the old daemon, which no longer drains; "Start now on the current server" sends it with the
+    /// plan's override. A daemon too old to drain is held here, unsent, on the plan this backend waits on.
+    /// </para>
+    /// </summary>
+    private async Task<BridgeReply> SpawnHoldingForDrainAsync(string? sessionManagerId, Dictionary<string, object?> rpcParams,
+        ReplyScope scope, string? correlationId, string? command)
+    {
+        var ct = GuiRequestCancellation.Token;
+        HeldWork? held = null;
+        var released = HoldOutcome.Retry;
+        string? overridePlan = null;
+        try
+        {
+            while (true)
+            {
+                // A NAMED manager this backend does not know is refused, as input and resize already
+                // were: falling through to the local route started a stale remote id's program on the
+                // wrong machine (or had the local daemon answer "not found" about a host it is not).
+                var spawnRoute = _pipeline.RouteFor(sessionManagerId);
+                if (spawnRoute.RetiredWithDaemon is not null)
+                {
+                    // The manager is gone with its replaced daemon — the same fact a daemon states as
+                    // session-manager-gone, and answered with that code so the spawner rebinds its owning
+                    // process (now on the new daemon) and resends, as it does for a daemon's own answer.
+                    // This is also how held work CONTINUES after a replace.
+                    DiagnosticLog.Log($"[ProcessHandler] refused spawn: session manager {sessionManagerId} was retired with its daemon" +
+                        (held is not null ? " (held for the update; the block starts it on the new server)" : ""));
+                    released = HoldOutcome.Continue;
+                    scope.Error("The session server this was started on was replaced", BridgeRefusals.SessionManagerGoneCode);
+                    return BridgeReply.AnsweredReply;
+                }
+                if (!spawnRoute.IsKnown)
+                {
+                    DiagnosticLog.Log($"[ProcessHandler] refused spawn: unknown session manager {sessionManagerId}");
+                    scope.Error("Unknown session server; the process was not started", "unknown-session-manager");
+                    return BridgeReply.AnsweredReply;
+                }
+                var key = spawnRoute.Config.ConnectionKey;
+
+                BridgeReply reply;
+                string planId;
+                int working, needsInput;
+                if (overridePlan is null && Flows.LegacyDrainPlan(key) is { } legacyPlan)
+                {
+                    // An older daemon cannot drain itself: this backend holds new work on the plan IT waits on.
+                    var flow = Flows.Flows().FirstOrDefault(f => f.ConnectionKey == key);
+                    (planId, working, needsInput) = (legacyPlan, flow?.Working ?? 0, flow?.NeedsInput ?? 0);
+                    reply = default;
+                }
+                else
+                {
+                    var bridge = await _pipeline.AcquireAsync(sessionManagerId, scope);
+                    if (bridge is null) return BridgeReply.AnsweredReply;
+                    if (overridePlan is not null && !overridePlan.StartsWith("legacy:", StringComparison.Ordinal))
+                        rpcParams["drainOverride"] = overridePlan;
+                    else rpcParams.Remove("drainOverride");
+                    reply = await _pipeline.CallAsync(bridge, "process.spawn", rpcParams, scope, ct);
+                    if (reply.Answered || !reply.IsRefused || !DrainRefusal.TryRead(reply.Refusal, out planId, out working, out needsInput))
+                    {
+                        released = overridePlan is not null ? HoldOutcome.StartNow : released;
+                        return reply;
+                    }
+                }
+
+                if (key is null)
+                {
+                    // Nowhere to hold it (a transport with no connection key): the daemon's words stand.
+                    return reply.IsRefused ? reply : BridgeReply.AnsweredReply;
+                }
+                if (held is null)
+                {
+                    held = Flows.TryHold(key, planId, new HeldRequest("process.spawn", correlationId, sessionManagerId,
+                        ProgramOf(command), rpcParams.TryGetValue("cwd", out var cwd) ? cwd as string : null));
+                    if (held is null)
+                    {
+                        DiagnosticLog.Log($"[ProcessHandler] spawn refused while draining {key}: too many held already");
+                        scope.Error($"Not started: {ReplaceFlows.MaxHeldPerHost} terminals are already waiting for the server update on this host. Start it after the update.",
+                            "drain-full");
+                        return BridgeReply.AnsweredReply;
+                    }
+                    DiagnosticLog.Log($"[ProcessHandler] spawn held for the server update on {key} (plan {planId})");
+                }
+                else Flows.StillHeld(held, planId);
+                Flows.Drain(key, planId, working, needsInput, legacy: planId.StartsWith("legacy:", StringComparison.Ordinal) || Flows.LegacyDrainPlan(key) is not null);
+
+                var outcome = await Flows.WaitAsync(held, ct);
+                switch (outcome)
+                {
+                    case HoldOutcome.StartNow:
+                        overridePlan = held.PlanId;
+                        DiagnosticLog.Log($"[ProcessHandler] held spawn on {key}: started now on the current server (the user's override)");
+                        break;
+                    case HoldOutcome.Expired:
+                        released = HoldOutcome.Expired;
+                        scope.Error("Not started: it waited too long for the server update on this host. Start it again.", "drain-expired");
+                        return BridgeReply.AnsweredReply;
+                    default:
+                        overridePlan = null;
+                        break;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The block gave up on it (rpc:cancel): nobody is waiting on an answer.
+            return BridgeReply.AnsweredReply;
+        }
+        finally
+        {
+            if (held is not null) Flows.Release(held, released);
+        }
+    }
+
+    /// <summary>The program a spawn runs, for the held strip's words (its first word, or the args' program).</summary>
+    private static string? ProgramOf(string? command)
+    {
+        var line = command?.Trim();
+        if (string.IsNullOrEmpty(line)) return null;
+        var first = line.Split(' ', 2)[0];
+        var name = first.Replace('\\', '/').Split('/').Last();
+        return name.Length is > 0 and <= 64 ? name : null;
     }
 
     private async Task HandleProcessInputAsync(JsonElement payload)

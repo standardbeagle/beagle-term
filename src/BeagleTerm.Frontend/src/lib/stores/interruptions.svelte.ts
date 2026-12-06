@@ -345,17 +345,22 @@ function createInterruptionStore() {
    */
   function autoRestart(entry: Interruption, host: string) {
     const run = entry.restart;
-    if (!run) return;
+    const resume = entry.resume;
+    if (!run && !resume) return;
     setTimeout(() => {
       void (async () => {
         const refused: string[] = [];
         for (const sessionId of [...entry.sessionIds]) {
           if (lostSessions.get(sessionId) !== 'daemon-restarted') continue;
           try {
-            // Never with a choice of directory: nothing unattended picks one. A record whose
-            // directory is neither recorded nor provable is refused here and stays for the user's
-            // own "Restart in…" on its marker.
-            const result = await run(sessionId);
+            // Continue, the replace flow's last phase: a terminal whose program recorded how it is
+            // resumed (OSC 7577) comes back resumed from that record; otherwise it is restarted the
+            // standard way. Never with a choice of directory: nothing unattended picks one. A record
+            // whose directory is neither recorded nor provable is refused here and stays for the
+            // user's own "Restart in…" on its marker.
+            const recorded = resume && entry.resumeCommand?.(sessionId);
+            const result = recorded ? await resume(sessionId) : run ? await run(sessionId) : null;
+            if (!result) continue;
             if (result.ok) settleLost(sessionId);
             else refused.push(result.message);
           } catch (err) {

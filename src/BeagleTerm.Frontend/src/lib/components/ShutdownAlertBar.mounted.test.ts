@@ -79,7 +79,7 @@ describe('ShutdownAlertBar', () => {
     const idle = el.querySelector<HTMLButtonElement>('[data-testid="shutdown-idle"]')!;
     const cancel = el.querySelector<HTMLButtonElement>('[data-testid="shutdown-cancel"]')!;
     expect(now.textContent).toBe('Replace now — stops 2 terminals');
-    expect(idle.textContent).toBe('Replace when idle');
+    expect(idle.textContent).toBe('Drain, then replace');
     expect(cancel.textContent).toBe('Keep older server');
     now.click();
     idle.click();
@@ -112,7 +112,7 @@ describe('ShutdownAlertBar', () => {
     })];
     const el = render();
     const summary = el.querySelector('[data-testid="shutdown-summary"]')!.textContent!;
-    expect(summary).toBe('The session server on devbox will be replaced when its terminals are idle - waiting on 1 working, 1 waiting for you');
+    expect(summary).toBe('Drain: the session server on devbox will be replaced when its terminals are idle - waiting on 1 working, 1 waiting for you. New terminals wait; running ones continue');
     expect(summary).not.toMatch(/\d:\d\d/);
     expect(el.querySelector('[data-testid="shutdown-terminal"]')!.textContent).toContain('claude in ~/work/core/agnt');
     expect(el.querySelector<HTMLButtonElement>('[data-testid="shutdown-idle"]')!.disabled).toBe(true);
