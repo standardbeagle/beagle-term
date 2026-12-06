@@ -1,9 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-  checkRunLine, fleetRunLine, selectRunLines, MAX_FINISHED_RUN_LINES, MAX_RUN_LINES, PASSED_RUN_LINE_MS, type RunLine
-} from './project-runs';
-import { parseCheckRun } from './checks';
-import type { FleetAllocation } from '$lib/types/fleet';
+import { epochMs, selectRunLines, MAX_FINISHED_RUN_LINES, MAX_RUN_LINES, PASSED_RUN_LINE_MS, type RunLine } from './project-runs';
 
 const now = Date.parse('2026-12-06T12:00:00Z');
 const min = 60_000;
@@ -11,7 +7,7 @@ const min = 60_000;
 function line(id: string, over: Partial<RunLine> = {}): RunLine {
   return {
     id, source: 'check', kind: 'test', name: id, state: 'passed', detail: 'passed',
-    startedAt: now - 10 * min, endedAt: now - 9 * min, open: { to: 'fleet', host: 'h' }, ...over
+    startedAt: now - 10 * min, endedAt: now - 9 * min, openLabel: 'Open', openHint: 'opens it', open: () => {}, ...over
   };
 }
 
@@ -73,30 +69,12 @@ describe('selectRunLines (§6.6)', () => {
   });
 });
 
-describe('the sources', () => {
-  it('a check run is a line that opens its checks: kind, tool, counts', () => {
-    const run = parseCheckRun({
-      id: 'c1', kind: 'test', tool: 'vitest', state: 'failed', startedAt: '2026-12-06T11:50:00Z', endedAt: '2026-12-06T11:55:00Z',
-      cwd: '/w/app', counts: { failed: 2, passed: 10 }
-    })!;
-    const l = checkRunLine(run)!;
-    expect(l).toMatchObject({ id: 'check:c1', source: 'check', kind: 'test', name: 'vitest', state: 'failed', detail: '2 failed · 10 passed' });
-    expect(l.open).toEqual({ to: 'check', run });
-    expect(l.endedAt).toBe(Date.parse('2026-12-06T11:55:00Z'));
-    expect(checkRunLine(parseCheckRun({ id: 'c2', kind: 'build', tool: 'tsc', state: 'running', startedAt: '2026-12-06T11:59:00Z' })!)!.detail)
-      .toBe('running');
-  });
-
-  it('a fleet run is a line only when it is a build, test or CI run that names its repository', () => {
-    const a = (over: Partial<FleetAllocation>): FleetAllocation =>
-      ({ id: 'a1', machine: 'build3', kind: 'test', state: 'running', name: 'proj-info', group: 'test', repo: 'beagle-term', admittedAt: now / 1000, ...over });
-    expect(fleetRunLine(a({}), 'build3')).toMatchObject({
-      id: 'fleet:a1', source: 'fleet', kind: 'test', name: 'proj-info', state: 'running', repoName: 'beagle-term',
-      startedAt: now, open: { to: 'fleet', host: 'build3' }
-    });
-    expect(fleetRunLine(a({ state: 'waiting', queuedAt: now, group: 'ci' }), 'h')).toMatchObject({ state: 'waiting', kind: 'ci' });
-    expect(fleetRunLine(a({ group: 'other' }), 'h')).toBeNull();
-    expect(fleetRunLine(a({ group: undefined }), 'h')).toBeNull();
-    expect(fleetRunLine(a({ repo: undefined }), 'h')).toBeNull();
+describe('epochMs', () => {
+  it('reads ISO strings, epoch seconds and epoch ms; nothing for nothing', () => {
+    expect(epochMs('2026-12-06T12:00:00Z')).toBe(now);
+    expect(epochMs(now / 1000)).toBe(now);
+    expect(epochMs(now)).toBe(now);
+    expect(epochMs(null)).toBeUndefined();
+    expect(epochMs('not a time')).toBeUndefined();
   });
 });

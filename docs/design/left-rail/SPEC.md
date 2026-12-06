@@ -1502,13 +1502,17 @@ of "no project". The rule is `buildProjects`' (`utils/rail-projects.ts`), the le
 
 **Runs are info lines under their project.** Builds, tests, lints and CI runs the window knows of are
 shown under the project row, before its checkouts, one line each — kind icon, name, state (running /
-waiting / failed or passed with counts), age — never as project rows or notices. Sources:
+waiting / failed or passed with counts), age — never as project rows or notices. Lines come from a
+registry of sources (`stores/run-line-sources.svelte.ts`); each line carries its own `open()`, menu
+label and accessible hint, so the store and the lens never name a source, and a source may ask to be
+started while a lens is shown. Sources today:
 
-- **check runs** (`checks.svelte.ts`, docs/features/checks.md): what the daemon recognised in a
+- **check runs** (`utils/check-run-lines.ts`, core; docs/features/checks.md): what the daemon recognised in a
   terminal, including `beaglectl op start` and `beaglectl check report`; attributed by the run's
   `repoRoot`/`cwd` on its host, resolved through the same `launchIdentity` a tile's path uses
   (asked of the host when unknown). Enter opens the Checks panel for that repository.
-- **fleet runs** (`fleet-allocation.svelte.ts`): tman runs and CI runner jobs the daemon grouped
+- **fleet runs** (`components/fleet/fleet-run-lines.ts`, registered from fleet's own code — fleet is a
+  plugin and core never names it): tman runs and CI runner jobs the daemon grouped
   `build`/`test`/`ci`, live only; a fleet run names only its repository, so it goes to the ONE git
   project of that name (two of one name get neither). Enter opens the Fleet panel at its host.
 

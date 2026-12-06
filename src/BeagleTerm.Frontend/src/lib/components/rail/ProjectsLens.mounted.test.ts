@@ -57,7 +57,6 @@ import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { projectRegistry } from '$lib/stores/project-registry.svelte';
 import { notices } from '$lib/stores/notices.svelte';
 import { checksStore } from '$lib/stores/checks.svelte';
-import { fleetAllocationStore, fleetPanel } from '$lib/stores/fleet-allocation.svelte';
 import { PREF_KEY_OTHER_TERMINALS_OPEN } from '$lib/stores/projects.svelte';
 
 let host: HTMLElement | null = null;
@@ -102,8 +101,6 @@ beforeEach(() => {
   projectRegistry.reset();
   notices.reset();
   checksStore.reset();
-  fleetAllocationStore.reset();
-  fleetPanel.close();
   openChecksPanel.mockClear();
   startSessionRunning.mockClear();
   mockSend.mockClear();
@@ -539,28 +536,6 @@ describe('runs as info lines under their project (§6.6)', () => {
     await settle();
     expect(openChecksPanel).toHaveBeenCalledTimes(1);
     expect((openChecksPanel.mock.calls[0][0] as { id: string }).id).toBe('c1');
-  });
-
-  it('a fleet run for the repository shows while it runs, and opens the Fleet panel at its host', async () => {
-    docsProject();
-    fleetAllocationStore.apply({
-      rev: 1, instanceId: 'i1',
-      machines: [{ name: 'build3', role: 'runner', state: 'ok', host: 'build3' } as never],
-      allocations: [
-        { id: 'a1', machine: 'build3', kind: 'test', state: 'running', name: 'proj-info', group: 'test', repo: 'docs', admittedAt: Date.now() - 60_000 },
-        { id: 'a2', machine: 'build3', kind: 'agent', state: 'running', name: 'claude', repo: 'docs' }
-      ],
-      agents: []
-    });
-    await render();
-    const lines = [...host!.querySelectorAll<HTMLElement>('[data-testid="project-run"]')];
-    expect(lines).toHaveLength(1);
-    expect(lines[0].textContent).toContain('proj-info');
-    expect(lines[0].textContent).toContain('on build3');
-    lines[0].click();
-    await settle();
-    expect(fleetPanel.isOpen).toBe(true);
-    expect(fleetPanel.host).toBe('build3');
   });
 });
 
