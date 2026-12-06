@@ -58,6 +58,12 @@ public class WindowAuthorityInvariantTests
         [Ss + "TerminalInputWriter.cs::client.IsLocalWindow ? UserKeys : client.IsWindow ? RemoteUserKeys : AgentKeys;"] =
             (Needs.Local, "process.input: the local window's keys are the draft; a remote window's take RemoteUserKeys"),
 
+        [Ss + "MessageRpcHandler.Bridge.cs::if (!client.IsLocalWindow)"] =
+            (Needs.Local, "msg.relay: enqueueing a message as another host's process, which only the desktop window can vouch for (as fleet onBehalfOf)"),
+        [Ss + "MessageRpcHandler.Bridge.cs::if (!client.IsLocalWindow && from.ProcessId is { } owner && from.Host is null && caller.ProcessId != owner)"] =
+            (Needs.Local, "msg.status: the relaying desktop window may ask after any message it relayed; a terminal only after its own"),
+        [Ss + "MessageRpcHandler.Bridge.cs::var mine = ids.Where(id => Mailboxes.Recall(id) is { } s && (client.IsLocalWindow || s.From.ProcessId is null || s.From.ProcessId == caller.ProcessId))"] =
+            (Needs.Local, "msg.status for another host's ids: the same sender rule, before it is relayed"),
         // ---- any window, remote included --------------------------------------------------------
         [Ss + "Surfaces/SurfaceRpcHandler.cs::if (!client.IsWindow) { await WindowOnlyAsync(client, request, ct); return; }"] =
             (Needs.Any, "surface.action and close by:\"user\": answering an agent's question is what a phone is for; " +

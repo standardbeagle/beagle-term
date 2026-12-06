@@ -61,6 +61,18 @@ BeagleTerm extensions (tmux has no such commands, so nothing a real tmux user ex
 `#{beagle_process_id} #{beagle_address} #{beagle_state} #{beagle_kind} #{beagle_accepts_typed}
 #{beagle_unread} #{beagle_desktop}` work in any `list-panes -F`. See the beagleterm-messaging skill.
 
+**Talk to a teammate through its mailbox, not with `send-keys`.** `send-keys` is for driving a program
+(starting the teammate, answering a menu). To give a running agent a task or a question, use
+`tmux send-message` / `beaglectl msg send` / `message_send`. The beagleterm plugin's hooks hand the
+mail to a Claude Code teammate at its next tool call, prompt or stop, with nothing typed. Text typed
+into its prompt reads to it as the user, and races the user's own keys. A message carries no user
+authority, and the receiving agent is told so.
+
+Teammates on other machines work the same way. `beaglectl msg peers --agents` lists every agent on
+every host the BeagleTerm window is connected to, and `beaglectl msg send build3/agnt-34 "…"` (or
+`message_send` with `to: "build3/agnt-34"`) reaches one. Replies route back by themselves. With no
+BeagleTerm window open, a cross-host send is refused (`no-window`) and the error names the host.
+
 As in tmux, a command with no `-t` after `new-window` or `split-window` (without `-d`) means the
 new pane, so this opens six titled htops tiled on their own desktop:
 

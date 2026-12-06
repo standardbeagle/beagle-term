@@ -25,8 +25,29 @@ internal sealed class ProcessMailboxes
     internal const long MaxTotalChars = 4L * 1024 * 1024;
     internal const int RecentIndexSize = 4096;
 
-    /// <summary>Who sent a message. <c>Address</c> is what a reply goes to.</summary>
-    internal sealed record Sender(string Address, string? ProcessId, string? PaneId, string? Name, string ClientId);
+    /// <summary>
+    /// Who sent a message. <c>Address</c> is what a reply goes to — <c>host/address</c> for a message relayed
+    /// from another host (<see cref="Host"/>), so a reply routes back the same way.
+    /// </summary>
+    /// <param name="Host">The host it came from, as the BeagleTerm window named the bridge it arrived on; null for this host.</param>
+    /// <param name="Label">A tool's own name for itself (<c>--from-label agnt</c>): a claim, never checked.</param>
+    /// <param name="Verified">
+    /// The sending process is the one its token proves (on its own host, by that host's daemon). False for a
+    /// client outside every terminal, whose address is only its connection.
+    /// </param>
+    internal sealed record Sender(string Address, string? ProcessId, string? PaneId, string? Name, string ClientId,
+        string? Host = null, string? Label = null, bool Verified = false);
+
+    /// <summary>
+    /// What became of one message for one recipient, for <c>msg.status</c>: <c>queued</c> (in the mailbox),
+    /// <c>read</c> (taken or acked by the recipient — <see cref="Via"/> says how: recv, ack, hook, socket), or
+    /// <c>dropped</c> (the recipient exited with it unread).
+    /// </summary>
+    internal sealed record Receipt(string To, string? ToProcessId, string State, DateTime At, string? Via);
+
+    internal const string Queued = "queued";
+    internal const string Read = "read";
+    internal const string Dropped = "dropped";
 
     /// <param name="Ping">
     /// Whether this message may make the daemon type a ping into an idle recipient's terminal
@@ -58,6 +79,10 @@ internal sealed class ProcessMailboxes
     // id -> (thread, sender, sending client), for replyTo and retryOf. Bounded FIFO.
     private readonly Dictionary<string, (string Thread, Sender From)> _recent = new(StringComparer.Ordinal);
     private readonly Queue<string> _recentOrder = new();
+
+    // id -> per-recipient receipts, for msg.status. Bounded FIFO, the same size as the recent index.
+    private readonly Dictionary<string, Dictionary<string, Receipt>> _receipts = new(StringComparer.Ordinal);
+    private readonly Queue<string> _receiptOrder = new();
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -97,6 +122,7 @@ internal sealed class ProcessMailboxes
             if (box.Items.Count >= MaxMessagesPerMailbox) return EnqueueResult.MailboxFull;
             box.Items.Add(message);
             _totalChars += message.Text.Length;
+            NoteLocked(message, Queued, null);
             if (message.Ping) box.PingArmed = true;
             var arrived = box.Arrived;
             box.Arrived = NewSignal();
@@ -155,14 +181,21 @@ internal sealed class ProcessMailboxes
         if (!peek)
         {
             box.Items.RemoveRange(0, n);
-            foreach (var m in taken) _totalChars -= m.Text.Length;
+            foreach (var m in taken)
+            {
+                _totalChars -= m.Text.Length;
+                NoteLocked(m, Read, "recv");
+            }
             box.PingArmed = true;
         }
         return taken;
     }
 
-    /// <summary>Removes the named messages (or all, when <paramref name="ids"/> is null).</summary>
-    public int Ack(string address, IReadOnlyCollection<string>? ids)
+    /// <summary>
+    /// Removes the named messages (or all, when <paramref name="ids"/> is null), recording each as read
+    /// <paramref name="via"/> (<c>ack</c>, or how the reader says it took them: <c>hook</c>, <c>socket</c>).
+    /// </summary>
+    public int Ack(string address, IReadOnlyCollection<string>? ids, string via = "ack")
     {
         lock (_lock)
         {
@@ -172,6 +205,7 @@ internal sealed class ProcessMailboxes
             {
                 if (ids is not null && !ids.Contains(box.Items[i].Id)) continue;
                 _totalChars -= box.Items[i].Text.Length;
+                NoteLocked(box.Items[i], Read, via);
                 box.Items.RemoveAt(i);
                 removed++;
             }
@@ -229,7 +263,11 @@ internal sealed class ProcessMailboxes
                     moved++;
                     continue;
                 }
-                foreach (var m in box.Items) _totalChars -= m.Text.Length;
+                foreach (var m in box.Items)
+                {
+                    _totalChars -= m.Text.Length;
+                    NoteLocked(m, Dropped, null);
+                }
                 droppedMessages += box.Items.Count;
                 dropped++;
             }
@@ -271,6 +309,26 @@ internal sealed class ProcessMailboxes
     }
 
     private static bool DueLocked(Box box) => box.PingArmed && box.Items.Exists(m => m.Ping);
+
+    // ---- receipts (msg.status) --------------------------------------------------------------------
+
+    private void NoteLocked(Message m, string state, string? via)
+    {
+        if (!_receipts.TryGetValue(m.Id, out var byRecipient))
+        {
+            _receipts[m.Id] = byRecipient = new Dictionary<string, Receipt>(StringComparer.Ordinal);
+            _receiptOrder.Enqueue(m.Id);
+            while (_receiptOrder.Count > RecentIndexSize) _receipts.Remove(_receiptOrder.Dequeue());
+        }
+        // Keyed by the recipient's process when known: a mailbox that moved address is the same recipient.
+        byRecipient[m.ToProcessId ?? m.To] = new Receipt(m.To, m.ToProcessId, state, DateTime.UtcNow, via);
+    }
+
+    /// <summary>What became of message <paramref name="id"/> for each recipient; null when it is not (or no longer) known.</summary>
+    public IReadOnlyList<Receipt>? Receipts(string id)
+    {
+        lock (_lock) return _receipts.TryGetValue(id, out var r) ? r.Values.ToList() : null;
+    }
 
     /// <summary>Test seam: total text held.</summary>
     internal long TotalChars { get { lock (_lock) return _totalChars; } }

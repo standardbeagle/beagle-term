@@ -25,7 +25,7 @@ namespace BeagleTerm.SessionServer;
 /// <c>as</c> are only checked against it. The record also carries the connection it really came from.
 /// </para>
 /// </summary>
-internal sealed class MessageRpcHandler : RpcHandlerBase
+internal sealed partial class MessageRpcHandler : RpcHandlerBase
 {
     internal const int MaxTypedChars = 4096;
     internal const int MaxRecipientsNamed = 64;
@@ -67,6 +67,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         Register("msg.waitFor", HandleWaitFor);
         Register("msg.lock", HandleLock);
         Register("msg.unlock", HandleUnlock);
+        RegisterBridge();
     }
 
     // ---- peers --------------------------------------------------------------------------------
@@ -99,7 +100,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
     /// </summary>
     internal string? CurrentAddress(string address) => Resolve(address)?.Address;
 
-    private sealed record Refusal(string Message, object Data);
+    internal sealed record Refusal(string Message, object Data);
 
     private static Task RefuseAsync(ServerClient client, JsonRpcRequest request, Refusal refusal, CancellationToken ct) =>
         client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refusal.Message, refusal.Data, ct);
@@ -121,8 +122,22 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         {
             if (t.Length == 0 || !IsCleanToken(t, MaxAddressChars))
                 return ([], new("Invalid recipient", new { reason = "no-recipient", target = t.Length > MaxAddressChars ? t[..MaxAddressChars] : t }));
-            if (t.Contains('/'))
-                return ([], new("Addresses on another host are not supported yet", new { reason = "remote-address", target = t }));
+            if (IsRemoteAddress(t))
+                return ([], new("A message to another host names exactly one recipient", new { reason = "remote-address", target = t }));
+            if (t == SelfAddress)
+            {
+                if (sender is null)
+                    return ([], new("'self' is the terminal you run in, and this caller has no terminal token", new { reason = "no-identity", target = t }));
+                found.TryAdd(sender.Id, sender);
+                continue;
+            }
+            if (t.StartsWith(PidPrefix, StringComparison.Ordinal))
+            {
+                var (owner, why) = ResolvePid(t);
+                if (owner is null) return ([], why!);
+                found.TryAdd(owner.Id, owner);
+                continue;
+            }
 
             if (t is "*" or "all")
             {
@@ -182,6 +197,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
     private static object SenderWire(ProcessMailboxes.Sender s) => new
     {
         address = s.Address, processId = s.ProcessId, paneId = s.PaneId, name = s.Name, clientId = s.ClientId,
+        host = s.Host, label = s.Label, verified = s.Verified,
     };
 
     internal static object MessageWire(ProcessMailboxes.Message m) => new
@@ -213,13 +229,35 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         string? Reason = null, string? State = null, string? HolderClientId = null,
         long? WaitedForDraftMs = null, bool? DraftExpired = null,
         bool? Queued = null, long? TimeoutMs = null, int? EnterPresses = null, bool? Submitted = null, long? WaitedMs = null,
-        bool? Typed = null, bool? AsksUser = null, string? Note = null);
+        bool? Typed = null, bool? AsksUser = null, string? Note = null, string? Status = null, string? Host = null)
+    {
+        /// <summary>
+        /// The one-word outcome a tool reads (<c>msg deliver</c>): <c>queued</c> — in the recipient's mailbox,
+        /// or held to be typed when ready; <c>delivered</c> — typed into its terminal; <c>failed</c> — refused.
+        /// A queued mailbox message becomes <c>read</c> in <c>msg.status</c> once the recipient takes it.
+        /// </summary>
+        public Delivery WithStatus() => this with
+        {
+            Status = Delivered ? (Mode == "mailbox" ? ProcessMailboxes.Queued : "delivered") : Queued == true ? ProcessMailboxes.Queued : "failed",
+        };
+    }
 
     // ---- msg.directory ------------------------------------------------------------------------
 
     private async Task HandleDirectory(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return;
+        if (request.GetParam("allHosts") is { ValueKind: JsonValueKind.True })
+        {
+            await DirectoryAllHostsAsync(client, request, ct);
+            return;
+        }
+        await client.WriteResponseAsync(request.Id, LocalDirectory(client, request), ct);
+    }
+
+    /// <summary>This daemon's own <c>msg.directory</c> reply.</summary>
+    private object LocalDirectory(ServerClient client, JsonRpcRequest request)
+    {
         Mailboxes.Prune(CurrentAddress);
         var desktops = _desktops?.Invoke() ?? new Dictionary<string, (string Id, string Name)>();
         var now = DateTime.UtcNow;
@@ -261,11 +299,11 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
                     },
                     unread = Mailboxes.Count(p.Address),
                     userVars = surface.UserVars,
+                    agent = p.Process.DetectedAgent,
                 };
             })
             .ToList();
-        await client.WriteResponseAsync(request.Id,
-            new { processes = rows, daemonInstanceId = SessionServer.InstanceId }, ct);
+        return new { processes = rows, daemonInstanceId = SessionServer.InstanceId };
     }
 
     // ---- msg.send -----------------------------------------------------------------------------
@@ -320,9 +358,15 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
             }
             senderPeer = self;
         }
+        if (!TryLabel(request, out var label))
+        {
+            await RefuseAsync(client, request, new("'label' must be a short printable name",
+                new { reason = "bad-label", maxChars = MaxLabelChars }), ct);
+            return;
+        }
         var sender = senderPeer is { } sp
-            ? new ProcessMailboxes.Sender(sp.Address, sp.Id, sp.PaneId, sp.Name, client.Id)
-            : new ProcessMailboxes.Sender("client:" + client.Id, null, null, null, client.Id);
+            ? new ProcessMailboxes.Sender(sp.Address, sp.Id, sp.PaneId, sp.Name, client.Id, Label: label, Verified: true)
+            : new ProcessMailboxes.Sender("client:" + client.Id, null, null, null, client.Id, Label: label);
 
         // A retry of this client's own earlier message keeps its id and thread.
         string? id = null, thread = null;
@@ -340,6 +384,12 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
 
         var targets = Targets(request);
         if (targets.Count == 0 && recalled is { } original) targets = [original.From.Address];
+        // Another host's process (`host/target`, or a reply to a message relayed from one): through the window.
+        if (targets.Count == 1 && IsRemoteAddress(targets[0]))
+        {
+            await SendRemoteAsync(client, request, sender, targets[0], text, mode, explicitThread ?? recalled?.Thread, replyTo, ct);
+            return;
+        }
         if (targets.Count == 0)
         {
             await RefuseAsync(client, request, new("Missing 'to' (or a 'replyTo' whose sender is still known)",
@@ -398,6 +448,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
                 : whenReady is { } timeout
                     ? await DeliverWhenReadyAsync(peer, message, typedText!, client, request, senderPeer, submit, forced, timeout)
                     : await DeliverTypedAsync(peer, message, typedText!, client, request, senderPeer, interrupt, submit, forced, ct);
+            delivery = delivery.WithStatus();
             results.Add(delivery);
             if (delivery.Delivered)
             {
@@ -405,7 +456,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
                 // Who wrote to whom, never what: the text is the mailbox's, and events are logged.
                 Bus?.Emit(Events.EventTypes.MessageReceived, new Events.EventSubject(ProcessId: peer.Id, PaneId: peer.PaneId),
                     new { messageId = id, thread, from = sender.Address, mode });
-                if (mode == "mailbox" && ping) _ = Ping.Trigger(peer, "arrived");
+                if (mode == "mailbox") Arrived(peer, ping);
             }
         }
         ServerLog.Log($"msg.send: {id} {mode} from={sender.Address} to={string.Join(',', targets)} " +
@@ -723,7 +774,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
             ServerLog.Log($"msg.{what}: {childId} -> {parentRef}: no such live parent");
             return;
         }
-        var sender = new ProcessMailboxes.Sender(childPane ?? childId, childId, childPane, childName, DaemonClientId);
+        var sender = new ProcessMailboxes.Sender(childPane ?? childId, childId, childPane, childName, DaemonClientId, Verified: true);
         var id = Mailboxes.NextId();
         Mailboxes.Remember(id, id, sender);
         var message = new ProcessMailboxes.Message(id, id, null, sender, parent.Address, parent.Id, text, "mailbox", DateTime.UtcNow);
@@ -731,7 +782,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         if (delivery.Delivered)
         {
             Notify(parent, message, sender: null);
-            _ = Ping.Trigger(parent, "arrived");
+            Arrived(parent, ping: true);
         }
         ServerLog.Log($"msg.{what}: {id} {childId} -> {parent.Address} delivered={delivery.Delivered}");
     }
@@ -749,7 +800,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         var mode = typed ? "typed" : "mailbox";
         if (Resolve(processId) is not { } peer || peer.Id != processId) return new(processId, processId, false, mode, "exited");
         if (!typed) return MailFromDaemon(peer, senderName, text);
-        var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId);
+        var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
         var id = Mailboxes.NextId();
         Mailboxes.Remember(id, id, sender);
         // Idle only, after the user's draft, no holder check: the input writer's DaemonNote policy.
@@ -763,7 +814,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
     /// <summary>A note from BeagleTerm itself into <paramref name="peer"/>'s mailbox, signed <paramref name="senderName"/>, announced as mail is.</summary>
     private Delivery MailFromDaemon(Peer peer, string senderName, string text)
     {
-        var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId);
+        var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
         var id = Mailboxes.NextId();
         Mailboxes.Remember(id, id, sender);
         var body = text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text;
@@ -772,7 +823,7 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         if (delivery.Delivered)
         {
             Notify(peer, message, sender: null);
-            _ = Ping.Trigger(peer, "arrived");
+            Arrived(peer, ping: true);
         }
         ServerLog.Log($"msg.daemonNote: {id} -> {peer.Address} mailbox delivered={delivery.Delivered}");
         return delivery;
@@ -821,12 +872,23 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
         var wait = TimeSpan.FromMilliseconds(Math.Clamp(GetIntParam(request, "waitMs") ?? 0, 0, (int)MaxWait.TotalMilliseconds));
         var peek = request.GetParam("peek") is { ValueKind: JsonValueKind.True };
         Mailboxes.Prune(CurrentAddress);
-        var messages = await Mailboxes.ReceiveAsync(peer.Address, max, peek, wait, ct);
+        // render "agent": the messages framed for an agent (AgentMessageFraming) — what the plugin's hooks hand
+        // it — with only those that fit, so the reader acks exactly what it was shown. Always a peek then.
+        var render = request.GetStringParam("render") == "agent";
+        var messages = await Mailboxes.ReceiveAsync(peer.Address, max, peek || render, wait, ct);
+        string? context = null;
+        if (render)
+        {
+            var (shown, text) = AgentMessageFraming.Render(messages);
+            messages = shown;
+            context = shown.Count > 0 ? text : null;
+        }
         await client.WriteResponseAsync(request.Id, new
         {
             address = peer.Address,
             messages = messages.Select(MessageWire).ToArray(),
             remaining = Mailboxes.Count(peer.Address),
+            context,
         }, ct);
     }
 
@@ -849,7 +911,10 @@ internal sealed class MessageRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, new("Pass 'ids' or 'all'", new { reason = "bad-ack" }), ct);
             return;
         }
-        var acked = Mailboxes.Ack(peer.Address, ids);
+        var via = request.GetStringParam("via") is { } v && AckVias.Contains(v) ? v : "ack";
+        var acked = Mailboxes.Ack(peer.Address, ids, via);
+        if (acked > 0) Bus?.Emit(MessageReadEvent, new Events.EventSubject(ProcessId: peer.Id, PaneId: peer.PaneId),
+            new { address = peer.Address, ids = ids?.Take(32).ToArray(), all = ids is null, acked, via });
         await client.ReplyAsync(request, new { address = peer.Address, acked, remaining = Mailboxes.Count(peer.Address) }, ct);
     }
 
