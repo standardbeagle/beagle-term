@@ -44,6 +44,11 @@ export interface MobileTransport {
    * goes back to its pairing screen. Absent on a transport whose session cannot end (dev).
    */
   onSessionLost?(handler: (state: SessionState) => void): () => void;
+  /**
+   * What this device may do (`observe`, `respond`, `terminal` = Full terminal), as the host says now. Read when a
+   * terminal opens, so a scope turned on or off in Settings shows without a reload. The host enforces it either way.
+   */
+  scopes(): Promise<string[]>;
 }
 
 /** The wire both transports share, once `start()` has loaded it. */
@@ -59,7 +64,7 @@ export interface Wire {
 export function wireTransport(
   name: MobileTransport['name'],
   start: (load: () => Promise<Wire>) => Promise<SessionState>
-): Omit<MobileTransport, 'onSessionLost'> {
+): Omit<MobileTransport, 'onSessionLost' | 'scopes'> {
   let wire: Wire | null = null;
   const notStarted = (): never => {
     throw new Error('mobile transport used before start()');

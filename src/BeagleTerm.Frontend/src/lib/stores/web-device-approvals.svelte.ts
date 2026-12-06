@@ -4,7 +4,7 @@
  * the daemon refuses the same request from the web host's router.
  *
  * `webdevice:pending` reads what is open (on mount, and after a reconnect); `webdevice:changed` pushes every
- * change; `webdevice:answer {id, allow}` answers. "Not now" only hides the card here: the question stays open
+ * change; `webdevice:answer {id, allow, fullTerminal?}` answers. "Not now" only hides the card here: the question stays open
  * on the daemon until it times out, which declines the pairing. Silence is never recorded as Allow.
  */
 
@@ -87,9 +87,13 @@ function createWebDeviceApprovals() {
       };
     },
 
-    async answer(id: string, allow: boolean): Promise<boolean> {
+    /**
+     * Allow or deny. `fullTerminal` (allowed only) gives the device the Full terminal scope: it may type into plain
+     * shells, not only agents' terminals. Off unless the user ticks it; Settings › Remote access turns it off again.
+     */
+    async answer(id: string, allow: boolean, fullTerminal = false): Promise<boolean> {
       apply(requests.filter((r) => r.id !== id));
-      const outcome = await tryRequest('webdevice:answer', { id, allow });
+      const outcome = await tryRequest('webdevice:answer', { id, allow, fullTerminal: allow && fullTerminal });
       if (!outcome.ok) void refresh();
       return outcome.ok;
     },

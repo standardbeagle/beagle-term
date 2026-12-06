@@ -135,6 +135,13 @@ internal sealed class WebHostControl
         return map;
     }
 
+    /// <summary>Asks the running host to give a device's open sockets its new scopes. False when no host answered.</summary>
+    public async Task<bool> RescopeAsync(string deviceId, CancellationToken ct)
+    {
+        var reply = await WebControlClient.CallAsync(_socketPath, new { method = "device.rescope", id = deviceId }, ct).ConfigureAwait(false);
+        return reply is { } r && r.TryGetProperty("rescoped", out _);
+    }
+
     /// <summary>Asks the running host to revoke a device and cut its sockets. False when no host answered.</summary>
     public async Task<bool> RevokeAsync(string deviceId, CancellationToken ct)
     {

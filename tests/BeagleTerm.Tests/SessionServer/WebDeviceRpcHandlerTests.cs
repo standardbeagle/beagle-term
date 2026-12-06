@@ -111,6 +111,32 @@ public sealed class WebDeviceRpcHandlerTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task FullTerminal_IsTheAnswerersToGive_AndOnlyWithAnAllow()
+    {
+        var (handler, _) = Rig();
+        var ask = Send(handler, _webHost, WebDeviceRpcHandler.Ask, AskArgs);
+        var id = await QuestionIdAsync(_window);
+        await Send(handler, _window, WebDeviceRpcHandler.Answer, new { window = true, id, allow = true, fullTerminal = true });
+        await ask.WaitAsync(Bound);
+        var result = Last(_webHost).GetProperty("result");
+        Assert.Equal("allowed", result.GetProperty("outcome").GetString());
+        Assert.True(result.GetProperty("fullTerminal").GetBoolean());
+    }
+
+    [Fact]
+    public async Task FullTerminal_WithADeny_GivesNothing()
+    {
+        var (handler, _) = Rig();
+        var ask2 = Send(handler, _webHost, WebDeviceRpcHandler.Ask, AskArgs);
+        var id2 = await QuestionIdAsync(_window);
+        await Send(handler, _window, WebDeviceRpcHandler.Answer, new { window = true, id = id2, allow = false, fullTerminal = true });
+        await ask2.WaitAsync(Bound);
+        var denied = Last(_webHost).GetProperty("result");
+        Assert.Equal("denied", denied.GetProperty("outcome").GetString());
+        Assert.False(denied.GetProperty("fullTerminal").GetBoolean());
+    }
+
+    [Fact]
     public async Task ARemoteWindow_OrAProcess_CannotAnswer_OrList()
     {
         var (handler, _) = Rig();

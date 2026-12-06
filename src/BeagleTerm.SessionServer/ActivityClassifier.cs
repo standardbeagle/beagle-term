@@ -337,6 +337,31 @@ internal static class ActivityClassifier
         @"|\bPress any key(?: to continue)?(?:\s*\.){0,3}$",
         RegexOptions.IgnoreCase);
 
+    /// <summary>
+    /// A program asking for a secret on the cursor's row: a password, passphrase, PIN, one-time or verification
+    /// code, token or key, where the program left the cursor to read it. Broader than the password half of
+    /// <see cref="GenericPrompt"/> on purpose: this one only ever REFUSES (a paired phone never types into a
+    /// terminal showing it, DESIGN.md "Approvals"), so a false match costs a refusal and a missed one could put
+    /// a secret on a phone's screen and keyboard.
+    /// </summary>
+    private static readonly Regex SecretPromptLine = R(
+        @"\b(?:password|passphrase|passcode|pin|otp|one[- ]time (?:code|password)|verification code|2fa code|" +
+        @"authenticat(?:ion|or) code|security code|token|secret|api key|private key)\b[^\n]{0,160}?:\s*$",
+        RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Whether the cursor's row (<see cref="PtyScreen.TryCursorLine"/>) is a prompt for a secret. Null or a long
+    /// row is not (a prompt is short; a long row is output that happens to end in the same words).
+    /// </summary>
+    internal static bool IsSecretPrompt(string? cursorLine)
+    {
+        if (string.IsNullOrWhiteSpace(cursorLine)) return false;
+        var line = cursorLine.TrimEnd();
+        if (line.Length > 400) return false;
+        try { return SecretPromptLine.IsMatch(line); }
+        catch (RegexMatchTimeoutException) { return true; }
+    }
+
     private static readonly IReadOnlyDictionary<string, Rule[]> Rules =
         new Dictionary<string, Rule[]>(StringComparer.OrdinalIgnoreCase)
         {

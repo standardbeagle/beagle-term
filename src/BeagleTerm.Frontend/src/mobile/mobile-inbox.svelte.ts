@@ -149,6 +149,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   let now = $state(clock());
   /** Daemon process id → where it is shown (`desktop:list`: a read; no row is written). */
   let places = $state<Record<string, TerminalPlace>>({});
+  /** The terminal open in the terminal view (W5), by process id; null = the inbox. */
+  let opened = $state<string | null>(null);
+  /** The opened terminal as it was when opened: a terminal that leaves the listing (it ended) keeps its view. */
+  let openedAs: TerminalActivity | null = null;
   let placesTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Route id → the remote host it reaches, from `hosts:list` / `hosts:changed` (absent: this computer). */
@@ -509,6 +513,22 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   return {
+    /** The terminal open in the terminal view, as the inbox last heard of it (null: the inbox is showing). */
+    get opened(): TerminalActivity | null {
+      return opened ? (activity[opened] ?? openedAs) : null;
+    },
+    /** Opens a terminal's view (W5): a read-only watch of its screen, with typing where the server allows it. */
+    open(processId: string): void {
+      openedAs = activity[processId] ?? null;
+      if (!openedAs) return;
+      opened = processId;
+      flushSync();
+    },
+    close(): void {
+      opened = null;
+      openedAs = null;
+      flushSync();
+    },
     /** The rows, section by section. */
     get inbox(): MobileInbox {
       return project();

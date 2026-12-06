@@ -280,6 +280,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.list", RpcWork.Plumbing, HandleProcessList);
         Register("process.kill", RpcWork.Plumbing, HandleProcessKill);
         Register("process.input", RpcWork.Plumbing, HandleProcessInput);
+        // W5: `device: true` on process.input and msg.send holds a paired phone's typing to the device rules (agent
+        // terminals unless fullTerminal, never a secret prompt, never beside a desktop draft). A relay types for a
+        // phone only into a daemon that says so: an older one would ignore the flag and take the W1 rules.
+        Feature(DeviceInputFeature);
         Register("process.resize", RpcWork.Plumbing, HandleProcessResize);
         Register("process.ackOutput", RpcWork.Plumbing, HandleProcessAckOutput);
         Register("process.background", RpcWork.Plumbing, HandleProcessBackground);
@@ -1315,6 +1319,18 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal Task<DraftWaitResult> WaitForUserDraftAsync(ManagedProcess managed, CancellationToken ct) =>
         managed.HasScreen ? managed.Draft.WaitAsync(DraftWait, ct) : Task.FromResult(default(DraftWaitResult));
 
+    /// <summary>The <c>server.capabilities</c> feature that says this daemon applies the device input rules.</summary>
+    internal const string DeviceInputFeature = "input.device";
+
+    /// <summary>The public words for a paired device's input refusal (the reason travels in data).</summary>
+    internal static string DeviceRefusalMessage(string? reason) => reason switch
+    {
+        InputOutcome.NotAnAgent => "Refused: this terminal is not running an agent (typing into a shell needs the Full terminal scope)",
+        InputOutcome.SecretPrompt => "Refused: this terminal is asking for a password or secret; answer it at the computer",
+        InputOutcome.DraftPresent => "Refused: someone has an unsent line in this terminal at the computer",
+        _ => "Refused",
+    };
+
     private async Task HandleProcessInput(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -1346,14 +1362,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         //   for the desktop draft, and a held terminal takes its keys only with the holder named (RemoteUserKeys).
         // - B11: a prompt that starts a /claude turn (turnStart). Never refused for it — the write
         //   happens exactly as any other input — and on a PTY the flag means nothing.
+        // - A paired device (a remote window, or a window relaying a phone with device:true): never beside the
+        //   desktop draft, only into an agent unless the device has the Full terminal scope (fullTerminal), never
+        //   into a secret prompt (RemoteUserKeys / RemoteFullTerminalKeys). The flags only ever narrow.
         var turnStart = request.GetParam("turnStart") is { ValueKind: JsonValueKind.True };
+        var device = request.GetParam("device") is { ValueKind: JsonValueKind.True };
+        var fullTerminal = request.GetParam("fullTerminal") is { ValueKind: JsonValueKind.True };
         var forced = OwnershipGuard.ParseForce(request) is { } f ? new HashSet<string>(StringComparer.Ordinal) { f } : new HashSet<string>();
         var caller = new InputCaller(client, request, CallerIdentity.Of(client, request).ProcessId, forced, SubjectOf(managed));
         InputOutcome outcome;
         try
         {
             outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart),
-                InputPolicy.KeysFrom(client), caller, cancellationToken);
+                InputPolicy.KeysFrom(client, device, fullTerminal), caller, cancellationToken);
         }
         catch (OperationCanceledException) { return; }
 
@@ -1376,6 +1397,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             case InputOutcome.BadInput:
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                     outcome.Fault!.Message, cancellationToken);
+                return;
+            case InputOutcome.NotAnAgent or InputOutcome.SecretPrompt or InputOutcome.DraftPresent:
+                // A paired device's refusals (RemoteUserKeys): fixed words, the reason in data, nothing typed.
+                if (!request.IsNotification)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, DeviceRefusalMessage(outcome.Reason),
+                        new { processId, code = outcome.Reason, reason = outcome.Reason, state = outcome.State }, cancellationToken);
                 return;
             case InputOutcome.DeliveryUncertain:
                 // Part of the input may have reached the program. Not retried; the chat says "may not

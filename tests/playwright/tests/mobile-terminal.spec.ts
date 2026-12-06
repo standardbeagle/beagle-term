@@ -1,0 +1,158 @@
+/**
+ * The phone's terminal view (docs/design/web-client/DESIGN.md, W5) on a phone viewport, against the same backend
+ * the desktop window uses: the phone opens an agent's terminal from its inbox, sees the permission menu the agent
+ * drew, and answers it with a quick answer — while the desktop terminal keeps its cols×rows, and a line the user is
+ * typing at the computer is never clobbered by the phone's keys.
+ *
+ * The agent is `fixtures/mock-agent-prompt.js` behind a launcher named `claude`, run as an inline PTY in the desktop
+ * window, so the session server takes it for an agent's terminal (`DetectedAgent`) — the thing that lets a phone
+ * type into it at all. It reports every key it receives (`ANSWER:<digit>`, `ENTER:<line>`).
+ *
+ * The phone is a separate browser context with an iPhone 13's viewport, on the dev backend's `/ws` (the mobile
+ * shell's dev transport). Its requests carry `device: true`, so the session server holds them to the device rules
+ * a paired phone gets. The held-terminal path (another window holds it, "Type anyway" names that window) is not
+ * reachable here — the dev transport shares the desktop window's connection — and is covered by unit tests.
+ */
+
+import { test, expect, devices, type Page, type Browser } from '@playwright/test';
+import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { closeAllSessions, runCommand, waitForSession, isWindows } from '../fixtures';
+import { e2eTmpdir } from '../fixtures/temp';
+
+const ACTIVE = '.desktop-content:not(.hidden)';
+const MOCK = resolve(__dirname, '../fixtures/mock-agent-prompt.js');
+
+const iphone: Record<string, unknown> = { ...devices['iPhone 13'] };
+delete iphone.defaultBrowserType;
+
+/** A launcher named `claude` that runs the mock agent: the name is what makes the daemon call it an agent. */
+function writeLauncher(token: string): string {
+  const dir = mkdtempSync(join(e2eTmpdir(), `beagle-mobile-term-${token}-`));
+  if (isWindows) {
+    const path = join(dir, 'claude.cmd');
+    writeFileSync(path, `@node "${MOCK}" ${token}\r\n`);
+    return path;
+  }
+  const path = join(dir, 'claude');
+  writeFileSync(path, `#!/bin/sh\nexec node '${MOCK}' ${token}\n`);
+  chmodSync(path, 0o755);
+  return path;
+}
+
+interface DesktopTerminal {
+  cols: number;
+  rows: number;
+  text: string;
+}
+
+/** The desktop's inline terminal showing the mock (its xterm's geometry and text), or null. */
+async function desktopTerminal(page: Page, token: string): Promise<DesktopTerminal | null> {
+  return page.evaluate(({ tok, active }) => {
+    const all = Array.from(document.querySelectorAll(`${active} .xterm`)) as Array<
+      HTMLElement & { __beagleXterm?: { cols: number; rows: number; buffer: { active: { length: number; getLine(i: number): { translateToString(t?: boolean): string } | undefined } } } }>;
+    for (const el of all) {
+      const term = el.__beagleXterm;
+      if (!term) continue;
+      let text = '';
+      for (let i = 0; i < term.buffer.active.length; i++) text += (term.buffer.active.getLine(i)?.translateToString(true) ?? '') + '\n';
+      if (text.includes(`agent-${tok}`)) return { cols: term.cols, rows: term.rows, text };
+    }
+    return null;
+  }, { tok: token, active: ACTIVE });
+}
+
+async function openPhone(browser: Browser, baseURL: string | undefined): Promise<Page> {
+  const context = await browser.newContext({ ...iphone, baseURL });
+  const phone = await context.newPage();
+  await phone.goto('/m/');
+  await expect(phone.getByTestId('mobile-app')).toBeVisible({ timeout: 30_000 });
+  await expect(phone.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
+  return phone;
+}
+
+test.describe('mobile terminal view', () => {
+  test.setTimeout(240_000);
+
+  test('the phone answers an agent’s permission menu; the desktop keeps its size and its unsent line', async ({ page, browser, baseURL }, testInfo) => {
+    const token = randomUUID().slice(0, 8);
+    const launcher = writeLauncher(token);
+
+    // ---- the desktop window: the agent asks ---------------------------------------------------------
+    await closeAllSessions();
+    await waitForSession(page, '/?auto-session');
+    await runCommand(page, isWindows ? `& '${launcher}'` : launcher);
+    await expect.poll(async () => (await desktopTerminal(page, token))?.text ?? '', {
+      timeout: 30_000, message: 'the mock agent never drew its menu on the desktop',
+    }).toContain('Do you want to proceed?');
+    const before = (await desktopTerminal(page, token))!;
+
+    const phone = await openPhone(browser, baseURL);
+    try {
+      // ---- the phone opens the terminal from its inbox ------------------------------------------------
+      const row = phone.locator('[data-testid="mobile-row"][data-row-key^="term:"]').filter({ hasText: /claude/i }).first();
+      await expect(row, 'the agent’s terminal never reached the phone’s inbox').toBeVisible({ timeout: 45_000 });
+      await row.getByTestId('mobile-open-terminal').tap();
+
+      const view = phone.getByTestId('terminal-view');
+      await expect(view).toBeVisible();
+      const screen = view.getByTestId('watch-screen');
+      await expect(screen).toContainText('Do you want to proceed?', { timeout: 30_000 });
+      // The phone draws the desktop's own geometry; it never sent one of its own.
+      await expect(screen).toHaveAttribute('data-cols', String(before.cols));
+      await expect(screen).toHaveAttribute('data-rows', String(before.rows));
+      await phone.screenshot({ path: testInfo.outputPath('mobile-terminal-menu.png'), fullPage: true });
+
+      // ---- a quick answer, read from the screen --------------------------------------------------------
+      const answers = view.getByTestId('terminal-answer');
+      await expect(answers).toHaveCount(3);
+      await expect(answers.first()).toHaveText(/1\. Yes/);
+      const box = await answers.first().boundingBox();
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+      await answers.first().tap();
+      await expect.poll(async () => (await desktopTerminal(page, token))?.text ?? '', { timeout: 15_000 })
+        .toContain('ANSWER:1');
+      await expect(screen).toContainText('ANSWER:1', { timeout: 15_000 });
+
+      // ---- the desktop keeps its size --------------------------------------------------------------------
+      const after = (await desktopTerminal(page, token))!;
+      expect({ cols: after.cols, rows: after.rows }).toEqual({ cols: before.cols, rows: before.rows });
+
+      // ---- an unsent line at the computer is the user's: the phone's Enter is refused --------------------
+      await page.locator(`${ACTIVE} .xterm`).filter({ hasText: `agent-${token}` }).first().click();
+      await page.keyboard.type(`half${token}`);
+      await expect.poll(async () => (await desktopTerminal(page, token))?.text ?? '', { timeout: 10_000 })
+        .toContain(`half${token}`);
+      await view.locator('[data-testid="terminal-key"][data-key="enter"]').tap();
+      await expect(view.getByTestId('terminal-status')).toHaveAttribute('data-kind', 'refused', { timeout: 15_000 });
+      await expect(view.getByTestId('terminal-status')).toContainText(/unsent line/);
+      expect((await desktopTerminal(page, token))!.text).not.toContain('ENTER:');
+
+      // The user's own Enter sends exactly what they typed: nothing of the phone's got into it.
+      await page.keyboard.press('Enter');
+      await expect.poll(async () => (await desktopTerminal(page, token))?.text ?? '', { timeout: 10_000 })
+        .toContain(`ENTER:half${token}`);
+
+      // ---- and with no draft, the phone's Enter goes in ----------------------------------------------------
+      await view.locator('[data-testid="terminal-key"][data-key="enter"]').tap();
+      await expect.poll(async () => ((await desktopTerminal(page, token))?.text.match(/ENTER:/g) ?? []).length, { timeout: 15_000 })
+        .toBe(2);
+
+      const end = (await desktopTerminal(page, token))!;
+      expect({ cols: end.cols, rows: end.rows }).toEqual({ cols: before.cols, rows: before.rows });
+      await phone.screenshot({ path: testInfo.outputPath('mobile-terminal-answered.png'), fullPage: true });
+
+      // ---- closing the view ends the watch ----------------------------------------------------------------
+      await view.getByTestId('terminal-back').tap();
+      await expect(view).toHaveCount(0);
+    } catch (error) {
+      console.log(`[mobile terminal] desktop:\n${((await desktopTerminal(page, token))?.text ?? '').slice(-2000)}`);
+      console.log(`[mobile terminal] phone:\n${(await phone.locator('body').innerText().catch(() => '')).slice(-2000)}`);
+      throw error;
+    } finally {
+      await phone.context().close();
+      await closeAllSessions();
+    }
+  });
+});

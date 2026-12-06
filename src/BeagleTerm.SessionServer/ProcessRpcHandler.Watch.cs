@@ -21,6 +21,11 @@ namespace BeagleTerm.SessionServer;
 internal sealed partial class ProcessRpcHandler
 {
     internal const int MaxWatchesPerClient = 16;
+    /// <summary>
+    /// A window's bound: the web host is ONE connection that relays every paired phone's terminal views
+    /// (each device is bounded by the host, <c>DeviceSocketHub.MaxWatchesPerDevice</c>).
+    /// </summary>
+    internal const int MaxWatchesPerWindow = 64;
     internal const int MaxWatches = 256;
 
     private readonly ConcurrentDictionary<string, ScreenWatchHub> _watchHubs = new(StringComparer.Ordinal);
@@ -79,7 +84,7 @@ internal sealed partial class ProcessRpcHandler
         lock (_watchLock)
         {
             var mine = _watches.Values.Count(w => w.ClientId == client.Id);
-            if (mine >= MaxWatchesPerClient) refused = "Too many watches on this connection";
+            if (mine >= (client.IsWindow ? MaxWatchesPerWindow : MaxWatchesPerClient)) refused = "Too many watches on this connection";
             else if (_watches.Count >= MaxWatches) refused = "The daemon has too many watches";
             else
             {

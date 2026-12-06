@@ -24,7 +24,17 @@ namespace BeagleTerm.Web;
 /// Bounds: <see cref="MaxSocketsPerDevice"/> per device (reserved before the upgrade, so two racing upgrades
 /// cannot both take the last one), <see cref="MaxInboundBytes"/> per frame. A socket closes itself with
 /// <see cref="ClosedSessionEnded"/> when its session expires, and <see cref="Cut"/> closes a revoked device's
-/// sockets at once.
+/// sockets at once. <see cref="Rescope"/> gives a device's open sockets new scopes in place (Full terminal turned
+/// on or off in Settings), so a revoked scope stops the very next frame.
+/// </para>
+/// <para>
+/// Terminal views (W5, <c>screen:watch</c>): the one router relays every device's views over ONE daemon connection,
+/// so the hub keeps who asked for each. A <c>screen:watch</c> is remembered by its correlation id until its reply
+/// names the watch; from then the watch's <c>screen:event</c> frames go to that socket alone (another phone does not
+/// pay for a screen it is not showing), a <c>screen:unwatch</c> is honoured only from the device that owns the
+/// watch, and a socket that closes has its watches ended (<c>screen:unwatch</c> sent into the router for it) —
+/// otherwise the daemon would keep redrawing for nobody until the web host stopped. At most
+/// <see cref="MaxWatchesPerDevice"/> per device.
 /// </para>
 /// </summary>
 internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
@@ -32,6 +42,8 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     public const int MaxSocketsPerDevice = 3;
     public const int MaxInboundBytes = 256 * 1024;
     public const int OutboundQueue = 2048;
+    /// <summary>Terminal views one device may hold at once (a phone shows one; a few cover a quick back-and-forth).</summary>
+    public const int MaxWatchesPerDevice = 4;
     public const WebSocketCloseStatus ClosedSessionEnded = (WebSocketCloseStatus)4401;
     public const WebSocketCloseStatus ClosedRevoked = (WebSocketCloseStatus)4403;
 
@@ -40,11 +52,18 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     private readonly object _reserveLock = new();
     private readonly TimeProvider _time;
     private readonly CancellationTokenSource _stopping = new();
+    private readonly object _watchLock = new();
+    // A screen:watch in flight: correlation id -> the socket that asked.
+    private readonly Dictionary<string, string> _pendingWatches = new(StringComparer.Ordinal);
+    // A live watch: watch id -> the socket that holds it, and the routing id to unwatch it by.
+    private readonly Dictionary<string, (string ClientId, string? SessionManagerId)> _watches = new(StringComparer.Ordinal);
 
     private sealed class Client(string id, DeviceSession session, WebSocket socket)
     {
+        private volatile DeviceSession _session = session;
         public string Id { get; } = id;
-        public DeviceSession Session { get; } = session;
+        /// <summary>The session this socket stands for; replaced in place when the device is rescoped.</summary>
+        public DeviceSession Session { get => _session; set => _session = value; }
         public WebSocket Socket { get; } = socket;
         public Channel<string> Outbound { get; } = Channel.CreateBounded<string>(new BoundedChannelOptions(OutboundQueue)
         {
@@ -123,6 +142,7 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         {
             _clients.TryRemove(client.Id, out _);
             Release(session.DeviceId);
+            EndWatchesOf(client);
             client.Outbound.Writer.TryComplete();
             try { await writer.ConfigureAwait(false); } catch (Exception ex) when (ex is not OutOfMemoryException) { }
             await CloseSocketAsync(client).ConfigureAwait(false);
@@ -171,6 +191,7 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
             var payload = root.TryGetProperty("payload", out var p) ? p : default;
             if (payload.ValueKind == JsonValueKind.Object) ids = RequestIds.From(payload);
             refusal = type is null ? "no-type" : DeviceGate.Refuse(client.Session.Scopes, type, payload);
+            if (refusal is null && type is "screen:watch" or "screen:unwatch") refusal = AdmitWatch(client, type!, payload, ids);
         }
         catch (JsonException)
         {
@@ -180,7 +201,9 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         if (refusal is not null)
         {
             DiagnosticLog.Log($"[WebSockets] {client.Session.DeviceId} refused {MessageDispatcher.LoggableType(type ?? "?")} ({refusal})");
-            var error = new Dictionary<string, object?>(StringComparer.Ordinal) { ["message"] = "Not allowed", ["code"] = "forbidden" };
+            var error = refusal == "limit"
+                ? new Dictionary<string, object?>(StringComparer.Ordinal) { ["message"] = "Too many terminal views open on this device", ["code"] = "limit" }
+                : new Dictionary<string, object?>(StringComparer.Ordinal) { ["message"] = "Not allowed", ["code"] = "forbidden" };
             ids.MergeInto(error);
             client.Outbound.Writer.TryWrite(JsonSerializer.Serialize(new { type = "error", payload = error }));
             return;
@@ -201,13 +224,141 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
             await client.Socket.CloseOutputAsync(client.CloseStatus, client.CloseReason, ct).ConfigureAwait(false);
     }
 
-    /// <summary>A broadcast from the router to every device socket, less the never-sent types.</summary>
+    /// <summary>
+    /// A broadcast from the router to every device socket, less the never-sent types. A terminal view's frames
+    /// (<c>screen:watch</c>'s reply, <c>screen:event</c>) go to the socket that holds the watch instead.
+    /// </summary>
     public void Send(string message)
     {
         if (DeviceGate.TypeOf(message) is not { } type || !DeviceGate.MaySend(type)) return;
+        if (type is "screen:event" or "screen:watch:result" or "screen:watch:error")
+        {
+            if (WatchTarget(type, message) is { } owner && _clients.TryGetValue(owner, out var target)
+                && !target.Outbound.Writer.TryWrite(message))
+                Close(target, WebSocketCloseStatus.PolicyViolation, "too slow");
+            return;
+        }
         foreach (var client in _clients.Values)
             if (!client.Outbound.Writer.TryWrite(message))
                 Close(client, WebSocketCloseStatus.PolicyViolation, "too slow");
+    }
+
+    /// <summary>
+    /// Admits a terminal-view request from <paramref name="client"/>: a <c>screen:watch</c> within its device's
+    /// bound (remembered by correlation id until its reply names the watch), a <c>screen:unwatch</c> only of a
+    /// watch the device holds. Null to pass it on, else the refusal.
+    /// </summary>
+    private string? AdmitWatch(Client client, string type, JsonElement payload, RequestIds ids)
+    {
+        var device = client.Session.DeviceId;
+        lock (_watchLock)
+        {
+            if (type == "screen:watch")
+            {
+                if (ids.CorrelationId is not { Length: > 0 and <= 128 } correlation || _pendingWatches.ContainsKey(correlation))
+                    return "no-correlation";
+                var held = _watches.Values.Count(w => DeviceOf(w.ClientId) == device)
+                           + _pendingWatches.Values.Count(c => DeviceOf(c) == device);
+                if (held >= MaxWatchesPerDevice) return "limit";
+                _pendingWatches[correlation] = client.Id;
+                return null;
+            }
+            var watchId = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("watchId", out var w)
+                && w.ValueKind == JsonValueKind.String ? w.GetString() : null;
+            if (watchId is null || !_watches.TryGetValue(watchId, out var owner) || DeviceOf(owner.ClientId) != device)
+                return "not-yours";
+            _watches.Remove(watchId);
+            return null;
+        }
+
+        string? DeviceOf(string clientId) =>
+            clientId == client.Id ? device : _clients.TryGetValue(clientId, out var c) ? c.Session.DeviceId : null;
+    }
+
+    /// <summary>The socket a terminal view's frame is for, recording a new watch from its reply; null to drop it.</summary>
+    private string? WatchTarget(string type, string message)
+    {
+        string? correlation = null, watchId = null, sessionManagerId = null, eventType = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(message);
+            if (!doc.RootElement.TryGetProperty("payload", out var p) || p.ValueKind != JsonValueKind.Object) return null;
+            correlation = Str(p, "correlationId");
+            watchId = Str(p, "watchId");
+            sessionManagerId = Str(p, "sessionManagerId");
+            if (p.TryGetProperty("event", out var e) && e.ValueKind == JsonValueKind.Object) eventType = Str(e, "type");
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        string? asker;
+        var orphaned = false;
+        lock (_watchLock)
+        {
+            if (type == "screen:event")
+            {
+                if (watchId is null || !_watches.TryGetValue(watchId, out var owner)) return null;
+                if (eventType == "exit") _watches.Remove(watchId);   // the daemon's stream ends after exit
+                return owner.ClientId;
+            }
+            if (correlation is null || !_pendingWatches.Remove(correlation, out asker)) return null;
+            if (type == "screen:watch:result" && watchId is not null)
+            {
+                if (_clients.ContainsKey(asker)) _watches[watchId] = (asker, sessionManagerId);
+                else orphaned = true;
+            }
+        }
+        // A socket that closed while its watch was being made: end the watch it will never show.
+        if (orphaned) Unwatch(watchId!, sessionManagerId);
+        return asker;
+
+        static string? Str(JsonElement el, string name) =>
+            el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+    }
+
+    /// <summary>A closing socket's watches end with it: the router is told to unwatch each.</summary>
+    private void EndWatchesOf(Client client)
+    {
+        List<(string WatchId, string? SessionManagerId)> ended;
+        lock (_watchLock)
+        {
+            foreach (var (correlation, asker) in _pendingWatches.ToList())
+                if (asker == client.Id) _pendingWatches.Remove(correlation);
+            ended = _watches.Where(w => w.Value.ClientId == client.Id).Select(w => (w.Key, w.Value.SessionManagerId)).ToList();
+            foreach (var (watchId, _) in ended) _watches.Remove(watchId);
+        }
+        foreach (var (watchId, sessionManagerId) in ended) Unwatch(watchId, sessionManagerId);
+    }
+
+    private void Unwatch(string watchId, string? sessionManagerId)
+    {
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal) { ["watchId"] = watchId };
+        if (sessionManagerId is not null) payload["sessionManagerId"] = sessionManagerId;
+        try { MessageReceived?.Invoke(JsonSerializer.Serialize(new { type = "screen:unwatch", payload })); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DiagnosticLog.Log($"[WebSockets] unwatch after close failed: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>Terminal views held now (tests).</summary>
+    internal int WatchCount { get { lock (_watchLock) return _watches.Count; } }
+
+    /// <summary>
+    /// Gives every open socket of a device new scopes (the device row changed). Returns how many sockets took them.
+    /// </summary>
+    public int Rescope(string deviceId, IReadOnlyList<string> scopes)
+    {
+        var n = 0;
+        foreach (var client in _clients.Values)
+            if (client.Session.DeviceId == deviceId)
+            {
+                if (!client.Session.Scopes.SequenceEqual(scopes, StringComparer.Ordinal))
+                    client.Session = client.Session with { Scopes = scopes };
+                n++;
+            }
+        return n;
     }
 
     /// <summary>Closes every socket of a device: revoked (<see cref="ClosedRevoked"/>) or signed out.</summary>

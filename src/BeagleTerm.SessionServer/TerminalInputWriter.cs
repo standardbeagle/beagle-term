@@ -258,9 +258,13 @@ internal sealed class TerminalInputWriter
             return notYours;
 
         var draft = default(DraftWaitResult);
+        // A paired device never types beside an unfinished line at the computer, not even an Esc or a Ctrl+C
+        // (either clears an agent's input box): the user's draft is theirs until they send or clear it.
+        if (policy.Draft == DraftRule.RefuseIfPresent && target.Draft.Length > 0)
+            return InputOutcome.Refused(InputOutcome.DraftPresent, state);
         var waits = policy.Draft switch
         {
-            DraftRule.None => false,
+            DraftRule.None or DraftRule.RefuseIfPresent => false,
             DraftRule.WaitIfSubmits => !turnStart && submits,
             _ => true,
         };
@@ -437,6 +441,16 @@ internal sealed class TerminalInputWriter
         // A read-only terminal (process.createReadonly) takes nothing from anyone, whatever the policy.
         if (target.IsReadOnly) return InputOutcome.Refused(InputOutcome.ReadOnly);
         if (policy.RequireScreen && !target.HasScreen) return InputOutcome.Refused(InputOutcome.NoTerminal);
+        // A paired device's input (RemoteUserKeys): never into a prompt for a secret, and — unless the device has
+        // the Full terminal scope — only into an agent CLI. Read on every attempt, so a when-ready message that
+        // waited is judged by the screen as it is when it goes in.
+        if (policy.RefuseSecretPrompt && target.ShowsSecretPrompt()) return InputOutcome.Refused(InputOutcome.SecretPrompt);
+        if (policy.AgentOnly)
+        {
+            // CurrentActivity refreshes the agent found under a shell (a pwsh tab running claude).
+            if (target.CurrentActivity(DateTime.UtcNow) is null) return InputOutcome.Refused(InputOutcome.Exited);
+            if (target.DetectedAgent is null) return InputOutcome.Refused(InputOutcome.NotAnAgent);
+        }
         if (policy.RequireAgentPrompt && !ProcessTokens.IsIssued(target.Model.Id))
             return InputOutcome.Refused(InputOutcome.NotAnAgent);
         if (policy.Activity == ActivityGate.Unchecked) return null;
@@ -503,6 +517,11 @@ internal enum DraftRule
     WaitThenType,
     /// <summary>Waited for; any unsent text still there skips the write (the idle ping).</summary>
     WaitThenSkip,
+    /// <summary>
+    /// Not waited for: any unsent text of the user's refuses the write at once (<c>draft-present</c>), whatever
+    /// the bytes are — a paired device's keys, which must not clobber a line someone left at the computer.
+    /// </summary>
+    RefuseIfPresent,
 }
 
 /// <remarks>
@@ -526,6 +545,8 @@ internal enum DraftRule
 /// When above zero, a submitting line is confirmed: its Enter is sent on its own and pressed again, up to this
 /// many more times, while the agent's input box still holds the line (<c>not-submitted</c> after that).
 /// </param>
+/// <param name="AgentOnly">Only into a terminal running an agent CLI the daemon recognises (<c>not-an-agent</c>).</param>
+/// <param name="RefuseSecretPrompt">Never into a terminal whose cursor row asks for a secret (<c>secret-prompt</c>).</param>
 /// <param name="HolderMustBeNamed">
 /// With <paramref name="CheckOwnership"/>: a held terminal is written only when the caller named its holder in
 /// <c>force</c> — no related-terminal pass, no consent question (<see cref="RemoteUserKeys"/>).
@@ -533,7 +554,7 @@ internal enum DraftRule
 internal sealed record InputPolicy(
     bool RequireScreen, ActivityGate Activity, bool RequireAgentPrompt, bool CheckOwnership,
     DraftRule Draft, bool FromUser = false, string? LogName = null, TimeSpan? ReadyWait = null, int EnterRetries = 0,
-    bool HolderMustBeNamed = false)
+    bool HolderMustBeNamed = false, bool AgentOnly = false, bool RefuseSecretPrompt = false)
 {
     /// <summary>The longest a when-ready typed message may be held.</summary>
     public static readonly TimeSpan MaxReadyWait = TimeSpan.FromHours(24);
@@ -558,18 +579,46 @@ internal sealed record InputPolicy(
     public static readonly InputPolicy AgentKeys = new(false, ActivityGate.Unchecked, false, true, DraftRule.WaitIfSubmits);
 
     /// <summary>
-    /// <c>process.input</c> from a REMOTE window (the user's phone, through the web host). Typed as they come,
-    /// but they are not the desktop draft: an Enter waits for the user's unfinished line at the computer, so a
-    /// phone never submits what someone is typing there. A terminal another client holds — the desktop window
-    /// included — is written only with that holder named in <c>force</c>; there is no consent question to ask
-    /// the user, who is the one typing. Each outcome is logged as <c>input.remote</c>, never the keys.
+    /// <c>process.input</c> from a paired DEVICE: a REMOTE window (the user's phone, through the web host), or a
+    /// window that says <c>device: true</c> for a phone it relays. Typed as they come, but they are not the
+    /// desktop draft, and they never go in beside it: any unsent line at the computer refuses them
+    /// (<c>draft-present</c>) — an Esc or a Ctrl+C clears an agent's input box as surely as an Enter submits it.
+    /// A terminal another client holds — the desktop window included — is written only with that holder named in
+    /// <c>force</c>; there is no consent question to ask the user, who is the one typing. Only into an agent CLI
+    /// (<c>not-an-agent</c>; <see cref="RemoteFullTerminalKeys"/> lifts it for a device with the Full terminal
+    /// scope), and never into a prompt for a secret (<c>secret-prompt</c>). Logged as <c>input.remote</c>, never
+    /// the keys.
     /// </summary>
-    public static readonly InputPolicy RemoteUserKeys = new(false, ActivityGate.Unchecked, false, true, DraftRule.WaitIfSubmits,
-        LogName: "input.remote", HolderMustBeNamed: true);
+    public static readonly InputPolicy RemoteUserKeys = new(false, ActivityGate.Unchecked, false, true, DraftRule.RefuseIfPresent,
+        LogName: "input.remote", HolderMustBeNamed: true, AgentOnly: true, RefuseSecretPrompt: true);
 
-    /// <summary>The keys policy for a <c>process.input</c> from <paramref name="client"/>: the local window's, a remote window's, or anyone else's.</summary>
-    public static InputPolicy KeysFrom(ServerClient client) =>
-        client.IsLocalWindow ? UserKeys : client.IsWindow ? RemoteUserKeys : AgentKeys;
+    /// <summary><see cref="RemoteUserKeys"/> for a device with the Full terminal scope: plain shells too, every other guard kept.</summary>
+    public static readonly InputPolicy RemoteFullTerminalKeys = RemoteUserKeys with { AgentOnly = false };
+
+    /// <summary>
+    /// The keys policy for a <c>process.input</c> from <paramref name="client"/>: the local window's own keys, a
+    /// device's (a remote window, or a window relaying for a phone with <paramref name="device"/>), or anyone
+    /// else's. <paramref name="fullTerminal"/> matters only for a device. A device flag never widens anything:
+    /// every device policy is narrower than the local window's.
+    /// </summary>
+    public static InputPolicy KeysFrom(ServerClient client, bool device = false, bool fullTerminal = false)
+    {
+        if (!client.IsWindow) return AgentKeys;
+        if (client.IsLocalWindow && !device) return UserKeys;
+        return fullTerminal ? RemoteFullTerminalKeys : RemoteUserKeys;
+    }
+
+    /// <summary>
+    /// A paired device's compose box (<c>msg.send</c> typed, when ready, from a device): held until the target is
+    /// at its prompt with no unsent line of the user's, then typed under every typed-message guard, its Enter
+    /// confirmed — plus the device rules of <see cref="RemoteUserKeys"/>: the holder named, an agent (unless
+    /// <paramref name="fullTerminal"/>), never a secret prompt.
+    /// </summary>
+    public static InputPolicy DeviceMessageWhenReady(TimeSpan timeout, bool fullTerminal) =>
+        TypedMessageWhenReady(timeout) with
+        {
+            LogName = "input.remote", HolderMustBeNamed = true, AgentOnly = !fullTerminal, RefuseSecretPrompt = true,
+        };
 
     /// <summary>A typed <c>msg.send</c>: at its prompt (any state with <paramref name="interrupt"/>), its Enter sent on its own and confirmed.</summary>
     public static InputPolicy TypedMessage(bool interrupt) =>
@@ -660,6 +709,8 @@ internal sealed record InputOutcome(bool Written, string? Reason = null, string?
     public const string Exited = "exited";
     public const string Busy = "busy";
     public const string NotAnAgent = "not-an-agent";
+    /// <summary>The cursor's row asks for a secret: a paired device never types into it.</summary>
+    public const string SecretPrompt = "secret-prompt";
     public const string NoPromptRules = "no-prompt-rules";
     public const string Held = "held";
     public const string UserHeld = "user-held";

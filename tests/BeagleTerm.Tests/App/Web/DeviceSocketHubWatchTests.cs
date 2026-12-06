@@ -1,0 +1,221 @@
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Channels;
+using BeagleTerm.Web;
+using BeagleTerm.Web.Auth;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.App.Web;
+
+/// <summary>
+/// A phone's terminal views through the web host (W5): a watch is held by the socket that asked for it, its frames
+/// go to that socket alone, a device has a bound, a device ends only its own watches, and a socket that closes takes
+/// its watches with it. Plus the scopes a device has, changed in place (Full terminal on or off).
+/// </summary>
+public sealed class DeviceSocketHubWatchTests : IDisposable
+{
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
+    private readonly DeviceSocketHub _hub;
+    private readonly List<string> _routed = [];
+    private readonly CancellationTokenSource _cts = new();
+
+    public DeviceSocketHubWatchTests()
+    {
+        _hub = new DeviceSocketHub(_time);
+        _hub.MessageReceived += m => { lock (_routed) _routed.Add(m); };
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _hub.Dispose();
+    }
+
+    private string[] Routed() { lock (_routed) return _routed.ToArray(); }
+
+    private sealed class FakeSocket : WebSocket
+    {
+        private readonly Channel<string> _in = Channel.CreateUnbounded<string>();
+        private readonly Channel<string> _out = Channel.CreateUnbounded<string>();
+        private WebSocketState _state = WebSocketState.Open;
+
+        public void Deliver(string text) => _in.Writer.TryWrite(text);
+        public void Hangup() => _in.Writer.TryComplete();
+
+        public async Task<JsonElement> NextAsync(Func<JsonElement, bool> match)
+        {
+            using var cts = new CancellationTokenSource(Bound);
+            while (true)
+            {
+                var json = await _out.Reader.ReadAsync(cts.Token);
+                var el = JsonDocument.Parse(json).RootElement.Clone();
+                if (match(el)) return el;
+            }
+        }
+
+        public bool TryNext(out JsonElement el)
+        {
+            if (_out.Reader.TryRead(out var json)) { el = JsonDocument.Parse(json).RootElement.Clone(); return true; }
+            el = default;
+            return false;
+        }
+
+        public override WebSocketCloseStatus? CloseStatus => null;
+        public override string? CloseStatusDescription => null;
+        public override WebSocketState State => _state;
+        public override string? SubProtocol => null;
+        public override void Abort() => _state = WebSocketState.Aborted;
+        public override Task CloseAsync(WebSocketCloseStatus s, string? d, CancellationToken ct) { _state = WebSocketState.Closed; return Task.CompletedTask; }
+        public override Task CloseOutputAsync(WebSocketCloseStatus s, string? d, CancellationToken ct) { _state = WebSocketState.CloseSent; return Task.CompletedTask; }
+        public override void Dispose() { }
+
+        public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken ct)
+        {
+            if (!await _in.Reader.WaitToReadAsync(ct)) return new WebSocketReceiveResult(0, WebSocketMessageType.Close, true);
+            _in.Reader.TryRead(out var text);
+            var bytes = Encoding.UTF8.GetBytes(text!);
+            bytes.CopyTo(buffer.Array!, buffer.Offset);
+            return new WebSocketReceiveResult(bytes.Length, WebSocketMessageType.Text, true);
+        }
+
+        public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType t, bool end, CancellationToken ct)
+        {
+            _out.Writer.TryWrite(Encoding.UTF8.GetString(buffer.Array!, buffer.Offset, buffer.Count));
+            return Task.CompletedTask;
+        }
+    }
+
+    private (FakeSocket Socket, Task Run) Connect(string deviceId, params string[] scopes)
+    {
+        var socket = new FakeSocket();
+        Assert.True(_hub.TryReserve(deviceId));
+        var session = new DeviceSession(deviceId, deviceId, scopes.Length == 0 ? [DeviceGate.Observe, DeviceGate.Respond] : scopes,
+            _time.GetUtcNow().AddHours(12));
+        return (socket, _hub.RunAsync(socket, session, _cts.Token));
+    }
+
+    private static string Frame(string type, object payload) => JsonSerializer.Serialize(new { type, payload });
+
+    private async Task UntilRoutedAsync(Func<string[], bool> done)
+    {
+        var deadline = DateTime.UtcNow + Bound;
+        while (!done(Routed()))
+        {
+            Assert.True(DateTime.UtcNow < deadline, "timed out waiting for the router");
+            await Task.Delay(5);
+        }
+    }
+
+    /// <summary>The router's reply to a screen:watch, as the hub sees it (a broadcast).</summary>
+    private void Answer(string correlationId, string watchId) =>
+        _hub.Send(Frame("screen:watch:result", new { correlationId, watchId, sessionManagerId = "sm-1", processId = "p1" }));
+
+    [Fact]
+    public async Task AWatch_IsHeldByTheSocketThatAsked_AndItsFramesGoThereAlone()
+    {
+        var (a, _) = Connect("dev-a");
+        var (b, _) = Connect("dev-b");
+
+        a.Deliver(Frame("screen:watch", new { processId = "p1", correlationId = "c1" }));
+        await UntilRoutedAsync(r => r.Length == 1);
+        Answer("c1", "w1");
+        var reply = await a.NextAsync(e => e.GetProperty("type").GetString() == "screen:watch:result");
+        Assert.Equal("w1", reply.GetProperty("payload").GetProperty("watchId").GetString());
+        Assert.Equal(1, _hub.WatchCount);
+
+        _hub.Send(Frame("screen:event", new { watchId = "w1", @event = new { type = "delta", seq = 2 } }));
+        await a.NextAsync(e => e.GetProperty("type").GetString() == "screen:event");
+        // A watch nobody holds, and b's socket, see nothing.
+        _hub.Send(Frame("screen:event", new { watchId = "w-unknown", @event = new { type = "delta" } }));
+        _hub.Send(Frame("post:changed", new { }));   // a broadcast, as a marker
+        var next = await b.NextAsync(_ => true);
+        Assert.Equal("post:changed", next.GetProperty("type").GetString());
+
+        // exit ends the daemon's stream, and the watch with it.
+        _hub.Send(Frame("screen:event", new { watchId = "w1", @event = new { type = "exit" } }));
+        await a.NextAsync(e => e.GetProperty("type").GetString() == "screen:event");
+        Assert.Equal(0, _hub.WatchCount);
+    }
+
+    [Fact]
+    public async Task ADevice_HasABound_OnTheWatchesItHolds()
+    {
+        var (a, _) = Connect("dev-a");
+        for (var i = 0; i < DeviceSocketHub.MaxWatchesPerDevice; i++)
+            a.Deliver(Frame("screen:watch", new { processId = $"p{i}", correlationId = $"c{i}" }));
+        await UntilRoutedAsync(r => r.Length == DeviceSocketHub.MaxWatchesPerDevice);
+
+        a.Deliver(Frame("screen:watch", new { processId = "p9", correlationId = "c9" }));
+        var refused = await a.NextAsync(e => e.GetProperty("type").GetString() == "error");
+        Assert.Equal("limit", refused.GetProperty("payload").GetProperty("code").GetString());
+        Assert.Equal("c9", refused.GetProperty("payload").GetProperty("correlationId").GetString());
+        Assert.Equal(DeviceSocketHub.MaxWatchesPerDevice, Routed().Length);
+
+        // A watch without a correlation id cannot be followed to its socket, so it is not passed on.
+        var (b, _) = Connect("dev-b");
+        b.Deliver(Frame("screen:watch", new { processId = "p1" }));
+        var noId = await b.NextAsync(e => e.GetProperty("type").GetString() == "error");
+        Assert.Equal("forbidden", noId.GetProperty("payload").GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task ADevice_EndsOnlyItsOwnWatches()
+    {
+        var (a, _) = Connect("dev-a");
+        var (b, _) = Connect("dev-b");
+        a.Deliver(Frame("screen:watch", new { processId = "p1", correlationId = "c1" }));
+        await UntilRoutedAsync(r => r.Length == 1);
+        Answer("c1", "w1");
+        await a.NextAsync(e => e.GetProperty("type").GetString() == "screen:watch:result");
+
+        b.Deliver(Frame("screen:unwatch", new { watchId = "w1", correlationId = "c2" }));
+        var refused = await b.NextAsync(e => e.GetProperty("type").GetString() == "error");
+        Assert.Equal("forbidden", refused.GetProperty("payload").GetProperty("code").GetString());
+        Assert.Equal(1, _hub.WatchCount);
+
+        a.Deliver(Frame("screen:unwatch", new { watchId = "w1", correlationId = "c3" }));
+        await UntilRoutedAsync(r => r.Length == 2);
+        Assert.Equal(0, _hub.WatchCount);
+    }
+
+    [Fact]
+    public async Task ASocketThatCloses_EndsItsWatches_ThroughTheRouter()
+    {
+        var (a, run) = Connect("dev-a");
+        a.Deliver(Frame("screen:watch", new { processId = "p1", correlationId = "c1" }));
+        await UntilRoutedAsync(r => r.Length == 1);
+        Answer("c1", "w1");
+        await a.NextAsync(e => e.GetProperty("type").GetString() == "screen:watch:result");
+
+        a.Hangup();
+        await run.WaitAsync(Bound);
+        Assert.Equal(0, _hub.WatchCount);
+        var unwatch = JsonDocument.Parse(Routed()[^1]).RootElement;
+        Assert.Equal("screen:unwatch", unwatch.GetProperty("type").GetString());
+        Assert.Equal("w1", unwatch.GetProperty("payload").GetProperty("watchId").GetString());
+        Assert.Equal("sm-1", unwatch.GetProperty("payload").GetProperty("sessionManagerId").GetString());
+    }
+
+    [Fact]
+    public async Task FullTerminal_TurnedOnOrOff_TakesEffectOnTheOpenSockets()
+    {
+        var (a, _) = Connect("dev-a");
+        a.Deliver(Frame("screen:inputAny", new { processId = "p1", data = "eA==", correlationId = "c1" }));
+        var refused = await a.NextAsync(e => e.GetProperty("type").GetString() == "error");
+        Assert.Equal("c1", refused.GetProperty("payload").GetProperty("correlationId").GetString());
+        Assert.Empty(Routed());
+
+        Assert.Equal(1, _hub.Rescope("dev-a", [DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Terminal]));
+        a.Deliver(Frame("screen:inputAny", new { processId = "p1", data = "eA==", correlationId = "c2" }));
+        await UntilRoutedAsync(r => r.Length == 1);
+
+        Assert.Equal(1, _hub.Rescope("dev-a", [DeviceGate.Observe, DeviceGate.Respond]));
+        a.Deliver(Frame("screen:inputAny", new { processId = "p1", data = "eA==", correlationId = "c3" }));
+        await a.NextAsync(e => e.GetProperty("type").GetString() == "error");
+        Assert.Single(Routed());
+        Assert.Equal(0, _hub.Rescope("dev-other", []));
+    }
+}

@@ -6,8 +6,15 @@
 import { wireTransport, type MobileTransport } from './transport';
 
 export function devTransport(): MobileTransport {
-  return wireTransport('dev', async (load) => {
-    await load();
-    return { kind: 'ready' };
-  });
+  return {
+    ...wireTransport('dev', async (load) => {
+      await load();
+      return { kind: 'ready' };
+    }),
+    // The dev server is the desktop's own backend: what a newly paired device gets (no Full terminal).
+    scopes: async () => [...DEV_SCOPES]
+  };
 }
+
+/** A paired device's default scopes (W3: observe and respond; Full terminal is off until the user turns it on). */
+export const DEV_SCOPES = ['observe', 'respond'] as const;

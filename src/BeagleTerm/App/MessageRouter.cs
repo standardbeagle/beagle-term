@@ -285,6 +285,9 @@ public sealed class MessageRouter : IDisposable
             new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
             new HostResourcesMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             _processHandler,
+            // W5: a paired phone's terminal view and input (screen:*, msg:send); the web host's gate decides who may send them.
+            _screenHandler = new ScreenHandler(_dispatcher.Sender, runtimeResolver, _sessionTransportRegistry,
+                () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
             new SurfaceMessageHandler(_dispatcher.Sender,
                 new BridgeRequestPipeline(runtimeResolver,
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
@@ -526,6 +529,7 @@ public sealed class MessageRouter : IDisposable
         // across GUI reconnects, so the routers must unsubscribe to avoid N-fold broadcast.
         _smHandler?.Dispose();
         _processHandler?.Dispose();
+        _screenHandler?.Dispose();
         // Subscribes to the WorkspaceConnectionManager.Default singleton, which outlives this
         // router — without this every reconnect adds another reconcile/doctor listener.
         _workspaceHandler?.Dispose();
@@ -561,6 +565,7 @@ public sealed class MessageRouter : IDisposable
     private Task<ISessionBridge> VaultBridgeAsync(CancellationToken ct) =>
         _services.LocalBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig(), ct);
     private ProcessHandler _processHandler = null!;
+    private ScreenHandler? _screenHandler;
     private AiChatMessageHandler _aiChatHandler = null!;
     private AcpMessageHandler _acpHandler = null!;
     private PortForwardMessageHandler _portForwardHandler = null!;

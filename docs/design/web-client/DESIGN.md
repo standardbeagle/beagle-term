@@ -158,3 +158,29 @@ Paths are relative to the repository root.
   `WindowDeclarationTests` fails on a hand-written `window = true` in the GUI backend.
 - **Static containment fix:** `PackagedResourceServer.ResolveStaticFile` compared case-insensitively on every
   platform. It now compares ordinally on Linux and refuses NUL and backslash.
+
+### W5 (terminal view and input)
+
+- **The daemon decides what a device may type, not the gate.** A device's typing reaches the session server with
+  `device: true`; `InputPolicy.KeysFrom(client, device, fullTerminal)` gives a remote window (or a local one
+  relaying a device) `RemoteUserKeys`: agent terminals only (`AgentOnly`, from `DetectedAgent`), never a secret
+  prompt (`RefuseSecretPrompt`: the cursor row, `ActivityClassifier.IsSecretPrompt`), and `DraftRule.RefuseIfPresent`.
+  Full terminal (`RemoteFullTerminalKeys`) lifts only the agent rule. The web host's gate maps scope to TYPE
+  (`screen:input`, `msg:send` respond; `screen:inputAny` terminal), so the scope is enforced at both ends.
+- **A device refuses any byte beside a desktop draft**, not only an Enter (W1's `WaitIfSubmits`): Esc or ^C would
+  clear an agent's input box just as surely. A draft that is never sent or cleared at the computer keeps the phone
+  out of that terminal; that is deliberate — the phone says why, and the user clears it at the computer.
+- **Held terminals** keep W1's rule: only with the holder named. The phone offers "Type anyway", which resends with
+  `force: <holderClientId>`; the desktop window keeps the terminal and shows every key.
+- **Compose** is `msg.send { typed, whenReady, device }`: `MessageRpcHandler` treats a window sender with no terminal
+  behind it as a device, types the text raw (`Sender.AsUser`, no `[from …]` header) under the device guards
+  (`DeviceMessageWhenReady`), and refuses mailbox mode.
+- **Watches are per socket.** `DeviceSocketHub` follows a `screen:watch`'s correlation id to its reply, records the
+  watch against that socket, sends its frames there alone, refuses a device's fifth, and unwatches on close. The
+  daemon's per-connection cap is 64 for a window (one router relays every device).
+- **Rendering** is DOM rows (`WatchScreen.svelte`), styled through the CSSOM (the host's CSP forbids style
+  attributes), fit to width with pinch zoom; quick answers come from the last numbered menu on screen (or a `[y/n]`
+  on the cursor row) — `screen-model.ts`, pure and unit-tested.
+- **Deferred:** sticky Ctrl (the key bar has ^C only), the outcome of a queued compose after the reply (the screen
+  shows it; no later push), and remote hosts' terminals until view-only remote hosts register their session
+  managers with the web host.

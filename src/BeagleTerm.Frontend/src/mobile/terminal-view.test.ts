@@ -1,0 +1,133 @@
+import { describe, it, expect } from 'vitest';
+import { RpcError, type RpcOutcome } from '$lib/stores/rpc';
+import type { LinkStatus, MobileTransport } from './transport';
+import { createTerminalView, type TerminalTarget } from './terminal-view.svelte';
+
+type Handler = (payload: Record<string, unknown>) => RpcOutcome<unknown> | Promise<RpcOutcome<unknown>>;
+
+function fakeTransport(handlers: Record<string, Handler>) {
+  const subs = new Map<string, Set<(p: unknown) => void>>();
+  const linkSubs = new Set<(s: LinkStatus, r: boolean) => void>();
+  const sent: Array<{ method: string; payload: Record<string, unknown> }> = [];
+  const transport: MobileTransport = {
+    name: 'dev',
+    start: async () => ({ kind: 'ready' }),
+    scopes: async () => ['observe', 'respond'],
+    request: async <T,>(method: string, payload: Record<string, unknown> = {}) => {
+      sent.push({ method, payload });
+      const h = handlers[method];
+      if (!h) return { ok: true, value: {} } as RpcOutcome<T>;
+      return (await h(payload)) as RpcOutcome<T>;
+    },
+    on: <T,>(type: string, handler: (p: T) => void) => {
+      const set = subs.get(type) ?? new Set();
+      set.add(handler as (p: unknown) => void);
+      subs.set(type, set);
+      return () => set.delete(handler as (p: unknown) => void);
+    },
+    onLink: (h) => {
+      linkSubs.add(h);
+      return () => linkSubs.delete(h);
+    },
+    linkStatus: () => 'connected'
+  };
+  return {
+    transport,
+    sent,
+    push: (type: string, payload: unknown) => subs.get(type)?.forEach((h) => h(payload)),
+    link: (s: LinkStatus, reconnected: boolean) => linkSubs.forEach((h) => h(s, reconnected))
+  };
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+const refusal = (method: string, code: string, extra: Record<string, unknown> = {}) =>
+  ({ ok: false, error: new RpcError('backend', method, 'c1', 'refused', { code, ...extra }) }) as RpcOutcome<unknown>;
+
+const agent: TerminalTarget = { processId: 'p1', sessionManagerId: 'sm-host', agent: 'claude' };
+const shell: TerminalTarget = { processId: 'p2', sessionManagerId: null, agent: null };
+const snapshot = { type: 'snapshot', seq: 1, cols: 20, rows: 2, cursor: { row: 1, col: 0 }, lines: ['❯ 1. Yes', '  2. No'] };
+
+describe('terminal view', () => {
+  it('watches the terminal on its own host, and shows only its own watch’s frames', async () => {
+    let n = 0;
+    const t = fakeTransport({ 'screen:watch': () => ({ ok: true, value: { watchId: `w${++n}` } }) });
+    const view = createTerminalView(t.transport, agent);
+    view.start();
+    await flush();
+    expect(t.sent[0]).toEqual({ method: 'screen:watch', payload: { processId: 'p1', sessionManagerId: 'sm-host' } });
+
+    t.push('screen:event', { watchId: 'w-other', event: snapshot });
+    expect(view.screen).toBeNull();
+    t.push('screen:event', { watchId: 'w1', event: snapshot });
+    expect(view.screen?.lines[0]).toBe('❯ 1. Yes');
+    expect(view.answers.map((a) => a.keys)).toEqual(['1', '2']);
+
+    // A reconnect drops the socket's watches: a new one is made.
+    t.link('connected', true);
+    await flush();
+    expect(t.sent.filter((s) => s.method === 'screen:watch')).toHaveLength(2);
+    t.push('screen:event', { watchId: 'w1', event: { type: 'state', state: 'idle' } });
+    expect(view.screen?.state).toBeNull();
+
+    view.stop();
+    await flush();
+    expect(t.sent.at(-1)).toEqual({ method: 'screen:unwatch', payload: { watchId: 'w2', sessionManagerId: 'sm-host' } });
+  });
+
+  it('types into an agent with screen:input, base64, and a shell only with Full terminal', async () => {
+    const t = fakeTransport({});
+    const a = createTerminalView(t.transport, agent);
+    await a.answer({ label: '1. Yes', keys: '1' });
+    expect(t.sent.at(-1)).toEqual({ method: 'screen:input', payload: { processId: 'p1', data: 'MQ==', sessionManagerId: 'sm-host' } });
+    expect(a.status?.kind).toBe('sent');
+
+    const s = createTerminalView(t.transport, shell);
+    expect(s.canType).toBe(false);
+    expect(await s.compose('ls')).toBe(false);
+    expect(s.status?.text).toMatch(/Full terminal/);
+
+    const full = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
+    expect(full.canType).toBe(true);
+    expect(await full.compose('ls')).toBe(true);
+    expect(t.sent.at(-1)?.method).toBe('screen:inputAny');
+    expect(atob(t.sent.at(-1)!.payload.data as string)).toBe('ls\r');
+  });
+
+  it('composes to an agent with msg:send, and says queued, sent or not submitted', async () => {
+    const replies = [
+      { status: 'queued', reason: 'queued' },
+      { status: 'delivered', reason: null },
+      { status: 'delivered', reason: 'not-submitted' }
+    ];
+    const t = fakeTransport({ 'msg:send': () => ({ ok: true, value: replies.shift() }) });
+    const view = createTerminalView(t.transport, agent);
+    expect(await view.compose('  run the tests  ')).toBe(true);
+    expect(t.sent.at(-1)).toEqual({ method: 'msg:send', payload: { processId: 'p1', text: 'run the tests', sessionManagerId: 'sm-host' } });
+    expect(view.status?.kind).toBe('queued');
+    await view.compose('again');
+    expect(view.status?.kind).toBe('sent');
+    await view.compose('once more');
+    expect(view.status?.kind).toBe('not-submitted');
+  });
+
+  it('a refusal is said in the phone’s words; held offers Type anyway, which names the holder', async () => {
+    let calls = 0;
+    const t = fakeTransport({
+      'screen:input': (p) => (++calls === 1 ? refusal('screen:input', 'held', { holderClientId: 'win-1' }) : p.force === 'win-1'
+        ? { ok: true, value: {} } : refusal('screen:input', 'held'))
+    });
+    const view = createTerminalView(t.transport, agent);
+    await view.keys('\r');
+    expect(view.status?.kind).toBe('refused');
+    expect(view.status?.holderClientId).toBe('win-1');
+    await view.typeAnyway();
+    expect(t.sent.at(-1)?.payload.force).toBe('win-1');
+    expect(view.status?.kind).toBe('sent');
+
+    const secret = fakeTransport({ 'screen:input': () => refusal('screen:input', 'secret-prompt') });
+    const s = createTerminalView(secret.transport, agent);
+    await s.keys('x');
+    expect(s.status?.text).toMatch(/password/);
+    expect(s.status?.holderClientId).toBeNull();
+  });
+});

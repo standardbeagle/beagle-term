@@ -62,16 +62,30 @@ internal sealed class WebAuth : IDisposable
                 DiagnosticLog.Log($"[WebAuth] sweep: {expired.Count} device(s) expired, {deleted} old row(s) deleted");
             var live = Sessions.DevicesWithSessions().Concat(Hub.Connected.Keys).Distinct(StringComparer.Ordinal);
             foreach (var id in live)
-                if (Store.GetWebDevice(id) is not { IsActive: true })
+                if (Store.GetWebDevice(id) is not { IsActive: true } device)
                 {
                     Sessions.Forget(id);
                     Hub.Cut(id, DeviceSocketHub.ClosedRevoked, "revoked");
                 }
+                // A scope change written while web.sock was unreachable reaches the open sockets here.
+                else Hub.Rescope(id, DeviceGate.Known(device.Scopes));
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             DiagnosticLog.Log($"[WebAuth] sweep failed: {ex.GetType().Name}");
         }
+    }
+
+    /// <summary>
+    /// A device's scopes changed in the table (Settings → Remote access, "Full terminal"): its open sockets take
+    /// the new scopes at once, without a reconnect. True when the device is active.
+    /// </summary>
+    public bool Rescope(string deviceId)
+    {
+        if (Store.GetWebDevice(deviceId) is not { IsActive: true } device) return false;
+        var n = Hub.Rescope(deviceId, DeviceGate.Known(device.Scopes));
+        DiagnosticLog.Log($"[WebAuth] rescoped {deviceId} ({n} socket(s))");
+        return true;
     }
 
     /// <summary>One web.sock request (<see cref="WebControlSocket"/>).</summary>
@@ -84,6 +98,8 @@ internal sealed class WebAuth : IDisposable
                 ? new { code = c.Code, expiresAt = c.ExpiresAt.ToString("o") }
                 : new { error = "too-many-codes" },
             "devices.connected" => new { connected = Hub.Connected },
+            "device.rescope" when request.TryGetProperty("id", out var rid) && rid.ValueKind == JsonValueKind.String
+                && DeviceSessions.IsDeviceId(rid.GetString()) => new { rescoped = Rescope(rid.GetString()!) },
             "device.revoke" when request.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
                 && DeviceSessions.IsDeviceId(id.GetString()) => Revoke(id.GetString()!) is var r
                     ? new { revoked = r.Revoked, cut = r.Cut } : null!,
@@ -98,13 +114,14 @@ internal sealed class WebAuth : IDisposable
 /// <summary>The local session server asks the user (<c>webdevice.ask</c>), as the remote window this host is.</summary>
 internal sealed class DaemonDeviceApprover(Func<CancellationToken, Task<BeagleTerm.Pty.Transport.ISessionBridge>> bridge) : IDeviceApprover
 {
-    public async Task<string> AskAsync(string label, string fingerprint, CancellationToken ct)
+    public async Task<DeviceApproval> AskAsync(string label, string fingerprint, CancellationToken ct)
     {
         var b = await bridge(ct).ConfigureAwait(false);
         var response = await b.SendRequestAsync("webdevice.ask",
             WindowDeclaration.Remote.Into(new Dictionary<string, object?> { ["label"] = label, ["fingerprint"] = fingerprint }), ct)
             .ConfigureAwait(false);
         if (response.Error is not null || response.Result is not { ValueKind: JsonValueKind.Object } r) return "unavailable";
-        return r.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.String ? o.GetString() ?? "unavailable" : "unavailable";
+        var outcome = r.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.String ? o.GetString() ?? "unavailable" : "unavailable";
+        return new DeviceApproval(outcome, r.TryGetProperty("fullTerminal", out var f) && f.ValueKind == JsonValueKind.True);
     }
 }

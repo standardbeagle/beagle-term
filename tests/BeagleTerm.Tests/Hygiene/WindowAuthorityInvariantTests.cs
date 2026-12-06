@@ -55,8 +55,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "acting AS a terminal (as/from): a remote window acts as the user, never as one of the user's terminals"),
         [Ss + "ProcessRpcHandler.Lineage.cs::var proven = parentPid is not null && (spawner.ProcessId == parentPid || spawner.IsLocalWindow);"] =
             (Needs.Local, "binding a child's lifetime to a parent: no spawning from a phone"),
-        [Ss + "TerminalInputWriter.cs::client.IsLocalWindow ? UserKeys : client.IsWindow ? RemoteUserKeys : AgentKeys;"] =
-            (Needs.Local, "process.input: the local window's keys are the draft; a remote window's take RemoteUserKeys"),
+        [Ss + "TerminalInputWriter.cs::if (client.IsLocalWindow && !device) return UserKeys;"] =
+            (Needs.Local, "process.input: the local window's keys are the draft; a remote window's (or a relayed device's) take the device keys"),
 
         [Ss + "MessageRpcHandler.Bridge.cs::if (!client.IsLocalWindow)"] =
             (Needs.Local, "msg.relay: enqueueing a message as another host's process, which only the desktop window can vouch for (as fleet onBehalfOf)"),
@@ -93,6 +93,15 @@ public class WindowAuthorityInvariantTests
         [Ss + "Shutdown/ShutdownRpcHandler.cs::requestedBy = caller.IsWindow ? \"window\" : \"operator\";"] =
             (Needs.Any, "a label only; any non-terminal client may already announce a shutdown"),
 
+        // ---- a phone's terminal view and input (W5) -----------------------------------------------
+        [Ss + "TerminalInputWriter.cs::if (!client.IsWindow) return AgentKeys;"] =
+            (Needs.Any, "process.input: a terminal or tool types as an agent; any window types as the user (device rules for a remote one)"),
+        [Ss + "MessageRpcHandler.cs::var device = senderPeer is null && client.IsWindow"] =
+            (Needs.Any, "msg.send from the user's window with no terminal behind it: a phone's compose box, typed as the user's own words, under the device rules"),
+        [Ss + "MessageRpcHandler.cs::&& (!client.IsLocalWindow || request.GetParam(\"device\") is { ValueKind: JsonValueKind.True });"] =
+            (Needs.Any, "a remote window is always a device; the local window only when it says it relays one (a flag that only narrows)"),
+        [Ss + "ProcessRpcHandler.Watch.cs::if (mine >= (client.IsWindow ? MaxWatchesPerWindow : MaxWatchesPerClient)) refused = \"Too many watches on this connection\";"] =
+            (Needs.Any, "process.watch: a window relays every paired device's terminal views over one connection, so its cap is larger; a watch only reads"),
         // ---- new web devices (W3) -----------------------------------------------------------------
         [Ss + "WebDeviceRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "webdevice.ask: the web host asks as a (remote) window; answering is what needs the local one"),

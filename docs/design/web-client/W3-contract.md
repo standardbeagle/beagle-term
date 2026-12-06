@@ -139,8 +139,9 @@ refuses everything else before any handler — or the fallback, which would take
 device's own scopes. A refusal is `{ "type": "error", "payload": { "message": "Not allowed", "code": "forbidden",
 "correlationId": … } }`, sent to that socket only.
 
-Scopes: `observe` and `respond` are granted on approval. `approve` and `terminal` are off and cannot be turned on
-in v1 (WebAuthn and the per-target check land with W5/W6); their lists are empty until then.
+Scopes: `observe` and `respond` are granted on approval. `terminal` ("Full terminal", W5) is off unless the user
+ticks it on the approval card, and can be turned on or off per device in Settings › Remote access at any time
+(§3.6). `approve` is off and cannot be turned on in v1 (WebAuthn lands with W6); its list is empty.
 
 **observe** — read what needs the user, never act:
 
@@ -156,6 +157,7 @@ in v1 (WebAuthn and the per-target check land with W5/W6); their lists are empty
 | `process:listActivity` `{ needsInput? }` | every live terminal's activity now (§3.4); display fields only, no pid or command line |
 | `surface:list`, `surface:listArchive`, `surface:getArchived` | agents' surfaces |
 | `notice:list`, `notice:get`, `post:list`, `post:get`, `project:list` | the notice queue |
+| `screen:watch` `{ processId, sessionManagerId? }`, `screen:unwatch` `{ watchId }` | W5: a terminal's screen, read-only (§3.6) |
 
 **respond** — answer an agent's own question:
 
@@ -165,9 +167,17 @@ in v1 (WebAuthn and the per-target check land with W5/W6); their lists are empty
 | `surface:dismiss` | allowed for any surface (dismissing a consent card declines it) |
 | `notice:answer`, `notice:action`, `notice:dismiss`, `notice:read` | an agent's notice question |
 | `post:answer`, `post:action`, `post:dismiss`, `post:read` | the same, under the new name |
+| `screen:input` `{ processId, data, force? }` | W5: keys into an **agent's** terminal (§3.6) |
+| `msg:send` `{ processId, text, force? }` | W5: the compose box, typed into an **agent's** terminal when it is ready (§3.6) |
 
-Typing into a terminal (`process:input`, and W5's `msg:send` / `screen:watch`) is NOT in W3: the gate cannot tell
-an agent from a plain shell by type alone, so it waits for W5's agent-only messages.
+**terminal** (Full terminal, W5) — type into plain shells too:
+
+| Type | Rule |
+| --- | --- |
+| `screen:inputAny` `{ processId, data, force? }` | keys into any terminal the device may type into, plain shells included (§3.6) |
+
+`process:input` itself is never a device's: the gate cannot tell an agent from a plain shell by type, so a device
+types only through the `screen:*` / `msg:send` types above, which the session server holds to its device rules.
 
 **never** — whatever the scope: secrets (`secret:*`), SSH credentials (`auth:*`), files (`file:*`, `filetree:*`,
 `transfer:*`, `view:*`), settings (`ui:pref:*`, `profile:*`, `config:*` other than trace), plugins (`plugins:*`,
@@ -182,6 +192,9 @@ Outbound is an allowlist (`DeviceGate.MaySend`), applied to every frame before i
 - the replies to what a device may ask: `<type>:result`, `<type>:error` and `<type>:progress` for every type in
   §3.1, the generic `error` and `rpc:progress`, and `desktop:listed` (the legacy name `desktop:list` answers with);
 - the pushes of §3.5.
+
+A terminal view's frames (`screen:watch:result` / `:error`, `screen:event`) are the exception to "a push is a
+broadcast": the hub sends each to the one socket that holds the watch (§3.6).
 
 Everything else is dropped: terminal output (`process:output`, `sm:*` other than `sm:daemon-stopped`), credential prompts (`auth:*`), `secret:*`,
 `dialog:*`, `webdevice:*`, `remote:*`, file-tree events, and replies to requests no device may make.
@@ -273,6 +286,7 @@ Sent to every connected device socket (all devices share one router in v1; a pus
 | `desktop:changed` | a desktop on this computer was renamed, added or closed (names and processes only) |
 | `config:trace` | the reply to `config:trace:subscribe` |
 | `hosts:changed` `{ hosts }` | a remote host came online, went offline, or the watched list changed (the whole list, as `hosts:list` answers it; §3.3.1) |
+| `screen:event` `{ watchId, event }` | W5: a watched terminal's screen changed — to the socket that holds the watch only (§3.6) |
 
 **From a remote host** (§3.3.1): every push above that a remote host's daemon sends (`process:activity`,
 `post:*`, `notice:*`, `surface:*`, `project:*`) carries `sessionId: "host:<connection key>"`, the host's route id.
@@ -282,6 +296,54 @@ A push naming a route id the device does not show as online is stale and is igno
 
 And on the socket itself: close `4403` when the device is revoked (from Settings, or by the sweep within 30 s of a
 revocation written elsewhere), `4401` when its session ends or expires, `1001` when the host stops.
+
+### 3.6 Terminal view and input (W5)
+
+**Watching.** `screen:watch { processId, sessionManagerId? }` → `screen:watch:result { watchId, processId,
+sessionManagerId, intervalMs, daemonInstanceId }`, then `screen:event { watchId, event }` pushes, where `event` is
+one line of the daemon's `process.watch` stream with `styles: true` (docs/features/term-watch.md): a `snapshot`
+(`cols`, `rows`, `lines`, `runs`, `cursor`, `alt`), then `delta`s of changed rows, `state` changes and a final
+`exit`. The screen is the daemon's redacted `PtyScreen`. A watch is read-only by construction: it never attaches,
+claims or resizes the terminal and never touches flow control — **a phone never changes a desktop terminal's
+cols×rows**; it draws the desktop's own geometry and scales it. `screen:unwatch { watchId }` ends one.
+
+- Routed like every read (§3.3): by `sessionManagerId`, else this computer's daemon. A phone passes the routing id
+  the terminal's `process:activity` came with, so a remote host's terminal reaches its own daemon once that host
+  is registered (view-only remote hosts land separately).
+- Bounds: **4 watches per device** at the web host (a fifth is refused `{ code: "limit" }`); 64 per window
+  connection and 256 per daemon at the session server. A watch needs a `correlationId` (the hub follows the reply
+  to its socket). A device may unwatch only its own. A socket that closes takes its watches with it (the hub sends
+  `screen:unwatch` for each); a reconnecting phone watches again.
+
+**Typing.** Every typing request goes to the session server with `device: true`, and the session server decides
+(`InputPolicy.RemoteUserKeys` / `RemoteFullTerminalKeys`, `DeviceMessageWhenReady`) — the web host only checks the
+type against the scope:
+
+| Request | Daemon call | Allowed into |
+| --- | --- | --- |
+| `screen:input { processId, data (base64), force? }` (respond) | `process.input { device: true }` | an agent's terminal (`DetectedAgent`) |
+| `screen:inputAny { … }` (terminal) | `process.input { device: true, fullTerminal: true }` | any terminal |
+| `msg:send { processId, text, force? }` (respond) | `msg.send { mode: "typed", whenReady: true, device: true }` | an agent's terminal; typed as the user's own words (no `[from …]` header), held until the agent is at its prompt, its Enter confirmed |
+
+Refused, with `<type>:error { error, code, … }` (the session server's words; `code` is its reason):
+
+| `code` | When |
+| --- | --- |
+| `not-an-agent` | a plain shell, without Full terminal |
+| `secret-prompt` | the cursor row is a password, passphrase, PIN, OTP or token prompt — never typed into from a phone, Full terminal or not |
+| `draft-present` | someone has an unsent line in that terminal at the computer: nothing is written, not even Esc or ^C (either would clear it) |
+| `held` (+ `holderClientId`) | another window holds the terminal; resending with `force: <holderClientId>` types the keys there, visibly, and the window keeps it ("Type anyway") |
+| `exited`, `read-only`, `forbidden`, `limit` | as named |
+
+`msg:send:result` is `{ processId, messageId, status: "delivered"|"queued"|"failed", reason, state, submitted,
+queued, holderClientId }`: `queued` means it waits for the agent's prompt (up to the daemon's when-ready timeout);
+`delivered` with `reason: "not-submitted"` means the line went in but its Enter did not take. A mailbox `msg:send`
+from a device is refused (`bad-mode`): a phone has no mailbox to read an answer from.
+
+**Full terminal** on or off: the approval card's box (`webdevice:answer { id, allow, fullTerminal }`), or
+`remote:setFullTerminal { deviceId, enabled }` in Settings (§4). The device row is the record; a running host gives
+the device's open sockets the new scopes at once (`web.sock` `device.rescope`), and its 30 s sweep re-reads every
+live device's scopes in case a write was missed.
 
 ## 4. The desktop side (for reference; W4 does not call these)
 
@@ -299,7 +361,8 @@ port, url } }`.
 | `remote:devices` | `{ devices: [{ id, label, fingerprint, scopes, createdAt, lastSeenAt, connected }] }` | active devices only |
 | `remote:revoke` `{ deviceId }` | the `remote:devices` payload | cuts that device's sockets at once (`web.sock`); with no host running, the row is revoked directly |
 | `webdevice:pending` | `{ requests: [{ id, label, fingerprint, expiresAt }] }` | approval cards |
-| `webdevice:answer` `{ id, allow }` | `{ answered: true }` | |
+| `remote:setFullTerminal` `{ deviceId, enabled }` | the `remote:devices` payload | W5: the device's `terminal` scope on or off; its open sockets take it at once |
+| `webdevice:answer` `{ id, allow, fullTerminal? }` | `{ answered: true }` | `fullTerminal` (with an allow only): grant the `terminal` scope |
 | (push) `webdevice:changed` | `{ requests: [...] }` | the open approval cards |
 
 `BEAGLE_TAILSCALE` names the tailscale executable (tests point it at a fake; nothing in the test suite runs the
@@ -311,5 +374,6 @@ real one), and `BEAGLE_WEB_PORT` the port a started host binds (default 5290).
   address), 30 per minute overall. 8 unexpired codes at most; 4 pairings waiting at most.
 - Challenge: 30 per minute per device; 4 open nonces per device.
 - Sockets: 3 per device. Sessions: 5 per device (the oldest is dropped), each 12 h.
+- Terminal views: 4 per device (web host), 64 per window connection, 256 per daemon (session server).
 - Devices: 20 active. A revoked or expired device row is deleted 30 days later.
 - Never logged: codes, cookies, nonces, signatures, pairing ids. Logs carry the device id only.

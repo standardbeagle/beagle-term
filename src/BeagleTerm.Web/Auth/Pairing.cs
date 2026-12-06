@@ -13,7 +13,16 @@ internal interface IDeviceApprover
     /// <c>allowed</c>, <c>denied</c>, <c>no-answer</c>, <c>busy</c> (too many cards open) or <c>unavailable</c>
     /// (the session server could not be asked). Anything but <c>allowed</c> is a refusal.
     /// </summary>
-    Task<string> AskAsync(string label, string fingerprint, CancellationToken ct);
+    Task<DeviceApproval> AskAsync(string label, string fingerprint, CancellationToken ct);
+}
+
+/// <summary>
+/// The user's answer to a new device: the outcome word, and whether they also gave it the Full terminal scope
+/// (typing into plain shells) on the card. Off unless the user ticked it; meaningless unless allowed.
+/// </summary>
+internal readonly record struct DeviceApproval(string Outcome, bool FullTerminal = false)
+{
+    public static implicit operator DeviceApproval(string outcome) => new(outcome);
 }
 
 /// <summary>The outcome of <c>POST /api/pair</c>.</summary>
@@ -64,6 +73,7 @@ internal sealed class Pairing
         public DateTimeOffset ExpiresAt { get; } = expiresAt;
         public volatile string State = "pending";
         public string? DeviceId;
+        public IReadOnlyList<string> Scopes = DefaultScopes;
         public DateTimeOffset? SettledAt;
         public Task Done = Task.CompletedTask;
     }
@@ -132,10 +142,13 @@ internal sealed class Pairing
     private async Task ApproveAsync(Entry entry, DeviceKey key, string label, string fingerprint)
     {
         string outcome;
+        var fullTerminal = false;
         try
         {
             using var cts = new CancellationTokenSource(ApprovalWindow + TimeSpan.FromSeconds(10), _time);
-            outcome = await _approver.AskAsync(label, fingerprint, cts.Token).ConfigureAwait(false);
+            var approval = await _approver.AskAsync(label, fingerprint, cts.Token).ConfigureAwait(false);
+            outcome = approval.Outcome;
+            fullTerminal = approval.FullTerminal;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -145,11 +158,12 @@ internal sealed class Pairing
 
         string state = outcome switch { "allowed" => "approved", "no-answer" => "expired", _ => "denied" };
         string? deviceId = null;
+        IReadOnlyList<string> scopes = fullTerminal && state == "approved" ? [.. DefaultScopes, DeviceGate.Terminal] : DefaultScopes;
         if (state == "approved")
         {
             var now = _time.GetUtcNow().UtcDateTime;
             deviceId = "d_" + Crockford.Random(16);
-            var device = new WebDevice(deviceId, label, key.Canonical, fingerprint, DefaultScopes, now, now, null, null);
+            var device = new WebDevice(deviceId, label, key.Canonical, fingerprint, scopes, now, now, null, null);
             if (!_store.AddWebDevice(device))
             {
                 state = "denied";
@@ -166,6 +180,7 @@ internal sealed class Pairing
                 if (state == "approved") c.Used = true;
             }
             entry.DeviceId = deviceId;
+            entry.Scopes = scopes;
             entry.SettledAt = _time.GetUtcNow();
             entry.State = state;
         }
@@ -178,7 +193,7 @@ internal sealed class Pairing
         lock (_lock)
         {
             return e.State == "approved"
-                ? new PairState("approved", e.DeviceId, DefaultScopes)
+                ? new PairState("approved", e.DeviceId, e.Scopes)
                 : new PairState(e.State);
         }
     }
