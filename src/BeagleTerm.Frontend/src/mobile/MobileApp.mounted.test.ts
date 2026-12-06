@@ -53,7 +53,8 @@ function transport(session: SessionState, sent: Array<[string, Record<string, un
     },
     on: () => () => {},
     onLink: () => () => {},
-    linkStatus: () => 'connected'
+    linkStatus: () => 'connected',
+    scopes: async () => ['observe', 'respond']
   };
 }
 

@@ -1,0 +1,262 @@
+/**
+ * One terminal open on the phone (DESIGN.md "Mobile UI › Terminal view", W5): its screen, followed live, and the
+ * phone's ways of answering it — quick answers, the key bar, the compose box.
+ *
+ * The screen is a WATCH (`screen:watch` → the daemon's `process.watch`): read-only by construction. It never
+ * attaches the terminal, never claims it, never resizes it — the desktop keeps its cols×rows whatever the phone's
+ * width. The watch is re-made after a reconnect (a socket that drops takes its watches with it) and ended when the
+ * view closes.
+ *
+ * Input goes to the session server that owns the terminal (the request's `sessionManagerId`, the routing id its
+ * activity came with) and is judged there: an agent's terminal takes the phone's keys and messages, a plain shell
+ * only with the device's Full terminal scope; never a secret prompt; never beside an unsent line at the computer;
+ * a terminal another window holds only when the user says "type anyway" (the holder named, so the desktop's window
+ * still holds it and shows every key). Nothing here decides any of that; it shows what the server said.
+ */
+import { flushSync } from 'svelte';
+import type { RpcError } from '$lib/stores/rpc';
+import type { MobileTransport } from './transport';
+import { applyWatchEvent, keysToBase64, quickAnswers, refusalText, type QuickAnswer, type ScreenState } from './screen-model';
+
+export interface TerminalTarget {
+  processId: string;
+  /**
+   * The route to the daemon that owns it: a remote host's route id (`host:<connection key>`, W3-contract.md
+   * §3.3.1 — the row's `via`), or null for this computer.
+   */
+  sessionManagerId: string | null;
+  /** The agent the daemon found running in it, or null for a plain shell (or not known yet). */
+  agent: string | null;
+}
+
+/** What became of the last thing the phone sent. */
+export interface SendStatus {
+  kind: 'sending' | 'sent' | 'queued' | 'not-submitted' | 'refused';
+  text: string;
+  /** Refused because another window holds the terminal: "type anyway" resends with this holder named. */
+  holderClientId?: string | null;
+}
+
+interface WatchEventPush {
+  watchId?: string;
+  event?: unknown;
+}
+
+interface WatchReply {
+  watchId?: string;
+}
+
+interface SendReply {
+  status?: string | null;
+  reason?: string | null;
+  submitted?: boolean | null;
+  holderClientId?: string | null;
+}
+
+/** The backend's error reply, when the failure was one (a refusal's `code`, `holderClientId`). */
+function payloadOf(error: RpcError): Record<string, unknown> | undefined {
+  const p = error.payload;
+  return p && typeof p === 'object' ? (p as Record<string, unknown>) : undefined;
+}
+
+/** The server's refusal code (`secret-prompt`, `held`, …), else the transport's own failure word. */
+function codeOf(error: RpcError): string {
+  const code = payloadOf(error)?.code;
+  return typeof code === 'string' ? code : error.code;
+}
+
+export interface TerminalViewOptions {
+  /** The device's scopes (`GET /api/session`); `terminal` is Full terminal. */
+  scopes?: readonly string[];
+}
+
+export function createTerminalView(transport: MobileTransport, initial: TerminalTarget, options: TerminalViewOptions = {}) {
+  let target = $state<TerminalTarget>(initial);
+  let screen = $state<ScreenState | null>(null);
+  let watchError = $state<string | null>(null);
+  let status = $state<SendStatus | null>(null);
+  let scopes = $state<readonly string[]>(options.scopes ?? ['observe', 'respond']);
+  let watchId: string | null = null;
+  let watching = false;
+  let stopped = false;
+  let unsubs: Array<() => void> = [];
+  /** The last send, kept so "type anyway" can repeat it with the holder named. */
+  let lastSend: ((force: string) => Promise<void>) | null = null;
+
+  const routing = (): Record<string, unknown> =>
+    target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {};
+
+  async function watch(): Promise<void> {
+    if (stopped || watching) return;
+    watching = true;
+    const outcome = await transport.request<WatchReply>('screen:watch', { processId: target.processId, ...routing() });
+    watching = false;
+    if (stopped) {
+      // Closed while the watch was being made: end it at once.
+      if (outcome.ok && outcome.value.watchId) void unwatchId(outcome.value.watchId);
+      return;
+    }
+    if (!outcome.ok || !outcome.value.watchId) {
+      watchError = outcome.ok ? 'The terminal could not be shown.' : refusalText(codeOf(outcome.error), outcome.error.message);
+      flushSync();
+      return;
+    }
+    watchId = outcome.value.watchId;
+    watchError = null;
+    flushSync();
+  }
+
+  async function unwatchId(id: string): Promise<void> {
+    await transport.request('screen:unwatch', { watchId: id, ...routing() });
+  }
+
+  /** A typing request: an agent's terminal is respond's; a plain shell takes the Full terminal scope's. */
+  const inputType = (): 'screen:input' | 'screen:inputAny' =>
+    !target.agent && scopes.includes('terminal') ? 'screen:inputAny' : 'screen:input';
+
+  function setStatus(next: SendStatus | null): void {
+    status = next;
+    flushSync();
+  }
+
+  function refused(code: string | null | undefined, message: string | undefined, data?: Record<string, unknown>): void {
+    const holder = typeof data?.holderClientId === 'string' ? data.holderClientId : null;
+    setStatus({ kind: 'refused', text: refusalText(code, message), holderClientId: code === 'held' ? holder : null });
+  }
+
+  async function keys(bytes: string, force?: string): Promise<void> {
+    lastSend = (f) => keys(bytes, f);
+    setStatus({ kind: 'sending', text: 'Sending…' });
+    const outcome = await transport.request(inputType(), {
+      processId: target.processId,
+      data: keysToBase64(bytes),
+      ...routing(),
+      ...(force ? { force } : {})
+    });
+    if (!outcome.ok) refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
+    else setStatus({ kind: 'sent', text: 'Sent.' });
+  }
+
+  async function compose(text: string, force?: string): Promise<boolean> {
+    const line = text.trim();
+    if (!line) return false;
+    lastSend = async (f) => void (await compose(text, f));
+    setStatus({ kind: 'sending', text: 'Sending…' });
+    // A plain shell (Full terminal only) has no agent prompt to wait for: the line and Enter, as keys.
+    if (!target.agent) {
+      if (!scopes.includes('terminal')) {
+        refused('not-an-agent', undefined);
+        return false;
+      }
+      await keys(line + '\r', force);
+      return status?.kind === 'sent';
+    }
+    const outcome = await transport.request<SendReply>(
+      'msg:send',
+      { processId: target.processId, text: line, ...routing(), ...(force ? { force } : {}) },
+      // Held until the agent is at its prompt: the reply is "queued" at once, or the outcome.
+      { timeoutMs: 120_000 }
+    );
+    if (!outcome.ok) {
+      refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
+      return false;
+    }
+    const r = outcome.value;
+    if (r.status === 'delivered' && r.reason === 'not-submitted') {
+      setStatus({ kind: 'not-submitted', text: 'Typed, but its Enter did not take. Press Enter below.' });
+      return true;
+    }
+    if (r.status === 'delivered') {
+      setStatus({ kind: 'sent', text: 'Sent.' });
+      return true;
+    }
+    if (r.status === 'queued') {
+      setStatus({ kind: 'queued', text: 'Queued: it goes in when the agent is back at its prompt.' });
+      return true;
+    }
+    setStatus({
+      kind: 'refused',
+      text: refusalText(r.reason, undefined),
+      holderClientId: r.reason === 'held' ? (r.holderClientId ?? null) : null
+    });
+    return false;
+  }
+
+  return {
+    get screen(): ScreenState | null {
+      return screen;
+    },
+    get watchError(): string | null {
+      return watchError;
+    },
+    get status(): SendStatus | null {
+      return status;
+    },
+    get answers(): QuickAnswer[] {
+      return quickAnswers(screen);
+    },
+    /** Whether the phone may try to type here at all: an agent (respond), or a shell with Full terminal. */
+    get canType(): boolean {
+      return !!target.agent || scopes.includes('terminal');
+    },
+    get target(): TerminalTarget {
+      return target;
+    },
+
+    start(): void {
+      unsubs.push(
+        transport.on<WatchEventPush>('screen:event', (p) => {
+          if (!p || p.watchId !== watchId || watchId === null) return;
+          screen = applyWatchEvent(screen, p.event);
+          flushSync();
+        }),
+        transport.onLink((link, reconnected) => {
+          // The socket that held the watch is gone, and the watch with it: make a new one.
+          if (link === 'connected' && reconnected) {
+            watchId = null;
+            void watch();
+          }
+        })
+      );
+      void watch();
+    },
+
+    stop(): void {
+      stopped = true;
+      for (const u of unsubs) u();
+      unsubs = [];
+      if (watchId) void unwatchId(watchId);
+      watchId = null;
+    },
+
+    /** The device's scopes changed (re-read on open). */
+    setScopes(next: readonly string[]): void {
+      scopes = next;
+      flushSync();
+    },
+
+    /** The terminal's agent as the inbox now knows it (a shell that started claude becomes an agent's). */
+    setAgent(agent: string | null): void {
+      target = { ...target, agent };
+    },
+
+    answer(a: QuickAnswer): Promise<void> {
+      return keys(a.keys);
+    },
+    keys,
+    compose,
+
+    /** "Type anyway": repeat the refused send, naming the window that holds the terminal. */
+    async typeAnyway(): Promise<void> {
+      const holder = status?.holderClientId;
+      if (!holder || !lastSend) return;
+      await lastSend(holder);
+    },
+
+    dismissStatus(): void {
+      setStatus(null);
+    }
+  };
+}
+
+export type TerminalViewStore = ReturnType<typeof createTerminalView>;

@@ -42,6 +42,10 @@ public sealed class ServerCapabilitiesTests
             Assert.Contains(BeagleTerm.App.RemoteAccess.RemoteHostWatch.RemoteWindowFeature, reply.Features);
             Assert.Equal(BeagleTerm.SessionServer.SessionServer.RemoteWindowFeature, BeagleTerm.App.RemoteAccess.RemoteHostWatch.RemoteWindowFeature);
 
+            // W5: a relay types for a phone only into a daemon that applies the device input rules (ScreenHandler).
+            Assert.Contains(BeagleTerm.App.Handlers.ScreenHandler.DeviceInputFeature, reply.Features);
+            Assert.Equal(BeagleTerm.SessionServer.ProcessRpcHandler.DeviceInputFeature, BeagleTerm.App.Handlers.ScreenHandler.DeviceInputFeature);
+
             // Exactly the dispatch table: nothing added, nothing missing, sorted and unique.
             Assert.Equal(methods.Order(StringComparer.Ordinal), reply.Methods);
             Assert.Equal(reply.Features.Distinct().Order(StringComparer.Ordinal), reply.Features);

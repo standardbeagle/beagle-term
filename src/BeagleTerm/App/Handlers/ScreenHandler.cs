@@ -1,0 +1,251 @@
+using System.Text.Json;
+
+namespace BeagleTerm.App.Handlers;
+
+/// <summary>
+/// A paired phone's terminal view and input (docs/design/web-client/DESIGN.md, W5; W3-contract.md §3.6). Every
+/// message here is a DEVICE's: the desktop page never sends one, and the web host's gate decides which scope may
+/// send which (<c>DeviceGate</c>). Each is routed like every read — to the daemon that owns the terminal, named by
+/// the request's <c>sessionManagerId</c>, else this computer's (<see cref="SessionManagerBridgeResolver.RouteFor"/>)
+/// — and the daemon decides everything that matters.
+///
+/// <list type="bullet">
+/// <item><c>screen:watch {processId}</c> → <c>process.watch {styles: true}</c>: a snapshot, then row deltas with
+/// styled runs, as <c>screen:event {watchId, event}</c> pushes. Read-only by construction: a watch reads the
+/// daemon's redacted screen, never claims the terminal, never touches flow control and never resizes it — a
+/// phone NEVER changes a desktop terminal's cols×rows. <c>screen:unwatch {watchId}</c> ends one.</item>
+/// <item><c>screen:input {processId, data, force?}</c> (respond) and <c>screen:inputAny</c> (the Full terminal
+/// scope) → <c>process.input {device: true, fullTerminal?}</c>: the key bar and quick answers, as raw bytes. The
+/// daemon's device policy (<c>InputPolicy.RemoteUserKeys</c>) holds them to an agent's terminal unless Full
+/// terminal, refuses a secret prompt, refuses while someone has an unsent line at the computer, and writes a
+/// terminal another client holds only with that holder named in <c>force</c>.</item>
+/// <item><c>msg:send {processId, text, force?}</c> (respond) → <c>msg.send {mode: typed, whenReady: true, device:
+/// true}</c>: the compose box. Held until the agent is at its prompt with no unsent line of the user's, typed as the
+/// user's own words, its Enter confirmed; the reply says queued, sent, or not submitted.</item>
+/// </list>
+///
+/// <para>
+/// <c>device: true</c> only narrows: a window that relays a phone asks to be held to the device rules, which every
+/// remote window already is. Refusals pass on the daemon's fixed words and its <c>reason</c> as the code.
+/// </para>
+/// <para>
+/// A daemon that does not declare <c>input.device</c> in <c>server.capabilities</c> (one older than W5 — a WSL/SSH
+/// host <c>RemoteHostWatch</c> attached, addressed <c>host:&lt;connection key&gt;</c>) would ignore the flag and apply
+/// the W1 rules, which let a remote window type into a plain shell or a password prompt. Typing is refused there
+/// (<c>too-old</c>); watching is not, it only reads.
+/// </para>
+/// </summary>
+internal sealed class ScreenHandler : IMessageHandler, IDisposable
+{
+    private const int MaxIdChars = 128;
+    /// <summary>Raw key bytes, base64: a key bar press or a quick answer is a few bytes.</summary>
+    private const int MaxInputBase64Chars = 4096;
+    /// <summary>The compose box's line (the daemon's own bound on a typed message, <c>MessageRpcHandler.MaxTypedChars</c>).</summary>
+    private const int MaxTextChars = 4096;
+
+    private readonly MessageSender _sender;
+    private readonly BridgeRequestPipeline _pipeline;
+    private readonly BridgeNotificationRouter _notifications;
+    private readonly Func<string?> _defaultSessionManagerId;
+    /// <summary>Routes whose daemon declared <c>input.device</c>, and until when that answer is trusted.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _deviceInputUntil = new(StringComparer.Ordinal);
+    private static readonly TimeSpan CapabilityTrust = TimeSpan.FromMinutes(1);
+
+    /// <summary>The daemon feature that says it applies the device input rules (<c>ProcessRpcHandler.DeviceInputFeature</c>).</summary>
+    internal const string DeviceInputFeature = "input.device";
+
+    /// <summary>How this backend declares itself a window to a session server (local, or the web host's remote).</summary>
+    public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
+
+    public ScreenHandler(MessageSender sender, SessionManagerBridgeResolver routes, SessionTransportRegistry registry,
+        Func<string?> defaultSessionManagerId)
+    {
+        _sender = sender;
+        _defaultSessionManagerId = defaultSessionManagerId;
+        // The daemon's watch lines, to this backend's page(s) — on the web host, the hub sends each to the one
+        // socket that holds the watch.
+        _notifications = new BridgeNotificationRouter(sender, new Dictionary<string, string>
+        {
+            ["process.watchEvent"] = "screen:event",
+        }, registry: registry);
+        _pipeline = new BridgeRequestPipeline(routes,
+            (bridge, sessionManagerId) => _notifications.WireIfNeeded(bridge, sessionManagerId), nameof(ScreenHandler));
+    }
+
+    public void Register(Action<string, Func<JsonElement, Task>> register)
+    {
+        register("screen:watch", HandleWatchAsync);
+        register("screen:unwatch", HandleUnwatchAsync);
+        register("screen:input", p => HandleInputAsync("screen:input", p, fullTerminal: false));
+        register("screen:inputAny", p => HandleInputAsync("screen:inputAny", p, fullTerminal: true));
+        register("msg:send", HandleSendAsync);
+    }
+
+    private (string? SessionManagerId, ReplyScope Scope) Begin(string method, JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ids.RoutingSessionId ?? _defaultSessionManagerId();
+        return (sessionManagerId, ReplyScope.ForMethod(_sender, method, ids).WithErrorContext("sessionManagerId", sessionManagerId));
+    }
+
+    private static string? Id(JsonElement payload, string name) =>
+        payload.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
+        && el.GetString() is { Length: > 0 and <= MaxIdChars } s ? s : null;
+
+    private async Task HandleWatchAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("screen:watch", payload);
+        if (Id(payload, "processId") is not { } processId)
+        {
+            scope.Error("Missing 'processId'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.watch",
+            Window.Into(new Dictionary<string, object?> { ["processId"] = processId, ["styles"] = true }), scope);
+        if (Refused(reply, scope, "process.watch")) return;
+        if (!reply.TryGetResult(out var result) || Str(result, "watchId") is not { } watchId)
+        {
+            scope.Error(BridgeRefusals.NoResult("process.watch"));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["watchId"] = watchId,
+            ["processId"] = processId,
+            ["sessionManagerId"] = sessionManagerId,
+            ["intervalMs"] = result.TryGetProperty("intervalMs", out var i) ? i.Clone() : null,
+            ["daemonInstanceId"] = Str(result, "daemonInstanceId"),
+        });
+    }
+
+    private async Task HandleUnwatchAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("screen:unwatch", payload);
+        if (Id(payload, "watchId") is not { } watchId)
+        {
+            scope.Error("Missing 'watchId'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.unwatch",
+            new Dictionary<string, object?> { ["watchId"] = watchId }, scope);
+        if (Refused(reply, scope, "process.unwatch")) return;
+        var unwatched = reply.TryGetResult(out var r) && r.TryGetProperty("unwatched", out var u) && u.ValueKind == JsonValueKind.True;
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["watchId"] = watchId, ["unwatched"] = unwatched });
+    }
+
+    private async Task HandleInputAsync(string method, JsonElement payload, bool fullTerminal)
+    {
+        var (sessionManagerId, scope) = Begin(method, payload);
+        var processId = Id(payload, "processId");
+        var data = payload.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.String
+            && d.GetString() is { Length: > 0 and <= MaxInputBase64Chars } s ? s : null;
+        if (processId is null || data is null)
+        {
+            scope.Error("Missing 'processId' or 'data'", "bad-request");
+            return;
+        }
+        var args = Window.Into(new Dictionary<string, object?>
+        {
+            ["processId"] = processId,
+            ["data"] = data,
+            ["device"] = true,
+        });
+        if (fullTerminal) args["fullTerminal"] = true;
+        if (Id(payload, "force") is { } force) args["force"] = force;
+
+        if (!await DaemonAppliesDeviceRulesAsync(sessionManagerId, scope)) return;
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.input", args, scope);
+        if (Refused(reply, scope, "process.input", processId)) return;
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId, ["written"] = true });
+    }
+
+    private async Task HandleSendAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("msg:send", payload);
+        var processId = Id(payload, "processId");
+        var text = payload.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+        if (processId is null || string.IsNullOrWhiteSpace(text) || text.Length > MaxTextChars)
+        {
+            scope.Error("Missing 'processId' or 'text'", "bad-request");
+            return;
+        }
+        var args = Window.Into(new Dictionary<string, object?>
+        {
+            ["to"] = processId,
+            ["text"] = text,
+            ["mode"] = "typed",
+            ["whenReady"] = true,
+            ["device"] = true,
+            ["label"] = "phone",
+        });
+        if (Id(payload, "force") is { } force) args["force"] = force;
+
+        if (!await DaemonAppliesDeviceRulesAsync(sessionManagerId, scope)) return;
+        var reply = await _pipeline.SendAsync(sessionManagerId, "msg.send", args, scope);
+        if (Refused(reply, scope, "msg.send", processId)) return;
+        if (!reply.TryGetResult(out var result) || !result.TryGetProperty("results", out var results)
+            || results.ValueKind != JsonValueKind.Array || results.GetArrayLength() == 0)
+        {
+            scope.Error(BridgeRefusals.NoResult("msg.send"));
+            return;
+        }
+        var delivery = results[0];
+        // Only the outcome, in the daemon's own words: what became of it, and why not.
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId,
+            ["messageId"] = Str(result, "messageId"),
+            ["status"] = Str(delivery, "status"),
+            ["reason"] = Str(delivery, "reason"),
+            ["state"] = Str(delivery, "state"),
+            ["holderClientId"] = Str(delivery, "holderClientId"),
+            ["queued"] = delivery.TryGetProperty("queued", out var q) && q.ValueKind == JsonValueKind.True,
+            ["submitted"] = delivery.TryGetProperty("submitted", out var sub) && sub.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? sub.GetBoolean() : null,
+        };
+        scope.Result(fields);
+    }
+
+    /// <summary>
+    /// Whether the daemon this request routes to applies the device input rules; when not, the request is answered
+    /// (refused <c>too-old</c>, or the pipeline's own failure) and false returned. A yes is trusted for a minute.
+    /// </summary>
+    private async Task<bool> DaemonAppliesDeviceRulesAsync(string? sessionManagerId, ReplyScope scope)
+    {
+        var key = sessionManagerId ?? "";
+        if (_deviceInputUntil.TryGetValue(key, out var until) && until > DateTime.UtcNow) return true;
+        var reply = await _pipeline.SendAsync(sessionManagerId, "server.capabilities", null, scope);
+        if (reply.Answered) return false;
+        if (reply.TryGetResult(out var result) && result.TryGetProperty("features", out var features)
+            && features.ValueKind == JsonValueKind.Array
+            && features.EnumerateArray().Any(f => f.ValueKind == JsonValueKind.String && f.GetString() == DeviceInputFeature))
+        {
+            _deviceInputUntil[key] = DateTime.UtcNow + CapabilityTrust;
+            return true;
+        }
+        scope.Error("That computer's BeagleTerm is too old to take typing from a phone. Update it, then try again.", "too-old");
+        return false;
+    }
+
+    /// <summary>A daemon refusal answered with its words and reason (and the holder a takeover names); true when refused.</summary>
+    private static bool Refused(BridgeReply reply, ReplyScope scope, string rpcMethod, string? processId = null)
+    {
+        if (reply.Answered) return true;
+        if (!reply.IsRefused) return false;
+        var refusal = reply.Refusal!;
+        var reason = BridgeRefusals.DataString(refusal, "reason") ?? BridgeRefusals.DataString(refusal, "code");
+        var data = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (processId is not null) data["processId"] = processId;
+        if (BridgeRefusals.HolderClientId(refusal) is { } holder) data["holderClientId"] = holder;
+        if (BridgeRefusals.DataString(refusal, "heldBy") is { } heldBy) data["heldBy"] = heldBy;
+        if (BridgeRefusals.DataString(refusal, "state") is { } state) data["state"] = state;
+        scope.Error(refusal.Message ?? $"{rpcMethod} failed", reason, data);
+        return true;
+    }
+
+    private static string? Str(JsonElement el, string name) =>
+        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString() : null;
+
+    public void Dispose() => _notifications.Dispose();
+}

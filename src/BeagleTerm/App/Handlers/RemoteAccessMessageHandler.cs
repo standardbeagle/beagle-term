@@ -38,6 +38,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         register("remote:pairCode", p => Guard("remote:pairCode", p, PairCodeAsync));
         register("remote:devices", p => Guard("remote:devices", p, DevicesAsync));
         register("remote:revoke", p => Guard("remote:revoke", p, RevokeAsync));
+        register("remote:setFullTerminal", p => Guard("remote:setFullTerminal", p, SetFullTerminalAsync));
     }
 
     private async Task Guard(string method, JsonElement payload, Func<string, RequestIds, JsonElement, Task> body)
@@ -145,6 +146,31 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         }).ToArray();
         return new Dictionary<string, object?> { ["devices"] = devices };
     }
+
+    /// <summary>
+    /// <c>remote:setFullTerminal {deviceId, enabled}</c>: turns a device's Full terminal scope (typing into plain
+    /// shells) on or off. Written to the device row, then a running host is told to give the device's open sockets
+    /// the new scopes at once (<c>device.rescope</c>); a host that could not be told picks it up on its next sweep.
+    /// </summary>
+    private async Task SetFullTerminalAsync(string method, RequestIds ids, JsonElement payload)
+    {
+        var id = payload.TryGetProperty("deviceId", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
+        var enabled = payload.TryGetProperty("enabled", out var e) && e.ValueKind == JsonValueKind.True;
+        if (id is not { Length: > 0 and <= 64 } || _store.GetWebDevice(id) is not { IsActive: true } device)
+        {
+            _sender.ReplyError(method, ids, "Which device?");
+            return;
+        }
+        var scopes = device.Scopes.Where(s => s != FullTerminalScope).ToList();
+        if (enabled) scopes.Add(FullTerminalScope);
+        _store.SetWebDeviceScopes(id, scopes);
+        if (_host.Running() is not null) await _host.RescopeAsync(id, CancellationToken.None);
+        DiagnosticLog.Log($"[RemoteAccess] full terminal {(enabled ? "on" : "off")} for {id}");
+        _sender.Reply(method, ids, await DeviceListAsync());
+    }
+
+    /// <summary>The device scope for typing into plain shells (the web host's <c>DeviceGate.Terminal</c>).</summary>
+    internal const string FullTerminalScope = "terminal";
 
     private async Task RevokeAsync(string method, RequestIds ids, JsonElement payload)
     {

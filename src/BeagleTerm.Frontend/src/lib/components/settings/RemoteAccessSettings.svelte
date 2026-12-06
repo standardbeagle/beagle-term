@@ -82,6 +82,12 @@
     run('pair', async () => {
       pair = await request<PairCode>('remote:pairCode');
     });
+  /** Full terminal: the device may type into plain shells too. Takes effect on its open connections at once. */
+  const setFullTerminal = (d: Device, enabled: boolean) =>
+    run(`full:${d.id}`, async () => {
+      devices = (await request<{ devices: Device[] }>('remote:setFullTerminal', { deviceId: d.id, enabled })).devices ?? [];
+    });
+
   const revoke = (d: Device) =>
     run(`revoke:${d.id}`, async () => {
       devices = (await request<{ devices: Device[] }>('remote:revoke', { deviceId: d.id })).devices ?? [];
@@ -110,7 +116,7 @@
 </script>
 
 <SettingGroup title="Remote access"
-  description="See what your agents need and answer them from your phone, over your tailnet. Devices you pair can answer agent questions; they cannot type into terminals, read files or change settings.">
+  description="See what your agents need and answer them from your phone, over your tailnet. Devices you pair can answer agent questions, watch terminals and type into agents' terminals; they cannot read files or change settings. Typing into plain shells needs Full terminal, per device.">
   {#if status}
     <dl class="ra-status" data-testid="remote-status">
       <dt>Tailscale</dt>
@@ -198,6 +204,11 @@
             <code>{d.fingerprint}</code>
             {#if d.connected > 0}<span class="sk-badge">connected</span>{/if}
             <span class="ra-note">Paired {when(d.createdAt)} · last seen {when(d.lastSeenAt)}</span>
+            <label class="ra-scope">
+              <input type="checkbox" checked={d.scopes?.includes('terminal') ?? false} disabled={busy !== null}
+                onchange={(e) => setFullTerminal(d, e.currentTarget.checked)} data-testid="remote-full-terminal" />
+              Full terminal: also type into plain shells
+            </label>
           </div>
           <button class="sk-btn sk-btn-danger" disabled={busy !== null} onclick={() => revoke(d)} data-testid="remote-revoke">Revoke</button>
         </li>
@@ -251,6 +262,12 @@
     font-size: 0.8em;
     overflow-wrap: anywhere;
     user-select: all;
+  }
+  .ra-scope {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    font-size: 0.85em;
   }
   .ra-devices {
     list-style: none;

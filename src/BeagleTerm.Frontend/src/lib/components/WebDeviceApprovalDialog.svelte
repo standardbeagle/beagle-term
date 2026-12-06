@@ -20,6 +20,12 @@
 
   const current = $derived(webDeviceApprovals.current);
   const more = $derived(Math.max(0, webDeviceApprovals.pending.length - 1));
+  /** The card's Full terminal box: off for every new card, so one device's choice never carries to the next. */
+  let fullTerminal = $state(false);
+  $effect(() => {
+    void current?.id;
+    fullTerminal = false;
+  });
 
   $effect(() => {
     if (!current) return;
@@ -56,9 +62,14 @@
       aria-describedby="web-device-body" use:focusTrap>
       <h2 id="web-device-title">Allow “{r.label}” to use BeagleTerm?</h2>
       <p id="web-device-body" class="body">
-        A device is pairing with this computer through Remote access. Allowed, it can see what your agents need
-        and answer their questions. It cannot type into terminals or read files.
+        A device is pairing with this computer through Remote access. Allowed, it can see what your agents need,
+        watch their terminals, and answer them — type into an agent’s terminal, never a password prompt. It cannot
+        read files or change settings.
       </p>
+      <label class="scope">
+        <input type="checkbox" bind:checked={fullTerminal} data-testid="web-device-full-terminal" />
+        <span><strong>Full terminal</strong> — also type into plain shells. Leave off unless you need it.</span>
+      </label>
       <p class="match">Only allow it if your device shows this code:</p>
       <p class="fingerprint" data-testid="web-device-fingerprint">{r.fingerprint}</p>
       <p class="note">
@@ -70,7 +81,7 @@
         <span class="spacer"></span>
         <button type="button" class="plain" bind:this={denyRef} onclick={() => webDeviceApprovals.answer(r.id, false)}
           data-testid="web-device-deny">Deny</button>
-        <button type="button" class="primary" onclick={() => webDeviceApprovals.answer(r.id, true)}
+        <button type="button" class="primary" onclick={() => webDeviceApprovals.answer(r.id, true, fullTerminal)}
           data-testid="web-device-allow">Allow</button>
       </div>
     </div>
@@ -109,6 +120,14 @@
     color: var(--text-primary);
     border-left: 3px solid var(--intent-warning);
     padding-left: 10px;
+  }
+  .scope {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    margin: 0 0 12px;
+    font-size: 0.85em;
+    color: var(--text-primary);
   }
   .match {
     margin: 0 0 4px;

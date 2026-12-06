@@ -188,6 +188,44 @@ public partial class MessageRpcTests
     }
 
     /// <summary>
+    /// A device's keys (a phone, through the web host — or a local window relaying one with device: true) are held
+    /// to the device rules; Full terminal lifts only the agent-only rule. A flag never widens anything: an agent
+    /// asking for device or fullTerminal still gets AgentKeys.
+    /// </summary>
+    [Fact]
+    public void KeysFrom_ADevice_IsAgentOnly_UnlessFullTerminal_AndTheFlagsOnlyNarrow()
+    {
+        var rig = NewRig(windowDeclared: true);
+        Assert.True(rig.Other.Client.TryDeclareWindow(WindowOrigin.Remote));
+        Assert.Same(InputPolicy.RemoteUserKeys, InputPolicy.KeysFrom(rig.Window.Client, device: true));
+        Assert.Same(InputPolicy.RemoteFullTerminalKeys, InputPolicy.KeysFrom(rig.Window.Client, device: true, fullTerminal: true));
+        Assert.Same(InputPolicy.RemoteFullTerminalKeys, InputPolicy.KeysFrom(rig.Other.Client, fullTerminal: true));
+        Assert.Same(InputPolicy.AgentKeys, InputPolicy.KeysFrom(rig.Cli.Client, device: true, fullTerminal: true));
+        Assert.True(InputPolicy.RemoteUserKeys.AgentOnly);
+        Assert.False(InputPolicy.RemoteFullTerminalKeys.AgentOnly);
+        Assert.True(InputPolicy.RemoteUserKeys.RefuseSecretPrompt);
+        Assert.True(InputPolicy.RemoteFullTerminalKeys.RefuseSecretPrompt);
+        Assert.Equal(DraftRule.RefuseIfPresent, InputPolicy.RemoteFullTerminalKeys.Draft);
+    }
+
+    [Fact]
+    public async Task RemoteUserKeys_IntoAPlainShell_AreRefused_FullTerminalTypesThem()
+    {
+        var rig = NewRig(windowDeclared: true);
+        Assert.True(rig.Other.Client.TryDeclareWindow(WindowOrigin.Remote));
+
+        var shell = await rig.Processes.Input.WriteAsync(rig.Lead, InputPayload.Raw(B64("ls")), InputPolicy.RemoteUserKeys,
+            CallerOf(rig.Other, rig.Lead), CancellationToken.None).WaitAsync(Bound);
+        Assert.Equal(InputOutcome.NotAnAgent, shell.Reason);
+        Assert.Equal("", rig.LeadPty.Typed);
+
+        var full = await rig.Processes.Input.WriteAsync(rig.Lead, InputPayload.Raw(B64("ls")), InputPolicy.RemoteFullTerminalKeys,
+            CallerOf(rig.Other, rig.Lead), CancellationToken.None).WaitAsync(Bound);
+        Assert.True(full.Written);
+        Assert.Equal("ls", rig.LeadPty.Typed);
+    }
+
+    /// <summary>
     /// A terminal the desktop window holds takes a remote window's keys only with that holder named in force:
     /// no consent question (the user is the one typing, on another device), and force "user" is no shortcut.
     /// </summary>
@@ -221,28 +259,23 @@ public partial class MessageRpcTests
     }
 
     /// <summary>
-    /// A remote window's keys never submit the line someone is typing at the computer: plain keys go in at
-    /// once, an Enter waits for the desktop draft (WaitIfSubmits), and the keys are not taken as that draft.
+    /// A device's keys never land beside a line someone is typing at the computer: not an Enter that would submit
+    /// it, and not an Esc or ^C that would clear it either. Nothing is written, and the draft is untouched.
     /// </summary>
     [Fact]
-    public async Task RemoteUserKeys_AnEnter_WaitsForTheDesktopDraft()
+    public async Task RemoteUserKeys_AreRefused_WhileTheDesktopHasADraft()
     {
         var rig = NewRig(windowDeclared: true);
         Assert.True(rig.Other.Client.TryDeclareWindow(WindowOrigin.Remote));
-        var time = DraftClock(rig);
+        DraftClock(rig);
         rig.Mate.Draft.ObserveUser("half"u8);
 
-        var keys = await RemoteKeysAsync(rig, "abc", CallerOf(rig.Other, rig.Mate)).WaitAsync(Bound);
-        Assert.True(keys.Written);
-        Assert.False(keys.Draft.Held);
-
-        var enter = RemoteKeysAsync(rig, "\r", CallerOf(rig.Other, rig.Mate));
-        Assert.False(enter.IsCompleted);
-        time.Advance(TimeSpan.FromSeconds(3));
-        rig.Mate.Draft.ObserveUser("\r"u8);
-        var o = await enter.WaitAsync(Bound);
-        Assert.True(o.Written);
-        Assert.True(o.Draft.Held);
-        Assert.Equal("abc\r", rig.MatePty.Typed);
+        foreach (var key in new[] { "abc", "\r", "\x1b", "\x03" })
+        {
+            var o = await RemoteKeysAsync(rig, key, CallerOf(rig.Other, rig.Mate)).WaitAsync(Bound);
+            Assert.Equal(InputOutcome.DraftPresent, o.Reason);
+        }
+        Assert.Equal("", rig.MatePty.Typed);
+        Assert.Equal(4, rig.Mate.Draft.Length);
     }
 }

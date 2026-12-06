@@ -216,6 +216,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return ActivityClassifier.InputBoxText(tail);
     }
 
+    /// <summary>
+    /// Whether the cursor's row is asking for a secret (<see cref="ActivityClassifier.IsSecretPrompt"/>): a sudo,
+    /// ssh or gpg password, a PIN, a one-time code. False for a pipe and on the alternate screen.
+    /// </summary>
+    internal bool ShowsSecretPrompt()
+    {
+        if (!_pump.HasScreen) return false;
+        var (_, cursorLine) = _pump.TryScreenTailAndCursor(1, 400);
+        return ActivityClassifier.IsSecretPrompt(cursorLine);
+    }
+
     /// <summary>Read loop: output arrived; if it may be an answer, ask for a tick now.</summary>
     private void NudgeIfAwaitingAnswer()
     {

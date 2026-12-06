@@ -41,13 +41,18 @@ internal sealed class FakeApprover : IDeviceApprover
     public string? LastLabel;
     public string? Fixed { get; init; }
 
-    public Task<string> AskAsync(string label, string fingerprint, CancellationToken ct)
+    /// <summary>The Full terminal box the user ticks with an Allow.</summary>
+    public bool FullTerminal { get; set; }
+
+    public async Task<DeviceApproval> AskAsync(string label, string fingerprint, CancellationToken ct)
     {
         Interlocked.Increment(ref Asked);
         LastLabel = label;
         LastFingerprint = fingerprint;
-        if (Fixed is not null) return Task.FromResult(Fixed);
-        lock (_lock) return _next.Task.WaitAsync(ct);
+        Task<string> next;
+        if (Fixed is not null) next = Task.FromResult(Fixed);
+        else lock (_lock) next = _next.Task.WaitAsync(ct);
+        return new DeviceApproval(await next.ConfigureAwait(false), FullTerminal);
     }
 
     public void Answer(string outcome)
@@ -163,6 +168,22 @@ public sealed class PairingTests : IDisposable
         Assert.Equal(403, pairing.Start(code, other.Key, "Other", "a:2").Status);
     }
 
+    [Fact]
+    public async Task FullTerminal_TickedWithTheAllow_AddsTheTerminalScope_AndNothingElse()
+    {
+        var pairing = new Pairing(_store, new FakeApprover { Fixed = "allowed", FullTerminal = true }, _time);
+        using var device = new TestDevice();
+        var start = pairing.Start(pairing.CreateCode()!.Value.Code, device.Key, "Phone", "a:1");
+        await pairing.WhenSettled().WaitAsync(TestTimeouts.Hang);
+        var state = pairing.Status(start.PairingId)!.Value;
+        Assert.Equal(["observe", "respond", "terminal"], _store.GetWebDevice(state.DeviceId!)!.Scopes);
+
+        // The device row is the record: turned off at the computer, the scope goes.
+        Assert.True(_store.SetWebDeviceScopes(state.DeviceId!, ["observe", "respond"]));
+        Assert.Equal(["observe", "respond"], _store.GetWebDevice(state.DeviceId!)!.Scopes);
+        Assert.False(_store.SetWebDeviceScopes("no-such-device", ["observe"]));
+    }
+
     [Theory]
     [InlineData("denied", "denied")]
     [InlineData("no-answer", "expired")]
@@ -203,7 +224,7 @@ public sealed class PairingTests : IDisposable
     }
 
     [Fact]
-    public void ACodeBeingAnswered_IsBusy_AndCodesAreBoundedAndExpire()
+    public async Task ACodeBeingAnswered_IsBusy_AndCodesAreBoundedAndExpire()
     {
         var approver = new FakeApprover();   // never answers on its own
         var pairing = new Pairing(_store, approver, _time);
@@ -213,6 +234,7 @@ public sealed class PairingTests : IDisposable
         Assert.Equal(201, pairing.Start(code, a.Key, "A", "a:1").Status);
         Assert.Equal(409, pairing.Start(code, b.Key, "B", "a:2").Status);
         approver.Answer("denied");
+        await pairing.WhenSettled().WaitAsync(TestTimeouts.Hang);
 
         for (var i = pairing.CodeCount; i < Pairing.MaxCodes; i++) Assert.NotNull(pairing.CreateCode());
         Assert.Null(pairing.CreateCode());
@@ -347,6 +369,10 @@ public sealed class DeviceGateTests
     [InlineData("process:listActivity")]
     [InlineData("notice:answer")]
     [InlineData("post:answer")]
+    [InlineData("screen:watch")]
+    [InlineData("screen:unwatch")]
+    [InlineData("screen:input")]
+    [InlineData("msg:send")]
     public void WhatThePhoneNeeds_IsAllowed(string type) => Assert.Null(DeviceGate.Refuse(Phone, type, P(new { })));
 
     // "Never" (DESIGN.md): secrets, SSH credentials, file.*, settings, plugins, spawn, desktop shutdown,
@@ -374,6 +400,23 @@ public sealed class DeviceGateTests
         Assert.False(WebHost.Gate.Allows(type));
     }
 
+    /// <summary>
+    /// W5: observe watches a terminal; respond types into an agent's (the daemon holds it there); typing into a
+    /// plain shell is its own type, and only the Full terminal scope sends it.
+    /// </summary>
+    [Fact]
+    public void TerminalViews_AreObserve_AgentInputIsRespond_ShellInputIsFullTerminal()
+    {
+        Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], "screen:watch", P(new { })));
+        Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], "screen:input", P(new { })));
+        Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], "msg:send", P(new { })));
+        Assert.Equal("scope", DeviceGate.Refuse(Phone, "screen:inputAny", P(new { })));
+        Assert.Null(DeviceGate.Refuse([.. Phone, DeviceGate.Terminal], "screen:inputAny", P(new { })));
+        Assert.True(DeviceGate.MaySend("screen:event"));
+        Assert.True(DeviceGate.MaySend("screen:input:error"));
+        Assert.True(DeviceGate.MaySend("msg:send:result"));
+    }
+
     [Fact]
     public void ObserveAlone_CannotAnswer()
     {
@@ -397,7 +440,7 @@ public sealed class DeviceGateTests
         var union = DeviceGate.Scopes.Values.SelectMany(s => s).ToHashSet();
         Assert.Equal(union.OrderBy(t => t), WebHost.Gate.AllowedTypes!.OrderBy(t => t));
         Assert.Empty(DeviceGate.Scopes[DeviceGate.Approve]);
-        Assert.Empty(DeviceGate.Scopes[DeviceGate.Terminal]);
+        Assert.Equal(["screen:inputAny"], DeviceGate.Scopes[DeviceGate.Terminal]);
     }
 
     [Theory]

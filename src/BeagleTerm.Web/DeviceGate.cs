@@ -18,8 +18,12 @@ namespace BeagleTerm.Web;
 /// A surface the session server itself posted (its ids are under
 /// <c>SurfaceRpcHandler.DaemonQuestionNamespace</c>: consent, overuse, auto-continue) is not an agent's
 /// question; acting on it is an <b>approve</b> act.</item>
-/// <item><b>approve</b> and <b>terminal</b>: empty in v1. Consent needs WebAuthn user verification and raw keys
-/// need a per-target agent/shell check; until those land nothing can grant them.</item>
+/// <item><b>approve</b>: empty in v1 (consent needs WebAuthn user verification, W6).</item>
+/// <item><b>terminal</b> ("Full terminal", W5; off unless the user ticks it on the approval card or in Settings):
+/// typing into PLAIN SHELLS (<c>screen:inputAny</c>). Typing into an agent's terminal is respond's
+/// (<c>screen:input</c>, <c>msg:send</c>): the type says which a device asked for, and the session server holds the
+/// target to it — an agent unless the request says Full terminal, never a secret prompt, never beside the desktop
+/// draft, a held terminal only with its holder named (<c>InputPolicy.RemoteUserKeys</c>).</item>
 /// <item><b>never</b>: secrets, SSH credentials, files, settings, plugins, spawning, desktop shutdown and every
 /// other layout write, server replace — none of it is on any list.</item>
 /// </list>
@@ -48,6 +52,25 @@ internal static partial class DeviceGate
     // Declared before Scopes and Pushes: static fields initialize in order.
     // ------------------------------------------------------------------------------------------------------------
 
+    // --- Terminal view and input (W5, W3-contract.md §3.6) ---------------------------------------------------------
+    // A terminal's screen, read-only (process.watch: never attaches, never resizes), and typing into it. The type
+    // says which typing a device asked for; the session server holds each to its device rules (device: true). Any
+    // of these may name a remote host's route id (§3.3.1) as sessionManagerId, like every other read.
+
+    /// <summary>Observe: watch a terminal's screen, and stop.</summary>
+    private static readonly string[] TerminalViewReads = ["screen:watch", "screen:unwatch"];
+
+    /// <summary>Respond: keys and the compose box, into an AGENT's terminal (the session server refuses a shell).</summary>
+    private static readonly string[] AgentInput = ["screen:input", "msg:send"];
+
+    /// <summary>Full terminal (the <see cref="Terminal"/> scope): keys into plain shells too.</summary>
+    private static readonly string[] AnyTerminalInput = ["screen:inputAny"];
+
+    /// <summary>Pushed: a watched terminal's screen — to the socket that holds the watch only (DeviceSocketHub).</summary>
+    private static readonly string[] TerminalViewPushes = ["screen:event"];
+
+    // ------------------------------------------------------------------------------------------------------------
+
     public static readonly FrozenDictionary<string, FrozenSet<string>> Scopes = new Dictionary<string, FrozenSet<string>>
     {
         [Observe] = new[]
@@ -62,15 +85,15 @@ internal static partial class DeviceGate
             "process:listActivity",
             "surface:list", "surface:listArchive", "surface:getArchived",
             "notice:list", "notice:get", "post:list", "post:get", "project:list",
-        }.Concat(RemoteHostReads).ToFrozenSet(StringComparer.Ordinal),
+        }.Concat(RemoteHostReads).Concat(TerminalViewReads).ToFrozenSet(StringComparer.Ordinal),
         [Respond] = new[]
         {
             "surface:action", "surface:dismiss",
             "notice:answer", "notice:action", "notice:dismiss", "notice:read",
             "post:answer", "post:action", "post:dismiss", "post:read",
-        }.ToFrozenSet(StringComparer.Ordinal),
+        }.Concat(AgentInput).ToFrozenSet(StringComparer.Ordinal),
         [Approve] = FrozenSet<string>.Empty,
-        [Terminal] = FrozenSet<string>.Empty,
+        [Terminal] = AnyTerminalInput.ToFrozenSet(StringComparer.Ordinal),
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>The web host router's gate: every type any scope lists, and nothing else.</summary>
@@ -105,7 +128,7 @@ internal static partial class DeviceGate
         "project:changed", "project:removed",
         "desktop:changed",
         "config:trace",
-    }.Concat(RemoteHostPushes).ToFrozenSet(StringComparer.Ordinal);
+    }.Concat(RemoteHostPushes).Concat(TerminalViewPushes).ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>Replies whose type is not <c>&lt;request&gt;:result</c> (legacy names an allowed request answers with).</summary>
     private static readonly FrozenSet<string> LegacyReplies = new[] { "desktop:listed" }.ToFrozenSet(StringComparer.Ordinal);

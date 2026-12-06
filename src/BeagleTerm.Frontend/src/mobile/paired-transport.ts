@@ -9,7 +9,7 @@
  * retries, and a device that turns out revoked (`unpaired`) stops the bus and is reported, so the shell shows the
  * pairing screen.
  */
-import { ensureDeviceSession, type SessionState as DeviceSession } from '$lib/web/device-auth';
+import { currentSession, ensureDeviceSession, type SessionState as DeviceSession } from '$lib/web/device-auth';
 import { wireTransport, type MobileTransport, type SessionState } from './transport';
 
 export const UNPAIRED_MESSAGE =
@@ -51,6 +51,9 @@ export function pairedTransport(ensure: () => Promise<DeviceSession> = () => ens
 
   return {
     ...base,
+    async scopes() {
+      return (await currentSession())?.scopes ?? ['observe'];
+    },
     onSessionLost(handler) {
       lost.add(handler);
       return () => lost.delete(handler);

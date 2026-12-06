@@ -14,7 +14,8 @@ namespace BeagleTerm.App.Handlers;
 ///
 /// <list type="bullet">
 /// <item><c>webdevice:pending</c> → <c>webdevice:pending:result {requests}</c> (a page that just mounted)</item>
-/// <item><c>webdevice:answer {id, allow}</c> → <c>webdevice:answer:result {answered}</c></item>
+/// <item><c>webdevice:answer {id, allow, fullTerminal?}</c> → <c>webdevice:answer:result {answered}</c>
+/// (<c>fullTerminal</c>: the card's "Full terminal" box — the device may type into plain shells; off by default)</item>
 /// <item><c>webdevice:changed {requests}</c> — pushed whenever the daemon's open questions change</item>
 /// </list>
 /// </summary>
@@ -85,6 +86,7 @@ internal sealed class WebDeviceMessageHandler : IMessageHandler, IDisposable
         var ids = RequestIds.From(payload);
         var id = payload.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() : null;
         var allow = payload.TryGetProperty("allow", out var a) && a.ValueKind == JsonValueKind.True;
+        var fullTerminal = allow && payload.TryGetProperty("fullTerminal", out var f) && f.ValueKind == JsonValueKind.True;
         if (id is not { Length: > 0 and <= 64 })
         {
             _sender.ReplyError("webdevice:answer", ids, "Which request?");
@@ -93,7 +95,7 @@ internal sealed class WebDeviceMessageHandler : IMessageHandler, IDisposable
         try
         {
             var bridge = await _localBridge(CancellationToken.None);
-            var args = Window.Into(new Dictionary<string, object?> { ["id"] = id, ["allow"] = allow });
+            var args = Window.Into(new Dictionary<string, object?> { ["id"] = id, ["allow"] = allow, ["fullTerminal"] = fullTerminal });
             var response = await bridge.SendRequestAsync("webdevice.answer", args, CancellationToken.None);
             if (response.Error is not null)
             {

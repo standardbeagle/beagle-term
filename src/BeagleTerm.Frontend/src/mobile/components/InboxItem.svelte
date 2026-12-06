@@ -2,8 +2,8 @@
   /**
    * One inbox row on the phone. A question is answered here with a tap (an agent's own `surface_ask`
    * actions, a post's options, its reply box); a terminal that waits shows the redacted prompt lines the
-   * daemon read off its screen. Typing into a terminal is not here (the terminal view is W5), and neither is
-   * anything a phone must never answer: a secret or credential prompt is the desktop's alone.
+   * daemon read off its screen, and opens the terminal view (`TerminalView.svelte`, W5) where the phone types. Nothing
+   * here answers what a phone must never answer: a secret or credential prompt is the desktop's alone.
    *
    * What the user has picked or typed is this row's own state until it is sent; the store holds the rest.
    */
@@ -186,6 +186,12 @@
     {#if row.section === 'needs' && preview?.length}
       <pre class="preview" data-testid="mobile-preview">{preview.join('\n')}</pre>
     {/if}
+    <div class="acts">
+      <button type="button" class="act" data-style={row.section === 'needs' ? 'primary' : undefined}
+        onclick={() => store.open(activity.processId)} data-testid="mobile-open-terminal">
+        {row.section === 'needs' && activity.agent ? 'Open and answer' : 'Open terminal'}
+      </button>
+    </div>
   {/if}
 
   {#if status?.error}

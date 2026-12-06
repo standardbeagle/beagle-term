@@ -11,8 +11,9 @@
   import { chooseTransport, type MobileTransport, type SessionState } from './transport';
   import { createMobileInbox, type MobileInboxStore } from './mobile-inbox.svelte';
   import InboxSection from './components/InboxSection.svelte';
+  import TerminalView from './components/TerminalView.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import type { InboxHost } from './inbox-model';
+  import { terminalName, type InboxHost } from './inbox-model';
 
   /** A host the inbox cannot reach, as the rest of the app names it; the link itself is "Your computer". */
   const hostName = (h: InboxHost) => (h.hostKey ? hostLabelOf(h.hostKey, h.label) : 'Your computer');
@@ -27,7 +28,7 @@
   let session = $state<SessionState | { kind: 'starting' }>({ kind: 'starting' });
   let store = $state<MobileInboxStore | null>(null);
   let destroyed = false;
-  let transport: MobileTransport | null = null;
+  let transport = $state.raw<MobileTransport | null>(null);
   let unsubLost: (() => void) | null = null;
 
   async function begin(): Promise<void> {
@@ -60,6 +61,13 @@
   });
 
   const inbox = $derived(store?.inbox);
+  const opened = $derived(store?.opened ?? null);
+  /** The device's scopes, re-read whenever a terminal opens (Full terminal can be turned on or off at the computer). */
+  let scopes = $state<readonly string[]>(['observe', 'respond']);
+  $effect(() => {
+    if (!opened || !transport) return;
+    void transport.scopes().then((s) => (scopes = s)).catch(() => {});
+  });
   const linkWord = $derived(
     store?.link === 'connected' ? 'Connected' : store?.link === 'disconnected' ? 'Offline' : 'Connecting…'
   );
@@ -104,6 +112,13 @@
       {/if}
     {/if}
   </main>
+
+  {#if store && opened && transport}
+    {#key opened.processId}
+      <TerminalView {transport} {scopes} name={opened.title ?? terminalName(opened)} onclose={() => store?.close()}
+        target={{ processId: opened.processId, sessionManagerId: opened.via, agent: opened.agent }} />
+    {/key}
+  {/if}
 </div>
 
 <style>

@@ -31,12 +31,16 @@ internal sealed class ProcessMailboxes
     /// </summary>
     /// <param name="Host">The host it came from, as the BeagleTerm window named the bridge it arrived on; null for this host.</param>
     /// <param name="Label">A tool's own name for itself (<c>--from-label agnt</c>): a claim, never checked.</param>
+    /// <param name="AsUser">
+    /// The user typing from a paired device (a phone's compose box): a typed message goes in as their own words,
+    /// with no <c>[from …]</c> header — it is the user answering, not a process.
+    /// </param>
     /// <param name="Verified">
     /// The sending process is the one its token proves (on its own host, by that host's daemon). False for a
     /// client outside every terminal, whose address is only its connection.
     /// </param>
     internal sealed record Sender(string Address, string? ProcessId, string? PaneId, string? Name, string ClientId,
-        string? Host = null, string? Label = null, bool Verified = false);
+        string? Host = null, string? Label = null, bool Verified = false, bool AsUser = false);
 
     /// <summary>
     /// What became of one message for one recipient, for <c>msg.status</c>: <c>queued</c> (in the mailbox),

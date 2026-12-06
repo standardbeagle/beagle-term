@@ -364,9 +364,20 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                 new { reason = "bad-label", maxChars = MaxLabelChars }), ct);
             return;
         }
+        // A paired device (a remote window, or a window relaying a phone with device:true): the user typing from
+        // their phone. Only a typed message, into an agent unless fullTerminal, never a secret prompt, a held
+        // terminal only with its holder named, and its words go in as the user's own (no [from …] header).
+        var device = senderPeer is null && client.IsWindow
+            && (!client.IsLocalWindow || request.GetParam("device") is { ValueKind: JsonValueKind.True });
+        var fullTerminal = request.GetParam("fullTerminal") is { ValueKind: JsonValueKind.True };
+        if (device && mode != "typed")
+        {
+            await RefuseAsync(client, request, new("A paired device sends typed messages only", new { reason = "bad-mode" }), ct);
+            return;
+        }
         var sender = senderPeer is { } sp
             ? new ProcessMailboxes.Sender(sp.Address, sp.Id, sp.PaneId, sp.Name, client.Id, Label: label, Verified: true)
-            : new ProcessMailboxes.Sender("client:" + client.Id, null, null, null, client.Id, Label: label);
+            : new ProcessMailboxes.Sender("client:" + client.Id, null, null, null, client.Id, Label: label, AsUser: device);
 
         // A retry of this client's own earlier message keeps its id and thread.
         string? id = null, thread = null;
@@ -446,8 +457,13 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             var message = new ProcessMailboxes.Message(id, thread, replyTo, sender, peer.Address, peer.Id, text, mode, now, ping);
             var delivery = mode != "typed" ? DeliverMailbox(peer, message)
                 : whenReady is { } timeout
-                    ? await DeliverWhenReadyAsync(peer, message, typedText!, client, request, senderPeer, submit, forced, timeout)
-                    : await DeliverTypedAsync(peer, message, typedText!, client, request, senderPeer, interrupt, submit, forced, ct);
+                    ? await DeliverWhenReadyAsync(peer, message, typedText!, client, request, senderPeer, submit, forced, timeout,
+                        device ? t => InputPolicy.DeviceMessageWhenReady(t, fullTerminal) : null)
+                    : await DeliverTypedAsync(peer, message, typedText!, client, request, senderPeer, interrupt, submit, forced, ct,
+                        device ? InputPolicy.TypedMessage(interrupt) with
+                        {
+                            LogName = "input.remote", HolderMustBeNamed = true, AgentOnly = !fullTerminal, RefuseSecretPrompt = true,
+                        } : null);
             delivery = delivery.WithStatus();
             results.Add(delivery);
             if (delivery.Delivered)
@@ -474,7 +490,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
 
     private async Task<Delivery> DeliverTypedAsync(Peer peer, ProcessMailboxes.Message message, string sanitized,
         ServerClient client, JsonRpcRequest request, Peer? senderPeer, bool interrupt, bool submit,
-        HashSet<string> forced, CancellationToken ct)
+        HashSet<string> forced, CancellationToken ct, InputPolicy? policy = null)
     {
         // Every guard is the input writer's (InputPolicy.TypedMessage): a screen; idle or needs-input
         // unless interrupting; process.input's holder rule — a terminal of the sender's own team (same
@@ -487,7 +503,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         // heartbeat keeps the sender's silence deadline alive meanwhile (RequestProgress).
         var caller = new InputCaller(client, request, senderPeer?.Id, forced, new OwnershipGuard.Subject(peer.Id, peer.Name));
         var outcome = await _processes.Input.WriteAsync(peer.Process,
-            InputPayload.Line(TypedLine(message, sanitized), submit), InputPolicy.TypedMessage(interrupt), caller, ct);
+            InputPayload.Line(TypedLine(message, sanitized), submit), policy ?? InputPolicy.TypedMessage(interrupt), caller, ct);
         return DeliveryOf(peer, "typed", outcome);
     }
 
@@ -518,6 +534,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             InputOutcome.Busy => new(peer.Address, peer.Id, false, mode, "busy", o.State, WaitedForDraftMs: waitedMs),
             InputOutcome.Held => new(peer.Address, peer.Id, false, mode, "held", o.State, o.HolderClientId),
             InputOutcome.UserHeld or "user-declined" or "user-no-answer" => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),
+            InputOutcome.NotAnAgent or InputOutcome.SecretPrompt => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),
             InputOutcome.TimedOut or InputOutcome.DraftPresent =>
                 new(peer.Address, peer.Id, false, mode, o.Reason, o.State, WaitedForDraftMs: waitedMs),
             _ => new(peer.Address, peer.Id, false, mode, "exited", WaitedForDraftMs: waitedMs),
@@ -556,7 +573,8 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// and a note in the sender terminal's mailbox when it was not typed.
     /// </summary>
     private async Task<Delivery> DeliverWhenReadyAsync(Peer peer, ProcessMailboxes.Message message, string sanitized,
-        ServerClient client, JsonRpcRequest request, Peer? senderPeer, bool submit, HashSet<string> forced, TimeSpan timeout)
+        ServerClient client, JsonRpcRequest request, Peer? senderPeer, bool submit, HashSet<string> forced, TimeSpan timeout,
+        Func<TimeSpan, InputPolicy>? policyFor = null)
     {
         var caller = new InputCaller(client, request, senderPeer?.Id, forced, new OwnershipGuard.Subject(peer.Id, peer.Name));
         // The reply: the outcome, or "queued" — whichever is decided first, once (RunWhenReadyAsync).
@@ -574,7 +592,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             _whenReadyTotal++;
             previous = _whenReadyTail.TryGetValue(peer.Id, out var tail) ? tail.Run : Task.CompletedTask;
             var run = Task.Run(() => RunWhenReadyAsync(previous, peer, message, sanitized, caller, senderPeer, submit, timeout,
-                q => reply.TrySetResult(Queued(q.State, q.AsksUser)), reply));
+                q => reply.TrySetResult(Queued(q.State, q.AsksUser)), reply, policyFor));
             if (!run.IsCompleted) _whenReadyTail[peer.Id] = (message.Id, run);
         }
         // Behind another message for the same terminal: queued already.
@@ -586,7 +604,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
 
     private async Task RunWhenReadyAsync(Task previous, Peer peer, ProcessMailboxes.Message message, string sanitized,
         InputCaller caller, Peer? senderPeer, bool submit, TimeSpan timeout, Action<WhenReadyQueued> queued,
-        TaskCompletionSource<Delivery> reply)
+        TaskCompletionSource<Delivery> reply, Func<TimeSpan, InputPolicy>? policyFor = null)
     {
         var input = _processes.Input;
         var start = input.Time.GetTimestamp();
@@ -599,7 +617,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             outcome = left <= TimeSpan.Zero
                 ? InputOutcome.Refused(InputOutcome.TimedOut)
                 : await input.WriteAsync(peer.Process, InputPayload.Line(TypedLine(message, sanitized), submit),
-                    InputPolicy.TypedMessageWhenReady(left), caller, CancellationToken.None, queued).ConfigureAwait(false);
+                    policyFor?.Invoke(left) ?? InputPolicy.TypedMessageWhenReady(left), caller, CancellationToken.None, queued).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -695,6 +713,8 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         "user-declined" => "the user declined",
         "user-no-answer" => "the user did not answer the Allow question in time",
         "no-terminal" => "it has no terminal to type into; send it to the mailbox",
+        InputOutcome.NotAnAgent => "it is not running an agent (a paired device types into a shell only with the Full terminal scope)",
+        InputOutcome.SecretPrompt => "it is asking for a password or secret, which is answered at the computer",
         "busy" => $"it is busy ({d.State}); add when_ready to have it typed when it is next at its prompt, or send it to the mailbox",
         _ => reason,
     };
@@ -722,6 +742,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// <summary>The line typed into a terminal: <c>[from %3 lead | m12 re m9] text</c>.</summary>
     internal static string TypedLine(ProcessMailboxes.Message m, string sanitized)
     {
+        if (m.From.AsUser) return sanitized;
         var who = m.From.PaneId ?? m.From.ProcessId ?? "beaglectl";
         var name = m.From.Name is { Length: > 0 } n && n != who ? " " + SanitizeTyped(n) : "";
         var re = m.ReplyTo is { Length: > 0 } r ? " re " + r : "";

@@ -101,6 +101,23 @@ public sealed partial class SessionStore
         }
     }
 
+    /// <summary>
+    /// Replaces an active device's scopes (Settings → Remote access, "Full terminal" on or off). False when it is
+    /// unknown or revoked, or <paramref name="scopes"/> is empty — an active device always has at least one.
+    /// </summary>
+    public bool SetWebDeviceScopes(string id, IReadOnlyList<string> scopes)
+    {
+        if (scopes.Count == 0) return false;
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "UPDATE web_devices SET scopes = @scopes WHERE id = @id AND revoked_at IS NULL";
+            cmd.Parameters.AddWithValue("@id", id);
+            cmd.Parameters.AddWithValue("@scopes", string.Join(',', scopes.Distinct(StringComparer.Ordinal)));
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
     /// <summary>Revokes an active device. False when it is unknown or already revoked.</summary>
     public bool RevokeWebDevice(string id, DateTime now, string reason = "revoked")
     {
