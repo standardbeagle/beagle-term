@@ -22,9 +22,12 @@
   const more = $derived(Math.max(0, webDeviceApprovals.pending.length - 1));
   /** The card's Full terminal box: off for every new card, so one device's choice never carries to the next. */
   let fullTerminal = $state(false);
+  /** The card's Approve box (consent cards from the phone, Face ID each time): off for every new card too. */
+  let approve = $state(false);
   $effect(() => {
     void current?.id;
     fullTerminal = false;
+    approve = false;
   });
 
   $effect(() => {
@@ -70,6 +73,10 @@
         <input type="checkbox" bind:checked={fullTerminal} data-testid="web-device-full-terminal" />
         <span><strong>Full terminal</strong> — also type into plain shells. Leave off unless you need it.</span>
       </label>
+      <label class="scope">
+        <input type="checkbox" bind:checked={approve} data-testid="web-device-approve" />
+        <span><strong>Approve</strong> — answer “allow another client” cards, with Face ID or a fingerprint on the device each time.</span>
+      </label>
       <p class="match">Only allow it if your device shows this code:</p>
       <p class="fingerprint" data-testid="web-device-fingerprint">{r.fingerprint}</p>
       <p class="note">
@@ -81,7 +88,7 @@
         <span class="spacer"></span>
         <button type="button" class="plain" bind:this={denyRef} onclick={() => webDeviceApprovals.answer(r.id, false)}
           data-testid="web-device-deny">Deny</button>
-        <button type="button" class="primary" onclick={() => webDeviceApprovals.answer(r.id, true, fullTerminal)}
+        <button type="button" class="primary" onclick={() => webDeviceApprovals.answer(r.id, true, fullTerminal, approve)}
           data-testid="web-device-allow">Allow</button>
       </div>
     </div>

@@ -18,9 +18,10 @@ internal interface IDeviceApprover
 
 /// <summary>
 /// The user's answer to a new device: the outcome word, and whether they also gave it the Full terminal scope
-/// (typing into plain shells) on the card. Off unless the user ticked it; meaningless unless allowed.
+/// (typing into plain shells) or the approve scope (consent cards with Face ID / a fingerprint) on the card. Each is
+/// off unless the user ticked it; meaningless unless allowed.
 /// </summary>
-internal readonly record struct DeviceApproval(string Outcome, bool FullTerminal = false)
+internal readonly record struct DeviceApproval(string Outcome, bool FullTerminal = false, bool Approve = false)
 {
     public static implicit operator DeviceApproval(string outcome) => new(outcome);
 }
@@ -143,12 +144,14 @@ internal sealed class Pairing
     {
         string outcome;
         var fullTerminal = false;
+        var approve = false;
         try
         {
             using var cts = new CancellationTokenSource(ApprovalWindow + TimeSpan.FromSeconds(10), _time);
             var approval = await _approver.AskAsync(label, fingerprint, cts.Token).ConfigureAwait(false);
             outcome = approval.Outcome;
             fullTerminal = approval.FullTerminal;
+            approve = approval.Approve;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -158,7 +161,8 @@ internal sealed class Pairing
 
         string state = outcome switch { "allowed" => "approved", "no-answer" => "expired", _ => "denied" };
         string? deviceId = null;
-        IReadOnlyList<string> scopes = fullTerminal && state == "approved" ? [.. DefaultScopes, DeviceGate.Terminal] : DefaultScopes;
+        IReadOnlyList<string> scopes = state != "approved" ? DefaultScopes
+            : [.. DefaultScopes, .. fullTerminal ? new[] { DeviceGate.Terminal } : [], .. approve ? new[] { DeviceGate.Approve } : []];
         if (state == "approved")
         {
             var now = _time.GetUtcNow().UtcDateTime;

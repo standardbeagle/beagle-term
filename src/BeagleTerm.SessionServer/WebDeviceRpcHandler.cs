@@ -10,11 +10,12 @@ namespace BeagleTerm.SessionServer;
 ///
 /// <list type="bullet">
 /// <item><c>webdevice.ask {label, fingerprint}</c> — a window (the web host declares itself a remote one) asks
-/// the user; the reply waits for the answer: <c>{outcome: "allowed" | "denied" | "no-answer", fullTerminal}</c>
-/// (<c>fullTerminal</c>: the user also ticked "Full terminal" — typing into plain shells — on the card). Silence for
+/// the user; the reply waits for the answer: <c>{outcome: "allowed" | "denied" | "no-answer", fullTerminal, approve}</c>
+/// (<c>fullTerminal</c>: the user also ticked "Full terminal" — typing into plain shells — on the card; <c>approve</c>:
+/// "Approve with Face ID" — consent cards, each answer verified on the phone with WebAuthn). Silence for
 /// <see cref="Timeout"/> is <c>no-answer</c>, which the web host treats as a deny.</item>
 /// <item><c>webdevice.pending {window: true}</c> — the open questions, for a local window that just attached.</item>
-/// <item><c>webdevice.answer {window: true, id, allow, fullTerminal?}</c> — the user's answer, from a local window only.</item>
+/// <item><c>webdevice.answer {window: true, id, allow, fullTerminal?, approve?}</c> — the user's answer, from a local window only.</item>
 /// <item><c>webdevice.changed {requests}</c> — sent to every local window whenever the open questions change.</item>
 /// </list>
 ///
@@ -41,7 +42,7 @@ internal sealed class WebDeviceRpcHandler : RpcHandlerBase
 
     private sealed record Question(string Id, string Label, string Fingerprint, DateTimeOffset ExpiresAt, string AskerId)
     {
-        public TaskCompletionSource<(bool Allow, bool FullTerminal)> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<(bool Allow, bool FullTerminal, bool Approve)> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     public WebDeviceRpcHandler(ConcurrentDictionary<string, ServerClient> clients, TimeProvider? time = null)
@@ -88,6 +89,7 @@ internal sealed class WebDeviceRpcHandler : RpcHandlerBase
         _pending[question.Id] = question;
         string outcome;
         var fullTerminal = false;
+        var approve = false;
         try
         {
             await AnnounceAsync();
@@ -97,19 +99,20 @@ internal sealed class WebDeviceRpcHandler : RpcHandlerBase
                 var answer = await question.Answer.Task.WaitAsync(Timeout, _time, ct).ConfigureAwait(false);
                 outcome = answer.Allow ? "allowed" : "denied";
                 fullTerminal = answer.Allow && answer.FullTerminal;
+                approve = answer.Allow && answer.Approve;
             }
             catch (TimeoutException)
             {
                 outcome = "no-answer";
             }
-            ServerLog.Log($"webdevice: {question.Id} {outcome}" + (fullTerminal ? " with full terminal" : ""));
+            ServerLog.Log($"webdevice: {question.Id} {outcome}" + (fullTerminal ? " with full terminal" : "") + (approve ? " with approve" : ""));
         }
         finally
         {
             _pending.TryRemove(question.Id, out _);
             await AnnounceAsync();
         }
-        await client.ReplyAsync(request, new { outcome, fullTerminal }, ct);
+        await client.ReplyAsync(request, new { outcome, fullTerminal, approve }, ct);
     }
 
     private async Task HandlePending(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -135,7 +138,8 @@ internal sealed class WebDeviceRpcHandler : RpcHandlerBase
         var id = request.GetStringParam("id");
         var allow = request.GetParam("allow") is { ValueKind: JsonValueKind.True };
         var fullTerminal = allow && request.GetParam("fullTerminal") is { ValueKind: JsonValueKind.True };
-        var answered = id is not null && _pending.TryGetValue(id, out var q) && q.Answer.TrySetResult((allow, fullTerminal));
+        var approve = allow && request.GetParam("approve") is { ValueKind: JsonValueKind.True };
+        var answered = id is not null && _pending.TryGetValue(id, out var q) && q.Answer.TrySetResult((allow, fullTerminal, approve));
         if (!request.IsNotification)
         {
             if (answered) await client.ReplyAsync(request, new { answered = true }, ct);
@@ -148,7 +152,7 @@ internal sealed class WebDeviceRpcHandler : RpcHandlerBase
     public void CleanupClient(string clientId)
     {
         foreach (var q in _pending.Values)
-            if (q.AskerId == clientId) q.Answer.TrySetResult((false, false));
+            if (q.AskerId == clientId) q.Answer.TrySetResult((false, false, false));
     }
 
     private object[] Snapshot() => _pending.Values.OrderBy(q => q.ExpiresAt)

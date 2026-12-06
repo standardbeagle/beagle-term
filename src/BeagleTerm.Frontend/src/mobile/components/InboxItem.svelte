@@ -5,6 +5,9 @@
    * daemon read off its screen, and opens the terminal view (`TerminalView.svelte`, W5) where the phone types. Nothing
    * here answers what a phone must never answer: a secret or credential prompt is the desktop's alone.
    *
+   * A consent card ("allow another client to type into this terminal?") is answered here only with Face ID / a
+   * fingerprint, each time (`store.answerConsent` → `approvals.ts`); a remote host's card says to answer it there.
+   *
    * What the user has picked or typed is this row's own state until it is sent; the store holds the rest.
    */
   import StateRing from '$lib/components/StateRing.svelte';
@@ -84,8 +87,12 @@
     return fromSurface || post.body || '';
   });
 
+  // --- a consent card ---------------------------------------------------------------------------
+  const consent = $derived(row.kind === 'consent' ? row.consent : null);
+  const consentPlace = $derived(consent ? store.place(consent.ownerProcessId) : undefined);
+
   // --- a terminal -------------------------------------------------------------------------------
-  const activity = $derived(row.kind === 'post' ? null : row.activity);
+  const activity = $derived(row.kind === 'post' || row.kind === 'consent' ? null : row.activity);
   const preview = $derived(activity ? store.preview(activity.processId) : undefined);
   const place = $derived(activity ? store.place(activity.processId) : undefined);
   /** What it said it is about (its title), else the name its desktop gives it, else its agent. */
@@ -117,7 +124,29 @@
 >
   {#if ring}<StateRing state={ring} announce={false} />{/if}
 
-  {#if post}
+  {#if consent}
+    <div class="meta">
+      <span class="who">BeagleTerm</span>
+      {#if consentPlace}<span class="sep">·</span><span class="where">{consentPlace.name ?? consentPlace.desktop}</span>{/if}
+      {#if consent.hostKey !== LOCAL_HOST}<span class="sep">·</span><span class="host" data-testid="mobile-row-host">{hostLabelOf(consent.hostKey)}</span>{/if}
+      <span class="when">{when}</span>
+    </div>
+    <h3 class="headline">{consent.title ?? 'Allow another client to use this terminal?'}</h3>
+    {#if consent.markdown}
+      <RichBody class="body" markdown={consent.markdown} maxDiagrams={0} />
+    {/if}
+    {#if consent.via || !store.canApprove}
+      <p class="note" data-testid="mobile-consent-elsewhere">Answer this one on {consent.via ? 'that computer' : 'your computer'}.</p>
+    {:else}
+      <div class="actions" role="group" aria-label="Answer with Face ID or fingerprint">
+        <button type="button" class="act" data-style="danger" disabled={busy}
+          onclick={() => void store.answerConsent(consent, true)} data-testid="mobile-consent-allow">Allow (Face ID)</button>
+        <button type="button" class="act" data-style="primary" disabled={busy}
+          onclick={() => void store.answerConsent(consent, false)} data-testid="mobile-consent-deny">Deny (Face ID)</button>
+      </div>
+      <p class="note">Each answer asks for Face ID or your fingerprint. Leaving it declines it.</p>
+    {/if}
+  {:else if post}
     <div class="meta">
       <span class="who">{postAsker(post)}</span>
       {#if post.projectName && post.projectName !== postAsker(post)}<span class="sep">·</span><span>{post.projectName}</span>{/if}

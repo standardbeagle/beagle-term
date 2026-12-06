@@ -336,7 +336,7 @@ describe('mobile inbox, several hosts (W3-contract.md §3.3)', () => {
     const herePost = rows['post:n-here'];
     expect(herePost.kind === 'post' && herePost.post.hostKey).toBe('local');
     const boxTerm = rows['term:p-box'];
-    expect(boxTerm.kind !== 'post' && [boxTerm.activity.hostKey, boxTerm.activity.via]).toEqual(['me@box:22', BOX]);
+    expect(boxTerm.kind !== 'post' && boxTerm.kind !== 'consent' && [boxTerm.activity.hostKey, boxTerm.activity.via]).toEqual(['me@box:22', BOX]);
     expect(store.remoteHosts.map((h) => h.state)).toEqual(['online']);
     store.stop();
   });
@@ -375,7 +375,7 @@ describe('mobile inbox, several hosts (W3-contract.md §3.3)', () => {
     t.emit('post:changed', { sessionId: BOX, post: askPost({ id: 'n-box-2', createdAt: new Date(NOW).toISOString(), updatedAt: new Date(NOW).toISOString() }) });
     const rows = Object.fromEntries(store.inbox.needs.map((r) => [r.key, r]));
     const term = rows['term:p-box-2'];
-    expect(term.kind !== 'post' && term.activity.hostKey).toBe('me@box:22');
+    expect(term.kind !== 'post' && term.kind !== 'consent' && term.activity.hostKey).toBe('me@box:22');
     const post = rows['post:n-box-2'];
     expect(post.kind === 'post' && post.post.hostKey).toBe('me@box:22');
 

@@ -281,6 +281,11 @@ internal sealed class WebHost : IAsyncDisposable
                 return await services.LocalBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig(), token).ConfigureAwait(false);
             });
             auth = new WebAuth(services.SessionStore, approver, hubTime, hub);
+            auth.Approvals.Relay = new DaemonConsentRelay(async token =>
+            {
+                await services.LocalBridgeManager.TryInitializeAsync(token).ConfigureAwait(false);
+                return await services.LocalBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig(), token).ConfigureAwait(false);
+            });
             try { push = WebPushService.ForThisInstance(services.SessionStore, hubTime); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
             {

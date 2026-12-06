@@ -20,6 +20,11 @@ namespace BeagleTerm.SessionServer;
 /// a CLI run is one connection and asks once; an MCP server asks once per terminal until it or the
 /// window disconnects, or the window hands the terminal on. A consent is never transferable.
 /// </para>
+/// <para>
+/// Every outcome is recorded with WHO answered (<see cref="Recent"/>, and the daemon log): the local window, a paired
+/// device by id whose user verified with WebAuthn (the web host's relay, <c>surface.action {approvedBy}</c>), a
+/// dismissal, or nobody. Bounded at <see cref="MaxRecent"/>.
+/// </para>
 /// </summary>
 internal sealed class UserConsent
 {
@@ -28,14 +33,28 @@ internal sealed class UserConsent
     internal const string AllowAction = "allow";
     internal const string DenyAction = "deny";
     internal const int MaxPending = 16;
+    /// <summary>Answers remembered for the record (<see cref="Recent"/>).</summary>
+    internal const int MaxRecent = 64;
     internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
 
     internal enum Outcome { Allowed, Declined, NoAnswer }
 
+    /// <summary>One answered (or unanswered) question, for the record. <paramref name="By"/> says who answered.</summary>
+    internal sealed record Answer(DateTime At, string Id, string ProcessId, string Verb, Outcome Outcome, string By);
+
+    /// <summary>An open question: its answer, and who gave it.</summary>
+    private sealed class Pending
+    {
+        public TaskCompletionSource<bool> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        /// <summary>Who answered; claimed once (compare-and-set), so the record names the answer that won.</summary>
+        public string? By;
+    }
+
     private readonly record struct Grant(string CallerClientId, string ProcessId, string HolderClientId);
 
     private readonly SurfaceStore _store;
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> _pending = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Pending> _pending = new(StringComparer.Ordinal);
+    private readonly Queue<Answer> _recent = new();
     private readonly ConcurrentDictionary<Grant, byte> _grants = new();
     private long _seq;
 
@@ -74,9 +93,9 @@ internal sealed class UserConsent
             "markdown", "Allow another client to " + verb + " this terminal?", "panel", data, actions, "fresh",
             _store.NextSeq(), DateTime.UtcNow, markdown.Length + 256);
 
-        var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new Pending();
         var key = SurfaceStore.KeyOf(processId, id);
-        _pending[key] = answer;
+        _pending[key] = pending;
         try
         {
             if (_store.Put(record, byUser: true) != SurfaceStore.PutResult.Ok)
@@ -86,13 +105,16 @@ internal sealed class UserConsent
             }
             ServerLog.Log($"consent: asked {id} for {processId} verb={verb} caller={Short(callerClientId)}");
             bool allowed;
-            try { allowed = await answer.Task.WaitAsync(Timeout, ct).ConfigureAwait(false); }
+            try { allowed = await pending.Answer.Task.WaitAsync(Timeout, ct).ConfigureAwait(false); }
             catch (TimeoutException)
             {
                 ServerLog.Log($"consent: {id} for {processId} unanswered after {Timeout.TotalSeconds:0}s");
+                Record(id, processId, verb, Outcome.NoAnswer, "nobody");
                 return Outcome.NoAnswer;
             }
-            ServerLog.Log($"consent: {id} for {processId} {(allowed ? "allowed" : "declined")}");
+            var by = Volatile.Read(ref pending.By) ?? "window";
+            ServerLog.Log($"consent: {id} for {processId} {(allowed ? "allowed" : "declined")} by {by}");
+            Record(id, processId, verb, allowed ? Outcome.Allowed : Outcome.Declined, by);
             if (!allowed) return Outcome.Declined;
             _grants[grant] = 0;
             return Outcome.Allowed;
@@ -104,16 +126,39 @@ internal sealed class UserConsent
         }
     }
 
-    /// <summary>A window answered (<c>surface.action</c>) or dismissed one. False when it is not an open question.</summary>
-    public bool TryAnswer(string ownerProcessId, string id, bool allow) =>
-        _pending.TryGetValue(SurfaceStore.KeyOf(ownerProcessId, id), out var tcs) && tcs.TrySetResult(allow);
+    /// <summary>
+    /// A window answered (<c>surface.action</c>) or dismissed one; <paramref name="by"/> is who, for the record (null:
+    /// the window). False when it is not an open question, or it was answered already.
+    /// </summary>
+    public bool TryAnswer(string ownerProcessId, string id, bool allow, string? by = null)
+    {
+        if (!_pending.TryGetValue(SurfaceStore.KeyOf(ownerProcessId, id), out var pending)) return false;
+        if (Interlocked.CompareExchange(ref pending.By, by ?? "window", null) is not null) return false;
+        return pending.Answer.TrySetResult(allow);
+    }
+
+    /// <summary>The last <see cref="MaxRecent"/> outcomes, oldest first: who answered which question, how.</summary>
+    internal IReadOnlyList<Answer> Recent
+    {
+        get { lock (_recent) return _recent.ToArray(); }
+    }
+
+    private void Record(string id, string processId, string verb, Outcome outcome, string by)
+    {
+        lock (_recent)
+        {
+            _recent.Enqueue(new Answer(DateTime.UtcNow, id, processId, verb, outcome, by));
+            while (_recent.Count > MaxRecent) _recent.Dequeue();
+        }
+    }
 
     /// <summary>The terminal a question is about has gone: its open questions are declined, not left to time out.</summary>
     public void ForgetProcess(string processId)
     {
         var prefix = SurfaceStore.KeyOf(processId, "");
-        foreach (var (key, tcs) in _pending)
-            if (key.StartsWith(prefix, StringComparison.Ordinal)) tcs.TrySetResult(false);
+        foreach (var (key, pending) in _pending)
+            if (key.StartsWith(prefix, StringComparison.Ordinal))
+                if (Interlocked.CompareExchange(ref pending.By, "terminal gone", null) is null) pending.Answer.TrySetResult(false);
         foreach (var g in _grants.Keys)
             if (g.ProcessId == processId) _grants.TryRemove(g, out _);
     }

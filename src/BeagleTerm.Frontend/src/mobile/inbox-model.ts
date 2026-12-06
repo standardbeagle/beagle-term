@@ -73,10 +73,53 @@ export interface InboxHost {
 
 export type InboxSection = 'needs' | 'done' | 'working' | 'idle';
 
+/** The session server's consent questions (`UserConsent`): `beagle-consent-<n>` surfaces it posts on a held terminal. */
+export const CONSENT_PREFIX = 'beagle-consent-';
+
+/**
+ * A consent card (DESIGN.md "Approvals"): the session server asks whether another client may act on a terminal the
+ * window holds. From the phone it is answered only with Face ID / a fingerprint (`approvals.ts`), and only on this
+ * computer; a remote host's card says to answer it there.
+ */
+export interface ConsentCard {
+  id: string;
+  ownerProcessId: string;
+  title: string | null;
+  /** Who asks and for what, as the session server wrote it. */
+  markdown: string | null;
+  hostKey: string;
+  /** The route id of the host it is on; null for this computer. */
+  via: string | null;
+  /** When this page first saw it (epoch ms). */
+  since: number;
+}
+
+/** A `surface:changed` / `surface:list` surface, when it is an open consent question; else null. */
+export function parseConsent(raw: unknown, now: number, host: RowHost = THIS_COMPUTER, prev?: ConsentCard): ConsentCard | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const s = raw as Record<string, unknown>;
+  if (typeof s.id !== 'string' || !s.id.startsWith(CONSENT_PREFIX) || !/^\d+$/.test(s.id.slice(CONSENT_PREFIX.length))) return null;
+  if (s.carrier !== 'daemon' || typeof s.ownerProcessId !== 'string' || !s.ownerProcessId || s.state === 'closed') return null;
+  const data = s.data && typeof s.data === 'object' ? (s.data as Record<string, unknown>) : {};
+  return {
+    id: s.id,
+    ownerProcessId: s.ownerProcessId,
+    title: typeof s.title === 'string' && s.title ? s.title : null,
+    markdown: typeof data.markdown === 'string' && data.markdown ? data.markdown : null,
+    hostKey: host.key,
+    via: host.via,
+    since: prev?.since ?? now
+  };
+}
+
+/** The key a consent card is held under (one per terminal and id: two daemons may both have `beagle-consent-1`). */
+export const consentKey = (c: { ownerProcessId: string; id: string }): string => `consent:${c.ownerProcessId}/${c.id}`;
+
 export type InboxRow =
   | { kind: 'post'; key: string; section: InboxSection; at: number; post: Post }
   | { kind: 'terminal'; key: string; section: InboxSection; at: number; activity: TerminalActivity; stalled: boolean }
-  | { kind: 'outcome'; key: string; section: InboxSection; at: number; activity: TerminalActivity };
+  | { kind: 'outcome'; key: string; section: InboxSection; at: number; activity: TerminalActivity }
+  | { kind: 'consent'; key: string; section: 'needs'; at: number; consent: ConsentCard };
 
 export interface MobileInbox {
   needs: InboxRow[];
@@ -92,6 +135,8 @@ export interface InboxInput {
   activity: readonly TerminalActivity[];
   hosts: readonly InboxHost[];
   now: number;
+  /** Open consent questions (always Needs you). */
+  consents?: readonly ConsentCard[];
 }
 
 /** How far back Done reaches: a phone glance is "what finished today", not the archive. */
@@ -131,6 +176,10 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
 
   // Processes that have a question listed for them already.
   const asking = new Set<string>();
+  for (const c of input.consents ?? []) {
+    needs.push({ kind: 'consent', key: consentKey(c), section: 'needs', at: c.since, consent: c });
+    asking.add(c.ownerProcessId);
+  }
   for (const p of input.posts) {
     if (postNeedsYou(p)) {
       needs.push({ kind: 'post', key: `post:${p.id}`, section: 'needs', at: postAt(p, 'needs'), post: p });
@@ -248,7 +297,7 @@ export function rowKeyForRef(ref: string | null, inbox: MobileInbox): string | n
   if (rows.some((r) => r.key === ref)) return ref;
   if (ref.startsWith('term:')) {
     const pid = ref.slice('term:'.length);
-    const post = rows.find((r) => r.kind === 'post' && r.post.from.processId === pid);
+    const post = rows.find((r) => (r.kind === 'post' && r.post.from.processId === pid) || (r.kind === 'consent' && r.consent.ownerProcessId === pid));
     if (post) return post.key;
   }
   return null;

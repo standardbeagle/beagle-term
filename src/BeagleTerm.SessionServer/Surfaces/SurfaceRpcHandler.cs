@@ -689,7 +689,8 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         if (ownerId is null) return;
         if (IsCleanId(id) && Store.Get(ownerId, id!) is { } record && UserConsent.IsConsent(record))
         {
-            if (!byUser || (!TryAnswerDaemonQuestion(ownerId, id!, null) && !Consent.TryAnswer(ownerId, id!, allow: false)))
+            if (!byUser || (!TryAnswerDaemonQuestion(ownerId, id!, null)
+                            && !Consent.TryAnswer(ownerId, id!, allow: false, by: DismissedBy(client))))
             { await NoSurfaceAsync(client, request, ct); return; }
             await client.ReplyAsync(request, new { closed = true, id, ownerProcessId = ownerId }, ct);
             return;
@@ -735,7 +736,9 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     private async Task HandleAction(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         // What the USER did: a terminal pressing its own (or another's) buttons would be an agent
-        // answering for the user, which is exactly what a consent question must not allow.
+        // answering for the user, which is exactly what a consent question must not allow. A window may say so on the
+        // action itself (the web host's consent relay), as on surface.list; a terminal's connection never can.
+        client.TryDeclareWindow(request);
         if (!client.IsWindow) { await WindowOnlyAsync(client, request, ct); return; }
         var ownerId = request.GetStringParam("ownerProcessId");
         var id = request.GetStringParam("id");
@@ -752,6 +755,27 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         }
         if (UserConsent.IsConsent(surface))
         {
+            // A remote window (the user's phone, relayed by the web host) answers ONLY a UserConsent question, and only
+            // with the web host's word that the device's user verified for THIS answer (a WebAuthn assertion bound to
+            // the question and the decision): approvedBy names the device, and the answer is recorded with it. The
+            // session server's other questions (overuse, auto-continue) are answered at the computer.
+            if (!client.IsLocalWindow)
+            {
+                if (VerifiedDevice(request) is not { } device || !id!.StartsWith(UserConsent.IdPrefix, StringComparison.Ordinal)
+                    || IsDaemonQuestionId(id) || actionId is not (UserConsent.AllowAction or UserConsent.DenyAction))
+                {
+                    await RefuseAsync(client, request, new("Answer this on the computer, or verify on the phone",
+                        new { reason = "verification-required" }), ct);
+                    return;
+                }
+                if (!Consent.TryAnswer(ownerId, id, actionId == UserConsent.AllowAction, by: $"device {device} (webauthn)"))
+                {
+                    await RefuseAsync(client, request, new("No such action", new { reason = "no-action" }), ct);
+                    return;
+                }
+                await client.ReplyAsync(request, new { delivered = true }, ct);
+                return;
+            }
             if (!TryAnswerDaemonQuestion(ownerId, id!, actionId)
                 && (actionId is not (UserConsent.AllowAction or UserConsent.DenyAction)
                     || !Consent.TryAnswer(ownerId, id!, actionId == UserConsent.AllowAction)))
@@ -794,6 +818,24 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         var archiveId = answered?.Id;
         await client.ReplyAsync(request, new { delivered = true, archiveId }, ct);
     }
+
+    /// <summary>
+    /// The paired device a remote window's consent answer names as verified (<c>approvedBy: {deviceId, method:
+    /// "webauthn"}</c>, which the web host adds only after checking a fresh assertion), or null.
+    /// </summary>
+    private static string? VerifiedDevice(JsonRpcRequest request)
+    {
+        if (request.GetParam("approvedBy") is not { ValueKind: JsonValueKind.Object } by) return null;
+        var method = by.TryGetProperty("method", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
+        var device = by.TryGetProperty("deviceId", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
+        return method == "webauthn" && device is { Length: > 2 and <= 64 } && device.StartsWith("d_", StringComparison.Ordinal)
+               && device.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')
+            ? device : null;
+    }
+
+    /// <summary>Who a dismissal of a consent question was, for the record.</summary>
+    private static string DismissedBy(ServerClient client) =>
+        client.WindowOrigin == WindowOrigin.Remote ? "remote window (dismissed)" : "window (dismissed)";
 
     private async Task HandleWaitEvent(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {

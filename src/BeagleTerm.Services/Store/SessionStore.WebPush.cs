@@ -147,13 +147,17 @@ public sealed partial class SessionStore
         }
     }
 
-    /// <summary>A subscription whose device is revoked or gone is deleted (revoke and the expiry sweep call this).</summary>
+    /// <summary>
+    /// A subscription (and a WebAuthn credential) whose device is revoked or gone is deleted (revoke and the expiry
+    /// sweep call this): a revoked device is never pushed to, and its authenticator approves nothing.
+    /// </summary>
     private void DeletePushSubscriptionsOfInactive(SqliteTransaction transaction)
     {
         using var cmd = _connection.CreateCommand();
         cmd.Transaction = transaction;
         cmd.CommandText = """
-            DELETE FROM web_push_subscriptions WHERE device_id NOT IN (SELECT id FROM web_devices WHERE revoked_at IS NULL)
+            DELETE FROM web_push_subscriptions WHERE device_id NOT IN (SELECT id FROM web_devices WHERE revoked_at IS NULL);
+            DELETE FROM web_device_credentials WHERE device_id NOT IN (SELECT id FROM web_devices WHERE revoked_at IS NULL);
             """;
         cmd.ExecuteNonQuery();
     }
