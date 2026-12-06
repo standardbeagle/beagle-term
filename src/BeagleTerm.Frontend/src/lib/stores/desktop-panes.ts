@@ -128,8 +128,19 @@ export function createDesktopPanes(deps: DesktopPanesDeps) {
     const fg = d.foregroundProcessId;
     let target = targetId && d.processes.some((p) => p.id === targetId) ? targetId : fg;
     if (!target || target === processId) return false;
-    if (current && !hasPane(current, target)) target = fg && hasPane(current, fg) ? fg : leaves(current.root).at(-1)!;
-    setLayout(desktopId, splitPane(current, target, processId, opts));
+    let base = current;
+    if (base && !hasPane(base, target)) {
+      if (target === fg && count + 2 <= MAX_PANES) {
+        // The target is on screen ALONE — not one of the layout's panes (a terminal just out of the
+        // dock, a tab in front). Splitting the layout's last pane instead put the new pane where
+        // nothing showed it (visibleLayout needs the foreground among the panes). The target joins
+        // the layout, and the new pane goes beside it.
+        base = splitPane(base, leaves(base.root).at(-1)!, target, { dir: 'h' });
+      } else {
+        target = fg && hasPane(base, fg) ? fg : leaves(base.root).at(-1)!;
+      }
+    }
+    setLayout(desktopId, splitPane(base, target, processId, opts));
     return true;
   }
 

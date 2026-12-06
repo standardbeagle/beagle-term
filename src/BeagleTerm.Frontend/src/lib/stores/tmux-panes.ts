@@ -125,6 +125,12 @@ export interface TmuxPanesDeps {
     | 'neighborOf' | 'layoutOf' | 'setLayout'>;
   /** A tab for a desktop the host made (`id`), on that host; active only when `activate`. */
   createDesktop(name: string, host: string | undefined, opts: { id: string; activate: boolean }): string;
+  /** Whether a desktop process is in the dock drawer (dock.svelte.ts) — out of the pane tree. */
+  isDocked(desktopId: string, processId: string): boolean;
+  /** Out of the drawer, its place left to the caller (dockStore.undock, `besideFront: false`). */
+  undock(desktopId: string, processId: string): void;
+  /** Into the drawer (a respawned pane keeps its predecessor's place there). */
+  dock(desktopId: string, processId: string): void;
   /** Moves a desktop process to another desktop, its terminal kept running (break-pane, join-pane). */
   moveProcess(processId: string, toDesktopId: string): boolean;
   /** Whether the window has the OS focus — a new window takes the tab only then. */
@@ -235,6 +241,13 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
     const sessionManagerId = pane.sessionManagerId ?? place.owner?.sessionManagerId;
     if (!sessionManagerId) return false;
 
+    // A docked terminal is outside the pane tree (desktop-panes layoutOf prunes it), so a pane split
+    // off it used to be laid in beside whatever else was a pane — or, with no layout, become a tab
+    // no one could see — while the user looked at the docked terminal alone. A split is a layout of
+    // the two, as the user's own Split of a docked process does (desktop.svelte tileProcess): it
+    // comes out of the drawer, the same act as the dock card's Restore, recorded on its desktop.
+    if (place.owner && deps.isDocked(place.desktopId, place.owner.id)) deps.undock(place.desktopId, place.owner.id);
+
     const tile = tileFor(pane, place.owner, sessionManagerId);
     showTile(place.desktopId, tile, pane);
     // Laid in beside the pane it split; past the cap it stays a tab.
@@ -263,6 +276,8 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
     showTile(desktopId, tile, pane);
     // The new process takes the old one's place in the layout before the old one leaves it.
     deps.panes.replaceProcess(desktopId, old.process.id, tile.id);
+    // A docked placeholder's replacement takes its place in the drawer too, not a tab of its own.
+    if (deps.isDocked(desktopId, old.process.id)) deps.dock(desktopId, tile.id);
     // Never kills (removeProcess): the daemon ends the replaced process itself.
     ctx.removeProcess(desktopId, old.process.id);
     if (foreground === old.process.id) ctx.setForeground(desktopId, tile.id);

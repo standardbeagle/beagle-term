@@ -22,15 +22,18 @@ function desktop(id: string, processes: DesktopProcess[], extra: Partial<Desktop
   return { id, name: id, processes, foregroundProcessId: processes[0]?.id ?? null, ...extra } as Desktop;
 }
 
-function setup(initial: Desktop[], opts: { active?: string; detached?: string[]; focused?: boolean } = {}) {
+function setup(initial: Desktop[], opts: { active?: string; detached?: string[]; focused?: boolean; docked?: string[] } = {}) {
   let desktops = initial;
+  // The dock drawer (dock.svelte.ts): processes in it are pruned from the pane tree.
+  const docked = new Set(opts.docked ?? []);
   const update = (id: string, fn: (d: Desktop) => Desktop) => { desktops = desktops.map((d) => (d.id === id ? fn(d) : d)); };
   const handlers = new Map<string, (p: unknown) => void>();
   let n = 0;
   const sent: Array<[string, Record<string, unknown>]> = [];
   // The real layout store over these desktops: what the user would see is what is asserted.
   const layouts = createDesktopPanes({
-    getDesktops: () => desktops, updateDesktop: (id, fn) => update(id, fn), send: (t, p) => { sent.push([t, p]); }, storage: null
+    getDesktops: () => desktops, updateDesktop: (id, fn) => update(id, fn), send: (t, p) => { sent.push([t, p]); }, storage: null,
+    isDocked: (_d, id) => docked.has(id)
   });
   const ctx = {
     getDesktops: () => desktops,
@@ -75,6 +78,9 @@ function setup(initial: Desktop[], opts: { active?: string; detached?: string[];
       update(to, (d) => ({ ...d, processes: [...d.processes, process], foregroundProcessId: d.foregroundProcessId ?? processId }));
       return true;
     }),
+    isDocked: vi.fn((_d: string, id: string) => docked.has(id)),
+    undock: vi.fn((_d: string, id: string) => { docked.delete(id); }),
+    dock: vi.fn((_d: string, id: string) => { docked.add(id); }),
     windowFocused: vi.fn(() => opts.focused ?? true),
     lightDesktop: vi.fn(),
     renameProcess: vi.fn((desktopId: string, processId: string, name: string) =>
@@ -90,7 +96,7 @@ function setup(initial: Desktop[], opts: { active?: string; detached?: string[];
   const panes = createTmuxPanes(deps);
   const find = (id: string) => desktops.find((d) => d.id === id)!;
   const layout = (id: string) => layouts.layoutOf(find(id));
-  return { panes, deps, ctx, handlers, sent, layouts, layout, desktops: () => desktops, find };
+  return { panes, deps, ctx, handlers, sent, layouts, layout, desktops: () => desktops, find, docked };
 }
 
 const pane = (processId: string, extra: Record<string, unknown> = {}) => ({
@@ -100,6 +106,57 @@ const pane = (processId: string, extra: Record<string, unknown> = {}) => ({
 describe('tmux panes: paneOpened', () => {
   const leader = () => proc('lead', {
     type: 'pty', daemonProcessId: 'd-lead', sessionKey: 'ps-1', source: { kind: 'wsl', uri: 'wsl://Ubuntu' } as DesktopProcess['source']
+  });
+
+  describe('from a docked terminal', () => {
+    it('brings it out of the drawer and lays the new pane beside it, on screen while it is in front', () => {
+      // The docked claude is in front (the user clicked its dock card); a PowerShell tab is the other process.
+      const { panes, deps, find, layouts, docked } = setup(
+        [desktop('d1', [proc('ps'), leader()], { foregroundProcessId: 'lead' })], { docked: ['lead'] });
+      expect(layouts.visibleLayout('d1')).toBeNull();
+
+      expect(panes.opened({ pane: pane('d-agy', { command: 'agy' }), sourceProcessId: 'd-lead', split: { dir: 'h' } })).toBe(true);
+
+      expect(deps.undock).toHaveBeenCalledWith('d1', 'lead');
+      expect(docked.has('lead')).toBe(false);
+      // The split is the docked terminal and its new pane — what the user is looking at — never the
+      // PowerShell tab beside a pane they cannot see.
+      expect(describeLayout(layouts.visibleLayout('d1')!.root)).toBe('{lead,tile-1}');
+      expect(find('d1').foregroundProcessId).toBe('lead');
+    });
+
+    it('with a layout already on the desktop, the new pane goes beside the docked terminal, not into that layout\'s last pane', () => {
+      const { panes, find, layouts } = setup(
+        [desktop('d1', [proc('a'), proc('b'), leader()], { foregroundProcessId: 'lead' })], { docked: ['lead'] });
+      layouts.addPane('d1', 'b', 'a', { dir: 'h' });
+      expect(describeLayout(layouts.layoutOf(find('d1'))!.root)).toBe('{a,b}');
+
+      panes.opened({ pane: pane('d-agy'), sourceProcessId: 'd-lead', split: { dir: 'h' } });
+
+      const visible = layouts.visibleLayout('d1');
+      expect(visible).not.toBeNull();
+      expect(leaves(visible!.root)).toEqual(expect.arrayContaining(['lead', 'tile-1']));
+      const lead = rects(visible).find((r) => r.id === 'lead')!;
+      const mate = rects(visible).find((r) => r.id === 'tile-1')!;
+      // Side by side (-h), sharing the docked terminal's old row.
+      expect(mate.x).toBeCloseTo(lead.x + lead.w, 9);
+      expect(mate.y).toBeCloseTo(lead.y, 9);
+    });
+
+    it('a docked placeholder that respawn-pane replaces keeps its place in the drawer', () => {
+      const mate = proc('mate', { type: 'pty', daemonProcessId: 'd-cat' });
+      const { panes, deps, find, docked } = setup([desktop('d1', [leader(), mate])], { docked: ['mate'] });
+      expect(panes.respawned({ pane: pane('d-agent'), replacesProcessId: 'd-cat' })).toBe(true);
+      const tile = find('d1').processes.find((p) => p.daemonProcessId === 'd-agent')!;
+      expect(deps.dock).toHaveBeenCalledWith('d1', tile.id);
+      expect(docked.has(tile.id)).toBe(true);
+    });
+
+    it('a terminal that is not docked is left where it is', () => {
+      const { panes, deps } = setup([desktop('d1', [leader()])]);
+      panes.opened({ pane: pane('d-mate'), sourceProcessId: 'd-lead' });
+      expect(deps.undock).not.toHaveBeenCalled();
+    });
   });
 
   it('adds a tile bound to the running process on the leader\'s desktop, focus staying on the leader', () => {

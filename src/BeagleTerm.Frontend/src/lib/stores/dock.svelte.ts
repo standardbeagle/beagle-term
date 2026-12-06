@@ -239,7 +239,12 @@ function createDockStore() {
     }
   }
 
-  function undock(desktopId: string, processId: string): void {
+  /**
+   * Out of the drawer. By default (the user's Restore) it is put back as a pane beside what is in
+   * front; `besideFront: false` leaves its place to the caller — a tmux split lays it out beside
+   * its own new pane instead (tmux-panes.ts), wherever the user happens to be looking.
+   */
+  function undock(desktopId: string, processId: string, opts: { besideFront?: boolean } = {}): void {
     const current = dockedFor(desktopId);
     if (!current.includes(processId)) return;
     const remaining = current.filter((id) => id !== processId);
@@ -248,7 +253,8 @@ function createDockStore() {
     else next.delete(desktopId);
     setDocked(next);
     sendLayoutCommand('desktop:setPlacement', { processId, placement: 'pane' });
-    notifyPlacement(desktopId, processId, 'pane', 'local');
+    // 'applied' is the origin that never adds a pane (desktop.svelte.ts onPlacement).
+    notifyPlacement(desktopId, processId, 'pane', opts.besideFront === false ? 'applied' : 'local');
   }
 
   /**
