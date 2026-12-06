@@ -65,6 +65,7 @@
     <_FrontendInput Include="..\BeagleTerm.Frontend\package.json" />
     <_FrontendInput Include="..\BeagleTerm.Frontend\pnpm-lock.yaml" />
     <_FrontendInput Include="..\BeagleTerm.Frontend\index.html" />
+    <_FrontendInput Include="..\BeagleTerm.Frontend\mobile.html" />
     <_FrontendInput Include="..\BeagleTerm.Frontend\vite.config.*" />
     <_FrontendInput Include="..\BeagleTerm.Frontend\svelte.config.*" />
     <_FrontendInput Include="..\BeagleTerm.Frontend\tsconfig*.json" />
@@ -90,7 +91,7 @@
   <Target Name="BuildFrontend" BeforeTargets="Build"
           Condition="Exists('..\BeagleTerm.Frontend\package.json') AND '$(SkipFrontend)' != 'true'"
           Inputs="@(_FrontendInput)"
-          Outputs="$(IntermediateOutputPath)frontend.build.stamp;wwwroot\index.html">
+          Outputs="$(IntermediateOutputPath)frontend.build.stamp;wwwroot\index.html;wwwroot\mobile.html">
     <!-- Frozen: a build installs what the lockfile says and never rewrites it. A plain
          `pnpm install` re-resolved whenever package.json and the lockfile disagreed (or pnpm
          itself changed), so lockfile churn rode along in unrelated feature diffs. A

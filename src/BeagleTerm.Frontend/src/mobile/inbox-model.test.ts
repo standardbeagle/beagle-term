@@ -1,0 +1,208 @@
+import { describe, it, expect } from 'vitest';
+import { parsePost, type Post } from '$lib/stores/post-model';
+import {
+  buildMobileInbox,
+  parseActivity,
+  postIsDone,
+  postNeedsYou,
+  terminalName,
+  ago,
+  DONE_LIMIT,
+  DONE_WINDOW_MS,
+  type TerminalActivity
+} from './inbox-model';
+
+const NOW = Date.parse('2026-12-06T12:00:00Z');
+const iso = (msAgo: number) => new Date(NOW - msAgo).toISOString();
+
+function post(over: Record<string, unknown> = {}): Post {
+  const p = parsePost(
+    {
+      id: 'n-1',
+      projectKey: 'repo:demo',
+      projectName: 'demo',
+      kind: 'update',
+      createdAt: iso(60_000),
+      updatedAt: iso(60_000),
+      state: 'open',
+      from: { processId: 'p-claude', name: 'claude', agent: 'claude' },
+      ...over
+    },
+    'local',
+    'sm-1'
+  );
+  if (!p) throw new Error('bad fixture');
+  return p;
+}
+
+/** A surface the agent waits on (`surface_ask`), as a post. */
+const asked = (over: Record<string, unknown> = {}) =>
+  post({
+    title: 'Ship the migration?',
+    answerable: true,
+    surface: {
+      id: 'rv-1',
+      kind: 'markdown',
+      data: { markdown: 'Ship it?' },
+      actions: [
+        { id: 'approve', label: 'Approve', style: 'primary', effect: { type: 'event' } },
+        { id: 'reject', label: 'Reject', effect: { type: 'event' } }
+      ]
+    },
+    ...over
+  });
+
+function act(over: Partial<TerminalActivity> = {}): TerminalActivity {
+  return {
+    processId: 'p-1',
+    sessionManagerId: 'sm-1',
+    state: 'idle',
+    background: false,
+    evidence: null,
+    title: null,
+    agent: null,
+    lastOutputAt: null,
+    outcome: null,
+    since: NOW - 30_000,
+    ...over
+  };
+}
+
+const build = (posts: Post[] = [], activity: TerminalActivity[] = []) =>
+  buildMobileInbox({ posts, activity, hosts: [], now: NOW });
+
+describe('buildMobileInbox', () => {
+  it('lists a question an agent waits on under Needs you, then under Done once answered', () => {
+    expect(build([asked()]).needs.map((r) => r.key)).toEqual(['post:n-1']);
+
+    const answered = asked({
+      state: 'answered',
+      answerable: false,
+      updatedAt: iso(5_000),
+      answer: { actionId: 'approve', label: 'Approve', via: 'event', at: iso(5_000) }
+    });
+    const inbox = build([answered]);
+    expect(inbox.needs).toEqual([]);
+    expect(inbox.done.map((r) => [r.key, r.at])).toEqual([['post:n-1', NOW - 5_000]]);
+  });
+
+  it('lists a question once: the asking terminal’s own needs-input is the same fact', () => {
+    const inbox = build([asked()], [act({ processId: 'p-claude', state: 'needs-input', evidence: 'waiting on a surface' })]);
+    expect(inbox.needs.map((r) => r.key)).toEqual(['post:n-1']);
+  });
+
+  it('lists a terminal waiting at a prompt that nobody posted about', () => {
+    const inbox = build([], [act({ processId: 'p-2', state: 'needs-input', evidence: 'Continue? [Y/n]' })]);
+    expect(inbox.needs).toHaveLength(1);
+    expect(inbox.needs[0]).toMatchObject({ kind: 'terminal', key: 'term:p-2', section: 'needs' });
+  });
+
+  it('puts a finished turn under Done and a turn that ended on a question under Needs you', () => {
+    const finished = act({ processId: 'p-a', agent: 'claude', outcome: { at: NOW - 1_000, said: 'All tests pass.', kind: 'finished' } });
+    const question = act({ processId: 'p-b', agent: 'claude', outcome: { at: NOW - 2_000, said: 'Commit it?', kind: 'asked' } });
+    const inbox = build([], [finished, question]);
+    expect(inbox.done.map((r) => [r.kind, r.key])).toEqual([['outcome', 'term:p-a']]);
+    expect(inbox.needs.map((r) => [r.kind, r.key])).toEqual([['outcome', 'term:p-b']]);
+    // The idle agent behind each outcome is not a third and fourth row.
+    expect(inbox.idle).toEqual([]);
+  });
+
+  it('lists working terminals, marking one silent past the stall bound (but never background work)', () => {
+    const live = act({ processId: 'p-live', state: 'working', lastOutputAt: NOW - 1_000 });
+    const quiet = act({ processId: 'p-quiet', state: 'working', lastOutputAt: NOW - 60_000 });
+    const bg = act({ processId: 'p-bg', state: 'working', background: true, lastOutputAt: NOW - 600_000 });
+    const rows = build([], [live, quiet, bg]).working;
+    const stalled = Object.fromEntries(rows.map((r) => [r.key, r.kind === 'terminal' && r.stalled]));
+    expect(stalled).toEqual({ 'term:p-live': false, 'term:p-quiet': true, 'term:p-bg': false });
+  });
+
+  it('lists an idle agent but not an idle shell', () => {
+    const inbox = build([], [act({ processId: 'p-agent', agent: 'codex' }), act({ processId: 'p-shell' })]);
+    expect(inbox.idle.map((r) => r.key)).toEqual(['term:p-agent']);
+  });
+
+  it('orders Needs you longest-waiting first and Done newest first, and bounds Done', () => {
+    const older = asked({ id: 'n-old', createdAt: iso(600_000), from: { processId: 'a' } });
+    const newer = asked({ id: 'n-new', createdAt: iso(10_000), from: { processId: 'b' } });
+    expect(build([newer, older]).needs.map((r) => r.key)).toEqual(['post:n-old', 'post:n-new']);
+
+    const many = Array.from({ length: DONE_LIMIT + 5 }, (_, i) =>
+      post({ id: `n-${i}`, state: 'answered', question: { options: [] }, answer: { at: iso(i * 1000), via: 'event' } })
+    );
+    const done = build(many).done;
+    expect(done).toHaveLength(DONE_LIMIT);
+    expect(done[0].key).toBe('post:n-0');
+  });
+
+  it('drops Done older than a day', () => {
+    const stale = post({ state: 'answered', question: { options: [] }, answer: { at: iso(DONE_WINDOW_MS + 60_000), via: 'event' } });
+    expect(build([stale]).done).toEqual([]);
+  });
+
+  it('reports only the hosts it cannot reach', () => {
+    const inbox = buildMobileInbox({
+      posts: [],
+      activity: [],
+      now: NOW,
+      hosts: [
+        { sessionManagerId: 'a', hostKey: 'me@box:22', label: 'box', reachable: true, reason: null },
+        { sessionManagerId: 'b', hostKey: 'me@prod:22', label: 'prod', reachable: false, reason: 'stopped' }
+      ]
+    });
+    expect(inbox.unreachable.map((h) => h.label)).toEqual(['prod']);
+  });
+});
+
+describe('postNeedsYou / postIsDone', () => {
+  it('an unread call to act needs you; read, it does not', () => {
+    expect(postNeedsYou(post({ kind: 'action' }))).toBe(true);
+    expect(postNeedsYou(post({ kind: 'action', readAt: iso(1) }))).toBe(false);
+    expect(postNeedsYou(post({ kind: 'update' }))).toBe(false);
+  });
+
+  it('a question nobody can answer any more is not asking (its poster is gone, or it was dismissed)', () => {
+    expect(postNeedsYou(asked({ answerable: false }))).toBe(false);
+    expect(postNeedsYou(asked({ resolved: { reason: 'poster-gone', at: iso(1) } }))).toBe(false);
+    expect(postNeedsYou(asked({ dismissedAt: iso(1), state: 'dismissed' }))).toBe(false);
+    expect(postIsDone(asked({ dismissedAt: iso(1), state: 'dismissed' }))).toBe(false);
+  });
+});
+
+describe('parseActivity', () => {
+  it('keeps what a row shows, and when the state began', () => {
+    const first = parseActivity({ processId: 'p', state: 'working', sessionManagerId: 'sm', agent: 'claude', title: 'Fix the build' }, 100);
+    expect(first).toMatchObject({ processId: 'p', state: 'working', agent: 'claude', title: 'Fix the build', since: 100 });
+    // Same state: `since` carries; a new state starts its own clock.
+    expect(parseActivity({ processId: 'p', state: 'working' }, 200, first!)!.since).toBe(100);
+    expect(parseActivity({ processId: 'p', state: 'needs-input' }, 300, first!)!.since).toBe(300);
+  });
+
+  it('reads a turn outcome, deciding its kind from what was said when an older daemon gives none', () => {
+    expect(parseActivity({ processId: 'p', state: 'idle', outcome: { at: 5, said: 'Want me to commit?' } }, 0)!.outcome)
+      .toEqual({ at: 5, said: 'Want me to commit?', kind: 'asked' });
+    expect(parseActivity({ processId: 'p', state: 'idle', outcome: { at: 5, said: 'Done.', kind: 'finished' } }, 0)!.outcome!.kind)
+      .toBe('finished');
+  });
+
+  it('marks background work only while working, and reads an unknown state as unknown', () => {
+    expect(parseActivity({ processId: 'p', state: 'working', phase: 'background' }, 0)!.background).toBe(true);
+    expect(parseActivity({ processId: 'p', state: 'idle', phase: 'background' }, 0)!.background).toBe(false);
+    expect(parseActivity({ processId: 'p', state: 'sleeping' }, 0)!.state).toBe('unknown');
+    expect(parseActivity({ state: 'idle' }, 0)).toBeNull();
+  });
+});
+
+describe('words', () => {
+  it('names a terminal by its title, else its agent', () => {
+    expect(terminalName(act({ title: 'Fix login', agent: 'claude' }))).toBe('Fix login');
+    expect(terminalName(act({ agent: 'claude' }))).toBe('Claude');
+    expect(terminalName(act())).toBe('Terminal');
+  });
+
+  it('says how long ago, coarsely', () => {
+    expect(ago(NOW - 10_000, NOW)).toBe('just now');
+    expect(ago(NOW - 5 * 60_000, NOW)).toBe('5 min ago');
+    expect(ago(NOW - 3 * 3_600_000, NOW)).toBe('3 h ago');
+    expect(ago(NOW - 72 * 3_600_000, NOW)).toBe('3 d ago');
+  });
+});

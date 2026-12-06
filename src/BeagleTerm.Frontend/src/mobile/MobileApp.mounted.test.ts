@@ -1,0 +1,107 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach } from 'vitest';
+
+// Mounts the REAL shell; force Svelte's client build (see file-editor.test.ts).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+import { mount, unmount, tick } from 'svelte';
+import type { RpcOutcome } from '$lib/stores/rpc';
+import type { MobileTransport, SessionState } from './transport';
+import MobileApp from './MobileApp.svelte';
+
+const now = new Date().toISOString();
+const asked = {
+  id: 'n-ask',
+  projectKey: 'repo:demo',
+  projectName: 'demo',
+  kind: 'update',
+  title: 'Ship the migration?',
+  state: 'open',
+  answerable: true,
+  createdAt: now,
+  updatedAt: now,
+  from: { processId: 'p-claude', agent: 'claude', name: 'claude' },
+  surface: {
+    id: 'rv-1',
+    kind: 'markdown',
+    data: { markdown: 'Ship the migration?' },
+    actions: [
+      { id: 'approve', label: 'Approve', style: 'primary', effect: { type: 'event' } },
+      { id: 'reject', label: 'Reject', effect: { type: 'event' } }
+    ]
+  }
+};
+
+function transport(session: SessionState, sent: Array<[string, Record<string, unknown>]>): MobileTransport {
+  return {
+    name: 'dev',
+    start: async () => session,
+    request: async <T,>(method: string, payload: Record<string, unknown> = {}): Promise<RpcOutcome<T>> => {
+      sent.push([method, payload]);
+      if (method === 'post:list') return { ok: true, value: { sessionManagerId: 'sm-1', posts: [asked] } as T };
+      if (method === 'post:answer') {
+        const done = { ...asked, state: 'answered', answerable: false, answer: { actionId: 'approve', label: 'Approve', via: 'event', at: new Date().toISOString() } };
+        return { ok: true, value: { post: done } as T };
+      }
+      return { ok: true, value: {} as T };
+    },
+    on: () => () => {},
+    onLink: () => () => {},
+    linkStatus: () => 'connected'
+  };
+}
+
+let mounted: Record<string, unknown> | null = null;
+
+async function render(t: MobileTransport): Promise<HTMLElement> {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  mounted = mount(MobileApp as never, { target: host, props: { transport: t } }) as Record<string, unknown>;
+  await vi.waitFor(async () => {
+    await tick();
+    if (!host.querySelector('[data-testid="mobile-section-needs"], [data-testid="mobile-gate"]')) throw new Error('not yet');
+  });
+  return host;
+}
+
+afterEach(() => {
+  if (mounted) unmount(mounted);
+  mounted = null;
+  document.body.innerHTML = '';
+});
+
+describe('MobileApp', () => {
+  it('shows an agent’s question under Needs you; a tap answers it and it moves to Done', async () => {
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const host = await render(transport({ kind: 'ready' }, sent));
+    const needs = host.querySelector('[data-testid="mobile-section-needs"]')!;
+    await vi.waitFor(() => expect(needs.querySelector('[data-surface-id="rv-1"]')).not.toBeNull());
+    expect(needs.textContent).toContain('Ship the migration?');
+
+    const approve = [...needs.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Approve')!;
+    approve.click();
+
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="mobile-section-done"] [data-surface-id="rv-1"]')).not.toBeNull();
+    });
+    expect(host.querySelector('[data-testid="mobile-section-needs"] [data-surface-id="rv-1"]')).toBeNull();
+    expect(host.querySelector('[data-testid="mobile-answered"]')?.textContent).toContain('Approve');
+    expect(sent.find(([m]) => m === 'post:answer')?.[1]).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve' });
+  });
+
+  it('says to pair the phone, and asks nothing of the host, when the session is not a paired device', async () => {
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const host = await render(transport({ kind: 'unpaired', message: 'This phone is not paired.' }, sent));
+    const gate = host.querySelector('[data-testid="mobile-gate"]')!;
+    expect(gate.getAttribute('data-gate')).toBe('unpaired');
+    expect(gate.textContent).toContain('This phone is not paired.');
+    expect(sent).toEqual([]);
+  });
+});

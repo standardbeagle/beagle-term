@@ -1,0 +1,229 @@
+# W3 contract: pairing, device sessions, and the web socket
+
+This is the client-facing contract that W3 (`feat/web-pairing`) ships and that W4 (`/m/`, `src/mobile/**`) codes
+against. W3 owns everything server-side: the web host's HTTP API, the cookie, the WebSocket, the per-device
+gate, the device table and Settings → Remote access. W4 owns `mobile.html`, `src/mobile/**` and the mobile
+stores. A change to anything here is made in this file first.
+
+Paths are relative to the repository root. "The host" is `beagle-web` (`src/BeagleTerm.Web`).
+
+## 1. Origins and pages
+
+The phone reaches the host at `https://<machine>.<tailnet>.ts.net:8443` (`tailscale serve` → `http://127.0.0.1:<port>`).
+Tests use `http://127.0.0.1:<port>` directly. Every rule below holds for both.
+
+| Path | What the host serves |
+| --- | --- |
+| `/` | `302` to `/m/` |
+| `/m`, `/m/` | `mobile.html` from the wwwroot (W4 builds it; 404 until it exists) |
+| `/pair` | `pair.html` (W3): reads the code from `location.hash` (`#c=<code>`), pairs, then goes to `/m/` |
+| `/assets/*`, other static files | the built frontend, as in W2 |
+| `/api/*` | §2 |
+| `/ws` | §3 |
+| `/session-file`, `/plugins/*` | always 404 |
+
+Headers on every response (W2): `Content-Security-Policy: default-src 'self'`, `Referrer-Policy: no-referrer`,
+`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`. **No CORS header, ever.**
+Under that CSP a page may not use inline `<script>`, inline `<style>`, or `style="…"` attributes set from markup
+(the CSSOM, `el.style.x = …`, is allowed). `connect-src` falls back to `'self'`, which covers same-host `wss:`.
+
+## 2. HTTP API
+
+Every `/api/*` request:
+
+- `Host` must be on the allowlist (`127.0.0.1:<port>`, or a configured `name:8443`). Otherwise `400`.
+- A `POST` must carry an `Origin` that matches exactly (`http://127.0.0.1:<port>` or `https://<name>:8443`),
+  `Content-Type: application/json`, and a body of at most 16 KiB. Otherwise `403` / `415` / `413`.
+- Errors are JSON: `{"error": "<code>"}`. The codes are fixed words, listed per endpoint. Nothing else is said.
+- `429` carries `Retry-After` (seconds).
+
+No secret ever goes in a URL. The pairing code travels in the fragment (never sent to the server by the
+browser) and then in a POST body.
+
+### 2.1 Pairing
+
+The desktop shows a QR code for `https://<host>.ts.net:8443/pair#c=<code>`. `<code>` is 26 characters of
+lowercase Crockford base32 (128 random bits). It is single use, lives 5 minutes, and allows at most 3 pairing
+attempts (an attempt is a `POST /api/pair` with that code; a deny or a timeout uses one).
+
+**`POST /api/pair`**
+
+```json
+{ "code": "<26 chars>", "publicKeyJwk": { "kty": "EC", "crv": "P-256", "x": "<b64url>", "y": "<b64url>" }, "label": "iPhone" }
+```
+
+- `publicKeyJwk`: the public half of a non-extractable WebCrypto ECDSA P-256 key. Only `kty`, `crv`, `x`, `y`
+  are read; `x`/`y` must decode to 32 bytes each and the point must be on the curve.
+- `label`: 1–40 characters after trimming; control characters are stripped. The desktop shows it.
+- `201` → `{ "pairingId": "<opaque>", "fingerprint": "ABCD-EFGH", "expiresAt": "<ISO-8601>" }`.
+  The desktop window now shows an approval card with the same fingerprint (§2.2). `expiresAt` is 120 s out.
+- `400 bad-request` (shape), `403 bad-code` (unknown, expired, used or out of attempts — one word for all),
+  `409 busy` (this code already has a pairing waiting), `429 rate-limited` (5 per minute per peer),
+  `503 too-many-devices` (20 active devices), `503 unavailable` (the host cannot reach the local session server).
+
+**`POST /api/pair/status`** `{ "pairingId": "…" }`
+
+- `200` → `{ "state": "pending" }` | `{ "state": "approved", "deviceId": "d_…", "scopes": ["observe","respond"] }`
+  | `{ "state": "denied" }` | `{ "state": "expired" }`.
+- `404 unknown` for an id that never existed or was settled more than 5 minutes ago. Poll every 1–2 s.
+
+**Fingerprint.** `fingerprint` is computed from the key alone, so the phone computes it itself and shows it
+before the server answers: the RFC 7638 JWK thumbprint (SHA-256 over
+`{"crv":"P-256","kty":"EC","x":"…","y":"…"}`, those members in that order, no spaces), its first 5 bytes as
+uppercase Crockford base32 (8 characters), split `XXXX-XXXX`. `$lib/web/device-auth.ts` exports
+`fingerprintOf(jwk)`.
+
+### 2.2 The approval card (desktop only)
+
+A pairing waits for the user in the LOCAL desktop window: a card with the label, the fingerprint, Allow and
+Deny, and a 120 s countdown. A phone, an agent or any other client cannot answer it (the session server
+refuses `webdevice.answer` from anything but the local window). No answer in 120 s is a deny.
+
+### 2.3 Device session
+
+The phone keeps `{ deviceId, key }` in IndexedDB (database `beagle-web`, store `device`, key `current`); the
+private key is a non-extractable `CryptoKey`. To get a session:
+
+**`POST /api/session/challenge`** `{ "deviceId": "d_…" }`
+
+- `200` → `{ "nonce": "<b64url, 32 bytes>", "expiresAt": "<ISO-8601>" }` (single use, 60 s).
+- `401 unknown-device` (never paired, revoked or expired — re-pair), `429 rate-limited` (30 per minute per device).
+
+**`POST /api/session`** `{ "deviceId": "d_…", "nonce": "…", "signature": "<b64url>" }`
+
+- `signature`: ECDSA P-256 / SHA-256 in WebCrypto's raw form (r‖s, 64 bytes), over the UTF-8 bytes of
+  `beagleterm-session-v1\n<nonce>\n<origin>` where `<origin>` is `location.origin` (it must equal the request's
+  `Origin` header).
+- `200` → `{ "deviceId", "label", "scopes", "expiresAt" }` and
+  `Set-Cookie: __Host-bt_session=<opaque>; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict`.
+- `401 bad-signature` | `401 unknown-device` | `401 bad-nonce` (unknown, used or expired: ask for a new one).
+
+**`GET /api/session`** (the cookie rides along) → `200 { "deviceId", "label", "scopes", "expiresAt" }` or
+`401 no-session`. A cookie is bound to its device: a revoked device's cookie stops working at once.
+
+**`POST /api/session/end`** → `204`, the session is dropped and the cookie cleared.
+
+The cookie lasts 12 h from when it was issued. "Silent re-signing" is the client's: when `GET /api/session` or the
+socket says the session is gone, run challenge + session again with the stored key — no user action. Only
+`401 unknown-device` means the device must pair again. `ensureDeviceSession()` in `$lib/web/device-auth.ts` does
+exactly this and returns `'ok' | 'unpaired' | 'offline'`.
+
+A device that is not used for 90 days expires (it reads as revoked).
+
+## 3. The WebSocket
+
+`wss://<host>/ws` (`ws://127.0.0.1:<port>/ws` in tests) — exactly the URL `messages.ts` already derives.
+
+- The upgrade needs a valid `__Host-bt_session` cookie and an `Origin` header that matches exactly (an absent
+  Origin is refused here, unlike a GET). No token, code or id in the query string; a query string is refused.
+- Refusals happen before the upgrade, as plain HTTP: `401` (no or expired session), `403` (origin, host),
+  `429` (the device already has 3 sockets open).
+- Frames are the desktop protocol unchanged: text frames of `{ "type": "domain:action", "payload": { … } }`,
+  at most 256 KiB inbound. Replies are matched by `correlationId` as everywhere (`rpc.ts`).
+- All paired devices share one router (v1): broadcasts reach every device's sockets, replies are matched by
+  correlation id.
+- **Close codes** the host uses: `4401` session expired or ended (re-sign, then reconnect), `4403` device revoked
+  (pair again), `4408` the device went silent (no frame or pong in 60 s; reconnect), `1001` the host is stopping.
+  `messages.ts` reconnects on any close; a mobile shell should call `ensureDeviceSession()` before each
+  reconnect (`messageBridge.setConnectGate(fn)`, added by W3, runs before every connect attempt and skips the
+  attempt while it resolves `false`).
+
+### 3.1 What a device may send
+
+Every inbound `type` passes two checks. The router's own gate (`WebHost.Gate`) is the union of every scope and
+refuses everything else before any handler — or the fallback, which would take `plugin:*` — sees it. Then the
+device's own scopes. A refusal is `{ "type": "error", "payload": { "message": "Not allowed", "code": "forbidden",
+"correlationId": … } }`, sent to that socket only.
+
+Scopes: `observe` and `respond` are granted on approval. `approve` and `terminal` are off and cannot be turned on
+in v1 (WebAuthn and the per-target check land with W5/W6); their lists are empty until then.
+
+**observe** — read what needs the user, never act:
+
+| Type | Why |
+| --- | --- |
+| `rpc:cancel` | abandon one's own request |
+| `config:trace:subscribe` | `messages.ts` sends it on every connect |
+| `desktop:list` | desktop names and their processes, per host (a read: no row is written) |
+| `process:unplaced` | terminals no desktop shows (the dock's list; a read) |
+| `connections:list` | host state |
+| `process:preview` | the redacted prompt lines of a terminal |
+| `process:look` | "the user is looking at these terminals" (settles turn outcomes; reads, never acts) |
+| `surface:list`, `surface:listArchive`, `surface:getArchived` | agents' surfaces |
+| `notice:list`, `notice:get`, `post:list`, `post:get`, `project:list` | the notice queue |
+
+**respond** — answer an agent's own question:
+
+| Type | Rule |
+| --- | --- |
+| `surface:action` | refused when the surface is a session-server question (id under the reserved `beagle-` prefix: `UserConsent`, overuse) — those need `approve` |
+| `surface:dismiss` | allowed for any surface (dismissing a consent card declines it) |
+| `notice:answer`, `notice:action`, `notice:dismiss`, `notice:read` | an agent's notice question |
+| `post:answer`, `post:action`, `post:dismiss`, `post:read` | the same, under the new name |
+
+Typing into a terminal (`process:input`, and W5's `msg:send` / `screen:watch`) is NOT in W3: the gate cannot tell
+an agent from a plain shell by type alone, so it waits for W5's agent-only messages.
+
+**never** — whatever the scope: secrets (`secret:*`), SSH credentials (`auth:*`), files (`file:*`, `filetree:*`,
+`transfer:*`, `view:*`), settings (`ui:pref:*`, `profile:*`, `config:*` other than trace), plugins (`plugins:*`,
+`plugin:*`), spawning (`process:spawn`, `sm:connect`, `sm:exec`, `createSession`, `workspace:*`, agent creates),
+desktop shutdown and every other layout write (`desktop:*` except `desktop:list`), server replace
+(`connection:replaceServer` and every `connection:*`), and everything not listed above.
+
+### 3.2 What a device is never sent
+
+The host drops these outbound types before they reach any device socket: `auth:*` (SSH credential prompts),
+`secret:*`, `dialog:*`, `webdevice:*`.
+
+## 4. The desktop side (for reference; W4 does not call these)
+
+Settings → Remote access, over the desktop window's own transport:
+
+| Type | Reply | |
+| --- | --- | --- |
+| `remote:status` | `remote:status` `{ tailscale: { state: "missing"\|"stopped"\|"running", dnsName?, serving? }, host: { running, port?, url? } }` | |
+| `remote:start` | `remote:status` | starts `beagle-web` for the tailscale name |
+| `remote:serve` | `remote:status` | runs `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` — only on this click |
+| `remote:pairCode` | `remote:pairCode` `{ code, url, expiresAt }` | the QR is drawn from `url` |
+| `remote:devices` | `remote:devices` `{ devices: [{ id, label, fingerprint, scopes, createdAt, lastSeenAt, connected }] }` | |
+| `remote:revoke` `{ deviceId }` | `remote:devices` | cuts that device's sockets at once (web host `web.sock`) |
+| `webdevice:pending` | `webdevice:pending` `{ requests: [{ id, label, fingerprint, expiresAt }] }` | approval cards |
+| `webdevice:answer` `{ id, allow }` | `webdevice:answered` | |
+| (push) `webdevice:changed` | `{ requests: [...] }` | the open approval cards |
+
+## 5. Rate limits and bounds
+
+- Pairing: 5 `POST /api/pair` per minute per peer (the `X-Forwarded-For` tailscale sets, else the socket
+  address), 30 per minute overall. 8 unexpired codes at most; 4 pairings waiting at most.
+- Challenge: 30 per minute per device; 4 open nonces per device.
+- Sockets: 3 per device. Sessions: 5 per device (the oldest is dropped), each 12 h.
+- Devices: 20 active. A revoked or expired device row is deleted 30 days later.
+- Never logged: codes, cookies, nonces, signatures, pairing ids. Logs carry the device id only.
+
+## Note from W4 (`feat/web-mobile-inbox`): what the inbox needs that this contract does not yet say
+
+Written on W4's branch only; W3 owns this file. The phone codes against §2.3 and §3 as written
+(`src/mobile/device-session.ts`, `src/mobile/paired-transport.ts`). Gaps, most important first:
+
+1. **Routing without `sm:connect`.** `post:list`, `post:answer` and `process:preview` route by `sessionManagerId`,
+   falling back to the backend's default session manager, which is null until a desktop window has called
+   `sm:connect`. A phone may not send `sm:connect` (§3.1 never), so with no desktop window open it cannot list
+   anything, and it only learns a remote host's session-manager id from an `sm:connected` broadcast it happened to
+   be connected for. The inbox retries every 5 s and listens to `sm:connected`, which works while a desktop window
+   is up. It needs a read that returns, per host, a routing id it may use (for example `connections:list`
+   carrying each host's `sessionManagerId`, or `post:list {host}` routed by connection key).
+2. **Current activity on connect.** "Needs you" for a waiting terminal comes from the `process:activity` push.
+   The daemon replays current activity to a new *window* audience. A device socket is not that, and no
+   observe-scope request asks for the current activity of all terminals, so a phone opened while a terminal is
+   already waiting does not show it until that terminal's state changes. It needs either the replay for device
+   sockets or an observe read (for example `process:activity:list`).
+3. **Pushes a device receives.** §3.2 lists what is dropped. Please also state what is guaranteed to reach a device:
+   the inbox relies on `post:changed`, `post:removed`, `process:activity`, `process:exited`, `sm:connected` and
+   `sm:daemon-stopped`.
+4. **`ensureDeviceSession` / `setConnectGate`.** The phone has a copy of `ensureDeviceSession()` written to §2.3
+   until `$lib/web/device-auth.ts` is merged, and uses `messageBridge.setConnectGate` when present (else it
+   re-signs on disconnect). Once W3 lands, `paired-transport.ts` imports W3's function and the copy is deleted.
+   The default `ensureDeviceSession()` must not import desktop stores (`mobile-import-boundary.test.ts`).
+5. **`/` → `/m/`.** Fine for the phone. Note that the dev server and Vite preview serve `/m/` through a
+   middleware in `vite.config.ts` (`mobileRoute`), and `mobile.html` uses `<base href="/">` so its `./assets/*`
+   resolve from `/m/`.

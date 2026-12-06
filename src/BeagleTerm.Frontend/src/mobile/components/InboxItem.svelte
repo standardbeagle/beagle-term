@@ -1,0 +1,357 @@
+<script lang="ts">
+  /**
+   * One inbox row on the phone. A question is answered here with a tap (an agent's own `surface_ask`
+   * actions, a post's options, its reply box); a terminal that waits shows the redacted prompt lines the
+   * daemon read off its screen. Typing into a terminal is not here (the terminal view is W5), and neither is
+   * anything a phone must never answer: a secret or credential prompt is the desktop's alone.
+   *
+   * What the user has picked or typed is this row's own state until it is sent; the store holds the rest.
+   */
+  import StateRing from '$lib/components/StateRing.svelte';
+  import RichBody from '$lib/components/rich/RichBody.svelte';
+  import { hostLabelOf } from '$lib/utils/host-name';
+  import { answerSummary, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
+  import type { ActivityState } from '$lib/utils/activity-state';
+  import type { Post } from '$lib/stores/post-model';
+  import { ago, postAsker, postHeadline, terminalName, type InboxRow } from '../inbox-model';
+  import type { MobileInboxStore } from '../mobile-inbox.svelte';
+
+  interface Props {
+    store: MobileInboxStore;
+    row: InboxRow;
+  }
+
+  let { store, row }: Props = $props();
+
+  const status = $derived(store.rowStatus(row.key));
+  const busy = $derived(status?.busy === true);
+
+  const ring = $derived.by((): ActivityState | null => {
+    if (row.section === 'needs') return 'needs-input';
+    if (row.section === 'working') return row.kind === 'terminal' && row.stalled ? 'stalled' : 'working';
+    if (row.section === 'idle') return 'ready';
+    return null;
+  });
+
+  // --- a post -----------------------------------------------------------------------------------
+  const post = $derived(row.kind === 'post' ? row.post : null);
+  const actions = $derived(post ? surfaceAnswerActions(post) : []);
+  const question = $derived(post?.question ?? null);
+  const canWrite = $derived(!!post && (post.replyable || question?.freeText === true));
+  /** A call to act with no question: its own event actions, and "Got it". */
+  const noticeActs = $derived(
+    post && !post.question && !post.surface && !post.round && !post.replyable
+      ? post.actions.filter((a) => a.effect === 'event')
+      : []
+  );
+  /** It asks in a way the phone cannot answer yet (a protocol round, an interview, a form with fields). */
+  const answerElsewhere = $derived(
+    !!post && row.section === 'needs' && !!(post.round || (post.surface && actions.length === 0))
+  );
+
+  let picked = $state<string[]>([]);
+  let text = $state('');
+  let seeded = $state<string | null>(null);
+  $effect(() => {
+    // Start from the poster's recommendation, once per question.
+    if (post && question && seeded !== post.id) {
+      seeded = post.id;
+      picked = initialChoices(question);
+    }
+  });
+
+  function toggle(id: string): void {
+    if (!question) return;
+    if (!question.multiple) picked = [id];
+    else picked = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id];
+  }
+
+  async function send(p: Post): Promise<void> {
+    const err = await store.answer(p, { choices: picked, text });
+    if (!err) text = '';
+  }
+
+  const markdown = $derived.by(() => {
+    if (!post) return '';
+    const fromSurface = post.surface?.data && typeof post.surface.data.markdown === 'string' ? post.surface.data.markdown : '';
+    return fromSurface || post.body || '';
+  });
+
+  // --- a terminal -------------------------------------------------------------------------------
+  const activity = $derived(row.kind === 'post' ? null : row.activity);
+  const preview = $derived(activity ? store.preview(activity.processId) : undefined);
+  const place = $derived(activity ? store.place(activity.processId) : undefined);
+  /** What it said it is about (its title), else the name its desktop gives it, else its agent. */
+  const name = $derived(activity ? (activity.title ?? place?.name ?? terminalName(activity)) : '');
+  const terminalWord = $derived.by(() => {
+    if (!activity) return '';
+    if (row.kind === 'outcome') return row.section === 'done' ? 'Finished its turn' : 'Asked you something';
+    if (activity.state === 'needs-input') return 'Waiting for you';
+    if (activity.state === 'working') {
+      if (activity.background) return 'Working in background';
+      return row.kind === 'terminal' && row.stalled ? 'No output for a while' : 'Working';
+    }
+    return 'Waiting for its next prompt';
+  });
+
+  const when = $derived(ago(row.at, store.now));
+</script>
+
+<article
+  class="item"
+  data-testid="mobile-row"
+  data-row-key={row.key}
+  data-kind={row.kind}
+  data-section={row.section}
+  data-surface-id={post?.surface?.id}
+  aria-busy={busy}
+>
+  {#if ring}<StateRing state={ring} announce={false} />{/if}
+
+  {#if post}
+    <div class="meta">
+      <span class="who">{postAsker(post)}</span>
+      {#if post.projectName && post.projectName !== postAsker(post)}<span class="sep">·</span><span>{post.projectName}</span>{/if}
+      {#if post.hostKey !== 'local'}<span class="sep">·</span><span>{hostLabelOf(post.hostKey)}</span>{/if}
+      <span class="when">{when}</span>
+    </div>
+    <h3 class="headline">{postHeadline(post)}</h3>
+
+    {#if row.section === 'needs'}
+      {#if markdown && markdown.trim() !== postHeadline(post)}
+        <RichBody class="body" markdown={markdown} maxDiagrams={2} />
+      {/if}
+
+      {#if actions.length}
+        <div class="actions" role="group" aria-label="Answer">
+          {#each actions as a (a.id)}
+            <button type="button" class="act" data-style={a.style ?? 'default'} disabled={busy}
+              onclick={() => void store.answer(post, { actionId: a.id })}>{a.label}</button>
+          {/each}
+        </div>
+      {:else if question && question.options.length}
+        <div class="options" role={question.multiple ? 'group' : 'radiogroup'} aria-label="Choices">
+          {#each question.options as o (o.id)}
+            <button type="button" class="option" role={question.multiple ? 'checkbox' : 'radio'}
+              aria-checked={picked.includes(o.id)} disabled={busy} onclick={() => toggle(o.id)}>
+              <span class="label">{o.label}{#if question.recommended.includes(o.id)}<span class="rec"> (recommended)</span>{/if}</span>
+              {#if o.detail}<span class="detail">{o.detail}</span>{/if}
+            </button>
+          {/each}
+        </div>
+      {/if}
+
+      {#if canWrite}
+        <label class="reply">
+          <span class="visually-hidden">Your answer</span>
+          <textarea rows="2" bind:value={text} placeholder={post.replyable && !question ? 'Reply…' : 'Add a note (optional)'} disabled={busy}></textarea>
+        </label>
+      {/if}
+
+      {#if (question && question.options.length && !actions.length) || canWrite}
+        <div class="actions">
+          <button type="button" class="act" data-style="primary" disabled={busy || (!picked.length && !text.trim())}
+            onclick={() => void send(post)}>Send</button>
+        </div>
+      {/if}
+
+      {#if noticeActs.length || (post.kind === 'action' && !post.question && !post.surface && !post.replyable && !post.round)}
+        <div class="actions">
+          {#each noticeActs as a (a.id)}
+            <button type="button" class="act" disabled={busy} onclick={() => void store.press(post, a.id)}>{a.label}</button>
+          {/each}
+          <button type="button" class="act" data-style="primary" disabled={busy} onclick={() => void store.markRead(post)}>Got it</button>
+        </div>
+      {/if}
+
+      {#if answerElsewhere}
+        <p class="note">Answer this one on your computer.</p>
+      {/if}
+    {:else}
+      <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? 'Done.'}</p>
+    {/if}
+  {:else if activity}
+    <div class="meta">
+      <span class="who">{name}</span>
+      {#if place}<span class="sep">·</span><span class="where">{place.desktop}</span>{/if}
+      <span class="when">{when}</span>
+    </div>
+    <h3 class="headline">{terminalWord}</h3>
+    {#if row.kind === 'outcome' && activity.outcome?.said}
+      <p class="said">{activity.outcome.said}</p>
+    {:else if row.section === 'needs' && activity.evidence && !preview?.length}
+      <p class="said">{activity.evidence}</p>
+    {/if}
+    {#if row.section === 'needs' && preview?.length}
+      <pre class="preview" data-testid="mobile-preview">{preview.join('\n')}</pre>
+    {/if}
+  {/if}
+
+  {#if status?.error}
+    <p class="error" role="alert">{status.error}</p>
+  {/if}
+</article>
+
+<style>
+  .item {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: 14px;
+    background: var(--surface-raised);
+    border: 1px solid var(--border);
+    min-width: 0;
+  }
+
+  .meta {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--text-muted);
+    min-width: 0;
+  }
+
+  .who {
+    color: var(--text-primary);
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .where {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .when {
+    margin-left: auto;
+    flex: none;
+  }
+
+  .headline {
+    font-size: 17px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .item :global(.body) {
+    font-size: 15px;
+    color: var(--text-primary);
+    max-height: 40vh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .act,
+  .option {
+    min-height: 44px;
+    border-radius: 10px;
+    font: inherit;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-overlay);
+    color: var(--text-primary);
+    touch-action: manipulation;
+  }
+
+  .act {
+    flex: 1 1 auto;
+    min-width: 88px;
+    padding: 0 16px;
+    font-weight: 600;
+  }
+
+  .act[data-style='primary'] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--text-on-accent);
+  }
+
+  .act[data-style='danger'] {
+    color: var(--intent-error);
+    border-color: color-mix(in srgb, var(--intent-error) 50%, transparent);
+  }
+
+  .act:disabled,
+  .option:disabled {
+    opacity: 0.55;
+  }
+
+  .options {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .option {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 10px 12px;
+    text-align: left;
+  }
+
+  .option[aria-checked='true'] {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+
+  .rec,
+  .detail {
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+
+  .reply textarea {
+    width: 100%;
+    min-height: 64px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-base);
+    color: var(--text-primary);
+    font: inherit;
+    resize: vertical;
+  }
+
+  .said {
+    font-size: 15px;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .preview {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--term-bg);
+    color: var(--term-fg);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 12px;
+    line-height: 1.35;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .outcome,
+  .note {
+    font-size: 14px;
+    color: var(--text-muted);
+  }
+
+  .error {
+    font-size: 14px;
+    color: var(--intent-error);
+  }
+</style>
