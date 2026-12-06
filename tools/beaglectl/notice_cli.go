@@ -632,7 +632,7 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 				return fail("%v", err)
 			}
 		}
-		if env.getenv != nil && strings.HasPrefix(rest[0], "q_") {
+		if env.getenv != nil && isRoundID(rest[0]) {
 			return waitNoticeQuestion(rest[0], d, env.getenv, out, errOut, asJSON)
 		}
 		raw, code := call("notice.waitAction", map[string]any{"id": rest[0], "timeoutMs": d.Milliseconds()})

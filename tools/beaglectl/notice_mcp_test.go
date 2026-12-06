@@ -155,3 +155,76 @@ func TestNoticePostToolAsksAQuestionAndWaitsForTheAnswer(t *testing.T) {
 	}
 }
 
+func TestNoticePostTool_QuestionIsAProtocolRoundWithTheSameShape(t *testing.T) {
+	sock, calls := noticeDaemon(t)
+	f := newFakePQ(t, func(m string, p map[string]any) (any, map[string]any) {
+		if m == "question.wait" {
+			return answered([]string{"pg"}, nil), nil
+		}
+		return map[string]any{"id": "q_abcdefghijklmnop", "state": "open"}, nil
+	})
+	r := runMCPEnv(t, sock, f.env("tok"), call(1, "notice_post",
+		`{"title":"Which database?","question":{"options":[{"id":"pg","label":"Postgres"},{"id":"sqlite","label":"SQLite"}],"recommended":"pg"},"wait_seconds":30}`))
+	text, isErr := toolText(t, r["1"])
+	if isErr || !strings.Contains(text, `"labels":["Postgres"]`) || !strings.Contains(text, `"id":"q_abcdefghijklmnop"`) ||
+		!strings.Contains(text, `"actionId":"answer"`) {
+		t.Fatalf("%q", text)
+	}
+	q := f.last("question.ask")["questions"].([]any)[0].(map[string]any)
+	if q["kind"] != "choice" || f.last("question.wait")["timeout"] != float64(30) {
+		t.Fatalf("ask %v", q)
+	}
+	for _, c := range calls() {
+		if c["method"] == "notice.post" {
+			t.Fatal("a question the protocol takes must not also be posted as a notice")
+		}
+	}
+}
+
+func TestNoticeWaitTool_RoundIdWaitsThroughTheProtocol(t *testing.T) {
+	sock, calls := noticeDaemon(t)
+	state := "open"
+	f := newFakePQ(t, func(m string, p map[string]any) (any, map[string]any) {
+		if state == "open" {
+			return map[string]any{"id": "q_abcdefghijklmnop", "state": "open"}, nil
+		}
+		return map[string]any{"id": "q_abcdefghijklmnop", "state": state}, nil
+	})
+	r := runMCPEnv(t, sock, f.env("tok"), call(1, "notice_wait", `{"id":"q_abcdefghijklmnop","wait_seconds":5}`))
+	if text, isErr := toolText(t, r["1"]); isErr || text != `{"timedOut":true}` {
+		t.Fatalf("%q", text)
+	}
+	state = "dismissed"
+	r = runMCPEnv(t, sock, f.env("tok"), call(2, "notice_wait", `{"id":"q_abcdefghijklmnop"}`))
+	if text, isErr := toolText(t, r["2"]); !isErr || !strings.Contains(text, "dismissed") {
+		t.Fatalf("%q", text)
+	}
+	if len(calls()) != 0 {
+		t.Fatalf("daemon called: %v", calls())
+	}
+}
+
+func TestNoticePostTool_FallsBackWhenTheProtocolIsMissingOrTheCallNamesAHost(t *testing.T) {
+	sock, calls := noticeDaemon(t)
+	f := newFakePQ(t, func(string, map[string]any) (any, map[string]any) {
+		t.Error("the protocol must not be asked")
+		return nil, nil
+	})
+	q := `"title":"Which?","question":{"options":[{"id":"pg","label":"Postgres"}]}`
+	// No endpoint in the environment: the daemon's notice.
+	runMCPEnv(t, sock, func(string) string { return "" }, call(1, "notice_post", `{`+q+`}`))
+	// A token the endpoint refuses: the daemon's notice.
+	f2 := newFakePQ(t, func(string, map[string]any) (any, map[string]any) { return nil, nil })
+	runMCPEnv(t, sock, f2.env("wrong"), call(2, "notice_post", `{`+q+`}`))
+	// Another host: never this terminal's endpoint.
+	runMCPEnv(t, sock, f.env("tok"), call(3, "notice_post", `{`+q+`,"host":"wsl://x"}`))
+	n := 0
+	for _, c := range calls() {
+		if c["method"] == "notice.post" {
+			n++
+		}
+	}
+	if n != 3 {
+		t.Fatalf("notice.post calls = %d, want 3", n)
+	}
+}
