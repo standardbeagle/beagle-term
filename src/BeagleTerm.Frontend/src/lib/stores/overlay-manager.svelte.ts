@@ -15,6 +15,7 @@ import { desktopStore } from './desktop.svelte';
 import { centerFocus } from './center-focus.svelte';
 import { send } from './messages';
 import { sendLayoutCommand } from './layout-commands';
+import { editRounds } from './edit-rounds.svelte';
 import { railSources } from './rail-sources';
 import { agentProcesses } from './agent-processes.svelte';
 import type { AiChatSession } from './ai-chat.svelte';
@@ -607,6 +608,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   }
 
   function closeEditor(overlay: DesktopOverlayState): void {
+    // A Program Edit round the editor was answering ends when it closes (edit-rounds).
+    editRounds.closed(desktopIdFor(overlay), overlay.editingFilePath);
     const returnsTo = overlay.editorReturnsTo;
     overlay.editorReturnsTo = null;
     overlay.editingFilePath = null;

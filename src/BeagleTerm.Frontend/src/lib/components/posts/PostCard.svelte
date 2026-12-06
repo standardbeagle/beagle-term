@@ -31,12 +31,14 @@
   import { frameDocument } from '$lib/components/surfaces/SurfaceFrame.svelte';
   import { noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction, type NoticeViewerHost } from '$lib/utils/notice-acts';
   import { answerSummary, closedWord, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
+  import RoundCard from './RoundCard.svelte';
+  import type { EditRoundHost } from '$lib/stores/edit-rounds.svelte';
 
   interface Props {
     post: Post;
     /** False for a copy of a post that left (shown, marked, never acted on). */
     live?: boolean;
-    overlays?: NoticeViewerHost;
+    overlays?: NoticeViewerHost & Partial<EditRoundHost>;
     /** Reports a refusal (null clears it). */
     onError?: (message: string | null) => void;
     /** Called after a dismissal went through. */
@@ -138,13 +140,18 @@
       {#if post.summary && post.title}<p class="summary" data-testid="notice-column-summary">{post.summary}</p>{/if}
       {#if post.body && !(liveSurface && live)}
         <!-- Markdown with diagrams, charts, trees and math; untrusted, sanitized (RichBody). -->
-        <RichBody markdown={post.body} testid="notice-column-body" />
+        <!-- A Program Question body never fetches (spec, Body): inline images only. -->
+        <RichBody markdown={post.body} testid="notice-column-body" remoteImages={!post.round} />
       {/if}
     </article>
 
     {#if liveSurface && live}
       <!-- The surface itself, drawn in the column (never beside its terminal): answered through it, to its owner. -->
       <div class="live-surface" data-testid="post-live-surface"><SurfaceCard surface={liveSurface} bare /></div>
+    {/if}
+
+    {#if post.round}
+      <RoundCard {post} {live} overlays={overlays?.openEditor ? (overlays as EditRoundHost) : undefined} {onError} />
     {/if}
 
     {#if post.question}

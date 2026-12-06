@@ -19,6 +19,8 @@ export function surfaceAnswerActions(p: Post): Array<{ id: string; label: string
 
 /** One line for how the user answered, or null while unanswered. */
 export function answerSummary(p: Post): string | null {
+  // A protocol round says how it ended itself (RoundCard).
+  if (p.round) return null;
   const a = p.answer;
   if (!a) return null;
   const picked = a.choices.map((c) => p.question?.options.find((o) => o.id === c)?.label ?? c);
@@ -33,6 +35,7 @@ export function answerSummary(p: Post): string | null {
 
 /** Why a post that asked can no longer be answered, when it was not answered; null otherwise. */
 export function closedWord(p: Post): string | null {
+  if (p.round) return null;
   if (p.answer || (!p.question && !p.surface && !p.replyable && !p.resolved)) return null;
   if (p.state === 'dismissed') return 'Dismissed without an answer.';
   if (p.state === 'withdrawn') return 'Withdrawn by the agent that asked.';
