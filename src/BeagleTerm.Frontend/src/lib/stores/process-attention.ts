@@ -36,8 +36,6 @@ export interface ProcessAttentionDeps {
     retract(daemonProcessId: string): void;
     settle?(daemonProcessId: string, outcome: TurnOutcome): void;
   };
-  /** The user is looking at this process right now: its ended turn was read off the screen. */
-  watching?(daemonProcessId: string): boolean;
 }
 
 /**
@@ -82,13 +80,13 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
       const outcome: TurnOutcome = {
         daemonProcessId: id,
         ...(o.sessionManagerId ? { sessionManagerId: o.sessionManagerId } : {}),
-        kind: outcomeKindOf(o.said),
+        kind: o.kind ?? outcomeKindOf(o.said),
         said: o.said,
         at: o.at
       };
-      // The user is looking at it: it ended in front of them, which is reading it.
-      if (deps.watching?.(id)) deps.outcomes?.settle?.(id, outcome);
-      else deps.outcomes?.file(outcome);
+      // Whether the user read it by looking (it ended in front of them) is the daemon's call
+      // (InboxRule): it settles it before reporting, or soon after, and the report then drops it.
+      deps.outcomes?.file(outcome);
     }
 
     if (state === 'working') {

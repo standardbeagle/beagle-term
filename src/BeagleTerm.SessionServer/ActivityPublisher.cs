@@ -71,7 +71,25 @@ internal sealed class ActivityPublisher : IDisposable
     /// rest of the replayed activity; it goes when the user reads it (<see cref="Settle"/>), or when the process
     /// starts another turn, asks a question, or is gone.
     /// </summary>
-    internal sealed record TurnOutcome(DateTime At, string? Said);
+    internal sealed record TurnOutcome(DateTime At, string? Said)
+    {
+        /// <summary>
+        /// <c>asked</c> when its last reply ends on a question ("Want me to commit it?") — the agent is asking
+        /// the user something although its prompt is idle — else <c>finished</c>. Decided here, once, for every
+        /// window and for <see cref="InboxRule"/>: a question is not cleared by a glance, a finished turn is.
+        /// </summary>
+        public string Kind => Said is { } s && s.TrimEnd().EndsWith('?') ? AskedKind : FinishedKind;
+    }
+
+    internal const string FinishedKind = "finished";
+    internal const string AskedKind = "asked";
+
+    /// <summary>
+    /// Asked about every outcome as it appears, before anyone is told of it: true when the user is reading it
+    /// already (<see cref="InboxFollow.ReadsAsItAppears"/> — a window has been looking at the terminal it ended
+    /// in), so it is settled at once and no window ever lists it. Null asks nothing.
+    /// </summary>
+    internal Func<string, TurnOutcome, bool>? ReadOnArrival { get; set; }
 
     private sealed class Turn
     {
@@ -110,6 +128,12 @@ internal sealed class ActivityPublisher : IDisposable
         }
         Nudge();
         return true;
+    }
+
+    /// <summary>The process's unread ended turn, or null.</summary>
+    internal TurnOutcome? OutcomeOf(string processId)
+    {
+        lock (_turnsLock) return _turns.TryGetValue(processId, out var turn) ? turn.Outcome : null;
     }
 
     /// <summary>Follows one verdict through the turn it belongs to; the process's unread outcome after it.</summary>
@@ -204,6 +228,13 @@ internal sealed class ActivityPublisher : IDisposable
                 // Which agent CLI runs here (claude, codex, …), decided by the daemon's own rule.
                 var agent = process.DetectedAgent;
                 var outcome = TrackTurn(id, verdict, now);
+                // An outcome nobody has heard yet that the user is reading as it lands: settled before it is sent.
+                if (outcome is not null && !HeardOutcome(id, outcome) && ReadOnArrival?.Invoke(id, outcome) == true)
+                {
+                    lock (_turnsLock)
+                        if (_turns.TryGetValue(id, out var t) && t.Outcome == outcome) t.Outcome = null;
+                    outcome = null;
+                }
                 EmitChanges(process, verdict, outcome);
                 // A linked child that started waiting on someone tells its parent (once per wait).
                 _processes.ObserveLinkedActivity(process, verdict, surface, now);
@@ -264,6 +295,7 @@ internal sealed class ActivityPublisher : IDisposable
                     {
                         at = new DateTimeOffset(DateTime.SpecifyKind(outcome.At, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
                         said = outcome.Said,
+                        kind = outcome.Kind,
                     },
                 });
                 foreach (var c in targets) _ = c.WriteLineAsync(notification, CancellationToken.None);
@@ -293,6 +325,10 @@ internal sealed class ActivityPublisher : IDisposable
             Volatile.Write(ref _polling, 0);
         }
     }
+
+    private bool HeardOutcome(string processId, TurnOutcome outcome) =>
+        (_sent.TryGetValue(processId, out var sent) && sent.Outcome == outcome)
+        || (_emitted.TryGetValue(processId, out var emitted) && emitted.Outcome == outcome);
 
     /// <summary>Who hears a process's activity: its owner, if any, and every window.</summary>
     private List<ServerClient> Audience(ServerClient? owner)

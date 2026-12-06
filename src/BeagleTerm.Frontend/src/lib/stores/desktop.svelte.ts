@@ -543,6 +543,26 @@ function createDesktopStore() {
   }
 
   /**
+   * The daemon processes one pane shows: a tile's own terminal, and the live terminals of the blocks
+   * running in it (a program run from the command bar). The reverse of `findDaemonProcessOwner`, for
+   * the look the page reports (process-look.svelte.ts).
+   */
+  function daemonProcessesInPane(desktopId: string, processId: string): string[] {
+    const desktop = desktops.find((d) => d.id === desktopId);
+    const tile = desktop?.processes.find((p) => p.id === processId);
+    if (!tile) return [];
+    const out = new Set<string>();
+    if (tile.daemonProcessId) out.add(tile.daemonProcessId);
+    for (const e of processStates.get(processId)?.executions ?? []) {
+      if (e.endTime) continue;
+      const live = runtime.liveSession(e.id);
+      if (live) out.add(live);
+      for (const o of e.outputs) if (o.type === 'pty' && o.attachSessionId) out.add(o.attachSessionId);
+    }
+    return [...out];
+  }
+
+  /**
    * Where a daemon process is showing in this page right now — its tile (a desktop process), or
    * the block whose live terminal it is — on an open desktop. Undefined when nothing on the page
    * shows it. A task's "Open worker" goes here (tasks.svelte.ts `workerKey`).
@@ -2166,6 +2186,7 @@ function createDesktopStore() {
     locateDaemonProcess,
     locateDaemonProcessPane,
     sessionManagerOfSource,
+    daemonProcessesInPane,
     resolveNotificationTarget,
     focusNotificationTarget
   };

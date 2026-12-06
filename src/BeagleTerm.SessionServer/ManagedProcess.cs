@@ -133,6 +133,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal Action? ActivityNudge { get; set; }
 
+    /// <summary>
+    /// The user typed into this terminal: a key that types or edits (<see cref="UserDraft.UserInputSeq"/>
+    /// moved), never a terminal's reply to a query, a mouse report or a focus event. Set when the process is
+    /// indexed; what <see cref="InboxFollow.Acted"/> hears. Invoked on the input path, so it must be cheap.
+    /// </summary>
+    internal Action<ManagedProcess>? UserTyped { get; set; }
+
     /// <summary>Test seam: whether the next output will nudge.</summary>
     internal bool AwaitingAnswerForTest => Volatile.Read(ref _awaitingAnswer) == 1;
 
@@ -847,8 +854,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var bytes = DecodeInput(base64Data);
         WriteBytes(bytes);
         if (!_pump.HasScreen) return;
-        if (fromUser) Draft.ObserveUser(bytes);
-        else Draft.ObserveOther(bytes);
+        if (!fromUser)
+        {
+            Draft.ObserveOther(bytes);
+            return;
+        }
+        var before = Draft.UserInputSeq;
+        Draft.ObserveUser(bytes);
+        if (Draft.UserInputSeq == before || UserTyped is not { } typed) return;
+        try { typed(this); }
+        catch (Exception ex) { ServerLog.Log($"Process {Model.Id} user-typed observer failed: {ex.GetType().Name}"); }
     }
 
     /// <summary>

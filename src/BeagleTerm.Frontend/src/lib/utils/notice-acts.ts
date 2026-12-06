@@ -67,3 +67,9 @@ export async function openNoticePage(n: Notice, overlays: NoticeViewerHost | und
   const got = await notices.get(n);
   return got?.html ? { html: got.html } : null;
 }
+
+/** The word a notice's meta line says about its state: `handled` once resolved, `read` once read, else nothing. */
+export function noticeStateWord(n: Pick<Notice, 'readAt' | 'resolved'>): 'handled' | 'read' | null {
+  if (n.resolved) return 'handled';
+  return n.readAt ? 'read' : null;
+}

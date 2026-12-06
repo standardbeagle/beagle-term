@@ -103,6 +103,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:preview", HandleProcessPreviewAsync);
         register("process:resolve-path", HandleResolvePathAsync);
         register("process:settle-outcome", HandleSettleOutcomeAsync);
+        register("process:look", HandleLookAsync);
         register("process:press-badge", HandlePressBadgeAsync);
     }
 
@@ -716,6 +717,46 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId });
+    }
+
+    /// <summary>The most terminals one look names (the daemon holds the real bound, <c>InboxFollow</c>).</summary>
+    private const int MaxLookProcesses = 8;
+
+    /// <summary>
+    /// A page says which terminals of one host it is showing the user (focused, foreground, active desktop):
+    /// relayed as the window to that host's daemon (<c>process.look</c>), which times the dwell and decides
+    /// what the look reads (<c>InboxRule</c>). The page decides nothing; an empty list ends the look.
+    /// </summary>
+    private async Task HandleLookAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:look", ids);
+        var viewer = payload.TryGetProperty("viewer", out var v) && v.ValueKind == JsonValueKind.String
+            && v.GetString() is { Length: > 0 and <= 64 } vs ? vs : null;
+        var seq = payload.TryGetProperty("seq", out var q) && q.ValueKind == JsonValueKind.Number && q.TryGetInt64(out var n) ? n : (long?)null;
+        var processIds = new List<string>();
+        if (payload.TryGetProperty("processIds", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            foreach (var el in arr.EnumerateArray())
+                if (processIds.Count < MaxLookProcesses && el.ValueKind == JsonValueKind.String && el.GetString() is { Length: > 0 and <= 64 } id)
+                    processIds.Add(id);
+        if (viewer is null || seq is null)
+        {
+            scope.Error("Missing 'viewer' or 'seq'", "bad-request");
+            return;
+        }
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.look",
+            Window.Into(new Dictionary<string, object?> { ["viewer"] = viewer, ["seq"] = seq, ["processIds"] = processIds }), scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            // A host whose daemon predates looks simply does not follow them.
+            scope.Error(reply.Refusal!.Message ?? "process.look failed",
+                reply.Refusal.Code == -32601 ? "unsupported" : null);
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["viewer"] = viewer, ["seq"] = seq });
     }
 
     /// <summary>Longest badge key relayed; the daemon holds the real rule (<c>ProcessBadges</c>).</summary>

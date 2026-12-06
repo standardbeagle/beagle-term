@@ -58,6 +58,8 @@ export interface ActivityOutcome {
   /** When the turn ended, epoch ms (daemon clock). */
   at: number;
   said: string | null;
+  /** The daemon's verdict (`TurnOutcome.Kind`): a turn that ended on a question is `asked`. Absent from an older daemon. */
+  kind?: 'finished' | 'asked';
   sessionManagerId?: string;
 }
 
@@ -95,7 +97,7 @@ interface ActivityPayload {
   progressState?: string | null;
   background?: Partial<BackgroundWork> | null;
   sessionManagerId?: string | null;
-  outcome?: { at?: number | null; said?: string | null } | null;
+  outcome?: { at?: number | null; said?: string | null; kind?: string | null } | null;
   userVars?: unknown;
   badges?: unknown;
 }
@@ -103,7 +105,12 @@ interface ActivityPayload {
 function outcomeOf(p: ActivityPayload): ActivityOutcome | undefined {
   const o = p.outcome;
   if (!o || typeof o.at !== 'number') return undefined;
-  return { at: o.at, said: o.said ?? null, ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}) };
+  return {
+    at: o.at,
+    said: o.said ?? null,
+    ...(o.kind === 'asked' || o.kind === 'finished' ? { kind: o.kind } : {}),
+    ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {})
+  };
 }
 
 function backgroundOf(b: Partial<BackgroundWork> | null | undefined): BackgroundWork | undefined {

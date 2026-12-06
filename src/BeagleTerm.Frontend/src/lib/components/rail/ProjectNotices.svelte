@@ -20,7 +20,7 @@
   import { handleMarkdownClick } from '$lib/utils/markdown-actions';
   import { ago } from '$lib/utils/review-list';
   import { frameDocument } from '$lib/components/surfaces/SurfaceFrame.svelte';
-  import { KIND_WORD, noticeHeadline, openNoticePage, pressNoticeAction } from '$lib/utils/notice-acts';
+  import { KIND_WORD, noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction } from '$lib/utils/notice-acts';
 
   interface Props {
     windowKey: string;
@@ -156,7 +156,7 @@
         {#if expanded}
           <div class="detail">
             <p class="from">
-              {n.from.name ?? n.from.agent ?? 'a terminal'}{#if n.category} · {n.category}{/if}{#if n.readAt} · read{/if}
+              {n.from.name ?? n.from.agent ?? 'a terminal'}{#if n.category} · {n.category}{/if}{#if noticeStateWord(n)} · {noticeStateWord(n)}{/if}
             </p>
             {#if n.body}
               {@const html = bodyHtml(n)}

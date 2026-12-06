@@ -99,6 +99,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     private void NudgeActivity() => ActivityNudge?.Invoke();
 
+    /// <summary>
+    /// The user typed into a terminal (<see cref="ManagedProcess.UserTyped"/>), by process id; set by the
+    /// daemon to <see cref="InboxFollow"/>. Every indexed process is wired to it through a forwarder.
+    /// </summary>
+    internal Action<string>? UserActed { get; set; }
+
+    private void OnUserTyped(ManagedProcess process) => UserActed?.Invoke(process.Model.Id);
+
     /// <summary>The environment variable a spawner names its parent in (<c>op start --report-to</c>).</summary>
     internal const string ReportToEnvVar = "BEAGLE_REPORT_TO";
 
@@ -163,6 +171,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     {
         managed.SuspensionChanged = PublishSuspension;
         managed.ActivityNudge = NudgeActivity;
+        managed.UserTyped = OnUserTyped;
         // The program, never its arguments: a command line can carry a token, and events are logged.
         Bus?.Emit(Events.EventTypes.ProcessStarted, EventSubjectOf(managed), new
         {
@@ -236,6 +245,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     {
         _processIndex[process.Model.Id] = process;
         process.ActivityNudge = NudgeActivity;
+        process.UserTyped = OnUserTyped;
     }
 
     /// <summary>Test seam: what a process leaving the index does (token revoked, surfaces closed).</summary>
@@ -293,6 +303,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         RegisterResolvePathMethods();
         RegisterTagMethods();
         RegisterReadonlyMethods();
+        RegisterLookMethods();
         _panes.Changed = (processId, pane, opened) => Bus?.Emit(
             opened ? Events.EventTypes.PaneOpened : Events.EventTypes.PaneClosed,
             new Events.EventSubject(ProcessId: processId, PaneId: PaneRegistry.PaneId(pane.Number),

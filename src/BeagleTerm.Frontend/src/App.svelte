@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick, flushSync, untrack } from 'svelte';
+  import { startProcessLook } from '$lib/stores/process-look.svelte';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { setFocusTrapFallback } from '$lib/utils/focus-trap';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
@@ -591,14 +592,11 @@
       request: attentionStore.request,
       clear: attentionStore.clear,
       subscribe: processActivity.subscribe,
-      outcomes: turnOutcomes,
-      watching: (id) => {
-        const pane = desktopStore.locateDaemonProcessPane(id);
-        if (!pane || !document.hasFocus() || desktopStore.activeDesktopId !== pane.desktopId) return false;
-        return desktopStore.desktops.find((d) => d.id === pane.desktopId)?.foregroundProcessId === pane.processId;
-      }
+      outcomes: turnOutcomes
     });
     terminalAttention.start();
+    // What the user is looking at goes to each host as a fact; the daemon decides what a look reads (InboxRule).
+    const stopProcessLook = startProcessLook();
     // Reading an ended turn settles it where it is kept, the daemon, so it does not return on the next reload.
     turnOutcomes.setSettler((o) => {
       void tryRequest('process:settle-outcome', { processId: o.daemonProcessId, sessionManagerId: o.sessionManagerId });
@@ -767,6 +765,7 @@
       hostNamesLoad.abort();
       stopHostNames();
       stopSlotWaits();
+      stopProcessLook();
       sessionStore.cleanup();
       sessionManagerStore.cleanup();
       smProcessStore.cleanup();
