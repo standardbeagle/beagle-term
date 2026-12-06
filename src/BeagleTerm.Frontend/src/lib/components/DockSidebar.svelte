@@ -394,13 +394,15 @@
       {/if}
     </div>
 
-    <!-- The fleet summary is pegged to the bottom of the rail, outside the scrolling cards: it is a
-         live gauge, and a gauge you have to scroll to find is not one. -->
+    <!-- Pegged to the bottom of the rail, outside the scrolling cards: a live gauge you have to
+         scroll to find is not one. -->
     {#if fleetAllocationStore.available}
-      <section class="dock-unplaced dock-fleet-footer" class:folded={dockStore.collapsed} aria-label="Fleet"
+      <div class="dock-footer">
+      <section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Fleet"
         data-testid="dock-fleet-summary">
         <FleetDockLines snapshot={fleetAllocationStore.snapshot} onOpen={(host) => fleetPanel.open(host)} />
       </section>
+      </div>
     {/if}
   </aside>
 
@@ -509,10 +511,10 @@
   }
 
   /* Never scrolls and never shrinks: the cards above give way instead. */
-  .dock-fleet-footer {
+  .dock-footer {
     flex-shrink: 0;
     overflow: hidden;
-    padding: 6px 10px;
+    padding: 0 6px;
   }
 
   .dock-unplaced.folded .unplaced-title,
