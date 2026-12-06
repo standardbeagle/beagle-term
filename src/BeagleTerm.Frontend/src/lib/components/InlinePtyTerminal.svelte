@@ -1075,7 +1075,7 @@
        * queue, so it lands after whatever old output is still being parsed and before the paint.
        */
       /**
-       * A line of our own on a block that stays live (an attach that failed but is not proven gone).
+       * A line of our own on a block that stays live (typed-ahead input it could not keep, output skipped while hidden).
        * It goes through the parse queue like output and grows the live fit the same way: written
        * bare, it landed below a block one row tall and showed cut off until the block was dragged
        * larger.
@@ -1207,7 +1207,12 @@
           // drains into whatever client is bound — which, after an app restart, is nothing at all.
           // Using foreground here is why a restored /claude or htop came back with the right label
           // and a permanently empty terminal. See processStore.attachProcess.
-          attachCorrelationId = processStore.attachProcess(attachSessionId, sessionManagerId, lastCols, lastRows);
+          // Under the manager the process is bound to NOW (processStore, rebound by every re-verify),
+          // not the one this block was created with: after the link to the backend comes back that
+          // id is one the new backend never registered, and an attach under it was asked of the
+          // local daemon — whose "not found" for a remote terminal is true of itself only.
+          const attachManager = processStore.getProcess(attachSessionId)?.sessionManagerId ?? sessionManagerId;
+          attachCorrelationId = processStore.attachProcess(attachSessionId, attachManager, lastCols, lastRows);
           listenForReattach(attachSessionId);
           onSessionCreated?.(attachSessionId);
           handleSessionReady();
@@ -1306,8 +1311,10 @@
             pty?.terminal.writeln(`\x1b[90m[process no longer running]\x1b[0m`);
             handleExit(-1);
           } else if (verdict === 'failed') {
-            // Not proven gone — a transient fault. Say so on the block and keep it.
-            writeNotice(`\x1b[31mCould not attach: ${payload.error}\x1b[0m`);
+            // Not proven gone: an `unverified` interruption, never a raw error line. The block keeps
+            // its screen and record; it is retried quietly, then its pane marker (below) offers
+            // Retry and Dismiss and the owner's dock card shows it (inline-attach-failure.ts).
+            desktopStore.reportInlineAttachFailure(_executionId, attachTarget, payload.error);
           }
           return;
         }

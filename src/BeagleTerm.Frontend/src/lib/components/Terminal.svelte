@@ -10,6 +10,7 @@
   import { processActivityState } from '$lib/utils/process-activity-state';
   import type { ActivityState } from '$lib/utils/activity-state';
   import { interruptions } from '$lib/stores/interruptions.svelte';
+  import { hiddenNeedingAttention } from '$lib/utils/hidden-attention';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { processSuspension } from '$lib/stores/process-suspension.svelte';
   import { chatActivityState } from '$lib/stores/ai-chat.svelte';
@@ -1600,6 +1601,10 @@ import type { Execution } from '$lib/types';
   let mainShelf: { jumpFirst: () => boolean } | undefined = $state();
   const paneShelves: Record<string, { jumpFirst: () => boolean }> = $state({});
   const liveSessionOf = (executionId: string) => desktopStore.getLiveInlinePtySession(executionId) ?? undefined;
+  // Blocks the full-screen terminal covers that need the user (hidden-attention.ts): its header
+  // says so and leaves full screen, so a failed reattach is never hidden behind a docked terminal.
+  const hiddenAttention = $derived(hiddenNeedingAttention(
+    renderedExecutions, fullscreenExecutionId, (sid) => !!interruptions.reasonFor(sid), liveSessionOf));
 
   /** Jump to the first stub of the focused pane's shelf (Ctrl+Alt+L). False when it is empty. */
   export function jumpToLive(): boolean {
@@ -1828,6 +1833,7 @@ import type { Execution } from '$lib/types';
         {execution}
         {fillsPane}
         isFullscreen={fullscreenExecutionId === execution.id}
+        hiddenAttention={fullscreenExecutionId === execution.id ? hiddenAttention : 0}
         refreshToken={ptyRefreshToken}
         onToggleFullscreen={() => toggleFullscreen(execution.id)}
         onPtyFocus={() => handlePtyFocus(execution.id)}

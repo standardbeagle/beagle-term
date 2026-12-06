@@ -337,6 +337,14 @@ function createProcessStore() {
    * bad — falls back to the DEFAULT session manager for routing, which sends a remote
    * terminal's traffic to the wrong host. Adopting the process first gives it both an
    * entry and its real sessionManagerId.
+   *
+   * A process already known is REBOUND to the manager the caller names. Every caller adopts with
+   * the manager whose answer just proved the process alive (restore's re-verify, `sm:terminal`, a
+   * chat's attach), and after the frontend↔GUI link comes back every manager id this page held is
+   * one the new backend never registered. Keeping the old id sent each later attach, resize and
+   * input under an id the backend could only route to the LOCAL daemon: a remote terminal's
+   * reattach came back "Process … not found" from a daemon that never had it, and the block sat
+   * on a red "Could not attach" while its process ran on.
    */
   function adoptProcess(
     processId: string,
@@ -345,7 +353,16 @@ function createProcessStore() {
     cols = 80,
     rows = 24
   ): void {
-    if (processes.has(processId)) return;
+    const known = processes.get(processId);
+    if (known) {
+      if (sessionManagerId && known.sessionManagerId !== sessionManagerId) {
+        const next = new Map(processes);
+        next.set(processId, { ...known, sessionManagerId });
+        processes = next;
+        flushSync();
+      }
+      return;
+    }
 
     const model: ProcessModel = {
       id: processId,
