@@ -92,6 +92,33 @@ marks its figures (`*`, a dashed line, the tooltip naming the surface): unbooked
 a browser, a site's jobs — is not in them, and a saturated machine must never read as idle. About 250 bytes a series; a host
 line in the dock is one series per host.
 
+**Every inventory surface is in the snapshot.** One this daemon cannot poll — no ssh or wsl target, a
+WSL distro of another Windows host, a second entry claiming to be this machine — is kept with `state:
+unreachable` and its `error` saying why (`FleetAllocations.Unpolled`); it used to be dropped, so a missing
+machine looked like no machine.
+
+**A host with several surfaces carries its split** (`hosts[].split`, `FleetPairs`): the combined cap
+(`capSource`: tman's `physical-host` from `tman queue --json` `host.physical`, else the inventory's
+`host-cores`/`host-mem`, else the largest a surface sees), the user reserve taken off it once, and per
+side its `share` (tman's `physical.share`, else the inventory's `share`, else the rest split evenly),
+`shareCap` ((cap − reserve) × share), what its queues `booked`, its CI runners' per-job bookings
+(`ciBooked`, `ciRunners`, from the inventory's `ci-runner` blocks), and `measured`. A Linux side measures
+itself (its bookings + `unattributed`, as above). A Windows side is read from its WSL sibling's report of
+it: `peer.outside + peer.booked` as of `peer.loadAt`; tman 0.10 nulls `outside` when Windows'
+`host-load.json` is over two minutes old, and a newer tman says so outright (`peer.reading` `stale` /
+`missing`). Either way the side is `unknown` with the reading's time, never zero; a Windows tman that
+measures itself (`physical.measured`, or queues with `unattributed`) wins, less the WSL side's use.
+`background` is the unbooked part. `over` names the resources whose measured use exceeds the share, and
+`imbalanced` is any side over: the panel draws the pair's connector as out of balance. `peerError` is a
+side's tman failing to read its sibling's store, which leaves it booking blind to the other side.
+
+**What BeagleTerm measures itself is layered in.** The panel and the dock draw a host as rows joined by a
+connector (`components/hosts/HostRows.svelte`), from BeagleTerm's own `host:resources` (every connected
+host's daemon answers `procinfo.host`: cores, memory, busiest processes, containers with their limits)
+merged with this snapshot (`components/fleet/fleet-host-view.ts`): this computer's row is the surface
+reached locally, a distro's the WSL surface; containers attach to their row, and BeagleTerm's figures fill
+a side tman cannot measure. Without tman or an inventory, this computer and its distros still pair.
+
 ## Runs: builds, tests and CI now
 
 The snapshot marks every allocation that is **work** with its `group` — `build`; `test` (test, lint, e2e,

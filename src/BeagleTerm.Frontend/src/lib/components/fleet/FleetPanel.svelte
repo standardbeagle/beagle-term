@@ -17,6 +17,10 @@
     agentTree, ageText, bytesText, pruneCommand, cancelQuestion, fleetSummary, groupHosts, machineRunCounts
   } from '$lib/utils/fleet-view';
   import FleetHostCard from './FleetHostCard.svelte';
+  import HostRows from '../hosts/HostRows.svelte';
+  import { machineViews } from '../hosts/host-rows';
+  import { hostResourcesStore } from '$lib/stores/host-resources.svelte';
+  import { hostViews } from './fleet-host-view';
   import FleetAllocations from './FleetAllocations.svelte';
   import FleetAgentTree from './FleetAgentTree.svelte';
   import FleetStats from './FleetStats.svelte';
@@ -49,6 +53,7 @@
   onMount(() => {
     const stopAlloc = fleetAllocationStore.start();
     const stopLeases = fleetLeaseStore.start();
+    const stopHosts = hostResourcesStore.start();
     const tick = setInterval(() => { now = Date.now(); }, 5_000);
     // Opened at a host: its card, scrolled into view, takes the focus; else the close button does.
     const card = focusHost
@@ -69,6 +74,7 @@
       destroyed = true;
       stopAlloc();
       stopLeases();
+      stopHosts();
       clearInterval(tick);
       if (copiedTimer !== null) clearTimeout(copiedTimer);
       window.removeEventListener('keydown', onKey, { capture: true });
@@ -77,6 +83,9 @@
 
   const snapshot = $derived(fleetAllocationStore.snapshot);
   const groups = $derived(snapshot ? groupHosts(snapshot) : []);
+  /** Every machine as rows: the inventory's, with what BeagleTerm measured layered in, and the connected hosts it does not name. */
+  const views = $derived(hostViews(snapshot, machineViews(hostResourcesStore.reply)));
+  const coreOnly = $derived(views.filter((v) => !groups.some((g) => g.name === v.id)));
   const roots = $derived(snapshot ? agentTree(snapshot) : []);
   const summary = $derived(fleetSummary(snapshot));
   const leases = $derived(fleetLeaseStore.leases);
@@ -166,12 +175,18 @@
         {/if}
         <section aria-labelledby="fleet-machines">
           <h3 id="fleet-machines" class="section-label">Machines</h3>
-          {#if groups.length === 0}
+          {#if groups.length === 0 && coreOnly.length === 0}
             <p class="empty">No machines in the inventory.</p>
           {:else}
             <div class="hosts">
+              {#each coreOnly as view (view.id)}
+                <article class="core-card" data-testid="fleet-core-host" data-host={view.name} aria-label="Host {view.name}">
+                  <HostRows group={view} {now} />
+                </article>
+              {/each}
               {#each groups as group (group.name)}
-                <FleetHostCard {group} {now} {counts} onReserve={reserve} focused={group.name === focusHost} />
+                <FleetHostCard {group} {now} {counts} onReserve={reserve} focused={group.name === focusHost}
+                  view={views.find((v) => v.id === group.name)} />
               {/each}
             </div>
           {/if}
@@ -353,6 +368,14 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
     gap: 8px;
+  }
+
+  .core-card {
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface-raised);
+    min-width: 0;
   }
 
   .split {

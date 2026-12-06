@@ -194,7 +194,8 @@ internal sealed class FleetAllocations : IDisposable
                 if (_pollers.ContainsKey(spec.Name)) continue;
                 if (AddPoller(spec) is { } poller && _startPolling) poller.Start();
             }
-            _specs = machines.Where(m => _pollers.ContainsKey(m.Name)).ToList();
+            // Every inventory surface is shown: one this daemon cannot poll is kept, marked unreachable with why.
+            _specs = machines;
             MarkDirty();
         }
         catch (Exception ex)
@@ -202,6 +203,14 @@ internal sealed class FleetAllocations : IDisposable
             ServerLog.Log($"fleet: reading the machine inventory failed: {ex.GetType().Name}");
         }
     }
+
+    /// <summary>
+    /// What a surface this daemon has no poller for reports: unreachable, saying why — the inventory's own
+    /// reason, else that its reach is not one this daemon has (a WSL distro of another Windows host).
+    /// </summary>
+    internal static MachinePoll Unpolled(FleetMachineSpec spec) => new("unreachable",
+        spec.Unreachable ?? (spec.Reach == "wsl" ? "a WSL distro is reachable only from its own Windows host" : "this daemon has no way to reach it"),
+        null, null, null, TmanCaps.Unknown with { State = "unreachable" });
 
     /// <summary>The machines the snapshot shows (this host alone until the inventory is read).</summary>
     internal IReadOnlyList<FleetMachineSpec> Machines => _specs;
@@ -297,7 +306,7 @@ internal sealed class FleetAllocations : IDisposable
 
     internal (FleetSnapshotWire Snapshot, string Content) Build(long rev)
     {
-        var machines = _specs.Where(s => _pollers.ContainsKey(s.Name)).Select(s => (s, _pollers[s.Name].Last)).ToList();
+        var machines = _specs.Select(s => (s, _pollers.TryGetValue(s.Name, out var p) ? p.Last : Unpolled(s))).ToList();
         var agents = Agents().Select(a => a.AgentSession is null && _sessions.TryGetValue(a.ProcessId, out var s) ? a with { AgentSession = s } : a).ToList();
         var facts = new FleetFacts(SessionServer.InstanceId, _time.GetUtcNow(), LocalMachine, machines,
             Aggregates ? Leases() : [], Aggregates ? Resources() : [], Holds.List(), agents,

@@ -67,6 +67,13 @@ public abstract record TransportConfig
     public virtual bool ServedByLocalDaemon => false;
 
     /// <summary>
+    /// True when the host this config reaches runs on THIS computer's hardware: the local machine, and
+    /// a WSL distro (its VM shares this machine's cores and memory). What pairs a distro with the
+    /// computer it runs on when resources are shown — asked here, never inferred from the config's type.
+    /// </summary>
+    public virtual bool RunsOnThisComputer => ServedByLocalDaemon;
+
+    /// <summary>
     /// <c>scheme://[user@]host[:port]</c>. The port is left out when nothing named it, so the URI
     /// parses back to a config that still leaves it to <c>~/.ssh/config</c> — one that pinned the
     /// placeholder 22 would turn a restore or a re-adopt into a connect to :22. An IPv6 literal is
@@ -458,6 +465,7 @@ public sealed record WslTransportConfig : TransportConfig
     /// </summary>
     public override string? Uri => Distro is not null ? $"wsl://{Distro}" : "wsl://";
     public override string HostLabel => Distro ?? "WSL";
+    public override bool RunsOnThisComputer => true;
 }
 
 /// <summary>Local SessionServer transport configuration (TCP on 127.0.0.1).</summary>
