@@ -344,6 +344,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     // file (absolute path, host) and the version it was based on, and a reload that knew the
     // text but not the file is exactly how a relative path came to be saved somewhere else.
     const identity = kind === 'editor' ? identityPayload(overlayStates.get(desktopId)?.editorIdentity) : {};
+    // The Program Edit round the editor answers rides with it, so a reload reopens the editor still answering it.
+    const round = kind === 'editor' ? editRounds.linkFor(desktopId, path) : undefined;
+    if (round) Object.assign(identity, { round });
     sendLayoutCommand('desktop:recordAttachment', {
       desktopId,
       id: `${kind}:${desktopId}`,
@@ -362,6 +365,17 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    * The host a desktop process's paths belong to. The same path string on another host is a
    * different file, so neither a buffer nor a pinned identity may travel between hosts.
    */
+  // An editor's round link changed (saved, a conflict raised or settled, ended from a conflict): re-record its row,
+  // draft included, so a reload comes back knowing it.
+  $effect(() => editRounds.onChange((desktopId) => {
+    const overlay = overlayStates.get(desktopId);
+    const path = overlay?.editingFilePath;
+    if (!overlay || !path) return;
+    const draft = overlay.editorDirty && overlay.editorContent !== null && overlay.editorContent.length <= MAX_PERSISTED_DRAFT_CHARS
+      ? overlay.editorContent : undefined;
+    recordOverlay(desktopId, 'editor', path, draft);
+  }));
+
   function hostKeyFor(desktopId: string | undefined, pid: string | null): string | null {
     if (pid == null) return null;
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
@@ -406,6 +420,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       for (const restore of desktopStore.takePendingOverlayRestores(desktop.id)) {
         const overlay = overlayStates.get(desktop.id)!;
         if (restore.kind === 'editor') {
+          // The round it answered, linked again before it opens (so its re-recorded row keeps it).
+          if (restore.round) editRounds.restore(desktop.id, restore.path, restore.round);
           // Restored, not opened: the startup focus is the desktop's one target, not each layer.
           openEditor(overlay, restore.path, {
             draft: restore.draft, ownerProcessId: restore.ownerProcessId ?? null, identity: restore.identity, focus: false

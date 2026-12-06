@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
 import {
-  canSubmit, carryDrafts, collectRoundAnswers, defaultsText, expiresIn, initialDrafts, moveRank, parseRound, toggleChoice
+  againstLabel, canSubmit, carryDrafts, collectRoundAnswers, defaultsText, expiresIn, initialDrafts, moveRank, parseRound,
+  parseRoundDiff, toggleChoice
 } from './post-round';
 import { renderNoticeMarkdown } from './markdown';
 
@@ -65,5 +66,24 @@ describe('post-round', () => {
     expect(quiet).not.toContain('src="https://tracker.example');
     expect(quiet).toContain('data:image/png');
     expect(renderNoticeMarkdown(md)).toContain('src="https://tracker.example/pixel.png"');
+  });
+
+  it('reads a diff offer: its view and what it compares against', () => {
+    const git = parseRound({ protocol: 'offer', id: 'e_x', path: '/w/a.md', view: 'diff', against: { git: 'HEAD~1' } })!;
+    expect(git.view).toBe('diff');
+    expect(againstLabel(git)).toBe('revision HEAD~1');
+    const path = parseRound({ protocol: 'offer', id: 'e_y', path: '/w/a.md', view: 'diff', against: { path: '/w/b.md' } })!;
+    expect(againstLabel(path)).toBe('/w/b.md');
+    const file = parseRound({ protocol: 'offer', id: 'e_z', path: '/w/a.md', view: 'weird', against: 5 })!;
+    expect([file.view, file.against]).toEqual(['file', null]);
+  });
+
+  it('reads both sides of a diff, the other one possibly absent, and refuses a reply without the file', () => {
+    const d = parseRoundDiff({ path: '/w/a.md', left: { label: 'a.md @ HEAD', content: null }, right: { label: '/w/a.md', content: 'x' }, line: 2 })!;
+    expect(d.left.content).toBeNull();
+    expect(d.right.content).toBe('x');
+    expect(d.line).toBe(2);
+    expect(parseRoundDiff({ path: '/w/a.md', left: { label: 'l', content: 'a' }, right: { label: 'r', content: null } })).toBeNull();
+    expect(parseRoundDiff(null)).toBeNull();
   });
 });

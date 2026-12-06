@@ -103,6 +103,8 @@
   // that session rather than asking without one (viewer-owner.ts).
   const viewerOwner = $derived(viewerOwnerState(
     desktopStore.desktops.find((d) => d.id === desktopId)?.processes, overlay.viewerOwnerProcessId));
+  // The editor answers a Program Edit round: its conflict choices then include ending the round.
+  const editRoundBound = $derived(editRounds.answers(desktopId ?? null, overlay.editingFilePath));
   const editorSessionId = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
     ?.processes.find((p) => p.id === overlay.editorOwnerProcessId)?.sessionManagerId ?? null);
 
@@ -649,6 +651,9 @@
         jump={overlay.editorJump}
         onClose={() => overlayManager.closeEditor(overlay)}
         onSave={() => editRounds.saved(desktopId ?? null, overlay.editingFilePath ?? '')}
+        answersRound={editRoundBound}
+        onConflict={(standing) => editRounds.conflict(desktopId ?? null, overlay.editingFilePath ?? '', standing)}
+        onEndRound={() => editRounds.endInConflict(desktopId ?? null, overlay.editingFilePath ?? '')}
         onBufferChange={(content, dirty) => overlayManager.updateEditorBuffer(overlay, content, dirty)}
         onIdentity={(identity) => overlayManager.updateEditorIdentity(overlay, identity)}
         controller={(c) => overlayManager.registerEditorController(overlay, c)}
