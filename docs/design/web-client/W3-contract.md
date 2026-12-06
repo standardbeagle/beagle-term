@@ -123,10 +123,14 @@ A device that is not used for 90 days expires (it reads as revoked).
 - All paired devices share one router (v1): broadcasts reach every device's sockets, replies are matched by
   correlation id.
 - **Close codes** the host uses: `4401` session expired or ended (re-sign, then reconnect), `4403` device revoked
-  (pair again), `4408` the device went silent (no frame or pong in 60 s; reconnect), `1001` the host is stopping.
-  `messages.ts` reconnects on any close; a mobile shell should call `ensureDeviceSession()` before each
-  reconnect (`messageBridge.setConnectGate(fn)`, added by W3, runs before every connect attempt and skips the
-  attempt while it resolves `false`).
+  (pair again), `1001` the host is stopping. A device that goes silent (sleep, lost network) is not closed with
+  a code: the WebSocket keep-alive (ping every 20 s, 40 s to answer) aborts the socket and frees its slot.
+- `messages.ts` reconnects on any close. A mobile shell installs a gate that runs before every connect attempt:
+  `messageBridge.setConnectGate(fn)`, where `fn: () => Promise<'connect' | 'wait' | 'stop'>`. `connect` opens the
+  socket, `wait` tries again after the usual 2 s, `stop` leaves the link down until `messageBridge.retryConnect()`.
+  The natural gate is `ensureDeviceSession()` mapped `ok → connect`, `offline → wait`, `unpaired → stop`.
+  Setting the gate drops a socket that is not open yet and reconnects through it, so setting it right after
+  import is enough.
 
 ### 3.1 What a device may send
 
@@ -173,23 +177,29 @@ desktop shutdown and every other layout write (`desktop:*` except `desktop:list`
 ### 3.2 What a device is never sent
 
 The host drops these outbound types before they reach any device socket: `auth:*` (SSH credential prompts),
-`secret:*`, `dialog:*`, `webdevice:*`.
+`secret:*`, `dialog:*`, `webdevice:*`, `remote:*`.
 
 ## 4. The desktop side (for reference; W4 does not call these)
 
-Settings → Remote access, over the desktop window's own transport:
+Settings → Remote access, over the desktop window's own transport. Each request is answered with
+`<type>:result` (the payload below) or `<type>:error` (`{ error }`, in words the page can show), as `rpc.ts`
+expects. `status` is `{ tailscale: { state: "missing"|"stopped"|"running", dnsName, serving, url }, host: { running,
+port, url } }`.
 
-| Type | Reply | |
+| Request | `:result` payload | |
 | --- | --- | --- |
-| `remote:status` | `remote:status` `{ tailscale: { state: "missing"\|"stopped"\|"running", dnsName?, serving? }, host: { running, port?, url? } }` | |
-| `remote:start` | `remote:status` | starts `beagle-web` for the tailscale name |
-| `remote:serve` | `remote:status` | runs `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` — only on this click |
-| `remote:pairCode` | `remote:pairCode` `{ code, url, expiresAt }` | the QR is drawn from `url` |
-| `remote:devices` | `remote:devices` `{ devices: [{ id, label, fingerprint, scopes, createdAt, lastSeenAt, connected }] }` | |
-| `remote:revoke` `{ deviceId }` | `remote:devices` | cuts that device's sockets at once (web host `web.sock`) |
-| `webdevice:pending` | `webdevice:pending` `{ requests: [{ id, label, fingerprint, expiresAt }] }` | approval cards |
-| `webdevice:answer` `{ id, allow }` | `webdevice:answered` | |
+| `remote:status` | status | reads `tailscale status --json` and `web.json`; changes nothing |
+| `remote:start` | status | starts `beagle-web` (allowed host: the tailscale name with `:8443`, when there is one) |
+| `remote:serve` | status | runs `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` — only on this click |
+| `remote:pairCode` | `{ code, url, expiresAt }` | the QR is drawn from `url`; the code is in its fragment |
+| `remote:devices` | `{ devices: [{ id, label, fingerprint, scopes, createdAt, lastSeenAt, connected }] }` | active devices only |
+| `remote:revoke` `{ deviceId }` | the `remote:devices` payload | cuts that device's sockets at once (`web.sock`); with no host running, the row is revoked directly |
+| `webdevice:pending` | `{ requests: [{ id, label, fingerprint, expiresAt }] }` | approval cards |
+| `webdevice:answer` `{ id, allow }` | `{ answered: true }` | |
 | (push) `webdevice:changed` | `{ requests: [...] }` | the open approval cards |
+
+`BEAGLE_TAILSCALE` names the tailscale executable (tests point it at a fake; nothing in the test suite runs the
+real one), and `BEAGLE_WEB_PORT` the port a started host binds (default 5290).
 
 ## 5. Rate limits and bounds
 
