@@ -1,0 +1,16 @@
+/*
+ * The phone's page, over the shared global.css (its theme slots and resets). Kept out of mobile.html: the web
+ * host's Content-Security-Policy (default-src 'self') refuses inline styles.
+ */
+:root {
+  color-scheme: dark light;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  background: var(--surface-base);
+  /* The inbox scrolls inside the shell; the page itself never moves (no rubber-band behind the bar). */
+  overscroll-behavior: none;
+}

@@ -1,0 +1,221 @@
+/**
+ * The phone's inbox, as a pure projection (DESIGN.md "Mobile UI › Inbox"). The store
+ * (`mobile-inbox.svelte.ts`) holds what the host pushed and hands it here; this decides the rows.
+ *
+ * Sources, all things the observe scope may read: the posts (every notice and every question an agent
+ * asked), each terminal's activity as the daemon classifies it (`process:activity`, including the turn
+ * outcome it keeps for an agent that finished while nobody was looking), the redacted prompt lines of a
+ * terminal that waits (`process:preview`), and whether the computer can be reached at all.
+ *
+ * Sections, in the desktop Inbox's order (`buildInbox`): Needs you, Done, Working, Idle; and the hosts
+ * that cannot be reached. The desktop's `buildInbox` itself is not reused: it projects the window's
+ * desktops (rail nodes), and the phone must never load desktop state — restoring it attaches every PTY.
+ *
+ * One fact, one row, as on the desktop:
+ *  - a question an agent asked by posting (a surface it waits on, a notice with options) is that agent's
+ *    row; the terminal's own `needs-input` beside it (the daemon reads a program waiting on its own surface
+ *    as waiting) is not listed again;
+ *  - a turn that ended and a terminal that idles are one thing: the outcome is listed, the idle is not.
+ */
+import { asks, type Post } from '$lib/stores/post-model';
+import { STALL_AFTER_MS } from '$lib/utils/activity-state';
+
+export type DaemonState = 'needs-input' | 'working' | 'idle' | 'unknown';
+
+/** What the daemon last said about one terminal. */
+export interface TerminalActivity {
+  processId: string;
+  sessionManagerId: string | null;
+  state: DaemonState;
+  /** Working, but only on background work the agent started (its turn is over). */
+  background: boolean;
+  /** The screen line that justified the state (the question being asked). */
+  evidence: string | null;
+  /** The window title the program set: for Claude Code, what the session is about. */
+  title: string | null;
+  /** The agent CLI the daemon found running in it (`claude`, `codex`, …). */
+  agent: string | null;
+  /** Epoch ms of the last output, when known. */
+  lastOutputAt: number | null;
+  /** Its last turn ended and nobody has read it (the daemon keeps it). */
+  outcome: { at: number; said: string | null; kind: 'finished' | 'asked' } | null;
+  /** When this state began, as this page saw it (epoch ms). */
+  since: number;
+}
+
+export interface InboxHost {
+  /** The routing id the page addresses the host by (a session manager id; null = the backend's default). */
+  sessionManagerId: string | null;
+  /** The host's connection key (`local`, a WSL distro, `user@host:22`); null for the link to the computer itself. */
+  hostKey: string | null;
+  /** The label the backend reported with it, for `hostLabelOf`; never printed as is. */
+  label: string | null;
+  reachable: boolean;
+  /** Why not, in a sentence. */
+  reason: string | null;
+}
+
+export type InboxSection = 'needs' | 'done' | 'working' | 'idle';
+
+export type InboxRow =
+  | { kind: 'post'; key: string; section: InboxSection; at: number; post: Post }
+  | { kind: 'terminal'; key: string; section: InboxSection; at: number; activity: TerminalActivity; stalled: boolean }
+  | { kind: 'outcome'; key: string; section: InboxSection; at: number; activity: TerminalActivity };
+
+export interface MobileInbox {
+  needs: InboxRow[];
+  done: InboxRow[];
+  working: InboxRow[];
+  idle: InboxRow[];
+  /** Hosts the page cannot reach: their rows above are what was last heard. */
+  unreachable: InboxHost[];
+}
+
+export interface InboxInput {
+  posts: readonly Post[];
+  activity: readonly TerminalActivity[];
+  hosts: readonly InboxHost[];
+  now: number;
+}
+
+/** How far back Done reaches: a phone glance is "what finished today", not the archive. */
+export const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** At most this many Done rows (newest first); the desktop's archive keeps the rest. */
+export const DONE_LIMIT = 30;
+
+const time = (iso: string | null | undefined): number => {
+  const t = iso ? Date.parse(iso) : NaN;
+  return Number.isFinite(t) ? t : 0;
+};
+
+/** A post that is waiting on the user now: an open question it can still take an answer to, or an unread call to act. */
+export function postNeedsYou(p: Post): boolean {
+  if (p.dismissedAt !== null || p.state !== 'open' || p.resolved) return false;
+  if (asks(p)) return p.answerable;
+  return p.kind === 'action' && p.readAt === null;
+}
+
+/** A post the user has dealt with: a question answered, or a call to act that was pressed or resolved. */
+export function postIsDone(p: Post): boolean {
+  if (p.dismissedAt !== null && p.state !== 'answered') return false;
+  if (p.state === 'answered' || p.answer) return true;
+  return p.kind === 'action' && (p.pressed !== null || p.resolved !== null);
+}
+
+/** When a post entered the section it is in. */
+const postAt = (p: Post, section: InboxSection): number =>
+  section === 'done' ? time(p.answer?.at) || time(p.resolved?.at) || time(p.pressed?.at) || time(p.updatedAt) : time(p.createdAt);
+
+export function buildMobileInbox(input: InboxInput): MobileInbox {
+  const { now } = input;
+  const needs: InboxRow[] = [];
+  const done: InboxRow[] = [];
+  const working: InboxRow[] = [];
+  const idle: InboxRow[] = [];
+
+  // Processes that have a question listed for them already.
+  const asking = new Set<string>();
+  for (const p of input.posts) {
+    if (postNeedsYou(p)) {
+      needs.push({ kind: 'post', key: `post:${p.id}`, section: 'needs', at: postAt(p, 'needs'), post: p });
+      if (p.from.processId) asking.add(p.from.processId);
+    } else if (postIsDone(p)) {
+      const at = postAt(p, 'done');
+      if (now - at <= DONE_WINDOW_MS) done.push({ kind: 'post', key: `post:${p.id}`, section: 'done', at, post: p });
+    }
+  }
+
+  for (const a of input.activity) {
+    const key = `term:${a.processId}`;
+    if (a.state === 'needs-input') {
+      if (!asking.has(a.processId)) needs.push({ kind: 'terminal', key, section: 'needs', at: a.since, activity: a, stalled: false });
+    } else if (a.outcome && a.state !== 'working') {
+      // An agent that ended its turn on a question is asking, though its prompt is idle; a finished one is news.
+      if (a.outcome.kind === 'asked' && !asking.has(a.processId)) {
+        needs.push({ kind: 'outcome', key, section: 'needs', at: a.outcome.at, activity: a });
+      } else if (a.outcome.kind === 'finished' && now - a.outcome.at <= DONE_WINDOW_MS) {
+        done.push({ kind: 'outcome', key, section: 'done', at: a.outcome.at, activity: a });
+      }
+    } else if (a.state === 'working') {
+      const stalled = !a.background && a.lastOutputAt !== null && now - a.lastOutputAt > STALL_AFTER_MS;
+      working.push({ kind: 'terminal', key, section: 'working', at: a.since, activity: a, stalled });
+    } else if (a.state === 'idle' && a.agent) {
+      // An idle agent is waiting for its next prompt; an idle shell is just a shell, and not listed.
+      idle.push({ kind: 'terminal', key, section: 'idle', at: a.since, activity: a, stalled: false });
+    }
+  }
+
+  // Needs you: longest waiting first. Done: newest first, bounded. Working and Idle: longest first.
+  needs.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
+  done.sort((x, y) => y.at - x.at || (x.key < y.key ? -1 : 1));
+  working.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
+  idle.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
+
+  return {
+    needs,
+    done: done.slice(0, DONE_LIMIT),
+    working,
+    idle,
+    unreachable: input.hosts.filter((h) => !h.reachable)
+  };
+}
+
+const KNOWN = new Set<DaemonState>(['needs-input', 'working', 'idle']);
+
+/**
+ * A `process:activity` payload as the phone holds it, or null when it carries nothing worth a row (a state
+ * this build does not know). `prev` carries `since` across updates that did not change the state.
+ */
+export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity): TerminalActivity | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as Record<string, unknown>;
+  if (typeof p.processId !== 'string' || !p.processId) return null;
+  const state = KNOWN.has(p.state as DaemonState) ? (p.state as DaemonState) : 'unknown';
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  const o = p.outcome && typeof p.outcome === 'object' ? (p.outcome as Record<string, unknown>) : null;
+  const said = o ? str(o.said) : null;
+  const outcome =
+    o && typeof o.at === 'number'
+      ? { at: o.at, said, kind: o.kind === 'asked' || o.kind === 'finished' ? o.kind : said?.trimEnd().endsWith('?') ? ('asked' as const) : ('finished' as const) }
+      : null;
+  const last = str(p.lastOutputAt);
+  return {
+    processId: p.processId,
+    sessionManagerId: str(p.sessionManagerId),
+    state,
+    background: state === 'working' && p.phase === 'background',
+    evidence: str(p.evidence),
+    title: str(p.title),
+    agent: str(p.agent),
+    lastOutputAt: last ? time(last) || null : null,
+    outcome,
+    since: prev && prev.state === state ? prev.since : now
+  };
+}
+
+/** What a terminal row is called: what it said it is about, else the agent, else "Terminal". */
+export function terminalName(a: TerminalActivity): string {
+  return a.title ?? (a.agent ? a.agent[0].toUpperCase() + a.agent.slice(1) : 'Terminal');
+}
+
+/** Who asked a post, in a few words. */
+export function postAsker(p: Post): string {
+  return p.from.name ?? (p.from.agent ? p.from.agent[0].toUpperCase() + p.from.agent.slice(1) : null) ?? p.projectName;
+}
+
+/** The post's headline: its title, else its summary, else the first line of its body. */
+export function postHeadline(p: Post): string {
+  const firstLine = p.body?.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '').trim();
+  return p.title ?? p.summary ?? firstLine ?? 'A question';
+}
+
+/** "just now", "4 min ago", "2 h ago", "3 d ago". */
+export function ago(at: number, now: number): string {
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 45) return 'just now';
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h} h ago`;
+  return `${Math.round(h / 24)} d ago`;
+}

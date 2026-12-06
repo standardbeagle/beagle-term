@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config';
+import type { Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { resolve } from 'path';
 import { TEST_TIMEOUT_MS } from './src/test-setup/test-timeouts';
@@ -19,8 +20,35 @@ const backendWsTarget = `ws://127.0.0.1:${backendPort}`;
  */
 export const BUILD_TARGET = 'es2022';
 
+/**
+ * The phone's page is `mobile.html` (a second entry, so the desktop's main chunk does not carry it), and it
+ * lives at `/m/` (docs/design/web-client/DESIGN.md, "Mobile UI"). The web host maps the path itself
+ * (W3-contract.md §1); this does the same for the dev and preview servers, which serve `mobile.html` by name.
+ */
+export function mobileRoute(url: string | undefined): string | undefined {
+  if (!url) return url;
+  const m = /^\/m\/?(?=$|[?#])(.*)$/.exec(url);
+  return m ? `/mobile.html${m[1]}` : url;
+}
+
+function mobileRoutePlugin(): Plugin {
+  const rewrite = (req: { url?: string }, _res: unknown, next: () => void) => {
+    req.url = mobileRoute(req.url);
+    next();
+  };
+  return {
+    name: 'beagle-mobile-route',
+    configureServer(server) {
+      server.middlewares.use(rewrite);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(rewrite);
+    }
+  };
+}
+
 export default defineConfig({
-  plugins: [svelte()],
+  plugins: [svelte(), mobileRoutePlugin()],
   base: './',
   // A parallel E2E run starts one dev server per lane from this directory
   // (scripts/start-frontend.ps1). Each gets its own dependency-optimizer cache, so two servers
@@ -37,7 +65,9 @@ export default defineConfig({
     sourcemap: true,
     rollupOptions: {
       input: {
-        main: resolve(__dirname, 'index.html')
+        main: resolve(__dirname, 'index.html'),
+        // The phone (src/mobile): its own entry, so nothing it needs grows the window's startup chunk.
+        mobile: resolve(__dirname, 'mobile.html')
       },
       onwarn(warning, defaultHandler) {
         // Svelte compiler emits @__PURE__ in positions Rollup can't use — harmless

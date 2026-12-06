@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <!-- viewport-fit=cover: the shell pads itself by env(safe-area-inset-*), so it can draw under a notch. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1e1e1e" media="(prefers-color-scheme: dark)">
+  <meta name="referrer" content="no-referrer">
+  <!--
+    Served at /m/ (beagle-web, and the Vite dev server's rewrite), but its assets live at the root: the
+    build writes ./assets/… (base './', which the packaged window needs), so resolve every relative URL
+    from / rather than /m/.
+  -->
+  <base href="/">
+  <title>BeagleTerm</title>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="/src/mobile/main.ts"></script>
+</body>
+</html>

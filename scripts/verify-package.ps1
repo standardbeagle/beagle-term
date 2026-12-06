@@ -31,7 +31,7 @@ $problems = @()
 # LocalSessionBridge launches the server with `dotnet exec <dll>`, which refuses to start
 # without the .runtimeconfig.json (no runtime to pick) and the .deps.json (no assembly
 # graph) beside it — so the DLL alone is the same dead bridge with a different error.
-foreach ($required in @($appBin, 'wwwroot/index.html', 'System.Management.Automation.dll',
+foreach ($required in @($appBin, 'wwwroot/index.html', 'wwwroot/mobile.html', 'System.Management.Automation.dll',
                         'BeagleTerm.SessionServer.dll',
                         'BeagleTerm.SessionServer.runtimeconfig.json',
                         'BeagleTerm.SessionServer.deps.json')) {
@@ -65,15 +65,17 @@ if ($webPresent) {
 # rewritten index.html without the bundle it references (the content-file list is fixed before
 # the frontend build runs), and the result launches a window that is blank forever. Checking the
 # reference resolves turns that silent failure into a build failure.
-$indexPath = Join-Path $Path 'wwwroot/index.html'
-if (Test-Path $indexPath) {
-    $indexHtml = Get-Content $indexPath -Raw
-    foreach ($m in [regex]::Matches($indexHtml, '(?:src|href)="\./(assets/[^"]+)"')) {
+# The same for the phone's page (mobile.html, served at /m/ by the web host add-on): a second entry with its own chunks.
+foreach ($page in @('index.html', 'mobile.html')) {
+    $pagePath = Join-Path $Path ('wwwroot/' + $page)
+    if (-not (Test-Path $pagePath)) { continue }
+    $pageHtml = Get-Content $pagePath -Raw
+    foreach ($m in [regex]::Matches($pageHtml, '(?:src|href)="\./(assets/[^"]+)"')) {
         # Forward slashes throughout: .NET path APIs accept them on Windows, and a backslash
         # substitution here is exactly the kind of quoting that silently produced "assetsmain-*.js".
         $asset = Join-Path $Path ('wwwroot/' + $m.Groups[1].Value)
         if (-not (Test-Path $asset)) {
-            $problems += "index.html references $($m.Groups[1].Value), which is not in the package"
+            $problems += "$page references $($m.Groups[1].Value), which is not in the package"
         }
     }
 }
