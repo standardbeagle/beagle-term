@@ -119,17 +119,21 @@ public sealed partial class SessionStore
     }
 
     /// <summary>Revokes an active device. False when it is unknown or already revoked.</summary>
+    /// <remarks>Its push subscription goes in the same transaction: a revoked device is never pushed to.</remarks>
     public bool RevokeWebDevice(string id, DateTime now, string reason = "revoked")
     {
-        lock (_connectionLock)
+        return InWriteTransaction(transaction =>
         {
             using var cmd = _connection.CreateCommand();
+            cmd.Transaction = transaction;
             cmd.CommandText = "UPDATE web_devices SET revoked_at = @now, revoked_reason = @reason WHERE id = @id AND revoked_at IS NULL";
             cmd.Parameters.AddWithValue("@id", id);
             cmd.Parameters.AddWithValue("@now", now.ToUniversalTime().ToString("o"));
             cmd.Parameters.AddWithValue("@reason", reason);
-            return cmd.ExecuteNonQuery() > 0;
-        }
+            var revoked = cmd.ExecuteNonQuery() > 0;
+            DeletePushSubscriptionsOfInactive(transaction);
+            return revoked;
+        });
     }
 
     /// <summary>
@@ -167,6 +171,7 @@ public sealed partial class SessionStore
                 delete.Parameters.AddWithValue("@before", (now - WebDeviceRevokedRetention).ToUniversalTime().ToString("o"));
                 deleted = delete.ExecuteNonQuery();
             }
+            DeletePushSubscriptionsOfInactive(transaction);
             return ((IReadOnlyList<string>)expired, deleted);
         });
     }

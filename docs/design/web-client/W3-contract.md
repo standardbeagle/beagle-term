@@ -110,6 +110,30 @@ exactly this and returns `'ok' | 'unpaired' | 'offline'`.
 
 A device that is not used for 90 days expires (it reads as revoked).
 
+### 2.4 Web Push (W6)
+
+Every `/api/push*` request needs a live session cookie (`401 no-session`) and the `observe` scope; a POST also
+needs the exact Origin, as above. A device manages only its own subscription (at most one: a device is one browser).
+
+**`GET /api/push`** → `{ "publicKey": "<b64url, 65-byte P-256 point>", "subscribed": bool, "includeName": bool,
+"state": "none"|"subscribed"|"failing" }`. `publicKey` is the web host's VAPID key, the `applicationServerKey` to
+subscribe with. `subscribed` is false for a subscription made under an older key (the page subscribes again).
+
+**`POST /api/push/subscribe`** `{ "endpoint", "keys": { "p256dh", "auth" }, "includeName"? }` — the browser's
+`PushSubscription.toJSON()` plus the opt-in → the `GET` payload. `400 bad-endpoint` unless the endpoint is `https`,
+on the default port, a host name (never an address) under a known push service (FCM, Mozilla autopush, Apple, WNS);
+`400 bad-key` for a `p256dh` that is not a P-256 point or an `auth` that is not 16 bytes.
+
+**`POST /api/push/settings`** `{ "includeName": bool }` → the `GET` payload; `409 not-subscribed`.
+
+**`POST /api/push/unsubscribe`** `{}` → the `GET` payload.
+
+**What is pushed** (RFC 8030/8291/8292: `aes128gcm`, VAPID ES256, `TTL: 3600`, `Urgency: high`, `Topic` = a hash of
+the item's process id): `{ "kind", "ref", "count" }`, plus `"name"` only for a device that opted in. `kind` is
+`needs-input` | `turn-ended` | `ask` | `consent` | `catch-up` | `test`; `ref` is `term:<processId>` or
+`post:<postId>` (null for a test); `count` is how many items need the user now. Nothing from the screen. A tap opens
+`/m/#ref=<ref>`. The service worker is `/m/sw.js` (scope `/m/`), the manifest `/m/manifest.webmanifest`.
+
 ## 3. The WebSocket
 
 `wss://<host>/ws` (`ws://127.0.0.1:<port>/ws` in tests) — exactly the URL `messages.ts` already derives.
@@ -371,6 +395,9 @@ port, url } }`.
 | `remote:setFullTerminal` `{ deviceId, enabled }` | the `remote:devices` payload | W5: the device's `terminal` scope on or off; its open sockets take it at once |
 | `webdevice:answer` `{ id, allow, fullTerminal? }` | `{ answered: true }` | `fullTerminal` (with an allow only): grant the `terminal` scope |
 | (push) `webdevice:changed` | `{ requests: [...] }` | the open approval cards |
+| `remote:testPush` `{ deviceId }` | the `remote:devices` payload plus `test: { ok, message }` | W6: the running host pushes that device now (`web.sock` `push.test`) |
+
+`remote:devices` rows also carry `push` (`subscribed` / `failing` / `none`), `pushLastOkAt` and `pushLastStatus`.
 
 `BEAGLE_TAILSCALE` names the tailscale executable (tests point it at a fake; nothing in the test suite runs the
 real one), and `BEAGLE_WEB_PORT` the port a started host binds (default 5290).
@@ -383,4 +410,6 @@ real one), and `BEAGLE_WEB_PORT` the port a started host binds (default 5290).
 - Sockets: 3 per device. Sessions: 5 per device (the oldest is dropped), each 12 h.
 - Terminal views: 4 per device (web host), 64 per window connection, 256 per daemon (session server).
 - Devices: 20 active. A revoked or expired device row is deleted 30 days later.
-- Never logged: codes, cookies, nonces, signatures, pairing ids. Logs carry the device id only.
+- Push subscriptions: one per device, deleted with the device (revoke, expiry) and on a 404/410 from the push service.
+- Never logged: codes, cookies, nonces, signatures, pairing ids, push endpoints, push keys, VAPID keys. Logs carry
+  the device id only.

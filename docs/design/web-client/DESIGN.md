@@ -186,3 +186,32 @@ Paths are relative to the repository root.
 - **Remote hosts** (#77's `host:<connection key>` routes) need nothing of their own: `ScreenHandler` routes through
   the shared registry like every read. Typing additionally requires the owning daemon to declare `input.device`
   (`ProcessRpcHandler.DeviceInputFeature`), so a host still on an older build is view-only from a phone.
+
+### W6 (PWA and Web Push)
+
+- **The facts are the daemon's.** `PushNotifier` (`src/BeagleTerm.Web/Push/`) watches the frames the web host relays
+  to devices (`DeviceSocketHub.Observer`, whether or not a device is connected): `process:activity` (`needs-input`,
+  a kept turn `outcome`), `post:changed` (the inbox's own "needs you" rule for an agent's question) and
+  `surface:changed` under `beagle-consent-`. It classifies nothing itself. Remote hosts come through the same frames
+  (`sessionId: "host:…"`).
+- **One item per terminal**: facts are grouped by process id; the kind is the most pressing (consent, ask,
+  needs-input, turn-ended). 10 s delay, cancelled when the item stops needing the user; pushed once per change (a
+  host's replay on reconnect does not re-notify). Bounded at 1024 remembered items.
+- **Catch-up** is a 10 s window opened by the host starting, a remote host coming online, this computer's daemon
+  coming back after `sm:daemon-stopped`, and a wall-clock jump past 3× the 30 s check (the computer slept). Items new
+  in the window go out as one push (`kind: "catch-up"`, or the item itself when there is only one).
+- **Crypto on `System.Security.Cryptography`**: `WebPushCrypto` (RFC 8291, one record) and `VapidKey` (RFC 8292),
+  tested against RFC 8291 Appendix A byte for byte and RFC 8292 §2.4's token. The VAPID key is sealed (AES-GCM) in
+  `<data>/web-push/vapid.key.enc` under a wrap key from `SecretKeyProtectors.ForPlatform()`, which moved from the
+  SessionServer to `BeagleTerm.Core/Secrets` so the vault and the add-on share one implementation. A key that cannot
+  be opened is replaced; subscriptions record the key id, so the stale ones are skipped and the phone re-subscribes.
+- **Subscriptions** live in `web_push_subscriptions` (migration 17), one per device, deleted in the same transaction
+  as a revoke or expiry, and on 404/410. Endpoints are limited to known push services over https (a device could
+  otherwise aim the host's POSTs anywhere it reaches); redirects are not followed.
+- **The page**: `public/m/manifest.webmanifest` + icons, `src/mobile/sw.ts` built to `/m/sw.js` as one classic
+  script (vite.config.ts fails the build if the chunk imports anything), its logic in `push-notify.ts`. The page side
+  (`push-client.ts`, `PushControl.svelte`) asks permission only from the Enable tap, says "add to Home Screen" on iOS
+  in a tab, re-subscribes quietly when permission stands but the host lost the subscription, focuses `#ref=` rows and
+  clears shown notifications when the inbox is visible.
+- **Deferred**: WebAuthn for consent cards (approve scope stays empty, so consent pushes say the agent needs you and the
+  phone still cannot answer them); closing a notification when its item is answered elsewhere (needs a second push).

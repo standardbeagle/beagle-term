@@ -1,4 +1,4 @@
-using BeagleTerm.SessionServer.Secrets;
+using BeagleTerm.Secrets;
 using Xunit;
 
 namespace BeagleTerm.Tests.Secrets;

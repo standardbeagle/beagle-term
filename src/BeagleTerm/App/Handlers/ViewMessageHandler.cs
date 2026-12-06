@@ -359,6 +359,7 @@ internal static class MimeTypes
         [".css"] = "text/css",
         [".xml"] = "application/xml",
         [".json"] = "application/json",
+        [".webmanifest"] = "application/manifest+json",
         [".yaml"] = "text/yaml",
         [".yml"] = "text/yaml",
         [".toml"] = "text/plain",

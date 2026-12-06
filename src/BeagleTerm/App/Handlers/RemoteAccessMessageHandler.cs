@@ -39,6 +39,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         register("remote:devices", p => Guard("remote:devices", p, DevicesAsync));
         register("remote:revoke", p => Guard("remote:revoke", p, RevokeAsync));
         register("remote:setFullTerminal", p => Guard("remote:setFullTerminal", p, SetFullTerminalAsync));
+        register("remote:testPush", p => Guard("remote:testPush", p, TestPushAsync));
     }
 
     private async Task Guard(string method, JsonElement payload, Func<string, RequestIds, JsonElement, Task> body)
@@ -134,17 +135,56 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
     private async Task<Dictionary<string, object?>> DeviceListAsync()
     {
         var connected = _host.Running() is null ? new Dictionary<string, int>() : await _host.ConnectedAsync(CancellationToken.None);
-        var devices = _store.ListWebDevices().Where(d => d.IsActive).Select(d => new
+        var devices = _store.ListWebDevices().Where(d => d.IsActive).Select(d => (Device: d, Push: _store.GetWebPushSubscription(d.Id))).Select(t => new
         {
-            id = d.Id,
-            label = d.Label,
-            fingerprint = d.Fingerprint,
-            scopes = d.Scopes,
-            createdAt = d.CreatedAt.ToString("o"),
-            lastSeenAt = d.LastSeenAt.ToString("o"),
-            connected = connected.GetValueOrDefault(d.Id),
+            id = t.Device.Id,
+            label = t.Device.Label,
+            fingerprint = t.Device.Fingerprint,
+            scopes = t.Device.Scopes,
+            createdAt = t.Device.CreatedAt.ToString("o"),
+            lastSeenAt = t.Device.LastSeenAt.ToString("o"),
+            connected = connected.GetValueOrDefault(t.Device.Id),
+            // W6: subscribed / failing (the last send did not land) / none. The endpoint and keys never leave the store.
+            push = t.Push?.State ?? "none",
+            pushLastOkAt = t.Push?.LastOkAt?.ToString("o"),
+            pushLastStatus = t.Push?.LastStatus,
         }).ToArray();
         return new Dictionary<string, object?> { ["devices"] = devices };
+    }
+
+    /// <summary>
+    /// <c>remote:testPush {deviceId}</c>: the running web host pushes that device now (no delay). Replies with the device
+    /// list (its push state updated by the send) and <c>test: {ok, message}</c> in words the page shows.
+    /// </summary>
+    private async Task TestPushAsync(string method, RequestIds ids, JsonElement payload)
+    {
+        var id = payload.TryGetProperty("deviceId", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
+        if (id is not { Length: > 0 and <= 64 } || _store.GetWebDevice(id) is not { IsActive: true })
+        {
+            _sender.ReplyError(method, ids, "Which device?");
+            return;
+        }
+        if (_host.Running() is null)
+        {
+            _sender.ReplyError(method, ids, "Start the web host first: it is what sends notifications.");
+            return;
+        }
+        var reply = await _host.TestPushAsync(id, CancellationToken.None);
+        string? Word(string name) => reply is { } r && r.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        int? status = reply is { } rr && rr.TryGetProperty("status", out var st) && st.TryGetInt32(out var n) ? n : null;
+        var (ok, message) = reply is null ? (false, "The web host did not answer.")
+            : reply.Value.TryGetProperty("sent", out _) ? (true, "Sent. It should appear on the device in a few seconds.")
+            : Word("error") switch
+            {
+                "not-subscribed" => (false, "This device has not turned on notifications. Tap Enable notifications on the phone."),
+                "gone" => (false, "The phone's browser dropped its subscription. Turn notifications on again on the phone."),
+                "no-push" => (false, "The web host could not open its push keys; see its log."),
+                _ => (false, status is { } code ? $"The push service refused it ({code})." : "The push service could not be reached."),
+            };
+        DiagnosticLog.Log($"[RemoteAccess] test push to {id}: {(ok ? "sent" : Word("error") ?? "no answer")}");
+        var list = await DeviceListAsync();
+        list["test"] = new { ok, message };
+        _sender.Reply(method, ids, list);
     }
 
     /// <summary>

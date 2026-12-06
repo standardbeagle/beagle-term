@@ -19,9 +19,16 @@
   interface Props {
     store: MobileInboxStore;
     row: InboxRow;
+    /** A tapped notification points here: brought into view and marked. */
+    focused?: boolean;
   }
 
-  let { store, row }: Props = $props();
+  let { store, row, focused = false }: Props = $props();
+
+  let article = $state<HTMLElement | null>(null);
+  $effect(() => {
+    if (focused) article?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  });
 
   const status = $derived(store.rowStatus(row.key));
   const busy = $derived(status?.busy === true);
@@ -98,7 +105,9 @@
 </script>
 
 <article
+  bind:this={article}
   class="item"
+  data-focused={focused || undefined}
   data-testid="mobile-row"
   data-row-key={row.key}
   data-kind={row.kind}
@@ -200,6 +209,11 @@
 </article>
 
 <style>
+  .item[data-focused] {
+    border-color: var(--accent, var(--intent-info));
+    box-shadow: 0 0 0 2px var(--accent, var(--intent-info));
+  }
+
   .item {
     position: relative;
     display: flex;

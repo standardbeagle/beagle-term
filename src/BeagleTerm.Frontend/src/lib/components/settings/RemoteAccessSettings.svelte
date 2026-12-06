@@ -22,6 +22,9 @@
     createdAt: string;
     lastSeenAt: string;
     connected: number;
+    /** W6: whether the device gets notifications — `failing` when the last one did not land. */
+    push?: 'subscribed' | 'failing' | 'none';
+    pushLastOkAt?: string | null;
   }
   interface PairCode {
     code: string;
@@ -87,6 +90,21 @@
     run(`full:${d.id}`, async () => {
       devices = (await request<{ devices: Device[] }>('remote:setFullTerminal', { deviceId: d.id, enabled })).devices ?? [];
     });
+
+  /** What the last test push said, per device. */
+  let tested = $state<Record<string, { ok: boolean; message: string }>>({});
+  const testPush = (d: Device) =>
+    run(`push:${d.id}`, async () => {
+      const r = await request<{ devices: Device[]; test: { ok: boolean; message: string } }>('remote:testPush', { deviceId: d.id }, { timeoutMs: 15_000 });
+      devices = r.devices ?? [];
+      tested = { ...tested, [d.id]: r.test };
+    });
+
+  const PUSH_WORDS: Record<NonNullable<Device['push']>, string> = {
+    subscribed: 'Notifications on',
+    failing: 'Notifications failing',
+    none: 'Notifications off'
+  };
 
   const revoke = (d: Device) =>
     run(`revoke:${d.id}`, async () => {
@@ -209,6 +227,15 @@
                 onchange={(e) => setFullTerminal(d, e.currentTarget.checked)} data-testid="remote-full-terminal" />
               Full terminal: also type into plain shells
             </label>
+            <span class="ra-push" data-push={d.push ?? 'none'} data-testid="remote-push-state">
+              {PUSH_WORDS[d.push ?? 'none']}{#if d.push === 'none'} (turn them on from the phone){/if}
+            </span>
+            {#if d.push && d.push !== 'none' && webHost?.running}
+              <button class="sk-btn" disabled={busy !== null} onclick={() => testPush(d)} data-testid="remote-test-push">Send a test notification</button>
+            {/if}
+            {#if tested[d.id]}
+              <span class={tested[d.id].ok ? 'ra-note' : 'ra-problem'} role="status" data-testid="remote-test-result">{tested[d.id].message}</span>
+            {/if}
           </div>
           <button class="sk-btn sk-btn-danger" disabled={busy !== null} onclick={() => revoke(d)} data-testid="remote-revoke">Revoke</button>
         </li>
@@ -268,6 +295,15 @@
     gap: 6px;
     align-items: center;
     font-size: 0.85em;
+  }
+  .ra-push {
+    font-size: 0.85em;
+  }
+  .ra-push[data-push='failing'] {
+    color: var(--intent-warning);
+  }
+  .ra-push[data-push='none'] {
+    color: var(--text-muted);
   }
   .ra-devices {
     list-style: none;

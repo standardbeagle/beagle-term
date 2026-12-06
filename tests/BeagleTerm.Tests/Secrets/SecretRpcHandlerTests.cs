@@ -1,3 +1,4 @@
+using BeagleTerm.Secrets;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;

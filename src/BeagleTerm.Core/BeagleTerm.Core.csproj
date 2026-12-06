@@ -17,6 +17,8 @@
     <InternalsVisibleTo Include="BeagleTerm.Services" />
     <InternalsVisibleTo Include="BeagleTerm.Tests" />
     <InternalsVisibleTo Include="BeagleTerm.SessionServer" />
+    <!-- The web host add-on: the push keys are wrapped by the same SecretKeyProtectors as the vault. -->
+    <InternalsVisibleTo Include="beagle-web" />
   </ItemGroup>
 
   <ItemGroup>

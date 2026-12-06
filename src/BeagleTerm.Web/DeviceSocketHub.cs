@@ -81,6 +81,12 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
 
     public event Action<string>? MessageReceived;
 
+    /// <summary>
+    /// Sees every frame a device may be sent, whether or not one is connected (the push notifier: a phone that is
+    /// asleep is the one that needs telling). Called before the fan-out; it must be quick and is never allowed to throw.
+    /// </summary>
+    public Action<string, string>? Observer { get; set; }
+
     public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     public Task StopAsync()
@@ -231,6 +237,14 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     public void Send(string message)
     {
         if (DeviceGate.TypeOf(message) is not { } type || !DeviceGate.MaySend(type)) return;
+        if (Observer is { } observe)
+        {
+            try { observe(type, message); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                DiagnosticLog.Log($"[WebSockets] observer failed: {ex.GetType().Name}");
+            }
+        }
         if (type is "screen:event" or "screen:watch:result" or "screen:watch:error")
         {
             if (WatchTarget(type, message) is { } owner && _clients.TryGetValue(owner, out var target)

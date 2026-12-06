@@ -31,6 +31,28 @@ export function mobileRoute(url: string | undefined): string | undefined {
   return m ? `/mobile.html${m[1]}` : url;
 }
 
+/** Where the phone's service worker is written, relative to the build's root: served at `/m/sw.js`, scope `/m/`. */
+export const SERVICE_WORKER_FILE = 'm/sw.js';
+
+/**
+ * The service worker is registered as a classic script (iOS Safari's support for module workers is not one to lean
+ * on), so its chunk must be self-contained: an `import` in it would be a syntax error and push would silently stop.
+ * Fails the build if Rollup split anything out of it.
+ */
+function serviceWorkerChunkPlugin(): Plugin {
+  return {
+    name: 'beagle-service-worker-chunk',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      const sw = bundle[SERVICE_WORKER_FILE];
+      if (!sw) return;
+      if (sw.type !== 'chunk' || sw.imports.length > 0 || sw.dynamicImports.length > 0 || /^\s*(import|export)\b/m.test(sw.code)) {
+        this.error(`${SERVICE_WORKER_FILE} must be one self-contained script; it imports ${sw.type === 'chunk' ? sw.imports.join(', ') : '?'}`);
+      }
+    }
+  };
+}
+
 function mobileRoutePlugin(): Plugin {
   const rewrite = (req: { url?: string }, _res: unknown, next: () => void) => {
     req.url = mobileRoute(req.url);
@@ -48,7 +70,7 @@ function mobileRoutePlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [svelte(), mobileRoutePlugin()],
+  plugins: [svelte(), mobileRoutePlugin(), serviceWorkerChunkPlugin()],
   base: './',
   // A parallel E2E run starts one dev server per lane from this directory
   // (scripts/start-frontend.ps1). Each gets its own dependency-optimizer cache, so two servers
@@ -70,7 +92,13 @@ export default defineConfig({
         mobile: resolve(__dirname, 'mobile.html'),
         // The web host's pairing page (docs/design/web-client/W3-contract.md §1): its own entry, so the
         // desktop bundle never loads on a phone.
-        pair: resolve(__dirname, 'pair.html')
+        pair: resolve(__dirname, 'pair.html'),
+        // The phone's service worker (W6): served at /m/sw.js so its scope is /m/, under a fixed name (a worker
+        // URL must not change between builds), as one classic script (serviceWorkerChunkPlugin checks).
+        sw: resolve(__dirname, 'src/mobile/sw.ts')
+      },
+      output: {
+        entryFileNames: (chunk) => (chunk.name === 'sw' ? SERVICE_WORKER_FILE : 'assets/[name]-[hash].js')
       },
       onwarn(warning, defaultHandler) {
         // Svelte compiler emits @__PURE__ in positions Rollup can't use — harmless

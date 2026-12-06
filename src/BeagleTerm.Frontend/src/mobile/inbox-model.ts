@@ -237,3 +237,19 @@ export function ago(at: number, now: number): string {
   if (h < 48) return `${h} h ago`;
   return `${Math.round(h / 24)} d ago`;
 }
+
+/**
+ * The row a notification's `ref` (`term:<processId>` / `post:<postId>`) points at, or null when the inbox does not
+ * show it (yet). A terminal whose question is listed as a post is that post's row (one fact, one row).
+ */
+export function rowKeyForRef(ref: string | null, inbox: MobileInbox): string | null {
+  if (!ref) return null;
+  const rows = [...inbox.needs, ...inbox.done, ...inbox.working, ...inbox.idle];
+  if (rows.some((r) => r.key === ref)) return ref;
+  if (ref.startsWith('term:')) {
+    const pid = ref.slice('term:'.length);
+    const post = rows.find((r) => r.kind === 'post' && r.post.from.processId === pid);
+    if (post) return post.key;
+  }
+  return null;
+}

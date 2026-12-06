@@ -14,6 +14,12 @@
     from / rather than /m/.
   -->
   <base href="/">
+  <!-- Installable to the Home Screen (iOS needs that for Web Push, 16.4+): the manifest and the worker live under /m/. -->
+  <link rel="manifest" href="/m/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/m/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="BeagleTerm">
   <title>BeagleTerm</title>
 </head>
 <body>

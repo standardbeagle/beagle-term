@@ -6,6 +6,7 @@ using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Utilities;
 using BeagleTerm.Web.Auth;
+using BeagleTerm.Web.Push;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -82,13 +83,19 @@ internal sealed class WebHost : IAsyncDisposable
     private ITimer? _sweep;
     private int _boundPort;
 
-    public WebHost(WebHostOptions options, WebAuth auth)
+    public WebHost(WebHostOptions options, WebAuth auth, WebPushService? push = null)
     {
         _options = options;
         _auth = auth;
+        Push = push;
         _policy = new WebRequestPolicy(() => _boundPort, options.AllowedHosts);
-        _api = new WebApi(_policy, auth);
+        _api = new WebApi(_policy, auth, push);
+        // Every frame a device may be sent passes the notifier, connected device or not: the sleeping phone is the one to tell.
+        if (push is not null) auth.Hub.Observer = push.Notifier.Observe;
     }
+
+    /// <summary>Web Push (W6), or null when the push keys could not be opened (the host serves without push).</summary>
+    public WebPushService? Push { get; }
 
     /// <summary>The port bound (the requested one, or the one the OS chose for port 0).</summary>
     public int Port => _boundPort;
@@ -260,6 +267,7 @@ internal sealed class WebHost : IAsyncDisposable
         using var sessionManager = new SessionManager();
         var hubTime = TimeProvider.System;
         WebAuth? auth = null;
+        WebPushService? push = null;
         MessageRouter? router = null;
         try
         {
@@ -273,7 +281,14 @@ internal sealed class WebHost : IAsyncDisposable
                 return await services.LocalBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig(), token).ConfigureAwait(false);
             });
             auth = new WebAuth(services.SessionStore, approver, hubTime, hub);
-            await using var host = new WebHost(options, auth);
+            try { push = WebPushService.ForThisInstance(services.SessionStore, hubTime); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+            {
+                // Without its keys the host still serves the inbox; Settings shows no device as subscribed.
+                DiagnosticLog.Log($"[WebHost] push not available: {ex.GetType().Name}");
+            }
+            auth.Push = push;
+            await using var host = new WebHost(options, auth, push);
             try
             {
                 await host.StartAsync(ct).ConfigureAwait(false);
@@ -303,6 +318,7 @@ internal sealed class WebHost : IAsyncDisposable
         }
         finally
         {
+            push?.Dispose();
             auth?.Dispose();
             router?.Dispose();
         }

@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 
-namespace BeagleTerm.SessionServer.Secrets;
+namespace BeagleTerm.Secrets;
 
 /// <summary>
 /// Wraps the vault's own key so the vault file alone is useless (SPEC §4.2). The vault key is a
@@ -22,11 +22,15 @@ internal interface ISecretKeyProtector
 
 internal static class SecretKeyProtectors
 {
-    /// <summary>The strongest protector this platform has without asking the user anything.</summary>
-    public static ISecretKeyProtector ForPlatform() =>
+    /// <summary>
+    /// The strongest protector this platform has without asking the user anything. Shared by the daemon's secrets
+    /// vault and the web host's push keys (each wraps its own key, addressed by its own directory); it lives in
+    /// Core so both use the one implementation. <paramref name="log"/> hears a key store that did not keep a key.
+    /// </summary>
+    public static ISecretKeyProtector ForPlatform(Action<string>? log = null) =>
         OperatingSystem.IsWindows() ? new DpapiKeyProtector()
-        : OperatingSystem.IsMacOS() ? new OsKeyStoreProtector(new MacKeychainStore(KeyStoreProcess.Real))
-        : OperatingSystem.IsLinux() ? new OsKeyStoreProtector(new LibsecretStore(KeyStoreProcess.Real, Environment.GetEnvironmentVariable))
+        : OperatingSystem.IsMacOS() ? new OsKeyStoreProtector(new MacKeychainStore(KeyStoreProcess.Real), log)
+        : OperatingSystem.IsLinux() ? new OsKeyStoreProtector(new LibsecretStore(KeyStoreProcess.Real, Environment.GetEnvironmentVariable), log)
         : new OwnerOnlyFileKeyProtector();
 
     internal static byte[] NewKey() => RandomNumberGenerator.GetBytes(32);

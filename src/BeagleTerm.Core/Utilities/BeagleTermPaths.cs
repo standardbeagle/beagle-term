@@ -178,6 +178,13 @@ public static class BeagleTermPaths
     public static string WebInfoPathFor(string? instance, PathSettings settings)
         => Path.Combine(StateDirectoryFor(instance, settings), "web.json");
 
+    /// <summary>
+    /// The web host's Web Push keys (W6): the VAPID key, sealed under a key the platform's key protector keeps.
+    /// Under the instance's data directory, owner-only; nothing else reads it.
+    /// </summary>
+    public static string WebPushDirectoryFor(string? instance, PathSettings settings)
+        => Path.Combine(DataDirectoryFor(instance, settings), "web-push");
+
     /// <summary>The state root before the instance is applied. Pure: the environment is passed in.</summary>
     public static string StateRoot(PathSettings settings, string? xdgStateHome, string homeDirectory)
     {

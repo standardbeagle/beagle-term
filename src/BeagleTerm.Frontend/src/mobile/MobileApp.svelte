@@ -13,7 +13,9 @@
   import InboxSection from './components/InboxSection.svelte';
   import TerminalView from './components/TerminalView.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { terminalName, type InboxHost } from './inbox-model';
+  import { rowKeyForRef, terminalName, type InboxHost } from './inbox-model';
+  import { createPushClient, refFromHash, type PushClient } from './push-client';
+  import PushControl from './components/PushControl.svelte';
 
   /** A host the inbox cannot reach, as the rest of the app names it; the link itself is "Your computer". */
   const hostName = (h: InboxHost) => (h.hostKey ? hostLabelOf(h.hostKey, h.label) : 'Your computer');
@@ -21,9 +23,16 @@
   interface Props {
     /** Test seam: a transport to use instead of choosing one. */
     transport?: MobileTransport;
+    /** Test seam: the push client (W6) to use on the web host instead of the browser's. */
+    push?: PushClient;
   }
 
-  let { transport: given }: Props = $props();
+  let { transport: given, push: givenPush }: Props = $props();
+
+  /** Web Push (W6): only on the web host — the dev server has no /api/push. */
+  let pushClient = $state.raw<PushClient | null>(null);
+  /** The item a tapped notification points at (`/m/#ref=…`, or the worker's message while open). */
+  let focusRef = $state<string | null>(typeof location === 'undefined' ? null : refFromHash(location.hash));
 
   let session = $state<SessionState | { kind: 'starting' }>({ kind: 'starting' });
   let store = $state<MobileInboxStore | null>(null);
@@ -38,6 +47,13 @@
     if (destroyed) return;
     session = state;
     if (state.kind !== 'ready') return;
+    if (transport.name === 'paired' && !pushClient) {
+      const client = givenPush ?? createPushClient();
+      pushClient = client;
+      void client.register().catch(() => {});
+      client.onFocusRequest((ref) => (focusRef = ref));
+      void client.clearShown().catch(() => {});
+    }
     store?.stop();
     const next = createMobileInbox(transport);
     next.start();
@@ -53,14 +69,29 @@
 
   onMount(() => {
     void begin();
+    const onHash = () => (focusRef = refFromHash(location.hash));
+    // Back on screen: what the notifications said is in front of the user, so they (and the badge) go.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void pushClient?.clearShown().catch(() => {});
+    };
+    window.addEventListener('hashchange', onHash);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       destroyed = true;
+      window.removeEventListener('hashchange', onHash);
+      document.removeEventListener('visibilitychange', onVisible);
       unsubLost?.();
       store?.stop();
     };
   });
 
   const inbox = $derived(store?.inbox);
+  /** The row the notification points at, once the inbox shows it. */
+  const focusKey = $derived(inbox ? rowKeyForRef(focusRef, inbox) : null);
+  $effect(() => {
+    // Found: drop the ref from the address, so a reload does not jump back to it.
+    if (focusKey && location.hash) history.replaceState(null, '', location.pathname + location.search);
+  });
   const opened = $derived(store?.opened ?? null);
   /** The device's scopes, re-read whenever a terminal opens (Full terminal can be turned on or off at the computer). */
   let scopes = $state<readonly string[]>(['observe', 'respond']);
@@ -101,14 +132,17 @@
         <p class="banner" role="alert" data-testid="mobile-list-error">Waiting for your computer: {store.listError}</p>
       {/if}
 
-      <InboxSection {store} id="needs" title="Needs you" rows={inbox.needs}
+      <InboxSection {store} {focusKey} id="needs" title="Needs you" rows={inbox.needs}
         empty={store.listed ? 'Nothing needs you right now.' : 'Looking…'} />
-      <InboxSection {store} id="done" title="Done" rows={inbox.done} empty="Nothing finished in the last day." />
+      <InboxSection {store} {focusKey} id="done" title="Done" rows={inbox.done} empty="Nothing finished in the last day." />
       {#if inbox.working.length}
-        <InboxSection {store} id="working" title="Working" rows={inbox.working} />
+        <InboxSection {store} {focusKey} id="working" title="Working" rows={inbox.working} />
       {/if}
       {#if inbox.idle.length}
-        <InboxSection {store} id="idle" title="Idle" rows={inbox.idle} />
+        <InboxSection {store} {focusKey} id="idle" title="Idle" rows={inbox.idle} />
+      {/if}
+      {#if pushClient}
+        <PushControl client={pushClient} />
       {/if}
     {/if}
   </main>
