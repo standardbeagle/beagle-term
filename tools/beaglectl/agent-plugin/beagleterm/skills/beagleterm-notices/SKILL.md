@@ -143,6 +143,11 @@ With MCP, pass `question` and wait in the same call, or later with `notice_wait`
 
 The answer is `{choices, labels, text, via}`. A wait that runs out returns `timedOut`: wait again;
 the answer is kept for you. If the user dismisses the question, the wait says `dismissed`.
+`notice_post` asks a plain question (a title, an optional body and key, and `question`, with no
+project, severity, category, summary, html or actions) through the Program Question Protocol, exactly
+as `beaglectl notice post` does: the reply's `notice.id` is then the round's `q_…` (the round itself
+is under `round`), `notice_wait` waits on it the same way, and the answer has the same shape with
+`via: "question"`. Anything else, or a terminal without the protocol, posts a notice as before.
 
 A kind-`action` notice that asks in plain words ("Should I squash the commits?") and has no
 question gets a reply box; the reply arrives in your mailbox (`message_read`), from
