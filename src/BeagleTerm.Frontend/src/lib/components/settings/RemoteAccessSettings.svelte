@@ -177,7 +177,7 @@
           <code class="ra-url" data-testid="remote-pair-url">{pair.url}</code>
         </div>
       </div>
-      {#if status.tailscale.state !== 'running' || !status.tailscale.serving}
+      {#if status?.tailscale.state !== 'running' || !status.tailscale.serving}
         <p class="ra-note">This address only works on this computer until the web host is published on your tailnet.</p>
       {/if}
     {:else}
