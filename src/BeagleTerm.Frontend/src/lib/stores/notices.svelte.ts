@@ -43,6 +43,8 @@ export interface Notice {
   category: string | null;
   key: string | null;
   title: string | null;
+  /** The poster's one-line TL;DR, shown in narrow places (the rail) instead of the body. */
+  summary: string | null;
   body: string | null;
   hasHtml: boolean;
   /** Where the host wrote the HTML page, for the viewer. */
@@ -93,6 +95,7 @@ export function parseNotice(raw: unknown, hostKey: string, sessionManagerId: str
     category: str(r.category),
     key: str(r.key),
     title: str(r.title),
+    summary: str(r.summary),
     body: str(r.body),
     hasHtml: r.hasHtml === true,
     htmlPath: str(r.htmlPath),

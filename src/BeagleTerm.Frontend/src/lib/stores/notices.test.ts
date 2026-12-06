@@ -17,6 +17,7 @@ vi.mock('./desktop.svelte', () => ({
 
 import { notices, parseNotice, MAX_GONE_NOTICES } from './notices.svelte';
 import { windowEffectOf } from '$lib/components/rail/ProjectNotices.svelte';
+import { noticeHeadline, noticeTldr } from '$lib/utils/notice-acts';
 
 const wire = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -170,5 +171,23 @@ describe('windowEffectOf', () => {
     expect(windowEffectOf('command:make deploy')).toBeNull();
     expect(windowEffectOf('open-panel:checks')).toBeNull();
     expect(windowEffectOf('event')).toBeNull();
+  });
+});
+
+describe('a notice in a narrow place: headline and TL;DR, never the body', () => {
+  const n = (r: Record<string, unknown>) => parseNotice({ id: 'x', projectKey: 'repo:/w/a', ...r }, 'local', 'sm')!;
+
+  it('carries the summary from the wire', () => {
+    expect(n({ summary: 'Green; two flakes.' }).summary).toBe('Green; two flakes.');
+    expect(n({}).summary).toBeNull();
+  });
+
+  it('the TL;DR is the summary under a title, and nothing without one', () => {
+    expect(noticeTldr(n({ title: 'Gate', summary: 'Green; two flakes.', body: 'long' }))).toBe('Green; two flakes.');
+    expect(noticeTldr(n({ title: 'Gate', body: 'the whole report' }))).toBeNull();
+    expect(noticeTldr(n({ title: 'Same', summary: 'Same' }))).toBeNull();
+    // No title: the summary IS the headline, not repeated under it.
+    expect(noticeHeadline(n({ summary: 'Green; two flakes.', body: 'long' }))).toBe('Green; two flakes.');
+    expect(noticeTldr(n({ summary: 'Green; two flakes.', body: 'long' }))).toBeNull();
   });
 });

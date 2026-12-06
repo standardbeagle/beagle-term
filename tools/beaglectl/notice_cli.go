@@ -21,12 +21,13 @@ import (
 const noticeUsage = `beaglectl notice — post status updates, answers and "action needed" to the project's notice queue
 
   beaglectl notice post [--project <ref>] [--kind update|answer|action] [--severity info|warning|error]
-                        [--category tool.kind] [--key k] [--title T]
+                        [--category tool.kind] [--key k] [--title T] [--summary S]
                         [--body <markdown> | --file <path|-> | --html <file>]
                         [--action id=label:effect]... [--json]
                                     Post a notice; prints its id. The same --key replaces the earlier notice
                                     in place instead of stacking. --file - reads markdown from stdin; --html
-                                    posts a whole HTML page (opens in the viewer).
+                                    posts a whole HTML page (opens in the viewer). --summary is a one-line
+                                    TL;DR (200 characters) the rail and inbox show instead of the body.
   beaglectl notice list [--project <ref>] [--all] [--unread] [--limit N] [--json]
                                     This project's notices (--all: every project on this host)
   beaglectl notice withdraw (--id ID | --key K) [--project <ref>]    Take back notices you posted
@@ -43,6 +44,7 @@ Every command takes --host.`
 // Bounds the daemon enforces; checked here so an obvious mistake fails before anything is sent.
 const (
 	noticeMaxTitle    = 200
+	noticeMaxSummary  = 200
 	noticeMaxBody     = 64 * 1024
 	noticeMaxHTML     = 1024 * 1024
 	noticeMaxCategory = 64
@@ -71,8 +73,8 @@ type noticeAction struct {
 
 // noticePost is everything a post carries before it becomes params; the CLI and the MCP tool fill it.
 type noticePost struct {
-	Project, Kind, Severity, Category, Key, Title, Body, HTML string
-	Actions                                                   []noticeAction
+	Project, Kind, Severity, Category, Key, Title, Summary, Body, HTML string
+	Actions                                                            []noticeAction
 }
 
 func oneOf(v string, allowed []string) bool {
@@ -137,6 +139,12 @@ func (p noticePost) params(cwd string) (map[string]any, error) {
 	if utf8.RuneCountInString(p.Title) > noticeMaxTitle {
 		return nil, fmt.Errorf("title is %d characters; at most %d", utf8.RuneCountInString(p.Title), noticeMaxTitle)
 	}
+	if utf8.RuneCountInString(p.Summary) > noticeMaxSummary {
+		return nil, fmt.Errorf("summary is %d characters; at most %d", utf8.RuneCountInString(p.Summary), noticeMaxSummary)
+	}
+	if strings.ContainsAny(p.Summary, "\r\n") {
+		return nil, errors.New("summary is one line")
+	}
 	if p.Body != "" && p.HTML != "" {
 		return nil, errors.New("give a markdown body or an HTML page, not both")
 	}
@@ -164,7 +172,7 @@ func (p noticePost) params(cwd string) (map[string]any, error) {
 	}
 	params := map[string]any{"cwd": cwd}
 	for k, v := range map[string]string{"project": p.Project, "kind": p.Kind, "severity": p.Severity,
-		"category": p.Category, "key": p.Key, "title": p.Title, "body": p.Body, "html": p.HTML} {
+		"category": p.Category, "key": p.Key, "title": p.Title, "summary": p.Summary, "body": p.Body, "html": p.HTML} {
 		if v != "" {
 			params[k] = v
 		}
@@ -357,6 +365,7 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		p.Category, args = takeStringFlag(args, "--category")
 		p.Key, args = takeStringFlag(args, "--key")
 		p.Title, args = takeStringFlag(args, "--title")
+		p.Summary, args = takeStringFlag(args, "--summary")
 		bodies, args := takeAllFlag(args, "--body")
 		files, args := takeAllFlag(args, "--file")
 		htmls, args := takeAllFlag(args, "--html")

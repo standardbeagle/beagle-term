@@ -237,3 +237,99 @@ describe('NoticeColumn', () => {
     expect(column()!.querySelector('[role="alert"]')?.textContent).toContain('No such notice or action');
   });
 });
+
+/**
+ * The rail is ~220px wide: a notice body there wraps into an unreadable strip. A queue row is a TL;DR
+ * (kind, headline, the poster's summary, who and when) and a link; the notice is read in the column.
+ */
+describe("the rail's queue: a TL;DR and a link, never the body", () => {
+  const rail = () => host!.querySelector<HTMLElement>('[data-testid="project-notices"]')!;
+
+  it('never renders a body, a page or an action button in the rail', async () => {
+    await listed([
+      wire('n1', { body: '# Heading\n\nThe long report body, **in markdown**.' }),
+      wire('n2', { key: 'k2', kind: 'action', body: 'Do the thing.', actions: [{ id: 'ok', label: 'Approve', effect: 'event' }] }),
+      wire('n3', { key: 'k3', body: null, hasHtml: true, htmlPath: '/tmp/p.html' })
+    ]);
+    render(ProjectNotices, { windowKey: PROJECT, name: 'app' });
+    await settle();
+    const r = rail();
+    expect(r.querySelectorAll('[data-testid="project-notice"]')).toHaveLength(3);
+    expect(r.textContent).not.toContain('The long report body');
+    expect(r.textContent).not.toContain('Do the thing.');
+    expect(r.querySelector('.md, pre, iframe, [aria-expanded]')).toBeNull();
+    expect(button(r, 'Approve')).toBeUndefined();
+    expect(button(r, 'Open page')).toBeUndefined();
+    // Clicking a row opens the column; it never unfolds the body in place.
+    r.querySelector<HTMLButtonElement>('[data-notice="n1"] [data-testid="notice-row"]')!.click();
+    await settle();
+    expect(rail().textContent).not.toContain('The long report body');
+  });
+
+  it('shows the title, and the summary under it when the poster gave one', async () => {
+    await listed([
+      wire('n1', { title: 'Gate green', summary: '4012 passed; two known flakes.' }),
+      wire('n2', { key: 'k2', title: 'Plain title' }),
+      wire('n3', { key: 'k3', title: null, summary: 'Summary stands in for a missing title.' })
+    ]);
+    render(ProjectNotices, { windowKey: PROJECT, name: 'app' });
+    await settle();
+    const row = (id: string) => rail().querySelector<HTMLElement>(`[data-notice="${id}"]`)!;
+    expect(row('n1').querySelector('.t')?.textContent).toBe('Gate green');
+    expect(row('n1').querySelector('[data-testid="notice-tldr"]')?.textContent).toBe('4012 passed; two known flakes.');
+    expect(row('n2').querySelector('.t')?.textContent).toBe('Plain title');
+    expect(row('n2').querySelector('[data-testid="notice-tldr"]')).toBeNull();
+    expect(row('n3').querySelector('.t')?.textContent).toBe('Summary stands in for a missing title.');
+    expect(row('n3').querySelector('[data-testid="notice-tldr"]')).toBeNull();
+    expect(row('n1').textContent).toContain('claude · app');
+  });
+
+  it('clicking the row opens the notice in the column and reads it', async () => {
+    await listed([wire('n1')]);
+    render(ProjectNotices, { windowKey: PROJECT, name: 'app' });
+    render(NoticeColumn, { desktopId: 'dA' });
+    await settle();
+
+    rail().querySelector<HTMLButtonElement>('[data-testid="notice-row"]')!.click();
+    await settle();
+
+    expect(noticeColumn.refOf('dA')).toMatchObject({ hostKey: 'local', noticeId: 'n1' });
+    expect(mockTryRequest).toHaveBeenCalledWith('notice:read', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(column()!.querySelector('[data-testid="notice-column-body"]')?.textContent).toContain('The long report body.');
+    // The row of the notice the column shows is marked.
+    expect(rail().querySelector('[data-notice="n1"]')!.classList.contains('shown')).toBe(true);
+  });
+
+  it('an action notice says the user must act, and acting is opening it', async () => {
+    await listed([wire('n1', { kind: 'action', title: 'Approve the deploy?', actions: [{ id: 'ok', label: 'Approve', effect: 'event' }] })]);
+    render(ProjectNotices, { windowKey: PROJECT, name: 'app' });
+    render(NoticeColumn, { desktopId: 'dA' });
+    await settle();
+    const row = rail().querySelector<HTMLElement>('[data-notice="n1"]')!;
+    expect(row.classList.contains('action')).toBe(true);
+    expect(row.textContent).toContain('Action needed');
+    const open = row.querySelector<HTMLButtonElement>('[data-testid="notice-open-beside"]')!;
+    expect(open.textContent).toContain('Act');
+    open.click();
+    await settle();
+    expect(button(column()!, 'Approve')).toBeDefined();
+  });
+
+  it('dismisses from the row without opening it', async () => {
+    await listed([wire('n1')]);
+    render(ProjectNotices, { windowKey: PROJECT, name: 'app' });
+    await settle();
+    rail().querySelector<HTMLButtonElement>('[data-testid="notice-dismiss"]')!.click();
+    await settle();
+    expect(mockTryRequest).toHaveBeenCalledWith('notice:dismiss', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(noticeColumn.refOf('dA')).toBeUndefined();
+  });
+
+  it('a notice brought in from the Inbox opens in the column', async () => {
+    await listed([wire('n1'), wire('n2', { key: 'k2' })]);
+    render(ProjectNotices, { windowKey: PROJECT, name: 'app', focusId: 'n2' });
+    await settle();
+    expect(noticeColumn.refOf('dA')).toMatchObject({ noticeId: 'n2' });
+    expect(mockTryRequest).toHaveBeenCalledWith('notice:read', { sessionManagerId: 'sm1', ids: ['n2'] });
+  });
+});

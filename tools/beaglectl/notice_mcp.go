@@ -26,6 +26,7 @@ func noticeMCPTools() []mcpTool {
 				"full report page pass html (or html_file) instead, which opens in the viewer. Returns {notice, replaced}.",
 			InputSchema: schema(map[string]map[string]any{
 				"title":     str("One line the queue shows (up to 200 characters)."),
+				"summary":   str("A one-line TL;DR (up to 200 characters) the rail and inbox show instead of the body. Default: the title."),
 				"body":      str("Markdown, up to 64 KB. Not with html."),
 				"html":      str("A whole HTML page (up to 1 MB), opened in the viewer. Not with body."),
 				"html_file": str("A path to an HTML file on this host, read and sent as html."),
@@ -45,7 +46,8 @@ func noticeMCPTools() []mcpTool {
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				p := noticePost{Project: strArg(a, "project"), Kind: strArg(a, "kind"), Severity: strArg(a, "severity"),
 					Category: strArg(a, "category"), Key: strArg(a, "key"), Title: strArg(a, "title"),
-					Body: strArg(a, "body"), HTML: strArg(a, "html")}
+					Summary: strArg(a, "summary"),
+					Body:    strArg(a, "body"), HTML: strArg(a, "html")}
 				if f := strArg(a, "html_file"); f != "" {
 					if p.HTML != "" {
 						return "", errors.New("pass html or html_file, not both")

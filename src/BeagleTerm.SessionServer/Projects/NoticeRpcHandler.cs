@@ -25,6 +25,7 @@ namespace BeagleTerm.SessionServer.Projects;
 internal sealed partial class NoticeRpcHandler : RpcHandlerBase
 {
     internal const int MaxTitleChars = 200;
+    internal const int MaxSummaryChars = 200;
     internal const int MaxBodyBytes = 64 * 1024;
     internal const int MaxHtmlBytes = 1024 * 1024;
     internal const int MaxKeyChars = 128;
@@ -163,6 +164,7 @@ internal sealed partial class NoticeRpcHandler : RpcHandlerBase
         var category = request.GetStringParam("category");
         var key = request.GetStringParam("key");
         var title = request.GetStringParam("title");
+        var summary = request.GetStringParam("summary");
         var body = request.GetStringParam("body");
         var html = request.GetStringParam("html");
         if (!Kinds.Contains(kind)) { await BadAsync(client, request, "kind is update, answer or action", ct); return; }
@@ -177,6 +179,8 @@ internal sealed partial class NoticeRpcHandler : RpcHandlerBase
         }
         if (title is not null && (!IsClean(title, MaxTitleChars) || title.Any(char.IsControl)))
         { await BadAsync(client, request, "title is invalid", ct); return; }
+        if (summary is not null && (!IsClean(summary, MaxSummaryChars) || summary.Any(char.IsControl)))
+        { await BadAsync(client, request, "summary is invalid", ct); return; }
         if (body is not null && html is not null) { await BadAsync(client, request, "Send body or html, not both", ct); return; }
         if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body) && string.IsNullOrWhiteSpace(html))
         { await BadAsync(client, request, "A notice needs a title, a body or html", ct); return; }
@@ -203,7 +207,7 @@ internal sealed partial class NoticeRpcHandler : RpcHandlerBase
 
         var (stored, replaced) = Store.Post(new Notice("", project.Key, project.Name ?? project.Key, kind, severity, category, key,
             string.IsNullOrWhiteSpace(title) ? null : title, body, html, actions, new NoticeFrom(pid, who.Name, who.Agent),
-            default, default, null, null));
+            default, default, null, null, Summary: string.IsNullOrWhiteSpace(summary) ? null : summary.Trim()));
         await client.ReplyAsync(request, new { notice = Store.Wire(stored, withHtml: false), replaced }, ct);
     }
 

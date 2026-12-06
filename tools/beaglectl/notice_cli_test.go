@@ -128,6 +128,8 @@ func TestNoticePostRefusesBeforeSending(t *testing.T) {
 		{"post", "--title", "t", "--category", strings.Repeat("a", 65)},
 		{"post", "--title", "t", "--key", strings.Repeat("k", 129)},
 		{"post", "--title", strings.Repeat("t", 201)},
+		{"post", "--title", "t", "--summary", strings.Repeat("s", 201)},
+		{"post", "--title", "t", "--summary", "two\nlines"},
 		{"post", "--body", big},
 		{"post", "--title", "t", "--action", "a=A", "--action", "a=B"},
 		{"post", "--title", "t", "--action", "nolabel"},
@@ -145,6 +147,20 @@ func TestNoticePostRefusesBeforeSending(t *testing.T) {
 		if code != 1 || len(c.calls) != 0 || errOut == "" {
 			t.Errorf("%v: exit %d calls %d err %q", args, code, len(c.calls), errOut)
 		}
+	}
+}
+
+func TestNoticeParamsCarryTheSummary(t *testing.T) {
+	params, err := noticePost{Title: "Build", Summary: "Green on build3; 3 flakes noted."}.params("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if params["summary"] != "Green on build3; 3 flakes noted." {
+		t.Fatalf("summary not sent: %v", params)
+	}
+	params, _ = noticePost{Title: "Build"}.params("/")
+	if _, ok := params["summary"]; ok {
+		t.Fatalf("an empty summary must not be sent: %v", params)
 	}
 }
 

@@ -21,6 +21,8 @@ internal sealed record NoticePressed(string ActionId, DateTime At);
 /// <see cref="Severity"/> describe it for routing; <see cref="Routing"/> is reserved for a per-category
 /// route (OS notification, toast, dock badge, silent) that configuration will decide — carried, not
 /// acted on yet. <see cref="Key"/> de-duplicates: a post with the same project and key replaces it.
+/// <see cref="Summary"/> is the poster's TL;DR (one or two sentences) that narrow places — the rail,
+/// the inbox — show instead of the body; they fall back to the title.
 /// </summary>
 internal sealed record Notice(
     string Id,
@@ -39,12 +41,13 @@ internal sealed record Notice(
     DateTime UpdatedAt,
     DateTime? ReadAt,
     NoticePressed? Pressed,
-    string? Routing = null)
+    string? Routing = null,
+    string? Summary = null)
 {
     /// <summary>What it costs the store's byte bound.</summary>
     [JsonIgnore]
     public int Bytes => Encoding.UTF8.GetByteCount(Body ?? "") + Encoding.UTF8.GetByteCount(Html ?? "")
-        + Encoding.UTF8.GetByteCount(Title ?? "") + 256;
+        + Encoding.UTF8.GetByteCount(Title ?? "") + Encoding.UTF8.GetByteCount(Summary ?? "") + 256;
 }
 
 /// <summary>
@@ -380,6 +383,7 @@ internal sealed class NoticeStore
         category = n.Category,
         key = n.Key,
         title = n.Title,
+        summary = n.Summary,
         body = n.Body,
         html = withHtml ? n.Html : null,
         hasHtml = n.Html is not null,

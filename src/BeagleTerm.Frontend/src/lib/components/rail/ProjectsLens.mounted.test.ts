@@ -363,7 +363,7 @@ describe('Recent projects (the registry)', () => {
    * The rail went dark with effect_update_depth_exceeded when a notice was opened from the Inbox: the
    * queue's focus effect read `open` and assigned a new Set to it, so every run invalidated itself.
    * Opening a notice by id, then the host's notice.changed (read) and project.changed that follow,
-   * must leave the queue rendered with that notice open and read.
+   * must leave the queue rendered with that notice read.
    */
   it('opening a notice from the Inbox reads it once and the rail keeps rendering', async () => {
     const errors: unknown[] = [];
@@ -399,7 +399,8 @@ describe('Recent projects (the registry)', () => {
       expect(panel).not.toBeNull();
       const item = panel.querySelector<HTMLElement>('[data-notice="n1"]')!;
       expect(item.classList.contains('unread')).toBe(false);
-      expect(item.querySelector('.head')?.getAttribute('aria-expanded')).toBe('true');
+      // The rail shows the TL;DR only; the body is read in the notice column.
+      expect(item.textContent).not.toContain('The lockfile.');
       expect(host!.querySelector('[role="tree"][aria-label="Projects"] [data-kind="project"]')).not.toBeNull();
     } finally {
       consoleError.mockRestore();
