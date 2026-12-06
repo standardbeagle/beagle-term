@@ -24,16 +24,23 @@ const noticeUsage = `beaglectl notice — post status updates, answers and "acti
                         [--category tool.kind] [--key k] [--title T] [--summary S]
                         [--body <markdown> | --file <path|-> | --html <file>]
                         [--action id=label:effect]... [--json]
+                        [--option id=label[:detail]]... [--recommend id]... [--multiple] [--free-text] [--ask]
                                     Post a notice; prints its id. The same --key replaces the earlier notice
                                     in place instead of stacking. --file - reads markdown from stdin; --html
                                     posts a whole HTML page (opens in the viewer). --summary is a one-line
                                     TL;DR (200 characters) the rail and inbox show instead of the body.
+                                    --option makes it a question the user answers in the window (up to 8;
+                                    --recommend marks yours, --multiple lets them pick several, --free-text
+                                    adds a box for their own words); --ask alone asks for their own words.
+                                    A question is kind action. Read the answer with "notice wait".
   beaglectl notice list [--project <ref>] [--all] [--unread] [--limit N] [--json]
                                     This project's notices (--all: every project on this host)
   beaglectl notice withdraw (--id ID | --key K) [--project <ref>]    Take back notices you posted
   beaglectl notice wait <id> [--timeout 10m]
-                                    Wait for the user to press one of the notice's actions; prints the action
-                                    id. Exit 0 pressed, 124 timed out.
+                                    Wait for the user to answer the notice or press one of its actions. Prints
+                                    the action id for a press; for an answer, the chosen option ids (comma
+                                    separated, empty when none) on the first line and their own words after
+                                    it. --json prints the whole reply. Exit 0 answered, 124 timed out.
 
 --action is id=label:effect, split at the first "=" and then at the first ":" after it, so a label
 cannot contain ":" and an effect may. Effects: event (the default when ":effect" is left out; the press
@@ -54,6 +61,8 @@ const (
 	noticeMaxLabel    = 80
 	noticeMaxWait     = 10 * time.Minute
 	noticeMaxListed   = 500
+	noticeMaxOptions  = 8
+	noticeMaxDetail   = 300
 )
 
 var (
@@ -71,10 +80,74 @@ type noticeAction struct {
 	Effect string `json:"effect"`
 }
 
+// noticeOption is one choice a question offers.
+type noticeOption struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// noticeQuestion makes a notice ask: options to choose from and/or the user's own words. The daemon
+// delivers the answer to the poster (notice wait, or a surface event under the post's thread).
+type noticeQuestion struct {
+	Options     []noticeOption `json:"options,omitempty"`
+	Recommended []string       `json:"recommended,omitempty"`
+	Multiple    bool           `json:"multiple,omitempty"`
+	FreeText    *bool          `json:"freeText,omitempty"`
+}
+
 // noticePost is everything a post carries before it becomes params; the CLI and the MCP tool fill it.
 type noticePost struct {
 	Project, Kind, Severity, Category, Key, Title, Summary, Body, HTML string
 	Actions                                                            []noticeAction
+	Question                                                           *noticeQuestion
+}
+
+// parseNoticeOption reads id=label[:detail]: split at the first "=", then at the first ":" after it.
+func parseNoticeOption(s string) (noticeOption, error) {
+	id, rest, ok := strings.Cut(s, "=")
+	if !ok {
+		return noticeOption{}, fmt.Errorf("--option %q: want id=label[:detail]", s)
+	}
+	label, detail, _ := strings.Cut(rest, ":")
+	return noticeOption{ID: id, Label: label, Detail: strings.TrimSpace(detail)}, nil
+}
+
+func (q *noticeQuestion) validate() error {
+	if len(q.Options) > noticeMaxOptions {
+		return fmt.Errorf("%d options; at most %d", len(q.Options), noticeMaxOptions)
+	}
+	seen := map[string]bool{}
+	for _, o := range q.Options {
+		if o.ID == "" || len(o.ID) > noticeMaxActionID || !noticeActionIDRe.MatchString(o.ID) {
+			return fmt.Errorf("option id %q: 1-%d of A-Z a-z 0-9 _ . -", o.ID, noticeMaxActionID)
+		}
+		if strings.TrimSpace(o.Label) == "" || utf8.RuneCountInString(o.Label) > noticeMaxLabel {
+			return fmt.Errorf("option %q: label must be 1-%d characters", o.ID, noticeMaxLabel)
+		}
+		if utf8.RuneCountInString(o.Detail) > noticeMaxDetail {
+			return fmt.Errorf("option %q: detail is at most %d characters", o.ID, noticeMaxDetail)
+		}
+		if seen[o.ID] {
+			return fmt.Errorf("option id %q is used twice", o.ID)
+		}
+		seen[o.ID] = true
+	}
+	for _, r := range q.Recommended {
+		if !seen[r] {
+			return fmt.Errorf("recommended %q is not one of the options", r)
+		}
+	}
+	if len(q.Recommended) > 1 && !q.Multiple {
+		return errors.New("recommend one option unless --multiple")
+	}
+	if q.Multiple && len(q.Options) < 2 {
+		return errors.New("--multiple needs at least two options")
+	}
+	if len(q.Options) == 0 && q.FreeText != nil && !*q.FreeText {
+		return errors.New("a question needs options, or free text")
+	}
+	return nil
 }
 
 func oneOf(v string, allowed []string) bool {
@@ -170,7 +243,19 @@ func (p noticePost) params(cwd string) (map[string]any, error) {
 		}
 		seen[a.ID] = true
 	}
+	if p.Question != nil {
+		if err := p.Question.validate(); err != nil {
+			return nil, err
+		}
+		if p.Kind != "" && p.Kind != "action" {
+			return nil, errors.New("a question is kind action")
+		}
+		p.Kind = "action"
+	}
 	params := map[string]any{"cwd": cwd}
+	if p.Question != nil {
+		params["question"] = p.Question
+	}
 	for k, v := range map[string]string{"project": p.Project, "kind": p.Kind, "severity": p.Severity,
 		"category": p.Category, "key": p.Key, "title": p.Title, "summary": p.Summary, "body": p.Body, "html": p.HTML} {
 		if v != "" {
@@ -370,6 +455,25 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		files, args := takeAllFlag(args, "--file")
 		htmls, args := takeAllFlag(args, "--html")
 		actions, args := takeAllFlag(args, "--action")
+		options, args := takeAllFlag(args, "--option")
+		recommended, args := takeAllFlag(args, "--recommend")
+		multiple, freeText, ask := hasFlag(args, "--multiple"), hasFlag(args, "--free-text"), hasFlag(args, "--ask")
+		args = dropFlag(dropFlag(dropFlag(args, "--multiple"), "--free-text"), "--ask")
+		if len(options) > 0 || len(recommended) > 0 || multiple || freeText || ask {
+			q := &noticeQuestion{Recommended: recommended, Multiple: multiple}
+			for _, s := range options {
+				o, err := parseNoticeOption(s)
+				if err != nil {
+					return fail("%v", err)
+				}
+				q.Options = append(q.Options, o)
+			}
+			if freeText || ask {
+				t := true
+				q.FreeText = &t
+			}
+			p.Question = q
+		}
 		if len(args) != 0 {
 			return fail("notice post: unexpected %q (beaglectl notice --help)", strings.Join(args, " "))
 		}
@@ -524,16 +628,28 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		var reply struct {
 			ActionID string `json:"actionId"`
 			TimedOut bool   `json:"timedOut"`
+			Answer   *struct {
+				Choices []string `json:"choices"`
+				Text    *string  `json:"text"`
+			} `json:"answer"`
 		}
 		_ = json.Unmarshal(raw, &reply)
-		if asJSON {
+		switch {
+		case asJSON:
 			fmt.Fprintln(out, string(raw))
-		} else if !reply.TimedOut {
+		case reply.TimedOut:
+		case reply.Answer != nil:
+			// The chosen option ids on the first line (empty when none), the user's own words after it.
+			fmt.Fprintln(out, strings.Join(reply.Answer.Choices, ","))
+			if reply.Answer.Text != nil && *reply.Answer.Text != "" {
+				fmt.Fprintln(out, *reply.Answer.Text)
+			}
+		default:
 			fmt.Fprintln(out, reply.ActionID)
 		}
 		if reply.TimedOut || reply.ActionID == "" {
 			if !asJSON {
-				fmt.Fprintln(errOut, "beaglectl: no action pressed before the timeout")
+				fmt.Fprintln(errOut, "beaglectl: no answer before the timeout")
 			}
 			return exitTimedOut
 		}

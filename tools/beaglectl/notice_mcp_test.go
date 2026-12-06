@@ -28,6 +28,8 @@ func noticeDaemon(t *testing.T) (string, func() []map[string]any) {
 			return reply(req, `{"notice":{"id":"n-1"},"replaced":true}`)
 		case "notice.list":
 			return reply(req, `{"notices":[]}`)
+		case "notice.waitAction":
+			return reply(req, `{"actionId":"answer","answer":{"choices":["pg"],"labels":["Postgres"],"text":null,"via":"event"}}`)
 		}
 		return []string{`{"jsonrpc":"2.0","id":` + string(id) + `,"error":{"code":-32601,"message":"Method not found"}}`}
 	})
@@ -43,7 +45,7 @@ func TestNoticeToolsAreListed(t *testing.T) {
 	for _, tool := range mcpTools() {
 		names[tool.Name] = true
 	}
-	for _, want := range []string{"notice_post", "notice_list"} {
+	for _, want := range []string{"notice_post", "notice_list", "notice_wait"} {
 		if !names[want] {
 			t.Errorf("missing tool %s", want)
 		}
@@ -132,3 +134,24 @@ func TestNoticeListToolSendsTheFilters(t *testing.T) {
 		t.Fatalf("params %v", p)
 	}
 }
+
+func TestNoticePostToolAsksAQuestionAndWaitsForTheAnswer(t *testing.T) {
+	sock, calls := noticeDaemon(t)
+	r := runMCP(t, sock, call(1, "notice_post",
+		`{"title":"Which database?","question":{"options":[{"id":"pg","label":"Postgres"},{"id":"sqlite","label":"SQLite"}],"recommended":"pg","free_text":true},"wait_seconds":30}`))
+	text, isErr := toolText(t, r["1"])
+	if isErr || !strings.Contains(text, `"choices":["pg"]`) || !strings.Contains(text, `"posted":`) {
+		t.Fatalf("%q", text)
+	}
+	p := paramsOf(calls(), "notice.post")
+	q, _ := p["question"].(map[string]any)
+	rec, _ := q["recommended"].([]any)
+	if p["kind"] != "action" || q["freeText"] != true || len(rec) != 1 || rec[0] != "pg" {
+		t.Fatalf("params %v", p)
+	}
+	w := paramsOf(calls(), "notice.waitAction")
+	if w["id"] != "n-1" || w["timeoutMs"] != float64(30000) {
+		t.Fatalf("wait %v", w)
+	}
+}
+

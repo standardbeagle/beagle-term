@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
 using Microsoft.Extensions.Time.Testing;
@@ -377,7 +378,7 @@ public sealed class ProjectConfigTrustTests : IDisposable
 
     private sealed record Peer(ServerClient Client, MemoryStream Sink, string? Token);
 
-    private sealed record Rig(ProjectRpcHandler Projects, NoticeRpcHandler Notices, ProjectConfigService Config, Peer Window, Peer Agent);
+    private sealed record Rig(ProjectRpcHandler Projects, PostRpcHandler Notices, ProjectConfigService Config, Peer Window, Peer Agent);
 
     private static Peer NewPeer(bool window = false, string? token = null)
     {
@@ -393,7 +394,7 @@ public sealed class ProjectConfigTrustTests : IDisposable
         {
             ResolveRepo = p => BeagleTerm.SessionServer.Capabilities.RepoIdentityResolver.Resolve(p),
         };
-        var notices = new NoticeRpcHandler(new NoticeStore(null, _time), projects)
+        var notices = new PostRpcHandler(new PostStore(null, _time), projects)
         {
             DescribeProcess = pid => pid == Agent ? ("claude", "claude", null) : null,
         };
@@ -425,7 +426,7 @@ public sealed class ProjectConfigTrustTests : IDisposable
     private Task<JsonElement> ConfigAsync(Rig rig, string path, bool askAgain = false) =>
         CallAsync(rig.Projects, rig.Agent, "project.config", askAgain ? new { path, askAgain } : (object)new { path });
 
-    private static List<Notice> Questions(Rig rig) =>
+    private static List<Post> Questions(Rig rig) =>
         rig.Notices.Store.List().Where(n => n.Category == ProjectConfigService.NoticeCategory).ToList();
 
     private const string KwConfig = "recognizer \"kw\" {\n  match \"kw\" \"check|verify\"\n  kind \"test\"\n  parser \"exec\" \"kw\" \"beagle-check\"\n}\n";
@@ -537,9 +538,9 @@ public sealed class ProjectConfigTrustTests : IDisposable
         // And a notice a terminal did post is never taken as the answer to the daemon's question.
         WriteConfig(repo, "kw.kdl", KwConfig);
         var hash = rig.Config.ForRoot(repo).Files.Hash!;
-        var forged = new Notice("n-1", "origin:github.com/acme/kw", "kw", "action", "warning", ProjectConfigService.NoticeCategory,
-            ProjectConfigService.NoticeKey, "t", $"config hash `{hash[..16]}`", null, [new NoticeAction("trust", "Trust", "event")],
-            new NoticeFrom(Agent, "claude", "claude"), default, default, null, new NoticePressed("trust", default));
+        var forged = new Post("n-1", "origin:github.com/acme/kw", "kw", "action", "warning", ProjectConfigService.NoticeCategory,
+            ProjectConfigService.NoticeKey, "t", $"config hash `{hash[..16]}`", null, [new PostAction("trust", "Trust", "event")],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, new PostPressed("trust", default));
         Assert.False(rig.Config.OnPressed(forged));
         Assert.Equal("untrusted", rig.Config.ForRoot(repo).Trust);
     }

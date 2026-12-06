@@ -51,7 +51,7 @@ vi.mock('mermaid', () => ({ default: { initialize: () => {}, render: mermaidRend
 import { mount, unmount, tick, flushSync } from 'svelte';
 import NoticeColumn from './NoticeColumn.svelte';
 import ProjectNotices from './rail/ProjectNotices.svelte';
-import { notices } from '$lib/stores/notices.svelte';
+import { notices } from '$lib/stores/posts.svelte';
 import { noticeColumn } from '$lib/stores/notice-column.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 
@@ -138,7 +138,7 @@ describe('NoticeColumn', () => {
 
     expect(noticeColumn.refOf('dA')).toMatchObject({ hostKey: 'local', noticeId: 'n1', windowKey: PROJECT });
     expect(mockSend).toHaveBeenCalledWith('desktop:recordAttachment', expect.objectContaining({ desktopId: 'dA', kind: 'notice' }));
-    expect(mockTryRequest).toHaveBeenCalledWith('notice:read', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'] });
     const col = column()!;
     expect(col.dataset.status).toBe('live');
     expect(col.textContent).toContain('Report n1');
@@ -247,16 +247,16 @@ describe('NoticeColumn', () => {
 
     button(col, 'Approve')!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('notice:action', { sessionManagerId: 'sm1', id: 'n1', actionId: 'ok' });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:action', { sessionManagerId: 'sm1', id: 'n1', actionId: 'ok' });
 
     button(col, 'Mark read')!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('notice:read', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'] });
     expect(button(column()!, 'Mark read')).toBeUndefined();
 
     button(column()!, 'Dismiss')!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('notice:dismiss', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: ['n1'] });
     // The user's own dismissal closes the column.
     expect(column()).toBeNull();
     expect(noticeColumn.refOf('dA')).toBeUndefined();
@@ -330,7 +330,7 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     await settle();
 
     expect(noticeColumn.refOf('dA')).toMatchObject({ hostKey: 'local', noticeId: 'n1' });
-    expect(mockTryRequest).toHaveBeenCalledWith('notice:read', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'] });
     expect(column()!.querySelector('[data-testid="notice-column-body"]')?.textContent).toContain('The long report body.');
     // The row of the notice the column shows is marked.
     expect(rail().querySelector('[data-notice="n1"]')!.classList.contains('shown')).toBe(true);
@@ -357,7 +357,7 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     await settle();
     rail().querySelector<HTMLButtonElement>('[data-testid="notice-dismiss"]')!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('notice:dismiss', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: ['n1'] });
     expect(noticeColumn.refOf('dA')).toBeUndefined();
   });
 
@@ -366,6 +366,33 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     render(ProjectNotices, { windowKey: PROJECT, name: 'app', focusId: 'n2' });
     await settle();
     expect(noticeColumn.refOf('dA')).toMatchObject({ noticeId: 'n2' });
-    expect(mockTryRequest).toHaveBeenCalledWith('notice:read', { sessionManagerId: 'sm1', ids: ['n2'] });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n2'] });
+  });
+
+  it('answers a question in place: the recommended option is picked, Answer sends it, and the answered post says so', async () => {
+    const question = { options: [{ id: 'pg', label: 'Postgres', detail: 'what prod runs' }, { id: 'sqlite', label: 'SQLite' }], recommended: ['pg'], multiple: false, freeText: true };
+    await listed([wire('q1', { kind: 'action', title: 'Which database?', body: null, question, answerable: true })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'q1')!);
+    await settle();
+
+    const col = column()!;
+    const options = [...col.querySelectorAll<HTMLButtonElement>('[data-testid="post-option"]')];
+    expect(options.map((o) => o.getAttribute('aria-checked'))).toEqual(['true', 'false']);
+    options[1].click();
+    await settle();
+    col.querySelector<HTMLTextAreaElement>('[data-testid="post-reply"]')!.value = 'small data set';
+    col.querySelector<HTMLTextAreaElement>('[data-testid="post-reply"]')!.dispatchEvent(new Event('input'));
+    mockTryRequest.mockResolvedValueOnce({
+      ok: true,
+      value: { post: wire('q1', { kind: 'action', title: 'Which database?', body: null, question, state: 'answered', answer: { choices: ['sqlite'], text: 'small data set', via: 'event', at: 'x' } }) }
+    });
+    col.querySelector<HTMLButtonElement>('[data-testid="post-send"]')!.click();
+    await settle();
+
+    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q1', choices: ['sqlite'], text: 'small data set' });
+    expect(col.querySelector('[data-testid="post-answered"]')?.textContent).toContain('SQLite');
+    expect(col.querySelector('[data-testid="post-send"]')).toBeNull();
   });
 });
+

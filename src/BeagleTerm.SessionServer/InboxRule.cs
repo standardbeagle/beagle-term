@@ -1,4 +1,4 @@
-using BeagleTerm.SessionServer.Projects;
+using BeagleTerm.SessionServer.Posts;
 
 namespace BeagleTerm.SessionServer;
 
@@ -28,6 +28,8 @@ namespace BeagleTerm.SessionServer;
 /// to-read item is read; a to-act-on item is NOT touched — a glance is not an answer. A finished turn is
 /// on the screen being looked at, so the look reads it as soon as the look counts; a notice is about the
 /// terminal, not on it, so it must have been up for a whole dwell of the look.</description></item>
+/// <item><term>Acted on a question</term><description>A notice with a question (<see cref="PostAsks"/>) is
+/// only read by the act: it is resolved by its answer, which the poster may be waiting for.</description></item>
 /// <item><term>PosterGone</term><description>The terminal that posted an <c>action</c> notice ended, and every
 /// action the notice offers is reported to that terminal (none opens a file in the window): nobody is
 /// left to hear the press, so it is resolved (<c>poster-gone</c>). A notice with no actions ("sign in to
@@ -36,10 +38,10 @@ namespace BeagleTerm.SessionServer;
 /// </list>
 /// <para>
 /// Not here, because the owner already does it: a re-post with the same key replaces the notice in place,
-/// unread and unresolved again (<see cref="NoticeStore.Post"/>); a withdrawn notice is removed
+/// unread and unresolved again (<see cref="PostStore.Add"/>); a withdrawn notice is removed
 /// (<c>notice.removed {reason: withdrawn}</c>); a new turn or a question supersedes an ended turn, and
 /// needs-input is the live activity state, which ends when the prompt is answered from anywhere.
-/// Pressing a notice's action resolves it (<c>pressed</c>, <see cref="NoticeStore.Press"/>).
+/// Pressing a notice's action resolves it (<c>pressed</c>, <see cref="PostStore.Press"/>).
 /// </para>
 /// </summary>
 internal static class InboxRule
@@ -48,27 +50,34 @@ internal static class InboxRule
 
     internal enum Verdict { None, Read, Resolved }
 
-    /// <summary>Why a notice was resolved by a fact (<see cref="NoticeResolved.Reason"/>).</summary>
+    /// <summary>Why a notice was resolved by a fact (<see cref="PostResolved.Reason"/>).</summary>
     internal const string Answered = "answered";
     internal const string PosterGoneReason = "poster-gone";
 
     /// <summary>Whether a notice asks for something (an action) rather than only to be read.</summary>
-    internal static bool AsksToAct(Notice n) => n.Kind == "action";
+    internal static bool AsksToAct(Post n) => n.Kind == "action";
 
     /// <summary>Whether a notice still asks something of the user: an action one until resolved, any other until read.</summary>
-    internal static bool IsOpen(Notice n) => AsksToAct(n) ? n.Resolved is null : n.ReadAt is null;
+    internal static bool IsOpen(Post n) =>
+        n.InQueue && n.State == Post.Open && (AsksToAct(n) ? n.Resolved is null : n.ReadAt is null);
 
     /// <summary>What <paramref name="fact"/> does to a notice. Timing (before the act, a whole dwell) is the caller's.</summary>
-    internal static Verdict ForNotice(Notice n, Fact fact)
+    internal static Verdict ForPost(Post n, Fact fact)
     {
         // The daemon's own questions (a project config's trust) are answered only by their buttons.
-        if (n.Key?.StartsWith(NoticeRpcHandler.ReservedPrefix, StringComparison.Ordinal) == true) return Verdict.None;
+        if (n.Key?.StartsWith(PostRpcHandler.ReservedPrefix, StringComparison.Ordinal) == true) return Verdict.None;
         if (!IsOpen(n)) return Verdict.None;
         return fact switch
         {
-            Fact.Acted => AsksToAct(n) ? Verdict.Resolved : Verdict.Read,
+            // A question notice is resolved by its answer (PostAsks): typing into the terminal is not a
+            // choice among its options, and the poster may be waiting on the answer's own queue.
+            Fact.Acted => !AsksToAct(n) ? Verdict.Read
+                : !n.Asks ? Verdict.Resolved
+                : n.ReadAt is null ? Verdict.Read : Verdict.None,
             Fact.Looked => AsksToAct(n) ? Verdict.None : Verdict.Read,
-            Fact.PosterGone => AsksToAct(n) && n.Actions.Count > 0 && n.Actions.All(ReportsToPoster) ? Verdict.Resolved : Verdict.None,
+            // A question's answer goes only to its poster, as an event-action's press does.
+            Fact.PosterGone => AsksToAct(n) && (n.Asks || (n.Actions.Count > 0 && n.Actions.All(ReportsToPoster)))
+                ? Verdict.Resolved : Verdict.None,
             _ => Verdict.None,
         };
     }
@@ -89,5 +98,5 @@ internal static class InboxRule
     }
 
     /// <summary>An action whose press only the poster hears (<c>event</c>, <c>command:</c>, <c>open-panel:</c>); the window performs <c>open-file:</c> itself.</summary>
-    private static bool ReportsToPoster(NoticeAction a) => !a.Effect.StartsWith("open-file:", StringComparison.Ordinal);
+    private static bool ReportsToPoster(PostAction a) => !a.Effect.StartsWith("open-file:", StringComparison.Ordinal);
 }

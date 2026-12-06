@@ -14,7 +14,7 @@
    * the user's acts.
    */
   import { tick, untrack } from 'svelte';
-  import { notices, type Notice } from '$lib/stores/notices.svelte';
+  import { notices, type Notice } from '$lib/stores/posts.svelte';
   import { noticeColumn } from '$lib/stores/notice-column.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { railClock } from '$lib/stores/rail.svelte';
@@ -103,7 +103,7 @@
     {#each list as n (n.id)}
       {@const headline = noticeHeadline(n)}
       {@const tldr = noticeTldr(n)}
-      {@const verb = n.kind === 'action' ? 'Act' : 'Read'}
+      {@const verb = n.answerable ? 'Answer' : n.kind === 'action' ? 'Act' : 'Read'}
       <li
         class="notice"
         class:unread={!n.readAt}

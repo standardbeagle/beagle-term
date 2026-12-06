@@ -20,7 +20,7 @@ import { railClock, railGraph } from './rail.svelte';
 import { turnOutcomes } from './turn-outcomes.svelte';
 import { processActivity } from './process-activity.svelte';
 import { reviews } from './reviews.svelte';
-import { notices } from './notices.svelte';
+import { notices } from './posts.svelte';
 import { reviewPlaceName } from '$lib/utils/review-list';
 import { titleWorthShowing } from '$lib/utils/terminal-context';
 import {
@@ -117,7 +117,8 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
         interview: isInterview(s)
       };
     }),
-    projectNotices: notices.unread.map((n) => ({
+    // A surface its terminal waits on is a post too, but its row is the review above (it opens the live card).
+    projectNotices: notices.unread.filter((n) => n.surface === null).map((n) => ({
       id: n.id,
       windowKey: n.windowKey,
       projectName: n.projectName,

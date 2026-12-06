@@ -72,7 +72,7 @@ public partial class SurfaceRpcTests
         return new Peer(client, sink);
     }
 
-    private static Rig NewRig(SurfaceStore? store = null, ReviewArchive? archive = null)
+    private static Rig NewRig(SurfaceStore? store = null, BeagleTerm.SessionServer.Posts.PostStore? posts = null)
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
         var processes = new ProcessRpcHandler(new(), clients);
@@ -84,7 +84,7 @@ public partial class SurfaceRpcTests
         agent.AttachAndStartReading(null);
         processes.SeedProcessForTest(agent);
         var messages = new MessageRpcHandler(processes);
-        var handler = new SurfaceRpcHandler(messages.Resolve, store, archive);
+        var handler = new SurfaceRpcHandler(messages.Resolve, store, posts);
         processes.ProcessGone = handler.OnProcessGone;
         var gui = NewPeer(clients);
         Assert.True(gui.Client.TryDeclareWindow());

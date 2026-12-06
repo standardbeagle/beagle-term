@@ -54,7 +54,7 @@ import { projectRegistry } from '$lib/stores/project-registry.svelte';
 import { fleetAllocationStore, fleetPanel } from '$lib/stores/fleet-allocation.svelte';
 // What wires fleet's info lines into the lens in the app (FleetPanel.svelte imports it).
 import './fleet-run-lines';
-import { notices } from '$lib/stores/notices.svelte';
+import { notices } from '$lib/stores/posts.svelte';
 import { checksStore } from '$lib/stores/checks.svelte';
 
 let host: HTMLElement | null = null;

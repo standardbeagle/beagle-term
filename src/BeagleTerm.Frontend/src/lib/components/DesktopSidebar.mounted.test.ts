@@ -50,7 +50,7 @@ import { railStore } from '$lib/stores/rail.svelte';
 import { projectsStore } from '$lib/stores/projects.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { projectRegistry } from '$lib/stores/project-registry.svelte';
-import { notices } from '$lib/stores/notices.svelte';
+import { notices } from '$lib/stores/posts.svelte';
 
 function emit(type: string, payload: unknown) {
   for (const h of [...(handlers.get(type) ?? [])]) h(payload);

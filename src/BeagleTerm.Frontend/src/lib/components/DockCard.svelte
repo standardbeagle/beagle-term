@@ -30,6 +30,10 @@
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { isInterview } from '$lib/stores/interview-popup.svelte';
   import InterviewChip from './surfaces/interview/InterviewChip.svelte';
+  import PostMarker from './posts/PostMarker.svelte';
+  import { surfaceRoute } from '$lib/utils/post-open';
+  import { askingPostsOf } from '$lib/utils/post-placement';
+  import { posts } from '$lib/stores/posts.svelte';
   import ActivityBadges from './ActivityBadges.svelte';
 
   interface Props {
@@ -215,8 +219,11 @@
    * is pointer-events:none).
    */
   const interviews = $derived(
-    surfaces.forProcess(process.id, undefined, process.daemonProcessId, { includeAnswered: true }).filter(isInterview)
+    surfaces.forProcess(process.id, undefined, process.daemonProcessId, { includeAnswered: true })
+      .filter((s) => isInterview(s) && surfaceRoute(s) !== 'post')
   );
+  /** What this process asks the user, as posts: a marker that opens the post column (never the post here). */
+  const asksPosts = $derived(askingPostsOf(posts.all, [process.daemonProcessId]).length > 0);
 
   function onFocusIn(e: FocusEvent) {
     // Keyboard focus only: a click focuses the card too, and must not open details under the pointer.
@@ -370,8 +377,9 @@
     {/if}
   {/if}
 
-  {#if !collapsed && interviews.length > 0}
+  {#if !collapsed && (interviews.length > 0 || asksPosts)}
     <div class="dock-chips" data-testid="dock-interviews">
+      <PostMarker owners={[process.daemonProcessId]} compact />
       {#each interviews as s (s.sessionManagerId + s.id)}
         <InterviewChip surface={s} compact />
       {/each}

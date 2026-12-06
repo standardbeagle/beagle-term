@@ -15,7 +15,7 @@ vi.mock('./desktop.svelte', () => ({
   }
 }));
 
-import { notices, parseNotice, MAX_GONE_NOTICES } from './notices.svelte';
+import { notices, parsePost, MAX_GONE_NOTICES } from './posts.svelte';
 import { windowEffectOf } from '$lib/components/rail/ProjectNotices.svelte';
 import { noticeHeadline, noticeTldr } from '$lib/utils/notice-acts';
 
@@ -55,7 +55,7 @@ describe('notices', () => {
     expect(notices.forProject('origin:github.com/acme/app').map((n) => n.id)).toEqual(['b', 'a']);
     expect(notices.forProject('folder:u@haam:22|/w/notes').map((n) => n.id)).toEqual(['c']);
     expect(notices.unreadCount('origin:github.com/acme/app')).toBe(2);
-    expect(mockTryRequest).toHaveBeenCalledWith('notice:list', { sessionManagerId: 'sm-haam' });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:list', { sessionManagerId: 'sm-haam' });
   });
 
   it('applies changes and removals heard from a host, and ignores frames from a manager it never listed', async () => {
@@ -73,11 +73,11 @@ describe('notices', () => {
     await listed('sm1', null, [wire('a'), wire('b')]);
     mockTryRequest.mockResolvedValue({ ok: true, value: {} });
     await notices.markRead(notices.all);
-    expect(mockTryRequest).toHaveBeenLastCalledWith('notice:read', { sessionManagerId: 'sm1', ids: expect.arrayContaining(['a', 'b']) });
+    expect(mockTryRequest).toHaveBeenLastCalledWith('post:read', { sessionManagerId: 'sm1', ids: expect.arrayContaining(['a', 'b']) });
     expect(notices.unread).toEqual([]);
 
     await notices.dismiss(notices.forProject('origin:github.com/acme/app'));
-    expect(mockTryRequest).toHaveBeenLastCalledWith('notice:dismiss', { sessionManagerId: 'sm1', ids: expect.arrayContaining(['a', 'b']) });
+    expect(mockTryRequest).toHaveBeenLastCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: expect.arrayContaining(['a', 'b']) });
     expect(notices.all).toEqual([]);
   });
 
@@ -153,9 +153,9 @@ describe('notices', () => {
   });
 
   it('parses a wire record defensively', () => {
-    expect(parseNotice(null, 'local', 'sm')).toBeNull();
-    expect(parseNotice({ id: 'x' }, 'local', 'sm')).toBeNull();
-    const n = parseNotice({ id: 'x', projectKey: 'repo:/w/a', kind: 'shout', severity: 'fatal', actions: [{ id: 'go' }, { id: 'ok', label: 'OK' }] }, 'local', 'sm')!;
+    expect(parsePost(null, 'local', 'sm')).toBeNull();
+    expect(parsePost({ id: 'x' }, 'local', 'sm')).toBeNull();
+    const n = parsePost({ id: 'x', projectKey: 'repo:/w/a', kind: 'shout', severity: 'fatal', actions: [{ id: 'go' }, { id: 'ok', label: 'OK' }] }, 'local', 'sm')!;
     expect(n.kind).toBe('update');
     expect(n.severity).toBe('info');
     expect(n.windowKey).toBe('local:local|/w/a');
@@ -175,7 +175,7 @@ describe('windowEffectOf', () => {
 });
 
 describe('a notice in a narrow place: headline and TL;DR, never the body', () => {
-  const n = (r: Record<string, unknown>) => parseNotice({ id: 'x', projectKey: 'repo:/w/a', ...r }, 'local', 'sm')!;
+  const n = (r: Record<string, unknown>) => parsePost({ id: 'x', projectKey: 'repo:/w/a', ...r }, 'local', 'sm')!;
 
   it('carries the summary from the wire', () => {
     expect(n({ summary: 'Green; two flakes.' }).summary).toBe('Green; two flakes.');
@@ -189,5 +189,46 @@ describe('a notice in a narrow place: headline and TL;DR, never the body', () =>
     // No title: the summary IS the headline, not repeated under it.
     expect(noticeHeadline(n({ summary: 'Green; two flakes.', body: 'long' }))).toBe('Green; two flakes.');
     expect(noticeTldr(n({ summary: 'Green; two flakes.', body: 'long' }))).toBeNull();
+  });
+
+  it('falls back to notice:list on a host whose daemon predates posts, and acts on it with notice:*', async () => {
+    mockTryRequest
+      .mockResolvedValueOnce({ ok: false, error: { message: 'This host does not keep notices yet', payload: { code: 'unsupported' } } })
+      .mockResolvedValueOnce({ ok: true, value: { notices: [wire('a')] } });
+    await notices.refresh('sm-old', 'u@old:22');
+    expect(mockTryRequest.mock.calls.map((c) => c[0])).toEqual(['post:list', 'notice:list']);
+    expect(notices.keepsPosts('u@old:22')).toBe(false);
+    expect(await notices.whenListed('sm-old')).toBe('notices');
+    mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+    await notices.markRead(notices.all);
+    expect(mockTryRequest).toHaveBeenLastCalledWith('notice:read', { sessionManagerId: 'sm-old', ids: ['a'] });
+  });
+
+  it('answers a question in place, and a dismissed question stays as the closed record, out of the queue', async () => {
+    const question = { options: [{ id: 'pg', label: 'Postgres' }, { id: 'sqlite', label: 'SQLite' }], recommended: ['pg'], multiple: false, freeText: false };
+    mockTryRequest.mockResolvedValueOnce({ ok: true, value: { posts: [wire('q', { kind: 'action', question, answerable: true }), wire('r', { kind: 'action', question, answerable: true })] } });
+    await notices.refresh('sm1', null);
+    expect(notices.questions.map((p) => p.id).sort()).toEqual(['q', 'r']);
+
+    mockTryRequest.mockResolvedValueOnce({ ok: true, value: { post: wire('q', { kind: 'action', question, state: 'answered', answer: { choices: ['pg'], via: 'event', at: 'x' } }) } });
+    expect(await notices.answer(notices.find('local', 'q')!, { choices: ['pg'], text: '  ' })).toBeNull();
+    expect(mockTryRequest).toHaveBeenLastCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q', choices: ['pg'] });
+    expect(notices.find('local', 'q')!.state).toBe('answered');
+    const closedHere = () => notices.closed.map((p) => p.id).filter((id) => id === 'q' || id === 'r').sort();
+    expect(closedHere()).toEqual(['q']);
+
+    mockTryRequest.mockResolvedValueOnce({ ok: true, value: {} });
+    await notices.dismiss([notices.find('local', 'r')!]);
+    expect(notices.all.map((p) => p.id).filter((id) => id === 'q' || id === 'r')).toEqual(['q']);
+    expect(notices.find('local', 'r')).toMatchObject({ state: 'dismissed' });
+    expect(closedHere()).toEqual(['q', 'r']);
+  });
+
+  it('applies post:changed for a host that keeps posts', async () => {
+    mockTryRequest.mockResolvedValueOnce({ ok: true, value: { posts: [] } });
+    await notices.refresh('sm1', null);
+    expect(notices.keepsPosts('local')).toBe(true);
+    notices.changed({ sessionId: 'sm1', post: wire('p', { surface: { id: 'plan', kind: 'markdown', actions: [] }, answerable: true }) });
+    expect(notices.find('local', 'p')?.surface?.id).toBe('plan');
   });
 });

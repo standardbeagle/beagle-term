@@ -1,4 +1,4 @@
-using BeagleTerm.SessionServer.Projects;
+using BeagleTerm.SessionServer.Posts;
 
 namespace BeagleTerm.SessionServer;
 
@@ -48,7 +48,7 @@ internal sealed class InboxFollow : IDisposable
 
     private readonly object _lock = new();
     private readonly Dictionary<(string Client, string Viewer), LookState> _looks = new();
-    private readonly NoticeStore _notices;
+    private readonly PostStore _notices;
     private readonly TimeProvider _time;
     private ITimer? _timer;
     private bool _timerRunning;
@@ -60,7 +60,7 @@ internal sealed class InboxFollow : IDisposable
     internal Func<string, bool> SettleOutcome { get; set; } = _ => false;
 
     /// <param name="startTimer">False for tests that drive <see cref="Evaluate"/> themselves.</param>
-    public InboxFollow(NoticeStore notices, TimeProvider? time = null, bool startTimer = true)
+    public InboxFollow(PostStore notices, TimeProvider? time = null, bool startTimer = true)
     {
         _notices = notices;
         _time = time ?? TimeProvider.System;
@@ -194,7 +194,7 @@ internal sealed class InboxFollow : IDisposable
     }
 
     /// <summary>Applies the rule's verdict on <paramref name="fact"/> to a terminal's open notices that pass <paramref name="when"/>.</summary>
-    private void Apply(string processId, InboxRule.Fact fact, Func<Notice, bool> when)
+    private void Apply(string processId, InboxRule.Fact fact, Func<Post, bool> when)
     {
         var open = _notices.OpenFrom(processId);
         if (open.Count == 0) return;
@@ -202,7 +202,7 @@ internal sealed class InboxFollow : IDisposable
         foreach (var n in open)
         {
             if (!when(n)) continue;
-            switch (InboxRule.ForNotice(n, fact))
+            switch (InboxRule.ForPost(n, fact))
             {
                 case InboxRule.Verdict.Read: (read ??= []).Add(n.Id); break;
                 case InboxRule.Verdict.Resolved: (resolved ??= []).Add(n.Id); break;

@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer.Posts;
 using System.Text;
 using System.Text.RegularExpressions;
 using BeagleTerm.Capabilities;
@@ -89,13 +90,13 @@ internal sealed partial class ProjectConfigService
     private readonly Dictionary<string, Entry> _cache = new(StringComparer.Ordinal);
     private readonly HashSet<(string Root, string Hash)> _asked = [];
     private readonly ProjectTrustStore _trust;
-    private readonly NoticeStore? _notices;
+    private readonly PostStore? _notices;
     private readonly ProjectRegistry? _registry;
     private readonly TimeProvider _time;
     private readonly string? _userDirectory;
 
     /// <param name="userDirectory">The user's own config directory (<c>BeagleTermPaths.UserToolConfigDirectory</c>); null reads none.</param>
-    public ProjectConfigService(ProjectTrustStore trust, NoticeStore? notices = null, ProjectRegistry? registry = null, TimeProvider? time = null,
+    public ProjectConfigService(ProjectTrustStore trust, PostStore? notices = null, ProjectRegistry? registry = null, TimeProvider? time = null,
         string? userDirectory = null)
     {
         _trust = trust;
@@ -247,16 +248,16 @@ internal sealed partial class ProjectConfigService
         if (_notices.List(key).Any(n => IsOurs(n) && n.Body?.Contains($"config hash `{short16}`", StringComparison.Ordinal) == true))
             return;
         var name = _registry?.Get(key)?.Name ?? ProjectRegistry.NameOf(id, null);
-        _notices.Post(new Notice("", key, name, "action", "warning", NoticeCategory, NoticeKey,
+        _notices.Add(new Post("", key, name, "action", "warning", NoticeCategory, NoticeKey,
             "Trust this project's BeagleTerm config?", QuestionBody(view, short16),
             null,
-            [new NoticeAction(TrustAction, "Trust", "event"), new NoticeAction(IgnoreAction, "Ignore", "event")],
-            new NoticeFrom(null, "BeagleTerm", null), default, default, null, null));
+            [new PostAction(TrustAction, "Trust", "event"), new PostAction(IgnoreAction, "Ignore", "event")],
+            new PostFrom(null, "BeagleTerm", null), default, default, null, null));
         ServerLog.Log($"project config: asked to trust {view.Root} (hash {short16})");
     }
 
     /// <summary>The daemon's own notice: no terminal posted it, so no agent can have replaced it.</summary>
-    private static bool IsOurs(Notice n) => n.From.ProcessId is null && n.Category == NoticeCategory && n.Key == NoticeKey;
+    private static bool IsOurs(Post n) => n.From.ProcessId is null && n.Category == NoticeCategory && n.Key == NoticeKey;
 
     internal static string QuestionBody(ProjectConfigView view, string short16)
     {
@@ -308,7 +309,7 @@ internal sealed partial class ProjectConfigService
     /// service's question: the answer is recorded for the hash the question named, and only if the files
     /// still hash to it — a config that changed after it was asked about is asked about again.
     /// </summary>
-    public bool OnPressed(Notice n)
+    public bool OnPressed(Post n)
     {
         if (!IsOurs(n) || n.Pressed is not { } pressed) return false;
         if (n.Body is null || HashMarker().Match(n.Body) is not { Success: true } m) return false;

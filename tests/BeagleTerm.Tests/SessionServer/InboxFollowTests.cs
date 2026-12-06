@@ -1,5 +1,6 @@
 using System.Text;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Sessions;
 using Microsoft.Extensions.Time.Testing;
@@ -18,13 +19,13 @@ public sealed class InboxFollowTests : IDisposable
     private const string Agent = "p-agent";
     private const string Other = "p-other";
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
-    private readonly NoticeStore _store;
+    private readonly PostStore _store;
     private readonly InboxFollow _follow;
     private readonly Dictionary<string, ActivityPublisher.TurnOutcome> _outcomes = new();
 
     public InboxFollowTests()
     {
-        _store = new NoticeStore(null, _time);
+        _store = new PostStore(null, _time);
         _follow = new InboxFollow(_store, _time, startTimer: false)
         {
             OutcomeOf = pid => _outcomes.TryGetValue(pid, out var o) ? o : null,
@@ -34,11 +35,11 @@ public sealed class InboxFollowTests : IDisposable
 
     public void Dispose() => _follow.Dispose();
 
-    private Notice Post(string kind, string from = Agent, string? key = null, params NoticeAction[] actions) =>
-        _store.Post(new Notice("", "folder:/w/app", "app", kind, "info", null, key, $"{kind} notice", null, null, actions,
-            new NoticeFrom(from, "claude · app", "claude"), default, default, null, null)).Notice;
+    private Post Post(string kind, string from = Agent, string? key = null, params PostAction[] actions) =>
+        _store.Add(new Post("", "folder:/w/app", "app", kind, "info", null, key, $"{kind} notice", null, null, actions,
+            new PostFrom(from, "claude · app", "claude"), default, default, null, null)).Post;
 
-    private Notice Get(Notice n) => _store.Get(n.Id)!;
+    private Post Get(Post n) => _store.Get(n.Id)!;
 
     private void Advance(double seconds) => _time.Advance(TimeSpan.FromSeconds(seconds));
 
@@ -55,7 +56,7 @@ public sealed class InboxFollowTests : IDisposable
 
         _follow.Acted(Agent);
 
-        Assert.Equal(new NoticeResolved(InboxRule.Answered, _time.GetUtcNow().UtcDateTime), Get(action).Resolved);
+        Assert.Equal(new PostResolved(InboxRule.Answered, _time.GetUtcNow().UtcDateTime), Get(action).Resolved);
         Assert.NotNull(Get(action).ReadAt);
         Assert.NotNull(Get(update).ReadAt);
         Assert.Null(Get(update).Resolved);
@@ -92,7 +93,7 @@ public sealed class InboxFollowTests : IDisposable
     [Fact]
     public void Each_change_is_announced_so_every_window_hears_it()
     {
-        var heard = new List<Notice>();
+        var heard = new List<Post>();
         _store.Changed = heard.Add;
         Post("action");
         heard.Clear();
@@ -245,9 +246,9 @@ public sealed class InboxFollowTests : IDisposable
     [Fact]
     public void The_poster_ending_resolves_an_action_whose_buttons_only_it_could_hear()
     {
-        var buttons = Post("action", actions: [new NoticeAction("yes", "Approve", "event"), new NoticeAction("run", "Run", "command:make")]);
+        var buttons = Post("action", actions: [new PostAction("yes", "Approve", "event"), new PostAction("run", "Run", "command:make")]);
         var noButtons = Post("action");
-        var opensFile = Post("action", actions: [new NoticeAction("log", "Open log", "open-file:/w/app/build.log")]);
+        var opensFile = Post("action", actions: [new PostAction("log", "Open log", "open-file:/w/app/build.log")]);
         var update = Post("update");
 
         _follow.ProcessGone(Agent);
@@ -261,7 +262,7 @@ public sealed class InboxFollowTests : IDisposable
     [Fact]
     public void Pressing_an_action_resolves_it_as_pressed()
     {
-        var n = Post("action", actions: [new NoticeAction("yes", "Approve", "event")]);
+        var n = Post("action", actions: [new PostAction("yes", "Approve", "event")]);
         var pressed = _store.Press(n.Id, "yes")!;
         Assert.Equal("pressed", pressed.Resolved?.Reason);
         Assert.False(InboxRule.IsOpen(pressed));
@@ -274,9 +275,9 @@ public sealed class InboxFollowTests : IDisposable
     [Fact]
     public void The_daemons_own_questions_are_answered_only_by_their_buttons()
     {
-        var own = _store.Post(new Notice("", "folder:/w/app", "app", "action", "warning", "beagleterm.config", "beagleterm.trust",
-            "Trust this config?", null, null, [new NoticeAction("trust", "Trust", "event")], new NoticeFrom(Agent, null, null),
-            default, default, null, null)).Notice;
+        var own = _store.Add(new Post("", "folder:/w/app", "app", "action", "warning", "beagleterm.config", "beagleterm.trust",
+            "Trust this config?", null, null, [new PostAction("trust", "Trust", "event")], new PostFrom(Agent, null, null),
+            default, default, null, null)).Post;
         Advance(1);
         _follow.Acted(Agent);
         _follow.ProcessGone(Agent);
@@ -290,11 +291,11 @@ public sealed class InboxFollowTests : IDisposable
         try
         {
             var path = Path.Combine(dir, "notices.db");
-            var store = new NoticeStore(path, _time);
-            var n = store.Post(new Notice("", "folder:/w/app", "app", "action", "info", null, null, "t", null, null, [],
-                new NoticeFrom(Agent, null, null), default, default, null, null)).Notice;
+            var store = new PostStore(path, _time);
+            var n = store.Add(new Post("", "folder:/w/app", "app", "action", "info", null, null, "t", null, null, [],
+                new PostFrom(Agent, null, null), default, default, null, null)).Post;
             store.Resolve([n.Id], InboxRule.Answered);
-            var reopened = new NoticeStore(path, _time);
+            var reopened = new PostStore(path, _time);
             Assert.Equal(InboxRule.Answered, reopened.Get(n.Id)?.Resolved?.Reason);
             Assert.NotNull(reopened.Get(n.Id)?.ReadAt);
         }

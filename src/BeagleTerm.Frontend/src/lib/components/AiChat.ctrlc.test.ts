@@ -13,6 +13,7 @@ vi.mock('svelte', async () => {
 vi.mock('$lib/stores/messages', () => ({
   send: vi.fn(),
   on: () => () => {},
+  getConnectionStatus: () => 'connected',
   onConnectionChange: () => () => {},
   discardQueued: () => {}
 }));

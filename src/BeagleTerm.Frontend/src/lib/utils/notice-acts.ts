@@ -3,8 +3,8 @@
  * the desktop's notice column (NoticeColumn). One copy, so the two cannot disagree on what pressing
  * an action or opening a page does.
  */
-import type { Notice } from '$lib/stores/notices.svelte';
-import { notices } from '$lib/stores/notices.svelte';
+import type { Notice } from '$lib/stores/posts.svelte';
+import { notices } from '$lib/stores/posts.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import type { OverlayManager } from '$lib/stores/overlay-manager.svelte';
 

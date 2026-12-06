@@ -55,7 +55,7 @@ import { projectsStore } from '$lib/stores/projects.svelte';
 import { buildProjects } from '$lib/utils/rail-projects';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { projectRegistry } from '$lib/stores/project-registry.svelte';
-import { notices } from '$lib/stores/notices.svelte';
+import { notices } from '$lib/stores/posts.svelte';
 import { checksStore } from '$lib/stores/checks.svelte';
 import { PREF_KEY_OTHER_TERMINALS_OPEN } from '$lib/stores/projects.svelte';
 

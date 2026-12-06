@@ -17,6 +17,8 @@ namespace BeagleTerm.App.Handlers;
 /// <item><c>notice:list</c> → <c>notice.list {subscribe, window}</c>: the host's notices (§6.5), then every change.</item>
 /// <item><c>notice:get</c>, <c>notice:read</c>, <c>notice:dismiss</c>, <c>notice:action</c> → the same <c>notice.*</c>:
 /// the user's acts, which the daemon accepts from a window only.</item>
+/// <item><c>notice:answer</c> → <c>notice.answer {id, choices?, text?}</c>: the user's answer to a notice's question,
+/// or reply to a notice that asks without one. The daemon checks it against the notice and routes it to the poster.</item>
 /// </list>
 /// Every reply carries the request's ids; a daemon refusal passes on its allowlisted message and reason only.
 /// </summary>
@@ -56,6 +58,56 @@ internal sealed class ProjectMessageHandler : IMessageHandler
         register("notice:action", p => RelayAsync("notice:action", "notice.action", p,
             q => Str(q, "id", MaxIdChars) is { } id && Str(q, "actionId", MaxIdChars) is { } action
                 ? new() { ["id"] = id, ["actionId"] = action } : null));
+        register("notice:answer", p => RelayAsync("notice:answer", "notice.answer", p, AnswerArgs));
+        // post:* — every post (notices and questions alike); post:list subscribes this window to post:changed /
+        // post:removed. A daemon without posts answers method-not-found, relayed as `unsupported`: the page then
+        // falls back to notice:list (stores/posts.svelte.ts).
+        register("post:list", p => RelayAsync("post:list", "post.list", p,
+            _ => Window.Into(new Dictionary<string, object?> { ["subscribe"] = true })));
+        register("post:get", p => RelayAsync("post:get", "post.get", p,
+            q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null));
+        register("post:read", p => RelayAsync("post:read", "post.read", p, NoticeSetArgs));
+        register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, NoticeSetArgs));
+        register("post:action", p => RelayAsync("post:action", "post.action", p,
+            q => Str(q, "id", MaxIdChars) is { } id && Str(q, "actionId", MaxIdChars) is { } action
+                ? new() { ["id"] = id, ["actionId"] = action } : null));
+        register("post:answer", p => RelayAsync("post:answer", "post.answer", p, AnswerArgs));
+    }
+
+    private const int MaxChoices = 8;
+    private const int MaxAnswerChars = 4000;
+    private const int MaxValuesChars = 16 * 1024;
+
+    /// <summary>The answer as the user gave it; the daemon decides whether it fits the notice.</summary>
+    private static Dictionary<string, object?>? AnswerArgs(JsonElement p)
+    {
+        if (Str(p, "id", MaxIdChars) is not { } id) return null;
+        var args = new Dictionary<string, object?> { ["id"] = id };
+        if (p.TryGetProperty("choices", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            var choices = new List<string>();
+            foreach (var el in arr.EnumerateArray())
+            {
+                if (el.ValueKind != JsonValueKind.String || el.GetString() is not { Length: > 0 and <= MaxIdChars } c) return null;
+                choices.Add(c);
+            }
+            if (choices.Count > MaxChoices) return null;
+            args["choices"] = choices;
+        }
+        if (Str(p, "actionId", MaxIdChars) is { } actionId) args["actionId"] = actionId;
+        if (p.TryGetProperty("values", out var values) && values.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+        {
+            if (values.GetRawText().Length > MaxValuesChars) return null;
+            args["values"] = values.Clone();
+        }
+        if (p.TryGetProperty("partial", out var partial) && partial.ValueKind == JsonValueKind.True) args["partial"] = true;
+        if (p.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
+        {
+            var text = t.GetString()!;
+            if (text.Length > MaxAnswerChars || text.Contains('\0')) return null;
+            args["text"] = text;
+        }
+        return args;
     }
 
     private const int MaxIdChars = 64;
@@ -128,6 +180,7 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             if (refusal.Code == JsonRpcProtocol.MethodNotFound)
             {
                 scope.Error(rpcMethod.StartsWith("notice.", StringComparison.Ordinal)
+                    || rpcMethod.StartsWith("post.", StringComparison.Ordinal)
                     ? "This host does not keep notices yet" : "This host does not keep projects yet", "unsupported");
                 return;
             }

@@ -3,8 +3,10 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const mockTryRequest = vi.hoisted(() => vi.fn());
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
 vi.mock('./messages', () => ({
-  on: () => () => {}, send: vi.fn(), onConnectionChange: () => () => {}, discardQueued: vi.fn()
+  on: () => () => {}, send: vi.fn(), onConnectionChange: () => () => {}, discardQueued: vi.fn(), getConnectionStatus: () => 'connected'
 }));
+// The posts store asks it where an asking post's terminal is; nothing here is on a desktop.
+vi.mock('./desktop.svelte', () => ({ desktopStore: { locateDaemonProcess: () => undefined } }));
 vi.mock('./session-manager-gone', () => ({ onSessionManagerGone: () => () => {} }));
 vi.mock('./session-manager.svelte', () => ({
   sessionManagerStore: { getSessionManager: () => ({ connectionKey: 'local' }) }

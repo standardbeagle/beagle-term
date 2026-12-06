@@ -1,0 +1,790 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using Microsoft.Data.Sqlite;
+
+namespace BeagleTerm.SessionServer.Posts;
+
+/// <summary>
+/// Everything posted to the user on this host (<see cref="Post"/>): each project's notices — status updates,
+/// direct answers, "your action needed" — and every question an agent asked beside its terminal
+/// (<c>surface_ask</c>, a form, an interview round), open or closed. One store, one lifecycle: kept until the
+/// user reads and dismisses them, across reloads and daemon restarts. A post lives on the host whose terminal
+/// posted it, keyed by that host's project key; the window merges hosts.
+///
+/// <para>
+/// A post that only informs is deleted when dismissed or withdrawn. A post that asked (<see cref="Post.Asks"/>)
+/// is closed instead — <c>dismissed</c> / <c>withdrawn</c>, or <c>answered</c> with the answer — and kept as the
+/// record of what was asked and answered (what the review archive used to be).
+/// </para>
+/// <para>
+/// Bounds: <see cref="MaxPerProject"/> per project, <see cref="MaxPosts"/> and <see cref="MaxBytes"/> in all (a
+/// frame's page counted once per distinct page). Over a bound the oldest CLOSED-and-read post goes first, then the
+/// oldest read, then the oldest unread — never the one being added — each logged and announced (<see cref="Removed"/>
+/// with <c>over-cap</c>). Nothing leaves by age.
+/// </para>
+/// <para>
+/// Persisted in <c>posts.db</c> (SQLite, WAL, unpooled). On first open it imports <c>notices.db</c> and
+/// <c>reviews.db</c> (<see cref="PostImport"/>): read-only, in one transaction, verified by count, and only then
+/// marked done — copy, never move. An import that fails at any stage rolls back and leaves the store running over
+/// the old <c>notices.db</c> exactly as an older daemon would (pages in memory), and tries again next start.
+/// A database that cannot be opened is left alone and the store runs in memory.
+/// </para>
+/// </summary>
+internal sealed class PostStore
+{
+    internal const int MaxPerProject = 200;
+    internal const int MaxPosts = 3000;
+    internal const long MaxBytes = 192L * 1024 * 1024;
+    private const int SchemaVersion = 1;
+    private const string ImportedMarker = "imported-legacy";
+
+    internal static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    private readonly object _lock = new();
+    private readonly TimeProvider _time;
+    private readonly int _maxPerProject;
+    private readonly int _maxPosts;
+    private readonly long _maxBytes;
+    private readonly DiskSpaceGuard? _disk;
+    /// <summary>Oldest first.</summary>
+    private readonly List<Post> _posts = [];
+    /// <summary>Frame pages by hash, once each, for every post that refers to one.</summary>
+    private readonly Dictionary<string, string> _pages = new(StringComparer.Ordinal);
+    /// <summary>Where rows go: <c>posts.db</c>, or (an import that failed) the legacy <c>notices.db</c>; null in memory.</summary>
+    private string? _dbPath;
+    /// <summary>The row table and its JSON column: <c>posts.post_json</c>, or <c>notices.notice_json</c> in legacy mode.</summary>
+    private string _table = "posts";
+    private string _column = "post_json";
+    private bool _persistent;
+    /// <summary>Where an HTML post's page is written for the viewer to open; null in memory mode.</summary>
+    private readonly string? _pagesDir;
+
+    internal Action<Post>? Changed { get; set; }
+    internal Action<IReadOnlyList<Post>, string>? Removed { get; set; }
+
+    /// <summary>Whether the store runs over the legacy <c>notices.db</c> because the import failed.</summary>
+    public bool IsLegacyMode { get { lock (_lock) return _table == "notices"; } }
+
+    /// <param name="path">The <c>posts.db</c> file; null keeps everything in memory.</param>
+    /// <param name="legacy">The stores to import on first open (production); null imports nothing.</param>
+    /// <param name="importStage">Test seam: called at each import stage; throwing fails the import there.</param>
+    public PostStore(string? path, TimeProvider? time = null, int maxPerProject = MaxPerProject,
+        int maxPosts = MaxPosts, long maxBytes = MaxBytes, PostLegacySources? legacy = null, DiskSpaceGuard? disk = null,
+        Action<string>? importStage = null)
+    {
+        _time = time ?? TimeProvider.System;
+        _maxPerProject = Math.Max(1, maxPerProject);
+        _maxPosts = Math.Max(1, maxPosts);
+        _maxBytes = Math.Max(64 * 1024, maxBytes);
+        _disk = disk;
+        if (path is null) return;
+        _pagesDir = Path.Combine(Path.GetDirectoryName(path)!, "notices");
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            _dbPath = path;
+            using (var db = Open())
+            {
+                Exec(db, "PRAGMA journal_mode = WAL");
+                Exec(db, "PRAGMA synchronous = NORMAL");
+                using (var v = db.CreateCommand())
+                {
+                    v.CommandText = "PRAGMA user_version";
+                    var version = Convert.ToInt32(v.ExecuteScalar());
+                    if (version > SchemaVersion)
+                        throw new InvalidOperationException($"posts.db is schema {version}; this daemon reads {SchemaVersion}");
+                }
+                Exec(db, """
+                    CREATE TABLE IF NOT EXISTS posts(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+                      post_json TEXT NOT NULL, page_hash TEXT);
+                    CREATE TABLE IF NOT EXISTS pages(hash TEXT PRIMARY KEY, body TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                    """);
+                Exec(db, $"PRAGMA user_version = {SchemaVersion}");
+                if (legacy is not null && !HasMarker(db) && !TryImport(db, legacy, importStage))
+                {
+                    // The old store stays live: rows keep going to notices.db, as before this build.
+                    _dbPath = legacy.NoticesDb;
+                    _table = "notices";
+                    _column = "notice_json";
+                }
+            }
+            if (_table == "notices") LoadLegacy();
+            else Load();
+            _persistent = _dbPath is not null;
+        }
+        catch (Exception ex)
+        {
+            _posts.Clear();
+            _pages.Clear();
+            _dbPath = null;
+            ServerLog.Log($"post store: {path} could not be opened ({ex.GetType().Name}: {ex.Message}); " +
+                "keeping posts in memory for this daemon's life, the file is left as it is");
+        }
+    }
+
+    private void Load()
+    {
+        using var db = Open();
+        using (var read = db.CreateCommand())
+        {
+            read.CommandText = "SELECT post_json FROM posts ORDER BY seq";
+            using var r = read.ExecuteReader();
+            while (r.Read())
+                if (Parse(r.GetString(0)) is { } p) _posts.Add(p);
+        }
+        using (var pages = db.CreateCommand())
+        {
+            pages.CommandText = "SELECT hash, body FROM pages";
+            using var r = pages.ExecuteReader();
+            while (r.Read()) _pages[r.GetString(0)] = r.GetString(1);
+        }
+        _posts.Sort((a, b) => a.CreatedAt.CompareTo(b.CreatedAt));
+    }
+
+    private void LoadLegacy()
+    {
+        if (_dbPath is null) return;
+        if (!File.Exists(_dbPath))
+        {
+            // No notices.db to fall back to: create it as an older daemon would.
+            using var create = Open();
+            Exec(create, "CREATE TABLE IF NOT EXISTS notices(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, notice_json TEXT NOT NULL)");
+            Exec(create, $"PRAGMA user_version = {PostImport.LegacySchemaVersion}");
+            return;
+        }
+        _posts.AddRange(PostImport.ReadNotices(_dbPath));
+        _posts.Sort((a, b) => a.CreatedAt.CompareTo(b.CreatedAt));
+        ServerLog.Log($"post store: running over the legacy {_dbPath} ({_posts.Count} posts); closed reviews stay in reviews.db until the import succeeds");
+    }
+
+    private static bool HasMarker(SqliteConnection db)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT value FROM meta WHERE key = $k";
+        cmd.Parameters.AddWithValue("$k", ImportedMarker);
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    /// <summary>
+    /// Copies the legacy stores into <c>posts.db</c>: read both (stage <c>read</c>), write every row and page in one
+    /// transaction (stage <c>written</c>), verify the count (stage <c>verified</c>), write the marker, commit. Any
+    /// failure rolls the whole import back, logs why, and returns false. The legacy files are only ever read.
+    /// </summary>
+    private bool TryImport(SqliteConnection db, PostLegacySources legacy, Action<string>? stage)
+    {
+        try
+        {
+            var notices = PostImport.ReadNotices(legacy.NoticesDb);
+            var (reviews, pageOf, pages) = PostImport.ReadReviews(legacy.ReviewsDb);
+            stage?.Invoke("read");
+            var posts = notices.Concat(reviews.Select(e => PostImport.FromReview(e, pageOf.GetValueOrDefault(e.ArchiveId), legacy.ProjectOf)))
+                .GroupBy(p => p.Id).Select(g => g.First()).OrderBy(p => p.CreatedAt).ToList();
+            using var tx = db.BeginTransaction();
+            Exec(db, "DELETE FROM posts; DELETE FROM pages;", tx);
+            foreach (var (hash, body) in pages)
+            {
+                using var p = db.CreateCommand();
+                p.Transaction = tx;
+                p.CommandText = "INSERT OR IGNORE INTO pages(hash, body) VALUES($h, $b)";
+                p.Parameters.AddWithValue("$h", hash);
+                p.Parameters.AddWithValue("$b", body);
+                p.ExecuteNonQuery();
+            }
+            foreach (var post in posts)
+            {
+                using var ins = db.CreateCommand();
+                ins.Transaction = tx;
+                ins.CommandText = "INSERT INTO posts(id, post_json, page_hash) VALUES($i, $j, $h)";
+                ins.Parameters.AddWithValue("$i", post.Id);
+                ins.Parameters.AddWithValue("$j", JsonSerializer.Serialize(post, Json));
+                ins.Parameters.AddWithValue("$h", (object?)post.Surface?.PageHash ?? DBNull.Value);
+                ins.ExecuteNonQuery();
+            }
+            stage?.Invoke("written");
+            using (var count = db.CreateCommand())
+            {
+                count.Transaction = tx;
+                count.CommandText = "SELECT COUNT(*) FROM posts";
+                var n = Convert.ToInt32(count.ExecuteScalar());
+                if (n != posts.Count) throw new InvalidOperationException($"wrote {n} of {posts.Count} posts");
+            }
+            stage?.Invoke("verified");
+            using (var mark = db.CreateCommand())
+            {
+                mark.Transaction = tx;
+                mark.CommandText = "INSERT INTO meta(key, value) VALUES($k, $v)";
+                mark.Parameters.AddWithValue("$k", ImportedMarker);
+                mark.Parameters.AddWithValue("$v", $"{_time.GetUtcNow():o} notices={notices.Count} reviews={reviews.Count}");
+                mark.ExecuteNonQuery();
+            }
+            tx.Commit();
+            ServerLog.Log($"post store: imported {notices.Count} notice(s) and {reviews.Count} closed review(s); " +
+                "notices.db and reviews.db are left in place, unchanged");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"post store: the import of notices.db/reviews.db failed ({ex.GetType().Name}: {ex.Message}); " +
+                "nothing was written to posts.db, the old stores stay live, it is tried again next start");
+            return false;
+        }
+    }
+
+    public bool IsPersistent { get { lock (_lock) return _persistent; } }
+
+    public int Count { get { lock (_lock) return _posts.Count; } }
+
+    private SqliteConnection Open()
+    {
+        var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = _dbPath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false,
+        }.ToString());
+        db.Open();
+        Exec(db, "PRAGMA busy_timeout = 5000");
+        return db;
+    }
+
+    private static void Exec(SqliteConnection db, string sql, SqliteTransaction? tx = null)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    /// <summary>A post read back (or imported) made whole: lists never null, a thread always named.</summary>
+    internal static Post Normalize(Post p) => p with
+    {
+        Actions = p.Actions ?? [],
+        From = p.From ?? new(null, null, null),
+        State = string.IsNullOrEmpty(p.State) ? Post.Open : p.State,
+    };
+
+    private static Post? Parse(string json)
+    {
+        try
+        {
+            var p = JsonSerializer.Deserialize<Post>(json, Json);
+            return p is null || string.IsNullOrEmpty(p.Id) ? null : Normalize(p);
+        }
+        catch (JsonException ex)
+        {
+            ServerLog.Log($"post store: skipped an unreadable row ({ex.Message})");
+            return null;
+        }
+    }
+
+    // ---- surface content --------------------------------------------------------------------------
+
+    /// <summary>
+    /// A surface's display as a post holds it: a frame's page taken out of the data and held once by its hash.
+    /// </summary>
+    public PostSurface InternSurface(string id, string kind, string placement, JsonElement data, JsonElement actions)
+    {
+        if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("html", out var h) || h.ValueKind != JsonValueKind.String)
+            return new PostSurface(id, kind, placement, data.Clone(), actions.Clone());
+        var obj = JsonNode.Parse(data.GetRawText())!.AsObject();
+        obj.Remove("html");
+        var html = h.GetString()!;
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(html))).ToLowerInvariant();
+        lock (_lock) _pages.TryAdd(hash, html);
+        return new PostSurface(id, kind, placement, JsonSerializer.SerializeToElement(obj), actions.Clone(), hash);
+    }
+
+    /// <summary>A surface post's data with its page put back (<c>data.html</c>), for a client that renders it whole.</summary>
+    public JsonElement DataWithPage(PostSurface s)
+    {
+        string? html;
+        lock (_lock) html = s.PageHash is { } h && _pages.TryGetValue(h, out var p) ? p : null;
+        if (html is null || JsonNode.Parse(s.Data.GetRawText()) is not JsonObject obj) return s.Data;
+        obj["html"] = html;
+        return JsonSerializer.SerializeToElement(obj);
+    }
+
+    // ---- writes ----------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Adds a post, or — when one in the same project has the same <see cref="Post.Key"/> — replaces it in place
+    /// (same id, open, unread again, its press and answer cleared). Returns the stored post and whether it replaced one.
+    /// </summary>
+    public (Post Post, bool Replaced) Add(Post draft)
+    {
+        Post stored;
+        bool replaced;
+        List<Post> evicted;
+        lock (_lock)
+        {
+            var now = Now;
+            var at = draft.Key is null ? -1 : _posts.FindIndex(n => n.ProjectKey == draft.ProjectKey && n.Key == draft.Key);
+            if (at >= 0)
+            {
+                var old = _posts[at];
+                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, ReadAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
+                _posts.RemoveAt(at);
+                replaced = true;
+            }
+            else
+            {
+                stored = draft with { Id = string.IsNullOrEmpty(draft.Id) ? NewId() : draft.Id, CreatedAt = now, UpdatedAt = now, ReadAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
+                replaced = false;
+            }
+            _posts.Add(stored);
+            evicted = EvictLocked(stored);
+        }
+        Persist(stored);
+        WritePage(stored);
+        if (evicted.Count > 0) Removed?.Invoke(evicted, "over-cap");
+        Changed?.Invoke(stored);
+        return (stored, replaced);
+    }
+
+    internal static string NewId() => "n-" + Guid.NewGuid().ToString("N")[..16];
+
+    private List<Post> EvictLocked(Post adding)
+    {
+        List<Post> evicted = [];
+        void Drop(Post n, string why)
+        {
+            _posts.Remove(n);
+            DeleteRow(n.Id);
+            DeletePage(n.Id);
+            evicted.Add(n);
+            ServerLog.Log($"post store: {why}; removed {n.Id} ({n.ProjectKey}, {n.State}, {(n.ReadAt is null ? "unread" : "read")}, {n.CreatedAt:o})");
+        }
+        // Closed and read first, then read, then the rest; the oldest of each first.
+        static int Rank(Post n) => n.ReadAt is null ? 2 : n.State != Post.Open || n.Resolved is not null || !n.InQueue ? 0 : 1;
+        Post? Oldest(Func<Post, bool> scope) =>
+            _posts.Where(n => n.Id != adding.Id && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
+
+        while (_posts.Count(n => n.ProjectKey == adding.ProjectKey) > _maxPerProject
+               && Oldest(n => n.ProjectKey == adding.ProjectKey) is { } v)
+            Drop(v, $"over {_maxPerProject} posts in {adding.ProjectKey}");
+        while ((_posts.Count > _maxPosts || TotalBytesLocked() > _maxBytes) && Oldest(_ => true) is { } v)
+            Drop(v, "over the store's bounds");
+        if (evicted.Count > 0) DropUnusedPagesLocked();
+        return evicted;
+    }
+
+    private long TotalBytesLocked()
+    {
+        long total = 0;
+        var pages = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var n in _posts)
+        {
+            total += n.Bytes;
+            if (n.Surface?.PageHash is { } h) pages.Add(h);
+        }
+        foreach (var h in pages) total += _pages.TryGetValue(h, out var p) ? Encoding.UTF8.GetByteCount(p) : 0;
+        return total;
+    }
+
+    /// <summary>Test seam: the bytes counted against <see cref="MaxBytes"/>.</summary>
+    internal long TotalBytes { get { lock (_lock) return TotalBytesLocked(); } }
+
+    private void DropUnusedPagesLocked()
+    {
+        var used = _posts.Select(p => p.Surface?.PageHash).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        foreach (var h in _pages.Keys.Where(h => !used.Contains(h)).ToList()) _pages.Remove(h);
+    }
+
+    /// <summary>Marks posts read (by id, or every one in a project). Returns the ones that changed.</summary>
+    public IReadOnlyList<Post> MarkRead(IReadOnlyCollection<string>? ids, string? projectKey)
+    {
+        List<Post> changed = [];
+        lock (_lock)
+        {
+            var now = Now;
+            for (var i = 0; i < _posts.Count; i++)
+            {
+                var n = _posts[i];
+                if (n.ReadAt is not null || !Matches(n, ids, projectKey)) continue;
+                _posts[i] = n with { ReadAt = now };
+                changed.Add(_posts[i]);
+            }
+        }
+        foreach (var n in changed) { Persist(n); Changed?.Invoke(n); }
+        return changed;
+    }
+
+    /// <summary>
+    /// The user dismissed, or the poster withdrew, posts (by id, or every one in a project). One that only informed
+    /// is deleted; one that asked is closed (<c>dismissed</c> / <c>withdrawn</c>) and kept as the record of the
+    /// question — an answered one keeps its state and only leaves the queue. Returns every post that left the queue,
+    /// as it was. <see cref="Removed"/> announces the deleted ones with <paramref name="reason"/>; the closed ones are
+    /// announced as changed.
+    /// </summary>
+    public IReadOnlyList<Post> Dismiss(IReadOnlyCollection<string>? ids, string? projectKey, Func<Post, bool>? allow = null, string reason = "dismissed")
+    {
+        List<Post> removed = [], closed = [], left = [];
+        lock (_lock)
+        {
+            var now = Now;
+            foreach (var n in _posts.Where(n => Matches(n, ids, projectKey) && (allow?.Invoke(n) ?? true)).ToList())
+            {
+                if (n.Asks)
+                {
+                    if (!n.InQueue) continue;
+                    // An answered (or otherwise closed) one keeps its state and only leaves the queue.
+                    var c = n with
+                    {
+                        State = n.State != Post.Open ? n.State : reason == "withdrawn" ? Post.Withdrawn : Post.Dismissed,
+                        ReadAt = n.ReadAt ?? now,
+                        Resolved = n.Resolved ?? new PostResolved(reason, now),
+                        DismissedAt = now,
+                    };
+                    _posts[_posts.IndexOf(n)] = c;
+                    closed.Add(c);
+                    left.Add(n);
+                    continue;
+                }
+                _posts.Remove(n);
+                DeleteRow(n.Id);
+                DeletePage(n.Id);
+                removed.Add(n);
+                left.Add(n);
+            }
+            if (removed.Count > 0) DropUnusedPagesLocked();
+        }
+        foreach (var c in closed) { Persist(c); Changed?.Invoke(c); }
+        if (removed.Count > 0) Removed?.Invoke(removed, reason);
+        return left;
+    }
+
+    /// <summary>Deletes posts outright, whatever they asked (a project the user forgot). Returns how many went.</summary>
+    public int Forget(IReadOnlyCollection<string> ids)
+    {
+        List<Post> removed = [];
+        lock (_lock)
+        {
+            foreach (var n in _posts.Where(n => ids.Contains(n.Id)).ToList())
+            {
+                _posts.Remove(n);
+                DeleteRow(n.Id);
+                DeletePage(n.Id);
+                removed.Add(n);
+            }
+            if (removed.Count > 0) DropUnusedPagesLocked();
+        }
+        if (removed.Count > 0) Removed?.Invoke(removed, "forgotten");
+        return removed.Count;
+    }
+
+    /// <summary>Records the user's press of an action. Null when there is no such post or action.</summary>
+    public Post? Press(string id, string actionId)
+    {
+        Post updated;
+        lock (_lock)
+        {
+            var at = _posts.FindIndex(n => n.Id == id);
+            if (at < 0 || _posts[at].Actions.All(a => a.Id != actionId)) return null;
+            var now = Now;
+            updated = _posts[at] with
+            {
+                Pressed = new PostPressed(actionId, now),
+                ReadAt = _posts[at].ReadAt ?? now,
+                Resolved = _posts[at].Resolved ?? new PostResolved("pressed", now),
+            };
+            _posts[at] = updated;
+        }
+        Persist(updated);
+        Changed?.Invoke(updated);
+        return updated;
+    }
+
+    /// <summary>
+    /// Records the user's answer: answered, read, resolved <c>answered</c>. Null when there is no such post, or it
+    /// already has an answer — a post is answered once.
+    /// </summary>
+    public Post? RecordAnswer(string id, PostAnswer answer)
+    {
+        Post updated;
+        lock (_lock)
+        {
+            var at = _posts.FindIndex(n => n.Id == id);
+            if (at < 0 || _posts[at].Answer is not null) return null;
+            var now = Now;
+            updated = _posts[at] with
+            {
+                Answer = answer with { At = now },
+                State = Post.Answered,
+                ReadAt = _posts[at].ReadAt ?? now,
+                Resolved = new PostResolved(InboxRule.Answered, now),
+                UpdatedAt = now,
+            };
+            _posts[at] = updated;
+        }
+        Persist(updated);
+        Changed?.Invoke(updated);
+        return updated;
+    }
+
+    /// <summary>
+    /// Marks posts resolved (and read) with <paramref name="reason"/>: what each asked for no longer applies. One
+    /// already resolved keeps its first reason. Returns the ones that changed.
+    /// </summary>
+    public IReadOnlyList<Post> Resolve(IReadOnlyCollection<string> ids, string reason)
+    {
+        List<Post> changed = [];
+        if (ids.Count == 0) return changed;
+        lock (_lock)
+        {
+            var now = Now;
+            for (var i = 0; i < _posts.Count; i++)
+            {
+                var n = _posts[i];
+                if (n.Resolved is not null || !ids.Contains(n.Id)) continue;
+                _posts[i] = n with { Resolved = new PostResolved(reason, now), ReadAt = n.ReadAt ?? now };
+                changed.Add(_posts[i]);
+            }
+        }
+        foreach (var n in changed) { Persist(n); Changed?.Invoke(n); }
+        return changed;
+    }
+
+    /// <summary>The open post in a terminal's thread (an asking surface's id, or <c>notice:&lt;id&gt;</c>), if any.</summary>
+    public Post? OpenIn(string processId, string thread)
+    {
+        lock (_lock)
+            return _posts.LastOrDefault(n => n.From.ProcessId == processId && n.AnswerThread == thread
+                && n.State == Post.Open && n.Answer is null);
+    }
+
+    /// <summary>
+    /// Replaces an open post's surface content (the emitter redrew the question: a corrected title, an interview's
+    /// "thinking…"), keeping everything else. Null when there is no such open post.
+    /// </summary>
+    public Post? Refresh(string id, string? title, PostSurface surface)
+    {
+        Post updated;
+        lock (_lock)
+        {
+            var at = _posts.FindIndex(n => n.Id == id);
+            if (at < 0 || _posts[at].State != Post.Open) return null;
+            var prior = _posts[at];
+            if (prior.Title == title && prior.Surface is { } s && s.Kind == surface.Kind && s.Placement == surface.Placement
+                && s.PageHash == surface.PageHash && s.Data.GetRawText() == surface.Data.GetRawText()
+                && s.Actions.GetRawText() == surface.Actions.GetRawText())
+                return prior;
+            updated = prior with { Title = title, Surface = surface, UpdatedAt = Now };
+            _posts[at] = updated;
+            DropUnusedPagesLocked();
+        }
+        Persist(updated);
+        Changed?.Invoke(updated);
+        return updated;
+    }
+
+    /// <summary>
+    /// The posts a terminal posted that still ask something of the user (<see cref="InboxRule.IsOpen"/>), oldest
+    /// first. Cheap enough for the input path: one pass under the lock, no copy when there are none.
+    /// </summary>
+    public IReadOnlyList<Post> OpenFrom(string processId)
+    {
+        lock (_lock)
+        {
+            List<Post>? found = null;
+            foreach (var n in _posts)
+                if (n.From.ProcessId == processId && InboxRule.IsOpen(n))
+                    (found ??= []).Add(n);
+            return found ?? (IReadOnlyList<Post>)[];
+        }
+    }
+
+    private static bool Matches(Post n, IReadOnlyCollection<string>? ids, string? projectKey) =>
+        ids is { Count: > 0 } ? ids.Contains(n.Id) : projectKey is not null && n.ProjectKey == projectKey;
+
+    /// <summary>
+    /// Newest first. <paramref name="filter"/> narrows further (the notice wrappers list posts that did not come
+    /// from a surface; the archive wrappers list closed surface posts).
+    /// </summary>
+    public IReadOnlyList<Post> List(string? projectKey = null, bool unreadOnly = false, int limit = MaxPosts, Func<Post, bool>? filter = null)
+    {
+        lock (_lock)
+            return _posts.Where(n => (projectKey is null || n.ProjectKey == projectKey) && (!unreadOnly || n.ReadAt is null)
+                    && (filter?.Invoke(n) ?? true))
+                .OrderByDescending(n => n.UpdatedAt).Take(Math.Clamp(limit, 1, MaxPosts)).ToList();
+    }
+
+    public Post? Get(string id)
+    {
+        lock (_lock) return _posts.FirstOrDefault(n => n.Id == id);
+    }
+
+    public bool HasUnread(string projectKey)
+    {
+        lock (_lock) return _posts.Any(n => n.ProjectKey == projectKey && n.ReadAt is null);
+    }
+
+    // ---- persistence ------------------------------------------------------------------------------
+
+    private bool HasRoom(string what)
+    {
+        if (_disk is null || _disk.HasRoom(out var transition)) return true;
+        if (transition is not null) ServerLog.Log($"post store: {transition}");
+        ServerLog.Log($"post store: {what} kept in memory only: the disk is below its free-space floor");
+        return false;
+    }
+
+    private void Persist(Post n)
+    {
+        if (!_persistent) return;
+        // Over the old notices.db (an import that failed), only what an older daemon reads as a live notice is
+        // written there: a surface's question or a closed one would come back to it as a notice. The rest is
+        // memory-only until the import succeeds.
+        if (_table == "notices" && !(n.Surface is null && n.InQueue)) { DeleteRow(n.Id); return; }
+        if (!HasRoom(n.Id)) return;
+        try
+        {
+            using var db = Open();
+            using var tx = db.BeginTransaction();
+            string? page = null;
+            if (_table == "posts" && n.Surface?.PageHash is { } hash)
+            {
+                lock (_lock) _pages.TryGetValue(hash, out page);
+                if (page is not null)
+                {
+                    using var p = db.CreateCommand();
+                    p.Transaction = tx;
+                    p.CommandText = "INSERT OR IGNORE INTO pages(hash, body) VALUES($h, $b)";
+                    p.Parameters.AddWithValue("$h", hash);
+                    p.Parameters.AddWithValue("$b", page);
+                    p.ExecuteNonQuery();
+                }
+            }
+            using (var cmd = db.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = _table == "posts"
+                    ? "INSERT INTO posts(id, post_json, page_hash) VALUES ($i, $j, $h) ON CONFLICT(id) DO UPDATE SET post_json = excluded.post_json, page_hash = excluded.page_hash"
+                    : $"INSERT INTO {_table}(id, {_column}) VALUES ($i, $j) ON CONFLICT(id) DO UPDATE SET {_column} = excluded.{_column}";
+                cmd.Parameters.AddWithValue("$i", n.Id);
+                cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(n, Json));
+                if (_table == "posts") cmd.Parameters.AddWithValue("$h", (object?)n.Surface?.PageHash ?? DBNull.Value);
+                cmd.ExecuteNonQuery();
+            }
+            if (_table == "posts")
+                Exec(db, "DELETE FROM pages WHERE hash NOT IN (SELECT page_hash FROM posts WHERE page_hash IS NOT NULL)", tx);
+            tx.Commit();
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"post store: {n.Id} not saved ({ex.GetType().Name}); kept in memory");
+        }
+    }
+
+    private void DeleteRow(string id)
+    {
+        if (!_persistent) return;
+        try
+        {
+            using var db = Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = $"DELETE FROM {_table} WHERE id = $i";
+            cmd.Parameters.AddWithValue("$i", id);
+            cmd.ExecuteNonQuery();
+            if (_table == "posts") Exec(db, "DELETE FROM pages WHERE hash NOT IN (SELECT page_hash FROM posts WHERE page_hash IS NOT NULL)");
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"post store: removal of {id} not saved ({ex.GetType().Name})");
+        }
+    }
+
+    /// <summary>
+    /// The file an HTML post's page was written to on this host, so the window opens it in the viewer as it would
+    /// any report an agent wrote; null when there is none (no HTML, memory mode, or a write that failed).
+    /// </summary>
+    public string? PagePathOf(Post n)
+    {
+        if (n.Html is null || _pagesDir is null) return null;
+        var file = Path.Combine(_pagesDir, n.Id + ".html");
+        return File.Exists(file) ? file : null;
+    }
+
+    private void WritePage(Post n)
+    {
+        if (_pagesDir is null || !_persistent) return;
+        var file = Path.Combine(_pagesDir, n.Id + ".html");
+        try
+        {
+            if (n.Html is null) { if (File.Exists(file)) File.Delete(file); return; }
+            Directory.CreateDirectory(_pagesDir);
+            var tmp = file + ".tmp";
+            File.WriteAllText(tmp, n.Html, new UTF8Encoding(false));
+            File.Move(tmp, file, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"post store: page of {n.Id} not written ({ex.GetType().Name}); the window shows it inline");
+        }
+    }
+
+    private void DeletePage(string id)
+    {
+        if (_pagesDir is null) return;
+        try { File.Delete(Path.Combine(_pagesDir, id + ".html")); }
+        catch (Exception ex) { ServerLog.Log($"post store: page of {id} not removed ({ex.GetType().Name})"); }
+    }
+
+    // ---- wire -------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// What a client is told about a post: every field a notice always had (an older window reads a post as the
+    /// notice it is), plus the parts a post may carry — its surface, question, answer, state and thread.
+    /// </summary>
+    internal object Wire(Post n, bool withHtml = true, bool withData = true) => new
+    {
+        id = n.Id,
+        projectKey = n.ProjectKey,
+        projectName = n.ProjectName,
+        kind = n.Kind,
+        severity = n.Severity,
+        category = n.Category,
+        key = n.Key,
+        title = n.Title,
+        summary = n.Summary,
+        body = n.Body,
+        html = withHtml ? n.Html : null,
+        hasHtml = n.Html is not null,
+        htmlPath = PagePathOf(n),
+        actions = n.Actions.Select(a => new { id = a.Id, label = a.Label, effect = a.Effect }).ToArray(),
+        from = new { processId = n.From.ProcessId, name = n.From.Name, agent = n.From.Agent, paneId = n.From.PaneId },
+        createdAt = n.CreatedAt,
+        updatedAt = n.UpdatedAt,
+        readAt = n.ReadAt,
+        pressed = n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At } : null,
+        resolved = n.Resolved is { } r ? new { reason = r.Reason, at = r.At } : null,
+        routing = n.Routing,
+        state = n.State,
+        dismissedAt = n.DismissedAt,
+        thread = n.AnswerThread,
+        question = n.Ask is { } q ? PostAsks.QuestionWire(q) : null,
+        // Where the poster hears the answer (surface.waitEvent's surfaceId), for a post that asks.
+        answerSurfaceId = n.Asks ? n.AnswerThread : null,
+        answer = n.Answer is { } a ? PostAsks.AnswerWire(n, a) : null,
+        surface = n.Surface is { } s ? new
+        {
+            id = s.Id, kind = s.Kind, placement = s.Placement,
+            data = !withData ? (JsonElement?)null : withHtml ? DataWithPage(s) : s.Data,
+            hasPage = s.PageHash is not null,
+            actions = s.Actions,
+        } : null,
+        // The daemon's verdict: the window offers a reply box on this post (PostAsks.IsReplyable).
+        replyable = PostAsks.IsReplyable(n),
+        // And whether it takes an answer at all now (a question still open, or a replyable post).
+        answerable = PostAsks.TakesAnswer(n),
+        cwd = n.Cwd,
+        repo = n.Repo,
+    };
+}

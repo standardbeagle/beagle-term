@@ -1,0 +1,429 @@
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Posts;
+using BeagleTerm.SessionServer.Projects;
+using BeagleTerm.SessionServer.Surfaces;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Projects;
+
+/// <summary>
+/// One model for everything posted to the user (<see cref="PostStore"/>): a notice and a question are the same
+/// record, answered through one path (<see cref="AnswerDelivery"/>) — a question's answer reaches the poster as the
+/// surface event <c>surface_ask</c> reads, a reply to a question without options goes to its mailbox — and the
+/// stores it replaced are imported once, copy-never-move, with a failed import leaving them live.
+/// Every store lives in a temp directory, never the developer's real files.
+/// </summary>
+public sealed class PostTests : IDisposable
+{
+    private readonly string _root;
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
+    private const string Agent = "p-agent";
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
+
+    public PostTests()
+    {
+        _root = Path.Combine(Path.GetTempPath(), "bt-posts-" + Guid.NewGuid().ToString("N")[..12]);
+        Directory.CreateDirectory(_root);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    private string Repo(string name)
+    {
+        var repo = Path.Combine(_root, "work", name);
+        var git = Path.Combine(repo, ".git");
+        Directory.CreateDirectory(git);
+        File.WriteAllText(Path.Combine(git, "HEAD"), "ref: refs/heads/main\n");
+        File.WriteAllText(Path.Combine(git, "config"), "[core]\n");
+        return repo;
+    }
+
+    private sealed record Peer(ServerClient Client, MemoryStream Sink, string? Token);
+
+    private sealed record Rig(PostRpcHandler Handler, Peer Window, Peer Agent, Peer Stranger, List<(string Pid, string Text)> Mail)
+    {
+        public SurfaceStore Surfaces => Handler.Delivery.Surfaces;
+    }
+
+    private static Peer NewPeer(bool window = false, string? token = null)
+    {
+        var sink = new MemoryStream();
+        var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+        if (window) Assert.True(client.TryDeclareWindow());
+        return new Peer(client, sink, token);
+    }
+
+    private Rig NewRig(string? launchCwd = null, Func<bool>? alive = null)
+    {
+        var projects = new ProjectRpcHandler(new ProjectRegistry(null, _time, home: Path.Combine(_root, "home")));
+        var mail = new List<(string, string)>();
+        var h = new PostRpcHandler(new PostStore(null, _time), projects)
+        {
+            DescribeProcess = pid => pid == Agent && (alive?.Invoke() ?? true) ? ("claude · app", "claude", launchCwd) : null,
+        };
+        h.MailReply = (pid, _, text, _) => { lock (mail) mail.Add((pid, text)); return Task.FromResult(true); };
+        return new Rig(h, NewPeer(window: true), NewPeer(token: ProcessTokens.Issue(Agent)), NewPeer(), mail);
+    }
+
+    private static async Task<JsonElement> CallAsync(Rig rig, Peer peer, string method, object args)
+    {
+        peer.Sink.SetLength(0);
+        var node = JsonSerializer.SerializeToNode(args)!.AsObject();
+        if (peer.Token is not null) node[ProcessTokens.Param] = peer.Token;
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, node))!;
+        await rig.Handler.HandleAsync(method, peer.Client, request, CancellationToken.None);
+        var text = Encoding.UTF8.GetString(peer.Sink.ToArray());
+        return JsonDocument.Parse(text.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .First(l => l.Contains("\"id\":7"))).RootElement.Clone();
+    }
+
+    private static JsonElement Result(JsonElement reply) =>
+        reply.TryGetProperty("result", out var r) ? r : throw new Xunit.Sdk.XunitException("error reply: " + reply);
+
+    private static string Reason(JsonElement reply) =>
+        reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString()!;
+
+    private static object Question(string cwd) => new
+    {
+        cwd,
+        title = "Which database?",
+        question = new
+        {
+            options = new object[]
+            {
+                new { id = "pg", label = "Postgres", detail = "what prod runs" },
+                new { id = "sqlite", label = "SQLite" },
+            },
+            recommended = "pg",
+            freeText = true,
+        },
+    };
+
+    [Fact]
+    public async Task A_question_is_a_post_that_asks_and_its_answer_reaches_the_poster_as_the_event_surface_ask_reads()
+    {
+        var rig = NewRig();
+        var posted = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app"))));
+        var post = posted.GetProperty("post");
+        var id = post.GetProperty("id").GetString()!;
+        var thread = posted.GetProperty("answerSurfaceId").GetString()!;
+        Assert.Equal("action", post.GetProperty("kind").GetString());
+        Assert.Equal("open", post.GetProperty("state").GetString());
+        Assert.True(post.GetProperty("answerable").GetBoolean());
+        Assert.Equal("pg", post.GetProperty("question").GetProperty("recommended")[0].GetString());
+
+        // The poster's own answer path: an event on its queue, under the thread it was told.
+        var waiting = rig.Surfaces.TakeEventsAsync(Agent, thread, Bound, CancellationToken.None);
+        var reply = Result(await CallAsync(rig, rig.Window, "post.answer", new { id, choices = new[] { "pg" }, text = "with pgvector" }));
+        Assert.Equal("event", reply.GetProperty("via").GetString());
+        var e = Assert.Single(await waiting.WaitAsync(Bound));
+        Assert.Equal("answer", e.ActionId);
+        Assert.Equal("pg", e.Values!.Value.GetProperty("choice").GetString());
+        Assert.Equal("with pgvector", e.Values.Value.GetProperty("text").GetString());
+        Assert.Equal("Postgres", e.Values.Value.GetProperty("labels")[0].GetString());
+
+        var stored = rig.Handler.Store.Get(id)!;
+        Assert.Equal(Post.Answered, stored.State);
+        Assert.Equal(InboxRule.Answered, stored.Resolved!.Reason);
+        Assert.Equal(["pg"], stored.Answer!.Choices);
+        // Once: a second window's answer is refused, and nothing more is queued.
+        Assert.Equal("answered", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id, choices = new[] { "sqlite" } })));
+        Assert.Equal(0, rig.Surfaces.EventCount(Agent));
+    }
+
+    [Fact]
+    public async Task Only_a_window_answers_and_only_with_what_the_question_offers()
+    {
+        var rig = NewRig();
+        var id = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app")))).GetProperty("post").GetProperty("id").GetString()!;
+        // An agent can never answer the user's question, its own included.
+        Assert.Equal("window-only", Reason(await CallAsync(rig, rig.Agent, "post.answer", new { id, choices = new[] { "pg" } })));
+        Assert.Equal("window-only", Reason(await CallAsync(rig, rig.Stranger, "notice.answer", new { id, choices = new[] { "pg" } })));
+        Assert.Equal("bad-request", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id, choices = new[] { "mysql" } })));
+        Assert.Equal("bad-request", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id, choices = new[] { "pg", "sqlite" } })));
+        Assert.Null(rig.Handler.Store.Get(id)!.Answer);
+    }
+
+    [Fact]
+    public async Task A_question_without_options_takes_a_reply_that_goes_to_the_posters_mailbox()
+    {
+        var rig = NewRig();
+        var notice = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), kind = "action", title = "Should I squash the commits?" }))
+            .GetProperty("notice");
+        var id = notice.GetProperty("id").GetString()!;
+        Assert.True(notice.GetProperty("replyable").GetBoolean());
+
+        var reply = Result(await CallAsync(rig, rig.Window, "notice.answer", new { id, text = "yes, into one" }));
+        Assert.Equal("mailbox", reply.GetProperty("via").GetString());
+        var (pid, text) = Assert.Single(rig.Mail);
+        Assert.Equal(Agent, pid);
+        Assert.Contains("yes, into one", text);
+        Assert.Contains(id, text);
+        Assert.Equal(Post.Answered, rig.Handler.Store.Get(id)!.State);
+    }
+
+    [Fact]
+    public async Task An_answer_for_a_terminal_that_has_ended_is_refused_not_lost()
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app")))).GetProperty("post").GetProperty("id").GetString()!;
+        alive = false;
+        Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id, choices = new[] { "pg" } })));
+        Assert.Null(rig.Handler.Store.Get(id)!.Answer);
+    }
+
+    [Fact]
+    public async Task Dismissing_a_question_tells_the_poster_and_keeps_it_closed_as_the_record()
+    {
+        var rig = NewRig();
+        var posted = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app"))));
+        var id = posted.GetProperty("post").GetProperty("id").GetString()!;
+        var thread = posted.GetProperty("answerSurfaceId").GetString()!;
+        Result(await CallAsync(rig, rig.Window, "post.dismiss", new { ids = new[] { id } }));
+
+        var e = Assert.Single(await rig.Surfaces.TakeEventsAsync(Agent, thread, Bound, CancellationToken.None));
+        Assert.Equal("dismissed", e.Type);
+        var kept = rig.Handler.Store.Get(id)!;
+        Assert.Equal(Post.Dismissed, kept.State);
+        Assert.False(kept.InQueue);
+        // An older window's notice list no longer shows it; the post list keeps it.
+        Assert.Empty(Result(await CallAsync(rig, rig.Window, "notice.list", new { })).GetProperty("notices").EnumerateArray());
+        Assert.Single(Result(await CallAsync(rig, rig.Window, "post.list", new { })).GetProperty("posts").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task A_wait_returns_the_answer_and_the_queued_event_is_heard_once()
+    {
+        var rig = NewRig();
+        var posted = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app"))));
+        var id = posted.GetProperty("post").GetProperty("id").GetString()!;
+        var waiter = NewPeer(token: rig.Agent.Token);
+        var wait = CallAsync(rig, waiter, "notice.waitAction", new { id, timeoutMs = 60_000 });
+        // Whether the answer lands before the wait registers or after, the wait returns it.
+        Result(await CallAsync(rig, rig.Window, "post.answer", new { id, choices = new[] { "sqlite" } }));
+        var got = Result(await wait.WaitAsync(Bound));
+        Assert.Equal("answer", got.GetProperty("actionId").GetString());
+        Assert.Equal("sqlite", got.GetProperty("answer").GetProperty("choice").GetString());
+        // The wait took the event too: the poster does not hear the same answer twice.
+        Assert.Equal(0, rig.Surfaces.EventCount(Agent));
+    }
+
+    [Fact]
+    public async Task Pressing_a_notice_button_is_delivered_on_the_same_path()
+    {
+        var rig = NewRig();
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Repo("app"), kind = "action", title = "Deploy?", actions = new[] { new { id = "go", label = "Deploy" } },
+        })).GetProperty("notice").GetProperty("id").GetString()!;
+        Result(await CallAsync(rig, rig.Window, "notice.action", new { id, actionId = "go" }));
+        var e = Assert.Single(await rig.Surfaces.TakeEventsAsync(Agent, PostAsks.ThreadOf(id), Bound, CancellationToken.None));
+        Assert.Equal("go", e.ActionId);
+    }
+
+    [Fact]
+    public void A_question_whose_terminal_ended_is_resolved_poster_gone_and_kept()
+    {
+        var rig = NewRig();
+        var (q, _) = rig.Handler.Store.Add(new Post("", "folder:/w/app", "app", "action", "info", null, null, "Which?", null, null, [],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null,
+            Ask: new PostAsk([new PostOption("a", "A", null), new PostOption("b", "B", null)], [], false, false)));
+        rig.Handler.Delivery.OwnerGone(Agent);
+        var kept = rig.Handler.Store.Get(q.Id)!;
+        Assert.Equal(InboxRule.PosterGoneReason, kept.Resolved!.Reason);
+        Assert.False(PostAsks.TakesAnswer(kept));
+        Assert.Equal(InboxRule.Verdict.None, InboxRule.ForPost(kept, InboxRule.Fact.PosterGone));
+    }
+
+    [Fact]
+    public void Acting_in_the_terminal_reads_a_question_but_only_its_answer_resolves_it()
+    {
+        var q = new Post("n-1", "folder:/w/app", "app", "action", "info", null, null, "Which?", null, null, [],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null,
+            Ask: new PostAsk([], [], false, true));
+        Assert.Equal(InboxRule.Verdict.Read, InboxRule.ForPost(q, InboxRule.Fact.Acted));
+        Assert.Equal(InboxRule.Verdict.Resolved, InboxRule.ForPost(q, InboxRule.Fact.PosterGone));
+    }
+
+    [Fact]
+    public async Task The_post_wire_carries_what_an_older_window_reads_as_a_notice()
+    {
+        var rig = NewRig();
+        Result(await CallAsync(rig, rig.Window, "notice.list", new { subscribe = true, window = true }));
+        var n = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), title = "done", body = "all green" })).GetProperty("notice");
+        foreach (var field in new[] { "id", "projectKey", "projectName", "kind", "severity", "title", "body", "actions", "from", "createdAt" })
+            Assert.True(n.TryGetProperty(field, out _), field);
+        Assert.Contains("notice.changed", Encoding.UTF8.GetString(rig.Window.Sink.ToArray()));
+        var listed = Assert.Single(Result(await CallAsync(rig, rig.Window, "notice.list", new { })).GetProperty("notices").EnumerateArray());
+        Assert.Equal("all green", listed.GetProperty("body").GetString());
+    }
+
+    [Fact]
+    public void Every_post_method_has_a_dispatch_policy()
+    {
+        foreach (var m in new[] { "post.post", "post.list", "post.get", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait", "notice.answer" })
+            Assert.True(DispatchOrdering.HasPolicy(m), m);
+    }
+
+    // ---- surfaces that ask -----------------------------------------------------------------------
+
+    [Fact]
+    public async Task A_surface_its_emitter_waits_on_is_a_post_answered_from_the_post_list()
+    {
+        var rig = NewRig();
+        var surfaces = new SurfaceRpcHandler(_ => null, rig.Surfaces, rig.Handler.Store);
+        rig.Handler.UseDelivery(surfaces.Delivery);
+        rig.Handler.Delivery.IsLive = _ => true;
+        var record = new SurfaceRecord("plan", Agent, new SurfaceEmitter(Agent, "claude", "%1"), "cli", "markdown", "Ship it?", "panel",
+            JsonSerializer.SerializeToElement(new { markdown = "# Plan" }),
+            [new SurfaceAction("approve", "Approve", null, new SurfaceEffect("event", null, null), null)], "fresh", rig.Surfaces.NextSeq(),
+            DateTime.UtcNow, 512);
+        Assert.Equal(SurfaceStore.PutResult.Ok, rig.Surfaces.Put(record));
+        var post = rig.Handler.Delivery.Opened(record, Repo("app"), null, null)!;
+        Assert.Equal("plan", post.AnswerThread);
+        Assert.True(post.Asks);
+        Assert.Equal("# Plan", post.Body);
+        // Not a notice to an older window: it still shows the live surface, and would show it twice.
+        Assert.Empty(Result(await CallAsync(rig, rig.Window, "notice.list", new { })).GetProperty("notices").EnumerateArray());
+
+        Assert.Equal("no-action", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id = post.Id, actionId = "nope" })));
+        Result(await CallAsync(rig, rig.Window, "post.answer", new { id = post.Id, actionId = "approve", values = new { note = "go" } }));
+        var e = Assert.Single(await rig.Surfaces.TakeEventsAsync(Agent, "plan", Bound, CancellationToken.None));
+        Assert.Equal("approve", e.ActionId);
+        Assert.Equal("go", e.Values!.Value.GetProperty("note").GetString());
+        var answered = rig.Handler.Store.Get(post.Id)!;
+        Assert.Equal(Post.Answered, answered.State);
+        Assert.Equal("Approve", answered.Answer!.Label);
+        Assert.True(SurfaceRpcHandler.IsArchived(answered));
+    }
+
+    // ---- migration -------------------------------------------------------------------------------
+
+    private static void Exec(SqliteConnection db, string sql)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Writes a notices.db and a reviews.db as the build before this one left them.</summary>
+    private (string Notices, string Reviews) LegacyStores(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        var notices = Path.Combine(dir, "notices.db");
+        using (var db = new SqliteConnection($"Data Source={notices};Pooling=False"))
+        {
+            db.Open();
+            Exec(db, "CREATE TABLE notices(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, notice_json TEXT NOT NULL); PRAGMA user_version = 1;");
+            var json = JsonSerializer.Serialize(new
+            {
+                id = "n-old", projectKey = "folder:/w/app", projectName = "app", kind = "update", severity = "info", title = "Built",
+                actions = Array.Empty<object>(), from = new { processId = "p-1", name = "claude" },
+                createdAt = "2026-11-30T09:00:00Z", updatedAt = "2026-11-30T09:00:00Z",
+            });
+            using var ins = db.CreateCommand();
+            ins.CommandText = "INSERT INTO notices(id, notice_json) VALUES('n-old', $j)";
+            ins.Parameters.AddWithValue("$j", json);
+            ins.ExecuteNonQuery();
+        }
+        var reviews = Path.Combine(dir, "reviews.db");
+        using (var db = new SqliteConnection($"Data Source={reviews};Pooling=False"))
+        {
+            db.Open();
+            Exec(db, "CREATE TABLE reviews(seq INTEGER PRIMARY KEY AUTOINCREMENT, archive_id TEXT NOT NULL UNIQUE, entry_json TEXT NOT NULL, page_hash TEXT); CREATE TABLE pages(hash TEXT PRIMARY KEY, body TEXT NOT NULL); PRAGMA user_version = 1;");
+            var json = JsonSerializer.Serialize(new
+            {
+                archiveId = "rv-1", surfaceId = "plan", ownerProcessId = "p-1", emitterName = "claude", paneId = "%1", kind = "markdown",
+                title = "Ship it?", outcome = "submitted", actionId = "approve", actionLabel = "Approve", values = new { comment = "yes" },
+                data = new { markdown = "# Plan" }, cwd = "/w/app", askedAt = "2026-11-30T08:00:00Z", closedAt = "2026-11-30T08:05:00Z",
+            });
+            using var ins = db.CreateCommand();
+            ins.CommandText = "INSERT INTO reviews(archive_id, entry_json) VALUES('rv-1', $j)";
+            ins.Parameters.AddWithValue("$j", json);
+            ins.ExecuteNonQuery();
+        }
+        return (notices, reviews);
+    }
+
+    private static PostLegacySources Sources(string notices, string reviews) =>
+        new(notices, reviews, PostRpcHandler.LegacyProjectOf);
+
+    [Fact]
+    public void The_old_notices_and_closed_reviews_are_copied_once_and_the_old_files_left_unchanged()
+    {
+        var dir = Path.Combine(_root, "data");
+        var (notices, reviews) = LegacyStores(dir);
+        var before = (File.ReadAllBytes(notices), File.ReadAllBytes(reviews));
+        var posts = Path.Combine(dir, "posts.db");
+
+        var store = new PostStore(posts, _time, legacy: Sources(notices, reviews));
+        Assert.False(store.IsLegacyMode);
+        Assert.Equal(2, store.Count);
+        var notice = store.Get("n-old")!;
+        Assert.Equal("Built", notice.Title);
+        Assert.Equal(Post.Open, notice.State);
+        var review = store.Get("rv-1")!;
+        Assert.Equal(Post.Answered, review.State);
+        Assert.Equal("approve", review.Answer!.ActionId);
+        Assert.Equal("yes", review.Answer.Values!.Value.GetProperty("comment").GetString());
+        Assert.Equal("plan", review.AnswerThread);
+        Assert.StartsWith("folder:", review.ProjectKey);
+        Assert.True(SurfaceRpcHandler.IsArchived(review));
+        // Copy, never move: the old files are byte for byte what they were.
+        Assert.Equal(before.Item1, File.ReadAllBytes(notices));
+        Assert.Equal(before.Item2, File.ReadAllBytes(reviews));
+
+        // Once: a post dismissed after the import does not come back from notices.db on the next start.
+        store.Dismiss(["n-old"], null);
+        var reopened = new PostStore(posts, _time, legacy: Sources(notices, reviews));
+        Assert.Null(reopened.Get("n-old"));
+        Assert.NotNull(reopened.Get("rv-1"));
+    }
+
+    [Theory]
+    [InlineData("read")]
+    [InlineData("written")]
+    [InlineData("verified")]
+    public void An_import_that_fails_part_way_leaves_the_old_stores_live_and_is_tried_again(string failAt)
+    {
+        var dir = Path.Combine(_root, "data-" + failAt);
+        var (notices, reviews) = LegacyStores(dir);
+        var posts = Path.Combine(dir, "posts.db");
+
+        var store = new PostStore(posts, _time, legacy: Sources(notices, reviews),
+            importStage: s => { if (s == failAt) throw new IOException("disk went away"); });
+        // Running over notices.db, as the build before did: its notice is there, a new one lands there.
+        Assert.True(store.IsLegacyMode);
+        Assert.NotNull(store.Get("n-old"));
+        var (added, _) = store.Add(new Post("", "folder:/w/app", "app", "update", "info", null, null, "New", null, null, [],
+            new PostFrom("p-1", "claude", null), default, default, null, null));
+        Assert.Contains(PostImport.ReadNotices(notices), p => p.Id == added.Id);
+        // Nothing half-written in posts.db.
+        using (var db = new SqliteConnection($"Data Source={posts};Pooling=False;Mode=ReadOnly"))
+        {
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT (SELECT COUNT(*) FROM posts) + (SELECT COUNT(*) FROM meta)";
+            Assert.Equal(0L, (long)cmd.ExecuteScalar()!);
+        }
+        // reviews.db is untouched, so its entries are still there for the retry.
+        Assert.Single(PostImport.ReadReviews(reviews).Reviews);
+
+        // The next start imports it all, the notice posted in between included.
+        var retried = new PostStore(posts, _time, legacy: Sources(notices, reviews));
+        Assert.False(retried.IsLegacyMode);
+        Assert.NotNull(retried.Get(added.Id));
+        Assert.NotNull(retried.Get("rv-1"));
+    }
+}

@@ -1,4 +1,6 @@
 using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Surfaces;
 using Xunit;
 
@@ -11,13 +13,16 @@ namespace BeagleTerm.Tests.Surfaces;
 /// </summary>
 public partial class SurfaceRpcTests
 {
-    private static async Task<Rig> RigWithAPendingReviewAsync(ReviewArchive? archive = null)
+    private static async Task<Rig> RigWithAPendingReviewAsync()
     {
-        var rig = NewRig(archive: archive ?? new ReviewArchive(null));
+        var rig = NewRig();
         await CallAsync(rig, rig.Cli, "surface.post", Approval());
         Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan", waitMs = 20 }));
         return rig;
     }
+
+    /// <summary>What the review archive listed: the surface posts that are closed, newest first.</summary>
+    private static List<Post> Archived(Rig rig) => rig.Handler.Delivery.Posts.List(filter: SurfaceRpcHandler.IsArchived).ToList();
 
     private static JsonElement Listed(JsonElement listReply) =>
         Assert.Single(Result(listReply).GetProperty("surfaces").EnumerateArray());
@@ -72,14 +77,15 @@ public partial class SurfaceRpcTests
         Assert.Equal("split commit 2", e.GetProperty("values").GetProperty("comment").GetString());
 
         // Archived: question, answer, asker.
-        var entry = rig.Handler.Archive.Get(archiveId!)!;
-        Assert.Equal("submitted", entry.Outcome);
-        Assert.Equal("reject", entry.ActionId);
-        Assert.Equal("Request changes", entry.ActionLabel);
-        Assert.Equal("split commit 2", entry.Values!.Value.GetProperty("comment").GetString());
+        var entry = rig.Handler.Delivery.Posts.Get(archiveId!)!;
+        Assert.Equal(Post.Answered, entry.State);
+        Assert.Equal("submitted", SurfaceRpcHandler.ArchiveOutcome(entry));
+        Assert.Equal("reject", entry.Answer!.ActionId);
+        Assert.Equal("Request changes", entry.Answer.Label);
+        Assert.Equal("split commit 2", entry.Answer.Values!.Value.GetProperty("comment").GetString());
         Assert.Equal("Plan: ship surfaces", entry.Title);
-        Assert.Contains("Daemon store", entry.Data.GetProperty("markdown").GetString());
-        Assert.Equal("claude", entry.EmitterName);
+        Assert.Contains("Daemon store", entry.Surface!.Data.GetProperty("markdown").GetString());
+        Assert.Equal("claude", entry.From.Name);
 
         // Not deleted: still in the store, marked answered (off the strip), and announced.
         Assert.Equal(SurfaceReview.Submitted, rig.Handler.Store.Get("p-agent", "plan")!.Review!.State);
@@ -94,7 +100,7 @@ public partial class SurfaceRpcTests
         await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" });
         var second = Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" }));
         Assert.False(second.TryGetProperty("archiveId", out var id) && id.ValueKind == JsonValueKind.String);
-        Assert.Equal(1, rig.Handler.Archive.Count);
+        Assert.Single(Archived(rig));
     }
 
     [Fact]
@@ -104,7 +110,7 @@ public partial class SurfaceRpcTests
         var part = Result(await CallAsync(rig, rig.Gui, "surface.action",
             new { ownerProcessId = "p-agent", id = "plan", actionId = "approve", partial = true }));
         Assert.True(part.GetProperty("delivered").GetBoolean());
-        Assert.Equal(0, rig.Handler.Archive.Count);
+        Assert.Empty(Archived(rig));
         Assert.Equal(SurfaceReview.Pending, rig.Handler.Store.Get("p-agent", "plan")!.Review!.State);
     }
 
@@ -121,7 +127,7 @@ public partial class SurfaceRpcTests
         Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan", waitMs = 20 }));
         Assert.Equal(SurfaceReview.Pending, rig.Handler.Store.Get("p-agent", "plan")!.Review!.State);
         await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" });
-        Assert.Equal(2, rig.Handler.Archive.Count);   // one entry per round answered
+        Assert.Equal(2, Archived(rig).Count);   // one entry per round answered
     }
 
     [Fact]
@@ -137,18 +143,18 @@ public partial class SurfaceRpcTests
     {
         var rig = await RigWithAPendingReviewAsync();
         Result(await CallAsync(rig, rig.Gui, "surface.close", new { ownerProcessId = "p-agent", id = "plan", by = "user" }));
-        var entry = Assert.Single(rig.Handler.Archive.List());
-        Assert.Equal("dismissed", entry.Outcome);
-        Assert.Null(entry.ActionId);
+        var entry = Assert.Single(Archived(rig));
+        Assert.Equal("dismissed", SurfaceRpcHandler.ArchiveOutcome(entry));
+        Assert.Null(entry.Answer);
     }
 
     [Fact]
     public async Task ClosingASurfaceNobodyWaitedOn_FilesNothing()
     {
-        var rig = NewRig(archive: new ReviewArchive(null));
+        var rig = NewRig();
         await CallAsync(rig, rig.Cli, "surface.post", Approval());
         Result(await CallAsync(rig, rig.Gui, "surface.close", new { ownerProcessId = "p-agent", id = "plan", by = "user" }));
-        Assert.Equal(0, rig.Handler.Archive.Count);
+        Assert.Empty(Archived(rig));
     }
 
     [Fact]
@@ -156,12 +162,14 @@ public partial class SurfaceRpcTests
     {
         var rig = await RigWithAPendingReviewAsync();
         Result(await CallAsync(rig, rig.Cli, "surface.close", new { @as = "p-agent", id = "plan" }));
-        Assert.Equal("withdrawn", Assert.Single(rig.Handler.Archive.List()).Outcome);
+        Assert.Equal("withdrawn", SurfaceRpcHandler.ArchiveOutcome(Assert.Single(Archived(rig))));
 
         var exited = await RigWithAPendingReviewAsync();
         exited.Processes.ProcessGone!("p-agent");
-        Assert.Equal("withdrawn", Assert.Single(exited.Handler.Archive.List()).Outcome);
+        Assert.Equal("withdrawn", SurfaceRpcHandler.ArchiveOutcome(Assert.Single(Archived(exited))));
         Assert.Null(exited.Handler.Store.Get("p-agent", "plan")?.Review);
+        // Resolved because nobody is left to hear an answer, and kept as the record of the question.
+        Assert.Equal(InboxRule.PosterGoneReason, Assert.Single(Archived(exited)).Resolved!.Reason);
     }
 
     [Fact]
@@ -178,7 +186,7 @@ public partial class SurfaceRpcTests
         var id = row.GetProperty("archiveId").GetString();
         var full = Result(await CallAsync(rig, rig.Stranger, "surface.archiveGet", new { archiveId = id })).GetProperty("entry");
         Assert.Contains("Daemon store", full.GetProperty("data").GetProperty("markdown").GetString());
-        Assert.Equal("no-review", Reason(await CallAsync(rig, rig.Cli, "surface.archiveGet", new { archiveId = "rv-nope" })));
+        Assert.Equal("no-review", Reason(await CallAsync(rig, rig.Cli, "surface.archiveGet", new { archiveId = "n-nope" })));
     }
 
     [Fact]
