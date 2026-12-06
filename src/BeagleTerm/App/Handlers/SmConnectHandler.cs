@@ -356,6 +356,10 @@ internal sealed class SmConnectHandler : IMessageHandler
                 // that daemon restarting from a session ending (SessionReconciler).
                 _registry.Daemons.Note((transportConfig ?? new LocalTransportConfig()).ConnectionKey,
                     daemonInstanceId);
+                // Which connection of ours the host knows us by, so that after a drop the next one can
+                // tell the host the old one is dead (EventBridge: client.supersede).
+                _registry.BridgeClients.Note((transportConfig ?? new LocalTransportConfig()).ConnectionKey,
+                    bridge.ClientId);
                 RetireSuperseded(bridge, connectedSmId);
                 // DESIGN-1a: wire with session ID so every forwarded notification carries it.
                 _wire(bridge, connectedSmId);
@@ -404,7 +408,17 @@ internal sealed class SmConnectHandler : IMessageHandler
         foreach (var id in retired)
         {
             DiagnosticLog.Log($"[SmHandler] retiring {id[..Math.Min(8, id.Length)]}: its daemon was replaced");
-            _registry.Unregister(id);
+            if (_registry.RetireWithDaemon(id) is not { } retirement) continue;
+            // The page's panes still name this id. Told once, here, that its processes died with the
+            // daemon, they become tombstones with Restart (and, after the user's own Replace, are
+            // restarted) — instead of live-looking terminals whose every key is refused.
+            _sender.Send("sm:retired", new
+            {
+                sessionManagerId = id,
+                reason = BridgeRefusals.DaemonRestartedCode,
+                connectionKey = retirement.ConnectionKey,
+                previousDaemonInstanceId = retirement.DaemonInstanceId,
+            });
         }
         if (suspects.Count == 0) return;
         _ = Task.Run(async () =>

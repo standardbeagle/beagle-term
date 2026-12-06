@@ -125,6 +125,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         => ReplyScope.On(_sender, ErrorType, new RequestIds(ids.CorrelationId, null, null, null, null, attachProcessId))
             .WithErrorContext("sessionManagerId", sessionManagerId);
 
+    /// <summary>What a request about a process whose daemon was replaced is told (allowlisted, fixed text).</summary>
+    internal const string DaemonReplacedMessage =
+        "The session server that ran this terminal was replaced; the terminal is no longer running";
+
     private static string? ProcessIdOf(JsonElement payload)
         => payload.TryGetProperty("processId", out var el) && el.ValueKind == JsonValueKind.String
             && el.GetString() is { Length: > 0 } id ? id : null;
@@ -164,6 +168,15 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // to the local bridge would deliver a remote chat's prompt or permission answer to the
         // wrong daemon (a stale id after a backend restart looks exactly like this).
         var route = _pipeline.RouteFor(sessionManagerId);
+        if (route.RetiredWithDaemon is not null)
+        {
+            // Not "unknown": this backend retired the id when its daemon was replaced, so the process
+            // is gone with that daemon. Said with the restore vocabulary's code so the terminal turns
+            // into a tombstone with Restart instead of a pane that swallows every key.
+            DiagnosticLog.Log($"[ProcessHandler] refused input/resize for {processId}: its daemon was replaced ({sessionManagerId})");
+            scope.Error(DaemonReplacedMessage, BridgeRefusals.DaemonRestartedCode);
+            return null;
+        }
         if (!route.IsKnown)
         {
             DiagnosticLog.Log($"[ProcessHandler] refused input/resize for {processId}: unknown session manager {sessionManagerId}");
@@ -197,7 +210,17 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // A NAMED manager this backend does not know is refused, as input and resize already
         // were: falling through to the local route started a stale remote id's program on the
         // wrong machine (or had the local daemon answer "not found" about a host it is not).
-        if (!_pipeline.RouteFor(sessionManagerId).IsKnown)
+        var spawnRoute = _pipeline.RouteFor(sessionManagerId);
+        if (spawnRoute.RetiredWithDaemon is not null)
+        {
+            // The manager is gone with its replaced daemon — the same fact a daemon states as
+            // session-manager-gone, and answered with that code so the spawner rebinds its owning
+            // process (now on the new daemon) and resends, as it does for a daemon's own answer.
+            DiagnosticLog.Log($"[ProcessHandler] refused spawn: session manager {sessionManagerId} was retired with its daemon");
+            scope.Error("The session server this was started on was replaced", BridgeRefusals.SessionManagerGoneCode);
+            return;
+        }
+        if (!spawnRoute.IsKnown)
         {
             DiagnosticLog.Log($"[ProcessHandler] refused spawn: unknown session manager {sessionManagerId}");
             scope.Error("Unknown session server; the process was not started", "unknown-session-manager");
@@ -419,7 +442,14 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         var sessionManagerId = SessionManagerIdOf(ids);
         var scope = Scope(ids, sessionManagerId);
         // As for attach: only the host the request named may say the process is gone.
-        var answeredByNamedHost = _pipeline.RouteFor(sessionManagerId).IsKnown;
+        var killRoute = _pipeline.RouteFor(sessionManagerId);
+        var answeredByNamedHost = killRoute.IsKnown;
+        if (killRoute.RetiredWithDaemon is not null && ProcessIdOf(payload) is { } goneId)
+        {
+            // Its daemon was replaced: the process is already gone, which is what a kill wants.
+            scope.Error(DaemonReplacedMessage, BridgeRefusals.ProcessNotFoundCode, Fields(("processId", goneId)));
+            return;
+        }
         var bridge = await _pipeline.AcquireAsync(sessionManagerId, scope);
         if (bridge is null) return;
 
@@ -509,7 +539,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // reachable across a backend restart, but a stale REMOTE id is then asked of the wrong
         // daemon — whose "not found" is true of itself and says nothing about the host the process
         // lives on. Only an answer from the host the request named may be passed on as proof.
-        var answeredByNamedHost = _pipeline.RouteFor(sessionManagerId).IsKnown;
+        var attachRoute = _pipeline.RouteFor(sessionManagerId);
+        var answeredByNamedHost = attachRoute.IsKnown;
         // Both ids are on the scope BEFORE the bridge is acquired. A host that will not connect is
         // the most likely way a reattach fails, and that failure used to name neither: the chat
         // matches its attach failure on processId and budgets silence on correlationId.
@@ -520,6 +551,16 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
         var scope = Scope(ids, sessionManagerId, attachProcessId: processId);
+
+        // Retired with its replaced daemon: the process is gone, and that is known HERE. Asking the
+        // local daemon (the unknown-id fallback) got a "not found" true only of itself, which proved
+        // nothing, so the pane stayed live-looking over a dead terminal.
+        if (attachRoute.RetiredWithDaemon is not null)
+        {
+            DiagnosticLog.Log($"[ProcessHandler] attach {processId}: its daemon was replaced ({sessionManagerId})");
+            scope.Error(DaemonReplacedMessage, BridgeRefusals.DaemonRestartedCode);
+            return;
+        }
 
         var bridge = await _pipeline.AcquireAsync(sessionManagerId, scope);
         if (bridge is null) return;

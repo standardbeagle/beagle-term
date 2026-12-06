@@ -59,7 +59,7 @@
   import { perfEnabled, perfInputSent, perfOutputReceived, perfEchoPainted } from '$lib/perf/perf';
   import { terminalTakesKey } from '$lib/utils/terminal-focus';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
-  import { classifyAttachError } from '$lib/utils/pty-attach';
+  import { classifyAttachError, classifyInputError } from '$lib/utils/pty-attach';
   import { loadXterm, type XtermModule } from '$lib/terminal/xterm-loader';
   import { describeLoadError } from '$lib/utils/lazy-module';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
@@ -116,6 +116,34 @@
    * refused as "unknown session manager" — keystrokes went nowhere.
    */
   let answeringManager: string | undefined;
+
+  /**
+   * The session manager every request about `id` goes to: the process's binding in the store (the
+   * manager whose answer last proved it alive — a re-verify rebinds it), else the one that answered
+   * this block's spawn, else the prop. ONE route for attach, input and paths. Input used to send
+   * through the prop while attach used the binding, so after a rebind the block re-attached on the
+   * new manager and then typed into the old one, which the backend no longer knew.
+   */
+  function routeManager(id: string | null | undefined): string | undefined {
+    return (id ? processStore.getProcess(id)?.sessionManagerId : undefined) ?? answeringManager ?? sessionManagerId;
+  }
+
+  /**
+   * The correlation ids of this block's recent writes. A refused write comes back as a
+   * `process:error` echoing its id and nothing else (the backend never names the process on an
+   * input refusal, see ProcessHandler.Scope), so this is how the block hears that what was typed
+   * went nowhere. Bounded: only the latest writes can still be answered.
+   */
+  const inputCorrelations = new Set<string>();
+  const INPUT_CORRELATIONS_MAX = 64;
+  function sendTyped(id: string, data: string) {
+    const correlationId = processStore.sendInput(id, data, routeManager(id));
+    inputCorrelations.add(correlationId);
+    if (inputCorrelations.size > INPUT_CORRELATIONS_MAX) {
+      const oldest = inputCorrelations.values().next().value;
+      if (oldest !== undefined) inputCorrelations.delete(oldest);
+    }
+  }
   secretBadges.ensureSubscribed();
   let exited = $state(false);
 
@@ -292,7 +320,7 @@
    */
   async function openPath(match: PathMatch) {
     const overlay = overlayManager?.activeOverlay;
-    const smId = answeringManager ?? sessionManagerId;
+    const smId = routeManager(processId);
     if (!overlay || !overlayManager) return;
     const owner = smId ? findSessionProcess(desktopStore.desktops, desktopStore.activeDesktopId, smId) : null;
     const base = desktopStore.getExecutionRenderState(_executionId)?.cwd ?? sessionManagerStore.getCwd(smId) ?? cwd;
@@ -967,7 +995,7 @@
         setupResizeObserver();
         if (processId && !exited) {
           const held = pendingInput.take();
-          if (held.data) processStore.sendInput(processId, held.data, answeringManager ?? sessionManagerId);
+          if (held.data) sendTyped(processId, held.data);
           if (held.dropped) writeNotice('\x1b[90m[some input typed before the terminal started was not kept]\x1b[0m');
         }
       }
@@ -1211,8 +1239,7 @@
           // not the one this block was created with: after the link to the backend comes back that
           // id is one the new backend never registered, and an attach under it was asked of the
           // local daemon — whose "not found" for a remote terminal is true of itself only.
-          const attachManager = processStore.getProcess(attachSessionId)?.sessionManagerId ?? sessionManagerId;
-          attachCorrelationId = processStore.attachProcess(attachSessionId, attachManager, lastCols, lastRows);
+          attachCorrelationId = processStore.attachProcess(attachSessionId, routeManager(attachSessionId), lastCols, lastRows);
           listenForReattach(attachSessionId);
           onSessionCreated?.(attachSessionId);
           handleSessionReady();
@@ -1299,13 +1326,33 @@
       // session, and an unreachable bridge alike. Match on correlationId so only the
       // component that requested this spawn reacts to it.
       unsubProcessError = on<{ error: string; correlationId?: string; code?: string; processId?: string }>('process:error', (payload) => {
+        // A refusal of something typed here. Never silent: a pane that takes focus and drops every
+        // key reads as a hung program. What it means is decided once (classifyInputError).
+        if (payload.correlationId && inputCorrelations.delete(payload.correlationId)) {
+          const target = processId ?? attachSessionId;
+          if (!target || exited) return;
+          const verdict = classifyInputError(payload);
+          if (verdict === 'gone') {
+            pty?.terminal.writeln(`\x1b[90m[process no longer running]\x1b[0m`);
+            handleExit(-1);
+          } else if (verdict === 'restarted') {
+            desktopStore.reportProcessesLostWithDaemon([target]);
+          } else if (verdict === 'undelivered') {
+            desktopStore.reportInlineAttachFailure(_executionId, target, `Input was not delivered: ${payload.error}`);
+          }
+          return;
+        }
         // An attach's refusal. It used to be ignored (this handler only knew spawns), so a block
         // re-attaching to a process that died while it was unmounted sat live and empty for good.
         // A spawned block attaches too once a reconnect re-attaches it (listenForReattach).
         const attachTarget = attachSessionId ?? (attachCorrelationId ? processId : null);
         if (attachTarget && !exited) {
           const verdict = classifyAttachError(payload, { processId: attachTarget, correlationId: attachCorrelationId });
-          if (verdict === 'gone') {
+          if (verdict === 'restarted') {
+            // Its daemon was replaced (the backend retired the manager it ran under): a casualty,
+            // not an exit — a tombstone with Restart, and the record kept.
+            desktopStore.reportProcessesLostWithDaemon([attachTarget]);
+          } else if (verdict === 'gone') {
             // The owning host says the process does not exist: end the block, and (through
             // onSessionExited) forget its restore record.
             pty?.terminal.writeln(`\x1b[90m[process no longer running]\x1b[0m`);
@@ -1366,7 +1413,7 @@
         // onData also carries xterm's own replies to terminal queries (DA, CPR), which a hidden
         // terminal's batch can provoke: only input from a focused terminal under a key counts.
         if (focused && isUserTyping()) inputLatency.inputSent(processId);
-        processStore.sendInput(processId, data, answeringManager ?? sessionManagerId);
+        sendTyped(processId, data);
       });
 
       // Typed-ahead keys the focus owner held for this terminal go to its program.

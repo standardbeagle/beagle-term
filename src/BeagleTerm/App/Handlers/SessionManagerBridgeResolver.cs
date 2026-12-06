@@ -71,8 +71,12 @@ internal sealed class SessionManagerBridgeResolver
                 IsLocal: true, IsKnown: true, HasBridgeManager: false);
         }
 
+        // A named id this backend retired because its daemon was replaced is not "unknown": the
+        // route says so, and every caller answers it the same way (the processes are gone) instead
+        // of one refusing it as unknown while another asks the local daemon about it.
+        _registry.TryGetRetirement(sessionManagerId, out var retired);
         return new SessionRoute(_localBridgeManager, new LocalTransportConfig(),
-            IsLocal: true, IsKnown: !named, HasBridgeManager: true);
+            IsLocal: true, IsKnown: !named, HasBridgeManager: true, RetiredWithDaemon: named ? retired : null);
     }
 
     /// <summary>
@@ -138,8 +142,14 @@ internal sealed class SessionManagerBridgeResolver
 /// False when the id is registered against a transport that has no session server; the local
 /// route is then, again, a fallback.
 /// </param>
+/// <param name="RetiredWithDaemon">
+/// Set only for a named id that is not known because this backend RETIRED it when its daemon was
+/// replaced (<see cref="SessionTransportRegistry.RetireWithDaemon"/>): proof that every process it
+/// ran is gone. Never set for an id that is merely unregistered (a backend restart proves nothing).
+/// </param>
 internal readonly record struct SessionRoute(
-    ISessionBridgeManager Manager, TransportConfig Config, bool IsLocal, bool IsKnown, bool HasBridgeManager);
+    ISessionBridgeManager Manager, TransportConfig Config, bool IsLocal, bool IsKnown, bool HasBridgeManager,
+    RetiredWithDaemon? RetiredWithDaemon = null);
 
 /// <summary>
 /// The session manager a request names cannot be reached. Its message is one of a few fixed,

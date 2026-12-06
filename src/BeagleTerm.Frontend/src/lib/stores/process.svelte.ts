@@ -767,6 +767,27 @@ function createProcessStore() {
     };
   }
 
+  /**
+   * The daemon these processes ran under is gone (restarted, or replaced): nothing may be typed into
+   * them, but they did not exit — no exit code is invented, and the casualty itself is reported by
+   * the desktop store (inline-pty-interruption.ts).
+   */
+  function interruptProcesses(processIds: string[]): void {
+    let next: Map<string, ProcessModel> | null = null;
+    for (const processId of processIds) {
+      const existing = processes.get(processId);
+      if (!existing) continue;
+      const newState = tryTransition(existing, 'exited');
+      if (!newState) continue;
+      next ??= new Map(processes);
+      next.set(processId, { ...existing, state: newState, exitedAt: new Date().toISOString() });
+      retireExited(next, processId);
+    }
+    if (!next) return;
+    processes = next;
+    flushSync();
+  }
+
   function updateProcessState(processId: string, state: ProcessModelState): void {
     const existing = processes.get(processId);
     if (!existing) return;
@@ -954,19 +975,7 @@ function createProcessStore() {
     unsubscribes.push(
       on<{ processIds?: string[]; reason?: string }>('process:interrupted', (payload) => {
         if (payload.reason !== 'daemon-restarted' || !payload.processIds?.length) return;
-        let next: Map<string, ProcessModel> | null = null;
-        for (const processId of payload.processIds) {
-          const existing = processes.get(processId);
-          if (!existing) continue;
-          const newState = tryTransition(existing, 'exited');
-          if (!newState) continue;
-          next ??= new Map(processes);
-          next.set(processId, { ...existing, state: newState, exitedAt: new Date().toISOString() });
-          retireExited(next, processId);
-        }
-        if (!next) return;
-        processes = next;
-        flushSync();
+        interruptProcesses(payload.processIds);
       })
     );
 
@@ -1014,6 +1023,7 @@ function createProcessStore() {
     attachProcess,
     resyncProcess,
     takeOverProcess,
+    interruptProcesses,
     backgroundProcess,
     foregroundProcess,
     killProcess,

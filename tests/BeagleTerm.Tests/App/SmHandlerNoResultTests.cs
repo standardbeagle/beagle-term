@@ -100,6 +100,33 @@ public sealed class SmHandlerNoResultTests : IDisposable
     // so the tab waited out its whole silence deadline and reported a failure the next attempt
     // would not have had. A second client must ride the reconnect, not be failed by it.
 
+    /// <summary>
+    /// A connect answered by a DIFFERENT daemon on the same host retires the managers the old one
+    /// held — and tells the page, once per id, that their processes died with it (<c>sm:retired</c>).
+    /// Retiring silently left the page's panes naming an id that every later keystroke was refused
+    /// under; and the retired id is remembered, so a request still naming it is answered as a
+    /// casualty, never as an unknown.
+    /// </summary>
+    [Fact]
+    public async Task Connect_ToAReplacedDaemon_AnnouncesTheRetiredManager()
+    {
+        _registry.Register("sm-old", new LocalTransportConfig(), "uri:local", "d-old");
+        _bridge.NextResult = """{ "sessionManagerId": "sm-new", "daemonInstanceId": "d-new" }""";
+
+        await Dispatch("sm:connect", """{ "connectionKind": "local", "correlationId": "c1" }""");
+
+        var retired = _transport.Snapshot().Select(raw =>
+        {
+            using var doc = JsonDocument.Parse(raw);
+            return (Type: doc.RootElement.GetProperty("type").GetString()!, Payload: doc.RootElement.GetProperty("payload").Clone());
+        }).Single(m => m.Type == "sm:retired").Payload;
+        Assert.Equal("sm-old", retired.GetProperty("sessionManagerId").GetString());
+        Assert.Equal("daemon-restarted", retired.GetProperty("reason").GetString());
+        Assert.Equal("d-old", retired.GetProperty("previousDaemonInstanceId").GetString());
+        Assert.False(_registry.TryGet("sm-old", out _));
+        Assert.True(_registry.TryGetRetirement("sm-old", out _));
+    }
+
     [Fact]
     public async Task Connect_DeadBridgeOnFirstTry_ReacquiresAndSucceeds()
     {

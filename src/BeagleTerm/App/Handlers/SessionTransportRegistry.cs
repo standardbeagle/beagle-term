@@ -30,6 +30,14 @@ internal sealed class SessionTransportRegistry
     public DaemonInstanceLedger Daemons { get; } = new();
 
     /// <summary>
+    /// This backend's own client id on each host's daemon (the <c>clientId</c> a <c>health</c> reply
+    /// names), per connection key. After the link to a host comes back, the id recorded here is this
+    /// window's PREVIOUS connection there, which the host may not yet know is dead — see
+    /// <c>EventBridge</c>'s <c>client.supersede</c>. Same shape as <see cref="Daemons"/>.
+    /// </summary>
+    public DaemonInstanceLedger BridgeClients { get; } = new();
+
+    /// <summary>
     /// The default session manager ID: a registered LOCAL manager (the earliest still registered),
     /// or null while none is. Never a remote one — an unnamed request must not reach another host.
     /// </summary>
@@ -71,6 +79,7 @@ internal sealed class SessionTransportRegistry
                 string.IsNullOrEmpty(sessionKey) ? null : sessionKey,
                 string.IsNullOrEmpty(daemonInstanceId) ? null : daemonInstanceId);
             _order[sessionManagerId] = Interlocked.Increment(ref _sequence);
+            _retiredWithDaemon.TryRemove(sessionManagerId, out _);
             if (config is LocalTransportConfig)
                 _defaultSessionManagerId ??= sessionManagerId;
             else if (_defaultSessionManagerId == sessionManagerId)
@@ -138,6 +147,49 @@ internal sealed class SessionTransportRegistry
         }
         if (removed) Unregistered?.Invoke(sessionManagerId, config!);
     }
+
+    /// <summary>
+    /// Unregisters a manager whose daemon was REPLACED (<see cref="Supersession"/>'s retired grade)
+    /// and remembers that it was, with the host it lived on. The id stays meaningful after it leaves
+    /// the registry: a pane that still names it is showing a process that died with that daemon, and
+    /// that is proof, not an unknown. Without this record the id read exactly like a stale one after
+    /// a backend restart, so its keystrokes were refused as "unknown session manager" and dropped,
+    /// and its reattach was asked of the LOCAL daemon (the replaced host's terminals sat live-looking
+    /// and dead after the user's "Replace now").
+    /// </summary>
+    /// <returns>What was recorded, or null when the id was not registered.</returns>
+    public RetiredWithDaemon? RetireWithDaemon(string sessionManagerId)
+    {
+        if (!_configs.TryGetValue(sessionManagerId, out var config)) return null;
+        _identities.TryGetValue(sessionManagerId, out var identity);
+        var retirement = new RetiredWithDaemon(config.ConnectionKey, identity?.DaemonInstanceId,
+            Interlocked.Increment(ref _sequence));
+        Unregister(sessionManagerId);
+        _retiredWithDaemon[sessionManagerId] = retirement;
+        // Bounded: a long-lived window across many replacements keeps the most recent ones only.
+        while (_retiredWithDaemon.Count > MaxRetiredRemembered)
+        {
+            var oldest = _retiredWithDaemon.OrderBy(kv => kv.Value.Sequence).First().Key;
+            _retiredWithDaemon.TryRemove(oldest, out _);
+        }
+        return retirement;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="sessionManagerId"/> left the registry because its daemon was replaced
+    /// (<see cref="RetireWithDaemon"/>). False for an id this backend never knew — that one is truly
+    /// unknown (a backend restart), and nothing may be concluded about its processes.
+    /// </summary>
+    public bool TryGetRetirement(string? sessionManagerId, out RetiredWithDaemon retirement)
+    {
+        if (!string.IsNullOrEmpty(sessionManagerId) && _retiredWithDaemon.TryGetValue(sessionManagerId, out retirement!))
+            return true;
+        retirement = null!;
+        return false;
+    }
+
+    internal const int MaxRetiredRemembered = 256;
+    private readonly ConcurrentDictionary<string, RetiredWithDaemon> _retiredWithDaemon = new();
 
     /// <summary>How many session managers are registered (diagnostics: <c>perf:snapshot</c>).</summary>
     public int Count => _configs.Count;
@@ -239,3 +291,9 @@ internal sealed class SessionTransportRegistry
     internal static string? GetConnectionKey(TransportConfig config)
         => config is LocalTransportConfig ? null : config.ConnectionKey;
 }
+
+/// <summary>
+/// A session manager that left the registry because the daemon holding it was replaced: the host
+/// it lived on and the daemon instance that held it. Every process it ran is gone with that daemon.
+/// </summary>
+internal sealed record RetiredWithDaemon(string? ConnectionKey, string? DaemonInstanceId, long Sequence);

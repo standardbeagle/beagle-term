@@ -734,6 +734,27 @@ describe('processStore', () => {
     });
   });
 
+  describe('interruptProcesses (a daemon restarted or was replaced under them)', () => {
+    it('stops routing to them without inventing an exit code, and leaves other managers alone', () => {
+      processStore.adoptProcess('p-dead', 'sm-retired', 'claude');
+      processStore.adoptProcess('p-live', 'sm-new', 'bash');
+
+      processStore.interruptProcesses(['p-dead', 'ghost']);
+
+      const dead = processStore.getProcess('p-dead');
+      // Either retired from the map or marked exited — never running, never with an exit code.
+      expect(dead?.state ?? 'exited').toBe('exited');
+      expect(dead?.exitCode ?? null).toBeNull();
+      expect(processStore.getProcess('p-live')?.state).toBe('running');
+    });
+
+    it('is what process:interrupted does', () => {
+      processStore.adoptProcess('p-1', 'sm-1', 'htop');
+      emit('process:interrupted', { processIds: ['p-1'], reason: 'daemon-restarted' });
+      expect(processStore.getProcess('p-1')?.state ?? 'exited').toBe('exited');
+    });
+  });
+
   describe('sendInput', () => {
     it('sends process:input with processId, base64 data and the process\'s own session manager', () => {
       processStore.spawnProcess('sm-1', 'bash', 80, 24);

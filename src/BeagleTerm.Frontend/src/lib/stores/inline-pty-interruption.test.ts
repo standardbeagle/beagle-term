@@ -133,3 +133,21 @@ describe('inline PTY daemon-restart interruption', () => {
     expect(deps.removeBlock).not.toHaveBeenCalled();
   });
 });
+
+describe('inline PTY daemon-restart interruption: a replaced daemon (sm:retired)', () => {
+  it('carries the host, so the loss joins its restart notice and a replace the user asked for restarts it', () => {
+    const { deps, handler } = setup([['proc-a', { executions: [block('e1', 'p-1', 'claude --continue')] }]]);
+    const report = vi.spyOn(interruptions, 'report');
+
+    // sm:retired names no live manager: the restart goes to the owner's current one.
+    const changed = handler.handle({ processIds: ['p-1'], reason: 'daemon-restarted', connectionKey: 'beagle@hub:22' });
+
+    expect(changed).toBe(true);
+    expect(deps.completePtyExecution).toHaveBeenCalledWith('e1', null);
+    expect(deps.forgetRecord).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({
+      reason: 'daemon-restarted', connectionKey: 'beagle@hub:22', sessionIds: ['p-1']
+    }));
+    report.mockRestore();
+  });
+});
