@@ -69,6 +69,8 @@ public sealed class SessionServer : IAsyncDisposable
     private static readonly TimeSpan ExitedProcessTtl = TimeSpan.FromMinutes(10);
     private Timer? _abandonedSweepTimer;
     private ActivityPublisher? _activityPublisher;
+    /// <summary>The Inbox follows what happens at each terminal (<see cref="InboxRule"/>); set in both constructors.</summary>
+    private InboxFollow? _inboxFollow;
 
     /// <summary>
     /// Whether the "kept abandoned" line has been logged for <paramref name="id"/> since it was
@@ -270,6 +272,33 @@ public sealed class SessionServer : IAsyncDisposable
         return (handler, notices);
     }
 
+    /// <summary>
+    /// <see cref="InboxFollow"/> over this daemon's notices, fed by the user's typing, surface answers and the
+    /// windows' looks. A typed key reaches it only when the terminal has something open, and on the thread
+    /// pool: a notice's write to <c>notices.db</c> must never sit on the input path.
+    /// </summary>
+    private InboxFollow WireInboxFollow()
+    {
+        var follow = new InboxFollow(_noticeHandler.Store)
+        {
+            SettleOutcome = pid => _processHandler.SettleOutcome?.Invoke(pid) ?? false,
+            OutcomeOf = pid => _activityPublisher?.OutcomeOf(pid),
+        };
+        void Acted(string pid)
+        {
+            if (!follow.HasOpenItems(pid)) return;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { follow.Acted(pid); }
+                catch (Exception ex) { ServerLog.Log($"inbox follow: act on {pid} failed ({ex.GetType().Name})"); }
+            });
+        }
+        _processHandler.UserActed = Acted;
+        _surfaceHandler.Answered = Acted;
+        _processHandler.Looked = follow.Look;
+        return follow;
+    }
+
     internal static SessionServer CreateIsolatedForTests() =>
         new(Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
             $"remote-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}"));
@@ -307,6 +336,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler.ProcessGone = pid =>
         {
             _surfaceHandler.OnProcessGone(pid);
+            _inboxFollow?.ProcessGone(pid);
             _fleetHandler?.OnProcessGone(pid);
         };
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
@@ -326,6 +356,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
         (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
+        _inboxFollow = WireInboxFollow();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
@@ -399,6 +430,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler.ProcessGone = pid =>
         {
             _surfaceHandler.OnProcessGone(pid);
+            _inboxFollow?.ProcessGone(pid);
             _fleetHandler?.OnProcessGone(pid);
         };
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
@@ -418,6 +450,7 @@ public sealed class SessionServer : IAsyncDisposable
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
         (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
+        _inboxFollow = WireInboxFollow();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
@@ -633,7 +666,11 @@ public sealed class SessionServer : IAsyncDisposable
     /// </summary>
     internal void StartActivityPublisher()
     {
-        _activityPublisher ??= new ActivityPublisher(_processHandler) { Bus = _events };
+        _activityPublisher ??= new ActivityPublisher(_processHandler)
+        {
+            Bus = _events,
+            ReadOnArrival = (pid, outcome) => _inboxFollow?.ReadsAsItAppears(pid, outcome) ?? false,
+        };
         _activityPublisher.Start();
     }
 
@@ -1431,6 +1468,7 @@ public sealed class SessionServer : IAsyncDisposable
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
         RunCleanupStep("project", () => _projectHandler.CleanupClient(client.Id));
         RunCleanupStep("notice", () => _noticeHandler.CleanupClient(client.Id));
+        RunCleanupStep("inbox", () => _inboxFollow?.CleanupClient(client.Id));
         RunCleanupStep("secret", () => _secretHandler.CleanupClient(client.Id));
 
         // Ownership is not the whole of it: the PTY itself is still bound to this (now dead)
@@ -1827,6 +1865,7 @@ public sealed class SessionServer : IAsyncDisposable
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
         _activityPublisher?.Dispose();
+        _inboxFollow?.Dispose();
         _autoContinueRegistration?.Dispose();
         _fleetHandler?.Dispose();
         _idleTimer?.Dispose();

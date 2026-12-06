@@ -136,6 +136,13 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         }
     }
 
+    /// <summary>
+    /// The user answered a surface (pressed one of its event actions): its owner terminal's id. What
+    /// <see cref="InboxFollow.Acted"/> hears — answering an agent's question here is answering the agent.
+    /// A consent question is not the asker's: it is not reported.
+    /// </summary>
+    internal Action<string>? Answered { get; set; }
+
     /// <summary>The owner process has gone (exit or prune). Wired from <see cref="ProcessRpcHandler.ProcessGone"/>.</summary>
     internal void OnProcessGone(string processId)
     {
@@ -752,6 +759,11 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         if (!partial && Store.SetReview(ownerId, id!, r => r.Review is { State: SurfaceReview.Pending } rv
                 ? rv with { State = SurfaceReview.Submitted } : r.Review) is { } changed)
             archiveId = ArchiveReview(changed.Before, "submitted", actionId, values)?.ArchiveId;
+        if (!partial)
+        {
+            try { Answered?.Invoke(ownerId); }
+            catch (Exception ex) { ServerLog.Log($"surface.action: answered observer failed ({ex.GetType().Name})"); }
+        }
         await client.ReplyAsync(request, new { delivered = true, archiveId }, ct);
     }
 

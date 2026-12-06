@@ -15,6 +15,15 @@ internal sealed record NoticeFrom(string? ProcessId, string? Name, string? Agent
 internal sealed record NoticePressed(string ActionId, DateTime At);
 
 /// <summary>
+/// What a notice asked for no longer applies, and why (<see cref="InboxRule"/> decides):
+/// <c>pressed</c> (the user pressed one of its actions), <c>answered</c> (the user typed into, or answered
+/// a question of, the terminal that posted it, after it was posted), <c>poster-gone</c> (its terminal
+/// ended and every action it offered went to that terminal). Distinct from <see cref="Notice.ReadAt"/>:
+/// read is "seen", resolved is "handled". A resolved notice is also read.
+/// </summary>
+internal sealed record NoticeResolved(string Reason, DateTime At);
+
+/// <summary>
 /// One notice in a project's queue (<see cref="NoticeStore"/>). <see cref="Kind"/> is what it asks of
 /// the user — <c>update</c> (status), <c>answer</c> (a direct reply), <c>action</c> (do something:
 /// raises attention like needs-input). <see cref="Category"/> (<c>&lt;tool&gt;.&lt;kind&gt;</c>) and
@@ -42,7 +51,8 @@ internal sealed record Notice(
     DateTime? ReadAt,
     NoticePressed? Pressed,
     string? Routing = null,
-    string? Summary = null)
+    string? Summary = null,
+    NoticeResolved? Resolved = null)
 {
     /// <summary>What it costs the store's byte bound.</summary>
     [JsonIgnore]
@@ -180,13 +190,13 @@ internal sealed class NoticeStore
             if (at >= 0)
             {
                 var old = _notices[at];
-                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, ReadAt = null, Pressed = null };
+                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, ReadAt = null, Pressed = null, Resolved = null };
                 _notices.RemoveAt(at);
                 replaced = true;
             }
             else
             {
-                stored = draft with { Id = "n-" + Guid.NewGuid().ToString("N")[..16], CreatedAt = now, UpdatedAt = now, ReadAt = null, Pressed = null };
+                stored = draft with { Id = "n-" + Guid.NewGuid().ToString("N")[..16], CreatedAt = now, UpdatedAt = now, ReadAt = null, Pressed = null, Resolved = null };
                 replaced = false;
             }
             _notices.Add(stored);
@@ -271,12 +281,56 @@ internal sealed class NoticeStore
             var at = _notices.FindIndex(n => n.Id == id);
             if (at < 0 || _notices[at].Actions.All(a => a.Id != actionId)) return null;
             var now = Now;
-            updated = _notices[at] with { Pressed = new NoticePressed(actionId, now), ReadAt = _notices[at].ReadAt ?? now };
+            updated = _notices[at] with
+            {
+                Pressed = new NoticePressed(actionId, now),
+                ReadAt = _notices[at].ReadAt ?? now,
+                Resolved = _notices[at].Resolved ?? new NoticeResolved("pressed", now),
+            };
             _notices[at] = updated;
         }
         Persist(updated);
         Changed?.Invoke(updated);
         return updated;
+    }
+
+    /// <summary>
+    /// Marks notices resolved (and read) with <paramref name="reason"/>: what each asked for no longer
+    /// applies. One already resolved keeps its first reason. Returns the ones that changed.
+    /// </summary>
+    public IReadOnlyList<Notice> Resolve(IReadOnlyCollection<string> ids, string reason)
+    {
+        List<Notice> changed = [];
+        if (ids.Count == 0) return changed;
+        lock (_lock)
+        {
+            var now = Now;
+            for (var i = 0; i < _notices.Count; i++)
+            {
+                var n = _notices[i];
+                if (n.Resolved is not null || !ids.Contains(n.Id)) continue;
+                _notices[i] = n with { Resolved = new NoticeResolved(reason, now), ReadAt = n.ReadAt ?? now };
+                changed.Add(_notices[i]);
+            }
+        }
+        foreach (var n in changed) { Persist(n); Changed?.Invoke(n); }
+        return changed;
+    }
+
+    /// <summary>
+    /// The notices a terminal posted that still ask something of the user (<see cref="InboxRule.IsOpen"/>), oldest
+    /// first. Cheap enough for the input path: one pass under the lock, no copy when there are none.
+    /// </summary>
+    public IReadOnlyList<Notice> OpenFrom(string processId)
+    {
+        lock (_lock)
+        {
+            List<Notice>? found = null;
+            foreach (var n in _notices)
+                if (n.From.ProcessId == processId && InboxRule.IsOpen(n))
+                    (found ??= []).Add(n);
+            return found ?? (IReadOnlyList<Notice>)[];
+        }
     }
 
     private static bool Matches(Notice n, IReadOnlyCollection<string>? ids, string? projectKey) =>
@@ -394,6 +448,7 @@ internal sealed class NoticeStore
         updatedAt = n.UpdatedAt,
         readAt = n.ReadAt,
         pressed = n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At } : null,
+        resolved = n.Resolved is { } r ? new { reason = r.Reason, at = r.At } : null,
         routing = n.Routing,
     };
 }

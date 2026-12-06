@@ -55,6 +55,12 @@ export interface Notice {
   updatedAt: string;
   readAt: string | null;
   pressed: { actionId: string; at: string } | null;
+  /**
+   * What it asked for no longer applies, and why — the daemon's verdict (`InboxRule`): `pressed` (an action
+   * was pressed), `answered` (the user typed into, or answered, its terminal after it was posted),
+   * `poster-gone` (its terminal ended and its buttons went only to it). A resolved notice is also read.
+   */
+  resolved: { reason: string; at: string } | null;
   /** The session manager it was heard through: the host's daemon is addressed by it. */
   sessionManagerId: string;
 }
@@ -84,6 +90,7 @@ export function parseNotice(raw: unknown, hostKey: string, sessionManagerId: str
   if (typeof r.id !== 'string' || typeof r.projectKey !== 'string') return null;
   const from = (r.from && typeof r.from === 'object' ? r.from : {}) as Record<string, unknown>;
   const pressed = r.pressed && typeof r.pressed === 'object' ? (r.pressed as Record<string, unknown>) : null;
+  const resolved = r.resolved && typeof r.resolved === 'object' ? (r.resolved as Record<string, unknown>) : null;
   return {
     id: r.id,
     projectKey: r.projectKey,
@@ -113,6 +120,7 @@ export function parseNotice(raw: unknown, hostKey: string, sessionManagerId: str
     updatedAt: str(r.updatedAt) ?? str(r.createdAt) ?? '',
     readAt: str(r.readAt),
     pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '' } : null,
+    resolved: resolved && typeof resolved.reason === 'string' ? { reason: resolved.reason, at: str(resolved.at) ?? '' } : null,
     sessionManagerId
   };
 }
@@ -122,7 +130,8 @@ const newestFirst = (a: Notice, b: Notice) => b.updatedAt.localeCompare(a.update
 
 interface Stamped { sessionId?: string; sessionManagerId?: string }
 
-function createNoticesStore() {
+/** Exported for tests that need a second window's copy; the app uses `notices`. */
+export function createNoticesStore() {
   /** host → notice id → notice. */
   let byHost = $state<Record<string, Record<string, Notice>>>({});
   const hostOfManager = new Map<string, string>();

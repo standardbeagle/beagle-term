@@ -77,7 +77,8 @@
   }
 
   function fromOf(n: Notice): string {
-    return [n.from.name ?? n.from.agent ?? 'a terminal', ...(n.category ? [n.category] : [])].join(' · ');
+    // A notice the daemon resolved (answered in its terminal, pressed, its poster gone) says so: seen is not handled.
+    return [n.from.name ?? n.from.agent ?? 'a terminal', ...(n.category ? [n.category] : []), ...(n.resolved ? ['handled'] : [])].join(' · ');
   }
 </script>
 

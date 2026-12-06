@@ -20,7 +20,7 @@
   import { ago } from '$lib/utils/review-list';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { frameDocument } from '$lib/components/surfaces/SurfaceFrame.svelte';
-  import { KIND_WORD, noticeHeadline, openNoticePage, pressNoticeAction } from '$lib/utils/notice-acts';
+  import { KIND_WORD, noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction } from '$lib/utils/notice-acts';
 
   interface Props {
     desktopId: string;
@@ -187,7 +187,7 @@
           <h2 class="title" class:unread={!shown.readAt && status === 'live'}>{noticeHeadline(shown)}</h2>
           <p class="meta">
             {shown.from.name ?? shown.from.agent ?? 'a terminal'}{#if shown.category} · {shown.category}{/if}
-            · {ago(shown.updatedAt, railClock.now)}{#if shown.updatedAt !== shown.createdAt} (updated){/if}{#if shown.readAt} · read{/if}
+            · {ago(shown.updatedAt, railClock.now)}{#if shown.updatedAt !== shown.createdAt} (updated){/if}{#if noticeStateWord(shown)} · {noticeStateWord(shown)}{/if}
           </p>
           {#if shown.summary && shown.title}<p class="summary" data-testid="notice-column-summary">{shown.summary}</p>{/if}
           {#if shown.body}

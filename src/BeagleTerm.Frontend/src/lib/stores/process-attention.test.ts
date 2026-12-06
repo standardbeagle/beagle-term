@@ -155,7 +155,6 @@ describe('ended turns for the Inbox', () => {
   const file = vi.fn();
   const retract = vi.fn();
   const settle = vi.fn();
-  let watched = false;
   const filed = new Map<string, number>();
 
   function makeWithOutcomes() {
@@ -173,8 +172,7 @@ describe('ended turns for the Inbox', () => {
         file: (o) => { filed.set(o.daemonProcessId, o.at); file(o); },
         retract: (id) => { filed.delete(id); retract(id); },
         settle
-      },
-      watching: () => watched
+      }
     });
     watcher.start();
     return watcher;
@@ -185,7 +183,6 @@ describe('ended turns for the Inbox', () => {
     retract.mockClear();
     settle.mockClear();
     filed.clear();
-    watched = false;
   });
 
   it('files the turn the daemon says ended, once, and a question it ended on as asked', () => {
@@ -208,14 +205,20 @@ describe('ended turns for the Inbox', () => {
     expect(file).toHaveBeenCalledOnce();
   });
 
-  it('retracts it when the daemon stops reporting it, and settles one the user watched end', () => {
+  it('retracts it when the daemon stops reporting it — a read by looking or typing is the daemon\'s call, never settled here', () => {
     makeWithOutcomes();
     act('dp-1', { state: 'idle', outcome: { at: 1, said: 'Done.' } });
-    act('dp-1', { state: 'working' });
+    // The daemon settled it (the user looked at the pane, or typed into it): the next report drops it.
+    act('dp-1', { state: 'idle' });
     expect(retract).toHaveBeenCalledWith('dp-1');
-    watched = true;
     act('dp-1', { state: 'idle', outcome: { at: 2, said: 'Done again.' } });
-    expect(settle).toHaveBeenCalledOnce();
-    expect(file).toHaveBeenCalledOnce();
+    expect(settle).not.toHaveBeenCalled();
+    expect(file).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes the daemon\'s kind over its own reading of the reply', () => {
+    makeWithOutcomes();
+    act('dp-2', { state: 'idle', outcome: { at: 3, said: 'Shall I?', kind: 'finished' } });
+    expect(file).toHaveBeenCalledWith(expect.objectContaining({ daemonProcessId: 'dp-2', kind: 'finished' }));
   });
 });
