@@ -23,9 +23,13 @@ import (
 // id in BEAGLE_PROCESS_ID, so a hook needs no arguments beyond the state.
 func cmdActivity(args []string) {
 	if len(args) == 0 {
-		fatal("activity requires a subcommand\nUsage: beaglectl activity list [--needs-input] [--host URI] | report --state needs-input|working|idle [--evidence TEXT] [--badge KEY=VALUE [--badge-action KEY=ACTION]] [--clear-badge KEY | --clear-badges] [--process ID]")
+		fatal("activity requires a subcommand\nUsage: beaglectl activity list [--needs-input] [--host URI] | status <idle|working|done|blocked|error|clear> [--id ID] [--kind K] [--progress N] [--app A] [--title T] [--msg M] | report --state needs-input|working|idle [--evidence TEXT] [--badge KEY=VALUE [--badge-action KEY=ACTION]] [--clear-badge KEY | --clear-badges] [--process ID]")
 	}
 	sub, rest := args[0], args[1:]
+	if sub == "status" {
+		// In-band, to the terminal itself (OSC 7501): no daemon connection, so it works on any host.
+		os.Exit(cmdProgramStatus(rest, os.Stdout, os.Stderr, openDevTTY))
+	}
 	if sub == "hook" {
 		// A hook must never fail the agent's turn: whatever happens, it exits 0.
 		os.Exit(activityHook(rest, os.Stdin, os.Stderr, func() (hookCaller, error) { return ConnectDaemon() }))

@@ -1,3 +1,4 @@
+using System.Text;
 using BeagleTerm.Agents;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
@@ -396,11 +397,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             if (_userWaits > 0 || utcNow - _userWaitEndedAt < UserWaitGrace)
                 return Handed(new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, _userWaitEvidence));
+            // The program's own word: its program-status records (OSC 7501 and the aliases) and an RPC report,
+            // the newest statement winning — the precedence is written once, in ProgramStatusActivity.
+            if (last is { } l0) ExpireLegacyStateLocked(l0);
+            var spoken = ProgramStatusActivity.Decide(_programStatus.Snapshot, last, ReportGrace);
             if (_reported is { } r)
             {
                 if (last is { } l && l > r.At + ReportGrace) _reported = null;
-                else return Handed(WithBackground(new ActivityClassifier.Verdict(r.State, r.Evidence), utcNow));
+                else if (spoken is null || r.At >= spoken.Value.At) spoken = (new ActivityClassifier.Verdict(r.State, r.Evidence), r.At);
             }
+            if (spoken is { } said) return Handed(WithBackground(said.Verdict, utcNow));
         }
 
         if (!_pump.HasScreen) return Handed(ActivityClassifier.Verdict.UnknownVerdict);
@@ -474,7 +480,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // A read-only terminal has no environment, so it holds no secret.
         SecretNames = hasScreen && connection is not FeedConnection ? Secrets.SecretUsage.AutoNamesNow() : [];
         Secrets.SecretUsage.Process.Track(id, SecretNames, new DateTimeOffset(DateTime.SpecifyKind(model.StartedAt, DateTimeKind.Utc)));
-        if (hasScreen) _pump.OscObserver = OnOsc;
+        if (hasScreen)
+        {
+            _pump.OscObserver = OnOsc;
+            _pump.ResetObserver = OnFullReset;
+        }
         else
         {
             // A pipes process may be a /claude chat: it gets a turn count (B11). A PTY never does,
@@ -631,6 +641,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             return;
         }
         if (OscSignals.Parse(payload) is not { } signal) return;
+        var statusChanged = false;
         lock (_activityLock)
         {
             switch (signal)
@@ -646,15 +657,93 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     break;
                 case OscSignals.Progress p:
                     _progress = p.State == "clear" ? null : (p.State, p.Percent);
+                    statusChanged = _programStatus.ApplyAlias(ProgramStatusActivity.FromConEmuProgress(p.State, p.Percent),
+                        ProgramStatusProtocol.SourceOsc94, DateTime.UtcNow, carriesProgress: true);
                     break;
                 case OscSignals.State s:
-                    _reported = (s.Value, s.Evidence, DateTime.UtcNow);
+                    // An alias of OSC 7501 (see ProgramStatusSet): the same records, the same precedence.
+                    statusChanged = _programStatus.ApplyAlias(ProgramStatusActivity.FromBeagleState(s.Value, s.Evidence),
+                        ProgramStatusProtocol.SourceBeagleState, DateTime.UtcNow, carriesProgress: false);
                     break;
                 case OscSignals.Status st:
                     _status = st.Text.Length == 0 ? null : st.Text;
+                    statusChanged = _programStatus.ApplyStatusAlias(st.Text, DateTime.UtcNow);
+                    break;
+                case OscSignals.ProgramStatus { Parsed: ProgramStatusProtocol.Query }:
+                    ReplyToStatusQuery();
+                    return;
+                case OscSignals.ProgramStatus { Parsed: ProgramStatusProtocol.Report report }:
+                    statusChanged = _programStatus.Apply(report, DateTime.UtcNow);
+                    break;
+                case OscSignals.PromptStart:
+                    statusChanged = _programStatus.DropTransient();
                     break;
             }
         }
+        // A changed record is pushed on an early tick (bounded by ActivityPublisher.MinNudgeSpacing, which is
+        // also what rate-limits anything a record causes outside the terminal).
+        if (statusChanged) NudgeActivity();
+    }
+
+    // ── Program status (OSC 7501, ProgramStatus.cs) ──────────────────────────────────────
+
+    private readonly ProgramStatusSet _programStatus = new();
+    private readonly object _inputWriteLock = new();
+    /// <summary>Feature-detection replies in flight at once; a program asking faster than they drain is not answered more.</summary>
+    internal const int MaxPendingStatusReplies = 4;
+    private int _pendingStatusReplies;
+
+    /// <summary>
+    /// <c>OSC 7501 ; ? ST</c>: writes <see cref="ProgramStatusProtocol.QueryReply"/> to the program's input. Off the
+    /// read loop (this runs under the output lock, and a program not reading its stdin must never stall it), under
+    /// the input write lock so it cannot land inside a user's keystrokes, and bounded.
+    /// </summary>
+    private void ReplyToStatusQuery()
+    {
+        if (IsReadOnly || Model.State == ProcessModelState.Exited) return;
+        if (Interlocked.Increment(ref _pendingStatusReplies) > MaxPendingStatusReplies)
+        {
+            Interlocked.Decrement(ref _pendingStatusReplies);
+            return;
+        }
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var bytes = Encoding.ASCII.GetBytes(ProgramStatusProtocol.QueryReply);
+                lock (_inputWriteLock)
+                {
+                    _connection.WriterStream.Write(bytes);
+                    _connection.WriterStream.Flush();
+                }
+            }
+            catch (Exception ex) { ServerLog.Log($"Process {Model.Id} program-status reply failed: {ex.GetType().Name}"); }
+            finally { Interlocked.Decrement(ref _pendingStatusReplies); }
+        });
+    }
+
+    /// <summary>RIS: every record goes (DECSTR and a screen switch never reach here).</summary>
+    private void OnFullReset()
+    {
+        bool changed;
+        lock (_activityLock) changed = _programStatus.Reset();
+        if (changed) NudgeActivity();
+    }
+
+    /// <summary>A BeagleState alias record holds until the program prints after it (that sequence's contract). Under _activityLock.</summary>
+    private void ExpireLegacyStateLocked(DateTime lastOutputAt) =>
+        _programStatus.RemoveWhere(r => r.Source == ProgramStatusProtocol.SourceBeagleState && lastOutputAt > r.UpdatedAt + ReportGrace);
+
+    /// <summary>The program's status records, root first, with inherited apps; empty when none.</summary>
+    internal IReadOnlyList<ProgramStatusView> ProgramStatus
+    {
+        get { lock (_activityLock) return _programStatus.Snapshot; }
+    }
+
+    private void NudgeActivity()
+    {
+        try { ActivityNudge?.Invoke(); }
+        catch (Exception ex) { ServerLog.Log($"Process {Model.Id} activity nudge failed: {ex.GetType().Name}"); }
     }
 
     private void EnqueueNotificationLocked(OscSignals.Notify n)
@@ -694,15 +783,20 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// The status badges the program set over RPC (<see cref="ProcessBadges"/>); null when none. An
     /// immutable list replaced only on change, so two surfaces of unchanged badges are equal.
     /// </param>
+    /// <param name="ProgramStatus">
+    /// The program's status records (OSC 7501 and its aliases, <see cref="ProgramStatusSet"/>); null when none.
+    /// Immutable and replaced only on change, so two surfaces of unchanged records are equal.
+    /// </param>
     internal sealed record Surface(string? Status, string? ProgressState, int? Progress, string? Title = null,
-        IReadOnlyDictionary<string, string>? UserVars = null, IReadOnlyList<ProcessBadge>? Badges = null);
+        IReadOnlyDictionary<string, string>? UserVars = null, IReadOnlyList<ProcessBadge>? Badges = null,
+        IReadOnlyList<ProgramStatusView>? ProgramStatus = null);
 
     /// <summary>The program's own status line, progress, title, user variables and badges, as last stated.</summary>
     internal Surface CurrentSurface()
     {
         lock (_activityLock)
             return new Surface(_status, _progress?.State, _progress?.Percent, _title, _userVars.Snapshot,
-                _badges.IsEmpty ? null : _badges);
+                _badges.IsEmpty ? null : _badges, _programStatus.Count == 0 ? null : _programStatus.Snapshot);
     }
 
     /// <summary>The status badges the program set, in order; empty when none.</summary>
@@ -890,8 +984,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // A read-only terminal takes nothing, from anyone (TerminalInputWriter refuses it first).
         if (IsReadOnly) throw new ReadOnlyTerminalException();
 
-        // The user answered: whatever the program reported it was waiting for is over.
-        lock (_activityLock) _reported = null;
+        // The user answered: whatever the program reported it was waiting for is over. A BeagleState alias
+        // record lives under that sequence's own contract (until the user types), an OSC 7501 record does not:
+        // the program that set it replaces it.
+        lock (_activityLock)
+        {
+            _reported = null;
+            _programStatus.RemoveWhere(rec => rec.Source == ProgramStatusProtocol.SourceBeagleState);
+        }
 
         if (Model.State == ProcessModelState.Exited)
             throw new InvalidOperationException("Process has exited");
@@ -915,8 +1015,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             ShelllessSuspend.WatchIfSuspendKey(_connection.Pid, bytes, $"Process {Id}");
         }
-        _connection.WriterStream.Write(bytes);
-        _connection.WriterStream.Flush();
+        lock (_inputWriteLock)
+        {
+            _connection.WriterStream.Write(bytes);
+            _connection.WriterStream.Flush();
+        }
     }
 
     /// <summary>
@@ -1339,6 +1442,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void ReportExitOnce(int exitCode)
     {
         if (!_exit.TryClaimReport()) return;
+        // The attached process exited (OSC 7501 lifetime): working, blocked and idle records go, done and error
+        // stay. Here, after the read loop has ended, so a report written just before the exit is already applied.
+        lock (_activityLock) _programStatus.DropTransient();
         SignalActivityChange();
         // The terminal ended while the daemon still held it: nothing is left to resume. A disposal
         // (daemon shutdown) never gets here with _disposed clear, so it keeps the record.

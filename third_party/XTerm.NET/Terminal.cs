@@ -142,6 +142,19 @@ public class Terminal
     public event Action<string>? OscReceived;
 
     /// <summary>
+    /// Fired after a full reset (RIS, <c>ESC c</c>) has been applied — never for a soft reset (DECSTR). Lets a host
+    /// drop state a full reset ends that the emulator does not hold (the daemon's program-status records).
+    /// Runs on the feeding thread, in stream order with <see cref="OscReceived"/>: keep it cheap.
+    /// </summary>
+    public event Action? FullReset;
+
+    internal void RaiseFullReset()
+    {
+        try { FullReset?.Invoke(); }
+        catch { /* a host observer must never break the parse */ }
+    }
+
+    /// <summary>
     /// Fired when the terminal bell is activated.
     /// </summary>
     public event EventHandler? BellRang;
@@ -777,6 +790,7 @@ public class Terminal
         DataReceived = null;
         TitleChanged = null;
         OscReceived = null;
+        FullReset = null;
         BellRang = null;
         Resized = null;
         Scrolled = null;

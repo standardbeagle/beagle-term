@@ -35,6 +35,10 @@
   import { askingPostsOf } from '$lib/utils/post-placement';
   import { posts } from '$lib/stores/posts.svelte';
   import ActivityBadges from './ActivityBadges.svelte';
+  import { recordLine, rootRecord, showsProgress, stateLabel, taskLines, type ProgramStatusState } from '$lib/terminal/program-status';
+
+  /** A task line's mark, by its record's state (read out as `stateLabel`). */
+  const TASK_MARK: Record<ProgramStatusState, string> = { working: '●', blocked: '!', done: '✓', error: '✗', idle: '○' };
 
   interface Props {
     process: DesktopProcess;
@@ -141,10 +145,21 @@
    * What the program itself says (OSC / hook): a status line and progress. Shown instead of the cwd,
    * because "what is it doing" beats "where is it" once the program has said.
    */
-  const status = $derived(daemonActivity?.status);
+  /**
+   * The program's own status records (OSC 7501, program-status.ts): the root record speaks for the program —
+   * its title and message are the status line, its progress the bar — and the child records are task lines.
+   * A program that sends none keeps the older status line and progress (`BeagleStatus`, `OSC 9;4`, RPC).
+   */
+  const statusRoot = $derived(rootRecord(daemonActivity?.programStatus));
+  const tasks = $derived(taskLines(daemonActivity?.programStatus));
+  const status = $derived.by(() => {
+    if (!statusRoot) return daemonActivity?.status;
+    const line = recordLine(statusRoot);
+    return statusRoot.title && statusRoot.msg ? `${statusRoot.title} — ${statusRoot.msg}` : line ?? daemonActivity?.status;
+  });
   /** The tab's builds/tests/lints in one line (`build ✓ · test 2✗`), from the daemon's checks. */
   const checksSummary = $derived(checksStore.summaryFor([process.sessionManagerId], [process.daemonProcessId]));
-  const progress = $derived(daemonActivity?.progress);
+  const progress = $derived(statusRoot ? (showsProgress(statusRoot) ? statusRoot.progress : undefined) : daemonActivity?.progress);
   /** The program's own status badges (`key=value`), pressable when they carry an action. Not attention. */
   const badges = $derived(
     (daemonActivity?.badges ?? []).map((b) => ({
@@ -153,7 +168,11 @@
       sessionManagerId: process.sessionManagerId
     }))
   );
-  const progressState = $derived(daemonActivity?.progressState);
+  const progressState = $derived(
+    statusRoot
+      ? showsProgress(statusRoot) ? (statusRoot.progress !== undefined ? 'normal' : 'indeterminate') : undefined
+      : daemonActivity?.progressState
+  );
 
   /**
    * The mini terminal: the last screen lines, pulled from the daemon while this card is on the
@@ -386,6 +405,26 @@
     </div>
   {/if}
 
+  {#if !collapsed && process.state !== 'exited' && tasks.lines.length > 0}
+    <!-- The program's child status records (OSC 7501 ids): one line each, its state as a mark. Untrusted text. -->
+    <ul class="dock-tasks" data-testid="dock-tasks" aria-label={`${displayName} tasks`}>
+      {#each tasks.lines as t (t.key)}
+        <li class="dock-task-line" data-state={t.record.state} data-testid="dock-task" style:padding-left={`${(t.depth - 1) * 8}px`}>
+          <span class="dock-task-mark" aria-hidden="true">{TASK_MARK[t.record.state]}</span>
+          <span class="dock-task-label" title={t.record.app ? `${t.label} (${t.record.app})` : t.label}>{t.label}</span>
+          <span class="sr-only">{stateLabel(t.record)}</span>
+          {#if t.record.state === 'working' && t.record.progress !== undefined}
+            <span class="dock-task-pct" aria-hidden="true">{t.record.progress}%</span>
+          {/if}
+          {#if t.detail}<span class="dock-task-detail" title={t.detail}>{t.detail}</span>{/if}
+        </li>
+      {/each}
+      {#if tasks.more > 0}
+        <li class="dock-task-more" data-testid="dock-task-more">+{tasks.more} more</li>
+      {/if}
+    </ul>
+  {/if}
+
   {#if showPreview && progressState && progressState !== 'clear'}
     <div
       class="dock-progress"
@@ -509,6 +548,60 @@
 
   .dock-detail.status {
     opacity: 0.85;
+  }
+
+  .dock-tasks {
+    flex: 1 1 100%;
+    min-width: 0;
+    margin: 0;
+    padding: 0 2px;
+    list-style: none;
+    font-size: 11px;
+    line-height: 1.35;
+  }
+
+  .dock-task-line {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  .dock-task-mark {
+    flex: none;
+    width: 1em;
+    text-align: center;
+  }
+
+  .dock-task-line[data-state='blocked'] .dock-task-mark {
+    color: var(--accent-yellow, inherit);
+  }
+
+  .dock-task-line[data-state='error'] .dock-task-mark {
+    color: var(--accent-red, inherit);
+  }
+
+  .dock-task-line[data-state='done'] .dock-task-mark {
+    color: var(--accent-green, inherit);
+  }
+
+  .dock-task-label {
+    flex: none;
+    max-width: 50%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dock-task-pct,
+  .dock-task-detail,
+  .dock-task-more {
+    opacity: 0.7;
+  }
+
+  .dock-task-detail {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .dock-preview {

@@ -17,7 +17,7 @@
       }
     },
     "type": {
-      "enum": ["process.started", "process.state", "process.exited", "process.turnEnded", "process.notify", "process.badgeClicked",
+      "enum": ["process.started", "process.state", "process.exited", "process.turnEnded", "process.notify", "process.badgeClicked", "process.programStatus",
                "message.received", "message.typed", "message.read", "operation.finished", "desktop.changed", "pane.opened", "pane.closed",
                "fleet.queued", "fleet.leased", "fleet.released", "check.started", "check.updated", "check.finished",
                "fleet.waiting", "fleet.admitted", "fleet.ended", "fleet.cancelled", "fleet.overuse",
@@ -97,6 +97,12 @@
       "target": { "type": "string" }, "state": { "enum": ["queued", "held", "ended"] },
       "holderHost": { "type": "string" }, "holderProcessId": { "type": "string" }, "holderName": { "type": ["string", "null"] },
       "reason": { "type": ["string", "null"] }, "why": { "type": ["string", "null"] } } },
+    "process.programStatus": { "type": "object", "required": ["state"], "properties": {
+      "id": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_.+\\-]{1,32}(/[A-Za-z0-9_.+\\-]{1,32}){0,7}$" },
+      "state": { "enum": ["idle", "working", "done", "blocked", "error", "clear"] },
+      "kind": { "type": ["string", "null"] }, "progress": { "type": ["integer", "null"], "minimum": 0 },
+      "app": { "type": ["string", "null"] }, "title": { "type": ["string", "null"] }, "msg": { "type": ["string", "null"] },
+      "source": { "type": ["string", "null"] } } },
     "check.started": { "type": "object", "required": ["checkId", "kind", "tool", "state"], "properties": {
       "checkId": { "type": "string" }, "kind": { "enum": ["build", "test", "lint"] }, "tool": { "type": "string" },
       "state": { "enum": ["running", "passed", "failed", "cancelled"] }, "repoRoot": { "type": ["string", "null"] },
@@ -180,6 +186,12 @@
       "type": "process.state",
       "subject": { "processId": "p-8", "paneId": "%4", "sessionManagerId": "sm-1", "desktopId": "d-1", "tags": null },
       "data": { "from": "working", "to": "needs-input", "evidence": "Approve the migration?" }, "cause": null },
+    { "v": 1, "id": "e-3f2a9c01-47", "at": 1764400000150,
+      "source": { "daemonInstanceId": "3f2a9c01-aaaa-bbbb-cccc-000000000000", "machine": "buildhost3" },
+      "type": "process.programStatus",
+      "subject": { "processId": "p-8", "paneId": "%4", "sessionManagerId": "sm-1", "desktopId": null, "tags": null },
+      "data": { "id": "eu-west", "state": "blocked", "kind": "permission", "progress": null, "app": "deploy",
+        "title": "EU West", "msg": "Approve deploy to eu-west (production)?", "source": "osc7501" }, "cause": null },
     { "v": 1, "id": "e-3f2a9c01-43", "at": 1764400000200,
       "source": { "daemonInstanceId": "3f2a9c01-aaaa-bbbb-cccc-000000000000", "machine": "buildhost3" },
       "type": "custom",

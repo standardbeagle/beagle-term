@@ -11,8 +11,10 @@ namespace BeagleTerm.SessionServer;
 /// Standard sequences first, so programs that already speak them work unmodified:
 /// <c>OSC 9;text</c> (notification), <c>OSC 9;4;st;pct</c> (progress), <c>OSC 777;notify;title;body</c>.
 /// <c>OSC 99</c> is the kitty desktop-notification protocol (a notification may arrive in pieces, joined
-/// per <c>i=</c> id by <see cref="Osc99Assembler"/>), and <c>OSC 7501;state=blocked:app=claude</c> is herdr's
-/// agent self-report, so an agent already written for kitty, cmux or herdr lights up here unmodified.
+/// per <c>i=</c> id by <see cref="Osc99Assembler"/>), and <c>OSC 7501</c> is the Program Status Protocol
+/// (<see cref="ProgramStatusProtocol"/>; herdr's <c>state=blocked:app=claude</c> is a report in it), so an agent
+/// already written for kitty, cmux, herdr or Rex lights up here unmodified. <c>OSC 133;A</c> (a new shell prompt)
+/// is surfaced too, because the program-status lifecycle hangs on it.
 /// <c>OSC 1337;SetUserVar=name=base64</c> is iTerm2/WezTerm's user variable (shell integrations publish the
 /// current program, branch or host with it; kept per process by <see cref="UserVarMap"/>).
 /// Only <c>OSC 1337;BeagleState=…</c> and <c>BeagleStatus=…</c> are ours. Everything is length-bounded
@@ -46,6 +48,13 @@ internal static class OscSignals
     internal sealed record NotifyPart(string Id, string Part, string Text, bool Done) : Signal;
     /// <summary>A user variable set (an empty <paramref name="Value"/> unsets it): name checked, value sanitized.</summary>
     internal sealed record UserVar(string Name, string Value) : Signal;
+    /// <summary>An OSC 7501 report or feature-detection query, parsed to the spec (<see cref="ProgramStatusProtocol"/>).</summary>
+    internal sealed record ProgramStatus(ProgramStatusProtocol.Parsed Parsed) : Signal;
+    /// <summary><c>OSC 133;A</c>: a new shell prompt begins.</summary>
+    internal sealed record PromptStart : Signal
+    {
+        public static readonly PromptStart Instance = new();
+    }
 
     internal const int MaxUserVarName = 64;
     internal const int MaxUserVarValue = 256;
@@ -79,8 +88,15 @@ internal static class OscSignals
             case "99":
                 return ParseOsc99(rest);
 
-            case "7501":
-                return ParseOsc7501(rest);
+            case ProgramStatusProtocol.Code:
+            {
+                // The emulator hands over the payload alone: count ESC ] and the longer terminator (ESC \).
+                var bytes = Encoding.UTF8.GetByteCount(payload) + 4;
+                return ProgramStatusProtocol.Parse(rest, bytes) is { } parsed ? new ProgramStatus(parsed) : null;
+            }
+
+            case "133":
+                return rest == "A" || rest.StartsWith("A;", StringComparison.Ordinal) ? PromptStart.Instance : null;
 
             case "1337":
             {
@@ -188,36 +204,6 @@ internal static class OscSignals
         foreach (var c in name)
             if (!(char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '-')) return false;
         return true;
-    }
-
-    /// <summary>
-    /// <c>7501;state=blocked:app=claude</c>. blocked is the user's turn, working is busy, idle and done
-    /// are both "waiting for the next prompt". An unknown state says nothing rather than guessing.
-    /// </summary>
-    private static Signal? ParseOsc7501(string rest)
-    {
-        string? state = null, app = null;
-        foreach (var kv in rest.Split(':', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var eq = kv.IndexOf('=');
-            if (eq <= 0) continue;
-            var k = kv[..eq].Trim();
-            var v = kv[(eq + 1)..].Trim();
-            if (k == "state") state = v;
-            else if (k == "app") app = Clean(v, MaxTitleChars);
-        }
-        var mapped = state switch
-        {
-            "blocked" => ActivityClassifier.NeedsInput,
-            "working" => ActivityClassifier.Working,
-            "idle" or "done" => ActivityClassifier.Idle,
-            _ => null,
-        };
-        if (mapped is null) return null;
-        string? evidence = string.IsNullOrEmpty(app)
-            ? null
-            : mapped == ActivityClassifier.NeedsInput ? $"{app} needs your input" : app;
-        return new State(mapped, evidence);
     }
 
     private static bool IsConEmuCommand(string rest)
