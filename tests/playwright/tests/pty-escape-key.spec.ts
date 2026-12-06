@@ -268,7 +268,12 @@ test('a terminal block header shows its host and directory, and follows what the
   await expect(p).toHaveCount(1, { timeout: 45_000 });
   try {
     const header = blockOf(page, token).locator('.command-header');
-    await expect(header.locator('[data-testid="pty-host"]')).toHaveText('local', { timeout: 10_000 });
+    // The host by the one host-name rule: this computer's name, as the rail and status bar print it.
+    const thisPc = await page.evaluate(async () => {
+      const m = (await import('/src/lib/utils/host-name.ts' as string)) as { hostLabelOf(k: string): string };
+      return m.hostLabelOf('local');
+    });
+    await expect(header.locator('[data-testid="pty-host"]')).toHaveText(thisPc, { timeout: 10_000 });
     await expect(header.locator('[data-testid="pty-title"]'), 'the program\'s title never reached the header')
       .toHaveText(`beagle-title-${token}`, { timeout: 10_000 });
     await expect(header.locator('[data-testid="pty-cwd"]'), 'the directory the program reported never reached the header')

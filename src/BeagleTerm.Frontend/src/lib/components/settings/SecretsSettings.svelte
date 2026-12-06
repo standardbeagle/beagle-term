@@ -23,6 +23,7 @@
     type SecretDelivery,
   } from '$lib/stores/secrets.svelte';
   import { connectionStore, LOCAL_CONNECTION_KEY } from '$lib/stores/connection.svelte';
+  import { hostLabelOf } from '$lib/utils/host-name';
   import SettingGroup from './kit/SettingGroup.svelte';
   import CollectionEditor from './kit/CollectionEditor.svelte';
   import Field from './kit/Field.svelte';
@@ -168,7 +169,7 @@
     if (entries.length === 0) return 'Not used yet';
     entries.sort((a, b) => b[1].localeCompare(a[1]));
     const [host, when] = entries[0];
-    return `Last lent to ${host === LOCAL_CONNECTION_KEY ? 'this computer' : host}, ${new Date(when).toLocaleString()}`;
+    return `Last lent to ${host === LOCAL_CONNECTION_KEY ? 'this computer' : hostLabelOf(host)}, ${new Date(when).toLocaleString()}`;
   }
 
   const protectionText = $derived(
@@ -219,7 +220,7 @@
   </div>
   <div class="sk-hint">{lastUsedText(s)}</div>
   {#if stale.length > 0}
-    <div class="sk-warn" title={stale.map((p) => `${p.connectionKey}: ${p.processId}`).join('\n')}>
+    <div class="sk-warn" title={stale.map((p) => `${hostLabelOf(p.connectionKey)}: ${p.processId}`).join('\n')}>
       {processCount(stale.length)} still run with the previous value — restart them to pick up the new one.
     </div>
   {/if}
@@ -327,6 +328,8 @@
           <label class="check host" class:covered={all}>
             <input type="checkbox" checked={all || d.scopes.includes(hostScope(key))} disabled={all}
               onchange={() => toggleScope(d, hostScope(key))} />
+            <!-- The computer's name, then the exact key the scope matches (user, host and port). -->
+            {#if hostLabelOf(key) !== key}<span class="host-name">{hostLabelOf(key)}</span>{/if}
             <code>{key}</code>
             {#if all}<span class="sk-hint">included in every remote host</span>
             {:else if !knownHosts.includes(key)}<span class="sk-hint">not connected yet</span>{/if}
@@ -369,7 +372,7 @@
       editor={secretEditor}
     />
     {#each orphanedUsage(secretsStore.secrets, secretsStore.usage) as gone (gone.name)}
-      <div class="sk-warn orphan" title={gone.processes.map((p) => `${p.connectionKey}: ${p.processId}`).join('\n')}>
+      <div class="sk-warn orphan" title={gone.processes.map((p) => `${hostLabelOf(p.connectionKey)}: ${p.processId}`).join('\n')}>
         <code>{gone.name}</code> was deleted, but {processCount(gone.processes.length)} started with it still run and keep its value.
       </div>
     {/each}

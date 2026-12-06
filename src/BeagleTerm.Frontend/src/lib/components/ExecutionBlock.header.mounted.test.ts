@@ -25,9 +25,11 @@ vi.mock('./PaneInterruptionMarker.svelte', () => ({ default: () => {} }));
 vi.mock('./ObjectTable.svelte', () => ({ default: () => {} }));
 vi.mock('./OutputBlock.svelte', () => ({ default: () => {} }));
 vi.mock('./SlotStartAgain.svelte', () => ({ default: () => {} }));
-vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: () => undefined } }));
+const sm = vi.hoisted(() => ({ current: undefined as unknown }));
+vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: () => sm.current } }));
 import { mount, unmount, tick, createRawSnippet } from 'svelte';
 import ExecutionBlock from './ExecutionBlock.svelte';
+import { hostIdentity } from '$lib/stores/host-identity.svelte';
 
 /**
  * The header of a terminal block: a PTY tile's block carries its desktop process's placement
@@ -52,6 +54,8 @@ function render(props: Record<string, unknown>) {
 const q = (sel: string) => host?.querySelector(sel) as HTMLElement | null;
 
 afterEach(() => {
+  sm.current = undefined;
+  hostIdentity.reset();
   if (mounted) unmount(mounted);
   host?.remove();
   host = null;
@@ -72,5 +76,18 @@ describe('terminal block header', () => {
     await tick();
     expect(q('[data-testid="execution-dock"]')).not.toBeNull();
     expect(q('[data-testid="pane-controls"]')).toBeNull();
+  });
+
+  it('names the host by its computer, not the address the connection was made with', async () => {
+    sm.current = {
+      id: 'sm-1', connectionKind: 'ssh', connectionUri: 'workspace://beagle@100.69.135.95:22',
+      connectionKey: 'beagle@100.69.135.95:22', hostLabel: '100.69.135.95', cwd: '', env: {}, shellPath: '', state: 'connected'
+    };
+    hostIdentity.learn('beagle@100.69.135.95:22', 'beagle-inspiron');
+    render({});
+    await tick();
+    const chip = q('[data-testid="pty-host"]');
+    expect(chip?.textContent).toBe('beagle-inspiron');
+    expect(chip?.getAttribute('title')).toBe('Running on beagle-inspiron · beagle@100.69.135.95:22');
   });
 });

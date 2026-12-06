@@ -6,6 +6,9 @@ services:
       args:
         AUTH_MODE: keyauth
     container_name: beagleterm-ssh-fixture
+    # The computer's own name, which BeagleTerm prints for the host (ComputerName): the SSH
+    # alias, not a random container id. One per container, matching setup.sh's aliases.
+    hostname: beagle-test-ssh
     labels:
       tman.run: "${TMAN_RUN_ID:-}"
     # Fixture containers share the WSL VM (.wslconfig memory=8GB) with the E2E distro and
@@ -31,6 +34,7 @@ services:
       args:
         AUTH_MODE: password
     container_name: beagleterm-ssh-password
+    hostname: beagle-test-ssh-password
     labels:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
@@ -50,6 +54,7 @@ services:
       args:
         AUTH_MODE: multiauth
     container_name: beagleterm-ssh-multiauth
+    hostname: beagle-test-ssh-multiauth
     labels:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
@@ -69,6 +74,7 @@ services:
       args:
         AUTH_MODE: keyauth
     container_name: beagleterm-ssh-noserver
+    hostname: beagle-test-ssh-noserver
     labels:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
@@ -88,6 +94,7 @@ services:
       args:
         AUTH_MODE: ed25519
     container_name: beagleterm-ssh-ed25519
+    hostname: beagle-test-ssh-ed25519
     labels:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
@@ -107,6 +114,7 @@ services:
       args:
         AUTH_MODE: ecdsa
     container_name: beagleterm-ssh-ecdsa
+    hostname: beagle-test-ssh-ecdsa
     labels:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
@@ -126,6 +134,7 @@ services:
       args:
         AUTH_MODE: passphrase
     container_name: beagleterm-ssh-passphrase
+    hostname: beagle-test-ssh-passphrase
     labels:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
@@ -146,6 +155,7 @@ services:
         AUTH_MODE: keyauth
         INSTALL_DOTNET: "false"
     container_name: beagleterm-ssh-nodotnet
+    hostname: beagle-test-ssh-nodotnet
     labels:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m

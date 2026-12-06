@@ -101,7 +101,7 @@ test.describe('OSC 7577 program resume (WSL)', () => {
       await expect(
         page.locator('.status-bar .connection-indicator .connection-label'),
         'the restored foreground is not the WSL tab that held the terminal',
-      ).toHaveText(distro!, { timeout: 120_000 });
+      ).toContainText(distro!, { timeout: 120_000 });
       await expect(tombstones(page)).toHaveCount(1, { timeout: 120_000 });
       await waitForRestoreSettled(page);
 

@@ -1,3 +1,5 @@
+using BeagleTerm.Utilities;
+
 namespace BeagleTerm.Pty.Transport;
 
 // Pure connection-identity / URI-parsing / config-record logic (dROA7H1iEnji), moved into
@@ -55,6 +57,24 @@ public abstract record TransportConfig
 
     /// <summary>The host as a person names it: a hostname, a distro, a container.</summary>
     public abstract string HostLabel { get; }
+
+    /// <summary>
+    /// The COMPUTER this config reaches, as a person names it — the one decision behind every host
+    /// name the page prints (<see cref="ComputerName"/>). <paramref name="reportedHostName"/> is what
+    /// the host's own daemon said it is called (<c>hostName</c> on <c>sm.connect</c> / <c>health</c>;
+    /// an older daemon's <c>env.hostname</c>). The base rule, for a host reached over the network:
+    /// the reported name, else the SSH-config alias it was connected by, else the label (the
+    /// address or DNS name it was reached at) — so an address is printed only when nothing better
+    /// is known. This computer and a WSL distro on it are named after this computer, so a Windows
+    /// machine and its distros read as one computer.
+    /// </summary>
+    public virtual string ComputerNameFor(string? reportedHostName)
+        => ComputerName.Normalize(reportedHostName) is { } name && !ComputerName.IsAddress(name)
+            ? name
+            : NameItWasReachedBy ?? HostLabel;
+
+    /// <summary>A name the user reached the host by that is not an address (an SSH alias), or null.</summary>
+    protected virtual string? NameItWasReachedBy => null;
 
     /// <summary>
     /// True when the session server that serves this config is THIS computer's own daemon: a local
@@ -428,6 +448,7 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     /// </summary>
     public string? ProxyJump { get; init; }
     public override string HostLabel => Hostname;
+    protected override string? NameItWasReachedBy => ComputerName.IsAddress(HostAlias) ? null : HostAlias;
 }
 
 public enum SshAuthMethod
@@ -446,6 +467,9 @@ public sealed record DockerTransportConfig : TransportConfig
     public override string Kind => "docker";
     public override string? Uri => $"docker://{Container}";
     public override string HostLabel => Container;
+
+    /// <summary>A container is named by itself: the daemon behind it, if any, is not its computer.</summary>
+    public override string ComputerNameFor(string? reportedHostName) => Container;
 }
 
 /// <summary>WSL transport configuration.</summary>
@@ -466,6 +490,14 @@ public sealed record WslTransportConfig : TransportConfig
     public override string? Uri => Distro is not null ? $"wsl://{Distro}" : "wsl://";
     public override string HostLabel => Distro ?? "WSL";
     public override bool RunsOnThisComputer => true;
+
+    /// <summary>
+    /// <c>beagle-ab (WSL Ubuntu-24.04)</c>: a distro runs on this computer, so it is named after it —
+    /// the Windows machine and its distros read as one computer. The distro's own host name is not
+    /// asked; <c>wsl.conf</c> can set it to anything.
+    /// </summary>
+    public override string ComputerNameFor(string? reportedHostName)
+        => Distro is { Length: > 0 } d ? $"{ComputerName.Current} (WSL {d})" : $"{ComputerName.Current} (WSL)";
 }
 
 /// <summary>Local SessionServer transport configuration (TCP on 127.0.0.1).</summary>
@@ -478,6 +510,9 @@ public sealed record LocalTransportConfig : TransportConfig
     public override string? ConnectionKey => LocalConnectionKey;
     public override string HostLabel => "local";
     public override bool ServedByLocalDaemon => true;
+
+    /// <summary>This computer's own name, whatever the daemon reports.</summary>
+    public override string ComputerNameFor(string? reportedHostName) => ComputerName.Current;
 }
 
 /// <summary>

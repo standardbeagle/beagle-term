@@ -5,6 +5,7 @@
   } from '$lib/stores/server-replace-prompt.svelte';
   import type { DesktopOnConnection } from '$lib/stores/connection.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
+  import { hostLabelOf } from '$lib/utils/host-name';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { untrack } from 'svelte';
 
@@ -127,8 +128,9 @@
       {#each prompts as p (p.requestId)}
         <li class="host" data-connection={p.connectionKey}>
           <div class="host-head">
-            <!-- The connection key VERBATIM, port and all: a user with two daemons on one machine
-                 needs to see which of them is about to be ended. -->
+            <!-- The computer by its name, then the connection key VERBATIM, port and all: a user with
+                 two daemons on one machine needs to see which of them is about to be ended. -->
+            {#if p.connectionKey}<span class="host-name">{hostLabelOf(p.connectionKey)}</span>{/if}
             <span class="host-key">{p.connectionKey || 'unknown connection'}</span>
             <span class="countdown" aria-live="polite">{secondsLeft(p)}s</span>
           </div>
@@ -152,11 +154,11 @@
           {#if many}
             <div class="row-actions">
               <button type="button" class="keep-btn" onclick={() => onAnswer(p.requestId, REPLACE_ANSWER_NO)}
-                aria-label={`Keep the older server on ${p.connectionKey}`}>Keep</button>
+                aria-label={`Keep the older server on ${hostLabelOf(p.connectionKey)}`}>Keep</button>
               <button type="button" class="now-btn" onclick={() => onAnswer(p.requestId, REPLACE_ANSWER_AFTER_WARNING)}
-                aria-label={`Replace now on ${p.connectionKey}, after warning its terminals`}>Now</button>
+                aria-label={`Replace now on ${hostLabelOf(p.connectionKey)}, after warning its terminals`}>Now</button>
               <button type="button" class="replace-btn" onclick={() => onAnswer(p.requestId, REPLACE_ANSWER_WHEN_IDLE)}
-                aria-label={`Replace when idle on ${p.connectionKey}`}>When idle</button>
+                aria-label={`Replace when idle on ${hostLabelOf(p.connectionKey)}`}>When idle</button>
             </div>
           {/if}
         </li>
@@ -242,6 +244,11 @@
     align-items: baseline;
     gap: 8px;
     margin-bottom: 4px;
+  }
+
+  .host-name {
+    font-weight: 600;
+    color: var(--text-primary);
   }
 
   .host-key {

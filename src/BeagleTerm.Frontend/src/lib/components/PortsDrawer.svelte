@@ -1,6 +1,7 @@
 <script lang="ts">
   import { portForwardStore, type ForwardEntry } from '$lib/stores/port-forward.svelte';
   import { openPage } from '$lib/stores/browser-open';
+  import { getHostname } from '$lib/utils/source';
 
   /**
    * Port forwards and pending detections for ONE desktop's session.
@@ -80,7 +81,8 @@
         <div class="prompt" data-testid="forward-prompt" data-remote-port={p.remotePort}>
           <div class="prompt-body">
             <span class="prompt-title">{promptLabel(p)} is listening on <b>:{p.remotePort}</b></span>
-            <span class="prompt-sub">{p.host}</span>
+            <!-- The computer by its name (the forward's own host field is the address it was reached at). -->
+            <span class="prompt-sub">{getHostname(p.sessionManagerId) ?? ''}</span>
           </div>
           <div class="prompt-actions">
             <button

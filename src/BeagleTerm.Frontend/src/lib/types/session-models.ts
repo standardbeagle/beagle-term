@@ -26,6 +26,12 @@ export interface SessionManagerModel {
   connectionKey?: string;
   /** The host as a person names it (a hostname, a distro), from the backend. */
   hostLabel?: string;
+  /**
+   * The computer the connection reaches, as the backend named it (`TransportConfig.ComputerNameFor`:
+   * the host's own name, `beagle-ab (WSL Ubuntu)` for a distro). Print a host through
+   * `hostLabelOf`, never this field: it is remembered there per key, renames and twins included.
+   */
+  computerName?: string;
   /** When this page's connect for the manager was answered (`Date.now()`); unset when adopted. */
   connectedAt?: number;
   cwd: string;

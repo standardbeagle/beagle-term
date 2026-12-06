@@ -118,6 +118,15 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
         Assert.True(response.Result!.Value.GetProperty("success").GetBoolean());
     }
 
+    /// <summary>The daemon says what this computer is called (ComputerName); the GUI names the host by it.</summary>
+    [Fact]
+    public async Task Connect_ReportsTheComputersName()
+    {
+        var connect = await _bridge.SendRequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "host-name-" + Guid.NewGuid().ToString("N") });
+        Assert.False(connect.IsError, connect.Error?.Message);
+        Assert.Equal(BeagleTerm.Utilities.ComputerName.Current, connect.Result!.Value.GetProperty("hostName").GetString());
+    }
+
     [Fact]
     public async Task APanelWriteIsReadByTheNextCommandAndItsNativeChildren()
     {

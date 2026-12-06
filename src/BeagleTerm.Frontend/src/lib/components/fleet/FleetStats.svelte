@@ -1,4 +1,5 @@
 <script lang="ts">
+  // host-display: names its own machines (a registry's machine names, not connection addresses).
   /**
    * The Fleet panel's efficiency view: the fleet's builds, tests and CI per day — runs as bars, the p90
    * queue wait as a line — the daemon's trend verdict, and a row per host (runs a day, cpu-hours, median

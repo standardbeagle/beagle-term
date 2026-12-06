@@ -1855,14 +1855,14 @@ public sealed class SessionServer : IAsyncDisposable
         if (reason is not null)
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id, shutdown = ShutdownFlag(),
+                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
                     sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }
         else
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id, shutdown = ShutdownFlag(),
+                new { status, pid = Environment.ProcessId, instanceId = InstanceId, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
                     sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }

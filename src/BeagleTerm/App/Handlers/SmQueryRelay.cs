@@ -325,6 +325,8 @@ internal sealed class SmQueryRelay : IMessageHandler
                     connectionUri = uri,
                     connectionKey = entry.Config.ConnectionKey,
                     hostLabel = entry.Config.HostLabel,
+                    computerName = _registry.ComputerNames.For(entry.Config.ConnectionKey)
+                        ?? entry.Config.ComputerNameFor(null),
                 };
             })
             .ToArray();

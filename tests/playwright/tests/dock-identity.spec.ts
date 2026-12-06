@@ -143,7 +143,13 @@ test('two agents on different projects read differently in the dock, and hoverin
   await expect(tip.locator('[data-row="agent"] .value')).toHaveText(/^Claude Code/);
   await expect(tip.locator('[data-row="project"] .value')).toHaveText('alpha-proj · feat/alpha');
   await expect(tip.locator('[data-row="cwd"] .value')).toContainText('alpha-proj');
-  await expect(tip.locator('[data-row="host"] .value')).toHaveText('This PC');
+  // This computer by its own name, as the backend reported it (ComputerName), never "local".
+  const thisPc = await page.evaluate(async () => {
+    const m = (await import('/src/lib/utils/host-name.ts' as string)) as { hostLabelOf(k: string): string };
+    return m.hostLabelOf('local');
+  });
+  expect(thisPc).not.toBe('local');
+  await expect(tip.locator('[data-row="host"] .value')).toHaveText(thisPc);
   await expect(tip.locator('[data-row="state"] .value')).not.toBeEmpty();
   await expect(tip.locator('[data-row="desktop"] .value')).not.toBeEmpty();
   const claudeId = await claude.getAttribute('aria-describedby');
