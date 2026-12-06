@@ -22,7 +22,7 @@ internal sealed record FleetMachineWire(
     List<FleetQueueWire> Queues, List<FleetLeaseResourceWire>? Leases, int? AgentSlots = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
-    FleetHostRunsWire? Runs = null);
+    FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
 
 internal sealed record FleetOwnerWire(string Host, string? ProcessId, string? Name);
 
@@ -156,12 +156,19 @@ internal static class FleetAggregator
 
         var agents = BuildAgents(f, allocations);
         var hosts = machines.GroupBy(m => m.Host, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new FleetHostWire(g.Key,
-                g.Max(m => m.Capacity?.Cores),
-                g.Max(m => m.Capacity?.MemMb),
-                g.OrderBy(m => m.Surface == "native" ? 0 : 1).Select(m => m.UserReserve).FirstOrDefault(x => x is not null),
-                g.Select(m => m.Name).ToList(),
-                runsByHost.GetValueOrDefault(g.Key)))
+            .Select(g =>
+            {
+                var reserve = g.OrderBy(m => m.Surface == "native" ? 0 : 1).Select(m => m.UserReserve).FirstOrDefault(x => x is not null);
+                // The surfaces sharing this hardware, as polled, in the host's order: each side's share, booking and measured use.
+                var members = g.Select(m => f.Machines.First(x => string.Equals(x.Spec.Name, m.Name, StringComparison.OrdinalIgnoreCase))).ToList();
+                return new FleetHostWire(g.Key,
+                    g.Max(m => m.Capacity?.Cores),
+                    g.Max(m => m.Capacity?.MemMb),
+                    reserve,
+                    g.Select(m => m.Name).ToList(),
+                    runsByHost.GetValueOrDefault(g.Key),
+                    FleetPairs.Split(members, reserve, f.At));
+            })
             .ToList();
 
         return new FleetSnapshotWire(rev, f.At.ToUnixTimeMilliseconds(), f.InstanceId, hosts, machines, allocations, agents, f.InventoryProblem,

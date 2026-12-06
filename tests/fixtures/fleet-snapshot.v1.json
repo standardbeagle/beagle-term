@@ -32,6 +32,64 @@
           "total": 0
         },
         "stalledAfterMinutes": 15
+      },
+      "split": {
+        "cores": 16,
+        "memMb": 32768,
+        "capSource": "surfaces",
+        "userReserve": {
+          "cores": 2,
+          "memMb": 4096
+        },
+        "sides": [
+          {
+            "machine": "e2e-hub",
+            "os": "windows",
+            "surface": "native",
+            "state": "ok",
+            "share": 0.5,
+            "shareCap": {
+              "cores": 7,
+              "memMb": 14336
+            },
+            "booked": {
+              "cores": 4,
+              "memMb": 4096
+            },
+            "measured": {
+              "state": "measured",
+              "cores": 5,
+              "memMb": 6144,
+              "at": 1796119198000,
+              "source": "tman on e2e-hub",
+              "background": {
+                "cores": 1,
+                "memMb": 2048
+              }
+            }
+          },
+          {
+            "machine": "desk-wsl",
+            "os": "linux",
+            "surface": "wsl",
+            "state": "no-tman",
+            "share": 0.5,
+            "shareCap": {
+              "cores": 7,
+              "memMb": 14336
+            },
+            "booked": {
+              "cores": 0,
+              "memMb": 0
+            },
+            "measured": {
+              "state": "unknown",
+              "at": 1796119198000,
+              "reason": "tman is not installed there"
+            }
+          }
+        ],
+        "imbalanced": false
       }
     },
     {

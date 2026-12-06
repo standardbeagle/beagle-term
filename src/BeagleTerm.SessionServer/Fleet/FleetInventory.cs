@@ -25,7 +25,29 @@ internal sealed record FleetMachineSpec(
     string Os,
     string Surface,
     FleetReserve? UserReserve,
-    int? AgentSlots = null);
+    int? AgentSlots = null)
+{
+    /// <summary>The physical machine's logical cores (<c>host-cores</c>), on a surface of a WSL+Windows host.</summary>
+    public double? HostCores { get; init; }
+
+    /// <summary>The physical machine's memory (<c>host-mem</c>), in MB.</summary>
+    public long? HostMemMb { get; init; }
+
+    /// <summary>This surface's part of the machine (<c>share "50%"</c>), 0..1; null when the file sets none.</summary>
+    public double? Share { get; init; }
+
+    /// <summary>The self-hosted CI runners on this surface and what one job of each books (<c>ci-runner {…}</c>).</summary>
+    public IReadOnlyList<FleetCiRunner> CiRunners { get; init; } = [];
+
+    /// <summary>
+    /// Why this daemon cannot poll the surface (<see cref="Reach"/> is <c>none</c>): the entry is still
+    /// shown, marked unreachable with this reason, never dropped.
+    /// </summary>
+    public string? Unreachable { get; init; }
+}
+
+/// <summary>A <c>ci-runner { dir; cores; mem }</c> booking: what one job of that runner books in tman.</summary>
+internal sealed record FleetCiRunner(string? Dir, double? Cores, long? MemMb);
 
 /// <summary>
 /// Reads the inventory. The file is a small KDL subset: one <c>machine "name" { key value; … }</c>
@@ -110,8 +132,7 @@ internal static class FleetInventory
                     // (a Windows box's name is its WSL surface's label too).
                     : isMe is null ? string.Equals(name, localName, StringComparison.OrdinalIgnoreCase)
                       : ssh is not null && wsl is null && isMe(ssh));
-            var reach = wsl is not null ? "wsl" : local ? "local" : ssh is not null ? "ssh" : null;
-            if (reach is null) continue; // no way to reach it: nothing to poll
+            var reach = wsl is not null ? "wsl" : local ? "local" : ssh is not null ? "ssh" : "none";
             var kind = Str("kind");
             var os = Lower(Str("os")) switch
             {
@@ -133,7 +154,22 @@ internal static class FleetInventory
             var role = Str("role") is { } r && Roles.Contains(r) ? r : reach == "local" ? "local" : reach == "wsl" ? "wsl" : "ssh";
             list.Add(new FleetMachineSpec(name, reach, ssh, wsl, role, Str("fit"), kind, host, os, surface,
                 ReserveOf(node.Child("user-reserve")),
-                node.Value("agent-slots") is double slots and >= 1 and <= 256 && slots == Math.Floor(slots) ? (int)slots : null));
+                node.Value("agent-slots") is double slots and >= 1 and <= 256 && slots == Math.Floor(slots) ? (int)slots : null)
+            {
+                HostCores = node.Value("host-cores") is double hc and > 0 and <= 4096 ? hc : null,
+                HostMemMb = MemOf(node.Value("host-mem")),
+                Share = node.Value("share") switch
+                {
+                    string sh when TryPercent(sh, out var pct) => pct / 100,
+                    double d when d is > 0 and <= 1 => d,
+                    _ => null,
+                },
+                CiRunners = node.Children.Where(c => c.Name == "ci-runner").Take(16)
+                    .Select(c => new FleetCiRunner(c.Value("dir") as string,
+                        c.Value("cores") is double cc and >= 0 ? cc : null, MemOf(c.Value("mem"))))
+                    .ToList(),
+                Unreachable = reach == "none" ? "the inventory gives no ssh or wsl target for it" : null,
+            });
         }
         // Two entries claiming to be this host: the one named for it wins, else the first.
         var locals = list.Where(m => m.Reach == "local").ToList();
@@ -146,7 +182,9 @@ internal static class FleetInventory
             var pool = sameOs.Count > 0 ? sameOs : locals;
             var keep = pool.FirstOrDefault(m => string.Equals(m.Name, localName, StringComparison.OrdinalIgnoreCase)) ?? pool[0];
             list = list.Select(m => m.Reach == "local" && !ReferenceEquals(m, keep)
-                ? m with { Reach = m.Ssh is not null ? "ssh" : "none" } : m).Where(m => m.Reach != "none").ToList();
+                ? m.Ssh is not null ? m with { Reach = "ssh" }
+                    : m with { Reach = "none", Unreachable = $"it is marked local, as {keep.Name} is, and has no ssh target" }
+                : m).ToList();
         }
         return (list, null);
     }
@@ -195,6 +233,13 @@ internal static class FleetInventory
         }
         return cores is null && memMb is null && coresPct is null && memPct is null ? null : new FleetReserve(cores, memMb, coresPct, memPct);
     }
+
+    private static long? MemOf(object? v) => v switch
+    {
+        double d when d >= 0 => (long)d,
+        string s => ParseMemMb(s),
+        _ => null,
+    };
 
     private static bool TryPercent(string s, out double pct)
     {

@@ -61,8 +61,12 @@ public sealed class FleetAllocationPartsTests
             + "  user-reserve { cores 2; mem \"6g\" }\r\n}\r\nmachine \"bad\" { ssh \"-oProxyCommand=x\" }\r\n";
         var (machines, problem) = FleetInventory.Parse(text, "elsewhere", "linux", isMe: _ => false);
         Assert.Null(problem);
-        var box = Assert.Single(machines);
-        Assert.Equal("box", box.Name);
+        Assert.Equal(2, machines.Count);
+        var box = machines.Single(m => m.Name == "box");
+        // An ssh target ssh would read as an option is refused — and the entry is still shown, unreachable, saying why.
+        var bad = machines.Single(m => m.Name == "bad");
+        Assert.Equal(("none", (string?)null), (bad.Reach, bad.Ssh));
+        Assert.NotNull(bad.Unreachable);
         Assert.Equal((double?)2, box.UserReserve!.Cores);
         Assert.Equal((long?)(6 * 1024), box.UserReserve.MemMb);
     }
