@@ -84,8 +84,8 @@
     </ul>
 
     <p class="note">
-      <strong>Drain, then replace</strong>: new terminals wait for the update while running ones continue — with no
-      deadline — until no terminal is working or waiting for you. Then the server is replaced and work continues on the
+      <strong>Drain, then replace</strong>: new terminals wait for the update while running ones continue
+      — with no deadline — until no terminal is working or waiting for you. Then the server is replaced and work continues on the
       new one: the terminals that waited start there. The Inbox and the host show each phase (Drain, Replace, Continue),
       and you can cancel it there.
       {#if legacy}

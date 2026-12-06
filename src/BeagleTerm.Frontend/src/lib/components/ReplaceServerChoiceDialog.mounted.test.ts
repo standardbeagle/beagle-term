@@ -66,7 +66,7 @@ describe('ReplaceServerChoiceDialog', () => {
     expect(lines).toContain('bash in ~ — idle');
   });
 
-  it('offers Replace when idle (focused, the default), Replace now — stops N terminals, and Keep older server', () => {
+  it('offers Drain, then replace (focused, the default), Replace now — stops N terminals, and Keep older server', () => {
     const { el, onChoose } = render([hub]);
     const idle = el.querySelector<HTMLButtonElement>('[data-testid="replace-choice-idle"]')!;
     const now = el.querySelector<HTMLButtonElement>('[data-testid="replace-choice-now"]')!;
@@ -75,6 +75,7 @@ describe('ReplaceServerChoiceDialog', () => {
     expect(now.textContent!.trim()).toBe('Replace now — stops 5 terminals');
     expect(keep.textContent!.trim()).toBe('Keep older server');
     expect(el.textContent).toContain('with no deadline');
+    expect(el.textContent).toContain('new terminals wait for the update while running ones continue');
     idle.click();
     now.click();
     keep.click();
