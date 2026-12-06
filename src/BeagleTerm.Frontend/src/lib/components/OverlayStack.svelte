@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { editRounds } from '$lib/stores/edit-rounds.svelte';
   import Terminal from '$lib/components/Terminal.svelte';
   // FileEditor (CodeMirror) is loaded the first time an editor opens, not at startup.
   import { loadFileEditor } from '$lib/components/lazy-components';
@@ -647,6 +648,7 @@
         identity={overlay.editorIdentity}
         jump={overlay.editorJump}
         onClose={() => overlayManager.closeEditor(overlay)}
+        onSave={() => editRounds.saved(desktopId ?? null, overlay.editingFilePath ?? '')}
         onBufferChange={(content, dirty) => overlayManager.updateEditorBuffer(overlay, content, dirty)}
         onIdentity={(identity) => overlayManager.updateEditorIdentity(overlay, identity)}
         controller={(c) => overlayManager.registerEditorController(overlay, c)}

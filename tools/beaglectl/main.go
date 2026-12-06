@@ -16,6 +16,10 @@ func main() {
 	if isTmuxName(os.Args[0]) {
 		os.Exit(tmuxMain(os.Args[1:]))
 	}
+	// Started as `program-ask` (the packages' copy): the Program Question Protocol's standard helper.
+	if isProgramAskName(os.Args[0]) {
+		os.Exit(programAskMain(os.Args[1:], os.Getenv, os.Stdin, os.ReadFile, os.Stdout, os.Stderr))
+	}
 	// Started by ssh / sudo / git as their askpass under `secret run --askpass`: answer the prompt.
 	if askpassMode(os.Args, os.Getenv) {
 		os.Exit(cmdAskpass(os.Args[1:]))
@@ -103,6 +107,8 @@ func init() {
 		{name: "web", run: cmdWeb},
 		{name: "surface", run: cmdSurface},
 		{name: "notice", run: cmdNotice},
+		{name: "ask", run: cmdAsk},
+		{name: "edit", run: cmdEdit},
 		{name: "project", run: cmdProject},
 		{name: "docs", run: cmdDocs},
 		{name: "top", run: cmdTop},
@@ -254,6 +260,12 @@ Usage:
   beaglectl notice post|list|withdraw|wait   Post status updates, answers and "your action needed" to this
                                 project's notice queue in the window, so they are not lost in scrollback
                                 (beaglectl notice --help)
+  beaglectl ask --title <q> [--option id=label[:detail]]... [--recommend id] [--multi|--text|--confirm]
+                                Ask the user and print their answer, through the open Program Question
+                                Protocol (any terminal that implements it); same as program-ask (--help)
+  beaglectl edit [--wait] <file>   Have the user edit a file in the window and wait until they close it: an
+                                $EDITOR for git, crontab and agents (EDITOR="beaglectl edit --wait");
+                                falls back to $PROGRAM_EDIT_EDITOR or vi (beaglectl edit --help)
   beaglectl project config [--repo <dir>] [--ask-again] [--json]   The repository's BeagleTerm config
                                 (.beagleterm/*.kdl) as this host's daemon reads it: files, trust, errors,
                                 recognizers (beaglectl project --help)
@@ -287,6 +299,7 @@ Environment:
   BEAGLE_DAEMON_SOCKET   Session-server socket for "beaglectl op" (auto-discovered)
   BEAGLE_DAEMON_KEY      Its key, when the daemon wants one
   BEAGLETERM_INSTANCE    Which instance's daemon to find (default: the installed app's)
+  PROGRAM_QUESTION_SOCKET, PROGRAM_QUESTION_TOKEN   The Program Question / Edit endpoint (ask, edit)
 `, version)
 }
 

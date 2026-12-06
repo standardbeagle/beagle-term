@@ -81,6 +81,15 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     /// </summary>
     internal const string ReservedPrefix = "beagleterm.";
 
+    /// <summary>A Program Question / Edit round's post changed (answered, dismissed, resolved, updated): its waiters hear it.</summary>
+    internal Action<Post>? RoundChanged { get; set; }
+
+    /// <summary>
+    /// Records the window's answer to a round (<see cref="ProgramQuestion.ProgramQuestionService"/> validates it):
+    /// (the post, the request) → the recorded post, or the refusal's (message, reason).
+    /// </summary>
+    internal Func<Post, JsonRpcRequest, (Post? Recorded, string? Error, string? Reason)>? AnswerRound { get; set; }
+
     /// <summary>A live terminal's display name, agent and launch directory, by process id.</summary>
     internal Func<string, (string? Name, string? Agent, string? LaunchCwd)?> DescribeProcess { get; set; } = _ => null;
 
@@ -93,6 +102,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         _projects = projects;
         Store.Changed = p =>
         {
+            if (p.Round is not null) RoundChanged?.Invoke(p);
             Broadcast(_subscribers, "post.changed", new { post = Store.Wire(p, withHtml: false, withData: p.InQueue) });
             if (p.Surface is not null) return;
             if (p.InQueue) Broadcast(_noticeSubscribers, "notice.changed", new { notice = Store.Wire(p, withHtml: false) });

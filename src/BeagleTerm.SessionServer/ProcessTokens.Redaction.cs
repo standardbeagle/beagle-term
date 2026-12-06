@@ -116,7 +116,7 @@ internal static partial class ProcessTokens
     // revoke that preceded it, whatever order two threads arrive in.
     private static void Rebuild()
     {
-        lock (s_matcherGate) Volatile.Write(ref s_matcher, new Matcher(s_processByToken.Keys));
+        lock (s_matcherGate) Volatile.Write(ref s_matcher, new Matcher(s_processByToken.Keys.Concat(s_processByQuestionToken.Keys)));
     }
 
     // ---- strings: a runspace's output, a screen's rows -------------------------------------------------

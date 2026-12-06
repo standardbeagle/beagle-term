@@ -27,14 +27,16 @@
     markdown: string;
     maxDiagrams?: number;
     maxDiagramChars?: number;
+    /** False: never fetch an image (a Program Question body); inline data: images still show. */
+    remoteImages?: boolean;
     class?: string;
     testid?: string;
   }
 
-  let { markdown, maxDiagrams, maxDiagramChars, class: className = '', testid }: Props = $props();
+  let { markdown, maxDiagrams, maxDiagramChars, remoteImages = true, class: className = '', testid }: Props = $props();
 
   let el = $state<HTMLElement | null>(null);
-  const html = $derived(markdown && markdownRenderer.renderRich ? markdownRenderer.renderRich(markdown, { maxBlocks: maxDiagrams, maxSourceChars: maxDiagramChars }) : null);
+  const html = $derived(markdown && markdownRenderer.renderRich ? markdownRenderer.renderRich(markdown, { maxBlocks: maxDiagrams, maxSourceChars: maxDiagramChars, remoteImages }) : null);
 
   $effect(() => {
     if (markdown) void markdownRenderer.ensure();

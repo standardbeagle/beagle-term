@@ -396,6 +396,19 @@ plain collection, serial with itself only; the latency-bound runspace tests live
 then cannot reach it — every test fails at `waitForSession` as if the app were dead. The
 `frontend` alias passes `--host 127.0.0.1`.
 
+**The open Program Question / Edit protocols are a second endpoint, not the daemon's RPC.**
+`docs/protocols/program-question.md` and `program-edit.md` are terminal-neutral specs; BeagleTerm implements them in
+`SessionServer/ProgramQuestion/`. Each production daemon listens on `pq-<its socket name>` beside its own socket
+(a per-user named pipe on Windows; `ProgramQuestionListener`), and every `process.*` terminal gets
+`PROGRAM_QUESTION_SOCKET`, its own `PROGRAM_QUESTION_TOKEN` (`ProcessTokens.IssueQuestion` — a different secret from
+`BEAGLE_PROCESS_TOKEN`, same redaction, revoked with the process) and `PROGRAM_QUESTION_ASK` (the `program-ask` copy of
+beaglectl). A round IS a post (`PostRound` on `Post.Round`): filed, marked and dismissed by the post store, answered by
+the window through `post:answer` (`answers` / `edit`), its protocol state read off the post by `RoundState.Of` — the
+one mapping. `ProgramQuestionService` owns only the protocol: token, strict wire (`QuestionRound`), round ids,
+key-replace per owner, binding (connection / process with start time), expiry, waits and limits. There is no answer
+method on the wire, and the recommendation is never preselected. Clients: `program-ask` / `beaglectl ask`,
+`beaglectl notice post` for a plain question, and `beaglectl edit --wait` (an `$EDITOR`).
+
 **Agent skills have one source: `tools/beaglectl/agent-plugin/`** — a Claude Code marketplace
 holding the `beagleterm` plugin (skills + `beaglectl mcp`). `beaglectl` embeds it (`skill`, `plugin
 install`, `agents setup` for claude/codex/opencode/gemini/copilot), the repo-root

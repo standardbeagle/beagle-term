@@ -101,6 +101,18 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             args["values"] = values.Clone();
         }
         if (p.TryGetProperty("partial", out var partial) && partial.ValueKind == JsonValueKind.True) args["partial"] = true;
+        // A Program Question round's answers ({questionId: {choices, text}}) and an edit round's outcome: bounded here,
+        // judged by the daemon (ProgramQuestionService), which validates them against the round whole.
+        if (p.TryGetProperty("answers", out var answers) && answers.ValueKind == JsonValueKind.Object)
+        {
+            if (answers.GetRawText().Length > MaxValuesChars) return null;
+            args["answers"] = answers.Clone();
+        }
+        if (p.TryGetProperty("edit", out var edit) && edit.ValueKind == JsonValueKind.Object)
+        {
+            if (Str(edit, "outcome", 16) is not { } outcome) return null;
+            args["edit"] = new Dictionary<string, object?> { ["outcome"] = outcome };
+        }
         if (p.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
         {
             var text = t.GetString()!;

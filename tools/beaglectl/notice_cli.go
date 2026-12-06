@@ -415,7 +415,7 @@ func cmdNotice(args []string) {
 		fatal(err.Error())
 	}
 	defer c.Close()
-	env := noticeEnv{stdin: readStdin, readFile: os.ReadFile, getwd: os.Getwd, now: time.Now}
+	env := noticeEnv{stdin: readStdin, readFile: os.ReadFile, getwd: os.Getwd, now: time.Now, getenv: os.Getenv}
 	os.Exit(runNotice(c, args[0], rest, asJSON, env, os.Stdout, os.Stderr))
 }
 
@@ -425,6 +425,8 @@ type noticeEnv struct {
 	readFile func(string) ([]byte, error)
 	getwd    func() (string, error)
 	now      func() time.Time
+	// getenv finds the Program Question endpoint; nil (tests of the daemon path) never uses it.
+	getenv func(string) string
 }
 
 func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, out, errOut io.Writer) int {
@@ -514,6 +516,15 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		params, err := p.params(cwd)
 		if err != nil {
 			return fail("notice post: %v", err)
+		}
+		// A plain question goes through the open Program Question Protocol where the terminal offers it, so the
+		// same command asks in any terminal that implements it; project, severity, category, summary, actions and
+		// HTML are BeagleTerm's own and keep the daemon's notice.post.
+		if env.getenv != nil && p.questionOnly() {
+			if id, code, handled := askNoticeQuestion(p, env.getenv, out, errOut, asJSON); handled {
+				_ = id
+				return code
+			}
 		}
 		raw, code := call("notice.post", params)
 		if code != 0 {
@@ -620,6 +631,9 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 			if d, err = parseNoticeTimeout(timeout); err != nil {
 				return fail("%v", err)
 			}
+		}
+		if env.getenv != nil && strings.HasPrefix(rest[0], "q_") {
+			return waitNoticeQuestion(rest[0], d, env.getenv, out, errOut, asJSON)
 		}
 		raw, code := call("notice.waitAction", map[string]any{"id": rest[0], "timeoutMs": d.Milliseconds()})
 		if code != 0 {

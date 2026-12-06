@@ -52,6 +52,9 @@
     <Exec Condition="'$(_GoProbeExit)' == '0'" Command="go build -trimpath -o &quot;$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(OutDir)', 'tmux-shim', 'tmux.exe'))&quot; ."
           WorkingDirectory="$(MSBuildThisFileDirectory)..\..\tools\beaglectl"
           EnvironmentVariables="GOOS=windows;GOARCH=amd64;CGO_ENABLED=0" ContinueOnError="WarnAndContinue" />
+    <!-- The same binary as program-ask, the Program Question Protocol's helper (PROGRAM_QUESTION_ASK). -->
+    <Copy Condition="Exists('$(OutDir)tmux-shim\tmux.exe')" SourceFiles="$(OutDir)tmux-shim\tmux.exe"
+          DestinationFiles="$(OutDir)program-ask.exe" ContinueOnError="WarnAndContinue" />
   </Target>
 
 </Project>

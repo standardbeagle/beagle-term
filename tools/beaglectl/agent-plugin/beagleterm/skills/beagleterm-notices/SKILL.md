@@ -106,7 +106,27 @@ hear the press.
 
 ## Ask the user a question
 
-Give options and the user picks one in the window, in place (your recommendation is preselected);
+The simplest way, and the one that works in any terminal that implements the open Program Question
+Protocol (docs/protocols/program-question.md), is `beaglectl ask` (the same program ships as
+`program-ask`, named in `$PROGRAM_QUESTION_ASK`). It asks, waits, and prints the answer: the chosen
+option ids one per line, then an empty line and the user's own words. Exit 0 answered, 1 dismissed,
+2 expired (with `--default`, the default is printed), 3 withdrawn or gone, 4 `--timeout` ran out,
+69 the protocol is not here (ask on the terminal instead).
+
+    env=$(beaglectl ask --app deploy --title "Deploy v2.4.1 to which environment?" \
+          --option staging=Staging --option prod=Production:live traffic --recommend staging)
+    beaglectl ask --title "Release notes?" --text           # prints only their words
+    beaglectl ask --title "Proceed?" --confirm --expires 600 --default no   # prints yes or no
+
+Nothing is preselected: the user always makes the choice, and `--default` is only shown ("if you do
+not answer within 10 minutes, deploy will use: No") and printed back to you on expiry. For several
+questions in one round, pipe the round's JSON to `beaglectl ask --json`.
+
+`beaglectl notice post` with a question below does the same through the protocol when it uses no
+BeagleTerm-only flags (project, severity, category, summary, actions); its id is then the round's
+`q_…`, and `beaglectl notice wait` waits on it.
+
+Give options and the user picks one in the window, in place;
 `--multiple` lets them pick several, `--free-text` adds a box for their own words, and `--ask`
 alone asks for their own words only. In the CLI an option is `--option id=label[:detail]`. A
 question is kind `action`: it raises attention until it is answered.

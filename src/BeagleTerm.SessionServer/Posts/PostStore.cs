@@ -349,6 +349,25 @@ internal sealed class PostStore
         return (stored, replaced);
     }
 
+    /// <summary>
+    /// Changes one post in place (a Program Question round updated by its key, its binding's start time): the change
+    /// returns the new post, or null to leave it. Persisted and announced like any other change.
+    /// </summary>
+    public Post? Update(string id, Func<Post, Post?> change)
+    {
+        Post updated;
+        lock (_lock)
+        {
+            var at = _posts.FindIndex(n => n.Id == id);
+            if (at < 0 || change(_posts[at]) is not { } next) return null;
+            updated = next with { Id = _posts[at].Id, UpdatedAt = Now };
+            _posts[at] = updated;
+        }
+        Persist(updated);
+        Changed?.Invoke(updated);
+        return updated;
+    }
+
     internal static string NewId() => "n-" + Guid.NewGuid().ToString("N")[..16];
 
     private List<Post> EvictLocked(Post adding)
@@ -770,6 +789,8 @@ internal sealed class PostStore
         dismissedAt = n.DismissedAt,
         thread = n.AnswerThread,
         question = n.Ask is { } q ? PostAsks.QuestionWire(q) : null,
+        // A Program Question / Edit round (docs/protocols): its questions or file, claimed app, expiry, state.
+        round = n.Round is not null ? ProgramQuestion.RoundState.WindowWire(n) : null,
         // Where the poster hears the answer (surface.waitEvent's surfaceId), for a post that asks.
         answerSurfaceId = n.Asks ? n.AnswerThread : null,
         answer = n.Answer is { } a ? PostAsks.AnswerWire(n, a) : null,

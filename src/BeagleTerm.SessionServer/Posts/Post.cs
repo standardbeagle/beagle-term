@@ -92,7 +92,8 @@ internal sealed record Post(
     string State = Post.Open,
     string? Cwd = null,
     RepoIdentity? Repo = null,
-    DateTime? DismissedAt = null)
+    DateTime? DismissedAt = null,
+    ProgramQuestion.PostRound? Round = null)
 {
     internal const string Open = "open";
     internal const string Answered = "answered";
@@ -101,7 +102,7 @@ internal sealed record Post(
 
     /// <summary>Whether it asks the user something they answer in it: a question, or a surface that asks.</summary>
     [JsonIgnore]
-    public bool Asks => Ask is not null || Surface is not null;
+    public bool Asks => Ask is not null || Surface is not null || Round is not null;
 
     /// <summary>The surface id the poster hears its answer under (<c>surface.waitEvent</c>).</summary>
     /// <summary>Whether it is in the queue: not dismissed or withdrawn out of it.</summary>
@@ -117,6 +118,9 @@ internal sealed record Post(
         + Encoding.UTF8.GetByteCount(Title ?? "") + Encoding.UTF8.GetByteCount(Summary ?? "")
         + (Ask?.Options.Sum(o => Encoding.UTF8.GetByteCount(o.Label) + Encoding.UTF8.GetByteCount(o.Detail ?? "") + 64) ?? 0)
         + (Surface is { } s ? Encoding.UTF8.GetByteCount(s.Data.GetRawText()) + Encoding.UTF8.GetByteCount(s.Actions.GetRawText()) : 0)
+        + (Round?.Questions?.Sum(q => Encoding.UTF8.GetByteCount(q.Prompt ?? "") + 128
+            + q.Options.Sum(o => Encoding.UTF8.GetByteCount(o.Label) + Encoding.UTF8.GetByteCount(o.Detail ?? "") + 64)) ?? 0)
+        + Encoding.UTF8.GetByteCount(Round?.Path ?? "")
         + Encoding.UTF8.GetByteCount(Answer?.Text ?? "")
         + (Answer?.Values is { } v ? Encoding.UTF8.GetByteCount(v.GetRawText()) : 0) + 256;
 }

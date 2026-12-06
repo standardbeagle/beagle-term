@@ -377,10 +377,15 @@ export interface RichBlockLimits {
   maxBlocks?: number;
   /** Characters in one block's source. Default and ceiling NOTICE_MAX_RICH_SOURCE per kind. */
   maxSourceChars?: number;
+  /**
+   * False: only inline data: images load, never an https: one. A Program Question body must not fetch anything
+   * (fetching tells a server when the user looked); other posts keep loading https: images.
+   */
+  remoteImages?: boolean;
 }
 
 let noticeRichBlocks = 0;
-let noticeLimits: Required<RichBlockLimits> | null = null;
+let noticeLimits: Required<Omit<RichBlockLimits, 'remoteImages'>> | null = null;
 
 function noticeCodeBlock(text: string, lang: string | undefined, note: string | null = null): string {
   const encoded = btoa(unescape(encodeURIComponent(text)));
@@ -441,6 +446,12 @@ export function noticeImageSource(src: string): string | null {
   }
 }
 
+/** A notice image source that never fetches: an inline data: image only. */
+export function inlineImageSource(src: string): string | null {
+  const value = src.trim();
+  return NOTICE_DATA_IMAGE.test(value) ? value : null;
+}
+
 /** Render a notice body to sanitized HTML; escaped source when it cannot be proven clean. */
 export function renderNoticeMarkdown(content: string, limits: RichBlockLimits = {}): string {
   noticeRichBlocks = 0;
@@ -456,7 +467,7 @@ export function renderNoticeMarkdown(content: string, limits: RichBlockLimits = 
   }
   const clean = sanitizeDocument(html);
   if (clean === null) return `<pre class="markdown-refused">${escapeHtml(content)}</pre>`;
-  return resolveImages(clean, noticeImageSource).html;
+  return resolveImages(clean, limits.remoteImages === false ? inlineImageSource : noticeImageSource).html;
 }
 
 // --- Diagram SVG (a drawn ```mermaid block) ---

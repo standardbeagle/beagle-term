@@ -217,6 +217,11 @@ for rid in "${RIDS[@]}"; do
         win-*) cp -f "$outdir/beaglectl.exe" "$outdir/tmux-shim/tmux.exe" ;;
         *)     cp -f "$outdir/beaglectl" "$outdir/tmux-shim/tmux" ;;
     esac
+    # ...and program-ask, the Program Question Protocol's helper (PROGRAM_QUESTION_ASK): the same binary again.
+    case "$rid" in
+        win-*) cp -f "$outdir/beaglectl.exe" "$outdir/program-ask.exe" ;;
+        *)     cp -f "$outdir/beaglectl" "$outdir/program-ask" ;;
+    esac
     copy_agent_plugin "$outdir"
     copy_notice "$outdir"
 done
@@ -307,6 +312,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
     for shim_dir in "$server_outdir" "$server_fd_outdir"; do
         mkdir -p "$shim_dir/tmux-shim"
         cp -f "$server_outdir/beaglectl" "$shim_dir/tmux-shim/tmux"
+        cp -f "$server_outdir/beaglectl" "$shim_dir/program-ask"
         copy_agent_plugin "$shim_dir"
         copy_notice "$shim_dir"
     done

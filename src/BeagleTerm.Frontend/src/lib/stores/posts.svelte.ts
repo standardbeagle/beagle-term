@@ -25,6 +25,7 @@ import { sessionManagerStore } from './session-manager.svelte';
 import { desktopStore } from './desktop.svelte';
 import { attentionStore } from './attention.svelte';
 import { windowKeyOf } from '$lib/utils/rail-projects';
+import { parseRound, type PostRound } from '$lib/utils/post-round';
 
 export type NoticeKind = 'update' | 'answer' | 'action';
 export type NoticeSeverity = 'info' | 'warning' | 'error';
@@ -124,6 +125,8 @@ export interface Post {
   cwd: string | null;
   /** The repository its terminal was in when it asked (a surface's question), as the daemon resolved it. */
   repo: Record<string, unknown> | null;
+  /** A Program Question / Edit round (the open protocols): its questions or file, claimed app, expiry, state. */
+  round: PostRound | null;
 }
 
 /** A notice is a post: the name the queue's views have always used. */
@@ -246,7 +249,8 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     replyable: r.replyable === true,
     answerable: r.answerable === true,
     cwd: str(r.cwd),
-    repo: objOf(r.repo)
+    repo: objOf(r.repo),
+    round: parseRound(r.round)
   };
 }
 
@@ -256,13 +260,17 @@ export interface PostAnswerInput {
   text?: string;
   actionId?: string;
   values?: Record<string, unknown>;
+  /** A Program Question round's answers: `{questionId: {choices, text}}`. */
+  answers?: Record<string, { choices: string[]; text: string | null }>;
+  /** An edit round's (or offer's) outcome, reported when the editor closes. */
+  edit?: { outcome: 'saved' | 'cancelled' | 'conflict' | 'opened' };
 }
 
 /** Whether a post is in the queue (not dismissed or withdrawn): what the queue's views show. */
 export const inQueue = (p: Post): boolean => p.dismissedAt === null;
 
 /** Whether a post asks the user something: a question, a reply box, or a surface waiting on an answer. */
-export const asks = (p: Post): boolean => p.question !== null || p.surface !== null || p.replyable;
+export const asks = (p: Post): boolean => p.question !== null || p.surface !== null || p.round !== null || p.replyable;
 
 /** The wire's word for a failure the daemon did not understand: a host from before posts. */
 const isUnsupported = (e: { message: string; payload?: unknown }): boolean =>
@@ -526,7 +534,9 @@ export function createPostsStore() {
         ...(input.choices?.length ? { choices: input.choices } : {}),
         ...(input.text?.trim() ? { text: input.text.trim() } : {}),
         ...(input.actionId ? { actionId: input.actionId } : {}),
-        ...(input.values ? { values: input.values } : {})
+        ...(input.values ? { values: input.values } : {}),
+        ...(input.answers ? { answers: input.answers } : {}),
+        ...(input.edit ? { edit: input.edit } : {})
       });
       if (!outcome.ok) return outcome.error.message;
       const answered = parsePost(outcome.value.post ?? outcome.value.notice, n.hostKey, n.sessionManagerId);
