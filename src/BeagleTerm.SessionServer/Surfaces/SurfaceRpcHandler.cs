@@ -81,11 +81,18 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     internal IDisposable RegisterDaemonQuestions(string idPrefix, Func<string, string, string?, bool> answer)
     {
         ArgumentException.ThrowIfNullOrEmpty(idPrefix);
+        // The web host refuses a phone's surface.action on any id in this namespace (an approve-scope act,
+        // src/BeagleTerm.Web/DeviceGate.cs): a question outside it would be answerable from a phone.
+        if (!idPrefix.StartsWith(DaemonQuestionNamespace, StringComparison.Ordinal))
+            throw new ArgumentException($"A daemon question's id prefix must start with '{DaemonQuestionNamespace}'", nameof(idPrefix));
         ArgumentNullException.ThrowIfNull(answer);
         var entry = new DaemonQuestions(idPrefix, answer);
         lock (_daemonQuestionsLock) _daemonQuestions = [.. _daemonQuestions, entry];
         return new Unregister(() => { lock (_daemonQuestionsLock) _daemonQuestions = [.. _daemonQuestions.Where(q => q != entry)]; });
     }
+
+    /// <summary>Every session-server question's surface id starts with this (consent's included).</summary>
+    public const string DaemonQuestionNamespace = "beagle-";
 
     private sealed record DaemonQuestions(string Prefix, Func<string, string, string?, bool> Answer);
 

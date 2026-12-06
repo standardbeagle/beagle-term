@@ -123,6 +123,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:resolve-path", HandleResolvePathAsync);
         register("process:settle-outcome", HandleSettleOutcomeAsync);
         register("process:look", HandleLookAsync);
+        register("process:listActivity", HandleListActivityAsync);
         register("process:press-badge", HandlePressBadgeAsync);
     }
 
@@ -1045,6 +1046,50 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         }
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["viewer"] = viewer, ["seq"] = seq });
     }
+
+    /// <summary>
+    /// <c>process:listActivity {needsInput?}</c> → <c>process.listActivity</c>: every live terminal on the host and
+    /// its activity — what a client that just connected needs before the next <c>process:activity</c> push (the
+    /// web host's phones, docs/design/web-client/W3-contract.md §3.4). Routed like every read (the named session
+    /// manager's host, else the local daemon). Only display fields are relayed: no pid, no command line.
+    /// </summary>
+    private async Task HandleListActivityAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:listActivity", ids);
+        var args = new Dictionary<string, object?>();
+        if (payload.TryGetProperty("needsInput", out var n) && n.ValueKind == JsonValueKind.True) args["needsInput"] = true;
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.listActivity", args, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(reply.Refusal?.Message ?? "process.listActivity failed");
+            return;
+        }
+        var rows = new List<Dictionary<string, object?>>();
+        if (result.TryGetProperty("processes", out var list) && list.ValueKind == JsonValueKind.Array)
+            foreach (var row in list.EnumerateArray().Take(MaxActivityRows))
+            {
+                if (row.ValueKind != JsonValueKind.Object) continue;
+                var shown = new Dictionary<string, object?>(StringComparer.Ordinal);
+                foreach (var field in ActivityRowFields)
+                    if (row.TryGetProperty(field, out var v) && v.ValueKind != JsonValueKind.Null) shown[field] = v.Clone();
+                rows.Add(shown);
+            }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processes"] = rows,
+            ["daemonInstanceId"] = result.TryGetProperty("daemonInstanceId", out var d) ? d.Clone() : null,
+        });
+    }
+
+    private const int MaxActivityRows = 500;
+
+    /// <summary>What <c>process:listActivity</c> relays of a daemon row: the fields <c>process:activity</c> also carries.</summary>
+    private static readonly string[] ActivityRowFields =
+        ["processId", "sessionManagerId", "name", "state", "phase", "startedAt", "lastOutputAt", "background",
+         "tags", "readonly", "ended", "badges", "programStatus", "agent", "title", "status"];
 
     /// <summary>Longest badge key relayed; the daemon holds the real rule (<c>ProcessBadges</c>).</summary>
     private const int MaxBadgeKeyChars = 64;

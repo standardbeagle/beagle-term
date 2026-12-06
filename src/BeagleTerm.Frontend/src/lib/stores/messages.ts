@@ -76,6 +76,14 @@ function getWebSocketUrl(): string {
   return `${protocol}//${host}/ws`;
 }
 
+/**
+ * Asked before every WebSocket (re)connect (web host only, docs/design/web-client/W3-contract.md §3):
+ * `connect` opens the socket, `wait` tries again after the usual delay, `stop` leaves the link down until
+ * {@link MessageBridge.retryConnect} is called (the device is no longer paired). The mobile shell sets it to
+ * `ensureDeviceSession`, so a socket is opened only with a session cookie in place.
+ */
+export type ConnectGate = () => Promise<'connect' | 'wait' | 'stop'>;
+
 /** Status of the GUI↔backend transport link (dev WebSocket or Photino native bridge). */
 export type BridgeConnectionStatus = 'connecting' | 'connected' | 'disconnected';
 
@@ -118,6 +126,8 @@ class MessageBridge {
   private connectionStatus: BridgeConnectionStatus = 'connecting';
   private hasConnectedBefore = false;
   private connectionListeners = new Set<ConnectionListener>();
+  private connectGate: ConnectGate | null = null;
+  private gateRun = 0;
 
   // Cap the reconnect-gap queue so a long backend outage can't grow it without bound. Oldest
   // messages are dropped first (they're the most stale).
@@ -240,6 +250,59 @@ class MessageBridge {
     this.send('config:trace:subscribe', {});
   }
 
+  /**
+   * Installs the connect gate. A socket that is not yet open is dropped and the connect re-run through the
+   * gate, so a page that sets it right after import never keeps an ungated first attempt.
+   */
+  setConnectGate(gate: ConnectGate | null): void {
+    this.connectGate = gate;
+    if (typeof WebSocket === 'undefined' || (window as any).external?.sendMessage) return;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
+    void this.gatedConnect();
+  }
+
+  /** Runs the connect again after the gate said `stop` (e.g. once the device has paired). */
+  retryConnect(): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
+    void this.gatedConnect();
+  }
+
+  private async gatedConnect(): Promise<void> {
+    const run = ++this.gateRun;
+    if (this.connectGate) {
+      let verdict: 'connect' | 'wait' | 'stop';
+      try {
+        verdict = await this.connectGate();
+      } catch {
+        verdict = 'wait';
+      }
+      if (run !== this.gateRun) return; // a newer attempt owns the link
+      if (verdict === 'stop') {
+        this.dropSocket();
+        this.setConnectionStatus('disconnected');
+        return;
+      }
+      if (verdict === 'wait') {
+        this.setConnectionStatus('disconnected');
+        setTimeout(() => {
+          if (run === this.gateRun) void this.gatedConnect();
+        }, 2000);
+        return;
+      }
+    }
+    this.connectWebSocket();
+  }
+
+  private dropSocket(): void {
+    if (!this.ws) return;
+    this.ws.onopen = null;
+    this.ws.onmessage = null;
+    this.ws.onclose = null;
+    this.ws.onerror = null;
+    if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) this.ws.close();
+    this.ws = null;
+  }
+
   private connectWebSocket() {
     // Clean up any existing socket to prevent stale event handlers from firing
     // after we've created a new connection.
@@ -302,8 +365,9 @@ class MessageBridge {
       // pending RPCs and surface a disconnected indicator instead of hanging.
       this.setConnectionStatus('disconnected');
 
-      // Reconnect after a delay
-      setTimeout(() => this.connectWebSocket(), 2000);
+      // Reconnect after a delay (through the gate, when one is set: a session that ended — 4401 — or a
+      // device that was revoked — 4403 — is re-checked before another socket is opened).
+      setTimeout(() => (this.connectGate ? void this.gatedConnect() : this.connectWebSocket()), 2000);
     };
 
     ws.onerror = (error) => {

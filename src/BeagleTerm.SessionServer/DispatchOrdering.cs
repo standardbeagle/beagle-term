@@ -358,6 +358,8 @@ internal static class DispatchOrdering
         // secret.store on a host without a vault waits minutes for the user's answer in the window;
         // the window's take/answer must never queue behind it.
         Add(Unordered, "secret.store", "secret.takeStore", "secret.answerStore");
+        // webdevice.ask waits up to two minutes for the user; the answer must never queue behind it.
+        Add(Unordered, WebDeviceRpcHandler.Ask, WebDeviceRpcHandler.Pending, WebDeviceRpcHandler.Answer);
 
         // Git: writes per worktree, reads unordered (they own no state).
         Add(GitWrite,

@@ -1,0 +1,107 @@
+/**
+ * W3 pairing end to end (docs/design/web-client/W3-contract.md): the desktop window shows a pairing code, an
+ * iPhone-13 context opens it, the desktop's card shows the same fingerprint and is allowed, the phone signs in
+ * with its device key and opens the socket — and Revoke in Settings cuts that socket off with 4403.
+ *
+ * The web host is the optional add-on, so this spec starts it itself (the e2e instance's `beagle-web`, on
+ * loopback, sharing the backend's database and daemon) and skips, saying why, when the add-on or the built
+ * pair page is not there. Tailscale is not involved: with no tailnet the pairing URL is the loopback one.
+ */
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { devices, type Page } from '@playwright/test';
+import { test, expect } from '../fixtures/shared';
+
+const repo = path.resolve(__dirname, '../../..');
+const webDll = ['Debug', 'Release']
+  .map((c) => path.join(repo, 'src/BeagleTerm.Web/bin', c, 'net10.0/beagle-web.dll'))
+  .find((p) => existsSync(p));
+const wwwroot = path.join(repo, 'src/BeagleTerm/wwwroot');
+const port = 5390 + Math.floor(Math.random() * 400);
+const origin = `http://127.0.0.1:${port}`;
+
+let web: ChildProcess | null = null;
+
+test.describe.configure({ mode: 'serial' });
+
+test.beforeAll(async () => {
+  test.skip(!webDll, 'the web host add-on is not built (dotnet build src/BeagleTerm.Web)');
+  test.skip(!existsSync(path.join(wwwroot, 'pair.html')), 'the frontend is not built into src/BeagleTerm/wwwroot (pnpm build)');
+  web = spawn('dotnet', [webDll!, '--port', String(port), '--wwwroot', wwwroot], {
+    env: { ...process.env, BEAGLETERM_INSTANCE: process.env.BEAGLETERM_INSTANCE ?? 'e2e' },
+    stdio: 'ignore'
+  });
+  await expect
+    .poll(async () => (await fetch(`${origin}/pair`).catch(() => null))?.status ?? 0, { timeout: 30_000 })
+    .toBe(200);
+});
+
+test.afterAll(async () => {
+  web?.kill();
+  web = null;
+});
+
+async function openRemoteAccess(page: Page) {
+  await page.locator('.settings-btn').click();
+  await page.getByRole('button', { name: /Remote access/ }).click();
+  await expect(page.getByTestId('remote-status')).toContainText('Running', { timeout: 15_000 });
+}
+
+async function closeSettings(page: Page) {
+  await page.getByRole('button', { name: 'Close settings' }).click();
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0);
+}
+
+test('a phone pairs with a code, is allowed on the desktop, and a revoked phone is cut off', async ({ localPage: desktop, browser }) => {
+  test.setTimeout(120_000);
+  await openRemoteAccess(desktop);
+  await desktop.getByTestId('remote-pair-code').click();
+  const url = (await desktop.getByTestId('remote-pair-url').textContent())!.trim();
+  expect(url).toMatch(new RegExp(`^${origin}/pair#c=[0-9a-z]{26}$`));
+
+  const phoneContext = await browser.newContext({ ...devices['iPhone 13'] });
+  try {
+    const phone = await phoneContext.newPage();
+    await phone.goto(url);
+    // The code is read once and dropped from the address bar before anything else.
+    await expect.poll(() => phone.url()).toBe(`${origin}/pair`);
+    await expect(phone.locator('#pair-label')).toHaveValue('iPhone');
+    await phone.locator('#pair-go').click();
+
+    // Both screens show one fingerprint; the desktop's card is what lets the phone in.
+    const phoneFingerprint = phone.locator('#pair-fingerprint');
+    await expect(phoneFingerprint).toHaveText(/^[0-9A-Z]{4}-[0-9A-Z]{4}$/, { timeout: 15_000 });
+    const card = desktop.getByTestId('web-device-approval');
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await expect(desktop.getByTestId('web-device-fingerprint')).toHaveText((await phoneFingerprint.textContent())!);
+    await desktop.getByTestId('web-device-allow').click();
+    await expect(card).toHaveCount(0);
+
+    await expect.poll(() => phone.url(), { timeout: 15_000 }).toBe(`${origin}/m/`);
+    const session = await phone.evaluate(async () => (await fetch('/api/session')).json());
+    expect(session.scopes).toEqual(['observe', 'respond']);
+
+    // The cookie is HttpOnly: the page never sees it, the socket still carries it.
+    expect(await phone.evaluate(() => document.cookie)).toBe('');
+    await phone.evaluate(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const ws = new WebSocket(`ws://${location.host}/ws`);
+          (window as any).__closed = new Promise<number>((r) => ws.addEventListener('close', (e) => r(e.code)));
+          ws.addEventListener('open', () => resolve());
+          ws.addEventListener('error', () => reject(new Error('socket refused')));
+        })
+    );
+
+    const row = desktop.getByTestId('remote-device').filter({ hasText: 'iPhone' });
+    await expect(row).toBeVisible({ timeout: 15_000 });
+    await row.getByTestId('remote-revoke').click();
+    expect(await phone.evaluate(() => (window as any).__closed)).toBe(4403);
+    expect((await phone.evaluate(async () => (await fetch('/api/session')).status))).toBe(401);
+    await expect(row).toHaveCount(0);
+  } finally {
+    await phoneContext.close();
+    await closeSettings(desktop);
+  }
+});

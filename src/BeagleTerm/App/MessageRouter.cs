@@ -176,10 +176,35 @@ public sealed class MessageRouter : IDisposable
                 new LocalTransportConfig());
             _smHandler.WireIfNeeded(bridge);
             _processHandler.WireIfNeeded(bridge);
+            _webDevices?.WireIfNeeded(bridge);
+            if (_options.RemoteWindow) await AnnounceRemoteWindowAsync(bridge);
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[MessageRouter] Local bridge initialization failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// The web host's router (a remote window) makes itself a window on the local daemon as soon as its bridge is
+    /// up, and subscribes to what needs the user: the daemon then replays every terminal's current activity to it
+    /// (an audience member that has not heard a state yet is sent it on the next tick) and pushes surface, post and
+    /// project changes — before any phone has asked (docs/design/web-client/W3-contract.md §3.4-3.5). The replies
+    /// are not needed here; a phone's own <c>*:list</c> returns the same state to it.
+    /// </summary>
+    private async Task AnnounceRemoteWindowAsync(ISessionBridge bridge)
+    {
+        foreach (var method in new[] { "surface.list", "post.list", "project.list" })
+        {
+            try
+            {
+                await bridge.SendRequestAsync(method, _window.Into(new Dictionary<string, object?> { ["subscribe"] = true }))
+                    .WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                DiagnosticLog.Log($"[MessageRouter] {method} as the remote window failed: {ex.GetType().Name}");
+            }
         }
     }
 
@@ -353,6 +378,11 @@ public sealed class MessageRouter : IDisposable
                 new SessionStoreForwardPolicyStore(_services.SessionStore)),
 
             _terminalHandler,
+
+            // Settings → Remote access and the new-device approval card are the desktop window's: the web
+            // host's router (a remote window) never builds them, and its gate would refuse them anyway.
+            _options.RemoteWindow ? null : new RemoteAccessMessageHandler(_dispatcher.Sender, _services.SessionStore),
+            _webDevices = _options.RemoteWindow ? null : new WebDeviceMessageHandler(_dispatcher.Sender, VaultBridgeAsync) { Window = _window },
         ];
 
         foreach (var handler in domainHandlers)
@@ -479,6 +509,7 @@ public sealed class MessageRouter : IDisposable
         _aiChatHandler?.Dispose();
         _acpHandler?.Dispose();
         _portForwardHandler?.Dispose();
+        _webDevices?.Dispose();
         // Its watches poll session hosts on a timer; a reloaded page never unwatches.
         _processWatchHandler?.Dispose();
         // Subscribed to every bridge it reached (desktop.changed); the bridges outlive this router.
@@ -505,4 +536,5 @@ public sealed class MessageRouter : IDisposable
     private PortForwardMessageHandler _portForwardHandler = null!;
     private ProcessWatchHandler _processWatchHandler = null!;
     private WorkspaceMessageHandler _workspaceHandler = null!;
+    private WebDeviceMessageHandler? _webDevices;
 }

@@ -1,0 +1,110 @@
+using System.Net.WebSockets;
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.Store;
+
+namespace BeagleTerm.Web.Auth;
+
+/// <summary>
+/// The web host's device state, in one place: the device table (the record), pairing, sessions, the device
+/// sockets, and the one revocation path. Built by <see cref="WebHost.RunAsync"/> over the router's store and the
+/// local daemon, and by tests over a temp store and a fake approver.
+/// </summary>
+internal sealed class WebAuth : IDisposable
+{
+    /// <summary>How often <see cref="Sweep"/> runs.</summary>
+    public static readonly TimeSpan SweepEvery = TimeSpan.FromSeconds(30);
+
+    private readonly TimeProvider _time;
+
+    public WebAuth(SessionStore store, IDeviceApprover approver, TimeProvider? time = null, DeviceSocketHub? hub = null)
+    {
+        _time = time ?? TimeProvider.System;
+        Store = store;
+        Pairing = new Pairing(store, approver, _time);
+        Sessions = new DeviceSessions(store, _time);
+        Hub = hub ?? new DeviceSocketHub(_time);
+    }
+
+    public SessionStore Store { get; }
+    public Pairing Pairing { get; }
+    public DeviceSessions Sessions { get; }
+    public DeviceSocketHub Hub { get; }
+    public TimeProvider Time => _time;
+
+    /// <summary>
+    /// Revokes a device: the row is marked, its sessions and nonces are dropped, its sockets are closed with
+    /// 4403. True when the row was active. The desktop window reaches this through web.sock; when no web host
+    /// runs it writes the row itself, and a host started later never lets that device in.
+    /// </summary>
+    public (bool Revoked, int Cut) Revoke(string deviceId)
+    {
+        var revoked = Store.RevokeWebDevice(deviceId, _time.GetUtcNow().UtcDateTime);
+        Sessions.Forget(deviceId);
+        var cut = Hub.Cut(deviceId, DeviceSocketHub.ClosedRevoked, "revoked");
+        if (revoked) DiagnosticLog.Log($"[WebAuth] revoked {deviceId}");
+        return (revoked, cut);
+    }
+
+    /// <summary>
+    /// The periodic sweep: expired codes, nonces and sessions; devices idle past 90 days expired; revoked rows
+    /// past retention deleted; and every device with a session or a socket re-read from the table, so a
+    /// revocation written while web.sock was unreachable still cuts the device within one sweep.
+    /// </summary>
+    public void Sweep()
+    {
+        Pairing.Sweep();
+        Sessions.Sweep();
+        try
+        {
+            var (expired, deleted) = Store.PruneWebDevices(_time.GetUtcNow().UtcDateTime);
+            if (expired.Count > 0 || deleted > 0)
+                DiagnosticLog.Log($"[WebAuth] sweep: {expired.Count} device(s) expired, {deleted} old row(s) deleted");
+            var live = Sessions.DevicesWithSessions().Concat(Hub.Connected.Keys).Distinct(StringComparer.Ordinal);
+            foreach (var id in live)
+                if (Store.GetWebDevice(id) is not { IsActive: true })
+                {
+                    Sessions.Forget(id);
+                    Hub.Cut(id, DeviceSocketHub.ClosedRevoked, "revoked");
+                }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DiagnosticLog.Log($"[WebAuth] sweep failed: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>One web.sock request (<see cref="WebControlSocket"/>).</summary>
+    public Task<object> HandleControlAsync(JsonElement request)
+    {
+        var method = request.TryGetProperty("method", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
+        object reply = method switch
+        {
+            "code.create" => Pairing.CreateCode() is { } c
+                ? new { code = c.Code, expiresAt = c.ExpiresAt.ToString("o") }
+                : new { error = "too-many-codes" },
+            "devices.connected" => new { connected = Hub.Connected },
+            "device.revoke" when request.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
+                && DeviceSessions.IsDeviceId(id.GetString()) => Revoke(id.GetString()!) is var r
+                    ? new { revoked = r.Revoked, cut = r.Cut } : null!,
+            _ => new { error = "bad-request" },
+        };
+        return Task.FromResult(reply);
+    }
+
+    public void Dispose() => Hub.Dispose();
+}
+
+/// <summary>The local session server asks the user (<c>webdevice.ask</c>), as the remote window this host is.</summary>
+internal sealed class DaemonDeviceApprover(Func<CancellationToken, Task<BeagleTerm.Pty.Transport.ISessionBridge>> bridge) : IDeviceApprover
+{
+    public async Task<string> AskAsync(string label, string fingerprint, CancellationToken ct)
+    {
+        var b = await bridge(ct).ConfigureAwait(false);
+        var response = await b.SendRequestAsync("webdevice.ask",
+            WindowDeclaration.Remote.Into(new Dictionary<string, object?> { ["label"] = label, ["fingerprint"] = fingerprint }), ct)
+            .ConfigureAwait(false);
+        if (response.Error is not null || response.Result is not { ValueKind: JsonValueKind.Object } r) return "unavailable";
+        return r.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.String ? o.GetString() ?? "unavailable" : "unavailable";
+    }
+}

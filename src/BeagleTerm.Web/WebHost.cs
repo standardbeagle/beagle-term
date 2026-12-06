@@ -1,7 +1,11 @@
 using System.Net;
 using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
+using BeagleTerm.App.RemoteAccess;
+using BeagleTerm.PowerShell;
+using BeagleTerm.Pty.Transport;
 using BeagleTerm.Utilities;
+using BeagleTerm.Web.Auth;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -20,8 +24,8 @@ internal sealed record WebHostOptions(int Port, IReadOnlyList<string> AllowedHos
 
 /// <summary>
 /// <c>beagle-web</c> (<c>BeagleTerm --serve</c> and <c>beaglectl web start</c> launch it): the headless web host
-/// that will relay the user's paired phone or browser (docs/design/web-client/DESIGN.md). It is a second GUI
-/// backend on the instance, and nothing it does may take what belongs to the desktop window.
+/// that relays the user's paired phone or browser (docs/design/web-client/DESIGN.md, W3-contract.md). It is a
+/// second GUI backend on the instance, and nothing it does may take what belongs to the desktop window.
 ///
 /// <para>
 /// <b>An add-on, in its own executable.</b> BeagleTerm is a terminal first: this project alone carries the
@@ -29,28 +33,22 @@ internal sealed record WebHostOptions(int Port, IReadOnlyList<string> AllowedHos
 /// runtime, and a package without <c>beagle-web</c> is still a complete BeagleTerm
 /// (<c>WebAddonBoundaryTests</c>, <c>scripts/verify-package.ps1</c>).
 /// </para>
-///
 /// <para>
 /// <b>Kestrel, not HttpListener.</b> <c>tailscale serve</c> forwards the browser's
 /// <c>Host: box.tailnet.ts.net:8443</c> to 127.0.0.1, and the managed HttpListener matches its prefixes on the
-/// Host header: measured, it answered every such request 404 while serving <c>127.0.0.1</c>, and the only
-/// prefix that would accept the name (<c>+</c>/<c>*</c>) binds every interface. Kestrel binds the loopback
-/// address and leaves Host to us, so the allowlist is checked here (<see cref="WebRequestPolicy"/>).
+/// Host header. Kestrel binds the loopback address and leaves Host to <see cref="WebRequestPolicy"/>.
 /// </para>
 /// <para>
-/// <b>W2 serves the static frontend and nothing else.</b> Every WebSocket is refused (403): there is no device
-/// authentication until pairing lands, so no router exists yet. When one does it is built with
-/// <see cref="RouterOptions"/> — no control socket (binding or disposing one would take beaglectl's away from
-/// the window), a REMOTE window to every daemon, and <see cref="Gate"/> in front of every message type.
+/// <b>Who gets in.</b> Static files are public (they hold no data). <c>/api/*</c> pairs a device and signs it in
+/// (<see cref="WebApi"/>). <c>/ws</c> needs a device session cookie AND the exact Origin; each device's frames
+/// pass its scopes (<see cref="DeviceGate"/>) and then the router's gate (<see cref="RouterOptions"/>, the
+/// union), and nothing else reaches a handler.
 /// </para>
 /// </summary>
 internal sealed class WebHost : IAsyncDisposable
 {
-    /// <summary>
-    /// Every type is refused until the device scopes (observe / respond / approve / terminal) are wired: the
-    /// list grows per scope, never by flipping to allow-all.
-    /// </summary>
-    public static MessageGate Gate { get; } = MessageGate.Allow([]);
+    /// <summary>The router's gate: every type some device scope allows (<see cref="DeviceGate.RouterGate"/>).</summary>
+    public static MessageGate Gate => DeviceGate.RouterGate;
 
     /// <summary>How the web host's router is built (no control socket, remote window, <see cref="Gate"/>).</summary>
     public static MessageRouterOptions RouterOptions { get; } = new()
@@ -62,17 +60,24 @@ internal sealed class WebHost : IAsyncDisposable
 
     private readonly WebHostOptions _options;
     private readonly WebRequestPolicy _policy;
+    private readonly WebAuth _auth;
+    private readonly WebApi _api;
     private WebApplication? _app;
+    private ITimer? _sweep;
     private int _boundPort;
 
-    public WebHost(WebHostOptions options)
+    public WebHost(WebHostOptions options, WebAuth auth)
     {
         _options = options;
+        _auth = auth;
         _policy = new WebRequestPolicy(() => _boundPort, options.AllowedHosts);
+        _api = new WebApi(_policy, auth);
     }
 
     /// <summary>The port bound (the requested one, or the one the OS chose for port 0).</summary>
     public int Port => _boundPort;
+
+    public WebAuth Auth => _auth;
 
     public async Task StartAsync(CancellationToken ct = default)
     {
@@ -88,44 +93,129 @@ internal sealed class WebHost : IAsyncDisposable
         });
         var app = builder.Build();
         var wwwroot = Path.GetFullPath(_options.Wwwroot);
-        app.Run(context => HandleAsync(context, _policy, wwwroot));
+        app.UseWebSockets();
+        app.Run(context => HandleAsync(context, wwwroot));
         await app.StartAsync(ct).ConfigureAwait(false);
         _app = app;
 
         var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses ?? [];
         _boundPort = addresses.Select(a => Uri.TryCreate(a, UriKind.Absolute, out var u) ? u.Port : 0).FirstOrDefault(p => p > 0);
         if (_boundPort == 0) _boundPort = _options.Port;
+        _sweep = _auth.Time.CreateTimer(_ => _auth.Sweep(), null, WebAuth.SweepEvery, WebAuth.SweepEvery);
     }
 
-    /// <summary>One request: the policy first, then (only) a static file.</summary>
-    internal static async Task HandleAsync(HttpContext context, WebRequestPolicy policy, string wwwroot)
+    /// <summary>The page each short path names.</summary>
+    internal static string? PageFor(string path) => path switch
+    {
+        "/m" or "/m/" => "/mobile.html",
+        "/pair" or "/pair/" => "/pair.html",
+        _ => null,
+    };
+
+    /// <summary>One request: the Host first, then the API, the socket, or (only) a static file.</summary>
+    private async Task HandleAsync(HttpContext context, string wwwroot)
     {
         var request = context.Request;
         var response = context.Response;
         foreach (var (name, value) in WebRequestPolicy.SecurityHeaders)
             response.Headers[name] = value;
 
+        // Path is already unescaped by Kestrel (PathString); %2F stays encoded, so a slash cannot be smuggled.
+        var path = request.Path.HasValue ? request.Path.Value! : "/";
+        var host = request.Host.HasValue ? request.Host.Value : null;
+        var origin = request.Headers.Origin.Count > 0 ? request.Headers.Origin.ToString() : null;
         var upgrade = request.Headers.ContainsKey("Upgrade")
             || HttpMethods.IsConnect(request.Method)
             || context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpUpgradeFeature>()?.IsUpgradableRequest == true;
-        // Path is already unescaped by Kestrel (PathString); %2F stays encoded, so a slash cannot be smuggled.
-        var path = request.Path.HasValue ? request.Path.Value! : "/";
-        var origin = request.Headers.Origin.Count > 0 ? request.Headers.Origin.ToString() : null;
-        var decision = policy.Decide(request.Method, path, request.Host.HasValue ? request.Host.Value : null, origin, upgrade);
 
+        if (!_policy.HostAllowed(host))
+        {
+            await WriteAsync(context, ServedContent.Error(400, "Bad host"), upgrade).ConfigureAwait(false);
+            return;
+        }
+        if (path.StartsWith("/api/", StringComparison.Ordinal) && !upgrade)
+        {
+            await _api.HandleAsync(context, path, origin).ConfigureAwait(false);
+            return;
+        }
+        if (path == "/ws" && upgrade)
+        {
+            await AcceptSocketAsync(context, origin).ConfigureAwait(false);
+            return;
+        }
+        if (path == "/" && !upgrade && request.Method is "GET" or "HEAD" && _policy.OriginAllowed(origin))
+        {
+            response.StatusCode = 302;
+            response.Headers.Location = "/m/";
+            return;
+        }
+
+        var decision = _policy.Decide(request.Method, path, host, origin, upgrade);
         var served = decision.Serves
-            ? PackagedResourceServer.ResolveStaticFile(wwwroot, path)
+            ? PackagedResourceServer.ResolveStaticFile(wwwroot, PageFor(path) ?? path)
             : ServedContent.Error(decision.Status, decision.Reason!);
+        await WriteAsync(context, served, upgrade).ConfigureAwait(false);
+    }
+
+    private static async Task WriteAsync(HttpContext context, ServedContent served, bool upgrade)
+    {
+        var response = context.Response;
         if (upgrade) response.Headers.Connection = "close";
         response.StatusCode = served.Status;
         response.ContentType = served.HeaderContentType;
         response.ContentLength = served.Content.Length;
-        if (!HttpMethods.IsHead(request.Method))
+        if (!HttpMethods.IsHead(context.Request.Method))
             await response.Body.WriteAsync(served.Content, context.RequestAborted).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <c>/ws</c>: the exact Origin (required here), no query string, a valid session cookie, and a free socket
+    /// slot for the device — each refused as plain HTTP before the upgrade.
+    /// </summary>
+    private async Task AcceptSocketAsync(HttpContext context, string? origin)
+    {
+        if (origin is null || !_policy.OriginAllowed(origin))
+        {
+            await WriteAsync(context, ServedContent.Error(403, "Bad origin"), upgrade: true).ConfigureAwait(false);
+            return;
+        }
+        if (context.Request.QueryString.HasValue || !context.WebSockets.IsWebSocketRequest)
+        {
+            await WriteAsync(context, ServedContent.Error(400, "Bad request"), upgrade: true).ConfigureAwait(false);
+            return;
+        }
+        if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } session)
+        {
+            await WriteAsync(context, ServedContent.Error(401, "No session"), upgrade: true).ConfigureAwait(false);
+            return;
+        }
+        if (!_auth.Hub.TryReserve(session.DeviceId))
+        {
+            await WriteAsync(context, ServedContent.Error(429, "Too many sockets"), upgrade: true).ConfigureAwait(false);
+            return;
+        }
+        System.Net.WebSockets.WebSocket socket;
+        try
+        {
+            socket = await context.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext
+            {
+                // A phone that vanished (sleep, lost network) is noticed and its slot freed.
+                KeepAliveInterval = TimeSpan.FromSeconds(20),
+                KeepAliveTimeout = TimeSpan.FromSeconds(40),
+            }).ConfigureAwait(false);
+        }
+        catch
+        {
+            _auth.Hub.Release(session.DeviceId);
+            throw;
+        }
+        await _auth.Hub.RunAsync(socket, session, context.RequestAborted).ConfigureAwait(false);
     }
 
     public async ValueTask DisposeAsync()
     {
+        _sweep?.Dispose();
+        _auth.Hub.Dispose();
         if (_app is { } app)
         {
             _app = null;
@@ -135,8 +225,9 @@ internal sealed class WebHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// The entry point: take the instance's lock, bind, publish <c>web.json</c>, serve until
-    /// cancelled. Returns the process exit code: 0 stopped, 2 another web host holds the lock, 1 could not start.
+    /// The entry point: take the instance's lock, build the router (its transport is the device sockets), bind,
+    /// open web.sock, publish <c>web.json</c>, serve until cancelled. Returns the process exit code: 0 stopped,
+    /// 2 another web host holds the lock, 1 could not start.
     /// </summary>
     public static async Task<int> RunAsync(WebHostOptions options, CancellationToken ct)
     {
@@ -149,23 +240,54 @@ internal sealed class WebHost : IAsyncDisposable
             return 2;
         }
 
-        await using var host = new WebHost(options);
+        using var sessionManager = new SessionManager();
+        var hubTime = TimeProvider.System;
+        WebAuth? auth = null;
+        MessageRouter? router = null;
         try
         {
-            await host.StartAsync(ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or InvalidOperationException)
-        {
-            DiagnosticLog.Log($"[WebHost] could not bind 127.0.0.1:{options.Port}: {ex.GetType().Name}");
-            Console.Error.WriteLine($"Could not listen on 127.0.0.1:{options.Port}.");
-            return 1;
-        }
-        hostLock.PublishInfo(BeagleTermPaths.WebInfoPathFor(instance, settings), host.Port);
-        DiagnosticLog.Log($"[WebHost] serving on 127.0.0.1:{host.Port} for {options.AllowedHosts.Count} configured host name(s)");
-        Console.WriteLine($"Serving http://127.0.0.1:{host.Port}/");
+            // The hub is the router's transport, so it exists first; the router then owns the store the auth reads.
+            var hub = new DeviceSocketHub(hubTime);
+            router = new MessageRouter(hub, sessionManager, attention: null, RouterOptions);
+            var services = router.Services;
+            var approver = new DaemonDeviceApprover(async token =>
+            {
+                await services.LocalBridgeManager.TryInitializeAsync(token).ConfigureAwait(false);
+                return await services.LocalBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig(), token).ConfigureAwait(false);
+            });
+            auth = new WebAuth(services.SessionStore, approver, hubTime, hub);
+            await using var host = new WebHost(options, auth);
+            try
+            {
+                await host.StartAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or InvalidOperationException)
+            {
+                DiagnosticLog.Log($"[WebHost] could not bind 127.0.0.1:{options.Port}: {ex.GetType().Name}");
+                Console.Error.WriteLine($"Could not listen on 127.0.0.1:{options.Port}.");
+                return 1;
+            }
 
-        try { await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false); }
-        catch (OperationCanceledException) { }
-        return 0;
+            await using var control = new WebControlSocket(WebControlClient.PathFor(settings), auth.HandleControlAsync);
+            try { control.Start(); }
+            catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or UnauthorizedAccessException)
+            {
+                // Without web.sock Settings cannot make a pairing code; revocation still lands through the
+                // table and the sweep. Serve anyway, and say so.
+                DiagnosticLog.Log($"[WebHost] web.sock not started: {ex.GetType().Name}");
+            }
+            hostLock.PublishInfo(BeagleTermPaths.WebInfoPathFor(instance, settings), host.Port);
+            DiagnosticLog.Log($"[WebHost] serving on 127.0.0.1:{host.Port} for {options.AllowedHosts.Count} configured host name(s)");
+            Console.WriteLine($"Serving http://127.0.0.1:{host.Port}/");
+
+            try { await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            return 0;
+        }
+        finally
+        {
+            auth?.Dispose();
+            router?.Dispose();
+        }
     }
 }

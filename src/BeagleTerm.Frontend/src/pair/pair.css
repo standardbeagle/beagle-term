@@ -1,0 +1,48 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+body {
+  margin: 0;
+  padding: max(24px, env(safe-area-inset-top)) 20px 24px;
+  background: Canvas;
+  color: CanvasText;
+}
+.pair {
+  max-width: 28rem;
+  margin: 0 auto;
+}
+h1 {
+  font-size: 1.4rem;
+}
+.muted {
+  opacity: 0.75;
+}
+.hidden {
+  display: none;
+}
+label {
+  display: block;
+  margin: 16px 0 6px;
+}
+input {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 1.1rem;
+  padding: 10px;
+}
+button {
+  margin-top: 16px;
+  width: 100%;
+  font-size: 1.1rem;
+  padding: 12px;
+}
+.fingerprint {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 2rem;
+  letter-spacing: 0.15em;
+  text-align: center;
+}
+#pair-status[data-kind='error'] {
+  color: #c62828;
+}
