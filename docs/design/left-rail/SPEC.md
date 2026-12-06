@@ -1377,7 +1377,7 @@ nav.sidebar[aria-label="Workspace"]
 - Rendered in `mockup-widths` ("Told apart at narrow widths"): two agents titled "fix flaky test" on one desktop, on `devbox` and `staging`, at 180 and 264px, with the focused row's `Alt+Enter` details.
 - Fixture: two agents with identical titles on different hosts; two checkouts on one host and one branch; a desktop with children on two hosts — each at 180 and 208px and at 264px/16px, asserting the two rows' visible text differs.
 - Children carry the desktop name as a trailing breadcrumb. The breadcrumb is shown whole or not at all; the title never loses characters to it (7.4).
-- Sections: Projects (git projects and folder projects, §6.4), Unknown repository (grouped by host + cwd; folder tile, 7.4), Recent (§6.4). Order: pinned, then alphabetical. Not by attention. The "No repository" section is gone: a folder in no repository is its own project.
+- Sections: Projects (git projects and **pinned** folder projects, §6.4), Unknown repository (grouped by host + cwd; folder tile, 7.4), Recent (§6.4), Other terminals (§6.6). Order: pinned, then alphabetical. Not by attention. The "No repository" section is gone; a terminal in no repository is an Other terminal (§6.6).
 - **Pin**: row menu "Pin project"; in the empty state and the header menu, "Pin the current folder". A pin records the host (`connectionKey` and its profile URI) and the path. A pinned project with no sessions shows "pinned · no sessions" and **New session** (only for a root that came from a verified identity); see the row contract below.
 - Not offered: manual "group fork with…" (rejected in round 3; see CHANGES-v3).
 
@@ -1417,9 +1417,11 @@ once per 10 minutes) to its host's daemon, batched per host: `project:identify {
 the path decides). "Unknown repository" is left for an answer in flight, a read that failed (retried
 after a minute), or a host no session reaches.
 
-**Folder projects.** A folder in no repository is its own project, keyed host + path
+**Folder projects.** A **pinned** folder in no repository is its own project, keyed host + path
 (`folder:<host>|<path>`), and **single-system**: it never merges across hosts, where a git project
-keyed by origin does. Its row says "folder" and shows its host and path; it has one checkout.
+keyed by origin does. Its row says "folder" and shows its host and path; it has one checkout. An
+unpinned folder is not a project (§6.6): v11 made every folder one, and the lens filled with a row per
+shell in `~` and `/tmp`.
 
 **The registry.** Each host's daemon records the projects seen on its host in `projects.db` beside
 `desktops.db` (`ProjectRegistry`, `project.*`): key, name, origin, kind, checkouts with path and
@@ -1487,6 +1489,35 @@ terminal, like needs-input, until it is read.
 then the oldest unread — logged and announced (`notice.removed {reason:"over-cap"}`); nothing leaves
 by age. A project with unread notices is never evicted from the registry; forgetting a project
 dismisses its notices.
+
+### 6.6 Other terminals, and runs as info lines
+
+**A terminal in no project is not a project.** A terminal whose path the daemon says is in no
+repository, and is not a pinned folder, goes to ONE section at the bottom of the lens, **Other
+terminals**: a single row, folded by default, showing its count while folded; unfolding lists the
+terminals as leaves. Whether it is unfolded is a UI preference (`rail.otherTerminalsOpen`). An unpinned
+folder in a host's registry is not a Recent project either. A pinned project stays a project with
+nothing in it. "Unknown repository" is unchanged: an identity in flight or a failed read is not proof
+of "no project". The rule is `buildProjects`' (`utils/rail-projects.ts`), the lens's one grouping.
+
+**Runs are info lines under their project.** Builds, tests, lints and CI runs the window knows of are
+shown under the project row, before its checkouts, one line each — kind icon, name, state (running /
+waiting / failed or passed with counts), age — never as project rows or notices. Sources:
+
+- **check runs** (`checks.svelte.ts`, docs/features/checks.md): what the daemon recognised in a
+  terminal, including `beaglectl op start` and `beaglectl check report`; attributed by the run's
+  `repoRoot`/`cwd` on its host, resolved through the same `launchIdentity` a tile's path uses
+  (asked of the host when unknown). Enter opens the Checks panel for that repository.
+- **fleet runs** (`fleet-allocation.svelte.ts`): tman runs and CI runner jobs the daemon grouped
+  `build`/`test`/`ci`, live only; a fleet run names only its repository, so it goes to the ONE git
+  project of that name (two of one name get neither). Enter opens the Fleet panel at its host.
+
+An operation that is not a check (a generic `op start`) is not a build or test and has no line; the
+window has no GitHub Actions source. **Bounds** (`selectRunLines`, `utils/project-runs.ts`): every
+running or waiting run; of finished runs only the newest of each series (source + kind + name) with
+nothing newer started; every such failure (a failure stays until superseded), then passes newest first
+while the finished count is under 3 and they ended within a day; at most 6 lines, the rest counted
+("+N more").
 
 ## 7. Visual design
 

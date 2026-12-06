@@ -41,6 +41,9 @@ vi.mock('$lib/stores/messages', () => ({
   getConnectionStatus: () => 'connected'
 }));
 
+const { openChecksPanel } = vi.hoisted(() => ({ openChecksPanel: vi.fn((_run: unknown) => null) }));
+vi.mock('$lib/utils/checks-open', () => ({ openChecksPanel }));
+
 vi.mock('$lib/utils/start-session', async (orig) => ({ ...(await orig<typeof import('$lib/utils/start-session')>()), startSessionRunning }));
 
 import { mount, unmount, tick, flushSync } from 'svelte';
@@ -53,6 +56,9 @@ import { buildProjects } from '$lib/utils/rail-projects';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { projectRegistry } from '$lib/stores/project-registry.svelte';
 import { notices } from '$lib/stores/notices.svelte';
+import { checksStore } from '$lib/stores/checks.svelte';
+import { fleetAllocationStore, fleetPanel } from '$lib/stores/fleet-allocation.svelte';
+import { PREF_KEY_OTHER_TERMINALS_OPEN } from '$lib/stores/projects.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -94,7 +100,11 @@ beforeEach(() => {
   railStore.reset();
   projectsStore().reset();
   projectRegistry.reset();
-    notices.reset();
+  notices.reset();
+  checksStore.reset();
+  fleetAllocationStore.reset();
+  fleetPanel.close();
+  openChecksPanel.mockClear();
   startSessionRunning.mockClear();
   mockSend.mockClear();
 });
@@ -132,7 +142,7 @@ describe('the Projects lens (spec v11 §6)', () => {
     restore([]);
     await render();
     expect(host!.querySelector('[data-testid="projects-empty"]')?.textContent).toContain(
-      'Projects appear when a session is open in a repository or folder.'
+      'Projects appear when a session is open in a repository, or in a folder you pin.'
     );
   });
 
@@ -242,7 +252,7 @@ describe('identities a launch path is asked for (the Unknown repository bug)', (
    * path unless a shell on that host had stood there, so it sat under "Unknown repository" forever.
    * Now its host is asked, and it joins its project; a folder in no repository becomes its own.
    */
-  it('a restored tile with no startRepo is asked of its host and lands in its project; a plain folder is its own project', async () => {
+  it('a restored tile with no startRepo is asked of its host and lands in its project; a plain folder is an Other terminal', async () => {
     adopt('sm1');
     restore([
       { id: 't1', name: 'claude', type: 'pty', state: 'running', isForeground: true, sourceKind: 'local', cwd: '/w/beagle-term' },
@@ -266,7 +276,11 @@ describe('identities a launch path is asked for (the Unknown repository bug)', (
     expect(host!.querySelector('[role="tree"][aria-label="Unknown repository"]')).toBeNull();
     const names = [...host!.querySelectorAll<HTMLElement>('[role="tree"][aria-label="Projects"] [data-kind="project"]')]
       .map((r) => r.getAttribute('aria-label'));
-    expect(names).toEqual(['beagle-term, project, main, 1 item', 'notes, folder, on This PC, /w/notes, 1 item']);
+    expect(names).toEqual(['beagle-term, project, main, 1 item']);
+    // The folder in no repository is a raw terminal: under the folded Other terminals, counted.
+    const other = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Other terminals"] [data-kind="other"]')!;
+    expect(other.getAttribute('aria-expanded')).toBe('false');
+    expect(other.querySelector('[data-testid="projects-other-count"]')?.textContent).toBe('1');
     // Asked once: the answer is kept, not re-asked on every render.
     await settle();
     expect(identifyRequests()).toHaveLength(1);
@@ -317,9 +331,10 @@ describe('Recent projects (the registry)', () => {
     await render();
 
     const rows = [...host!.querySelectorAll<HTMLElement>('[role="tree"][aria-label="Recent projects"] [data-kind="recent"]')];
-    expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining('scratch'), expect.stringContaining('old')]);
-    rows[1].focus();
-    rows[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    // An unpinned folder is where a raw terminal was, not a project: not listed (§6.6).
+    expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining('old')]);
+    rows[0].focus();
+    rows[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await settle();
     expect(startSessionRunning).toHaveBeenCalledWith(null, expect.stringContaining('/w/old'), { bashMode: false });
   });
@@ -407,3 +422,145 @@ describe('Recent projects (the registry)', () => {
     }
   });
 });
+
+describe('Other terminals (§6.6)', () => {
+  afterEach(() => sessionManagerStore.cleanup());
+
+  const raw = [
+    { id: 't1', name: 'bash', type: 'pty', state: 'running', isForeground: true, sourceKind: 'local', cwd: '/home/u' },
+    { id: 't2', name: 'bash', type: 'pty', state: 'running', isForeground: false, sourceKind: 'local', cwd: '/tmp' }
+  ];
+
+  async function answerNone() {
+    const [req] = identifyRequests();
+    emit('project:identify:result', {
+      correlationId: req.correlationId,
+      identities: req.paths.map((path) => ({ path, repo: { state: 'none' } }))
+    });
+    await settle();
+  }
+
+  function prefGets(key: string): string[] {
+    return mockSend.mock.calls.filter(([t, p]) => t === 'ui:pref:get' && (p as { key: string }).key === key)
+      .map(([, p]) => (p as { correlationId: string }).correlationId);
+  }
+
+  it('raw terminals are one folded section at the bottom, with a count; never project rows', async () => {
+    adopt('sm1');
+    restore(raw);
+    await render();
+    await answerNone();
+    expect(host!.querySelector('[role="tree"][aria-label="Projects"]')).toBeNull();
+    // Only raw terminals: the lens still says how projects appear.
+    expect(host!.querySelector('[data-testid="projects-empty"]')).not.toBeNull();
+    const other = host!.querySelector<HTMLElement>('[data-testid="projects-other"]')!;
+    expect(other.getAttribute('aria-expanded')).toBe('false');
+    expect(other.getAttribute('aria-label')).toBe('Other terminals, not in a project, 2 terminals');
+    expect(host!.querySelector('[data-testid="projects-other-count"]')?.textContent).toBe('2');
+    expect(host!.querySelector('[role="tree"][aria-label="Other terminals"] [data-row-key="process:t1"]')).toBeNull();
+
+    other.click();
+    await settle();
+    expect(other.getAttribute('aria-expanded')).toBe('true');
+    expect(host!.querySelector('[data-testid="projects-other-count"]')).toBeNull();
+    const tree = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Other terminals"]')!;
+    expect(tree.querySelector('[data-row-key="process:t1"]')).not.toBeNull();
+    expect(tree.querySelector('[data-row-key="process:t2"]')).not.toBeNull();
+  });
+
+  it('whether it is open is remembered as a UI preference, and restored', async () => {
+    adopt('sm1');
+    restore(raw);
+    await render();
+    await answerNone();
+    const [id] = prefGets(PREF_KEY_OTHER_TERMINALS_OPEN);
+    expect(id).toBeTruthy();
+    emit('ui:pref:value', { key: PREF_KEY_OTHER_TERMINALS_OPEN, value: 'true', correlationId: id });
+    await settle();
+    const other = host!.querySelector<HTMLElement>('[data-testid="projects-other"]')!;
+    expect(other.getAttribute('aria-expanded')).toBe('true');
+
+    other.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    await settle();
+    expect(other.getAttribute('aria-expanded')).toBe('false');
+    expect(mockSend.mock.calls.filter(([t]) => t === 'ui:pref:set').map(([, p]) => p))
+      .toEqual([{ key: PREF_KEY_OTHER_TERMINALS_OPEN, value: 'false' }]);
+  });
+
+  it('a pinned folder stays a project with its terminal in it', async () => {
+    adopt('sm1');
+    restore([raw[0]]);
+    projectsStore().pinRepo({ state: 'repo', root: '/w/docs', originUrl: 'github.com/acme/docs' }, null, null);
+    projectRegistry.changed({ sessionManagerId: 'sm1', project: {
+      key: 'folder:/home/u', kind: 'folder', name: 'u', folder: '/home/u', checkouts: [{ root: '/home/u', lastActive: '2026-11-20T00:00:00Z' }],
+      firstSeen: '2026-11-20T00:00:00Z', lastActive: '2026-11-20T00:00:00Z', pinned: true } });
+    await render();
+    await answerNone();
+    const names = [...host!.querySelectorAll<HTMLElement>('[role="tree"][aria-label="Projects"] [data-kind="project"]')]
+      .map((r) => r.getAttribute('aria-label'));
+    expect(names).toEqual([expect.stringMatching(/^docs, pinned project/), 'u, pinned folder, on This PC, /home/u, 1 item']);
+    expect(host!.querySelector('[data-testid="projects-other"]')).toBeNull();
+  });
+});
+
+describe('runs as info lines under their project (§6.6)', () => {
+  afterEach(() => sessionManagerStore.cleanup());
+
+  function docsProject() {
+    sessionManagerStore.adoptSessionManager({
+      id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w/docs', env: {}, shellPath: 'pwsh', state: 'connected',
+      repo: { state: 'repo', root: '/w/docs', mainRoot: '/w/docs', branch: 'main', originUrl: 'github.com/acme/docs' }
+    });
+    restore([]);
+    projectsStore().pinRepo(pinned, null, null);
+  }
+
+  it('a check run in the project is one line: kind, tool, counts, age; Enter opens its checks', async () => {
+    docsProject();
+    const run = {
+      id: 'c1', kind: 'test', tool: 'vitest', state: 'failed', cwd: '/w/docs/src',
+      repoRoot: '/w/docs', startedAt: new Date(Date.now() - 5 * 60_000).toISOString(), endedAt: new Date(Date.now() - 4 * 60_000).toISOString(),
+      counts: { failed: 2, passed: 10 }
+    };
+    checksStore.changed({ sessionManagerId: 'sm1', run });
+    await render();
+    const line = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Projects"] [data-testid="project-run"]')!;
+    expect(line).not.toBeNull();
+    expect(line.dataset.state).toBe('failed');
+    expect(line.textContent).toContain('vitest');
+    expect(line.textContent).toContain('2 failed · 10 passed');
+    expect(line.textContent).toContain('4m');
+    expect(line.getAttribute('aria-label')).toMatch(/^test vitest, failed, 2 failed · 10 passed, .*Enter opens its checks\.$/);
+    const project = host!.querySelector<HTMLElement>('[data-kind="project"]')!;
+    expect(project.getAttribute('aria-label')).toContain('1 run failing');
+
+    line.focus();
+    line.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await settle();
+    expect(openChecksPanel).toHaveBeenCalledTimes(1);
+    expect((openChecksPanel.mock.calls[0][0] as { id: string }).id).toBe('c1');
+  });
+
+  it('a fleet run for the repository shows while it runs, and opens the Fleet panel at its host', async () => {
+    docsProject();
+    fleetAllocationStore.apply({
+      rev: 1, instanceId: 'i1',
+      machines: [{ name: 'build3', role: 'runner', state: 'ok', host: 'build3' } as never],
+      allocations: [
+        { id: 'a1', machine: 'build3', kind: 'test', state: 'running', name: 'proj-info', group: 'test', repo: 'docs', admittedAt: Date.now() - 60_000 },
+        { id: 'a2', machine: 'build3', kind: 'agent', state: 'running', name: 'claude', repo: 'docs' }
+      ],
+      agents: []
+    });
+    await render();
+    const lines = [...host!.querySelectorAll<HTMLElement>('[data-testid="project-run"]')];
+    expect(lines).toHaveLength(1);
+    expect(lines[0].textContent).toContain('proj-info');
+    expect(lines[0].textContent).toContain('on build3');
+    lines[0].click();
+    await settle();
+    expect(fleetPanel.isOpen).toBe(true);
+    expect(fleetPanel.host).toBe('build3');
+  });
+});
+

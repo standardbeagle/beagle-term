@@ -1016,6 +1016,15 @@ the page that spawned it and nothing ever asked; `projects.svelte.ts` now sends 
 to the host's `project.identify`. Tests use a temp path or `new ProjectRegistry(null)`, never the
 real `projects.db`.
 
+**A terminal in no project is not a project** (SPEC §6.6). The daemon still records non-git folders
+(pins and notices need a key), but the lens lists a folder as a project only when it is PINNED; every
+other terminal the daemon says is in no repository goes to ONE "Other terminals" section at the bottom,
+folded by default (`rail.otherTerminalsOpen`), and an unpinned folder is not a Recent project. That rule,
+and which builds/tests/CI runs belong to which project, live in `buildProjects` (`utils/rail-projects.ts`,
+fed by `projects.svelte.ts`) — never in the component. Runs are info lines, bounded by `selectRunLines`
+(`utils/project-runs.ts`): check runs by their path's project key, fleet runs by the one project of their
+repository's name.
+
 **Each project has a notice queue, and it is the daemon's** (`NoticeStore`, `notices.db`, `notice.*`;
 SPEC §6.5). An agent posts with `beaglectl notice post` / `notice_post`; its token proves who it is and
 the notice records it; the project defaults to the caller's. `key` replaces, `category` and the
