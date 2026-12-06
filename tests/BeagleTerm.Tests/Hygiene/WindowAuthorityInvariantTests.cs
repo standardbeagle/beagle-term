@@ -93,6 +93,14 @@ public class WindowAuthorityInvariantTests
         [Ss + "Shutdown/ShutdownRpcHandler.cs::requestedBy = caller.IsWindow ? \"window\" : \"operator\";"] =
             (Needs.Any, "a label only; any non-terminal client may already announce a shutdown"),
 
+        // ---- new web devices (W3) -----------------------------------------------------------------
+        [Ss + "WebDeviceRpcHandler.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "webdevice.ask: the web host asks as a (remote) window; answering is what needs the local one"),
+        [Ss + "WebDeviceRpcHandler.cs::if (!client.IsLocalWindow)"] =
+            (Needs.Local, "webdevice.pending / answer: a new device is approved at the computer, never by another device"),
+        [Ss + "WebDeviceRpcHandler.cs::foreach (var w in _clients.Values.Where(c => c.IsLocalWindow).ToArray())"] =
+            (Needs.Local, "who is shown the new-device card: only the window that can answer it"),
+
         // ---- definitions ------------------------------------------------------------------------
         [Ss + "SessionServer.cs::public bool IsWindow => Volatile.Read(ref _window) == 1 && Volatile.Read(ref _processCaller) == 0;"] = (Needs.Definition, ""),
         [Ss + "SessionServer.cs::public bool IsLocalWindow => IsWindow && Volatile.Read(ref _remoteWindow) == 0;"] = (Needs.Definition, ""),

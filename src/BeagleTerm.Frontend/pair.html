@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Pair with BeagleTerm</title>
+  </head>
+  <body>
+    <main id="pair" class="pair">
+      <h1>Pair with BeagleTerm</h1>
+      <p id="pair-intro" class="muted">This lets this device see what your agents need and answer them.</p>
+      <form id="pair-form" class="hidden">
+        <label for="pair-label">Name this device</label>
+        <input id="pair-label" name="label" maxlength="40" autocomplete="off" required />
+        <button id="pair-go" type="submit">Pair</button>
+      </form>
+      <section id="pair-wait" class="hidden" aria-live="polite">
+        <p>On your computer, BeagleTerm is asking whether to allow this device.</p>
+        <p>Check that it shows the same code:</p>
+        <p id="pair-fingerprint" class="fingerprint"></p>
+      </section>
+      <p id="pair-status" role="status" aria-live="polite"></p>
+    </main>
+    <script type="module" src="/src/pair/main.ts"></script>
+  </body>
+</html>

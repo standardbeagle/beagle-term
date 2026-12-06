@@ -1492,5 +1492,22 @@ public sealed partial class SessionStore : IDisposable
         (15, """
             ALTER TABLE desktop_processes ADD COLUMN tags_json TEXT;
             """),
+
+        // Paired web devices (docs/design/web-client/DESIGN.md, W3): the phones and browsers the web
+        // host (beagle-web) lets in. A new table, so an older build simply never reads it. The public
+        // key is a JWK (P-256); nothing secret is stored. See SessionStore.WebDevices.cs.
+        (16, """
+            CREATE TABLE web_devices (
+                id TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                public_key_jwk TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                scopes TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                revoked_at TEXT,
+                revoked_reason TEXT
+            );
+            """),
     ];
 }

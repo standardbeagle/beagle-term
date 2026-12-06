@@ -123,10 +123,14 @@ A device that is not used for 90 days expires (it reads as revoked).
 - All paired devices share one router (v1): broadcasts reach every device's sockets, replies are matched by
   correlation id.
 - **Close codes** the host uses: `4401` session expired or ended (re-sign, then reconnect), `4403` device revoked
-  (pair again), `4408` the device went silent (no frame or pong in 60 s; reconnect), `1001` the host is stopping.
-  `messages.ts` reconnects on any close; a mobile shell should call `ensureDeviceSession()` before each
-  reconnect (`messageBridge.setConnectGate(fn)`, added by W3, runs before every connect attempt and skips the
-  attempt while it resolves `false`).
+  (pair again), `1001` the host is stopping. A device that goes silent (sleep, lost network) is not closed with
+  a code: the WebSocket keep-alive (ping every 20 s, 40 s to answer) aborts the socket and frees its slot.
+- `messages.ts` reconnects on any close. A mobile shell installs a gate that runs before every connect attempt:
+  `messageBridge.setConnectGate(fn)`, where `fn: () => Promise<'connect' | 'wait' | 'stop'>`. `connect` opens the
+  socket, `wait` tries again after the usual 2 s, `stop` leaves the link down until `messageBridge.retryConnect()`.
+  The natural gate is `ensureDeviceSession()` mapped `ok → connect`, `offline → wait`, `unpaired → stop`.
+  Setting the gate drops a socket that is not open yet and reconnects through it, so setting it right after
+  import is enough.
 
 ### 3.1 What a device may send
 
@@ -149,6 +153,7 @@ in v1 (WebAuthn and the per-target check land with W5/W6); their lists are empty
 | `connections:list` | host state |
 | `process:preview` | the redacted prompt lines of a terminal |
 | `process:look` | "the user is looking at these terminals" (settles turn outcomes; reads, never acts) |
+| `process:listActivity` `{ needsInput? }` | every live terminal's activity now (§3.4); display fields only, no pid or command line |
 | `surface:list`, `surface:listArchive`, `surface:getArchived` | agents' surfaces |
 | `notice:list`, `notice:get`, `post:list`, `post:get`, `project:list` | the notice queue |
 
@@ -170,26 +175,90 @@ an agent from a plain shell by type alone, so it waits for W5's agent-only messa
 desktop shutdown and every other layout write (`desktop:*` except `desktop:list`), server replace
 (`connection:replaceServer` and every `connection:*`), and everything not listed above.
 
-### 3.2 What a device is never sent
+### 3.2 What a device is sent, and nothing else
 
-The host drops these outbound types before they reach any device socket: `auth:*` (SSH credential prompts),
-`secret:*`, `dialog:*`, `webdevice:*`.
+Outbound is an allowlist (`DeviceGate.MaySend`), applied to every frame before it reaches any device socket:
+
+- the replies to what a device may ask: `<type>:result`, `<type>:error` and `<type>:progress` for every type in
+  §3.1, the generic `error` and `rpc:progress`, and `desktop:listed` (the legacy name `desktop:list` answers with);
+- the pushes of §3.5.
+
+Everything else is dropped: terminal output (`process:output`, `sm:*` other than `sm:daemon-stopped`), credential prompts (`auth:*`), `secret:*`,
+`dialog:*`, `webdevice:*`, `remote:*`, file-tree events, and replies to requests no device may make.
+
+### 3.3 Routing: which host a read goes to
+
+A device never sends `sm:connect` (the gate refuses it), so it has no session manager id of its own. It does not
+need one: every observe read (`post:*`, `notice:*`, `surface:*`, `project:list`, `process:listActivity`,
+`process:preview`, `process:look`) is routed by the request's `sessionManagerId` when it names one this backend
+knows, and **to this computer's session server when it names none** (`SessionManagerBridgeResolver.RouteFor`).
+So a phone with no desktop window open sends `post:list {}` and gets this computer's posts. The web host reaches
+that daemon over its own local bridge, which it opens at start (the daemon is started if it is not running —
+the same bootstrap the desktop window uses).
+
+v1 covers **this computer's daemon**. Terminals and agents on WSL or SSH hosts are not reachable from a phone yet:
+reaching a remote daemon means a connect (and possibly a deploy), which is exactly what a device may not start.
+A `sessionManagerId` a phone learned from a push is harmless — one this backend did not register routes to the
+local daemon, which answers for what it holds and nothing else. A device never sees `sm:connected`: the web host
+connects no session manager for it, and another window's connects happen in that window's own backend.
+
+### 3.4 Current state on connect
+
+On every (re)connect a device asks for the state it shows; each of these also (re)subscribes this backend:
+
+| Ask | Returns |
+| --- | --- |
+| `post:list {}` | every open post (notices and agent questions), then `post:changed` / `post:removed` (§3.5) |
+| `surface:list {}` | every pinned surface (agent questions, plans, notes), then `surface:changed` / `surface:removed` |
+| `process:listActivity {}` (`{ needsInput: true }` for only what waits on the user) | `{ processes: [{ processId, sessionManagerId, name, state, phase, startedAt, lastOutputAt, evidence, background, tags, readonly, ended, badges, programStatus, agent, title, status }], daemonInstanceId }` |
+| `project:list {}` | the host's projects, then `project:changed` / `project:removed` |
+
+The web host also makes itself a (remote) window on the daemon and subscribes to surfaces, posts and projects as
+soon as it starts (`MessageRouter.AnnounceRemoteWindowAsync`), so the daemon replays every terminal's current
+activity to it as `process:activity` within one activity tick (about a second), and pushes changes from then on,
+whether or not any phone has asked yet. `process:listActivity` is what makes the first screen right without waiting
+for that tick.
+
+### 3.5 Pushes a device is guaranteed
+
+Sent to every connected device socket (all devices share one router in v1; a push is a broadcast):
+
+| Push | When |
+| --- | --- |
+| `process:activity` `{ processId, sessionManagerId, state, phase, agent, title, status, badges, background, outcome?, … }` | a terminal's activity changes (needs-input / working / idle / …), and once for each terminal when this backend first becomes a window; `state: "unknown"` when it is gone |
+| `process:exited` `{ processId, exitCode }` | a terminal this backend relayed ended (`process:activity` with `state: "unknown"` says the same for every terminal) |
+| `sm:daemon-stopped` `{ sessionManagerId, reason }` | this computer's session server announced it is stopping |
+| `post:changed` `{ post }` / `post:removed` `{ ids, reason }` | a post is created, answered, read, dismissed or closed / withdrawn |
+| `notice:changed` / `notice:removed` | the same, under the old name, once a device has sent `notice:list` (prefer `post:*`) |
+| `surface:changed` / `surface:removed`, `surface:archived` / `surface:archiveRemoved` | an agent's question or note appears, changes, is answered or closes |
+| `project:changed` / `project:removed` | the project list changes |
+| `desktop:changed` | a desktop on this computer was renamed, added or closed (names and processes only) |
+| `config:trace` | the reply to `config:trace:subscribe` |
+
+And on the socket itself: close `4403` when the device is revoked (from Settings, or by the sweep within 30 s of a
+revocation written elsewhere), `4401` when its session ends or expires, `1001` when the host stops.
 
 ## 4. The desktop side (for reference; W4 does not call these)
 
-Settings → Remote access, over the desktop window's own transport:
+Settings → Remote access, over the desktop window's own transport. Each request is answered with
+`<type>:result` (the payload below) or `<type>:error` (`{ error }`, in words the page can show), as `rpc.ts`
+expects. `status` is `{ tailscale: { state: "missing"|"stopped"|"running", dnsName, serving, url }, host: { running,
+port, url } }`.
 
-| Type | Reply | |
+| Request | `:result` payload | |
 | --- | --- | --- |
-| `remote:status` | `remote:status` `{ tailscale: { state: "missing"\|"stopped"\|"running", dnsName?, serving? }, host: { running, port?, url? } }` | |
-| `remote:start` | `remote:status` | starts `beagle-web` for the tailscale name |
-| `remote:serve` | `remote:status` | runs `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` — only on this click |
-| `remote:pairCode` | `remote:pairCode` `{ code, url, expiresAt }` | the QR is drawn from `url` |
-| `remote:devices` | `remote:devices` `{ devices: [{ id, label, fingerprint, scopes, createdAt, lastSeenAt, connected }] }` | |
-| `remote:revoke` `{ deviceId }` | `remote:devices` | cuts that device's sockets at once (web host `web.sock`) |
-| `webdevice:pending` | `webdevice:pending` `{ requests: [{ id, label, fingerprint, expiresAt }] }` | approval cards |
-| `webdevice:answer` `{ id, allow }` | `webdevice:answered` | |
+| `remote:status` | status | reads `tailscale status --json` and `web.json`; changes nothing |
+| `remote:start` | status | starts `beagle-web` (allowed host: the tailscale name with `:8443`, when there is one) |
+| `remote:serve` | status | runs `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` — only on this click |
+| `remote:pairCode` | `{ code, url, expiresAt }` | the QR is drawn from `url`; the code is in its fragment |
+| `remote:devices` | `{ devices: [{ id, label, fingerprint, scopes, createdAt, lastSeenAt, connected }] }` | active devices only |
+| `remote:revoke` `{ deviceId }` | the `remote:devices` payload | cuts that device's sockets at once (`web.sock`); with no host running, the row is revoked directly |
+| `webdevice:pending` | `{ requests: [{ id, label, fingerprint, expiresAt }] }` | approval cards |
+| `webdevice:answer` `{ id, allow }` | `{ answered: true }` | |
 | (push) `webdevice:changed` | `{ requests: [...] }` | the open approval cards |
+
+`BEAGLE_TAILSCALE` names the tailscale executable (tests point it at a fake; nothing in the test suite runs the
+real one), and `BEAGLE_WEB_PORT` the port a started host binds (default 5290).
 
 ## 5. Rate limits and bounds
 
@@ -199,31 +268,3 @@ Settings → Remote access, over the desktop window's own transport:
 - Sockets: 3 per device. Sessions: 5 per device (the oldest is dropped), each 12 h.
 - Devices: 20 active. A revoked or expired device row is deleted 30 days later.
 - Never logged: codes, cookies, nonces, signatures, pairing ids. Logs carry the device id only.
-
-## Note from W4 (`feat/web-mobile-inbox`): what the inbox needs that this contract does not yet say
-
-Written on W4's branch only; W3 owns this file. The phone codes against §2.3 and §3 as written
-(`src/mobile/device-session.ts`, `src/mobile/paired-transport.ts`). Gaps, most important first:
-
-1. **Routing without `sm:connect`.** `post:list`, `post:answer` and `process:preview` route by `sessionManagerId`,
-   falling back to the backend's default session manager, which is null until a desktop window has called
-   `sm:connect`. A phone may not send `sm:connect` (§3.1 never), so with no desktop window open it cannot list
-   anything, and it only learns a remote host's session-manager id from an `sm:connected` broadcast it happened to
-   be connected for. The inbox retries every 5 s and listens to `sm:connected`, which works while a desktop window
-   is up. It needs a read that returns, per host, a routing id it may use (for example `connections:list`
-   carrying each host's `sessionManagerId`, or `post:list {host}` routed by connection key).
-2. **Current activity on connect.** "Needs you" for a waiting terminal comes from the `process:activity` push.
-   The daemon replays current activity to a new *window* audience. A device socket is not that, and no
-   observe-scope request asks for the current activity of all terminals, so a phone opened while a terminal is
-   already waiting does not show it until that terminal's state changes. It needs either the replay for device
-   sockets or an observe read (for example `process:activity:list`).
-3. **Pushes a device receives.** §3.2 lists what is dropped. Please also state what is guaranteed to reach a device:
-   the inbox relies on `post:changed`, `post:removed`, `process:activity`, `process:exited`, `sm:connected` and
-   `sm:daemon-stopped`.
-4. **`ensureDeviceSession` / `setConnectGate`.** The phone has a copy of `ensureDeviceSession()` written to §2.3
-   until `$lib/web/device-auth.ts` is merged, and uses `messageBridge.setConnectGate` when present (else it
-   re-signs on disconnect). Once W3 lands, `paired-transport.ts` imports W3's function and the copy is deleted.
-   The default `ensureDeviceSession()` must not import desktop stores (`mobile-import-boundary.test.ts`).
-5. **`/` → `/m/`.** Fine for the phone. Note that the dev server and Vite preview serve `/m/` through a
-   middleware in `vite.config.ts` (`mobileRoute`), and `mobile.html` uses `<base href="/">` so its `./assets/*`
-   resolve from `/m/`.

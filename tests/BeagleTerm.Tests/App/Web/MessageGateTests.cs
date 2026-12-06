@@ -101,13 +101,13 @@ public class MessageGateTests
     }
 
     [Fact]
-    public void TheWebHostsRouter_OwnsNoControlSocket_IsARemoteWindow_AndAllowsNoTypeYet()
+    public void TheWebHostsRouter_OwnsNoControlSocket_IsARemoteWindow_AndAllowsOnlyTheDeviceScopes()
     {
         var o = WebHost.RouterOptions;
         Assert.False(o.ControlSocket);
         Assert.True(o.RemoteWindow);
         Assert.False(o.Gate.AllowsEverything);
-        Assert.Empty(o.Gate.AllowedTypes!);
+        Assert.Equal(DeviceGate.Scopes.Values.SelectMany(t => t).Distinct().Order(), o.Gate.AllowedTypes!.Order());
         Assert.True(MessageRouterOptions.DesktopWindow.ControlSocket);
         Assert.False(MessageRouterOptions.DesktopWindow.RemoteWindow);
         Assert.True(MessageRouterOptions.DesktopWindow.Gate.AllowsEverything);

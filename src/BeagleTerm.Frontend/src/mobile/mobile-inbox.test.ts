@@ -80,6 +80,52 @@ describe('mobile inbox store', () => {
 
     t.emit('post:removed', { sessionManagerId: 'sm-1', id: 'n-ask' });
     expect(store.inbox.needs.map((r) => r.key)).toEqual(['post:n-2']);
+
+    // The daemon's own shape (W3-contract.md §3.5): ids, plural.
+    t.emit('post:removed', { sessionManagerId: 'sm-1', ids: ['n-2'], reason: 'withdrawn' });
+    expect(store.inbox.needs).toEqual([]);
+    store.stop();
+  });
+
+  it('on connect and on every reconnect asks what is true now (W3-contract.md §3.4), so a waiting terminal shows at once', async () => {
+    let rows: unknown[] = [{ processId: 'p-wait', sessionManagerId: 'sm-1', state: 'needs-input', evidence: 'Proceed? [y/N]' }];
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'surface:list': () => ok({ surfaces: [] }),
+      'project:list': () => ok({ projects: [] }),
+      'process:listActivity': () => ok({ processes: rows, daemonInstanceId: 'd-1' })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+
+    for (const m of ['post:list', 'surface:list', 'process:listActivity', 'project:list']) expect(t.sent.map((s) => s.method)).toContain(m);
+    expect(store.inbox.needs.map((r) => r.key)).toEqual(['term:p-wait']);
+
+    // While away the terminal was answered and another started waiting: the reconnect's listing replaces both.
+    rows = [{ processId: 'p-next', sessionManagerId: 'sm-1', state: 'needs-input' }];
+    t.sent.length = 0;
+    t.link('disconnected');
+    t.link('connected', true);
+    await settle();
+    expect(t.sent.filter((s) => s.method === 'process:listActivity')).toHaveLength(1);
+    expect(store.inbox.needs.map((r) => r.key)).toEqual(['term:p-next']);
+    store.stop();
+  });
+
+  it('keeps a push that lands while the activity listing is out', async () => {
+    let release: (v: RpcOutcome<unknown>) => void = () => {};
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'process:listActivity': () => new Promise<RpcOutcome<unknown>>((r) => (release = r))
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    t.emit('process:activity', { processId: 'p-new', sessionManagerId: 'sm-1', state: 'needs-input' });
+    release(ok({ processes: [] }));
+    await settle();
+    expect(store.inbox.needs.map((r) => r.key)).toEqual(['term:p-new']);
     store.stop();
   });
 

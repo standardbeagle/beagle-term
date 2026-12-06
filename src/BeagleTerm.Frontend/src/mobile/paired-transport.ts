@@ -3,12 +3,13 @@
  *
  * The socket's upgrade needs the device's `__Host-bt_session` cookie and the exact Origin; the browser attaches
  * both by itself, so this page never handles a credential. It makes sure the session is live first — silently
- * re-signing with the key stored at pairing when the cookie has lapsed — and only then loads the wire, which
- * opens the socket. When the socket drops (a 12 h cookie ending is close code 4401) the session is ensured again
- * before the bus reconnects: through W3's `messageBridge.setConnectGate` when the bus has it, else as soon as the
- * drop is seen. A device that turns out revoked (`unpaired`) is reported, and the shell shows the pairing screen.
+ * re-signing with the key stored at pairing when the cookie has lapsed (`ensureDeviceSession`, W3's
+ * `$lib/web/device-auth`) — and only then loads the wire, which opens the socket. Every later connect runs the
+ * bus's connect gate (`messageBridge.setConnectGate`): a live session connects, an unreachable host waits and
+ * retries, and a device that turns out revoked (`unpaired`) stops the bus and is reported, so the shell shows the
+ * pairing screen.
  */
-import { ensureDeviceSession, type DeviceSession } from './device-session';
+import { ensureDeviceSession, type SessionState as DeviceSession } from '$lib/web/device-auth';
 import { wireTransport, type MobileTransport, type SessionState } from './transport';
 
 export const UNPAIRED_MESSAGE =
@@ -22,9 +23,10 @@ export function sessionStateOf(session: DeviceSession): SessionState {
   return { kind: 'error', message: OFFLINE_MESSAGE };
 }
 
-/** W3 adds this to the bus (contract §3): run before every connect attempt, skip it while it resolves false. */
-interface ConnectGated {
-  setConnectGate?: (gate: () => Promise<boolean>) => void;
+/** The bus's connect gate for a device session (W3-contract.md §3): ok connects, offline waits, unpaired stops. */
+export function gateOf(session: DeviceSession): 'connect' | 'wait' | 'stop' {
+  if (session === 'ok') return 'connect';
+  return session === 'unpaired' ? 'stop' : 'wait';
 }
 
 export function pairedTransport(ensure: () => Promise<DeviceSession> = () => ensureDeviceSession()): MobileTransport {
@@ -39,19 +41,11 @@ export function pairedTransport(ensure: () => Promise<DeviceSession> = () => ens
     if (state.kind !== 'ready' || gated) return state;
     gated = true;
     const wire = await load();
-    const bridge = wire.messageBridge as unknown as ConnectGated;
-    if (typeof bridge.setConnectGate === 'function') {
-      bridge.setConnectGate(async () => {
-        const session = await ensure();
-        report(session);
-        return session === 'ok';
-      });
-    } else {
-      // An older bus reconnects every 2 s on its own; re-sign when it drops, so the next attempt has a cookie.
-      wire.onConnectionChange((c) => {
-        if (c.status === 'disconnected') void ensure().then(report);
-      });
-    }
+    wire.messageBridge.setConnectGate(async () => {
+      const session = await ensure();
+      report(session);
+      return gateOf(session);
+    });
     return state;
   });
 

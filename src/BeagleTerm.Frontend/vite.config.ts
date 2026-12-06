@@ -67,7 +67,10 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, 'index.html'),
         // The phone (src/mobile): its own entry, so nothing it needs grows the window's startup chunk.
-        mobile: resolve(__dirname, 'mobile.html')
+        mobile: resolve(__dirname, 'mobile.html'),
+        // The web host's pairing page (docs/design/web-client/W3-contract.md §1): its own entry, so the
+        // desktop bundle never loads on a phone.
+        pair: resolve(__dirname, 'pair.html')
       },
       onwarn(warning, defaultHandler) {
         // Svelte compiler emits @__PURE__ in positions Rollup can't use — harmless

@@ -54,6 +54,7 @@
   import ReplaceServersBar from '$lib/components/ReplaceServersBar.svelte';
   import ShutdownAlertBar from '$lib/components/ShutdownAlertBar.svelte';
   import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
+  import WebDeviceApprovalDialog from '$lib/components/WebDeviceApprovalDialog.svelte';
   import {
     serverReplacePromptStore, REPLACE_ANSWER_AFTER_WARNING, REPLACE_ANSWER_WHEN_IDLE, REPLACE_ANSWER_YES
   } from '$lib/stores/server-replace-prompt.svelte';
@@ -1149,6 +1150,7 @@
   {/if}
   <!-- Secrets reaching a host only through hosts:* (SPEC §6.2). Subscribes its own store. -->
   <SecretConsentDialog />
+  <WebDeviceApprovalDialog />
   {#if showAttachSessionDialog}
     <AttachSessionDialog
       onClose={() => { showAttachSessionDialog = false; }}

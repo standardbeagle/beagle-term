@@ -1,0 +1,277 @@
+<script lang="ts">
+  /**
+   * Settings → Remote access (docs/design/web-client/W3-contract.md §4): use BeagleTerm's inbox from a phone
+   * over your tailnet. Nothing here happens on its own — detecting tailscale only reads its status, and the web
+   * host is started and published (`tailscale serve`) only when you press the button for it. A device joins by
+   * scanning the QR code and being allowed on this computer; Revoke cuts it off at once.
+   */
+  import { onMount } from 'svelte';
+  import { request } from '$lib/stores/rpc';
+  import { encodeQr, qrSvgPath } from '$lib/utils/qr-code';
+  import SettingGroup from './kit/SettingGroup.svelte';
+
+  interface Status {
+    tailscale: { state: 'missing' | 'stopped' | 'running'; dnsName: string | null; serving: boolean; url: string | null };
+    host: { running: boolean; port: number | null; url: string | null };
+  }
+  interface Device {
+    id: string;
+    label: string;
+    fingerprint: string;
+    scopes: string[];
+    createdAt: string;
+    lastSeenAt: string;
+    connected: number;
+  }
+  interface PairCode {
+    code: string;
+    url: string;
+    expiresAt: string;
+  }
+
+  let status = $state<Status | null>(null);
+  /** The web host: a local process this computer runs, not a connection's host. */
+  const webHost = $derived(status?.host ?? null);
+  let devices = $state<Device[]>([]);
+  let pair = $state<PairCode | null>(null);
+  let busy = $state<string | null>(null);
+  let problem = $state<string | null>(null);
+  let now = $state(Date.now());
+
+  const qr = $derived.by(() => {
+    if (!pair) return null;
+    try {
+      return qrSvgPath(encodeQr(pair.url, 'M'));
+    } catch {
+      return null;
+    }
+  });
+  const pairSecondsLeft = $derived(pair ? Math.max(0, Math.ceil((Date.parse(pair.expiresAt) - now) / 1000)) : 0);
+
+  function messageOf(err: unknown): string {
+    return err instanceof Error && err.message ? err.message : 'Remote access is not available right now.';
+  }
+
+  async function run(what: string, body: () => Promise<void>) {
+    busy = what;
+    problem = null;
+    try {
+      await body();
+    } catch (err) {
+      problem = messageOf(err);
+    } finally {
+      busy = null;
+    }
+  }
+
+  const refresh = () =>
+    run('refresh', async () => {
+      status = await request<Status>('remote:status');
+      devices = (await request<{ devices: Device[] }>('remote:devices')).devices ?? [];
+    });
+
+  const start = () =>
+    run('start', async () => {
+      status = await request<Status>('remote:start', {}, { timeoutMs: 30_000 });
+    });
+  const serve = () =>
+    run('serve', async () => {
+      status = await request<Status>('remote:serve', {}, { timeoutMs: 30_000 });
+    });
+  const makeCode = () =>
+    run('pair', async () => {
+      pair = await request<PairCode>('remote:pairCode');
+    });
+  const revoke = (d: Device) =>
+    run(`revoke:${d.id}`, async () => {
+      devices = (await request<{ devices: Device[] }>('remote:revoke', { deviceId: d.id })).devices ?? [];
+    });
+
+  onMount(() => {
+    void refresh();
+    const tick = setInterval(() => {
+      now = Date.now();
+      if (pair && Date.parse(pair.expiresAt) <= now) pair = null;
+    }, 1000);
+    // A device that pairs while this page is open shows up without a click.
+    const poll = setInterval(() => {
+      if (!busy) void request<{ devices: Device[] }>('remote:devices').then((r) => (devices = r.devices ?? []), () => {});
+    }, 5000);
+    return () => {
+      clearInterval(tick);
+      clearInterval(poll);
+    };
+  });
+
+  function when(iso: string): string {
+    const t = Date.parse(iso);
+    return Number.isFinite(t) ? new Date(t).toLocaleString() : '';
+  }
+</script>
+
+<SettingGroup title="Remote access"
+  description="See what your agents need and answer them from your phone, over your tailnet. Devices you pair can answer agent questions; they cannot type into terminals, read files or change settings.">
+  {#if status}
+    <dl class="ra-status" data-testid="remote-status">
+      <dt>Tailscale</dt>
+      <dd>
+        {#if status.tailscale.state === 'missing'}
+          Not installed. <a href="https://tailscale.com/download" target="_blank" rel="noopener noreferrer">Get Tailscale</a>, then press Check again.
+        {:else if status.tailscale.state === 'stopped'}
+          Installed but not connected. Sign in to Tailscale, then press Check again.
+        {:else}
+          Connected as <code>{status.tailscale.dnsName}</code>
+        {/if}
+      </dd>
+      <dt>Web host</dt>
+      <dd>
+        {#if webHost?.running}
+          Running on <code>{webHost.url}</code>
+        {:else}
+          Not running
+        {/if}
+      </dd>
+      {#if status.tailscale.state === 'running'}
+        <dt>On your tailnet</dt>
+        <dd>
+          {#if status.tailscale.serving}
+            Published at <code>{status.tailscale.url}</code>
+          {:else}
+            Not published
+          {/if}
+        </dd>
+      {/if}
+    </dl>
+  {/if}
+
+  <div class="ra-actions">
+    <button class="sk-btn" disabled={busy !== null} onclick={refresh}>Check again</button>
+    {#if webHost && !webHost.running}
+      <button class="sk-btn sk-btn-primary" disabled={busy !== null} onclick={start} data-testid="remote-start">Start the web host</button>
+    {/if}
+    {#if webHost?.running && status?.tailscale.state === 'running' && !status.tailscale.serving}
+      <button class="sk-btn sk-btn-primary" disabled={busy !== null} onclick={serve} data-testid="remote-serve">
+        Publish on my tailnet
+      </button>
+    {/if}
+  </div>
+  {#if webHost?.running && status?.tailscale.state === 'running' && !status.tailscale.serving}
+    <p class="ra-note">Publishing runs <code>tailscale serve --bg --https=8443</code>, which only devices on your tailnet can reach.</p>
+  {/if}
+  {#if problem}
+    <p class="ra-problem" role="alert" data-testid="remote-problem">{problem}</p>
+  {/if}
+</SettingGroup>
+
+{#if webHost?.running}
+  <SettingGroup title="Pair a device" description="Scan the code with your phone's camera. This computer then asks you to allow it.">
+    {#if pair && qr}
+      <div class="ra-pair" data-testid="remote-pair">
+        <svg class="ra-qr" viewBox={qr.viewBox} role="img" aria-label="Pairing QR code" shape-rendering="crispEdges">
+          <rect width="100%" height="100%" fill="#fff" />
+          <path d={qr.d} fill="#000" />
+        </svg>
+        <div>
+          <p class="ra-note">Works once, for {Math.floor(pairSecondsLeft / 60)}:{String(pairSecondsLeft % 60).padStart(2, '0')}.</p>
+          <p class="ra-note">No camera? Open this on the device:</p>
+          <code class="ra-url" data-testid="remote-pair-url">{pair.url}</code>
+        </div>
+      </div>
+      {#if status?.tailscale.state !== 'running' || !status.tailscale.serving}
+        <p class="ra-note">This address only works on this computer until the web host is published on your tailnet.</p>
+      {/if}
+    {:else}
+      <button class="sk-btn sk-btn-primary" disabled={busy !== null} onclick={makeCode} data-testid="remote-pair-code">Show a pairing code</button>
+    {/if}
+  </SettingGroup>
+{/if}
+
+<SettingGroup title="Paired devices">
+  {#if devices.length === 0}
+    <p class="ra-note">No devices yet.</p>
+  {:else}
+    <ul class="ra-devices" data-testid="remote-devices">
+      {#each devices as d (d.id)}
+        <li data-testid="remote-device">
+          <div class="ra-device">
+            <strong>{d.label}</strong>
+            <code>{d.fingerprint}</code>
+            {#if d.connected > 0}<span class="sk-badge">connected</span>{/if}
+            <span class="ra-note">Paired {when(d.createdAt)} · last seen {when(d.lastSeenAt)}</span>
+          </div>
+          <button class="sk-btn sk-btn-danger" disabled={busy !== null} onclick={() => revoke(d)} data-testid="remote-revoke">Revoke</button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</SettingGroup>
+
+<style>
+  .ra-status {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 6px 16px;
+    margin: 0 0 12px;
+    font-size: 0.9em;
+  }
+  .ra-status dt {
+    color: var(--text-muted);
+  }
+  .ra-status dd {
+    margin: 0;
+  }
+  .ra-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .ra-note {
+    margin: 6px 0;
+    font-size: 0.8em;
+    color: var(--text-muted);
+  }
+  .ra-problem {
+    margin: 8px 0;
+    font-size: 0.85em;
+    color: var(--intent-error);
+  }
+  .ra-pair {
+    display: flex;
+    gap: 16px;
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .ra-qr {
+    width: 200px;
+    height: 200px;
+    flex: none;
+  }
+  .ra-url {
+    display: block;
+    font-size: 0.8em;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+  .ra-devices {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .ra-devices li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .ra-device {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+  }
+  code {
+    font-family: var(--font-mono, monospace);
+  }
+</style>

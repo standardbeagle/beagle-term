@@ -371,27 +371,27 @@ public class CallerIdentityTests
     {
         var rig = NewRig();
         var answers = new List<(string Owner, string Id, string? Action)>();
-        var registration = rig.Surfaces.RegisterDaemonQuestions("test-q-", (owner, id, action) =>
+        var registration = rig.Surfaces.RegisterDaemonQuestions("beagle-test-q-", (owner, id, action) =>
         {
             answers.Add((owner, id, action));
             return true;
         });
-        Post("test-q-1");
+        Post("beagle-test-q-1");
 
         Assert.Equal("bad-id", ErrorData(await CallAsync(rig, rig.Agent, "surface.post", new
         {
-            id = "test-q-2", kind = "markdown", data = new { markdown = "forged" },
+            id = "beagle-test-q-2", kind = "markdown", data = new { markdown = "forged" },
         })).GetProperty("reason").GetString());
         Assert.Equal("window-only", ErrorData(await CallAsync(rig, rig.Agent, "surface.action",
-            new { ownerProcessId = rig.Held.Model.Id, id = "test-q-1", actionId = "go" })).GetProperty("reason").GetString());
+            new { ownerProcessId = rig.Held.Model.Id, id = "beagle-test-q-1", actionId = "go" })).GetProperty("reason").GetString());
 
-        Result(await CallAsync(rig, rig.Window, "surface.action", new { ownerProcessId = rig.Held.Model.Id, id = "test-q-1", actionId = "go" }));
-        Result(await CallAsync(rig, rig.Window, "surface.close", new { ownerProcessId = rig.Held.Model.Id, id = "test-q-1", by = "user" }));
-        Assert.Equal([(rig.Held.Model.Id, "test-q-1", (string?)"go"), (rig.Held.Model.Id, "test-q-1", null)], answers);
+        Result(await CallAsync(rig, rig.Window, "surface.action", new { ownerProcessId = rig.Held.Model.Id, id = "beagle-test-q-1", actionId = "go" }));
+        Result(await CallAsync(rig, rig.Window, "surface.close", new { ownerProcessId = rig.Held.Model.Id, id = "beagle-test-q-1", by = "user" }));
+        Assert.Equal([(rig.Held.Model.Id, "beagle-test-q-1", (string?)"go"), (rig.Held.Model.Id, "beagle-test-q-1", null)], answers);
 
         // Unregistered: nothing answers it, and consent does not take an action it never offered.
         registration.Dispose();
-        ErrorData(await CallAsync(rig, rig.Window, "surface.action", new { ownerProcessId = rig.Held.Model.Id, id = "test-q-1", actionId = "go" }));
+        ErrorData(await CallAsync(rig, rig.Window, "surface.action", new { ownerProcessId = rig.Held.Model.Id, id = "beagle-test-q-1", actionId = "go" }));
         Assert.Equal(2, answers.Count);
 
         void Post(string id)

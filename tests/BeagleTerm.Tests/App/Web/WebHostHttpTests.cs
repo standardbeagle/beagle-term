@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using BeagleTerm.Store;
 using BeagleTerm.Web;
+using BeagleTerm.Web.Auth;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
 
@@ -9,12 +11,14 @@ namespace BeagleTerm.Tests.App.Web;
 
 /// <summary>
 /// The web host over a real loopback socket: the forwarded ts.net Host is served (the reason it is Kestrel),
-/// every response carries the security headers and no CORS header, and a WebSocket is refused with 403.
+/// every response carries the security headers and no CORS header, and a WebSocket without a session is refused
+/// (401; 403 for a foreign Origin).
 /// </summary>
 public sealed class WebHostHttpTests : IAsyncLifetime
 {
     private const string Name = "mybox.tail1234.ts.net:8443";
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-webhost-" + Guid.NewGuid().ToString("N"));
+    private readonly SessionStore _store = TempStore.Create();
     private WebHost? _host;
 
     public async Task InitializeAsync()
@@ -23,7 +27,7 @@ public sealed class WebHostHttpTests : IAsyncLifetime
         Directory.CreateDirectory(root);
         File.WriteAllText(Path.Combine(root, "index.html"), "<html>hello</html>");
         File.WriteAllText(Path.Combine(_dir, "secret.txt"), "secret");
-        _host = new WebHost(new WebHostOptions(0, [Name], root));
+        _host = new WebHost(new WebHostOptions(0, [Name], root), new WebAuth(_store, new FakeApprover { Fixed = "denied" }));
         using var cts = TestTimeouts.HangToken();
         await _host.StartAsync(cts.Token);
     }
@@ -31,6 +35,7 @@ public sealed class WebHostHttpTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         if (_host is not null) await _host.DisposeAsync();
+        _store.Dispose();
         try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
     }
 
@@ -60,7 +65,7 @@ public sealed class WebHostHttpTests : IAsyncLifetime
     [Fact]
     public async Task TheForwardedTsNetHost_IsServed_AsIsTheLoopbackLiteral()
     {
-        var forwarded = await SendAsync("GET", "/", Name);
+        var forwarded = await SendAsync("GET", "/index.html", Name);
         Assert.Equal(200, forwarded.Status);
         Assert.Equal("<html>hello</html>", forwarded.Body);
 
@@ -80,7 +85,7 @@ public sealed class WebHostHttpTests : IAsyncLifetime
     {
         var foreign = await SendAsync("GET", "/", Name, "Origin: https://evil.example");
         Assert.Equal(403, foreign.Status);
-        var good = await SendAsync("GET", "/", Name, "Origin: https://" + Name);
+        var good = await SendAsync("GET", "/index.html", Name, "Origin: https://" + Name);
         Assert.Equal(200, good.Status);
         var preflight = await SendAsync("OPTIONS", "/", Name, "Origin: https://evil.example", "Access-Control-Request-Method: POST");
         Assert.NotEqual(200, preflight.Status);
@@ -101,16 +106,31 @@ public sealed class WebHostHttpTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AnUnauthenticatedWebSocket_GetsA403_FromTheRightOriginToo()
+    public async Task AWebSocketWithoutASession_GetsA401_AndAForeignOrigin_A403()
     {
-        var ws = await SendAsync("GET", "/ws", Name,
-            "Origin: https://" + Name,
-            "Connection: Upgrade",
-            "Upgrade: websocket",
-            "Sec-WebSocket-Version: 13",
-            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==");
-        Assert.Equal(403, ws.Status);
-        Assert.DoesNotContain("101", ws.Head.Split("\r\n")[0]);
+        string[] upgrade = ["Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="];
+        var noSession = await SendAsync("GET", "/ws", Name, ["Origin: https://" + Name, .. upgrade]);
+        Assert.Equal(401, noSession.Status);
+        var forgedCookie = await SendAsync("GET", "/ws", Name, ["Origin: https://" + Name, "Cookie: __Host-bt_session=forged", .. upgrade]);
+        Assert.Equal(401, forgedCookie.Status);
+        var foreign = await SendAsync("GET", "/ws", Name, ["Origin: https://evil.example", .. upgrade]);
+        Assert.Equal(403, foreign.Status);
+        var noOrigin = await SendAsync("GET", "/ws", Name, upgrade);
+        Assert.Equal(403, noOrigin.Status);
+        foreach (var r in new[] { noSession, forgedCookie, foreign, noOrigin })
+            Assert.DoesNotContain("101", r.Head.Split("\r\n")[0]);
+    }
+
+    [Fact]
+    public async Task TheRoot_RedirectsToTheMobileShell_AndThePairPageIsServed()
+    {
+        File.WriteAllText(Path.Combine(_dir, "wwwroot", "pair.html"), "<html>pair</html>");
+        var root = await SendAsync("GET", "/", Name);
+        Assert.Equal(302, root.Status);
+        Assert.Contains("Location: /m/", root.Head);
+        var pair = await SendAsync("GET", "/pair", Name);
+        Assert.Equal(200, pair.Status);
+        Assert.Equal("<html>pair</html>", pair.Body);
     }
 
     [Theory]
@@ -130,7 +150,7 @@ public sealed class WebHostHttpTests : IAsyncLifetime
     public async Task OnlyGetAndHead_AreServed()
     {
         Assert.Equal(405, (await SendAsync("POST", "/", Name, "Content-Length: 0")).Status);
-        var head = await SendAsync("HEAD", "/", Name);
+        var head = await SendAsync("HEAD", "/index.html", Name);
         Assert.Equal(200, head.Status);
         Assert.Equal("", head.Body);
     }

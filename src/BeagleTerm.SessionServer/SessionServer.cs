@@ -90,7 +90,7 @@ public sealed class SessionServer : IAsyncDisposable
     private RpcHandlerBase[] Handlers() =>
     [
         _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
-        _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler,
+        _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler, _webDeviceHandler,
         _projectHandler, _noticeHandler,
         _browserWatchHandler,
         _shutdownHandler,
@@ -189,6 +189,7 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly SmRuntimeRpcHandler _smRuntimeHandler;
     private readonly NetRpcHandler _netHandler;
     private readonly Secrets.SecretRpcHandler _secretHandler;
+    private readonly WebDeviceRpcHandler _webDeviceHandler;
     private readonly Capabilities.CapabilityComposition _capabilities;
 #pragma warning disable CS0618 // SessionServer runs on remote hosts where KDL is still the persistence layer
     private readonly SessionRegistry _registry;
@@ -438,6 +439,8 @@ public sealed class SessionServer : IAsyncDisposable
         // A remote daemon has no vault: what it holds is leased to it, in memory (SPEC §5.2).
         _secretHandler = new Secrets.SecretRpcHandler(null, Secrets.SecretLeaseCache.Process, clients: _clients);
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
+        // A new web device's approval card: asked by the web host, answered only in the local window.
+        _webDeviceHandler = new WebDeviceRpcHandler(_clients);
         _capabilities = Capabilities.CapabilityComposition.Create();
         // `beaglectl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
@@ -548,6 +551,8 @@ public sealed class SessionServer : IAsyncDisposable
             _secretHandler = new Secrets.SecretRpcHandler(null, new Secrets.SecretLeaseCache(), clients: _clients);
         }
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
+        // A new web device's approval card: asked by the web host, answered only in the local window.
+        _webDeviceHandler = new WebDeviceRpcHandler(_clients);
         _capabilities = Capabilities.CapabilityComposition.Create();
         // `beaglectl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
@@ -1552,6 +1557,7 @@ public sealed class SessionServer : IAsyncDisposable
         RunCleanupStep("notice", () => _noticeHandler.CleanupClient(client.Id));
         RunCleanupStep("inbox", () => _inboxFollow?.CleanupClient(client.Id));
         RunCleanupStep("secret", () => _secretHandler.CleanupClient(client.Id));
+        RunCleanupStep("webdevice", () => _webDeviceHandler.CleanupClient(client.Id));
 
         // Ownership is not the whole of it: the PTY itself is still bound to this (now dead)
         // client, and while it is, the state says Running — which process.attach cannot come
@@ -1810,6 +1816,9 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case var m when m.StartsWith("secret."):
                     await _secretHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
+                case var m when m.StartsWith("webdevice."):
+                    await _webDeviceHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
                 default:
                     if (!request.IsNotification)

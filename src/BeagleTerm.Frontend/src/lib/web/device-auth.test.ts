@@ -1,0 +1,34 @@
+import { describe, expect, it } from 'vitest';
+import { base64UrlEncode, createDeviceKey, fingerprintOf, sessionMessage } from './device-auth';
+
+// The P-256 base point: the same vector `DeviceKeyTests` holds the host to, so phone and desktop show one code.
+const G = { kty: 'EC', crv: 'P-256', x: 'axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY', y: 'T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU' };
+
+describe('device-auth', () => {
+  it('computes the fingerprint the host computes', async () => {
+    expect(await fingerprintOf(G)).toBe('RWEG-2W0F');
+  });
+
+  it('ignores JWK members outside the thumbprint', async () => {
+    expect(await fingerprintOf({ ...G, ext: true, key_ops: ['verify'] } as JsonWebKey)).toBe('RWEG-2W0F');
+  });
+
+  it('signs exactly the domain, the nonce and the origin', () => {
+    expect(new TextDecoder().decode(sessionMessage('n0nce', 'https://box.ts.net:8443'))).toBe(
+      'beagleterm-session-v1\nn0nce\nhttps://box.ts.net:8443'
+    );
+  });
+
+  it('encodes base64url without padding', () => {
+    expect(base64UrlEncode(new Uint8Array([0xfb, 0xff, 0xfe]))).toBe('-__-');
+    expect(base64UrlEncode(new Uint8Array([1]))).toBe('AQ');
+  });
+
+  it('makes a non-extractable private key and a public JWK with only the thumbprint members', async () => {
+    const { privateKey, publicKeyJwk } = await createDeviceKey();
+    expect(privateKey.extractable).toBe(false);
+    expect(Object.keys(publicKeyJwk).sort()).toEqual(['crv', 'kty', 'x', 'y']);
+    await expect(crypto.subtle.exportKey('jwk', privateKey)).rejects.toBeDefined();
+    expect(await fingerprintOf(publicKeyJwk)).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
+  });
+});

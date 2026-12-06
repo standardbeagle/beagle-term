@@ -13,6 +13,7 @@
   import AppearanceSettings from './settings/AppearanceSettings.svelte';
   import PrivacySettings from './settings/PrivacySettings.svelte';
   import SecretsSettings from './settings/SecretsSettings.svelte';
+  import RemoteAccessSettings from './settings/RemoteAccessSettings.svelte';
   import ShellSettings from './settings/ShellSettings.svelte';
   import PreferenceList from './settings/PreferenceList.svelte';
 
@@ -31,6 +32,8 @@
     { id: 'privacy', label: 'Privacy', icon: '⛨' },
     // Keys entered once and lent to every host (docs/design/secrets/SPEC.md §8.1).
     { id: 'secrets', label: 'Secrets', icon: '⚿' },
+    // A phone on your tailnet, paired by QR (docs/design/web-client/W3-contract.md §4).
+    { id: 'remote', label: 'Remote access', icon: '⇄' },
     { id: 'shell', label: 'Shell', icon: '⌫' },
     // Every setting a command or widget contributes (`contributePreference`), searchable.
     { id: 'commands', label: 'Commands & widgets', icon: '⧉' },
@@ -168,6 +171,8 @@
           <PrivacySettings />
         {:else if active === 'secrets'}
           <SecretsSettings />
+        {:else if active === 'remote'}
+          <RemoteAccessSettings />
         {:else if active === 'shell'}
           <ShellSettings />
         {:else if active === 'commands'}
