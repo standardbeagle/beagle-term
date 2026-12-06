@@ -1,11 +1,15 @@
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App.Capabilities;
 
 /// <summary>A reading, or the reason there is none — never an empty reading standing in for a failure.</summary>
 internal sealed record ProcessSampleOutcome(ProcessSampleResponse? Result, string? Error);
+
+/// <summary>A host reading, or the reason there is none.</summary>
+internal sealed record HostResourcesOutcome(HostResourcesResponse? Result, string? Error);
 
 /// <summary>
 /// GUI-side thin forwarder for the process-info capability: asks the host behind a session's
@@ -61,6 +65,29 @@ internal sealed class ProcessInfoProxy
         catch (JsonException)
         {
             return null;
+        }
+    }
+
+    /// <summary>What the host behind this bridge is using: cores, memory, busiest processes and containers.</summary>
+    public async Task<HostResourcesOutcome> HostAsync(bool containers = true, CancellationToken cancellationToken = default)
+    {
+        var response = await _bridge
+            .SendRequestAsync(ProcessInfoCapabilityMethods.Host, new HostResourcesRequest(containers), cancellationToken)
+            .ConfigureAwait(false);
+        if (response.IsError || response.Result is not { } result)
+        {
+            // An older daemon has no procinfo.host: that is "not measured here", said as such.
+            return new(null, response.Error?.Code == JsonRpcProtocol.MethodNotFound
+                ? "This host's session server is too old to measure its resources"
+                : "The host could not measure its resources");
+        }
+        try
+        {
+            return new(result.Deserialize<HostResourcesResponse>(Options) ?? throw new JsonException(), null);
+        }
+        catch (JsonException)
+        {
+            return new(null, "The host returned a malformed resource reading");
         }
     }
 }

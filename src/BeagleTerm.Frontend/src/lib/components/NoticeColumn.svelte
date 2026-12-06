@@ -189,6 +189,7 @@
             {shown.from.name ?? shown.from.agent ?? 'a terminal'}{#if shown.category} · {shown.category}{/if}
             · {ago(shown.updatedAt, railClock.now)}{#if shown.updatedAt !== shown.createdAt} (updated){/if}{#if noticeStateWord(shown)} · {noticeStateWord(shown)}{/if}
           </p>
+          {#if shown.summary && shown.title}<p class="summary" data-testid="notice-column-summary">{shown.summary}</p>{/if}
           {#if shown.body}
             {#if bodyHtml}
               <!-- Sanitized by renderSurfaceMarkdown: raw HTML escaped, forms, frames and images removed. -->
@@ -320,6 +321,11 @@
   }
   .title.unread {
     font-weight: 700;
+  }
+  .summary {
+    margin: 0 0 10px;
+    color: var(--text-primary);
+    font-style: italic;
   }
   .meta {
     margin: 0 0 10px;

@@ -5,22 +5,21 @@
 
 <script lang="ts">
   /**
-   * One project's notice queue (spec §6.5), at the top of the Projects lens: newest first, each with
-   * who posted it and when, its markdown body (sanitized as surfaces are), an HTML page opened in the
-   * viewer, and its actions. Mark read / dismiss, one at a time or all. The daemon of the posting
-   * terminal's host owns every notice; this only renders and sends the user's acts.
+   * One project's notice queue (spec §6.5), at the top of the Projects lens: newest first, each a
+   * TL;DR row — kind, headline, the poster's summary, who and when. The rail is too narrow to read a
+   * notice in, so it NEVER renders a body or a page: the row opens the notice in the desktop's notice
+   * column (NoticeColumn), which is where it is read, its page opened and its actions pressed (an
+   * action notice says "Act" for that reason). Mark all read / dismiss, one at a time or all, stay
+   * here. The daemon of the posting terminal's host owns every notice; this only renders and sends
+   * the user's acts.
    */
   import { tick, untrack } from 'svelte';
   import { notices, type Notice } from '$lib/stores/notices.svelte';
   import { noticeColumn } from '$lib/stores/notice-column.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
-  import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { railClock } from '$lib/stores/rail.svelte';
-  import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
-  import { handleMarkdownClick } from '$lib/utils/markdown-actions';
   import { ago } from '$lib/utils/review-list';
-  import { frameDocument } from '$lib/components/surfaces/SurfaceFrame.svelte';
-  import { KIND_WORD, noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction } from '$lib/utils/notice-acts';
+  import { KIND_WORD, noticeHeadline, noticeTldr } from '$lib/utils/notice-acts';
 
   interface Props {
     windowKey: string;
@@ -32,31 +31,19 @@
 
   let { windowKey, name, focusId = null }: Props = $props();
 
-  let overlays: ReturnType<typeof getOverlayManager> | undefined;
-  try {
-    overlays = getOverlayManager();
-  } catch {
-    overlays = undefined;
-  }
-
   const list = $derived(notices.forProject(windowKey));
   const unread = $derived(list.filter((n) => !n.readAt));
-  let open = $state<Set<string>>(new Set());
-  /** HTML pages fetched to show inline, for a notice whose terminal is not on an open desktop. */
-  let pages = $state<Record<string, string>>({});
+  /** The notice the active desktop's column shows, marked on its row. */
+  const shownRef = $derived(desktopStore.activeDesktopId ? noticeColumn.refOf(desktopStore.activeDesktopId) : undefined);
   let error = $state<string | null>(null);
   let root: HTMLElement | undefined = $state();
 
-  $effect(() => {
-    if (list.some((n) => n.body)) void markdownRenderer.ensure();
-  });
-
-  // Brought in from the Inbox: that notice opens, is read, and scrolls into view — ONCE per open of
-  // the queue (ProjectsLens remounts this per `openPanel`). The effect waits on `list` only because
-  // the notice may not have arrived yet; what it does is an act, not a derivation, so it must not
-  // track what it writes. It used to read `open` while assigning it (a fresh Set every run, so it
-  // re-ran itself), and markRead's own write to the notice re-ran it too: the rail died with
-  // effect_update_depth_exceeded the moment a notice was opened from the Inbox.
+  // Brought in from the Inbox: that notice is read, opened in the column and scrolled into view —
+  // ONCE per open of the queue (ProjectsLens remounts this per `openPanel`). The effect waits on
+  // `list` only because the notice may not have arrived yet; what it does is an act, not a
+  // derivation, so it must not track what it writes (markRead's own write to the notice re-ran it
+  // once, and the rail died with effect_update_depth_exceeded). The column is opened after the
+  // effect, never inside it: opening flushes.
   let focused = false;
   $effect(() => {
     const id = focusId;
@@ -65,39 +52,17 @@
     if (!n) return;
     focused = true;
     untrack(() => {
-      open = new Set([...open, id]);
-      void notices.markRead([n]).then(report);
+      if (!n.readAt) void notices.markRead([n]).then(report);
     });
-    void tick().then(() => root?.querySelector(`[data-notice="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' }));
+    void tick().then(() => {
+      const desktopId = desktopStore.activeDesktopId;
+      if (desktopId) noticeColumn.open(desktopId, n);
+      root?.querySelector(`[data-notice="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
+    });
   });
 
   function report(refused: string | null) {
     error = refused;
-  }
-
-  function toggle(n: Notice) {
-    const next = new Set(open);
-    if (next.has(n.id)) next.delete(n.id);
-    else {
-      next.add(n.id);
-      if (!n.readAt) void notices.markRead([n]).then(report);
-    }
-    open = next;
-  }
-
-  async function openPage(n: Notice) {
-    if (!n.readAt) void notices.markRead([n]).then(report);
-    // No terminal of that host on screen: the page is shown here, sandboxed as a frame surface is.
-    const got = await openNoticePage(n, overlays);
-    if (!got) error = 'That page could not be loaded.';
-    else if ('html' in got) {
-      pages = { ...pages, [n.id]: got.html };
-      open = new Set([...open, n.id]);
-    }
-  }
-
-  async function press(n: Notice, actionId: string, effect: string) {
-    error = await pressNoticeAction(n, actionId, effect, overlays);
   }
 
   /** Reads the notice in the active desktop's column, at a readable width; opening another switches it. */
@@ -111,8 +76,9 @@
     if (!n.readAt) void notices.markRead([n]).then(report);
   }
 
-  function bodyHtml(n: Notice): string | null {
-    return n.body && markdownRenderer.renderSurface ? markdownRenderer.renderSurface(n.body) : null;
+  function fromOf(n: Notice): string {
+    // A notice the daemon resolved (answered in its terminal, pressed, its poster gone) says so: seen is not handled.
+    return [n.from.name ?? n.from.agent ?? 'a terminal', ...(n.category ? [n.category] : []), ...(n.resolved ? ['handled'] : [])].join(' · ');
   }
 </script>
 
@@ -135,63 +101,51 @@
   {/if}
   <ul>
     {#each list as n (n.id)}
-      {@const expanded = open.has(n.id)}
-      <li class="notice" class:unread={!n.readAt} class:action={n.kind === 'action'} data-notice={n.id} data-testid="project-notice">
-        <div class="row">
-          <button type="button" class="head" aria-expanded={expanded} onclick={() => toggle(n)}>
+      {@const headline = noticeHeadline(n)}
+      {@const tldr = noticeTldr(n)}
+      {@const verb = n.kind === 'action' ? 'Act' : 'Read'}
+      <li
+        class="notice"
+        class:unread={!n.readAt}
+        class:action={n.kind === 'action'}
+        class:shown={shownRef?.hostKey === n.hostKey && shownRef?.noticeId === n.id}
+        data-notice={n.id}
+        data-testid="project-notice"
+      >
+        <button
+          type="button"
+          class="head"
+          data-testid="notice-row"
+          title={n.kind === 'action' ? 'Open it beside the terminals to act on it' : 'Read it beside the terminals'}
+          onclick={() => openBeside(n)}
+        >
+          <span class="top">
             <span class="dot" aria-hidden="true"></span>
             <span class="kind" class:warn={n.severity !== 'info'}>{KIND_WORD[n.kind]}</span>
-            <span class="t">{noticeHeadline(n)}</span>
+            <span class="grow"></span>
             <span class="when">{ago(n.updatedAt, railClock.now)}</span>
-          </button>
+          </span>
+          <span class="t">{headline}</span>
+          {#if tldr}<span class="tldr" data-testid="notice-tldr">{tldr}</span>{/if}
+          <span class="from">{fromOf(n)}</span>
+        </button>
+        <div class="side">
           <button
             type="button"
-            class="beside"
-            aria-label={`Open ${noticeHeadline(n)} beside the terminals`}
-            title="Open beside the terminals"
+            class="open"
+            aria-label={`${verb}: open ${headline} beside the terminals`}
             data-testid="notice-open-beside"
             onclick={() => openBeside(n)}
-          >{'⇥'}</button>
+          >{verb} {'⇥'}</button>
+          <button
+            type="button"
+            class="dismiss"
+            aria-label={`Dismiss ${headline}`}
+            title="Dismiss"
+            data-testid="notice-dismiss"
+            onclick={() => void notices.dismiss([n]).then(report)}
+          >{'×'}</button>
         </div>
-        {#if expanded}
-          <div class="detail">
-            <p class="from">
-              {n.from.name ?? n.from.agent ?? 'a terminal'}{#if n.category} · {n.category}{/if}{#if noticeStateWord(n)} · {noticeStateWord(n)}{/if}
-            </p>
-            {#if n.body}
-              {@const html = bodyHtml(n)}
-              {#if html}
-                <!-- Sanitized by renderSurfaceMarkdown: raw HTML escaped, forms, frames and images removed. -->
-                <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-                <div class="md" onclick={(e) => handleMarkdownClick(e)}>{@html html}</div>
-              {:else}
-                <pre class="plain">{n.body}</pre>
-              {/if}
-            {/if}
-            {#if pages[n.id]}
-              <iframe class="page" title={noticeHeadline(n)} sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc={frameDocument(pages[n.id])}></iframe>
-            {/if}
-            <div class="acts">
-              <button type="button" data-testid="notice-open-column" onclick={() => openBeside(n)}>Open beside</button>
-              {#if n.hasHtml && !pages[n.id]}
-                <button type="button" onclick={() => void openPage(n)}>Open page</button>
-              {/if}
-              {#each n.actions as a (a.id)}
-                <button
-                  type="button"
-                  class:pressed={n.pressed?.actionId === a.id}
-                  title={a.effect === 'event' ? undefined : a.effect}
-                  onclick={() => void press(n, a.id, a.effect)}
-                >{a.label}</button>
-              {/each}
-              <span class="grow"></span>
-              {#if !n.readAt}
-                <button type="button" class="link" onclick={() => void notices.markRead([n]).then(report)}>Mark read</button>
-              {/if}
-              <button type="button" class="link" onclick={() => void notices.dismiss([n]).then(report)}>Dismiss</button>
-            </div>
-          </div>
-        {/if}
       </li>
     {/each}
   </ul>
@@ -236,36 +190,20 @@
     flex-direction: column;
     gap: 2px;
   }
-  .row {
+  .notice {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     min-width: 0;
-  }
-  .beside {
-    flex: none;
-    padding: 0 4px;
-    border: none;
     border-radius: 4px;
-    background: transparent;
-    color: var(--text-muted);
-    font: inherit;
-    cursor: pointer;
-    opacity: 0;
   }
-  .row:hover .beside,
-  .beside:focus-visible {
-    opacity: 1;
-  }
-  .beside:hover {
+  .notice.shown {
     background: var(--bg-hover);
-    color: var(--text-primary);
   }
   .head {
     display: flex;
+    flex-direction: column;
     flex: 1;
-    align-items: baseline;
-    gap: 6px;
-    width: 100%;
+    gap: 1px;
     min-width: 0;
     padding: 3px 4px;
     border: none;
@@ -280,12 +218,17 @@
   .head:focus-visible {
     background: var(--bg-hover);
   }
+  .top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
   .dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
     flex: none;
-    align-self: center;
     background: transparent;
   }
   .unread .dot {
@@ -302,55 +245,70 @@
   .kind.warn {
     color: var(--accent-yellow);
   }
-  .t {
-    flex: 1;
-    min-width: 0;
+  /* Two lines at most, then an ellipsis: a TL;DR, never the notice. */
+  .t,
+  .tldr {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .unread .t {
     font-weight: 600;
   }
-  .detail {
-    padding: 2px 4px 6px 16px;
+  .tldr {
+    color: var(--text-muted);
   }
   .from {
-    margin: 0 0 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .md :global(p) {
-    margin: 0 0 4px;
-  }
-  .plain {
-    white-space: pre-wrap;
-    margin: 0;
-    font: inherit;
-  }
-  .page {
-    width: 100%;
-    height: 240px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    background: var(--bg-primary);
-  }
-  .acts {
+  .side {
+    flex: none;
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-    margin-top: 4px;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    padding: 3px 0 0 2px;
   }
-  .acts button:not(.link) {
-    padding: 2px 8px;
+  .open {
+    padding: 0 4px;
     border: 1px solid var(--border);
     border-radius: 4px;
     background: var(--bg-primary);
-    color: var(--text-primary);
+    color: var(--accent-blue);
     font: inherit;
+    white-space: nowrap;
     cursor: pointer;
   }
-  .acts button.pressed {
-    border-color: var(--accent-blue);
+  .action .open {
+    color: var(--accent-yellow);
+    border-color: var(--accent-yellow);
+  }
+  .open:hover,
+  .open:focus-visible {
+    background: var(--bg-hover);
+  }
+  .dismiss {
+    padding: 0 4px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    cursor: pointer;
+    opacity: 0;
+  }
+  .notice:hover .dismiss,
+  .dismiss:focus-visible {
+    opacity: 1;
+  }
+  .dismiss:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
   }
   .link,
   .close {

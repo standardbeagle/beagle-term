@@ -28,6 +28,29 @@ internal sealed class ProcessInfoRpcHandler : CapabilityHandler
     {
         Register(ProcessInfoCapabilityMethods.Sample, HandleSample);
         Register(ProcessInfoCapabilityMethods.ClaudeSessionCwd, HandleClaudeSessionCwd);
+        Register(ProcessInfoCapabilityMethods.Host, HandleHost);
+    }
+
+    /// <summary>How this host is measured; a test seam.</summary>
+    internal HostResourceMeter Meter { get; init; } = new();
+
+    /// <summary>
+    /// <c>procinfo.host {containers?}</c> → <see cref="HostResourcesResponse"/>: what this host is using, its busiest
+    /// processes and its containers with their limits (<see cref="HostResourceMeter"/>).
+    /// </summary>
+    private async Task HandleHost(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+        var containers = request.GetParam("containers") is not { ValueKind: JsonValueKind.False };
+        try
+        {
+            var reading = await Meter.MeasureAsync(containers, cancellationToken);
+            await client.WriteResponseAsync(request.Id, reading, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, ProcessInfoCapabilityMethods.Host, ex, cancellationToken);
+        }
     }
 
     /// <summary>Where the projects directory is read from; a test seam (never an env var in a test).</summary>

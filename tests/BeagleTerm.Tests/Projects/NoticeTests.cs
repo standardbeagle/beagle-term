@@ -107,7 +107,7 @@ public sealed class NoticeTests : IDisposable
         var reply = await CallAsync(rig, rig.Agent, "notice.post", new
         {
             cwd = Path.Combine(bt, "src"), kind = "answer", title = "Why the build failed", body = "It was **the lockfile**.",
-            category = "kw.verify", severity = "warning",
+            summary = "  The lockfile drifted; restore fixed it.  ", category = "kw.verify", severity = "warning",
             actions = new[] { new { id = "trace", label = "Open trace", effect = "open-file:/tmp/t.md:12" } },
         });
 
@@ -116,6 +116,8 @@ public sealed class NoticeTests : IDisposable
         Assert.Equal("beagle-term", n.GetProperty("projectName").GetString());
         Assert.Equal("answer", n.GetProperty("kind").GetString());
         Assert.Equal("kw.verify", n.GetProperty("category").GetString());
+        // The TL;DR the rail and inbox show instead of the body, trimmed.
+        Assert.Equal("The lockfile drifted; restore fixed it.", n.GetProperty("summary").GetString());
         Assert.Equal("claude · beagle-term", n.GetProperty("from").GetProperty("name").GetString());
         Assert.Equal("claude", n.GetProperty("from").GetProperty("agent").GetString());
         Assert.Equal(Agent, n.GetProperty("from").GetProperty("processId").GetString());
@@ -190,6 +192,8 @@ public sealed class NoticeTests : IDisposable
             new { cwd = repo, title = "x", severity = "fatal" },
             new { cwd = repo, title = "x", category = "Has Spaces" },
             new { cwd = repo, title = "x", body = "a", html = "<p>b</p>" },
+            new { cwd = repo, title = "x", summary = new string('s', NoticeRpcHandler.MaxSummaryChars + 1) },
+            new { cwd = repo, title = "x", summary = "two\nlines" },
             new { cwd = repo, title = "x", actions = new[] { new { id = "a b", label = "x", effect = "event" } } },
             new { cwd = repo, title = "x", actions = new[] { new { id = "a", label = "x", effect = "rm:-rf" } } },
             new { cwd = repo, title = "x", actions = Enumerable.Range(0, 9).Select(i => new { id = $"a{i}", label = "x", effect = "event" }).ToArray() },

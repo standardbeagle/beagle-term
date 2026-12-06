@@ -26,6 +26,16 @@ lowercase (`ci.build`, `kw.verify`).
     notice_post {kind: "answer", title: "Why the deploy failed", body: "The lock on the host was ..."}
     notice_post {kind: "update", key: "e2e", title: "E2E 3/8 batches green", category: "ci.e2e"}
 
+## Title and summary: what the queue shows
+
+The queue in the window's narrow rail and the Inbox never show the body - only a TL;DR row: the
+kind, the `title`, who and when. The user clicks it to read the whole notice in a column beside the
+terminals. So make the title say what happened, and when one line is not enough give a `summary`
+(`--summary`): one line, up to 200 characters, shown under the title in the row. Without a summary
+the row shows the title alone.
+
+    notice_post {title: "Gate green", summary: "4012 passed; two known build3 network flakes skipped.", body: "..."}
+
 ## A status that updates in place
 
 Give a stable `key`. Posting the same key again replaces your earlier notice instead of adding one,
@@ -65,6 +75,6 @@ hear the press.
 
 ## Limits
 
-Title 200 characters, body 64 KB, html 1 MB, one of body or html, key 128, category 64, 8 actions.
+Title 200 characters, summary 200 (one line), body 64 KB, html 1 MB, one of body or html, key 128, category 64, 8 actions.
 A refusal names its reason (`too-large`, `bad-request`, `no-project`, `ambiguous` with the candidate
 projects, `no-identity`): fix the request rather than retrying it unchanged.

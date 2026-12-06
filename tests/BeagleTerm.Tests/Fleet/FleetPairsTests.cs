@@ -1,0 +1,242 @@
+using BeagleTerm.SessionServer.Fleet;
+using Xunit;
+
+namespace BeagleTerm.Tests.Fleet;
+
+/// <summary>
+/// The whole inventory in the snapshot (an unreachable surface shown with why, never dropped), and each
+/// physical host's split between its WSL and Windows surfaces: the combined cap, each side's share, what it
+/// booked, what it measurably uses — or that this is unknown and since when — and starvation.
+/// </summary>
+public sealed class FleetPairsTests
+{
+    private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-12-05T22:00:00Z");
+
+    private const string Inventory = """
+        machine "box"     { ssh "box";     role "runner"; host "box"; os "linux"; surface "wsl"
+            ci-runner { dir "~/actions-runner-org"; cores 4; mem "8g" }
+            ci-runner { dir "~/actions-runner-linux"; cores 2; mem "1g" }
+        }
+        machine "box-win" { ssh "box-win"; role "e2e"; kind "win-e2e"; host "box"; os "windows"; surface "native"; host-cores 12; host-mem "64g"
+            ci-runner { dir "C:/sb-runner"; cores 6; mem "8g" }
+        }
+        machine "lone"    { ssh "lone"; role "runner"; host "lone"; os "linux"; surface "native" }
+        machine "ghost"   { role "dev"; host "ghost"; os "linux"; surface "native" }
+        """;
+
+    /// <summary>A WSL surface's queue report: its own load measured (unattributed), and what it read of Windows.</summary>
+    private static string WslQueue(string peer) => """
+        {"schema":1,"host":{"cores":12,"memMb":48174,"userReserve":{"cores":2,"memMb":8192},
+          "physical":{"name":"box","cores":12,"memMb":65536,"share":0.5,"peerStore":"/mnt/c/Users/u/.tman","peer":PEER,
+            "surface":{"cores":10,"memMb":48174}}},
+         "queues":[
+          {"name":"default","budget":{"cores":10,"memMb":38540},"booked":{"cores":4,"memMb":6144},"free":{"cores":6,"memMb":29854},
+           "unattributed":{"cores":1,"memMb":6000},"admittedCount":1,"waitingCount":0},
+          {"name":"agents","budget":{"cores":10,"memMb":48174,"slots":2},"booked":{"cores":0,"memMb":0,"slots":0},"free":{"cores":10,"memMb":39488,"slots":2},
+           "unattributed":{"cores":1,"memMb":12000},"admittedCount":0,"waitingCount":0}]}
+        """.Replace("PEER", peer, StringComparison.Ordinal);
+
+    /// <summary>A Windows surface's report: tman there measures nothing of its own (no unattributed).</summary>
+    private const string WinQueue = """
+        {"schema":1,"host":{"cores":12,"memMb":65434,"userReserve":{"cores":2,"memMb":8192},
+          "physical":{"name":"box","cores":12,"memMb":65536,"share":0.5,"peer":{"reachable":true,"booked":{"cores":4,"memMb":6144},
+            "vmMemMb":23990,"outside":null,"loadAt":"2026-12-05T21:59:30Z","error":null},"surface":{"cores":6,"memMb":33354}}},
+         "queues":[{"name":"default","budget":{"cores":6,"memMb":33354},"booked":{"cores":1,"memMb":2048},"free":{"cores":5,"memMb":31306},
+           "unattributed":null,"admittedCount":1,"waitingCount":0}]}
+        """;
+
+    private const string FreshWindowsPeer =
+        """{"reachable":true,"booked":{"cores":1,"memMb":2048},"vmMemMb":null,"outside":{"cores":7,"memMb":20000},"loadAt":"2026-12-05T21:59:20Z","error":null}""";
+
+    private const string StaleWindowsPeer =
+        """{"reachable":true,"booked":{"cores":1,"memMb":2048},"vmMemMb":null,"outside":null,"loadAt":"2026-12-04T19:00:00Z","error":null}""";
+
+    private static IReadOnlyList<FleetMachineSpec> Specs() => FleetInventory.Parse(Inventory, "elsewhere", "linux", isMe: _ => false).Machines;
+
+    private static MachinePoll Ok(string json)
+    {
+        var report = TmanJson.ParseQueue(json)!;
+        return new MachinePoll("ok", null, Now, report, [], TmanCaps.From(report, true, false));
+    }
+
+    private static FleetSnapshotWire Snapshot(Func<FleetMachineSpec, MachinePoll> pollOf)
+    {
+        var machines = Specs().Select(s => (s, pollOf(s))).ToList();
+        return FleetAggregator.Build(new FleetFacts("inst", Now, "elsewhere", machines, [], [], [], [], new Dictionary<string, string>()), 1);
+    }
+
+    private static MachinePoll PollFor(FleetMachineSpec s, string wslPeer) => s.Name switch
+    {
+        "box" => Ok(WslQueue(wslPeer)),
+        "box-win" => Ok(WinQueue),
+        "ghost" => FleetAllocations.Unpolled(s),
+        _ => new MachinePoll("unreachable", "did not answer in time", Now, null, null, TmanCaps.Unknown),
+    };
+
+    [Fact]
+    public void Inventory_ReadsHostCapacityShareAndCiRunners_AndKeepsAnEntryItCannotReach()
+    {
+        var specs = Specs();
+        var win = specs.Single(m => m.Name == "box-win");
+        Assert.Equal(((double?)12, (long?)(64 * 1024)), (win.HostCores, win.HostMemMb));
+        var wsl = specs.Single(m => m.Name == "box");
+        Assert.Equal(2, wsl.CiRunners.Count);
+        Assert.Equal(((double?)4, (long?)8192), (wsl.CiRunners[0].Cores, wsl.CiRunners[0].MemMb));
+        var ghost = specs.Single(m => m.Name == "ghost");
+        Assert.Equal("none", ghost.Reach);
+        Assert.Contains("no ssh or wsl target", ghost.Unreachable);
+        Assert.Equal(0.25, FleetInventory.Parse("""machine "a" { ssh "a"; share "25%" }""", "x", "linux", isMe: _ => false).Machines[0].Share);
+    }
+
+    [Fact]
+    public void EveryInventorySurface_IsInTheSnapshot_AnUnreachableOneMarkedWithWhy()
+    {
+        var snap = Snapshot(s => PollFor(s, FreshWindowsPeer));
+        Assert.Equal(new[] { "box", "box-win", "ghost", "lone" }, snap.Machines.Select(m => m.Name).Order());
+        var ghost = snap.Machines.Single(m => m.Name == "ghost");
+        Assert.Equal("unreachable", ghost.State);
+        Assert.Contains("no ssh or wsl target", ghost.Error);
+        Assert.Equal("did not answer in time", snap.Machines.Single(m => m.Name == "lone").Error);
+    }
+
+    [Fact]
+    public void APairedHost_IsSplitBetweenItsSides_WithTheCombinedCapEachShareBookedAndMeasured()
+    {
+        var snap = Snapshot(s => PollFor(s, FreshWindowsPeer));
+        var host = snap.Hosts.Single(h => h.Name == "box");
+        var split = host.Split!;
+        Assert.Equal((12.0, 65536L, "tman"), (split.Cores!.Value, split.MemMb!.Value, split.CapSource));
+        Assert.Equal(new[] { "box", "box-win" }, split.Sides.Select(s => s.Machine).ToArray());
+
+        var wsl = split.Sides[0];
+        // (12 cores − 2 reserved) × 0.5; (64g − 8g) × 0.5.
+        Assert.Equal((5.0, (65536L - 8192) / 2), (wsl.ShareCap!.Cores, wsl.ShareCap.MemMb));
+        Assert.Equal((4.0, 6144L), (wsl.Booked.Cores, wsl.Booked.MemMb));
+        // The fullest queue's booked + unattributed is the host's whole load (FleetUsageSample): default's 4+1 cores, 6144+6000 MB.
+        Assert.Equal(("measured", 5.0, 12144L), (wsl.Measured.State, wsl.Measured.Cores!.Value, wsl.Measured.MemMb!.Value));
+        Assert.Equal((1.0, 6000L), (wsl.Measured.Background!.Cores, wsl.Measured.Background.MemMb));
+        Assert.Equal((2, 6.0), (wsl.CiRunners!.Value, wsl.CiBooked!.Cores));
+        Assert.Null(wsl.Over);
+
+        // Windows' load comes from its WSL sibling's reading of host-load.json: outside + Windows' bookings.
+        var win = split.Sides[1];
+        Assert.Equal(("measured", 8.0, 22048L), (win.Measured.State, win.Measured.Cores!.Value, win.Measured.MemMb!.Value));
+        Assert.Contains("host-load", win.Measured.Source);
+        Assert.Equal(7.0, win.Measured.Background!.Cores);
+        // 8 cores in use against a 5-core share: Windows is starving the WSL side, and the host says so.
+        Assert.Equal(new[] { "cores" }, win.Over);
+        Assert.True(split.Imbalanced);
+
+        // A host with one surface has no split.
+        Assert.Null(snap.Hosts.Single(h => h.Name == "lone").Split);
+    }
+
+    [Fact]
+    public void AStaleWindowsReading_IsUnknownWithItsAge_NeverZero()
+    {
+        var snap = Snapshot(s => PollFor(s, StaleWindowsPeer));
+        var win = snap.Hosts.Single(h => h.Name == "box").Split!.Sides.Single(s => s.Machine == "box-win");
+        Assert.Equal("unknown", win.Measured.State);
+        Assert.Null(win.Measured.Cores);
+        Assert.Null(win.Measured.MemMb);
+        Assert.Equal(DateTimeOffset.Parse("2026-12-04T19:00:00Z").ToUnixTimeMilliseconds(), win.Measured.At);
+        Assert.Contains("too old", win.Measured.Reason);
+        Assert.Null(win.Over);
+        Assert.False(snap.Hosts.Single(h => h.Name == "box").Split!.Imbalanced);
+        // What it booked is still shown.
+        Assert.Equal(1.0, win.Booked.Cores);
+    }
+
+    [Fact]
+    public void AWindowsSideWhoseSiblingIsDown_IsUnknownSayingWhy_AndAPeerStoreItCannotReadIsNamed()
+    {
+        var snap = Snapshot(s => s.Name == "box"
+            ? new MachinePoll("unreachable", "could not be reached", Now, null, null, TmanCaps.Unknown)
+            : s.Name == "box-win"
+                ? Ok(WinQueue.Replace("\"reachable\":true", "\"reachable\":false").Replace("\"error\":null", "\"error\":\"runs does not exist\""))
+                : PollFor(s, FreshWindowsPeer));
+        var split = snap.Hosts.Single(h => h.Name == "box").Split!;
+        var wsl = split.Sides.Single(s => s.Machine == "box");
+        Assert.Equal(("unreachable", "unknown"), (wsl.State, wsl.Measured.State));
+        Assert.Equal("could not be reached", wsl.Measured.Reason);
+        var win = split.Sides.Single(s => s.Machine == "box-win");
+        Assert.Equal("unknown", win.Measured.State);
+        Assert.Contains("box is unreachable", win.Measured.Reason);
+        Assert.Equal("runs does not exist", win.PeerError);
+    }
+
+    [Fact]
+    public void APeerReadFromPeerLoadJson_IsFreshButSecondhand_WithTmansExplanation_AndNotAnError()
+    {
+        // The sibling's store could not be listed in time (9P over ~12.7k run records, or no \\wsl.localhost from a
+        // service session), so tman read the peer-load.json the sibling writes: reachable, with an error explaining it.
+        const string why = "listing the peer's runs timed out after 2s; read peer-load.json instead";
+        var secondhandPeer = FreshWindowsPeer.Replace("\"error\":null", $"\"error\":\"{why}\"", StringComparison.Ordinal);
+        var winSecondhand = WinQueue.Replace("\"error\":null", $"\"error\":\"{why}\"", StringComparison.Ordinal);
+        Assert.NotEqual(FreshWindowsPeer, secondhandPeer);
+        var snap = Snapshot(s => s.Name == "box-win" ? Ok(winSecondhand) : PollFor(s, secondhandPeer));
+        var split = snap.Hosts.Single(h => h.Name == "box").Split!;
+
+        var win = split.Sides.Single(x => x.Machine == "box-win");
+        Assert.Equal(("measured", (double?)8, true), (win.Measured.State, win.Measured.Cores, win.Measured.Secondhand));
+        Assert.Equal(why, win.Measured.Detail);
+        Assert.Contains("secondhand", win.Measured.Source);
+        // Its own peer was reachable: a note, never a peer error.
+        Assert.Null(win.PeerError);
+        Assert.Equal(why, win.PeerNote);
+        Assert.Null(split.Sides.Single(x => x.Machine == "box").PeerError);
+    }
+
+    [Fact]
+    public void WithoutTmansPhysicalHost_TheInventorysCapacityAndShareSplitTheHost()
+    {
+        var plain = """
+            {"schema":1,"host":{"cores":8,"memMb":24000},"queues":[{"name":"default","budget":{"cores":8,"memMb":24000},
+              "booked":{"cores":0,"memMb":0},"free":{"cores":8,"memMb":24000},"unattributed":{"cores":2,"memMb":4000}}]}
+            """;
+        var specs = FleetInventory.Parse("""
+            machine "b"     { ssh "b"; host "b"; os "linux"; surface "wsl"; share "75%" }
+            machine "b-win" { ssh "b-win"; host "b"; os "windows"; surface "native"; host-cores 8; host-mem "32g" }
+            """, "x", "linux", isMe: _ => false).Machines;
+        // The Windows tman measures nothing of its own (no unattributed).
+        var winPlain = plain.Replace(",\"unattributed\":{\"cores\":2,\"memMb\":4000}", "", StringComparison.Ordinal);
+        Assert.NotEqual(plain, winPlain);
+        var split = FleetPairs.Split(specs.Select(s => (s, Ok(s.Os == "windows" ? winPlain : plain))).ToList(), null, Now)!;
+        Assert.Equal((8.0, 32768L, "inventory"), (split.Cores!.Value, split.MemMb!.Value, split.CapSource));
+        Assert.Equal((0.75, 6.0), (split.Sides[0].Share, split.Sides[0].ShareCap!.Cores));
+        Assert.Equal((0.25, 2.0), (split.Sides[1].Share, split.Sides[1].ShareCap!.Cores));
+        // The plain report has no physical peer: Windows' load cannot be read, and says so.
+        Assert.Equal("unknown", split.Sides[1].Measured.State);
+    }
+
+    [Fact]
+    public void ANewerTmansPeerReading_StaleOrMissing_IsUnknown_EvenWithAnOutsideFigure()
+    {
+        // tman after 0.10 says outright whether the reading counts (peer.reading) and carries the reading itself.
+        var newer = """
+            {"reachable":true,"booked":{"cores":1,"memMb":2048},"outside":{"cores":7,"memMb":20000},"reading":"stale",
+             "measured":{"os":"windows","hostCores":9,"hostMemMb":30000,"bookedCores":1,"bookedMemMb":2048,"at":"2026-12-05T20:00:00Z","ageSeconds":7200}}
+            """;
+        var report = TmanJson.ParseQueue(WslQueue(newer))!;
+        Assert.Equal(("stale", (double?)9), (report.Physical!.Peer!.Reading, report.Physical.Peer.Measured!.HostCores));
+        // No loadAt in the newer shape: the reading's own time stands in for it.
+        Assert.Equal(DateTimeOffset.Parse("2026-12-05T20:00:00Z"), report.Physical.Peer.LoadAt);
+
+        var win = Snapshot(s => PollFor(s, newer)).Hosts.Single(h => h.Name == "box").Split!.Sides.Single(x => x.Machine == "box-win");
+        Assert.Equal(("unknown", (double?)null), (win.Measured.State, win.Measured.Cores));
+        Assert.Equal(DateTimeOffset.Parse("2026-12-05T20:00:00Z").ToUnixTimeMilliseconds(), win.Measured.At);
+    }
+
+    [Fact]
+    public void QueueJson_ReadsThePhysicalHostAndItsPeer()
+    {
+        var r = TmanJson.ParseQueue(WinQueue)!;
+        var p = r.Physical!;
+        Assert.Equal(("box", 12.0, 65536L, 0.5), (p.Name, p.Cores!.Value, p.MemMb!.Value, p.Share!.Value));
+        Assert.Equal((6.0, 33354L), (p.Surface!.Cores, p.Surface.MemMb));
+        Assert.Equal((true, 4.0, (long?)23990), (p.Peer!.Reachable, p.Peer.Booked!.Cores, p.Peer.VmMemMb));
+        Assert.Null(p.Peer.Outside);
+        Assert.Equal(DateTimeOffset.Parse("2026-12-05T21:59:30Z"), p.Peer.LoadAt);
+        Assert.Null(TmanJson.ParseQueue("""{"queues":[]}""")!.Physical);
+    }
+}

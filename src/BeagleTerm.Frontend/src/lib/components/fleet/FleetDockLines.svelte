@@ -25,6 +25,10 @@
   import { ageText, coresText, memText } from '$lib/utils/fleet-view';
   import FleetSparkline from './FleetSparkline.svelte';
   import StateRing from '../StateRing.svelte';
+  import HostRows from '../hosts/HostRows.svelte';
+  import { machineViews, type HostGroupView } from '../hosts/host-rows';
+  import { hostResourcesStore } from '$lib/stores/host-resources.svelte';
+  import { hostViews } from './fleet-host-view';
 
   interface Props {
     snapshot: FleetSnapshot | null;
@@ -35,6 +39,12 @@
   let { snapshot, onOpen }: Props = $props();
 
   const lines = $derived(dockHostLines(snapshot));
+  /** Each host's rows (a WSL/Windows pair, containers), shown under its line when there is more than one row or any container. */
+  const views = $derived(hostViews(snapshot, machineViews(hostResourcesStore.reply)));
+  function pairOf(host: string): HostGroupView | undefined {
+    const v = views.find((x) => x.id === host);
+    return v && (v.rows.length > 1 || v.rows.some((r) => r.containers)) ? v : undefined;
+  }
 
   /** Hosts whose runs are listed. */
   let open = $state<Set<string>>(new Set());
@@ -43,7 +53,11 @@
 
   onMount(() => {
     const tick = setInterval(() => { now = Date.now(); }, 5_000);
-    return () => clearInterval(tick);
+    const stopHosts = hostResourcesStore.start();
+    return () => {
+      clearInterval(tick);
+      stopHosts();
+    };
   });
 
   function toggle(host: string) {
@@ -138,6 +152,11 @@
             <span class="col runs" data-col="runs" data-testid="dock-fleet-runs">{line.running}{#if line.waiting > 0}<span class="waiting">·{line.waiting}</span>{/if}</span>
           </button>
           </div>
+          {#if pairOf(line.name)}
+            <div class="pair" data-testid="dock-fleet-pair">
+              <HostRows group={pairOf(line.name)!} {now} compact />
+            </div>
+          {/if}
           {#if expanded}
             <ul class="run-list" data-testid="dock-fleet-runlist" aria-label="Runs on {line.name}">
               {#each line.runs as r (r.id)}
@@ -163,6 +182,10 @@
 </div>
 
 <style>
+  .pair {
+    margin: 0 0 2px 18px;
+  }
+
   .fleet-lines {
     container-type: inline-size;
     font-size: 11px;

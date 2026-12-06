@@ -42,13 +42,37 @@ internal sealed record TmanQueue(
     int WaitingCount,
     IReadOnlyList<TmanEntry> Entries);
 
+/// <summary>
+/// <c>host.physical</c> of <c>tman queue --json</c> (tman 0.10+): the physical machine this surface shares
+/// with a peer surface, this surface's <see cref="Share"/> of it, what this surface's queues may book now
+/// (<see cref="Surface"/>), and what it read of its peer (<see cref="Peer"/>).
+/// </summary>
+/// <para><see cref="Measured"/> (a newer tman): what this surface's host measurably uses, when tman measures it.</para>
+internal sealed record TmanPhysical(string? Name, double? Cores, long? MemMb, double? Share, TmanCost? Surface, TmanPeer? Peer,
+    TmanCost? Measured = null);
+
+/// <summary>A newer tman's <c>peer.measured</c>: the peer's published host-load reading as it was read.</summary>
+internal sealed record TmanPeerMeasured(string? Os, double? HostCores, long? HostMemMb, double? BookedCores, long? BookedMemMb,
+    DateTimeOffset? At, double? AgeSeconds);
+
+/// <summary>
+/// The peer surface as this one read it: its bookings, the WSL VM's memory (a Windows surface reads it),
+/// the peer host's load beyond its bookings (<see cref="Outside"/> — null when its published reading is
+/// absent or older than tman's two minutes), and when that reading was taken (<see cref="LoadAt"/>).
+/// </summary>
+/// <para>A newer tman adds <see cref="Reading"/> (<c>fresh</c> | <c>stale</c> | <c>missing</c>) and <see cref="Measured"/>;
+/// 0.10 has neither, and its <c>loadAt</c> is the reading's time.</para>
+internal sealed record TmanPeer(bool Reachable, TmanCost? Booked, long? VmMemMb, TmanCost? Outside, DateTimeOffset? LoadAt, string? Error,
+    string? Reading = null, TmanPeerMeasured? Measured = null);
+
 /// <summary><c>tman queue --json</c>, read tolerantly: every field added since schema 1 is optional.</summary>
 internal sealed record TmanQueueReport(
     int Schema,
     double? HostCores,
     long? HostMemMb,
     TmanCost? UserReserve,
-    IReadOnlyList<TmanQueue> Queues)
+    IReadOnlyList<TmanQueue> Queues,
+    TmanPhysical? Physical = null)
 {
     /// <summary>Whether this tman budgets admissions by count (<c>slots</c>) anywhere.</summary>
     public bool HasSlots => Queues.Any(q => q.Budget.Slots is not null);
@@ -75,11 +99,28 @@ internal static class TmanJson
         double? hostCores = null;
         long? hostMem = null;
         TmanCost? reserve = null;
+        TmanPhysical? physical = null;
         if (root.TryGetProperty("host", out var host) && host.ValueKind == JsonValueKind.Object)
         {
             hostCores = Num(host, "cores");
             hostMem = Long(host, "memMb");
             reserve = Cost(host, "userReserve");
+            if (Prop(host, "physical") is { ValueKind: JsonValueKind.Object } ph)
+            {
+                TmanPeer? peer = Prop(ph, "peer") is { ValueKind: JsonValueKind.Object } pe
+                    ? new TmanPeer(Bool(pe, "reachable"), Cost(pe, "booked"), Long(pe, "vmMemMb"), Cost(pe, "outside"),
+                        Time(pe, "loadAt") ?? (Prop(pe, "measured") is { ValueKind: JsonValueKind.Object } m0 ? Time(m0, "at") : null),
+                        Str(pe, "error") is { } err ? (err.Length > 300 ? err[..300] : err) : null,
+                        Str(pe, "reading") is "fresh" or "stale" or "missing" ? Str(pe, "reading") : null,
+                        Prop(pe, "measured") is { ValueKind: JsonValueKind.Object } pm
+                            ? new TmanPeerMeasured(Str(pm, "os"), Num(pm, "hostCores"), Long(pm, "hostMemMb"), Num(pm, "bookedCores"),
+                                Long(pm, "bookedMemMb"), Time(pm, "at"), Num(pm, "ageSeconds"))
+                            : null)
+                    : null;
+                var share = Num(ph, "share");
+                physical = new TmanPhysical(Str(ph, "name"), Num(ph, "cores"), Long(ph, "memMb"),
+                    share is > 0 and <= 1 ? share : null, Cost(ph, "surface"), peer, Cost(ph, "measured"));
+            }
         }
         reserve ??= Cost(root, "userReserve");
 
@@ -116,7 +157,7 @@ internal static class TmanJson
                     entries.Values.ToList()));
             }
         }
-        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues);
+        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical);
     }
 
     /// <summary><c>tman ls --json</c>: the live runs and holds (finished ones are dropped).</summary>
