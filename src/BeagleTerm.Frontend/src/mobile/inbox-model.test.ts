@@ -56,6 +56,8 @@ function act(over: Partial<TerminalActivity> = {}): TerminalActivity {
   return {
     processId: 'p-1',
     sessionManagerId: 'sm-1',
+    hostKey: 'local',
+    via: null,
     state: 'idle',
     background: false,
     evidence: null,

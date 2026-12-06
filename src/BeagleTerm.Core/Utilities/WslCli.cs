@@ -181,4 +181,14 @@ public static class WslCli
         var output = await RunAsync(["--list", "--quiet"], ct: ct).ConfigureAwait(false);
         return output is null ? [] : SplitNames(output);
     }
+
+    /// <summary>
+    /// The distributions running now, or an empty list when none is (wsl.exe then exits non-zero) or WSL is
+    /// unavailable. Starts nothing: asking a stopped distro anything else boots it.
+    /// </summary>
+    public static async Task<List<string>> ListRunningDistrosAsync(CancellationToken ct = default)
+    {
+        var output = await RunAsync(["--list", "--running", "--quiet"], ct: ct).ConfigureAwait(false);
+        return output is null ? [] : SplitNames(output);
+    }
 }

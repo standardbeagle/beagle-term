@@ -395,6 +395,20 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     private protected override async Task<BootstrapProbe> ReprobeForBootstrapAsync(CancellationToken ct)
         => ToBootstrapProbe(await ProbeWslAsync(ct).ConfigureAwait(false));
 
+    /// <summary>
+    /// Attach-only: a distro that is not running has no daemon, and the probe would BOOT it (the first
+    /// wsl.exe call against a stopped distro starts the VM). <c>wsl --list --running</c> answers without
+    /// starting anything. The default distro (no name) is asked about as "any distro is running": its name
+    /// is not in the quiet listing, and a probe of a running VM costs nothing.
+    /// </summary>
+    private protected override async Task<bool> HostMayBeServingAsync(CancellationToken ct)
+    {
+        var running = await WslCli.ListRunningDistrosAsync(ct).ConfigureAwait(false);
+        return _config.Distro is null
+            ? running.Count > 0
+            : running.Contains(_config.Distro, StringComparer.OrdinalIgnoreCase);
+    }
+
     private protected override void UseServerFlavor(bool frameworkDependent)
         => _useFdInvocation = frameworkDependent;
 
@@ -607,7 +621,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     private async Task<ProbeResult> ProbeWslAsync(CancellationToken ct,
         int timeoutMs = ProbeTimeoutMs, string stage = "probe")
     {
-        var output = await RunWslAsync(ProbeScript, ct, timeoutMs, stage);
+        var output = await RunWslAsync(ProbeScriptFor(ConnectPolicy), ct, timeoutMs, stage);
         return ParseProbeResult(output);
     }
 
@@ -616,7 +630,10 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// <see cref="RemoteConnectionBase.RemoteProbePrologue"/>) and must never spell the daemon's
     /// own file names, so a <c>pkill</c> aimed at the daemon cannot reach the probe asking about it.
     /// </summary>
-    internal static string ProbeScript =>
+    internal static string ProbeScript => ProbeScriptFor(RemoteConnectPolicy.Full);
+
+    /// <summary>The probe for a policy: an attach-only one removes no stale socket (<see cref="StaleSocketStep"/>).</summary>
+    internal static string ProbeScriptFor(RemoteConnectPolicy policy) =>
         // Single script that outputs key=value pairs:
         // DOTNET_VERSION=... (or MISSING)
         // DOTNET_PATH=... (or MISSING)
@@ -636,7 +653,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         // daemon reset, or a person clearing a stuck daemon — then killed the probe too.
         $"{{ test -f ~/{ServerDirName}/\"$_SRV\" || test -f ~/{ServerDirName}/\"$_DLL\"; }} && echo \"BINARY=EXISTS\" || echo \"BINARY=MISSING\"; " +
         RemoteSocketPathPrologue + "; " +
-        RemoteStaleSocketCleanupScript + "; " +
+        StaleSocketStep(policy) + "; " +
         // Reports the daemon's state; it does not act on it. The kill that used to live here
         // ended a process this same line had just proved alive — before Evaluate ran, so no
         // confirmation could ever apply to it.

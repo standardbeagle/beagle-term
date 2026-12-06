@@ -125,8 +125,19 @@ public sealed class SessionServer : IAsyncDisposable
             .Concat(Handlers().SelectMany(h => h.RegisteredWork))
             .GroupBy(kv => kv.Key, StringComparer.Ordinal).Select(g => g.First());
 
-    /// <summary>Every option-level feature a handler declared (<see cref="RpcHandlerBase.RegisteredFeatures"/>).</summary>
-    internal IEnumerable<string> RegisteredFeatures() => Handlers().SelectMany(h => h.RegisteredFeatures);
+    /// <summary>
+    /// Features of the daemon's own dispatch rather than a handler's. <see cref="RemoteWindowFeature"/>: this
+    /// daemon reads <c>remote: true</c> beside <c>window: true</c> and keeps the local-window acts from a remote
+    /// window (<see cref="ServerClient.IsLocalWindow"/>). A web host relays a phone to a daemon only when it
+    /// says so — an older one would take the relay for the user's local window.
+    /// </summary>
+    private static readonly string[] OwnFeatures = [RemoteWindowFeature];
+
+    /// <summary>See <see cref="OwnFeatures"/>.</summary>
+    internal const string RemoteWindowFeature = "window.remote";
+
+    /// <summary>Every option-level feature this daemon declares: its own, and every handler's (<see cref="RpcHandlerBase.RegisteredFeatures"/>).</summary>
+    internal IEnumerable<string> RegisteredFeatures() => OwnFeatures.Concat(Handlers().SelectMany(h => h.RegisteredFeatures));
 
     // Idle self-shutdown: when the client count has been 0 continuously for _idleShutdown, the
     // server invokes _onIdleShutdown (cancels the run loop) and exits. Guards a persistent local

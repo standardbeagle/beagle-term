@@ -50,6 +50,34 @@ public abstract class RemoteConnectionBase : ISessionBridge
     public abstract string Host { get; }
 
     /// <summary>
+    /// What this connect may do to the host (<see cref="RemoteConnectPolicy"/>). Set by the manager that
+    /// builds the connection, before it connects; <see cref="RemoteConnectPolicy.AttachOnly"/> attaches to a
+    /// running daemon and changes nothing on the host. Applied here, in the one bootstrap
+    /// (<see cref="RunBootstrapSequenceAsync"/>), the one restart decision (<see cref="DecideForceRestartAsync"/>)
+    /// and the probe's stale-socket step (<see cref="StaleSocketStep"/>), so neither transport can drift.
+    /// </summary>
+    public RemoteConnectPolicy ConnectPolicy { get; internal set; } = RemoteConnectPolicy.Full;
+
+    /// <summary>True for <see cref="RemoteConnectPolicy.AttachOnly"/>.</summary>
+    protected bool AttachOnly => ConnectPolicy == RemoteConnectPolicy.AttachOnly;
+
+    /// <summary>
+    /// The failure of an attach-only connect that found nothing to attach to. Its message is the fixed
+    /// phrase for <see cref="ConnectionFailureReason.DaemonNotRunning"/>; <paramref name="detail"/> reaches
+    /// the log only.
+    /// </summary>
+    private protected ConnectionFailedException NoDaemonToAttach(string stage, string detail) =>
+        new(ConnectionFailureReason.DaemonNotRunning, detail: $"{Host}: {detail}", stage: stage, host: Host);
+
+    /// <summary>
+    /// Attach-only, before anything runs on the host: can it be serving at all? A transport whose host has
+    /// to be BOOTED to be asked (a stopped WSL distro boots on the first wsl.exe call against it) answers
+    /// here without booting it, and a host that is not up has no daemon to attach to. The default (SSH:
+    /// the machine is up or the TCP connect fails) is yes.
+    /// </summary>
+    private protected virtual Task<bool> HostMayBeServingAsync(CancellationToken ct) => Task.FromResult(true);
+
+    /// <summary>
     /// Asked before a connect restarts a session server that is currently SERVING, ending the
     /// PTY sessions and agent chats it holds. The GUI assigns one that asks the user (through the
     /// same frontend dialog path credential prompts use); with nobody wired the answer is NO —
@@ -604,6 +632,12 @@ public abstract class RemoteConnectionBase : ISessionBridge
     private protected async Task RunBootstrapSequenceAsync(
         IProgress<ConnectionProgress>? progress, CancellationToken ct)
     {
+        if (AttachOnly)
+        {
+            await AttachToRunningDaemonAsync(progress, ct).ConfigureAwait(false);
+            return;
+        }
+
         var probe = await ProbeForBootstrapAsync(progress, ct).ConfigureAwait(false);
 
         var server = SelectServer(probe.Rid, probe.DotnetVersion);
@@ -678,6 +712,34 @@ public abstract class RemoteConnectionBase : ISessionBridge
         }
 
         static string? Short(string? hash) => hash?[..Math.Min(8, hash.Length)];
+    }
+
+    /// <summary>
+    /// The attach-only bootstrap (<see cref="RemoteConnectPolicy.AttachOnly"/>): one read-only probe, then
+    /// either the flavor to attach with or <see cref="ConnectionFailureReason.DaemonNotRunning"/>. Nothing
+    /// is evaluated against this build — a daemon on another build is attached to as it is, because the
+    /// alternative (replacing it) is the user's decision at the computer, never a phone's — so no question
+    /// is asked, no lock is taken and nothing is deployed or started.
+    /// </summary>
+    private async Task AttachToRunningDaemonAsync(IProgress<ConnectionProgress>? progress, CancellationToken ct)
+    {
+        if (!await HostMayBeServingAsync(ct).ConfigureAwait(false))
+            throw NoDaemonToAttach("attach:host", "the host is not running, so no session server can be");
+
+        var probe = await ProbeForBootstrapAsync(progress, ct).ConfigureAwait(false);
+        if (!probe.SocketRunning)
+            throw NoDaemonToAttach("attach:probe", probe.DaemonProcessAlive
+                ? "a session server process is alive without its socket; attaching needs the socket"
+                : "no session server socket for this instance");
+
+        // The --attach relay runs the installed server binary: the flavor the host HAS, preferring the one
+        // this build would pick. Selecting reads only this machine's embedded payloads.
+        var useFd = SelectServer(probe.Rid, probe.DotnetVersion).UseFd;
+        if (probe.RemoteHashFor(useFd) is null && probe.RemoteHashFor(!useFd) is not null) useFd = !useFd;
+        UseServerFlavor(useFd);
+        var installed = probe.RemoteHashFor(useFd);
+        LogBridge($"{Host}: attach-only — a session server is serving; attaching to it as it is " +
+                  $"(flavor {(useFd ? "fd" : "sc")}, installed {(installed is null ? "unknown" : installed[..Math.Min(8, installed.Length)])})");
     }
 
     /// <summary>
@@ -939,6 +1001,21 @@ public abstract class RemoteConnectionBase : ISessionBridge
         // names something else. An unreadable one proves nothing.
         "if [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && [ -r \"/proc/$_PID/cmdline\" ] && " +
         "! grep -q 'workspace-server\\|SessionServer' \"/proc/$_PID/cmdline\" 2>/dev/null; then rm -f \"$SOCK\"; fi";
+
+    /// <summary>
+    /// The read-only half of <see cref="RemoteStaleSocketCleanupScript"/>: it sets <c>$_PID</c> (which
+    /// <see cref="RemoteSocketStateScript"/> reads) and removes nothing.
+    /// </summary>
+    internal const string RemoteSocketPidReadScript = "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null)";
+
+    /// <summary>
+    /// The probe's stale-socket step for a policy: the cleanup for a full connect, the read-only
+    /// <see cref="RemoteSocketPidReadScript"/> for an attach-only one, which writes nothing on the host. A
+    /// stale socket then reads as RUNNING, its <c>--attach</c> fails, and the verify's re-probe proves it
+    /// gone (<see cref="DecideForceRestartAsync"/>): the same <see cref="ConnectionFailureReason.DaemonNotRunning"/>.
+    /// </summary>
+    internal static string StaleSocketStep(RemoteConnectPolicy policy) =>
+        policy == RemoteConnectPolicy.AttachOnly ? RemoteSocketPidReadScript : RemoteStaleSocketCleanupScript;
 
     /// <summary>
     /// Probe lines that report where <c>dotnet</c> is (<c>DOTNET_PATH</c>) and what it is
@@ -1651,6 +1728,17 @@ public abstract class RemoteConnectionBase : ISessionBridge
         BridgeVerifyFailureKind kind, bool? socketAlive, CancellationToken ct)
     {
         var restart = ShouldForceRestartAfterVerifyFailure(kind, socketAlive);
+
+        // Attach-only restarts nothing and asks nobody. A daemon proved gone is the same answer the probe
+        // gives for a stopped host; one that is alive but cannot be verified leaves the verify's own
+        // failure to stand (the caller rethrows it, or re-verifies in place on silence).
+        if (AttachOnly)
+        {
+            if (restart)
+                throw NoDaemonToAttach("bridge:verify", $"the session server went away during the attach (kind={kind})");
+            LogBridge($"Bridge verify failed on {Host} (attach-only): kind={kind} — leaving the daemon alone, asking nobody");
+            return false;
+        }
 
         // Two kinds reach here having proved the daemon is NOT dead, and for both the fix costs
         // the user something they cannot get back:

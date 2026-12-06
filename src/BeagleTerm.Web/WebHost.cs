@@ -50,13 +50,29 @@ internal sealed class WebHost : IAsyncDisposable
     /// <summary>The router's gate: every type some device scope allows (<see cref="DeviceGate.RouterGate"/>).</summary>
     public static MessageGate Gate => DeviceGate.RouterGate;
 
-    /// <summary>How the web host's router is built (no control socket, remote window, <see cref="Gate"/>).</summary>
+    /// <summary>
+    /// How the web host's router is built (no control socket, remote window, <see cref="Gate"/>, and the attach-only
+    /// view of the user's remote hosts — which <see cref="RestrictRemoteConnects"/> makes safe before it is built).
+    /// </summary>
     public static MessageRouterOptions RouterOptions { get; } = new()
     {
         ControlSocket = false,
         RemoteWindow = true,
+        RemoteHosts = true,
         Gate = Gate,
     };
+
+    /// <summary>
+    /// Makes every remote connect this PROCESS can make attach-only (<see cref="RemoteConnectPolicy.AttachOnly"/>),
+    /// for good: the web host may look at a WSL or SSH host the computer already runs, and must never deploy to
+    /// one, start or replace its daemon, take its deploy lock or prompt for its credentials. Called before the
+    /// router exists, so there is no moment in which a full connect is possible.
+    /// </summary>
+    internal static void RestrictRemoteConnects()
+    {
+        WorkspaceConnectionManager.Default.RestrictToAttachOnly();
+        WslConnectionManager.Default.RestrictToAttachOnly();
+    }
 
     private readonly WebHostOptions _options;
     private readonly WebRequestPolicy _policy;
@@ -240,6 +256,7 @@ internal sealed class WebHost : IAsyncDisposable
             return 2;
         }
 
+        RestrictRemoteConnects();
         using var sessionManager = new SessionManager();
         var hubTime = TimeProvider.System;
         WebAuth? auth = null;

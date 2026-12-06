@@ -34,6 +34,20 @@ internal static partial class DeviceGate
     /// <summary>The session server's own questions (kept in step with <c>SurfaceRpcHandler.DaemonQuestionNamespace</c>).</summary>
     internal const string DaemonQuestionNamespace = "beagle-";
 
+    // --- Remote hosts (W3-contract.md §3.3) ---------------------------------------------------------------------
+    // Which of the user's WSL/SSH hosts the web host is attached to (attach-only: RemoteHostWatch). The reads and
+    // answers a device sends to a remote host are the observe/respond types in Scopes, addressed with the host's route
+    // id as `sessionManagerId`; nothing a remote host is sent is outside those lists.
+
+    /// <summary>Observe: the remote hosts and their state.</summary>
+    private static readonly string[] RemoteHostReads = ["hosts:list"];
+
+    /// <summary>Pushed: the remote host list changed (one came online, went offline).</summary>
+    private static readonly string[] RemoteHostPushes = ["hosts:changed"];
+
+    // Declared before Scopes and Pushes: static fields initialize in order.
+    // ------------------------------------------------------------------------------------------------------------
+
     public static readonly FrozenDictionary<string, FrozenSet<string>> Scopes = new Dictionary<string, FrozenSet<string>>
     {
         [Observe] = new[]
@@ -48,7 +62,7 @@ internal static partial class DeviceGate
             "process:listActivity",
             "surface:list", "surface:listArchive", "surface:getArchived",
             "notice:list", "notice:get", "post:list", "post:get", "project:list",
-        }.ToFrozenSet(StringComparer.Ordinal),
+        }.Concat(RemoteHostReads).ToFrozenSet(StringComparer.Ordinal),
         [Respond] = new[]
         {
             "surface:action", "surface:dismiss",
@@ -91,7 +105,7 @@ internal static partial class DeviceGate
         "project:changed", "project:removed",
         "desktop:changed",
         "config:trace",
-    }.ToFrozenSet(StringComparer.Ordinal);
+    }.Concat(RemoteHostPushes).ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>Replies whose type is not <c>&lt;request&gt;:result</c> (legacy names an allowed request answers with).</summary>
     private static readonly FrozenSet<string> LegacyReplies = new[] { "desktop:listed" }.ToFrozenSet(StringComparer.Ordinal);

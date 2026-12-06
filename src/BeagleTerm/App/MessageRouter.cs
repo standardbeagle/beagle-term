@@ -187,7 +187,7 @@ public sealed class MessageRouter : IDisposable
 
     /// <summary>
     /// The web host's router (a remote window) makes itself a window on the local daemon as soon as its bridge is
-    /// up, and subscribes to what needs the user: the daemon then replays every terminal's current activity to it
+    /// up — and on each remote host <see cref="RemoteAccess.RemoteHostWatch"/> attaches to — and subscribes to what needs the user: the daemon then replays every terminal's current activity to it
     /// (an audience member that has not heard a state yet is sent it on the next tick) and pushes surface, post and
     /// project changes — before any phone has asked (docs/design/web-client/W3-contract.md §3.4-3.5). The replies
     /// are not needed here; a phone's own <c>*:list</c> returns the same state to it.
@@ -219,7 +219,9 @@ public sealed class MessageRouter : IDisposable
         // backend holds (docs/design/secrets/SPEC.md §5.2).
         _secretConsent = new Secrets.SecretConsentService(_dispatcher.Sender);
         _secretBroker = new Secrets.SecretBroker(VaultBridgeAsync, _secretConsent);
-        _smHandler.BridgeConnected = _secretBroker.OnBridgeConnected;
+        // The vault is lent to hosts by the window at the computer. The web host relays the user's other devices and
+        // lends nothing: a host it attaches to for a phone learns no secret from it.
+        if (!_options.RemoteWindow) _smHandler.BridgeConnected = _secretBroker.OnBridgeConnected;
         _processHandler = new ProcessHandler(_dispatcher.Sender, _services.LocalBridgeManager, _sessionTransportRegistry, transportResolver)
         {
             Window = _window,
@@ -240,6 +242,11 @@ public sealed class MessageRouter : IDisposable
             }
             var manager = runtimeResolver.ManagerFor(config)
                 ?? throw new InvalidOperationException("No session server for that host");
+            // A remote window (the web host) reads another host's desktops only over a bridge it already holds
+            // (RemoteHostWatch attached it): a device naming a host must never make this process reach for one.
+            if (_options.RemoteWindow && host is not null)
+                return manager.TryGetConnectedBridge(config)
+                    ?? throw new InvalidOperationException("That host is not attached");
             return await manager.GetOrCreateBridgeAsync(config, ct);
         },
         // desktop.changed and the window requests, relayed to this page; its bridge subscriptions
@@ -383,10 +390,25 @@ public sealed class MessageRouter : IDisposable
             // host's router (a remote window) never builds them, and its gate would refuse them anyway.
             _options.RemoteWindow ? null : new RemoteAccessMessageHandler(_dispatcher.Sender, _services.SessionStore),
             _webDevices = _options.RemoteWindow ? null : new WebDeviceMessageHandler(_dispatcher.Sender, VaultBridgeAsync) { Window = _window },
+
+            // The web host's attach-only view of the user's WSL/SSH hosts for paired devices (W3-contract.md §3.3).
+            _remoteHosts = _options.RemoteHosts && _options.RemoteWindow
+                ? new RemoteAccess.RemoteHostWatch(_dispatcher.Sender,
+                    SavedRemoteHosts,
+                    config => _services.Bridges.ManagerFor(config),
+                    _sessionTransportRegistry,
+                    (bridge, routeId) =>
+                    {
+                        _smHandler.WireIfNeeded(bridge, routeId);
+                        _processHandler.WireIfNeeded(bridge, routeId);
+                    },
+                    AnnounceRemoteWindowAsync)
+                : null,
         ];
 
         foreach (var handler in domainHandlers)
             handler?.Register(_dispatcher.RegisterHandler);
+        _remoteHosts?.Start();
 
         _dispatcher.SetFallbackHandler(async (type, payload) =>
         {
@@ -492,6 +514,7 @@ public sealed class MessageRouter : IDisposable
         if (_disposed) return;
         _disposed = true;
 
+        _remoteHosts?.Dispose();
         _retirement.Dispose();
         _secretBroker?.Dispose();
         _browserHub?.Dispose();
@@ -523,7 +546,14 @@ public sealed class MessageRouter : IDisposable
     private PluginsHandler _pluginsHandler = null!;
     private TerminalExecutionHandler _terminalHandler = null!;
     private DaemonDesktopBackend? _desktopBackend;
+    private RemoteAccess.RemoteHostWatch? _remoteHosts;
     private SmHandler _smHandler = null!;
+
+    /// <summary>The remote hosts the user already has: recent connections, then saved profiles (<see cref="RemoteAccess.RemoteHostWatch.SavedHosts"/>).</summary>
+    private IReadOnlyList<TransportConfig> SavedRemoteHosts() =>
+        RemoteAccess.RemoteHostWatch.SavedHosts(
+            _services.SessionStore.GetRecentHistory(50).Select(h => h.SourceUri),
+            _services.SessionStore.GetAllConnectionProfiles());
     private Secrets.SecretBroker? _secretBroker;
     private Secrets.SecretConsentService? _secretConsent;
 

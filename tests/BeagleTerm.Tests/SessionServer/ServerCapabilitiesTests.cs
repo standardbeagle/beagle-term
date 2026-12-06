@@ -37,6 +37,10 @@ public sealed class ServerCapabilitiesTests
             // Browser watch: browser.watch streams a panel's telemetry; bodies is its opt-in.
             Assert.Contains("browser.watch", reply.Methods);
             Assert.Contains("browser.watch.bodies", reply.Features);
+            // A remote window (the web host relaying a paired device) is kept from local-window acts: the web host
+            // declares one on a remote host only when the daemon says so (RemoteHostWatch).
+            Assert.Contains(BeagleTerm.App.RemoteAccess.RemoteHostWatch.RemoteWindowFeature, reply.Features);
+            Assert.Equal(BeagleTerm.SessionServer.SessionServer.RemoteWindowFeature, BeagleTerm.App.RemoteAccess.RemoteHostWatch.RemoteWindowFeature);
 
             // Exactly the dispatch table: nothing added, nothing missing, sorted and unique.
             Assert.Equal(methods.Order(StringComparer.Ordinal), reply.Methods);

@@ -66,7 +66,12 @@ public enum ConnectionFailureReason
     BridgeFailed,
     Disconnected,
     /// <summary>The local SSH config uses something this client cannot apply.</summary>
-    ConfigInvalid
+    ConfigInvalid,
+    /// <summary>
+    /// An attach-only connect (<see cref="RemoteConnectPolicy.AttachOnly"/>) found no session server
+    /// running for this instance, and is not allowed to start one.
+    /// </summary>
+    DaemonNotRunning
 }
 
 /// <summary>
@@ -196,6 +201,7 @@ public sealed class ConnectionFailedException : Exception
             ConnectionFailureReason.BridgeFailed => "the session server did not answer over the bridge",
             ConnectionFailureReason.Disconnected => "the connection was lost",
             ConnectionFailureReason.ConfigInvalid => "the SSH config could not be applied",
+            ConnectionFailureReason.DaemonNotRunning => "no session server is running on the host",
             _ => "the connection failed",
         };
 

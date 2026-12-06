@@ -621,6 +621,44 @@ public class RemoteConnectionGuardTests
         Assert.Single(confirmer.Calls);
     }
 
+    // --- Attach-only: restarts nothing, asks nobody ---------------------------------------
+
+    [Fact]
+    public async Task VerifyWithRetry_AttachOnly_UnreattachableLiveDaemon_FailsWithoutAsking()
+    {
+        // The full connect asks whether to kill this daemon. The web host's attach-only connect never may.
+        var confirmer = new ScriptedConfirmer((_, _) => true);
+        using var connection = new FakeRemoteConnection(socketAlive: true, reattach: _ => false)
+        {
+            ReplacementConfirmer = confirmer,
+            ConnectPolicy = RemoteConnectPolicy.AttachOnly,
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => connection.VerifyBridgeWithRetryAsync(CancellationToken.None));
+
+        Assert.Empty(confirmer.Calls);
+    }
+
+    [Fact]
+    public async Task VerifyWithRetry_AttachOnly_TheDaemonIsGone_IsNotRunning_NotARestart()
+    {
+        // A full connect restarts a daemon proved dead. Attach-only reports the host as not running.
+        var confirmer = new ScriptedConfirmer((_, _) => true);
+        using var connection = new FakeRemoteConnection(
+            socketAlive: false, reattach: _ => throw new InvalidOperationException("must not re-attach"))
+        {
+            ReplacementConfirmer = confirmer,
+            ConnectPolicy = RemoteConnectPolicy.AttachOnly,
+        };
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(
+            () => connection.VerifyBridgeWithRetryAsync(CancellationToken.None));
+
+        Assert.Equal(ConnectionFailureReason.DaemonNotRunning, ex.Reason);
+        Assert.Empty(confirmer.Calls);
+    }
+
     // --- The approval is checked against the host it was asked about ---------------------
 
     private static DeploymentDecision Serving(string? remoteHash = Remote) =>

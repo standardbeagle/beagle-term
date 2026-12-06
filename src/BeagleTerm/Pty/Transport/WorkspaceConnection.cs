@@ -559,7 +559,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             // manager's whole-connect budget. Suspending only the stage still failed the connect
             // on the outer 120s deadline while the dialog was up, which made the 180s prompt
             // budget unreachable on this path.
-            var prompter = CredentialPrompter.Create(
+            // An attach-only connect never asks anyone: a key that needs a passphrase, or a host that
+            // wants a password, fails the auth (AuthFailed) instead of putting a question anywhere.
+            var prompter = AttachOnly ? null : CredentialPrompter.Create(
                 PasswordProvider, CancellablePasswordProvider, CredentialPromptTimeoutMs,
                 sshConnectDeadline, ConnectDeadline);
             // The TCP connect's own, shorter clock, nested inside ssh:connect. It never contains a
@@ -1163,7 +1165,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// </summary>
     private async Task<SshProbeResult> ProbeSshAsync(CancellationToken ct)
     {
-        var output = await RunCommandAsync(ProbeScript, ct);
+        var output = await RunCommandAsync(ProbeScriptFor(ConnectPolicy), ct);
         return ParseSshProbeResult(output);
     }
 
@@ -1172,7 +1174,10 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// <see cref="RemoteConnectionBase.RemoteProbePrologue"/>) and must never spell the daemon's
     /// own file names, so a <c>pkill</c> aimed at the daemon cannot reach the probe asking about it.
     /// </summary>
-    internal static string ProbeScript =>
+    internal static string ProbeScript => ProbeScriptFor(RemoteConnectPolicy.Full);
+
+    /// <summary>The probe for a policy: an attach-only one removes no stale socket (<see cref="StaleSocketStep"/>).</summary>
+    internal static string ProbeScriptFor(RemoteConnectPolicy policy) =>
         RemoteProbePrologue +
         "echo \"ARCH=$(uname -m)\"; " +
         RemoteDotnetProbeScript +
@@ -1183,7 +1188,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         // never spelled out inside a probe's own command line.
         $"{{ test -f ~/{RemoteServerDir}/\"$_SRV\" || test -f ~/{RemoteServerDir}/\"$_DLL\"; }} && echo \"BINARY=EXISTS\" || echo \"BINARY=MISSING\"; " +
         RemoteSocketPathPrologue + "; " +
-        RemoteStaleSocketCleanupScript + "; " +
+        StaleSocketStep(policy) + "; " +
         // Reports the daemon's state; it does not act on it. The kill that used to live here
         // ended a process this same line had just proved alive — before Evaluate ran, so no
         // confirmation could ever apply to it.

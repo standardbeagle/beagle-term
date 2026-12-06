@@ -78,6 +78,14 @@ public interface ISessionBridgeManager
     bool CanReportConnectedBridge => false;
 
     /// <summary>
+    /// What a connect through this manager may do to its host (<see cref="RemoteConnectPolicy"/>). The remote
+    /// managers report their own (<see cref="RemoteConnectionManagerBase{TConn,TConfig}.ConnectPolicy"/>); every
+    /// other manager is <see cref="RemoteConnectPolicy.Full"/>, so a caller that may only attach (the web host's
+    /// remote-host watch) refuses it rather than assume.
+    /// </summary>
+    RemoteConnectPolicy ConnectPolicy => RemoteConnectPolicy.Full;
+
+    /// <summary>
     /// The live bridge for <paramref name="config"/> WITHOUT initiating a connect, or null when
     /// there is none. For paths that must never trigger a (re)connect — keystrokes, resizes, and
     /// the "did the reconnect already land?" probe — because while a host is down every such call
