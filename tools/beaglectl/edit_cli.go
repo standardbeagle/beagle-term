@@ -17,11 +17,14 @@ import (
 )
 
 const editUsage = `usage: beaglectl edit [--wait] [+LINE] <file>...
+       beaglectl edit --against <other file> | --git <revision>  <file>
 
   --wait   Offer each file for editing and wait until the user closes it (what $EDITOR needs):
            EDITOR="beaglectl edit --wait". Exit 0 when they saved or closed it, 1 when the edit failed
            (the file changed underneath, or the request was withdrawn or expired).
   without --wait, only OFFERS the file (and line) to the user to look at, and returns at once.
+  --against PATH  Offer a diff of PATH against the file instead (one file; no --wait).
+  --git REV       Offer a diff of the file at Git revision REV (HEAD, main, HEAD~2, ...) against it.
 
 Uses the Program Open/Edit Protocol (PROGRAM_QUESTION_SOCKET / PROGRAM_QUESTION_TOKEN). Where the terminal
 does not implement it, runs $PROGRAM_EDIT_EDITOR, else vi, in this terminal instead.`
@@ -45,7 +48,22 @@ func runEdit(args []string, getenv func(string) string, out, errOut io.Writer,
 		return 0
 	}
 	wait := hasFlag(args, "--wait") || hasFlag(args, "-w")
+	against, args := takeFlagValue(args, "--against")
+	gitRev, args := takeFlagValue(args, "--git")
 	rest := dropFlag(dropFlag(args, "--wait"), "-w")
+	diff := against != "" || gitRev != ""
+	if diff && (wait || (against != "" && gitRev != "")) {
+		fmt.Fprintln(errOut, "beaglectl edit: a diff is --against PATH or --git REV, without --wait")
+		return 64
+	}
+	if diff && against != "" {
+		abs, err := filepath.Abs(against)
+		if err != nil {
+			fmt.Fprintf(errOut, "beaglectl edit: %s: %v\n", against, err)
+			return 1
+		}
+		against = abs
+	}
 	var targets []editTarget
 	line := 0
 	for _, a := range rest {
@@ -63,7 +81,7 @@ func runEdit(args []string, getenv func(string) string, out, errOut io.Writer,
 		targets = append(targets, editTarget{path: abs, line: line})
 		line = 0
 	}
-	if len(targets) == 0 {
+	if len(targets) == 0 || (diff && len(targets) != 1) {
 		fmt.Fprintln(errOut, editUsage)
 		return 64
 	}
@@ -76,7 +94,7 @@ func runEdit(args []string, getenv func(string) string, out, errOut io.Writer,
 		}
 	}
 	if err != nil {
-		if !wait {
+		if !wait || diff {
 			fmt.Fprintf(errOut, "beaglectl edit: %v\n", err)
 			return 69
 		}
@@ -89,6 +107,12 @@ func runEdit(args []string, getenv func(string) string, out, errOut io.Writer,
 			p := map[string]any{"path": t.path, "bind": "process", "pid": askerPid()}
 			if t.line > 0 {
 				p["line"] = t.line
+			}
+			switch {
+			case against != "":
+				p["view"], p["against"] = "diff", map[string]any{"path": against}
+			case gitRev != "":
+				p["view"], p["against"] = "diff", map[string]any{"git": gitRev}
 			}
 			if _, err := c.call("edit.open", p); err != nil {
 				fmt.Fprintf(errOut, "beaglectl edit: %s: %v\n", t.path, err)
@@ -181,4 +205,23 @@ func namesEditShim(editor string) bool {
 	}
 	base := strings.TrimSuffix(strings.ToLower(filepath.Base(strings.ReplaceAll(f[0], `\`, "/"))), ".exe")
 	return (base == "beaglectl" && len(f) > 1 && f[1] == "edit") || base == "program-edit"
+}
+
+// takeFlagValue removes `--name value` / `--name=value` from args, returning the value ("" when absent).
+func takeFlagValue(args []string, name string) (string, []string) {
+	var rest []string
+	value := ""
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == name && i+1 < len(args):
+			value = args[i+1]
+			i++
+		case strings.HasPrefix(a, name+"="):
+			value = strings.TrimPrefix(a, name+"=")
+		default:
+			rest = append(rest, a)
+		}
+	}
+	return value, rest
 }

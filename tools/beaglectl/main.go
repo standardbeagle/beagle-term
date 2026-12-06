@@ -266,6 +266,8 @@ Usage:
   beaglectl edit [--wait] <file>   Have the user edit a file in the window and wait until they close it: an
                                 $EDITOR for git, crontab and agents (EDITOR="beaglectl edit --wait");
                                 falls back to $PROGRAM_EDIT_EDITOR or vi (beaglectl edit --help)
+  beaglectl edit --git REV|--against PATH <file>   Offer the user a diff of the file (at a Git revision, or
+                                another file, against it)
   beaglectl project config [--repo <dir>] [--ask-again] [--json]   The repository's BeagleTerm config
                                 (.beagleterm/*.kdl) as this host's daemon reads it: files, trust, errors,
                                 recognizers (beaglectl project --help)

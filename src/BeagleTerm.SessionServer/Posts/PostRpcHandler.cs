@@ -90,6 +90,12 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     /// </summary>
     internal Func<Post, JsonRpcRequest, (Post? Recorded, string? Error, string? Reason)>? AnswerRound { get; set; }
 
+    /// <summary>
+    /// Both sides of a round's diff offer, read when the user opens it (<see cref="ProgramQuestion.ProgramQuestionService"/>):
+    /// <c>post.roundDiff {id}</c>, the window's only.
+    /// </summary>
+    internal Func<Post, CancellationToken, Task<(object? Result, string? Error, string? Reason)>>? RoundDiff { get; set; }
+
     /// <summary>A live terminal's display name, agent and launch directory, by process id.</summary>
     internal Func<string, (string? Name, string? Agent, string? LaunchCwd)?> DescribeProcess { get; set; } = _ => null;
 
@@ -136,6 +142,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             Register("notice." + name, handler);
         }
         Register("post.wait", HandleWaitAction);
+        Register("post.roundDiff", HandleRoundDiff);
         Register("notice.waitAction", HandleWaitAction);
     }
 
@@ -433,6 +440,29 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (client.IsWindow) return true;
         await RefuseAsync(client, request, "Only the user's window can do that", new { reason = "window-only" }, ct);
         return false;
+    }
+
+    /// <summary><c>post.roundDiff {id}</c> — the window opens a diff offer: both sides, read now, through the checked open.</summary>
+    private async Task HandleRoundDiff(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || !await WindowOnlyAsync(client, request, ct)) return;
+        if (request.GetStringParam("id") is not { } id || Store.Get(id) is not { Round: not null } post)
+        {
+            await RefuseAsync(client, request, "No such post", new { reason = "not-found" }, ct);
+            return;
+        }
+        if (RoundDiff is null)
+        {
+            await RefuseAsync(client, request, "This is not a diff", new { reason = "not-a-diff" }, ct);
+            return;
+        }
+        var (result, error, reason) = await RoundDiff(post, ct);
+        if (result is null)
+        {
+            await RefuseAsync(client, request, error ?? "The diff cannot be read", new { reason = reason ?? "unreadable" }, ct);
+            return;
+        }
+        await client.ReplyAsync(request, result, ct);
     }
 
     private async Task HandleRead(ServerClient client, JsonRpcRequest request, CancellationToken ct)
