@@ -33,7 +33,6 @@ public static class DaemonStartScriptShellTests
         protected readonly string _runtime;
         protected readonly string _instance;
         protected readonly string _installDir;
-        protected readonly string _socketDir;
         protected readonly string _socketPath;
         protected readonly string _startLog;
         protected readonly List<Socket> _sockets = [];
@@ -49,9 +48,14 @@ public static class DaemonStartScriptShellTests
             var layout = RemoteHostLayout.For(_instance);
             _installDir = Path.Combine(_home, layout.ServerDirName);
             Directory.CreateDirectory(_installDir);
-            _socketDir = Path.Combine(_runtime, "beagle-term-" + _instance);
-            Directory.CreateDirectory(_socketDir);
-            _socketPath = Path.Combine(_socketDir, RemoteHostLayout.SocketName + ".sock");
+            // Where the script will look, asked of the script's own prologue rather than spelled
+            // here. The natural path is under this process's temp directory, so its length is the
+            // runner's: under fleet-run (TMPDIR=/tmp/fleet-run.<name>.XXXXXX) a run name of 16+
+            // characters puts it past SocketPathBuilder.MaxSocketPathBytes (100), the prologue
+            // falls back to the digest name, and a test that bound the natural path (still under
+            // the kernel's 108) waited out the whole budget watching a socket nobody was binding.
+            _socketPath = CanRun ? ResolveSocketPath() : Path.Combine(_runtime, "beagle-term-" + _instance, RemoteHostLayout.SocketName + ".sock");
+            Directory.CreateDirectory(Path.GetDirectoryName(_socketPath)!);
             _startLog = $"/tmp/beagle-term-daemon-{Uid()}-{_instance}.log";
         }
 
@@ -87,7 +91,20 @@ public static class DaemonStartScriptShellTests
                 script = layout.SocketPathPrologue + "; " +
                     RemoteConnectionBase.DaemonStartScript($"~/{layout.ServerDirName}/workspace-server", "workspace-server", waitSeconds);
             }
+            return RunShell(script, "the start script did not finish");
+        }
 
+        /// <summary>The <c>$SOCK</c> the start script's prologue computes, in the start script's environment.</summary>
+        private string ResolveSocketPath()
+        {
+            var output = RunShell(RemoteHostLayout.For(_instance).SocketPathPrologue + "; printf '%s' \"$SOCK\"",
+                "the socket prologue did not finish");
+            Assert.StartsWith("/", output);
+            return output;
+        }
+
+        private string RunShell(string script, string hangMessage)
+        {
             var psi = new ProcessStartInfo("/bin/sh")
             {
                 RedirectStandardOutput = true,
@@ -102,7 +119,7 @@ public static class DaemonStartScriptShellTests
             using var p = Process.Start(psi)!;
             var stdout = p.StandardOutput.ReadToEndAsync();
             var stderr = p.StandardError.ReadToEndAsync();
-            Assert.True(p.WaitForExit(TestTimeouts.Hang), "the start script did not finish");
+            Assert.True(p.WaitForExit(TestTimeouts.Hang), hangMessage);
             return stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult();
         }
 
@@ -236,17 +253,31 @@ public static class DaemonStartScriptShellTests
 
             var binder = Task.Run(() =>
             {
-                if (!WaitFor(() => File.Exists(ready))) return;
-                var s = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-                s.Bind(new UnixDomainSocketEndPoint(_socketPath));
-                s.Listen();
-                lock (_sockets) _sockets.Add(s);
+                try
+                {
+                    if (!WaitFor(() => File.Exists(ready)))
+                        throw new TimeoutException($"the stub never touched {ready}");
+                    var s = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                    lock (_sockets) _sockets.Add(s);
+                    s.Bind(new UnixDomainSocketEndPoint(_socketPath));
+                    s.Listen();
+                }
+                catch
+                {
+                    // Nothing will bind now: end the stub, so the script's liveness scan gives up in
+                    // seconds instead of the test waiting out the whole budget, then report why.
+                    foreach (var pid in StubPids())
+                        try { Process.GetProcessById(pid).Kill(); } catch { /* gone */ }
+                    throw;
+                }
             });
 
             // The script returns as soon as the socket is bound; the wait is only how long it may
             // take a loaded machine to get there, so it is generous rather than tight.
             var output = RunStart(waitSeconds: 60);
-            binder.Wait(TestTimeouts.Hang);
+            // A binder that failed says why (Wait rethrows its exception), ahead of the script's
+            // report, which can only say that the socket never appeared.
+            Assert.True(binder.Wait(TestTimeouts.Hang), "the binder did not finish");
 
             Assert.Contains(RemoteConnectionBase.DaemonStartedMarker, output);
             Assert.False(RemoteConnectionBase.DaemonStartStoppedUnbound(output), output);
