@@ -105,10 +105,15 @@ public class MessageGateTests
     {
         var o = WebHost.RouterOptions;
         Assert.False(o.ControlSocket);
+        // Not a Velopack-installed app: building AppUpdates.Service there threw at startup (published
+        // beagle-web exited 0xE0434352, "No VelopackLocator has been set"), and it must never stop the
+        // daemon to apply an update.
+        Assert.False(o.AppUpdates);
         Assert.True(o.RemoteWindow);
         Assert.False(o.Gate.AllowsEverything);
         Assert.Equal(DeviceGate.Scopes.Values.SelectMany(t => t).Distinct().Order(), o.Gate.AllowedTypes!.Order());
         Assert.True(MessageRouterOptions.DesktopWindow.ControlSocket);
+        Assert.True(MessageRouterOptions.DesktopWindow.AppUpdates);
         Assert.False(MessageRouterOptions.DesktopWindow.RemoteWindow);
         Assert.True(MessageRouterOptions.DesktopWindow.Gate.AllowsEverything);
     }

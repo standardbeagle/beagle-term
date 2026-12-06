@@ -58,6 +58,7 @@ internal sealed class WebHost : IAsyncDisposable
     public static MessageRouterOptions RouterOptions { get; } = new()
     {
         ControlSocket = false,
+        AppUpdates = false,
         RemoteWindow = true,
         RemoteHosts = true,
         Gate = Gate,
