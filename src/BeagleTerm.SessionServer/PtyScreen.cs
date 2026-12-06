@@ -79,7 +79,14 @@ internal sealed class PtyScreen
         _terminal.Resize(cols, rows);
         _feed = new XTerm.TerminalByteFeed(_terminal);
         _terminal.OscReceived += payload => OscObserver?.Invoke(payload);
+        _terminal.FullReset += () => ResetObserver?.Invoke();
     }
+
+    /// <summary>
+    /// Told when the program sent a full reset (RIS) — never a soft reset (DECSTR) or a screen switch. Runs on the
+    /// feeding thread under the owner's lock, in stream order with <see cref="OscObserver"/>.
+    /// </summary>
+    public Action? ResetObserver { get; set; }
 
     /// <summary>
     /// Told the raw payload of every OSC sequence in the stream. Runs on the feeding thread under the

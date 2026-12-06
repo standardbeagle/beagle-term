@@ -203,6 +203,29 @@ describe('processActivity cells', () => {
     expect(processActivity.telemetryCell('p1')?.badges?.[0].value).toBe(':3001');
   });
 
+  it("keeps a program's status records (OSC 7501), checked, and changes the telemetry cell only when they change", () => {
+    const records = [
+      { id: null, state: 'working', app: 'deploy', msg: 'Deploying', at: 1, source: 'osc7501' },
+      { id: 'eu-west', state: 'blocked', kind: 'question', msg: 'Which\u202E region?', at: 2 },
+      { id: 'a//b', state: 'done', at: 3 },
+      { id: 'x', state: 'paused', at: 4 }
+    ];
+    processActivity.apply({ processId: 'p1', state: 'needs-input', programStatus: records });
+    const kept = processActivity.get('p1')?.programStatus;
+    expect(kept?.map((r) => r.id)).toEqual([null, 'eu-west']);
+    expect(kept?.[1]).toMatchObject({ state: 'blocked', kind: 'question', msg: 'Which region?' });
+    const cell = processActivity.telemetryCell('p1');
+    processActivity.apply({ processId: 'p1', state: 'needs-input', programStatus: records });
+    expect(processActivity.telemetryCell('p1')).toBe(cell);
+    processActivity.apply({ processId: 'p1', state: 'working', programStatus: [{ id: null, state: 'working', at: 5 }] });
+    expect(processActivity.telemetryCell('p1')?.programStatus).toHaveLength(1);
+  });
+
+  it('keeps status records under an honest unknown when the daemon could not classify the terminal', () => {
+    processActivity.apply({ processId: 'p1', state: 'unknown', programStatus: [{ id: null, state: 'done', msg: 'Synced', at: 1 }] });
+    expect(processActivity.get('p1')).toMatchObject({ state: 'unknown', programStatus: [{ state: 'done', msg: 'Synced' }] });
+  });
+
   it('a badge is not attention: it never makes a process needs-input', () => {
     processActivity.apply({ processId: 'p1', state: 'working', badges: [{ key: 'errors', value: '2' }] });
     expect(processActivity.statusCell('p1')?.state).toBe('working');

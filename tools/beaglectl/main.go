@@ -161,6 +161,9 @@ Usage:
   beaglectl check list|get|report  Build/test/lint results the daemon recognised: counts, file:line diagnostics,
                                 failed tests (beaglectl check help)
   beaglectl activity list [--needs-input]   Every live process and what it is doing (waiting on you / working / idle)
+  beaglectl activity status <state> [--msg T] [--progress N] [--id ID] [--kind K] [--app A] [--title T]
+                                            From a script: write an OSC 7501 Program Status report to this terminal
+                                            (in-band: any host, no daemon connection; the recommended way)
   beaglectl activity report --state <s>     From an agent hook: say what this terminal is doing (uses BEAGLE_PROCESS_ID)
   beaglectl activity report --badge k=v     Show a status badge (k=v) on this terminal's dock card and desktop row;
                                             --badge-action k=<id> makes it clickable (a process.badgeClicked event),

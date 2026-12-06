@@ -40,6 +40,8 @@ independently:
   `BufferLine.GetHyperlink`; see "Local modifications".)
 - **`Terminal.OscReceived`** — the raw payload of every OSC sequence, before built-in handling, so a
   host can act on notifications/progress/app state the emulator draws nothing for.
+- **`Terminal.FullReset`** — raised after RIS (never DECSTR), in stream order with `OscReceived`, so a
+  host can drop state a full reset ends (the daemon's OSC 7501 program-status records).
 - **Reflow on resize** — width changes clipped long lines and left wrapped ones broken at the old
   margin.
 

@@ -758,6 +758,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             @readonly = ReadonlyFlag(managed),
             ended = FeedEndedFlag(managed),
             badges = ProcessBadges.Wire(managed.Badges),
+            // The program's own status records (OSC 7501; ProgramStatus.cs), root first; null when none.
+            programStatus = ProgramStatusActivity.Wire(managed.ProgramStatus),
         };
     }
 

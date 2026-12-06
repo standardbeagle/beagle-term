@@ -2410,6 +2410,7 @@ public class InputHandler
     private void ResetTerminal()
     {
         _terminal.Reset();
+        _terminal.RaiseFullReset();
     }
 
     private void SelectCursorStyle(Params parameters)

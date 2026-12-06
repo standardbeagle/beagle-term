@@ -1,6 +1,6 @@
 ---
 name: beagleterm-operations
-description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), read build/test/lint results with file:line diagnostics and failed tests instead of scraping a screen (beaglectl check list|get|report, checks_get and check_report MCP tools), report or watch activity states - needs-input, working, idle - and clickable status badges (key=value on the dock card and desktop row; activity_report MCP tool) for terminals and agents, and watch the daemon's event stream (beaglectl events watch|query|emit, events_watch and events_emit MCP tools) instead of polling, and react when the session server is about to stop (beaglectl shutdown status, the server.shutdownPending event). Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them or on whatever happens next across terminals, and when an agent's state should show in BeagleTerm's dock.
+description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), read build/test/lint results with file:line diagnostics and failed tests instead of scraping a screen (beaglectl check list|get|report, checks_get and check_report MCP tools), report or watch activity states - needs-input, working, idle - with OSC 7501 (beaglectl activity status), and clickable status badges (key=value on the dock card; activity_report MCP tool) for terminals and agents, and watch the daemon's event stream (beaglectl events watch|query|emit, events_watch and events_emit MCP tools) instead of polling, and react when the session server is about to stop (beaglectl shutdown status, the server.shutdownPending event). Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them or on whatever happens next across terminals, and when an agent's state should show in BeagleTerm's dock.
 ---
 
 # Operations and activity
@@ -119,7 +119,41 @@ BeagleTerm shows each terminal as `needs-input` (blocked on the user), `working`
     beaglectl activity list [--needs-input]
     beaglectl term wait <id> --until needs-input|working|idle|exited [--timeout <s>] [--after-change]
 
-To report your own state from an agent hook (uses `BEAGLE_PROCESS_ID`, set in every terminal):
+### Report it in-band: the Program Status Protocol (OSC 7501) — recommended
+
+A program or script tells the terminal what it is doing by writing one escape sequence to its own
+tty. It needs nothing installed and no daemon connection, so it works locally, in WSL and over SSH,
+and any terminal that speaks the protocol shows it (others ignore it):
+
+    beaglectl activity status working --app cargo --msg "Compiling 12 crates" --progress 40
+    beaglectl activity status blocked --kind question --msg "Which branch should I rebase onto?"
+    beaglectl activity status blocked --kind permission --app terraform --msg "Apply 3 to add?"
+    beaglectl activity status done --app cargo --msg "Built in 41s"
+    beaglectl activity status error --app cargo --msg "2 errors in src/main.rs"
+    beaglectl activity status working --id test --title "Unit tests" --progress 70   # a child record
+    beaglectl activity status clear --id test                                        # drop it
+
+Or with no beaglectl at all (msg and title are base64 of one line of UTF-8):
+
+    printf '\e]7501;state=%s:msg=%s\e\\' working "$(printf %s 'Syncing photos' | base64 | tr -d '\n')" > /dev/tty
+
+States: `blocked` shows as needs-input (with its `kind`: permission, question, auth — it raises
+attention like any needs-input), `working` as working (with `progress` 0-100, none = indeterminate),
+`idle` as idle, `done`/`error` as idle with the result shown. Each report REPLACES its record, so
+repeat `--app`/`--title` every time. Records with an `--id` (`build`, `build/test`) are separate
+task lines on the dock card and inherit `app` from their parent; `clear` removes a record and every
+record beneath it. `working`, `blocked` and `idle` go when the program exits or the shell shows its
+next prompt; `done` and `error` stay, and a `done`/`error` record with an `--app` is listed as a run
+on the Projects lens. A program that exits right after finishing should report `done` or `error`
+just before it does. Records are on the `process.programStatus` event
+(`beaglectl events watch --type process.programStatus`) and in `programStatus` on
+`beaglectl activity list`. Full rules: docs/features/program-status.md.
+
+The older `OSC 1337;BeagleState=` / `BeagleStatus=` and `OSC 9;4` still work; the daemon maps them
+onto the same records (they stop mapping once the program sends a real OSC 7501 report).
+
+To report your own state from an agent hook over RPC instead (uses `BEAGLE_PROCESS_ID`, set in every
+terminal; the newest of this and the program's OSC 7501 records wins):
 
     beaglectl activity report --state needs-input --evidence "Approve the migration?"
     beaglectl activity report --state working --status "running tests" --progress 40

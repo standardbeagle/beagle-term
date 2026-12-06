@@ -74,6 +74,13 @@ async function settle() {
   }
 }
 
+function teardown() {
+  if (mounted) unmount(mounted);
+  mounted = null;
+  host?.remove();
+  host = null;
+}
+
 beforeEach(() => {
   h.activity.clear();
   h.notices.clear();
@@ -161,6 +168,63 @@ describe('DockCard docked-app surface', () => {
     render();
     await settle();
     expect(host!.querySelector('.dock-detail.status')?.textContent).toBe('Running tests (3/12)');
+  });
+
+  it("shows the root status record's title, message and progress, over the older status line", async () => {
+    h.activity.set('p1', {
+      state: 'working',
+      status: 'legacy status',
+      programStatus: [{ id: null, state: 'working', app: 'deploy', title: 'Deploy', msg: 'Pushing v2.4.1', progress: 40, at: 1 }]
+    });
+    render();
+    await settle();
+    expect(host!.querySelector('.dock-detail.status')?.textContent).toBe('Deploy — Pushing v2.4.1');
+    const bar = host!.querySelector('[role="progressbar"]');
+    expect(bar?.getAttribute('aria-valuenow')).toBe('40');
+    expect(bar?.classList.contains('indeterminate')).toBe(false);
+  });
+
+  it('draws an indeterminate bar for a working root record with no percentage, and none for a done one', async () => {
+    h.activity.set('p1', { state: 'working', programStatus: [{ id: null, state: 'working', msg: 'Syncing', at: 1 }] });
+    render();
+    await settle();
+    expect(host!.querySelector('[role="progressbar"]')?.classList.contains('indeterminate')).toBe(true);
+    teardown();
+    h.activity.set('p1', { state: 'idle', progress: 50, progressState: 'normal', programStatus: [{ id: null, state: 'done', msg: 'Synced', at: 1 }] });
+    render();
+    await settle();
+    expect(host!.querySelector('[role="progressbar"]')).toBeNull();
+    expect(host!.querySelector('.dock-detail.status')?.textContent).toBe('Synced');
+  });
+
+  it('lists child status records as task lines, blocked first, as text', async () => {
+    h.activity.set('p1', {
+      state: 'needs-input',
+      programStatus: [
+        { id: null, state: 'working', app: 'deploy', at: 1 },
+        { id: 'us-east', state: 'done', title: 'US East', msg: 'Healthy', app: 'deploy', at: 2 },
+        { id: 'eu-west', state: 'blocked', kind: 'permission', title: 'EU West', msg: '<b>Approve</b>?', app: 'deploy', at: 3 },
+        { id: 'us-east/push', state: 'working', progress: 70, at: 4 }
+      ]
+    });
+    render();
+    await settle();
+    const lines = [...host!.querySelectorAll('[data-testid="dock-task"]')];
+    expect(lines.map((l) => l.getAttribute('data-state'))).toEqual(['blocked', 'done', 'working']);
+    expect(lines[0].querySelector('.dock-task-label')?.textContent).toBe('EU West');
+    expect(lines[0].querySelector('.sr-only')?.textContent).toBe('needs permission');
+    // Program text is text: the markup is shown, never rendered.
+    expect(lines[0].querySelector('.dock-task-detail')?.textContent).toBe('<b>Approve</b>?');
+    expect(lines[0].querySelector('b')).toBeNull();
+    expect(lines[2].querySelector('.dock-task-label')?.textContent).toBe('push');
+    expect(lines[2].querySelector('.dock-task-pct')?.textContent).toBe('70%');
+  });
+
+  it('shows no task lines when collapsed', async () => {
+    h.activity.set('p1', { state: 'working', programStatus: [{ id: 'a', state: 'working', at: 1 }] });
+    render({ collapsed: true });
+    await settle();
+    expect(host!.querySelector('[data-testid="dock-tasks"]')).toBeNull();
   });
 
   it('renders the preview lines, and watches only while expanded', async () => {

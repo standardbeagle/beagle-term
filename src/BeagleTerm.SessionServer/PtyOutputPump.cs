@@ -162,6 +162,13 @@ internal sealed class PtyOutputPump
         set => _screen.OscObserver = value;
     }
 
+    /// <summary>See <see cref="PtyScreen.ResetObserver"/>. Screen mode only.</summary>
+    public Action? ResetObserver
+    {
+        get => _screen.ResetObserver;
+        set => _screen.ResetObserver = value;
+    }
+
     /// <summary>Id of the attached client, or null.</summary>
     public string? AttachedClientId { get { lock (_lock) return _client?.Id; } }
 

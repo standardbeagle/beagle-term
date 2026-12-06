@@ -171,16 +171,18 @@ public class OscSignalsTests
         Assert.False(map.Snapshot.ContainsKey("one_more"));
     }
 
+    /// <summary>herdr's short form is a Program Status report (OSC 7501); the rules are ProgramStatusTests'.</summary>
     [Theory]
-    [InlineData("7501;state=blocked:app=claude", "needs-input", "claude needs your input")]
+    [InlineData("7501;state=blocked:app=claude", "blocked", "claude")]
     [InlineData("7501;app=codex:state=working", "working", "codex")]
     [InlineData("7501;state=idle", "idle", null)]
-    [InlineData("7501;state=done:app=pi", "idle", "pi")]
-    public void Osc7501_IsAnAgentSelfReport(string payload, string state, string? evidence)
+    [InlineData("7501;state=done:app=pi", "done", "pi")]
+    public void Osc7501_IsAProgramStatusReport(string payload, string state, string? app)
     {
-        var s = Assert.IsType<OscSignals.State>(OscSignals.Parse(payload));
-        Assert.Equal(state, s.Value);
-        Assert.Equal(evidence, s.Evidence);
+        var s = Assert.IsType<OscSignals.ProgramStatus>(OscSignals.Parse(payload));
+        var r = Assert.IsType<ProgramStatusProtocol.Report>(s.Parsed);
+        Assert.Equal(state, r.State);
+        Assert.Equal(app, r.App);
     }
 
     [Theory]
@@ -189,6 +191,19 @@ public class OscSignalsTests
     [InlineData("7501;")]
     public void Osc7501_UnknownOrMissingState_SaysNothing(string payload) =>
         Assert.Null(OscSignals.Parse(payload));
+
+    [Theory]
+    [InlineData("133;A")]
+    [InlineData("133;A;cl=m")]
+    public void Osc133A_IsAPromptStart(string payload) =>
+        Assert.IsType<OscSignals.PromptStart>(OscSignals.Parse(payload));
+
+    [Theory]
+    [InlineData("133;B")]
+    [InlineData("133;C")]
+    [InlineData("133;D;0")]
+    [InlineData("133;AB")]
+    public void Osc133_OtherMarks_AreNotAPromptStart(string payload) => Assert.Null(OscSignals.Parse(payload));
 
     [Theory]
     [InlineData("9;4;1;42", "normal", 42)]
