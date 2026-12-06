@@ -7,9 +7,12 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// when there ever was a reading, <see cref="At"/> so the window can say how old it is. Unknown is never zero.
 /// <para><see cref="Background"/> is the part tman did not book (services, the user's own work): tman's
 /// measured use less every booking, or a Windows peer's <c>outside</c>. Null when tman gives no such figure.</para>
+/// <para><see cref="Secondhand"/>: the reading is fresh but came the long way — the sibling could not be listed in
+/// time, so tman read the <c>peer-load.json</c> the sibling writes into its store. <see cref="Detail"/> is tman's
+/// explanation (<c>peer.error</c>). Not an error.</para>
 /// </summary>
 internal sealed record FleetMeasureWire(string State, double? Cores, long? MemMb, long? At, string? Source, string? Reason = null,
-    FleetCostWire? Background = null);
+    FleetCostWire? Background = null, bool? Secondhand = null, string? Detail = null);
 
 /// <summary>
 /// One surface of a physical host that has several (a WSL distro and the Windows beside it): its share of
@@ -17,12 +20,15 @@ internal sealed record FleetMeasureWire(string State, double? Cores, long? MemMb
 /// the cap is known), what its queues have booked, what it measurably uses, what its CI runners book per
 /// job (the inventory's <c>ci-runner</c> blocks), and <see cref="Over"/> — the resources whose measured use
 /// exceeds the share. <see cref="PeerError"/> is this surface's tman failing to read its sibling's store,
-/// which leaves it booking blind to the other side.
+/// which leaves it booking blind to the other side — only when tman says the peer is unreachable. A peer that
+/// is reachable but carries an error was read secondhand (<c>peer-load.json</c>): that is <see cref="PeerNote"/>,
+/// detail rather than a failure.
 /// </summary>
 internal sealed record FleetSideWire(
     string Machine, string Os, string Surface, string State,
     double Share, FleetCostWire? ShareCap, FleetCostWire Booked, FleetMeasureWire Measured,
-    FleetCostWire? CiBooked = null, int? CiRunners = null, List<string>? Over = null, string? PeerError = null);
+    FleetCostWire? CiBooked = null, int? CiRunners = null, List<string>? Over = null, string? PeerError = null,
+    string? PeerNote = null);
 
 /// <summary>
 /// How a physical host's capacity is split between its surfaces: the combined cap (tman's
@@ -98,9 +104,11 @@ internal static class FleetPairs
             FleetCostWire? ci = s.CiRunners.Count > 0
                 ? new FleetCostWire(s.CiRunners.Sum(r => r.Cores ?? 0), s.CiRunners.Sum(r => r.MemMb ?? 0)) : null;
             var peer = report?.Physical?.Peer;
-            var peerError = peer is { Reachable: false } || peer?.Error is not null ? peer!.Error ?? "its sibling's tman store cannot be read" : null;
+            // Unreachable is a failure; reachable with an error is tman reading the sibling's peer-load.json instead.
+            var peerError = peer is { Reachable: false } ? peer.Error ?? "its sibling's tman store cannot be read" : null;
+            var peerNote = peer is { Reachable: true, Error: { } note } ? note : null;
             sides.Add(new FleetSideWire(s.Name, s.Os, s.Surface, poll.State, shares[i], shareCap, booked, measured,
-                ci, s.CiRunners.Count > 0 ? s.CiRunners.Count : null, over, peerError));
+                ci, s.CiRunners.Count > 0 ? s.CiRunners.Count : null, over, peerError, peerNote));
         }
         return new FleetSplitWire(cores, mem, source, userReserve, sides, sides.Any(x => x.Over is not null));
     }
@@ -168,9 +176,12 @@ internal static class FleetPairs
         if (peer.Outside is { } outside && loadAt is { } la)
         {
             var stale = wsl.Poll.State == "stale" || now - la > StaleAfter;
+            var secondhand = peer is { Reachable: true, Error: not null };
             return new FleetMeasureWire(stale ? "stale" : "measured",
-                outside.Cores + (peer.Booked?.Cores ?? 0), outside.MemMb + (peer.Booked?.MemMb ?? 0), loadMs, src,
-                Background: new FleetCostWire(outside.Cores, outside.MemMb));
+                outside.Cores + (peer.Booked?.Cores ?? 0), outside.MemMb + (peer.Booked?.MemMb ?? 0), loadMs,
+                secondhand ? src + ", secondhand (peer-load.json)" : src,
+                Background: new FleetCostWire(outside.Cores, outside.MemMb),
+                Secondhand: secondhand ? true : null, Detail: secondhand ? peer.Error : null);
         }
         var reason = !peer.Reachable && peer.Error is not null ? peer.Error
             : loadAt is null ? $"{side.Name} has never published a host-load reading"

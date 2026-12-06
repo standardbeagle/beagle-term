@@ -60,7 +60,7 @@
   }
 </script>
 
-<div class="host-group" class:paired class:compact class:imbalanced={group.imbalanced} data-testid="host-group" data-machine={group.name}
+<div class="host-group" class:paired class:compact class:imbalanced={group.imbalanced} data-testid="host-group" data-host-group={group.name}
   data-imbalanced={group.imbalanced || undefined}>
   {#if paired}
     <div class="connector" data-testid="host-connector" title="These share one machine and its capacity">
@@ -91,6 +91,8 @@
         {#if r.error}<p class="error" data-testid="host-row-error">{r.error}</p>{/if}
         {#if !compact && r.measured.state === 'unknown' && r.measured.reason && !r.error}<p class="why">{r.measured.reason}</p>{/if}
         {#if !compact && r.peerError}<p class="error" data-testid="host-row-peer-error">cannot read its sibling's bookings: {r.peerError}</p>{/if}
+        {#if !compact && r.measured.secondhand && r.measured.detail}<p class="why" data-testid="host-row-secondhand">read secondhand: {r.measured.detail}</p>{/if}
+        {#if !compact && r.peerNote}<p class="why" data-testid="host-row-peer-note">sees its sibling secondhand: {r.peerNote}</p>{/if}
         {#if r.containers}
           {@const open = isOpen(r)}
           <div class="containers" class:flagged={r.containers.flagged} data-testid="host-containers" data-flagged={r.containers.flagged || undefined}>
@@ -143,13 +145,13 @@
   }
 
   .imbalanced .rows {
-    border-left-color: var(--tx-warning, #c98a00);
+    border-left-color: var(--intent-warning);
     border-left-style: dashed;
   }
 
   .imbalance,
   .over-badge {
-    color: var(--tx-warning, #c98a00);
+    color: var(--intent-warning);
     font-weight: 600;
   }
 
@@ -223,7 +225,7 @@
   }
 
   .containers.flagged {
-    border-left: 2px solid var(--tx-warning, #c98a00);
+    border-left: 2px solid var(--intent-warning);
   }
 
   .containers-head {
@@ -237,7 +239,7 @@
   }
 
   .containers.flagged .containers-head {
-    color: var(--tx-warning, #c98a00);
+    color: var(--intent-warning);
   }
 
   .containers-head:focus-visible {
@@ -251,7 +253,7 @@
   }
 
   .limit.none {
-    color: var(--tx-warning, #c98a00);
+    color: var(--intent-warning);
     font-weight: 600;
   }
 

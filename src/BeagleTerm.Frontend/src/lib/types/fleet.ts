@@ -117,6 +117,10 @@ export interface FleetMeasure {
   reason?: string;
   /** The part nobody booked (services, the user's own work), when tman can tell. */
   background?: { cores: number; memMb: number };
+  /** Fresh, but read from the peer-load.json the sibling writes, because its store could not be listed in time. */
+  secondhand?: boolean;
+  /** tman's explanation for a secondhand reading (`peer.error`). Detail, not an error. */
+  detail?: string;
 }
 
 export interface FleetSide {
@@ -135,8 +139,10 @@ export interface FleetSide {
   ciRunners?: number;
   /** Resources whose measured use exceeds the share. */
   over?: string[];
-  /** Its tman cannot read its sibling's store, so it books blind to the other side. */
+  /** Its tman cannot reach its sibling at all (`peer.reachable` false), so it books blind to the other side. */
   peerError?: string;
+  /** Its sibling was reachable but read secondhand (peer-load.json); tman's explanation. Not an error. */
+  peerNote?: string;
 }
 
 export interface FleetSplit {

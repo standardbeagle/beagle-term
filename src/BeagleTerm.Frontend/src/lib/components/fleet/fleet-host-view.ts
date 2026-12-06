@@ -45,7 +45,8 @@ export function fleetGroupView(group: HostGroup, snapshot: Pick<FleetSnapshot, '
         ? { fraction: side.share, cores: side.shareCap?.cores, memMb: split?.memMb !== undefined ? side.shareCap?.memMb : undefined }
         : undefined,
       over: side?.over && side.over.length > 0 ? side.over : undefined,
-      peerError: side?.peerError ?? undefined
+      peerError: side?.peerError ?? undefined,
+      peerNote: side?.peerNote ?? undefined
     };
   });
   return {

@@ -20,6 +20,10 @@ export interface MeasureView {
   source?: string;
   /** Load nobody booked (services, the user's own work), when whoever measured it can tell. */
   background?: { cores: number; memMb: number };
+  /** Fresh, but relayed rather than read directly (a sibling's peer-load.json). */
+  secondhand?: boolean;
+  /** Why it is secondhand, as the source explains it. Detail, never an error. */
+  detail?: string;
 }
 
 export interface ContainerRowView {
@@ -63,6 +67,8 @@ export interface HostRowView {
   containers?: ContainerGroupView;
   /** The row cannot see its sibling's bookings (and so books blind to it). */
   peerError?: string;
+  /** It sees its sibling's bookings secondhand; the explanation. Not an error. */
+  peerNote?: string;
 }
 
 export interface HostGroupView {
@@ -188,7 +194,7 @@ export function ageLabel(at: number | undefined, now: number): string {
 export function measureText(m: MeasureView, now: number): string {
   if (m.state === 'unknown') return m.at !== undefined ? `unknown (last reading ${ageLabel(m.at, now)} old)` : 'unknown';
   const parts = [m.cores !== undefined ? `${coresLabel(m.cores)} cores` : '', m.memMb !== undefined ? memLabel(m.memMb) : ''].filter(Boolean);
-  const text = parts.join(' · ');
+  const text = parts.join(' · ') + (m.secondhand ? ' (secondhand)' : '');
   return m.state === 'stale' ? `${text} (stale, ${ageLabel(m.at, now)} old)` : text;
 }
 

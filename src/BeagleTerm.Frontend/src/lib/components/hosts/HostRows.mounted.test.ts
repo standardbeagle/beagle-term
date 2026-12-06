@@ -26,7 +26,7 @@ function pair(over: boolean): HostGroupView {
     imbalanced: over,
     rows: [
       {
-        id: 'beagle-ab', name: 'beagle-ab', tag: 'linux · wsl', state: 'ok',
+        id: 'beagle-ab', name: 'beagle-ab', tag: 'linux · wsl', state: 'ok', capCores: 12, capMemMb: 48174,
         measured: { state: 'measured', cores: 4.2, memMb: 12144, at: NOW - 5_000 },
         booked: { cores: 4, memMb: 6144 }, share: { fraction: 0.5, cores: 5, memMb: 28672 },
         containers: containerGroup({
@@ -100,6 +100,19 @@ describe('HostRows', () => {
     expect(win.dataset.over).toBe('true');
     expect(win.querySelector('[data-testid="host-row-over"]')!.textContent).toContain('cores');
     expect(target.querySelector<HTMLElement>('[data-row="beagle-ab"]')!.dataset.over).toBeUndefined();
+  });
+
+  it('a reading relayed through peer-load.json is fresh but secondhand, its explanation shown as detail, never as an error', () => {
+    const g = pair(false);
+    const why = "listing the peer's runs timed out after 2s; read peer-load.json instead";
+    g.rows[1] = { ...g.rows[1], measured: { state: 'measured', cores: 8, memMb: 22048, at: NOW - 20_000, secondhand: true, detail: why }, peerNote: why };
+    render(g);
+    const win = target.querySelector<HTMLElement>('[data-row="beagle-ab-win"]')!;
+    expect(win.dataset.measured).toBe('measured');
+    expect(win.querySelector('[data-testid="host-row-measured"]')!.textContent).toBe('8 cores · 21.5 GB (secondhand)');
+    expect(win.querySelector('[data-testid="host-row-secondhand"]')!.textContent).toContain(why);
+    expect(win.querySelector('[data-testid="host-row-peer-note"]')!.textContent).toContain(why);
+    expect(win.querySelector('.error')).toBeNull();
   });
 
   it('a host alone is a plain row with no connector', () => {

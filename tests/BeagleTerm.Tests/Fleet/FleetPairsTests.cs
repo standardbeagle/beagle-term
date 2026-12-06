@@ -166,6 +166,28 @@ public sealed class FleetPairsTests
     }
 
     [Fact]
+    public void APeerReadFromPeerLoadJson_IsFreshButSecondhand_WithTmansExplanation_AndNotAnError()
+    {
+        // The sibling's store could not be listed in time (9P over ~12.7k run records, or no \\wsl.localhost from a
+        // service session), so tman read the peer-load.json the sibling writes: reachable, with an error explaining it.
+        const string why = "listing the peer's runs timed out after 2s; read peer-load.json instead";
+        var secondhandPeer = FreshWindowsPeer.Replace("\"error\":null", $"\"error\":\"{why}\"", StringComparison.Ordinal);
+        var winSecondhand = WinQueue.Replace("\"error\":null", $"\"error\":\"{why}\"", StringComparison.Ordinal);
+        Assert.NotEqual(FreshWindowsPeer, secondhandPeer);
+        var snap = Snapshot(s => s.Name == "box-win" ? Ok(winSecondhand) : PollFor(s, secondhandPeer));
+        var split = snap.Hosts.Single(h => h.Name == "box").Split!;
+
+        var win = split.Sides.Single(x => x.Machine == "box-win");
+        Assert.Equal(("measured", (double?)8, true), (win.Measured.State, win.Measured.Cores, win.Measured.Secondhand));
+        Assert.Equal(why, win.Measured.Detail);
+        Assert.Contains("secondhand", win.Measured.Source);
+        // Its own peer was reachable: a note, never a peer error.
+        Assert.Null(win.PeerError);
+        Assert.Equal(why, win.PeerNote);
+        Assert.Null(split.Sides.Single(x => x.Machine == "box").PeerError);
+    }
+
+    [Fact]
     public void WithoutTmansPhysicalHost_TheInventorysCapacityAndShareSplitTheHost()
     {
         var plain = """
