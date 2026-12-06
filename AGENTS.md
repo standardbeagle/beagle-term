@@ -732,17 +732,27 @@ guessed directory: a claude argv that names its conversation (`--resume`/`-r`/`-
 (`--continue`, a bare `claude`) makes the button "Restart in…", an editable path prefilled with the
 owner shell's cwd (`restart-cwd.ts`). An automated restart passes no choice, so it still refuses. A recovered agent chat offers its restart through the shared shell's notice
 (`recoveredNotice.onRestart`), and the overlay stack performs it (close, `tick`, open) because only
-it can. Where the provider kept the conversation the restart RESUMES rather than starts over, and
-the button says which: Claude re-spawns with `--resume <session_id>` (the id is on the CLI's init
-message, live or replayed); Copilot sessions are created under the GUI's own id (`SessionConfig.
-SessionId`), so a first recovery's id is the SDK's — but a RESUMED chat is a new journal entry over
-the original SDK conversation, so the journal records the SDK's id (`AgentSessionId`, reported on
-`copilot.attached`) and Resume names that, never the journal key; `copilot.create
-{resumeSessionId}` calls `ResumeSessionAsync`; ACP records the agent's `session/new` id in the transcript header
-(`AgentSessionId`, amended after the agent answers) and `acp.create {resumeAgentSessionId}` sends
-`session/load` when the agent advertised `loadSession` at initialize. Every resume falls through to
-a fresh session when the provider refuses — the replayed transcript is the fallback continuity, and
-refusing the chat would take even that.
+it can.
+
+**Every resume is a resume record, and there is one path that consumes them.** A record is the
+daemon's answer to "how is this brought back" (`ProgramResumeStore`, `transcripts/resume/`, keyed by
+the attachment's id): an OSC 7577 report from the program itself (claude's SessionStart hook,
+`beaglectl resume set`, nvim), or one the daemon synthesised — a `/claude` chat's
+`claude … --resume <id>` built from the CLI's init line (`ClaudeInitScanner`, `ClaudeResumeArgv`, the
+rule shared with beaglectl by `tests/fixtures/claude-resume-vectors.json`), a terminal whose argv named
+its conversation, a Copilot chat's SDK id (kind `copilot`, written by the journal at create) or an ACP
+agent's `session/new` id (kind `acp`). A program's own report beats a synthesised one. The frontend
+reads them from `resumeFor` (terminals, `/claude` chats), `process:transcript`/`process:interrupted`
+(`/claude`) and `*.attached.resume` (Copilot, ACP), and runs them through `stores/resume-records.ts`
+(`resumeFromRecord` / `resumeRecords` / `chatRestart`) — never a per-agent rule. The button says
+**Resume** when a record fits and **Start over** when none does. Lifecycle, per the spec: the owner
+exiting on its own clears it after `ExitGrace` (2s), unless the daemon is stopping by then
+(`TranscriptStore.DaemonStopping`, set by `SaveState`/dispose — a daemon taking its children down is
+the terminal ending); a daemon restart or replacement keeps it (the replacement reads the same store);
+the user's close/kill and `desktop.shutdown` discard it. A daemon running elevated keeps none without
+`BEAGLE_RESUME_ALLOW_ELEVATED=1`. Every resume still falls through to a fresh session when the provider
+refuses (`--resume` refused → fresh CLI; `session/load` unsupported → `session/new`) — the replayed
+transcript is the fallback continuity, and refusing the chat would take even that.
 
 **Deadlines are on silence, not duration.** A request that is slow must never be reported as a
 request that is dead. The daemon heartbeats `$/progress` for every in-flight request

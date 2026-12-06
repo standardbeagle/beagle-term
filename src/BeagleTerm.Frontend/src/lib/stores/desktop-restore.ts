@@ -18,6 +18,7 @@
  * page still holds when a tab is detached, and the reattach path rebinds to it instead — the cold
  * path runs only when that memory is missing or its session managers are gone.
  */
+import { resumeFromRecord } from './resume-records';
 import { flushSync } from 'svelte';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { correlationOf, tryRequest } from '$lib/stores/rpc';
@@ -2517,12 +2518,19 @@ export function createDesktopRestore(deps: RestoreDeps) {
               ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
               const current = ctx.getDesktops().find((d) => d.id === desktopId)
                 ?.processes.find((x) => x.id === processId)?.sessionManagerId ?? sessionManagerId;
-              exec.createDesktopPtyTerminal(
-                processId,
-                { command: tileResume.argv[0], args: tileResume.argv.slice(1) },
-                { sessionManagerId: current, ...(tileResume.cwd ? { cwd: tileResume.cwd } : {}) });
+              // The one resume path (resume-records.ts), into this tile.
+              const outcome = resumeFromRecord({ kind: 'argv', ...tileResume }, {
+                surface: 'terminal',
+                spawn: (_label, info) => {
+                  exec.createDesktopPtyTerminal(
+                    processId,
+                    { command: info.command, args: info.args },
+                    { sessionManagerId: current, ...(info.cwd ? { cwd: info.cwd } : {}) });
+                  return processId;
+                }
+              });
               flushSync();
-              return { ok: true };
+              return outcome;
             }
             : undefined
         });

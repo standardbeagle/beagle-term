@@ -116,6 +116,22 @@ internal sealed class AgentSessionJournal
 
     public string Kind => _kind;
 
+    /// <summary>Where this journal's transcripts and its chats' resume records are kept, or null.</summary>
+    internal TranscriptStore? Store => _store;
+
+    /// <summary>The clock the resume record's exit grace runs on (tests).</summary>
+    internal TimeProvider ResumeTime { get; set; } = TimeProvider.System;
+
+    /// <summary>
+    /// This surface's resume record for a chat (<see cref="ProgramResumeStore"/>): the provider's own
+    /// conversation id, which its create RPC resumes. Only the agent kinds that can resume by id have one.
+    /// </summary>
+    private ResumeCommand? ResumeRecordFor(AgentSessionEntry entry, string? agentSessionId) =>
+        string.IsNullOrEmpty(agentSessionId) || !ResumeKinds.IsAgent(_kind) || !ResumePolicy.Allowed ? null
+            : _kind == ResumeKinds.Copilot
+                ? ResumeCommand.Agent(_kind, agentSessionId, entry.Cwd, model: entry.Command)
+                : ResumeCommand.Agent(_kind, agentSessionId, entry.Cwd, command: entry.Command);
+
     // ACP and Copilot reserve a memory-only entry until the handshake succeeds. A failed
     // create/resume must not reset the recovered transcript on disk or discard its original entry.
     // allowExited: an entry whose agent EXITED on this daemon (not only a recovered one) may be
@@ -147,6 +163,9 @@ internal sealed class AgentSessionJournal
                 throw new InvalidOperationException("Agent session creation was superseded");
             entry.StartPersisting(_store, _kind, agentSessionId);
             _reservedCreates.Remove(entry.SessionId);
+            // The chat's resume record: from here a daemon restart offers Resume for it.
+            if (_store is { } store && ResumeRecordFor(entry, agentSessionId) is { } resume)
+                ProgramResumeStore.Save(store, entry.SessionId, resume);
         }
     }
 
@@ -641,7 +660,12 @@ internal sealed class AgentSessionJournal
     public async Task<bool> ForgetAsync(string sessionId, CancellationToken ct = default)
     {
         _entries.TryGetValue(sessionId, out var entry);
-        if (_store is { } store) await store.DeleteAsync(_kind, sessionId, ct).ConfigureAwait(false);
+        if (_store is { } store)
+        {
+            await store.DeleteAsync(_kind, sessionId, ct).ConfigureAwait(false);
+            // The user closed the chat: nothing is left to resume.
+            if (ResumeKinds.IsAgent(_kind)) ProgramResumeStore.Forget(store, sessionId);
+        }
         lock (_entries)
         {
             _reservedCreates.Remove(sessionId);
@@ -661,7 +685,17 @@ internal sealed class AgentSessionJournal
     /// </summary>
     public void MarkExited(string sessionId)
     {
-        if (_entries.TryGetValue(sessionId, out var entry)) entry.MarkExited();
+        if (!_entries.TryGetValue(sessionId, out var entry)) return;
+        var first = entry.ExitedAt is null;
+        entry.MarkExited();
+        // The agent exited on its own: per the resume spec its record goes (after the grace, and not
+        // when the daemon is stopping — that is the daemon taking it down, which a restart must find).
+        // A create that never committed (a refused resume under a recovered id) leaves the recovered
+        // chat's record alone.
+        bool reserved;
+        lock (_entries) reserved = _reservedCreates.ContainsKey(sessionId);
+        if (first && !reserved && !entry.Recovered && ResumeKinds.IsAgent(_kind) && _store is { } store)
+            ProgramResumeStore.ForgetAfterGrace(store, sessionId, ResumeTime);
     }
 
     /// <summary>

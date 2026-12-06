@@ -11,6 +11,9 @@
   import { noteHeldDropped, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { closeAgentSession } from '$lib/stores/agent-close';
+  import { parseResumeRecord } from '$lib/utils/process-resume';
+  import { chatRestart } from '$lib/stores/resume-records';
+  import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import { copilotChatStateOf, type CopilotPermissionPrompt } from '$lib/stores/copilot-chat-state.svelte';
   import type {
@@ -53,10 +56,10 @@
      * it produced while the GUI was away — same contract as AcpChat's attachSessionId.
      */
     attachSessionId?: string;
-    /** The SDK session to resume — a restart of a recovered chat (the daemon names SDK sessions by our id). */
+    /** The SDK session to resume — from the chat's `copilot` resume record (resume-records.ts). */
     resumeSessionId?: string;
-    /** Reopens this chat from the overlay stack with what a restart should carry. */
-    onRestart?: (init: { model?: string; resumeSessionId?: string }) => void;
+    /** Reopens this chat from the overlay stack with the init the one resume path built (or a fresh start). */
+    onRestart?: (init: AiChatInit) => void;
     /**
      * How the agent's tool calls are decided. Unset (the default) asks the user for each one;
      * `'approveAll'` is the deliberate opt-out that lets every tool run unasked, and is sent only
@@ -443,6 +446,7 @@
     const unsubAttached = lifecycle.on<{
       sessionId: string; exited?: boolean; recovered?: boolean;
       busy?: boolean; pendingInput?: boolean; agentSessionId?: string | null;
+      resume?: unknown;
       pendingPermissions?: CopilotPermissionRequestPayload[];
       turnState?: unknown;
     }>('copilot:attached', (payload) => {
@@ -482,20 +486,21 @@
       // flushSync: status mutated from a WS handler — paint now.
       flushSync(() => {
         if (payload.recovered) {
-          // The SDK keeps its state on disk, past the daemon, under ITS id — which the host
-          // reports. It equals ours until the chat has been resumed once: the resumed chat is a
-          // new session here over the original SDK conversation. An older daemon reports none,
-          // and its sessions were always created under our id.
-          const resume = payload.agentSessionId ?? lifecycle.boundSessionId ?? sess.sessionId ?? undefined;
+          // How it comes back is the daemon's resume record (kind `copilot`: the SDK's own id for
+          // the conversation, which the SDK keeps on disk past the daemon). The one resume path turns
+          // it into the restart's init; no record (the agent had exited on its own) is Start over.
+          const restart = chatRestart('copilot', parseResumeRecord(payload.resume), { model: selectedModel || model });
           recoveredNotice = {
             message: 'Recovered transcript — this session ended when the session daemon restarted. '
-              + 'Resume asks Copilot to continue this conversation.',
+              + (restart.resumes
+                ? 'Resume asks Copilot to continue this conversation.'
+                : 'Close this chat to discard it, or Start over for a new conversation.'),
             ...(onRestart ? {
               onRestart: () => {
                 lifecycle.requestRestart();
-                onRestart({ model: selectedModel || model, resumeSessionId: resume });
+                onRestart(restart.init);
               },
-              restartLabel: 'Resume'
+              restartLabel: restart.label
             } : {})
           };
         }

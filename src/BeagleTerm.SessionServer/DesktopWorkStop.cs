@@ -52,8 +52,19 @@ internal sealed record DesktopStopVerdict(
 /// <c>beaglectl desktop shutdown</c> fail whenever the window is open.
 /// </para>
 /// </summary>
-internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, CopilotRpcHandler? copilot, bool localHost)
+internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, CopilotRpcHandler? copilot, bool localHost,
+    TranscriptStore? resumeStore = null)
 {
+    /// <summary>
+    /// Shutting a desktop down is the user ending its work, so the resume records of what it stopped go
+    /// with it (<see cref="ProgramResumeStore"/>) — including a casualty of an earlier daemon, whose
+    /// record no live process would ever forget.
+    /// </summary>
+    private void ForgetResume(string? id)
+    {
+        if (resumeStore is not null && !string.IsNullOrEmpty(id)) ProgramResumeStore.Forget(resumeStore, id);
+    }
+
     private static readonly Func<string?, bool> AnyHolder = _ => true;
 
     /// <param name="onOwnerHost">
@@ -103,6 +114,7 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, Copil
                     if (copilot is null) throw new InvalidOperationException();
                     await copilot.KillIfHeldAsync(a.Id, ct);
                 }
+                ForgetResume(a.Id);
                 stopped.Add(a.Id);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -160,6 +172,7 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, Copil
                         "A legacy session on this host cannot be attributed to it"));
                     continue;
                 }
+                if (hasDaemonProcess) ForgetResume(p.DaemonProcessId);
                 stopped.Add(p.Id);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)

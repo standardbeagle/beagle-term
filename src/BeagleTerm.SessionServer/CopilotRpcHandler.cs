@@ -1094,6 +1094,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
         }
 
+        // The chat's resume record (ProgramResumeStore), what a recovered chat's Resume runs.
+        var resume = await ProgramResumeStore.WireForAsync(_journal.Store, sessionId, cancellationToken);
         await _surface.AttachAsync(client, request, sessionId,
             response: v => new
             {
@@ -1130,6 +1132,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                     // What a Resume must name: the SDK's id for the conversation, which is not this
                     // entry's key once the chat has been resumed before.
                     agentSessionId = now.AgentSessionId,
+                    // The resume record, when the chat has one: Resume runs it, its absence is Start over.
+                    resume,
                     // The replay just re-sent every copilot.permissionRequest this chat ever raised,
                     // answered or not. These are the ones still waiting: the client re-presents
                     // exactly these, and the replayed history decides nothing. Read here, inside

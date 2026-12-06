@@ -68,6 +68,9 @@ func hookSettingsPath(cli, base string, project bool) (string, error) {
 
 const hookMarker = "BeagleState"
 
+// resumeHookMarker marks the SessionStart hook as ours: it reports with beaglectl, not a BeagleState printf.
+const resumeHookMarker = "beaglectl resume claude-hook"
+
 // installHooks merges the hooks into the CLI's settings under base. `now` stamps the backup name.
 func installHooks(cli, base string, project, dry bool, now time.Time, out io.Writer) error {
 	path, err := hookSettingsPath(cli, base, project)
@@ -162,7 +165,7 @@ func mergeJSONHooks(existing []byte, snippet string) ([]byte, []string, error) {
 			return nil, nil, fmt.Errorf("hooks.%s is not a list; edit it by hand", ev)
 		}
 		raw, _ := json.Marshal(cur)
-		if strings.Contains(string(raw), hookMarker) {
+		if strings.Contains(string(raw), hookMarker) || strings.Contains(string(raw), resumeHookMarker) {
 			continue
 		}
 		hooks[ev] = append(cur, want.Hooks[ev]...)
@@ -201,7 +204,9 @@ func hookConfig(cli string) (string, bool) {
 	switch cli {
 	case "claude":
 		return `# Claude Code — merge into ~/.claude/settings.json (or .claude/settings.json in a project).
-# UserPromptSubmit -> working, Notification -> needs-input (with Claude's message), Stop -> idle.
+# UserPromptSubmit -> working, Notification -> needs-input (with Claude's message), Stop -> idle,
+# SessionStart -> how to resume this conversation (OSC 7577, 'beaglectl resume claude-hook'; needs
+# beaglectl on PATH, does nothing outside a BeagleTerm terminal that offers resume).
 # Writes to the controlling terminal (/dev/tty): macOS, Linux, WSL, SSH; with none (a headless
 # session) it does nothing and still succeeds. For Claude on native Windows use
 # 'beaglectl activity report --state ...' instead (it reads BEAGLE_PROCESS_ID).
@@ -218,6 +223,10 @@ func hookConfig(cli string) (string, bool) {
     "Stop": [
       { "hooks": [ { "type": "command",
         "command": "{ printf '\\033]1337;BeagleState=idle\\007' > /dev/tty; } 2>/dev/null || true" } ] }
+    ],
+    "SessionStart": [
+      { "hooks": [ { "type": "command",
+        "command": "command -v beaglectl >/dev/null 2>&1 && beaglectl resume claude-hook; true", "timeout": 10 } ] }
     ]
   }
 }

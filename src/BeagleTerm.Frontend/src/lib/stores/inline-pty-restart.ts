@@ -13,9 +13,10 @@
  */
 
 import {
-  attachToBackgroundSession, backgroundSessionIn, planRecordedRestart, recordArgv, resumeLabel,
+  attachToBackgroundSession, backgroundSessionIn, planRecordedRestart, recordArgv,
   type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeCommand, type ResumeRule
 } from '$lib/utils/process-resume';
+import { resumeFromRecord } from './resume-records';
 import { startCwdFor, type StartCwd, type StartCwdDeps } from './restart-cwd';
 import { onceInlinePtyExited, type InlinePtyExit } from './inline-pty-exits';
 import { resolveLaunch } from './launch';
@@ -117,13 +118,17 @@ export function resumeInlinePty(
   cmd: ResumeCommand,
   sessionManagerId?: string
 ): RestartResult {
-  const id = deps.spawn(ownerProcessId, resumeLabel(cmd), {
-    command: cmd.argv[0],
-    args: cmd.argv.slice(1),
-    sessionManagerId,
-    ...(cmd.cwd ? { cwd: cmd.cwd } : {})
+  // The one resume path (resume-records.ts), into a fresh block under the same owner.
+  const outcome = resumeFromRecord({ kind: 'argv', ...cmd }, {
+    surface: 'terminal',
+    spawn: (label, info) => deps.spawn(ownerProcessId, label, {
+      command: info.command,
+      args: info.args,
+      sessionManagerId,
+      ...(info.cwd ? { cwd: info.cwd } : {})
+    })
   });
-  return id ? { ok: true } : { ok: false, message: RESTART_OWNER_GONE };
+  return outcome.ok ? outcome : { ok: false, message: RESTART_OWNER_GONE };
 }
 
 export function restartInlinePty(

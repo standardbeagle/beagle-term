@@ -85,6 +85,15 @@ Inside a terminal BeagleTerm started, an agent hook can report its state so the 
 bar show it: `beaglectl activity report --state needs-input|working|idle` (uses BEAGLE_PROCESS_ID).
 `beaglectl hooks install claude` wires that up for you.
 
+## Come back after a restart
+
+A program can tell its terminal how to start it again when the session server restarts (OSC 7577):
+`beaglectl resume set [--cwd DIR] -- PROGRAM ARGS...` (each word is one argument; the program is a
+bare name or an absolute path) and `beaglectl resume clear`. After a restart the terminal's marker
+offers Resume with exactly that command. Claude Code needs nothing: the plugin's SessionStart hook
+(`beaglectl resume claude-hook`) records `claude <its flags> --resume <session id>`. Both do nothing
+outside a terminal that offers resume.
+
 ## As MCP tools
 
     claude mcp add beagleterm -- beaglectl mcp

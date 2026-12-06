@@ -47,6 +47,9 @@
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { closeClaudeProcess } from '$lib/stores/agent-close';
   import { base64ToBytes } from '$lib/utils/base64';
+  import { parseResumeRecord, parseResumeRecords, type ResumeRecord } from '$lib/utils/process-resume';
+  import { chatRestart, recordFits } from '$lib/stores/resume-records';
+  import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
 
   interface Props {
     session: AiChatSession;
@@ -83,22 +86,24 @@
      */
     recovered?: boolean;
     /**
-     * The CLI's own conversation id to resume (`claude --resume <id>`), from a recovered chat's
-     * init message. The new process picks the conversation up with its real context.
+     * The resume record's argv (resume-records.ts): spawned as given — the record already carries the
+     * stream-json protocol flags, the user's own flags and `--resume <id>`. The daemon synthesised it
+     * from the previous CLI's init message, so the new process picks the conversation up.
      */
-    resumeSessionId?: string;
+    resumeArgv?: string[];
     /**
      * Starts this chat again in a fresh overlay, supplied by the overlay stack (only it can close
-     * and reopen). Receives what the restart should carry; the chat decides what that is.
+     * and reopen). Receives the init the one resume path (`chatRestart`) built from the record, or the
+     * fresh start when there is none.
      */
-    onRestart?: (init: { args: string[]; resumeSessionId?: string; cwd?: string }) => void;
+    onRestart?: (init: AiChatInit) => void;
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
   }
 
   let { session, args = [], initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId, attachProcessId,
-        recovered = false, resumeSessionId, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
+        recovered = false, resumeArgv, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
 
   /**
    * The directory the CLI was started in, on its host — what a restart must spawn in. A fresh chat
@@ -114,8 +119,21 @@
   /** See AcpChat: set once a recovered transcript has been read back. */
   let recoveredNotice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>(null);
 
-  /** The CLI's session id, from its init message — live or replayed. What `--resume` takes. */
+  /** The CLI's session id, from its init message — live or replayed. */
   let claudeSessionId: string | null = null;
+
+  /**
+   * This chat's resume record, as the daemon that ran the CLI keeps it (`process:interrupted`
+   * `resumable`, `process:transcript` `resume`). What Resume runs; none means Start over.
+   */
+  let resumeRecord: ResumeRecord | null = null;
+
+  /** The message tail and the button, from whether a record can resume this chat. */
+  function resumeSentence(): string {
+    return recordFits('claude', resumeRecord)
+      ? 'Resume continues the same conversation in a new process.'
+      : 'Close this chat to discard it, or Start over for a new conversation.';
+  }
 
   /**
    * The recovered chat this one replaced (the overlay's `restartOf`), until its transcript has
@@ -162,6 +180,7 @@
   function showDaemonRestarted(sess: AiChatSession) {
     daemonRestarted = true;
     claudeSessionId ??= sess.daemonRestarted?.agentSessionId ?? null;
+    resumeRecord ??= parseResumeRecord(sess.daemonRestarted?.resume);
     // Whatever was streaming is history: nothing will finish it.
     sess.messages = sess.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m));
     sess.isConnected = false;
@@ -171,26 +190,26 @@
     sess.pendingQuestion = null;
     sess.updateStatus('Session daemon restarted', sess.lastResponse);
     recoveredNotice = {
-      message: 'This Claude session ended when the session daemon restarted. '
-        + (claudeSessionId
-          ? 'Resume continues the same conversation in a new process.'
-          : 'Close this chat to discard it, or start a new /claude to continue.'),
+      message: 'This Claude session ended when the session daemon restarted. ' + resumeSentence(),
       ...restartOffer()
     };
     // From a WS handler or a setup: written directly, flushed after (flush-sync rule).
     flushSync();
   }
 
-  /** The restart offer for a recovered transcript: resume when the id is known, fresh otherwise. */
+  /**
+   * The restart offer: the one resume path's answer for this chat's record (Resume), or a fresh CLI
+   * with the chat's own flags in its own directory (Start over).
+   */
   function restartOffer(): Pick<NonNullable<typeof recoveredNotice>, 'onRestart' | 'restartLabel'> {
     if (!onRestart) return {};
-    const id = claudeSessionId ?? undefined;
+    const fresh = (): AiChatInit => ({ args, ...(claudeCwd ? { cwd: claudeCwd } : {}) });
     return {
       onRestart: () => {
         lifecycle.requestRestart();
-        onRestart({ args, resumeSessionId: id, ...(claudeCwd ? { cwd: claudeCwd } : {}) });
+        onRestart(chatRestart('claude', resumeRecord, fresh()).init);
       },
-      restartLabel: id ? 'Resume' : 'Start new'
+      restartLabel: chatRestart('claude', resumeRecord, fresh()).label
     };
   }
 
@@ -202,11 +221,12 @@
    */
   async function loadRecoveredTranscript(sess: AiChatSession, pid: string, helpers: AiChatHelpers) {
     const outcome = await tryRequest<{
-      result?: { found?: boolean; chunks?: string[]; lastActivity?: string; cwd?: string };
+      result?: { found?: boolean; chunks?: string[]; lastActivity?: string; cwd?: string; resume?: unknown };
     }>('process:transcript', { processId: pid, sessionManagerId }, { timeoutMs: 20_000 });
 
     const result = outcome.ok ? outcome.value.result : undefined;
     if (result?.cwd) { claudeCwd = result.cwd; session.agentCwd = result.cwd; }
+    resumeRecord = parseResumeRecord(result?.resume) ?? resumeRecord;
     if (!outcome.ok || !result?.found) {
       flushSync(() => {
         sess.isConnected = false;
@@ -246,9 +266,7 @@
       sess.updateStatus('Recovered (read-only)', sess.lastResponse);
       recoveredNotice = {
         message: 'Recovered transcript — this Claude session has ended (it exited, or the session daemon restarted). '
-          + (claudeSessionId
-            ? 'Resume continues the same conversation in a new process.'
-            : 'Close this chat to discard it, or start a new /claude to continue.'),
+          + resumeSentence(),
         ...restartOffer()
       };
     });
@@ -409,8 +427,8 @@
   /** Set when an attach was neither confirmed nor refused — rendered by AiChat with a Retry. */
   let reattachFailure = $state<{ message: string; onRetry: () => void } | null>(null);
 
-  /** The `--resume` id the next spawn carries, if any. Plain: read by the lifecycle's send. */
-  let nextResumeId: string | undefined;
+  /** The resume record's argv the next spawn runs, if any. Plain: read by the lifecycle's send. */
+  let nextResume: string[] | undefined;
   /** The spawn carried `--resume`, and the CLI has not yet announced itself. */
   let resumeUnconfirmed = false;
 
@@ -428,17 +446,18 @@
     createSilenceMs: SPAWN_SILENCE_MS,
     attachSilenceMs: ATTACH_SILENCE_MS,
     sendCreate() {
-      resumeUnconfirmed = !!nextResumeId;
+      resumeUnconfirmed = !!nextResume;
       // The stream-json flags belong to this component's protocol, not to the user's request:
       // this file is the parser that requires them. Callers pass only their own flags (--model,
-      // permission modes) in `args`. `--resume <id>` after them: a restart of a recovered chat
-      // continues the CLI's own conversation rather than a blank one.
+      // permission modes) in `args`. A resume runs its record's argv as given: the daemon built it
+      // from this protocol's own spawn, so the flags are already there, with `--resume <id>`.
+      const argv = nextResume ?? ['claude', ...buildClaudeSpawnArgs(args)];
       return processStore.spawnProcess(
         sessionManagerId!,
-        'claude',
+        argv[0],
         80,
         24,
-        nextResumeId ? [...buildClaudeSpawnArgs(args), '--resume', nextResumeId] : buildClaudeSpawnArgs(args),
+        argv.slice(1),
         // No PTY. The CLI speaks JSONL over stdin/stdout, so a terminal buys nothing and costs
         // correctness: under one it cannot see piped input and refuses to start, and satisfying
         // that with a command-line prompt makes it answer once and exit rather than hold a chat.
@@ -519,12 +538,12 @@
   }
 
   /**
-   * Spawns the CLI. With `resumeId` it continues the CLI's own conversation (`--resume`); a CLI
-   * that refuses the id exits before its init message, and the exit handler then calls this again
-   * without one.
+   * Spawns the CLI. With a resume record's argv it continues the CLI's own conversation; a CLI that
+   * refuses it exits before its init message, and the exit handler then calls this again without
+   * one (a fresh session — the replayed transcript stays above it).
    */
-  function spawn(resumeId: string | undefined) {
-    nextResumeId = resumeId;
+  function spawn(resume: string[] | undefined) {
+    nextResume = resume && resume.length > 0 ? resume : undefined;
     lifecycle.create();
   }
 
@@ -1070,7 +1089,7 @@
       sess.isConnected = false;
       sess.updateStatus('Starting...', sess.lastResponse);
       flushSync();
-      spawn(resumeSessionId);
+      spawn(resumeArgv);
     }
 
     if (attachProcessId && recovered) {
@@ -1134,7 +1153,7 @@
       });
       lifecycle.attach(attachProcessId);
     } else {
-      spawn(resumeSessionId);
+      spawn(resumeArgv);
     }
 
     // The daemon's answer to process:attach. Its payload is the raw daemon result, so it is
@@ -1240,23 +1259,38 @@
         settleReady();
         unsubProcessOutput?.();
         unsubProcessOutput = null;
-        sess.daemonRestarted = claudeSessionId ? { agentSessionId: claudeSessionId } : {};
+        // The record the daemon kept for this CLI rides the interruption (`resumable`).
+        resumeRecord = parseResumeRecords((payload as { resumable?: unknown }).resumable)[processId] ?? resumeRecord;
+        sess.daemonRestarted = {
+          ...(claudeSessionId ? { agentSessionId: claudeSessionId } : {}),
+          ...(resumeRecord ? { resume: resumeRecord } : {})
+        };
         showDaemonRestarted(sess);
-        // The directory this CLI was started in is on the host, in the transcript the daemon kept
-        // for it. Read in the background: the restart button reads `claudeCwd` when clicked.
+        // The directory this CLI was started in, and its resume record if the interruption did not
+        // carry one, are on the host, with the transcript the daemon kept for it. Read in the
+        // background; a record found here updates the offer (Start over -> Resume).
         const interruptedId = processId;
-        const cwdKnown = !claudeCwd && interruptedId
-          ? tryRequest<{ result?: { cwd?: string } }>(
+        const detailsKnown = interruptedId && (!claudeCwd || !resumeRecord)
+          ? tryRequest<{ result?: { cwd?: string; resume?: unknown } }>(
             'process:transcript', { processId: interruptedId, sessionManagerId }, { timeoutMs: 20_000 }
-          ).then((o) => { if (o.ok && o.value.result?.cwd && !claudeCwd) { claudeCwd = o.value.result.cwd; session.agentCwd = claudeCwd; } })
+          ).then((o) => {
+            if (!o.ok) return;
+            if (o.value.result?.cwd && !claudeCwd) { claudeCwd = o.value.result.cwd; session.agentCwd = claudeCwd; }
+            const found = parseResumeRecord(o.value.result?.resume);
+            if (found && !resumeRecord) {
+              resumeRecord = found;
+              if (sess.daemonRestarted) sess.daemonRestarted = { ...sess.daemonRestarted, resume: found };
+              showDaemonRestarted(sess);
+            }
+          })
           : Promise.resolve();
-        // The user replaced this host's server: they know the CLI ended, so it resumes on its own,
-        // in its own directory, as Resume would. Only a resumable one, with its directory known:
-        // a fresh CLI in the host's home would be a different conversation in a different project.
+        // The user replaced this host's server: they know the CLI ended, so it resumes on its own
+        // from its record, as Resume would. Only with a record: a fresh CLI would be a different
+        // conversation, and that is the user's choice to make.
         const host = payload.sessionManagerId ?? sessionManagerId;
         if (host && interruptions.isReplacing(hostKeyOfSessionManager(host) ?? '')) {
-          void cwdKnown.then(() => {
-            if (!claudeSessionId || !claudeCwd || !recoveredNotice?.onRestart) return;
+          void detailsKnown.then(() => {
+            if (!recordFits('claude', resumeRecord) || !recoveredNotice?.onRestart) return;
             recoveredNotice.onRestart();
           });
         }

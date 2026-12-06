@@ -92,7 +92,7 @@ export interface AiChatSession {
    * rebinding a pipe that no longer exists. `agentSessionId` is the agent's own conversation id
    * when it was known (what a Resume continues). A plain field: read from setup and handlers only.
    */
-  daemonRestarted: { agentSessionId?: string } | null;
+  daemonRestarted: { agentSessionId?: string; resume?: unknown } | null;
   /**
    * What the provider keeps about its agent beyond the transcript, across a remount — shaped by
    * the provider, read by nobody else (ACP: `acp-chat-state.svelte.ts`). On the session because a
@@ -347,7 +347,7 @@ export function createAiChatSession(
   let _closing = false;
   // Plain for the same reason: the lifecycle reads and writes it from teardowns and handlers.
   let _pendingStart: import('./agent-chat-lifecycle').PendingStart | null = null;
-  let _daemonRestarted: { agentSessionId?: string } | null = null;
+  let _daemonRestarted: { agentSessionId?: string; resume?: unknown } | null = null;
   // Plain: the provider's own (reactive) object, swapped only by open/close.
   let _providerState: unknown = null;
   let _backgrounded = $state(false);

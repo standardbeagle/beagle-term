@@ -565,6 +565,8 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
         }
 
+        // The chat's resume record (ProgramResumeStore), what a recovered chat's Resume runs.
+        var resume = await ProgramResumeStore.WireForAsync(_journal.Store, sessionId, ct);
         await _surface.AttachAsync(client, request, sessionId,
             response: v => new
             {
@@ -594,6 +596,8 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 command = v.Summary.Command,
                 cwd = v.Summary.Cwd,
                 agentSessionId = v.Summary.AgentSessionId,
+                // The resume record, when the chat has one: Resume runs it, its absence is Start over.
+                resume,
                 busy = _acp.IsTurnInFlight(sessionId),
                 pendingPermissionIds = _acp.PendingPermissionRequestIds(sessionId),
                 // B11: the snapshot the page baselines this chat's turns on, after the replay.
