@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.InstallerScript;
 
@@ -303,7 +304,7 @@ public class InstallWindowsScriptTests : IDisposable
             psi.ArgumentList.Add(a);
         using var p = Process.Start(psi)!;
         var output = p.StandardOutput.ReadToEndAsync();
-        Assert.True(p.WaitForExit(60_000), "the command-line query did not finish");
+        Assert.True(p.WaitForExit(TestTimeouts.Hang), "the command-line query did not finish");
         return output.Result.Trim() is { Length: > 0 } s ? s : null;
     }
 
@@ -322,7 +323,7 @@ public class InstallWindowsScriptTests : IDisposable
         var (code, output) = RunInstaller(home, source);
 
         Assert.True(code == 0, output);
-        Assert.True(addon.WaitForExit(10_000), "the add-on still runs from the retired install");
+        Assert.True(addon.WaitForExit(TestTimeouts.Hang), "the add-on still runs from the retired install");
         Assert.Contains("some-future-addon.exe", output);
         Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
         Assert.False(Directory.Exists(app + ".old"));
@@ -346,7 +347,7 @@ public class InstallWindowsScriptTests : IDisposable
         var (code, output) = RunInstaller(home, source, "-WebStopTimeoutSec", "1");
 
         Assert.True(code == 0, output);
-        Assert.True(web.WaitForExit(10_000), "the old web host still runs");
+        Assert.True(web.WaitForExit(TestTimeouts.Hang), "the old web host still runs");
         Assert.Contains("Stopping the web host add-on", output);
         var line = output.Split('\n').FirstOrDefault(l => l.Contains("Restarted the web host add-on (pid "));
         Assert.True(line is not null, output);

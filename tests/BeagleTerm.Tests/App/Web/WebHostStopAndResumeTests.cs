@@ -1,5 +1,6 @@
 using BeagleTerm.App.RemoteAccess;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App.Web;
 
@@ -34,7 +35,7 @@ public sealed class WebHostStopAndResumeTests : IDisposable
         Assert.NotNull(listening);
 
         Assert.True(WebHostExitEvent.Request(Environment.ProcessId));
-        Assert.True(asked.Wait(TimeSpan.FromSeconds(10)), "the host never heard the request");
+        Assert.True(asked.Wait(TestTimeouts.Hang), "the host never heard the request");
     }
 
     [Fact]
