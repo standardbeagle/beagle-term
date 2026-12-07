@@ -74,8 +74,14 @@ internal static class ActivityClassifier
     /// (<see cref="HoldForBackground"/>). <see cref="Working"/>, never "finished": nothing is owed by the
     /// user, and the ball is not in their court yet.
     /// </param>
+    /// <param name="Source">
+    /// Who decided it, when not the screen: the agent's lifecycle hook (<c>hook:Stop</c> …, see <see cref="AgentLifecycle"/>)
+    /// or a screen reading under one (<c>heuristic:…</c>, <c>screen:prompt</c>). Null for the screen classifier alone.
+    /// </param>
+    /// <param name="ReportedAt">When the lifecycle report behind it was made: how long it has held.</param>
     internal sealed record Verdict(string State, string? Evidence = null, bool Generic = false,
-        bool Marked = false, BackgroundWork? Background = null, bool Busy = false, bool InBackground = false)
+        bool Marked = false, BackgroundWork? Background = null, bool Busy = false, bool InBackground = false,
+        string? Source = null, DateTime? ReportedAt = null)
     {
         public static readonly Verdict UnknownVerdict = new(Unknown);
     }

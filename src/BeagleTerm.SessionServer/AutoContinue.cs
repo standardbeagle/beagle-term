@@ -60,8 +60,10 @@ internal interface IAutoContinueTarget
 /// before that is the agent coming up — a resumed Claude draws "esc to interrupt" while it loads the conversation
 /// and runs its start-up hooks — and is waited through: standing down on it is what left a resumed agent idle at
 /// its prompt with nothing typed (the 2026-12-07 replace: armed, then "AgentWorking" 1.5s later, never fired).</item>
-/// <item><b>Settled idle</b>, read from the LIVE screen, never from the conversation's last turn (which a cut
-/// leaves open by definition): an idle verdict from an agent with prompt rules, quiet past
+/// <item><b>Settled idle</b>, read from the terminal's LIVE state, never from the conversation's last turn (which a
+/// cut leaves open by definition): the agent's own lifecycle hook saying it is at its prompt (<see cref="AgentLifecycle"/>
+/// — <c>Stop</c>, or <c>SessionStart</c> for a resume) held for <see cref="Settle"/>; or, from an agent that reports no
+/// lifecycle, an idle verdict from an agent with prompt rules, quiet past
 /// <see cref="ActivityClassifier.QuietBeforeIdle"/> plus <see cref="Settle"/>; up to <see cref="ArmWait"/>, after
 /// which it gives up and logs what the screen last said.</item>
 /// <item><b>A pending draft skips</b>; <b>turned off</b> for the conversation by the note's action.</item>
@@ -219,7 +221,16 @@ internal sealed class AutoContinue
             if (verdict.State == ActivityClassifier.NeedsInput) return (Outcome.NeedsInput, null);
             var quiet = target.LastOutputAt is { } lastOutput ? now.UtcDateTime - lastOutput : TimeSpan.MaxValue;
             var idle = verdict is { State: ActivityClassifier.Idle, Generic: false } && target.HasPromptRules;
-            if (verdict.Busy)
+            // The agent's own lifecycle hook says it is at its prompt (Stop, or SessionStart for a resume): that is
+            // the word to act on, settled from the report — a repainting footer is never quiet, and need not be.
+            if (verdict is { State: ActivityClassifier.Idle, ReportedAt: { } reportedAt, Source: { } source }
+                && source.StartsWith("hook:", StringComparison.Ordinal))
+            {
+                if (now.UtcDateTime - reportedAt >= Settle) return await FireAsync(target, request, ct).ConfigureAwait(false);
+                seenAtPrompt = true;
+                last = $"idle by {source}, settling";
+            }
+            else if (verdict.Busy)
             {
                 if (seenAtPrompt) return (Outcome.AgentWorking, null);
                 last = "busy (still coming up)";

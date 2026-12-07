@@ -161,6 +161,14 @@ terminal; the newest of this and the program's OSC 7501 records wins):
 
 `--progress` takes 0-100, `clear` or `indeterminate`; `--notify` raises a desktop notification.
 
+For Claude Code, this plugin's hooks are what decides the state, not the screen
+(`beaglectl activity hook <event>`, reading the hook's JSON on stdin): `UserPromptSubmit`,
+`PreToolUse` and `PostToolUse` say `working`, `Stop` says `idle`, a permission `Notification` says
+`needs-input`, and `SessionStart` (a resume included) says `idle` until the next prompt. Each report
+holds until the next one; the daemon log names the hook behind each change (`activity: <id> working
+-> idle (hook:Stop)`). Other agents report with `beaglectl activity status` / `report`; the screen is
+read only for a program that says nothing.
+
 An agent whose turn is over while background agents, shells or monitors it started still run is
 `working` with `phase: background` ("waiting on 2 subagents, 1 shell"), not idle: each of them will
 wake it. This plugin's Stop and SubagentStop hooks report that work for Claude Code

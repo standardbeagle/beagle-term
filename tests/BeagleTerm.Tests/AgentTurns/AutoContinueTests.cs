@@ -201,6 +201,28 @@ public class AutoContinueTests
     }
 
     [Fact]
+    public async Task AResumedAgentWhoseSessionStartHookSaysIdle_IsContinued_ThoughItsFooterNeverGoesQuiet()
+    {
+        // Claude's SessionStart(resume) hook: at its prompt. Its footer repaints, so the screen is never quiet for
+        // QuietBeforeIdle — the hook's word, held for the settle, is what the continue acts on.
+        var (c, time, _) = New();
+        var now = time.GetUtcNow().UtcDateTime;
+        var target = new FakeTarget(time)
+        {
+            Verdict = new(ActivityClassifier.Idle, Marked: true, Source: "hook:SessionStart", ReportedAt: now),
+            LastOutputAt = now,
+        };
+        var run = c.Arm(target, Ask, Cut(TurnAtCut.Open));
+        await Task.Delay(50);
+        Assert.False(run.IsCompleted);
+
+        target.LastOutputAt = time.GetUtcNow().UtcDateTime + AutoContinue.Settle;   // still repainting
+        await StepAsync(time, target, AutoContinue.Settle);
+        Assert.Equal(Outcome.Fired, await run.WaitAsync(Bound));
+        Assert.Equal(["continue"], target.Typed);
+    }
+
+    [Fact]
     public async Task AnAgentStillBusyAtTheDeadline_GivesUp_NeverHangs()
     {
         var (c, time, _) = New();

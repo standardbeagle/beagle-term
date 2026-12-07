@@ -15,9 +15,11 @@ import (
 //	report [--state S] [--evidence T] [--status T] [--progress N] [--notify T [--notify-title T]] [--process ID]
 //	       [--badge KEY=VALUE]... [--badge-action KEY=ACTION]... [--clear-badge KEY]... [--clear-badges]
 //	                                      an agent's own hook saying what it is doing, and its status badges
-//	hook stop|subagent-stop               Claude Code's Stop / SubagentStop hook: reads the hook's JSON on
-//	                                      stdin and reports the background work still running behind the
-//	                                      turn, so a turn paused on its own work is not called finished
+//	hook <event>                          Claude Code's lifecycle hooks (session-start, user-prompt-submit,
+//	                                      pre-tool-use, post-tool-use, notification, stop, subagent-stop):
+//	                                      reads the hook's JSON on stdin and reports where the turn is — the
+//	                                      daemon holds it until the next hook — plus, for stop, the background
+//	                                      work still running behind the turn
 //
 // `report` is for hooks (Claude Code's Notification and Stop, say). The daemon puts the process's own
 // id in BEAGLE_PROCESS_ID, so a hook needs no arguments beyond the state.
@@ -256,19 +258,95 @@ func backgroundReportParams(processID string, in io.Reader) (map[string]any, boo
 	return map[string]any{"processId": processID, "background": map[string]any{"tasks": tasks}}, true
 }
 
+// hookEvents maps `beaglectl activity hook <event>` to the Claude Code hook it is installed under.
+var hookEvents = map[string]string{
+	"session-start":      "SessionStart",
+	"user-prompt-submit": "UserPromptSubmit",
+	"pre-tool-use":       "PreToolUse",
+	"post-tool-use":      "PostToolUse",
+	"notification":       "Notification",
+	"stop":               "Stop",
+	"subagent-stop":      "SubagentStop",
+}
+
+// hookPayload is the part of a Claude Code hook's stdin the lifecycle report reads.
+type hookPayload struct {
+	Source           string `json:"source"`
+	NotificationType string `json:"notification_type"`
+	Message          string `json:"message"`
+}
+
+// lifecycleState is where an agent's turn is, by the hook that fired — the authority the daemon holds until the
+// next hook (AgentLifecycle.cs). "" when the hook says nothing about it (SubagentStop; a Notification that is
+// neither an input request nor the idle reminder). evidence is the line the dock shows, or "".
+//
+//	SessionStart (startup, resume, clear, compact) -> idle: at its prompt until the next prompt is submitted
+//	UserPromptSubmit, PreToolUse, PostToolUse       -> working
+//	Notification permission_prompt / elicitation    -> needs-input (with Claude's message)
+//	Notification idle_prompt                        -> idle
+//	Stop                                            -> idle
+func lifecycleState(event string, h hookPayload) (state, evidence string) {
+	switch event {
+	case "session-start":
+		if h.Source == "resume" {
+			return "idle", "resumed"
+		}
+		return "idle", ""
+	case "user-prompt-submit", "pre-tool-use", "post-tool-use":
+		return "working", ""
+	case "stop":
+		return "idle", ""
+	case "notification":
+		switch h.NotificationType {
+		case "permission_prompt", "elicitation_dialog":
+			return "needs-input", clipCell(h.Message, 160)
+		case "idle_prompt":
+			return "idle", ""
+		case "":
+			// An older Claude Code names no type: its permission and input requests say so in the message.
+			m := strings.ToLower(h.Message)
+			if strings.Contains(m, "permission") || strings.Contains(m, "needs your") || strings.Contains(m, "waiting for your input") {
+				return "needs-input", clipCell(h.Message, 160)
+			}
+		}
+	}
+	return "", ""
+}
+
 // activityHook runs `beaglectl activity hook <event>`; it returns the exit code, which is always 0.
-// Outside a BeagleTerm terminal (no BEAGLE_PROCESS_ID / token) it does nothing.
+// It reports the agent's lifecycle state (lifecycleState) and, for Stop / SubagentStop, the background work still
+// running behind the turn. Outside a BeagleTerm terminal (no BEAGLE_PROCESS_ID / token) it does nothing.
 func activityHook(args []string, in io.Reader, errOut io.Writer, connect func() (hookCaller, error)) int {
-	if len(args) != 1 || (args[0] != "stop" && args[0] != "subagent-stop") {
-		fmt.Fprintln(errOut, "beaglectl: usage: beaglectl activity hook stop|subagent-stop (reads the hook's JSON on stdin)")
+	hookName := ""
+	if len(args) == 1 {
+		hookName = hookEvents[args[0]]
+	}
+	if hookName == "" {
+		fmt.Fprintln(errOut, "beaglectl: usage: beaglectl activity hook session-start|user-prompt-submit|pre-tool-use|post-tool-use|notification|stop|subagent-stop (reads the hook's JSON on stdin)")
 		return 0
 	}
+	event := args[0]
 	process := os.Getenv("BEAGLE_PROCESS_ID")
 	if process == "" || os.Getenv(ProcessTokenEnv) == "" {
 		return 0
 	}
-	params, ok := backgroundReportParams(process, in)
-	if !ok {
+	raw, _ := io.ReadAll(io.LimitReader(in, 4<<20))
+	params := map[string]any{"processId": process}
+	if event == "stop" || event == "subagent-stop" {
+		if bg, ok := backgroundReportParams(process, strings.NewReader(string(raw))); ok {
+			params["background"] = bg["background"]
+		}
+	}
+	var h hookPayload
+	_ = json.Unmarshal(raw, &h)
+	if state, evidence := lifecycleState(event, h); state != "" {
+		params["state"] = state
+		params["lifecycle"] = "hook:" + hookName
+		if evidence != "" {
+			params["evidence"] = evidence
+		}
+	}
+	if len(params) == 1 {
 		return 0
 	}
 	c, err := connect()

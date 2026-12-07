@@ -144,8 +144,10 @@ anything (`Shutdown/ShutdownLedger.cs`, the daemon's decision; the window only c
   tab brings its host up on a daemon other than the one its records name, `detached-restart.ts` connects the owner's
   session under its own key, asks the same `continuable`, restarts what it says, and moves the desktop's record to the
   new process (a reattach then attaches to it). A host no tab connects to is not woken; its records wait for a reattach.
-- **Ready means the live screen.** The cut leaves a resumed conversation's last turn open by definition, so readiness is
-  read from the terminal: settled idle at its prompt. Its busy marker before it was ever at its prompt is the agent
+- **Ready means the live state.** The cut leaves a resumed conversation's last turn open by definition, so readiness is
+  read from the terminal. First the agent's own word: Claude Code's `SessionStart` hook (source `resume`) reports idle
+  through `beaglectl activity hook session-start`, and held for `AutoContinue.Settle` that is ready, however its footer
+  repaints (`AgentLifecycle`: a lifecycle report holds until the next hook). Without one: settled idle at its prompt. Its busy marker before it was ever at its prompt is the agent
   coming up (a resumed Claude draws "esc to interrupt" while it loads and runs its start-up hooks) and is waited
   through; only busy AFTER it was at its prompt is a turn of its own, which stands it down. Bounded: after
   `AutoContinue.ArmWait` (5 min) it gives up and logs what the screen last said.

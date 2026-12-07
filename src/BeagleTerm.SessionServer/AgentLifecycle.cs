@@ -1,0 +1,94 @@
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// An agent's own statement of where it is in its turn, from its lifecycle hooks — the authority on a terminal's
+/// activity, which the screen classifier only stands in for when an agent says nothing.
+/// </summary>
+/// <param name="State">idle, working or needs-input (<see cref="ActivityClassifier"/>'s vocabulary).</param>
+/// <param name="Source">Which hook said it (<c>hook:Stop</c>, <c>hook:SessionStart</c>, <c>hook:beagle-state</c>…), for the log.</param>
+/// <param name="InputMark">The terminal's input count (anyone's) when it was said: input since then is a new turn.</param>
+internal sealed record LifecycleReport(string State, string Source, string? Evidence, DateTime At, long InputMark);
+
+/// <summary>
+/// The one rule for a terminal whose agent reports its lifecycle (Claude Code's hooks through
+/// <c>beaglectl activity hook</c>, and the <c>OSC 1337;BeagleState=</c> hooks of Codex and Gemini).
+///
+/// <para>
+/// Idleness used to be guessed: from output silence (a Claude repaints its footer, so it is rarely quiet) and from
+/// the conversation's last turn (which a cut leaves open). The hook report was believed only until the program next
+/// printed, which for a TUI is a second later, so the guess was what ran. A lifecycle report now HOLDS until the
+/// next one: <c>UserPromptSubmit</c> / <c>PreToolUse</c> / <c>PostToolUse</c> say working, <c>Stop</c> says idle,
+/// <c>Notification</c> (a permission or input request) says needs-input, and <c>SessionStart</c> — a resume included
+/// — says idle until the next prompt. That last one is the resumed agent that sat at its prompt "working" forever.
+/// </para>
+/// <para>
+/// The screen still speaks where a hook cannot: a specific question on screen (a trust or permission prompt) is
+/// needs-input whatever was reported; a needs-input report is answered by input (or by the busy marker of the tool it
+/// asked about); input after an idle report, with the busy marker up, is a turn the agent's
+/// own hook may not report (Codex has only a turn-complete hook); and a report that a turn is working or waiting
+/// gives way to a settled idle prompt with its busy marker gone after <see cref="StaleAfter"/> — an interrupt (Esc)
+/// ends a turn with no Stop. An idle report is never overridden by the busy marker alone: a resumed agent draws
+/// it while it loads, and no turn starts without input.
+/// </para>
+/// </summary>
+internal static class AgentLifecycle
+{
+    /// <summary>How long a working / needs-input report holds against a settled idle prompt before the screen is believed.</summary>
+    internal static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(10);
+
+    /// <summary>How long after a needs-input report the busy marker means it was answered (the tool runs).</summary>
+    internal static readonly TimeSpan AnsweredAfter = TimeSpan.FromSeconds(1);
+
+    /// <summary>The source of a verdict the screen decided under a lifecycle report (logged).</summary>
+    internal const string HeuristicPrefix = "heuristic:";
+
+    /// <summary>
+    /// The verdict, and the source to log for it. <paramref name="screen"/> is the screen classifier's verdict now,
+    /// <paramref name="inputSince"/> whether anyone wrote to the terminal since the report.
+    /// </summary>
+    internal static (ActivityClassifier.Verdict Verdict, string Source) Decide(LifecycleReport report,
+        ActivityClassifier.Verdict screen, TimeSpan? sinceOutput, bool inputSince, DateTime utcNow)
+    {
+        var age = utcNow - report.At;
+        var settledIdlePrompt = screen is { State: ActivityClassifier.Idle, Marked: true, Busy: false }
+            && sinceOutput is { } quiet && quiet >= ActivityClassifier.QuietBeforeIdle;
+
+        if (screen is { State: ActivityClassifier.NeedsInput, Generic: false })
+            return (screen with { Source = "screen:prompt" }, "screen:prompt");
+
+        switch (report.State)
+        {
+            case ActivityClassifier.Idle:
+                if (screen.Busy && inputSince)
+                    return (screen with { Source = HeuristicPrefix + "busy-after-input" }, HeuristicPrefix + "busy-after-input");
+                return (new ActivityClassifier.Verdict(ActivityClassifier.Idle, report.Evidence ?? (screen.State == ActivityClassifier.Idle ? screen.Evidence : null),
+                    Marked: true, Source: report.Source, ReportedAt: report.At), report.Source);
+
+            case ActivityClassifier.NeedsInput:
+                // Answered: someone typed into it (the question's own answer), or the tool it asked about now runs.
+                if (inputSince || (screen.Busy && age >= AnsweredAfter))
+                    return (screen with { Source = HeuristicPrefix + "answered" }, HeuristicPrefix + "answered");
+                if (settledIdlePrompt && age >= StaleAfter)
+                    return (screen with { Source = HeuristicPrefix + "prompt-back" }, HeuristicPrefix + "prompt-back");
+                return (new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, report.Evidence,
+                    Source: report.Source, ReportedAt: report.At), report.Source);
+
+            default:
+                if (settledIdlePrompt && age >= StaleAfter)
+                    return (screen with { Source = HeuristicPrefix + "busy-marker-gone" }, HeuristicPrefix + "busy-marker-gone");
+                return (new ActivityClassifier.Verdict(ActivityClassifier.Working, report.Evidence, Marked: true, Busy: true,
+                    Source: report.Source, ReportedAt: report.At), report.Source);
+        }
+    }
+
+    /// <summary>A state a lifecycle report may carry; null for anything else.</summary>
+    internal static string? StateOf(string? state) => state switch
+    {
+        ActivityClassifier.Idle or ActivityClassifier.Working or ActivityClassifier.NeedsInput => state,
+        _ => null,
+    };
+
+    /// <summary>A report's source as the wire may give it: <c>hook:&lt;event&gt;</c>, bounded, printable; null otherwise.</summary>
+    internal static string? SourceOf(string? source) =>
+        source is { Length: > 5 and <= 64 } s && s.StartsWith("hook:", StringComparison.Ordinal) && !s.Any(char.IsControl) ? s : null;
+}
