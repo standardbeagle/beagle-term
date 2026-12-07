@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.App.Handlers;
+using BeagleTerm.Layout;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Store;
 using BeagleTerm.Utilities;
@@ -12,8 +13,9 @@ namespace BeagleTerm.App.RemoteAccess;
 /// user's agents run on WSL and SSH hosts.
 ///
 /// <para>
-/// <b>Attach, never set up.</b> The hosts are the ones the user already has — saved connection profiles and
-/// recent connections (<see cref="SavedHosts"/>) — and each is reached through the process's own bridge
+/// <b>Attach, never set up.</b> The hosts are the ones the user already has — first the hosts this computer's
+/// desktops run work on, which is where the desktop window's host rows come from, then recent connections and
+/// saved connection profiles (<see cref="SavedHosts"/>) — and each is reached through the process's own bridge
 /// managers, which the web host restricts to <see cref="RemoteConnectPolicy.AttachOnly"/> at start. This class
 /// also refuses any manager that is not attach-only, so no path through it can deploy, start a daemon, take a
 /// deploy lock, ask a replace-server question or prompt for a credential. A host with nothing running, or a
@@ -71,7 +73,7 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
     internal static readonly TimeSpan RequestBudget = TimeSpan.FromSeconds(15);
 
     private readonly MessageSender _sender;
-    private readonly Func<IReadOnlyList<TransportConfig>> _hosts;
+    private readonly Func<CancellationToken, Task<HostCandidates>> _hosts;
     private readonly Func<TransportConfig, ISessionBridgeManager?> _managerFor;
     private readonly SessionTransportRegistry _registry;
     private readonly Action<ISessionBridge, string> _wire;
@@ -82,12 +84,30 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
     private readonly Dictionary<string, Host> _watched = new(StringComparer.Ordinal);
     private ITimer? _rescan;
     private int _disposed;
+    private int _scanning;
+    // What the last read of the host list said, so `hosts:list` can tell "nothing configured" from "not read yet"
+    // and "could not read". Guarded by _gate.
+    private string _scanState = ScanPending;
+    private int _candidateCount;
+    private IReadOnlyList<string> _unread = [];
+    private string? _lastLogged;
+
+    /// <summary>The host list has not been read yet.</summary>
+    public const string ScanPending = "pending";
+    /// <summary>The host list was read (it may be empty: the user has no remote hosts).</summary>
+    public const string ScanDone = "done";
+    /// <summary>The host list could not be read at all.</summary>
+    public const string ScanFailed = "failed";
+
+    /// <summary>A source of the host list, as <c>hosts:list</c>'s <c>scan.unread</c> names it when it could not be read.</summary>
+    public const string SourceDesktops = "desktops";
 
     /// <param name="hosts">The remote hosts the user has (<see cref="SavedHosts"/>); read at start and every rescan.</param>
+    /// <remarks>Never deploys or connects for the read: the router's reader asks this computer's daemon and its own store.</remarks>
     /// <param name="managerFor">The bridge manager that serves a config (<see cref="BridgeManagerSet.ManagerFor"/>).</param>
     /// <param name="wire">Wires the router's notification forwarding onto a host's bridge under its route id.</param>
     /// <param name="announce">Declares the web host a (remote) window on a bridge and subscribes it (surfaces, posts, projects).</param>
-    public RemoteHostWatch(MessageSender sender, Func<IReadOnlyList<TransportConfig>> hosts,
+    public RemoteHostWatch(MessageSender sender, Func<CancellationToken, Task<HostCandidates>> hosts,
         Func<TransportConfig, ISessionBridgeManager?> managerFor, SessionTransportRegistry registry,
         Action<ISessionBridge, string> wire, Func<ISessionBridge, Task> announce, TimeProvider? time = null)
     {
@@ -113,33 +133,62 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
     }
 
     /// <summary>
-    /// The remote hosts the user already has, most recently used first: recent connections, then saved profiles.
-    /// Only hosts with a session server of their own (WSL, SSH workspace) — never this computer, never a
-    /// transport with no daemon. One per connection key, at most <see cref="MaxHosts"/>. A record that does not
-    /// parse is skipped.
+    /// The hosts recorded on desktops, in the order the window shows them: attached desktops (tabs) first, then
+    /// detached ones; within a desktop its processes, then its attachments (inline terminals, agent chats). Each is a
+    /// recorded source URI — the same field the window keys a process's host row by (<c>processConnectionKey</c>:
+    /// a process that has not connected yet is keyed by the host it was recorded against) and the same record
+    /// <see cref="DesktopShutdown"/> resolves a host from. A record on this computer has no URI and is skipped.
     /// </summary>
-    public static IReadOnlyList<TransportConfig> SavedHosts(IEnumerable<string?> recentUris, IEnumerable<ConnectionProfile> profiles)
+    public static IEnumerable<string> RecordedHostUris(IEnumerable<DesktopSnapshot> desktops)
+    {
+        foreach (var d in desktops.OrderBy(d => d.DetachedAt is null ? 0 : 1).ThenBy(d => d.SortOrder))
+        {
+            foreach (var p in d.Processes.OrderBy(p => p.SortOrder))
+                if (p.SourceKind is not "local" && !string.IsNullOrWhiteSpace(p.SourceUri)) yield return p.SourceUri;
+            foreach (var a in d.Attachments ?? [])
+                if (a.SourceKind is not "local" && !string.IsNullOrWhiteSpace(a.SourceUri)) yield return a.SourceUri;
+        }
+    }
+
+    /// <summary>
+    /// The remote hosts the user already has: the hosts this computer's desktops run work on
+    /// (<see cref="RecordedHostUris"/> — what the desktop window lists in its host rows), then recent connections,
+    /// then saved profiles. Only hosts with a session server of their own (WSL, SSH workspace) — never this
+    /// computer, never a transport with no daemon. One per connection key, at most <see cref="MaxHosts"/>. A record
+    /// that does not parse is skipped. <paramref name="unread"/> names a source that could not be read.
+    /// </summary>
+    public static HostCandidates SavedHosts(IEnumerable<string?> desktopUris, IEnumerable<string?> recentUris,
+        IEnumerable<ConnectionProfile> profiles, IReadOnlyList<string>? unread = null)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var hosts = new List<TransportConfig>();
-        void Add(TransportConfig? config)
+        bool Add(TransportConfig? config)
         {
-            if (hosts.Count >= MaxHosts || config is null || config.ServedByLocalDaemon) return;
-            if (config.ConnectionKey is not { Length: > 0 } key || !seen.Add(key)) return;
+            if (hosts.Count >= MaxHosts || config is null || config.ServedByLocalDaemon) return false;
+            if (config.ConnectionKey is not { Length: > 0 } key || !seen.Add(key)) return false;
             hosts.Add(config);
+            return true;
         }
-        foreach (var uri in recentUris)
+        int AddUris(IEnumerable<string?> uris)
         {
-            if (string.IsNullOrWhiteSpace(uri)) continue;
-            try { Add(TransportConfig.Parse(uri)); }
-            catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException or IOException) { }
+            var added = 0;
+            foreach (var uri in uris)
+            {
+                if (string.IsNullOrWhiteSpace(uri)) continue;
+                try { if (Add(TransportConfig.Parse(uri))) added++; }
+                catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException or IOException) { }
+            }
+            return added;
         }
+        var fromDesktops = AddUris(desktopUris);
+        var fromRecent = AddUris(recentUris);
+        var fromProfiles = 0;
         foreach (var profile in profiles)
         {
-            try { Add(TransportConfigProfileFactory.FromProfile(profile)); }
+            try { if (Add(TransportConfigProfileFactory.FromProfile(profile))) fromProfiles++; }
             catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException or IOException) { }
         }
-        return hosts;
+        return new HostCandidates(hosts, fromDesktops, fromRecent, fromProfiles, unread ?? []);
     }
 
     /// <summary>The offline word for a failed attach. Walks the inner exceptions: managers wrap.</summary>
@@ -160,15 +209,41 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
     public void Start()
     {
         if (Volatile.Read(ref _disposed) == 1) return;
-        Rescan();
-        _rescan = _time.CreateTimer(_ => Rescan(), null, RescanEvery, RescanEvery);
+        DiagnosticLog.Log("[RemoteHostWatch] started (attach-only)");
+        _ = Task.Run(RescanAsync);
+        _rescan = _time.CreateTimer(_ => _ = Task.Run(RescanAsync), null, RescanEvery, RescanEvery);
     }
 
     private Task HandleListAsync(JsonElement payload)
     {
-        ReplyScope.ForMethod(_sender, "hosts:list", RequestIds.From(payload))
-            .Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["hosts"] = Snapshot() });
+        ReplyScope.ForMethod(_sender, "hosts:list", RequestIds.From(payload)).Result(ListPayload());
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// <c>hosts:list</c> / <c>hosts:changed</c>: every watched host, and <c>scan</c> — whether the host list has been
+    /// read (<see cref="ScanPending"/>, <see cref="ScanDone"/>, <see cref="ScanFailed"/>), how many hosts it named,
+    /// and which sources could not be read. An empty <c>hosts</c> with <c>scan.state: "done"</c> and
+    /// <c>candidates: 0</c> means the user has no remote hosts; the same empty list while pending or failed does not.
+    /// </summary>
+    internal Dictionary<string, object?> ListPayload() => new(StringComparer.Ordinal)
+    {
+        ["hosts"] = Snapshot(),
+        ["scan"] = ScanSnapshot(),
+    };
+
+    /// <summary>The last read of the host list (see <see cref="ListPayload"/>).</summary>
+    public Dictionary<string, object?> ScanSnapshot()
+    {
+        lock (_gate)
+        {
+            return new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["state"] = _scanState,
+                ["candidates"] = _candidateCount,
+                ["unread"] = _unread.ToArray(),
+            };
+        }
     }
 
     /// <summary>Every watched host as a device is told it (W3-contract.md §3.3): no address beyond the key, no credential.</summary>
@@ -188,21 +263,46 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
         }
     }
 
-    private void Rescan()
+    private async Task RescanAsync()
     {
         if (Volatile.Read(ref _disposed) == 1) return;
-        IReadOnlyList<TransportConfig> hosts;
-        try { hosts = _hosts(); }
+        // One read at a time: a slow read (this computer's daemon starting) must not stack a second one behind it.
+        if (Interlocked.Exchange(ref _scanning, 1) == 1) return;
+        try { await RescanOnceAsync().ConfigureAwait(false); }
+        catch (Exception ex) { DiagnosticLog.Log($"[RemoteHostWatch] rescan failed: {ex.GetType().Name}"); }
+        finally { Volatile.Write(ref _scanning, 0); }
+    }
+
+    private async Task RescanOnceAsync()
+    {
+        HostCandidates found;
+        try { found = await _hosts(_stop.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested) { return; }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[RemoteHostWatch] reading the saved hosts failed: {ex.GetType().Name}");
+            bool first;
+            lock (_gate)
+            {
+                // A list read before stays watched; only a watch that never read one says it failed.
+                first = _scanState == ScanPending;
+                if (first) _scanState = ScanFailed;
+            }
+            if (first) Publish();
             return;
         }
+        if (Volatile.Read(ref _disposed) == 1) return;
+        LogCandidates(found);
 
+        var hosts = found.Hosts;
         var changed = false;
         var started = new List<Host>();
         lock (_gate)
         {
+            if (_scanState != ScanDone || _candidateCount != hosts.Count || !_unread.SequenceEqual(found.Unread)) changed = true;
+            _scanState = ScanDone;
+            _candidateCount = hosts.Count;
+            _unread = found.Unread;
             var wanted = hosts.Take(MaxHosts).ToList();
             var keys = wanted.Select(RouteIdFor).ToHashSet(StringComparer.Ordinal);
             foreach (var gone in _watched.Values.Where(h => !keys.Contains(h.RouteId)).ToList())
@@ -229,6 +329,25 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
         foreach (var host in started)
             host.Loop = Task.Run(() => RunAsync(host, host.Cts.Token));
         if (changed) Publish();
+    }
+
+    /// <summary>
+    /// The candidate list, by connection key only (never an address beyond it, never a credential), when it differs
+    /// from the last one logged — so a quiet 5-minute rescan is not a log line, and an empty list still is one.
+    /// </summary>
+    private void LogCandidates(HostCandidates found)
+    {
+        var keys = string.Join(", ", found.Hosts.Select(h => h.ConnectionKey));
+        var unread = found.Unread.Count > 0 ? $"; could not read: {string.Join(", ", found.Unread)}" : "";
+        var line = found.Hosts.Count == 0
+            ? $"no remote hosts on this computer's desktops, in recent connections or in saved profiles{unread}"
+            : $"{found.Hosts.Count} candidate(s) (desktops {found.FromDesktops}, recent {found.FromRecent}, profiles {found.FromProfiles}): {keys}{unread}";
+        lock (_gate)
+        {
+            if (line == _lastLogged) return;
+            _lastLogged = line;
+        }
+        DiagnosticLog.Log($"[RemoteHostWatch] {line}");
     }
 
     private async Task RunAsync(Host host, CancellationToken ct)
@@ -262,6 +381,7 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
             }
 
             failures = 0;
+            DiagnosticLog.Log($"[RemoteHostWatch] {host.RouteId}: attached");
             SetState(host, StateOnline, null);
             await WaitForDropAsync(host, bridge, ct).ConfigureAwait(false);
             Retire(host);
@@ -362,7 +482,7 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
     private void Publish()
     {
         if (Volatile.Read(ref _disposed) == 1) return;
-        try { _sender.Send("hosts:changed", new Dictionary<string, object?>(StringComparer.Ordinal) { ["hosts"] = Snapshot() }); }
+        try { _sender.Send("hosts:changed", ListPayload()); }
         catch (Exception ex) { DiagnosticLog.Log($"[RemoteHostWatch] hosts:changed failed: {ex.GetType().Name}"); }
     }
 
@@ -412,3 +532,10 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
         public string? ComputerName { get; set; }
     }
 }
+
+/// <summary>
+/// The remote hosts the web host should watch (<see cref="RemoteHostWatch.SavedHosts"/>), with how many each source
+/// contributed and which sources could not be read — for the watch's log and <c>hosts:list</c>'s <c>scan</c>.
+/// </summary>
+internal sealed record HostCandidates(
+    IReadOnlyList<TransportConfig> Hosts, int FromDesktops, int FromRecent, int FromProfiles, IReadOnlyList<string> Unread);

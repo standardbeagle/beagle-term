@@ -313,7 +313,16 @@ request that names no host still goes to this computer.
 
 | Ask | Returns |
 | --- | --- |
-| `hosts:list {}` (observe) | `{ hosts: [{ sessionManagerId, connectionKey, hostLabel, computerName, state, why }] }` |
+| `hosts:list {}` (observe) | `{ hosts: [{ sessionManagerId, connectionKey, hostLabel, computerName, state, why }], scan: { state, candidates, unread } }` |
+
+**Which hosts.** The ones the desktop window shows: first the hosts this computer's desktops run work on (the
+local daemon's `desktop.list` — each process's and attachment's recorded source URI, the record the window keys
+its host rows by), then recent connections and saved profiles from the GUI's store. `scan.state` is `pending`
+(not read yet), `done` or `failed` (could not be read at all); `scan.candidates` is how many hosts it named and
+`scan.unread` names a source that could not be read (`desktops`). So an empty `hosts` with `done` and
+`candidates: 0` means the user has no remote hosts, and never "not looked yet". `hosts:changed` carries the same
+`scan`. The web host's log has one `[RemoteHostWatch]` line for the candidate list (connection keys only) whenever
+it changes, including an empty one, and one per attach outcome.
 
 `state` is `connecting`, `online` or `offline`; `why` (offline only) is `not-running` (no daemon serving — open
 BeagleTerm on the computer and connect), `sign-in` (credentials need a prompt), `too-old` (the daemon predates

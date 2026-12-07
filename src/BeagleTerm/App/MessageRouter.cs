@@ -397,7 +397,7 @@ public sealed class MessageRouter : IDisposable
             // The web host's attach-only view of the user's WSL/SSH hosts for paired devices (W3-contract.md §3.3).
             _remoteHosts = _options.RemoteHosts && _options.RemoteWindow
                 ? new RemoteAccess.RemoteHostWatch(_dispatcher.Sender,
-                    SavedRemoteHosts,
+                    SavedRemoteHostsAsync,
                     config => _services.Bridges.ManagerFor(config),
                     _sessionTransportRegistry,
                     (bridge, routeId) =>
@@ -553,11 +553,34 @@ public sealed class MessageRouter : IDisposable
     private RemoteAccess.RemoteHostWatch? _remoteHosts;
     private SmHandler _smHandler = null!;
 
-    /// <summary>The remote hosts the user already has: recent connections, then saved profiles (<see cref="RemoteAccess.RemoteHostWatch.SavedHosts"/>).</summary>
-    private IReadOnlyList<TransportConfig> SavedRemoteHosts() =>
-        RemoteAccess.RemoteHostWatch.SavedHosts(
+    /// <summary>
+    /// The remote hosts the user already has, from where the desktop window gets its host rows: the hosts this
+    /// computer's desktops run work on (the local daemon's <c>desktop.list</c>, the record the window restores and
+    /// keys each process's host by), then recent connections and saved profiles (<see cref="RemoteAccess.RemoteHostWatch.SavedHosts"/>).
+    /// The GUI's own store used to be the only source, and on a machine whose desktops moved to the daemon it named
+    /// nothing remote: the web host then watched no host at all and said nothing about it. A desktop list that cannot
+    /// be read leaves the other sources and is named in <c>unread</c>.
+    /// </summary>
+    private async Task<RemoteAccess.HostCandidates> SavedRemoteHostsAsync(CancellationToken ct)
+    {
+        IEnumerable<string> desktopUris = [];
+        var unread = new List<string>();
+        try
+        {
+            var desktops = await _desktopBackend!.ListLocalAsync().WaitAsync(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
+            desktopUris = RemoteAccess.RemoteHostWatch.RecordedHostUris(desktops).ToList();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            DiagnosticLog.Log($"[RemoteHostWatch] reading this computer's desktops failed: {ex.GetType().Name}");
+            unread.Add(RemoteAccess.RemoteHostWatch.SourceDesktops);
+        }
+        return RemoteAccess.RemoteHostWatch.SavedHosts(
+            desktopUris,
             _services.SessionStore.GetRecentHistory(50).Select(h => h.SourceUri),
-            _services.SessionStore.GetAllConnectionProfiles());
+            _services.SessionStore.GetAllConnectionProfiles(),
+            unread);
+    }
     private Secrets.SecretBroker? _secretBroker;
     private Secrets.SecretConsentService? _secretConsent;
 
