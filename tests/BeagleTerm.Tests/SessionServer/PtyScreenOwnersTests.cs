@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using BeagleTerm.SessionServer;
 using XTerm;
 using BeagleTerm.Tests.Helpers;
@@ -34,29 +35,68 @@ public class PtyScreenOwnersTests
         Assert.Null(owners.Current());
     }
 
+    /// <summary>
+    /// A short-lived child in a process group of its own (<c>setsid</c>), killed AS A GROUP and reaped
+    /// on dispose, however the test ends: an assertion that throws must not leave a <c>sleep</c>
+    /// behind on the runner. The sleep outlives any assertion here and ends by itself regardless.
+    /// </summary>
+    private sealed class ChildGroup : IDisposable
+    {
+        public Process Process { get; }
+
+        public ChildGroup()
+        {
+            // setsid execs the sleep in place (the child is not a group leader), so the pid is the
+            // sleep's and it leads its own group and session.
+            Process = Process.Start(new ProcessStartInfo("setsid", "sleep 5") { UseShellExecute = false })!;
+        }
+
+        public int Pid => Process.Id;
+
+        public void Kill()
+        {
+            kill(-Pid, SigKill); // the whole group
+            Process.WaitForExit(TestTimeouts.Hang); // reaped, so it is not a zombie either
+        }
+
+        public void Dispose()
+        {
+            try { if (!Process.HasExited) Kill(); }
+            finally { Process.Dispose(); }
+        }
+
+        private const int SigKill = 9;
+
+        [DllImport("libc", SetLastError = true)]
+        private static extern int kill(int pid, int sig);
+    }
+
+    /// <summary>The child's stat once setsid has made it its group's leader (it races the exec).</summary>
+    private static PtyScreenOwners.Stat StatOnceLeading(ChildGroup child)
+    {
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (true)
+        {
+            if (PtyScreenOwners.ReadStat(child.Pid) is { Group: var g } stat && g == child.Pid) return stat;
+            Assert.True(DateTime.UtcNow < deadline, "the child never led its own process group");
+            Thread.Sleep(10);
+        }
+    }
+
     [Fact]
     public void AProcessIsAliveUntilItExits_AndAReusedPidIsNotTheSameProgram()
     {
         if (!OperatingSystem.IsLinux()) return; // /proc
 
-        using var child = Process.Start(new ProcessStartInfo("sleep", "30") { UseShellExecute = false })!;
-        try
-        {
-            var stat = PtyScreenOwners.ReadStat(child.Id);
-            Assert.NotNull(stat);
-            var owners = new PtyScreenOwners(() => -1, Environment.ProcessId);
-            var owner = new ScreenOwner(child.Id, stat!.Value.Start);
-            Assert.True(owners.IsAlive(owner));
-            Assert.False(owners.IsAlive(owner with { StartTime = owner.StartTime + 1 }));
+        using var child = new ChildGroup();
+        var stat = StatOnceLeading(child);
+        var owners = new PtyScreenOwners(() => -1, Environment.ProcessId);
+        var owner = new ScreenOwner(child.Pid, stat.Start);
+        Assert.True(owners.IsAlive(owner));
+        Assert.False(owners.IsAlive(owner with { StartTime = owner.StartTime + 1 }));
 
-            child.Kill();
-            Assert.True(child.WaitForExit(TestTimeouts.Hang));
-            Assert.False(owners.IsAlive(owner));
-        }
-        finally
-        {
-            if (!child.HasExited) child.Kill();
-        }
+        child.Kill();
+        Assert.False(owners.IsAlive(owner));
     }
 
     [Fact]
@@ -64,21 +104,12 @@ public class PtyScreenOwnersTests
     {
         if (!OperatingSystem.IsLinux()) return; // /proc
 
-        // A child of this process, in this process's group: under a root that is the child itself,
-        // the only member of the group is the child.
-        using var child = Process.Start(new ProcessStartInfo("sleep", "30") { UseShellExecute = false })!;
-        try
-        {
-            var group = PtyScreenOwners.ReadStat(child.Id)!.Value.Group;
-            var owners = new PtyScreenOwners(() => group, child.Id);
-            var owner = owners.Current();
-            Assert.Equal(child.Id, owner?.Pid);
-            Assert.True(owners.IsAlive(owner!.Value));
-        }
-        finally
-        {
-            child.Kill();
-            child.WaitForExit(TestTimeouts.Hang);
-        }
+        // The child leads a group of its own, so under it as the root it is the group's only member.
+        using var child = new ChildGroup();
+        var group = StatOnceLeading(child).Group;
+        var owners = new PtyScreenOwners(() => group, child.Pid);
+        var owner = owners.Current();
+        Assert.Equal(child.Pid, owner?.Pid);
+        Assert.True(owners.IsAlive(owner!.Value));
     }
 }
