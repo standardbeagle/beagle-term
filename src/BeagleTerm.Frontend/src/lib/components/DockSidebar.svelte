@@ -555,20 +555,20 @@
 
     <!-- Pegged to the bottom of the rail, outside the scrolling cards: a live gauge you have to
          scroll to find is not one. -->
-    {#if fleetAllocationStore.available || dockProjects.length > 0}
+    {#if dockProjects.length > 0}
       <div class="dock-footer">
-      {#if dockProjects.length > 0}
         <section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Projects"
           data-testid="dock-projects-summary">
           <ProjectDockLines projects={dockProjects} onOpen={(key) => projectPanel.open(key)} limit={4} />
         </section>
-      {/if}
-      {#if fleetAllocationStore.available}
-        <section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Fleet"
-          data-testid="dock-fleet-summary">
-          <FleetDockLines snapshot={fleetAllocationStore.snapshot} onOpen={(host) => fleetPanel.open(host)} />
-        </section>
-      {/if}
+      </div>
+    {/if}
+    {#if fleetAllocationStore.available}
+      <div class="dock-footer">
+      <section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Fleet"
+        data-testid="dock-fleet-summary">
+        <FleetDockLines snapshot={fleetAllocationStore.snapshot} onOpen={(host) => fleetPanel.open(host)} />
+      </section>
       </div>
     {/if}
   </aside>

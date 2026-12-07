@@ -5,7 +5,7 @@
    * by each host's daemon from /proc; a host that cannot be read shows a dash, never a zero.
    */
   import type { ProjectView } from '$lib/types/project-summary';
-  import { bytesText } from '$lib/utils/fleet-view';
+  import { formatBytes } from '$lib/utils/format-bytes';
 
   interface Props {
     project: Pick<ProjectView, 'terminals' | 'resources'>;
@@ -15,7 +15,7 @@
 
   const r = $derived(project.resources);
   const cpu = (v: number | null) => (v === null ? '–' : `${Math.round(v * 10) / 10}%`);
-  const mem = (v: number | null) => (v === null ? '–' : bytesText(v));
+  const mem = (v: number | null) => (v === null ? '–' : formatBytes(v));
 </script>
 
 <div data-testid="project-resources">
