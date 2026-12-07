@@ -50,6 +50,21 @@ public sealed class TerminalSerializeOptions
     /// </para>
     /// </summary>
     public bool IncludeMouseModes { get; set; }
+
+    /// <summary>
+    /// While an alternate screen is up, paint the normal screen (with its scrollback) first, then
+    /// enter the alternate screen and paint it. Off by default: only the alternate screen is sent.
+    ///
+    /// <para>
+    /// A receiver given only the alternate screen has an empty normal screen behind it, so when the
+    /// full-screen program exits the shell's prompt and history are gone from it. That is what a
+    /// repaint after a nested alternate screen's exit would do to the window every time
+    /// (Terminal.AltScreenStack.cs), and what a reattach in the middle of vim did already. The
+    /// normal screen's cursor is placed before the switch, so the program's own <c>CSI ? 1049 l</c>
+    /// returns the receiver's cursor to it.
+    /// </para>
+    /// </summary>
+    public bool IncludeNormalUnderAlternate { get; set; }
 }
 
 /// <summary>
@@ -95,17 +110,31 @@ public static class TerminalSerializer
         // terminal bleed into the first cells we write.
         sb.Append(Csi).Append("0m");
 
+        // Colours first, so the cells below are painted against the palette they were drawn with.
+        // Ahead of everything else (they are terminal-wide), so the normal screen below an
+        // alternate one is painted with them too.
+        var alternate = terminal.IsAlternateBufferActive;
+        if (options.IncludeColors && alternate && options.IncludeNormalUnderAlternate)
+            SerializeColors(terminal, sb);
+
+        // The normal screen under the alternate one, cursor placed, before the switch saves it.
+        if (alternate && options.IncludeNormalUnderAlternate && terminal.NormalBuffer is { } normal)
+            SerializeBuffer(terminal, normal, sb, options);
+
         // The alternate buffer must be entered BEFORE its content is written, or the content
         // lands in the normal buffer and is then hidden by the switch. 1049 is the composite
         // (save cursor + switch + clear) that every modern full-screen program uses.
-        if (terminal.IsAlternateBufferActive)
+        if (alternate)
             sb.Append(Csi).Append("?1049h");
+        // The switch keeps the cursor where the normal screen left it; the alternate screen's rows
+        // are written from the top.
+        if (alternate && options.IncludeNormalUnderAlternate && terminal.NormalBuffer is not null)
+            sb.Append(Csi).Append('H');
 
-        // Colours first, so the cells below are painted against the palette they were drawn with.
-        if (options.IncludeColors)
+        if (options.IncludeColors && !(alternate && options.IncludeNormalUnderAlternate))
             SerializeColors(terminal, sb);
 
-        SerializeBuffer(terminal, sb, options);
+        SerializeBuffer(terminal, terminal.Buffer, sb, options);
 
         if (options.IncludeModes)
             SerializeModes(terminal, sb, options);
@@ -135,9 +164,9 @@ public static class TerminalSerializer
             sb.Append(Esc).Append("]12;").Append(Spec(cur)).Append('\a');
     }
 
-    private static void SerializeBuffer(Terminal terminal, StringBuilder sb, TerminalSerializeOptions options)
+    private static void SerializeBuffer(Terminal terminal, Buffer.TerminalBuffer buffer, StringBuilder sb,
+        TerminalSerializeOptions options)
     {
-        var buffer = terminal.Buffer;
         var lines = buffer.Lines;
 
         // YBase is the first visible row's index in the line list; everything above it is
@@ -211,7 +240,7 @@ public static class TerminalSerializer
         }
 
         // Inline images go on top of the text they sit over, so after it (local, not in the fork).
-        SerializeImages(terminal, sb, ref current);
+        SerializeImages(terminal, buffer, sb, ref current);
 
         // CUP is 1-based. Y is relative to the visible screen, which is what we just painted.
         sb.Append(Csi).Append(buffer.Y + 1).Append(';').Append(buffer.X + 1).Append('H');
@@ -230,18 +259,18 @@ public static class TerminalSerializer
     /// inside <c>CSI ?80h</c> … <c>CSI ?80l</c>). An image whose top has scrolled off is not
     /// redrawn — see EMULATOR-GAPS.md.
     /// </remarks>
-    private static void SerializeImages(Terminal terminal, StringBuilder sb, ref AttributeData current)
+    private static void SerializeImages(Terminal terminal, Buffer.TerminalBuffer buffer, StringBuilder sb,
+        ref AttributeData current)
     {
         var images = terminal.Images;
         if (images.All.Count == 0 || !images.HasCellSize)
             return;
 
-        var buffer = terminal.Buffer;
         var lines = buffer.Lines;
         var top = buffer.YBase;
         var rows = terminal.Rows;
         var cols = terminal.Cols;
-        var alternate = terminal.IsAlternateBufferActive;
+        var layer = terminal.ImageLayerOf(buffer);
 
         // Where each image's tiles are first seen on screen (scanned once for all of them).
         var first = new Dictionary<int, (int Row, int Col, int Tile)>();
@@ -265,7 +294,7 @@ public static class TerminalSerializer
         Dictionary<(int, int), long>? expected = null;
         foreach (var image in images.All)
         {
-            if (image.Sequence is null || image.Alternate != alternate) continue;
+            if (image.Sequence is null || image.Layer != layer) continue;
             if (image.CellWidth != images.CellWidth || image.CellHeight != images.CellHeight) continue;
             if (!first.TryGetValue(image.Id, out var seen)) continue;
 
