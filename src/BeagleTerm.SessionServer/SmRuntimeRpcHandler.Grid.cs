@@ -1,0 +1,100 @@
+using System.Text.Json;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// Two-way grids: a selection of result rows becomes <c>$sel</c>, and a cell edit becomes the exact <c>Set-*</c>
+/// command that makes it (<see cref="BeagleTerm.PowerShell.ObjectEditMap"/>). Rows are named by their row id
+/// (<c>ObjectData.Id</c>); the live objects behind them are the session's own (<c>ResultObjectIndex</c>), so a
+/// caller can only ever select or describe what that session produced.
+///
+/// <list type="bullet">
+/// <item><c>sm.grid.select { sessionManagerId, rowIds[] }</c> → <c>{ count, missing[] }</c>. Sets <c>$sel</c> now
+/// if the runspace is free, else at the start of the next command's turn — it never waits on a running command.
+/// An empty list clears it.</item>
+/// <item><c>sm.grid.editable { sessionManagerId, rowIds[] }</c> → <c>{ cells: { rowId: [{ property, kind, values? }] } }</c>.</item>
+/// <item><c>sm.grid.editPlan { sessionManagerId, rowId, property, value }</c> → <c>{ editable, command?, reason? }</c>.
+/// Runs nothing: the client shows the command in a confirm card and runs it with <c>sm.exec</c>, so it is recorded
+/// like anything typed.</item>
+/// </list>
+/// </summary>
+internal sealed partial class SmRuntimeRpcHandler
+{
+    /// <summary>The most row ids one grid request may name.</summary>
+    internal const int MaxGridRows = 10_000;
+
+    private void RegisterGrid()
+    {
+        Register("sm.grid.select", RpcWork.Plumbing, HandleGridSelect);
+        Register("sm.grid.editable", RpcWork.Plumbing, HandleGridEditable);
+        Register("sm.grid.editPlan", RpcWork.Plumbing, HandleGridEditPlan);
+    }
+
+    private Task HandleGridSelect(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            if (ReadRowIds(request) is not { } rowIds)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    $"'rowIds' must be an array of at most {MaxGridRows} row ids", ct);
+                return;
+            }
+            var (count, missing) = sm.SetSelection(rowIds);
+            await client.WriteResponseAsync(request.Id, new { count, missing, variable = SessionManagerInstance.SelectionVariable }, ct);
+        });
+
+    private Task HandleGridEditable(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            if (ReadRowIds(request) is not { } rowIds)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    $"'rowIds' must be an array of at most {MaxGridRows} row ids", ct);
+                return;
+            }
+            await client.WriteResponseAsync(request.Id, new { cells = sm.GetEditableCells(rowIds) }, ct);
+        });
+
+    private Task HandleGridEditPlan(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            var rowId = request.GetStringParam("rowId");
+            var property = request.GetStringParam("property");
+            if (string.IsNullOrEmpty(rowId) || string.IsNullOrEmpty(property))
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "'rowId' and 'property' are required", ct);
+                return;
+            }
+            var value = request.GetParam("value") switch
+            {
+                { ValueKind: JsonValueKind.String } s => s.GetString(),
+                { ValueKind: JsonValueKind.True } => "true",
+                { ValueKind: JsonValueKind.False } => "false",
+                { ValueKind: JsonValueKind.Number } n => n.GetRawText(),
+                _ => "",
+            };
+            var plan = sm.PlanCellEdit(rowId, property, value);
+            await client.WriteResponseAsync(request.Id, new
+            {
+                editable = plan.Editable,
+                command = plan.Command,
+                reason = plan.Reason,
+            }, ct);
+        });
+
+    /// <summary>The request's <c>rowIds</c>, or null when absent, not an array of strings, or too many.</summary>
+    internal static List<string>? ReadRowIds(JsonRpcRequest request)
+    {
+        if (request.GetParam("rowIds") is not { ValueKind: JsonValueKind.Array } array) return null;
+        if (array.GetArrayLength() > MaxGridRows) return null;
+        var ids = new List<string>(array.GetArrayLength());
+        foreach (var el in array.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.String || el.GetString() is not { Length: > 0 and <= 128 } id) return null;
+            ids.Add(id);
+        }
+        return ids;
+    }
+}

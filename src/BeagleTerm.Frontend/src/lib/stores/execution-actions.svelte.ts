@@ -30,6 +30,8 @@ import { turnIndex } from './turn-index.svelte';
 import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { coalesceText } from './text-coalesce';
+import { xrayEnabled } from './object-preferences.svelte';
+import type { SmXrayPayload } from '$lib/types/xray';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -407,7 +409,9 @@ export function createExecutionActions(ctx: DesktopContext) {
       bashMode,
       executionId: pendingId,
       ...(routePty ? { routePty: true } : {}),
-      ...(rerunOf ? { rerunOf } : {})
+      ...(rerunOf ? { rerunOf } : {}),
+      // The daemon X-rays the command if it is a pipeline it can capture (sm:xray), during the real run.
+      ...(xrayEnabled.value ? { xray: true } : {})
     });
     return true;
   }
@@ -1264,6 +1268,24 @@ export function createExecutionActions(ctx: DesktopContext) {
         const rows = expandObjectsBatch(payload);
         bufferOutput(processId, payload.executionId, rows.map((data) => ({ type: 'object' as const, data })));
         for (const data of rows) spawnWidgetPanel(payload.sessionId, processId, data);
+      })
+    );
+
+    /**
+     * `sm:xray` — what each stage of the command's pipeline emitted, sent once before its `sm:complete`. Kept on
+     * the execution (the strip above the result reads it), held like any frame that beats its exec:started.
+     */
+    unsubs.push(
+      on<SmXrayPayload>('sm:xray', function onSmXray(payload) {
+        if (!payload.executionId || !Array.isArray(payload.stages)) return;
+        if (stops.isDismissed(payload.executionId)) return;
+        const processId = ctx.getExecutionProcess(payload.executionId);
+        if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmXray(payload));
+        ctx.updateProcessState(processId, (state) => {
+          const exec = state.executions.find((e) => e.id === payload.executionId);
+          if (exec) exec.xray = { stages: payload.stages, limits: payload.limits };
+        });
+        flushSync();
       })
     );
 

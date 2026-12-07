@@ -159,6 +159,9 @@ public sealed class PowerShellHost : IDisposable
         // The secret: drive ($secret:NAME), whichever ps-bash is loaded (SPEC §5.3).
         iss.Providers.Add(new SessionStateProviderEntry(
             SecretDriveProvider.ProviderName, typeof(SecretDriveProvider), null));
+        // The pass-through the X-ray puts between pipeline stages (PipelineXrayPlan).
+        iss.Commands.Add(new SessionStateCmdletEntry(
+            Xray.PipelineXrayPlan.TapCommandName, typeof(Xray.XrayTapCommand), null));
         var issMs = Split();
 
         // Extracted once per process (a static Lazy); timed apart from the per-runspace import.
@@ -408,13 +411,20 @@ public sealed class PowerShellHost : IDisposable
         Action<OutputBlock> onOutput,
         Action<ObjectData> onObject,
         Action<string> onError,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<Xray.XrayReport>? onXray = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         // What the host holds now: a lease that arrived, rotated or expired since the last command.
         _secrets?.Sync();
-        return _executionEngine.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken);
+        return _executionEngine.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray: onXray);
     }
+
+    /// <summary>
+    /// The live objects behind recent result rows, by row id: what a grid selection becomes as <c>$sel</c>, and
+    /// what a cell edit names. Needs no runspace (a snapshot of references).
+    /// </summary>
+    public ResultObjectIndex ResultObjects => _executionEngine.ResultObjects;
 
     /// <summary>
     /// Cancel the currently executing command

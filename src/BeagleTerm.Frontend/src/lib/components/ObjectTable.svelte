@@ -11,6 +11,14 @@
   import FileTransferStatus from './file-listing/FileTransferStatus.svelte';
   import { isFileKind } from './file-listing/file-entry';
   import { VIRTUAL_MIN_ROWS, covers, scrollParentOf, windowAround, windowFor, type RowWindow } from './file-listing/row-window';
+  import {
+    EMPTY_VIEW, MAX_GROUPED_ROWS, applyView, cellText as gridCellText, formatCellValue, groupRows, isDefaultView,
+    nextSort, type GridView
+  } from './object-grid/grid-view';
+  import { editableCells, planEdit, prefillInput, runOnProducer, selectRows, type EditableCell } from './object-grid/grid-client';
+  import GridToolbar from './object-grid/GridToolbar.svelte';
+  import EditConfirmCard from './object-grid/EditConfirmCard.svelte';
+  import { gridEditing } from '$lib/stores/object-preferences.svelte';
 
   interface Props {
     objects: ObjectData[];
@@ -23,9 +31,14 @@
     /** Stable identity of this output (execution + group), for state that must outlive the
      *  component — a file listing's own view mode survives a desktop switch by it. */
     viewKey?: string;
+    /** Rows that are a record, not live results (an X-ray stage's samples): no selection, no edits. */
+    readOnly?: boolean;
+    /** Rows drawn struck through, with `markedLabel` as their tooltip (an X-ray stage's dropped samples). */
+    markedIds?: ReadonlySet<string>;
+    markedLabel?: string;
   }
 
-  let { objects, sessionManagerId, viewKey }: Props = $props();
+  let { objects, sessionManagerId, viewKey, readOnly = false, markedIds, markedLabel }: Props = $props();
 
   // Row actions (run, open, download) — shared with the file listing, so the two never route an
   // action differently. Everything happens on the session that PRODUCED the rows.
@@ -87,6 +100,150 @@
 
   const columns = $derived(objects[0]?.columns ?? []);
   const hasColumns = $derived(columns.length > 0);
+
+  // --- Two-way grid: filter / sort / group inline; selection as $sel; cell edits through Set-* --------------
+  let view = $state<GridView>({ ...EMPTY_VIEW });
+  /** The rows in the order and subset the view shows (the command's own rows when the view is the default). */
+  const viewObjects = $derived(isDefaultView(view) ? objects : applyView(objects, columns, view));
+  const groupTooLarge = $derived(view.groupBy !== null && viewObjects.length > MAX_GROUPED_ROWS);
+  const grouped = $derived(view.groupBy !== null && !groupTooLarge ? groupRows(viewObjects, view.groupBy) : null);
+  /** Selection and edits: live results of a session, with the preference on. */
+  const interactive = $derived(!readOnly && gridEditing.value && !!sessionManagerId);
+  let collapsedGroups = $state<Set<string>>(new Set());
+
+  let selectedIds = $state<Set<string>>(new Set());
+  let selectionNote = $state<string | null>(null);
+  let selectionTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function toggleSelected(obj: ObjectData) {
+    const next = new Set(selectedIds);
+    if (next.has(obj.id)) next.delete(obj.id);
+    else next.add(obj.id);
+    selectedIds = next;
+    scheduleSelectionSync();
+  }
+
+  function toggleAllSelected() {
+    const visible = viewObjects.map(o => o.id);
+    const all = visible.length > 0 && visible.every(id => selectedIds.has(id));
+    selectedIds = all ? new Set() : new Set(visible);
+    scheduleSelectionSync();
+  }
+
+  function clearSelection() {
+    selectedIds = new Set();
+    scheduleSelectionSync();
+  }
+
+  function scheduleSelectionSync() {
+    if (selectionTimer !== null) clearTimeout(selectionTimer);
+    selectionNote = null;
+    selectionTimer = setTimeout(() => { selectionTimer = null; void syncSelection(); }, 150);
+  }
+
+  /** The daemon makes the selection's live objects `$sel`, in the order the grid shows them. */
+  async function syncSelection() {
+    const ids = viewObjects.filter(o => selectedIds.has(o.id)).map(o => o.id);
+    const outcome = await selectRows(producingSessionManagerId(), ids);
+    if (ids.length === 0) { selectionNote = null; flushSync(); return; }
+    if (!outcome.ok) selectionNote = `$sel not set: ${outcome.error}`;
+    else if (outcome.value.missing.length > 0) {
+      selectionNote = `${outcome.value.count} in $${outcome.value.variable}; ${outcome.value.missing.length} no longer held (run the command again)`;
+    } else selectionNote = `${outcome.value.count} in $${outcome.value.variable}`;
+    flushSync();
+  }
+
+  function pipeSelection() {
+    void prefillInput(producingSessionManagerId(), '$sel | ');
+  }
+
+  // Which cells can be edited, by row type: the daemon is asked once per type, with a row of that type — and
+  // only once the user reaches for the grid (pointer or focus), so a listing nobody touches costs no request.
+  let editableByType = $state<Record<string, EditableCell[]>>({});
+  const askedTypes = new Set<string>();
+
+  async function ensureEditableKnown(): Promise<void> {
+    if (!interactive || !hasColumns) return;
+    const ask: string[] = [];
+    const typeOfRow = new Map<string, string>();
+    for (const o of objects) {
+      if (askedTypes.has(o.typeName)) continue;
+      askedTypes.add(o.typeName);
+      ask.push(o.id);
+      typeOfRow.set(o.id, o.typeName);
+      if (ask.length >= 8) break;
+    }
+    if (ask.length === 0) return;
+    const cells = await editableCells(producingSessionManagerId(), ask);
+    const next = { ...editableByType };
+    let changed = false;
+    for (const [rowId, list] of Object.entries(cells)) {
+      const typeName = typeOfRow.get(rowId);
+      if (typeName && list.length > 0) { next[typeName] = list; changed = true; }
+    }
+    if (changed) { editableByType = next; flushSync(); }
+  }
+
+  function editableFor(obj: ObjectData, col: ColumnDef): EditableCell | undefined {
+    if (!interactive) return undefined;
+    return editableByType[obj.typeName]?.find(c => c.property === col.name);
+  }
+
+  let editing = $state<{ rowId: string; column: string; value: string; cell: EditableCell } | null>(null);
+  let confirmEdit = $state<{ command: string; running: boolean; error: string | null } | null>(null);
+  let editError = $state<string | null>(null);
+
+  function rawValue(obj: ObjectData, col: ColumnDef): string {
+    const prop = obj.properties?.[col.name];
+    if (prop === null || prop === undefined) return cellValue(obj, col);
+    if (typeof prop === 'object') return cellValue(obj, col);
+    return String(prop);
+  }
+
+  function startEdit(obj: ObjectData, col: ColumnDef, cell: EditableCell) {
+    editError = null;
+    const value = rawValue(obj, col);
+    editing = { rowId: obj.id, column: col.name, value: cell.kind === 'bool' ? value.toLowerCase() : value, cell };
+  }
+
+  async function commitEdit() {
+    const e = editing;
+    editing = null;
+    if (!e) return;
+    const plan = await planEdit(producingSessionManagerId(), e.rowId, e.cell.property, e.value);
+    if (!plan.editable || !plan.command) {
+      editError = plan.reason ?? 'That cell cannot be edited';
+      flushSync();
+      return;
+    }
+    confirmEdit = { command: plan.command, running: false, error: null };
+    flushSync();
+  }
+
+  async function runConfirmedEdit() {
+    const c = confirmEdit;
+    if (!c) return;
+    confirmEdit = { ...c, running: true };
+    const sent = await runOnProducer(producingSessionManagerId(), c.command);
+    confirmEdit = sent ? null : { ...c, running: false, error: 'The command could not be sent: its session is not connected' };
+    flushSync();
+  }
+
+  function editKeydown(event: KeyboardEvent) {
+    if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void commitEdit(); }
+    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); editing = null; }
+  }
+
+  function sortBy(column: string) {
+    view = { ...view, ...nextSort(view, column) };
+  }
+
+  function toggleGroup(key: string) {
+    const next = new Set(collapsedGroups);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    collapsedGroups = next;
+  }
 
   onMount(() => {
     const unsubs: (() => void)[] = [];
@@ -158,6 +315,8 @@
       cleanupTimers.clear();
       processUpdateTimer = null;
       pendingProcessUpdates.clear();
+      if (selectionTimer !== null) clearTimeout(selectionTimer);
+      selectionTimer = null;
       // End this table's watch — and only this table's.
       if (watchRequested) send('process:unwatch', { watchId });
     };
@@ -236,23 +395,11 @@
    * keeps every row aligned to the shared header regardless of its native shape.
    */
   function cellValue(obj: ObjectData, col: ColumnDef): string {
-    const cols = obj.columns;
-    if (cols && cols.length) {
-      const idx = cols.findIndex(c => c.name === col.name);
-      if (idx >= 0) return obj.columnValues?.[idx] ?? '';
-    }
-    const prop = obj.properties?.[col.name];
-    if (prop != null) return formatValue(prop);
-    if (col.name === 'Name') return obj.displayName ?? '';
-    return '';
+    return gridCellText(obj, col);
   }
 
   function formatValue(value: unknown): string {
-    if (value === null || value === undefined) return '';
-    if (typeof value === 'string') return value.length > 50 ? value.substring(0, 50) + '...' : value;
-    if (Array.isArray(value)) return `[${value.length}]`;
-    if (typeof value === 'object') return '{...}';
-    return String(value);
+    return formatCellValue(value);
   }
 
   function getKindIcon(kind: string, obj?: ObjectData): string {
@@ -301,14 +448,15 @@
         }
       }
     };
-    walk(objects, 0, null);
+    walk(grouped ? grouped.flatMap(g => collapsedGroups.has(g.key) ? [] : g.rows) : viewObjects, 0, null);
     return acc;
   });
 
   // A big table keeps only the rows near the viewport in the DOM, between two spacers sized at the measured row
   // height (row-window.ts, as the file listing does). 5,000 generic objects were 5,000 live subgrid rows that Svelte
   // walked on every streamed flush: seconds of long tasks before the prompt came back.
-  const virtual = $derived(visibleRows.length > VIRTUAL_MIN_ROWS);
+  // Grouped rows are drawn whole (MAX_GROUPED_ROWS bounds them): a group header is not a row the window counts.
+  const virtual = $derived(!grouped && visibleRows.length > VIRTUAL_MIN_ROWS);
   let win = $state<RowWindow>({ start: 0, end: 160 });
   let rowH = $state(0);
   // @ts-ignore bound via bind:this in template
@@ -524,6 +672,9 @@
     class:nested={depth > 0}
     class:live-updated={recentlyUpdated}
     class:focused={focusedId === obj.id}
+    class:selected={selectedIds.has(obj.id)}
+    class:marked={markedIds?.has(obj.id) ?? false}
+    title={markedIds?.has(obj.id) ? markedLabel : undefined}
     role="treeitem"
     data-tree-row={obj.id}
     aria-level={depth + 1}
@@ -541,6 +692,15 @@
     }}
   >
     <div class="cell icons" style="padding-left: {depth * 16}px">
+      {#if interactive && depth === 0}
+        <input
+          type="checkbox"
+          class="row-select"
+          checked={selectedIds.has(obj.id)}
+          onchange={() => toggleSelected(obj)}
+          aria-label="Select row for $sel"
+        />
+      {/if}
       {#if obj.isExpandable}
         <button
           type="button"
@@ -576,8 +736,46 @@
         <div class="cell {getAlignClass(col.align)} live-value">{liveCpu}</div>
       {:else if col.name === 'MemoryResident' && liveMemory !== null}
         <div class="cell {getAlignClass(col.align)} live-value">{liveMemory}</div>
+      {:else if editing && editing.rowId === obj.id && editing.column === col.name}
+        {@const edit = editing}
+        <div class="cell editing">
+          {#if edit.cell.kind === 'enum' || edit.cell.kind === 'bool'}
+            <!-- svelte-ignore a11y_autofocus -->
+            <select
+              class="cell-editor"
+              aria-label={`New ${col.label}`}
+              autofocus
+              value={edit.value}
+              onchange={(e) => { edit.value = (e.currentTarget as HTMLSelectElement).value; }}
+              onkeydown={editKeydown}
+              onblur={() => { if (editing === edit) void commitEdit(); }}
+            >
+              {#each (edit.cell.kind === 'bool' ? ['true', 'false'] : (edit.cell.values ?? [])) as choice (choice)}
+                <option value={choice}>{choice}</option>
+              {/each}
+            </select>
+          {:else}
+            <!-- svelte-ignore a11y_autofocus -->
+            <input
+              class="cell-editor"
+              aria-label={`New ${col.label}`}
+              autofocus
+              value={edit.value}
+              oninput={(e) => { edit.value = (e.currentTarget as HTMLInputElement).value; }}
+              onkeydown={editKeydown}
+              onblur={() => { editing = null; }}
+            />
+          {/if}
+        </div>
       {:else}
-        <div class="cell {getAlignClass(col.align)}">{cellValue(obj, col)}</div>
+        {@const editCell = editableFor(obj, col)}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class="cell {getAlignClass(col.align)}"
+          class:editable={!!editCell}
+          title={editCell ? 'Double-click to edit' : undefined}
+          ondblclick={editCell ? () => startEdit(obj, col, editCell) : undefined}
+        >{cellValue(obj, col)}</div>
       {/if}
     {/each}
     <div class="cell actions-cell">
@@ -728,8 +926,40 @@
         {/if}
       </div>
     {/if}
+    {#if objects.length > 1 || interactive}
+      <GridToolbar
+        {columns}
+        {view}
+        onViewChange={(next) => { view = next; }}
+        shown={viewObjects.length}
+        total={objects.length}
+        selectable={interactive}
+        selectedCount={selectedIds.size}
+        {selectionNote}
+        onPipe={pipeSelection}
+        onClearSelection={clearSelection}
+        {groupTooLarge}
+      />
+    {/if}
+    {#if editError}
+      <div class="edit-error" role="alert" data-testid="edit-error">
+        {editError}
+        <button type="button" class="icon-btn" onclick={() => { editError = null; }} title="Dismiss">✕</button>
+      </div>
+    {/if}
+    {#if confirmEdit}
+      <EditConfirmCard
+        command={confirmEdit.command}
+        running={confirmEdit.running}
+        error={confirmEdit.error}
+        onRun={runConfirmedEdit}
+        onCancel={() => { confirmEdit = null; }}
+      />
+    {/if}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
+      onpointerenter={() => { void ensureEditableKnown(); }}
+      onfocusin={() => { void ensureEditableKnown(); }}
       class="object-grid"
       style="--cols: {columns.length + 2}"
       bind:this={gridEl}
@@ -740,10 +970,26 @@
     >
       <!-- Header -->
       <div class="row header">
-        <div class="cell icons"></div>
+        <div class="cell icons">
+          {#if interactive}
+            <input
+              type="checkbox"
+              class="row-select"
+              checked={viewObjects.length > 0 && viewObjects.every(o => selectedIds.has(o.id))}
+              onchange={toggleAllSelected}
+              aria-label="Select every shown row for $sel"
+            />
+          {/if}
+        </div>
         {#each columns as col}
-          <div class="cell {getAlignClass(col.align)}" style={col.width ? `width: ${col.width}ch` : ''}>
-            {col.label}
+          <div
+            class="cell {getAlignClass(col.align)}"
+            style={col.width ? `width: ${col.width}ch` : ''}
+            aria-sort={view.sortBy === col.name ? (view.sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
+          >
+            <button type="button" class="sort-btn" onclick={() => sortBy(col.name)} title="Sort by {col.label}">
+              {col.label}{#if view.sortBy === col.name}<span class="sort-mark">{view.sortDir === 'asc' ? ' ▲' : ' ▼'}</span>{/if}
+            </button>
           </div>
         {/each}
         <div class="cell actions-cell"></div>
@@ -756,8 +1002,23 @@
           {@render objectRow(r.obj, r.depth, false)}
         {/each}
         <div class="grid-spacer" style:height="{(visibleRows.length - winEnd) * (rowH || 22)}px" aria-hidden="true"></div>
+      {:else if grouped}
+        {#each grouped as group (group.key)}
+          <div class="row group-header" data-testid="grid-group">
+            <button type="button" class="group-toggle" onclick={() => toggleGroup(group.key)}>
+              <span class="expand-icon">{collapsedGroups.has(group.key) ? '▶' : '▼'}</span>
+              <span class="group-key">{group.key || '(empty)'}</span>
+              <span class="group-count">{group.rows.length}</span>
+            </button>
+          </div>
+          {#if !collapsedGroups.has(group.key)}
+            {#each group.rows as obj (obj.id)}
+              {@render objectRow(obj, 0)}
+            {/each}
+          {/if}
+        {/each}
       {:else}
-        {#each objects as obj (obj.id)}
+        {#each viewObjects as obj (obj.id)}
           {@render objectRow(obj, 0)}
         {/each}
       {/if}
@@ -896,6 +1157,84 @@
   .row.focused {
     background-color: color-mix(in srgb, var(--accent-blue) 18%, var(--bg-secondary));
     box-shadow: inset 2px 0 0 var(--accent-blue);
+  }
+
+  .row.selected {
+    background-color: color-mix(in srgb, var(--accent-blue) 10%, transparent);
+  }
+
+  .row.marked .cell:not(.icons):not(.actions-cell) {
+    text-decoration: line-through;
+    opacity: 0.6;
+  }
+
+  .row-select {
+    margin: 0 2px 0 0;
+    cursor: pointer;
+  }
+
+  .sort-btn {
+    padding: 0;
+    background: transparent;
+    border: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    text-align: inherit;
+    width: 100%;
+  }
+
+  .sort-mark {
+    color: var(--accent-blue);
+  }
+
+  .cell.editable {
+    cursor: text;
+    text-decoration: underline dotted var(--fg-secondary);
+    text-underline-offset: 3px;
+  }
+
+  .cell.editing {
+    padding: 0 var(--spacing-xs);
+  }
+
+  .cell-editor {
+    width: 100%;
+    background: var(--bg-primary);
+    color: var(--fg-primary);
+    border: 1px solid var(--accent-blue);
+    border-radius: 2px;
+    font: inherit;
+  }
+
+  .edit-error {
+    margin: 2px var(--spacing-sm);
+    color: var(--intent-error);
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+  }
+
+  .row.group-header {
+    background-color: var(--bg-tertiary);
+  }
+
+  .group-toggle {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    padding: 2px var(--spacing-sm);
+    background: transparent;
+    border: none;
+    color: var(--fg-primary);
+    font: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .group-count {
+    color: var(--fg-secondary);
   }
 
   .row.nested {

@@ -602,6 +602,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var objectBatches = request.GetParam("objectBatches")?.ValueKind == JsonValueKind.True;
         // The client reads sm.outputs (OutputLineBatch); absent, every line is its own sm.output.
         var outputBatches = request.GetParam("outputBatches")?.ValueKind == JsonValueKind.True;
+        // The client wants the pipeline X-ray (sm.xray) of this command, if it is one it can capture.
+        var xray = request.GetParam("xray")?.ValueKind == JsonValueKind.True && XrayCapture.Enabled;
 
         SessionManagerInstance? sm;
         if (!string.IsNullOrEmpty(namedSessionId))
@@ -707,7 +709,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         // The queue belongs to the manager, so it is never retired under a caller and a recycled
         // id (the client-default id is reused) gets its new manager's own queue.
         var admitted = sm.ExecQueue.Enqueue(() => RunExecutionAsync(
-            sm, sessionId, executionId, command, cwd, bashMode, record, acked.Task),
+            sm, sessionId, executionId, command, cwd, bashMode, record, acked.Task, xray),
             // Charged until the command has finished, not merely until it is acknowledged: the
             // dispatcher's allowance for this request ends at the ack below.
             ExecQueue.BytesOf(command, cwd),
@@ -1063,7 +1065,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// <see cref="SettleAsync"/>.
     /// </summary>
     private async Task RunExecutionAsync(SessionManagerInstance sm, string sessionId, string executionId,
-        string command, string? cwd, bool bashMode, SmExecutionRecord record, Task<bool> ackTask)
+        string command, string? cwd, bool bashMode, SmExecutionRecord record, Task<bool> ackTask, bool xray = false)
     {
         try
         {
@@ -1171,7 +1173,16 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                             }));
                         }),
                         execCts.Token,
-                        syncCwd: cwd);
+                        syncCwd: cwd,
+                        // Sent before sm.complete (SettleAsync follows this call), after every row the command
+                        // emitted: the strip is drawn over a result the client already has.
+                        onXray: xray
+                            ? report => record.TryReport((sm, sessionId, executionId, record, report), static s =>
+                            {
+                                s.record.FlushHeldLocked();
+                                _ = s.sm.SendNotificationAsync(XrayCapture.Notification(s.sessionId, s.executionId, s.report));
+                            })
+                            : null);
                 }
                 finally
                 {

@@ -80,6 +80,7 @@
   import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
   // Contributes the terminal's settings so they are listed before the first (lazy) terminal opens.
   import '$lib/stores/terminal-preferences.svelte';
+  import '$lib/stores/object-preferences.svelte';
   import { defaultOpenTarget } from '$lib/stores/browser-preferences.svelte';
   import { preferences } from '$lib/stores/preferences.svelte';
   import FileTree from '$lib/components/FileTree.svelte';

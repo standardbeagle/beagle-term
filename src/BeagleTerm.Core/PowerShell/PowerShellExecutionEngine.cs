@@ -1,6 +1,7 @@
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;
 using BeagleTerm.PowerShell.Types;
+using BeagleTerm.PowerShell.Xray;
 
 namespace BeagleTerm.PowerShell;
 
@@ -18,6 +19,8 @@ internal sealed class PowerShellExecutionEngine : IDisposable
     private readonly object _lock = new();
 
     private readonly ScreenObjectStore _screenObjects = new();
+    // The live objects behind the last commands' rows, for $sel and cell edits (ResultObjectIndex).
+    private readonly ResultObjectIndex _resultIndex = new();
     private readonly Queue<ObjectData[]> _resultHistory = new();
     private readonly object _historyLock = new();
     private long _resultHistoryBytes;
@@ -63,9 +66,39 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         Action<ObjectData> onObject,
         Action<string> onError,
         CancellationToken cancellationToken = default,
-        System.Management.Automation.PowerShell? adopt = null)
+        System.Management.Automation.PowerShell? adopt = null,
+        Action<XrayReport>? onXray = null)
     {
         var effectiveCommand = command;
+        _resultIndex.BeginCommand();
+
+        // X-ray: the line is rewritten so the real run records each stage (PipelineXrayPlan). A local runspace
+        // only — a remote one has no tap cmdlet and no recorder to hand one — and never for an adopted command
+        // (it is already running) or a commands-only endpoint (it would refuse the tap as a script).
+        PipelineXrayPlan? xrayPlan = null;
+        XrayRecorder? recorder = null;
+        if (onXray is not null && adopt is null && !_remoteRunspace && CommandsOnlyFor is null)
+        {
+            try
+            {
+                xrayPlan = PipelineXrayPlan.TryCreate(command, IsPowerShellCommand);
+                if (xrayPlan is not null)
+                {
+                    recorder = new XrayRecorder(xrayPlan.StageTexts.Count, TryConvertToObjectData);
+                    _runspace.SessionStateProxy.SetVariable(XrayTapCommand.RecorderVariable, recorder);
+                    effectiveCommand = xrayPlan.Instrumented;
+                }
+            }
+            catch (Exception ex)
+            {
+                // An X-ray that cannot be set up costs the X-ray, never the command.
+                Console.Error.WriteLine($"[xray] not captured: {ex.GetType().Name}: {ex.Message}");
+                xrayPlan = null;
+                recorder = null;
+                effectiveCommand = command;
+            }
+        }
+        var lastStage = (xrayPlan?.StageTexts.Count ?? 0) - 1;
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
@@ -120,6 +153,10 @@ internal sealed class PowerShellExecutionEngine : IDisposable
                 }
 
                 var objectData = ProcessOutput(item, onOutput, onObject);
+                // The last stage's output is the command's own: the X-ray records it here, sharing the row (and so
+                // its id) the client was sent.
+                if (recorder is not null && (item is null || !FormatRecordRenderer.IsFormatRecord(item)))
+                    recorder.Record(lastStage, item, objectData);
                 if (objectData is null)
                     return;
 
@@ -256,6 +293,20 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         }
         finally
         {
+            if (recorder is not null && xrayPlan is not null)
+            {
+                // A failed or cancelled command still reports what it emitted before it stopped.
+                try
+                {
+                    _runspace.SessionStateProxy.SetVariable(XrayTapCommand.RecorderVariable, null);
+                    onXray!(recorder.Build(xrayPlan.StageTexts, xrayPlan.Captured));
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[xray] report failed: {ex.GetType().Name}: {ex.Message}");
+                }
+            }
+
             lock (_lock)
             {
                 _currentPipeline?.Dispose();
@@ -265,6 +316,29 @@ internal sealed class PowerShellExecutionEngine : IDisposable
 
             RefreshCachedCwd();
         }
+    }
+
+    /// <summary>The live objects behind recent rows (for <c>$sel</c> and cell edits).</summary>
+    public ResultObjectIndex ResultObjects => _resultIndex;
+
+    /// <summary>
+    /// Whether <paramref name="name"/> runs PowerShell (a cmdlet, function, filter or script — through an alias
+    /// too) rather than a native program. Called before the pipeline starts, while the runspace is idle.
+    /// </summary>
+    private bool IsPowerShellCommand(string name)
+    {
+        CommandInfo? info;
+        try
+        {
+            info = _runspace.SessionStateProxy.InvokeCommand.GetCommand(name, CommandTypes.All);
+        }
+        catch
+        {
+            return false;
+        }
+        for (var hops = 0; info is AliasInfo alias && hops < 8; hops++)
+            info = alias.ResolvedCommand;
+        return info is CmdletInfo or FunctionInfo or ExternalScriptInfo;
     }
 
     public void Cancel()
@@ -579,6 +653,7 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         var objectData = TryConvertToObjectData(psObject);
         if (objectData != null)
         {
+            _resultIndex.Add(objectData.Id, psObject);
             onObject(objectData);
             return objectData;
         }

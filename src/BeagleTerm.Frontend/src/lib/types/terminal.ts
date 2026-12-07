@@ -293,6 +293,11 @@ export interface Execution {
    * ends or the session is stopped. Distinct from `cancelled`, which stopped.
    */
   abandoned?: boolean;
+  /**
+   * What each stage of the pipeline emitted (`sm:xray`), when the command was one the daemon could X-ray. In memory
+   * only: a reload rebuilds the block from the transcript, which does not carry it.
+   */
+  xray?: import('./xray').XrayReport;
 }
 
 export type TerminalOutput =
