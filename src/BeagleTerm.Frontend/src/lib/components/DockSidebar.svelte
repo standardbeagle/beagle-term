@@ -48,6 +48,8 @@
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { fleetAllocationStore, fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import FleetDockLines from './fleet/FleetDockLines.svelte';
+  import ProjectDockLines from './project/ProjectDockLines.svelte';
+  import { projectSummaryStore, projectPanel } from '$lib/stores/project-summary.svelte';
   import { send } from '$lib/stores/messages';
   import { processActivityState } from '$lib/utils/process-activity-state';
   import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
@@ -133,6 +135,11 @@
   // The fleet, one line per host (FleetDockLines), and the way into the Fleet panel. Shown once the
   // daemon has answered: an older one has no `fleet.allocation`, and an entry that opens an empty panel is noise.
   $effect(() => fleetAllocationStore.start());
+
+  // The mini project view (ProjectDockLines): each host's project.summary, merged. A line opens the
+  // project's detail panel. Shown once some host has a project with something in it.
+  $effect(() => projectSummaryStore.start());
+  const dockProjects = $derived(projectSummaryStore.projects);
 
   async function releaseLease(l: FleetLease) {
     if (!confirm(leaseReleaseQuestion(l))) return;
@@ -548,6 +555,14 @@
 
     <!-- Pegged to the bottom of the rail, outside the scrolling cards: a live gauge you have to
          scroll to find is not one. -->
+    {#if dockProjects.length > 0}
+      <div class="dock-footer">
+        <section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Projects"
+          data-testid="dock-projects-summary">
+          <ProjectDockLines projects={dockProjects} onOpen={(key) => projectPanel.open(key)} limit={4} />
+        </section>
+      </div>
+    {/if}
     {#if fleetAllocationStore.available}
       <div class="dock-footer">
       <section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Fleet"

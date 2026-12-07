@@ -31,6 +31,9 @@ public static class CapabilityIds
 
     /// <summary>The HTTP client panel: requests sent, and collections/environments kept, on the host.</summary>
     public const string Http = "http";
+
+    /// <summary>What each project on the host is doing: terminals, agents, time, resources, checks, features, prompts.</summary>
+    public const string ProjectSummary = "projectsummary";
 }
 
 /// <summary>

@@ -244,6 +244,7 @@ refused whatever the device's scopes.
 | `surface:dismiss` | allowed for any surface (dismissing a consent card declines it) |
 | `notice:answer`, `notice:action`, `notice:dismiss`, `notice:read` | an agent's notice question |
 | `post:answer`, `post:action`, `post:dismiss`, `post:read` | the same, under the new name |
+| `process:settle-outcome` `{ processId, sessionManagerId? }` | clear an agent's ended turn (the inbox's "Finished its turn" row): the desktop window's own read, so it leaves every window and stays gone after a reload; it changes no terminal |
 | `screen:input` `{ processId, data, force? }` | W5: keys into an **agent's** terminal (§3.6) |
 | `msg:send` `{ processId, text, force? }` | W5: the compose box, typed into an **agent's** terminal when it is ready (§3.6) |
 
@@ -252,6 +253,7 @@ refused whatever the device's scopes.
 | Type | Rule |
 | --- | --- |
 | `screen:inputAny` `{ processId, data, force? }` | keys into any terminal the device may type into, plain shells included (§3.6) |
+| `process:spawnInProject` `{ project, sessionManagerId? }` | "New terminal here": the user's shell started in a project's folder on its host (§3.6). A new shell is as much power as typing into any shell, so it is this scope's and no other's |
 
 `process:input` itself is never a device's: the gate cannot tell an agent from a plain shell by type, so a device
 types only through the `screen:*` / `msg:send` types above, which the session server holds to its device rules.
@@ -347,7 +349,7 @@ On every (re)connect a device asks for the state it shows; each of these also (r
 | --- | --- |
 | `post:list {}` | every open post (notices and agent questions), then `post:changed` / `post:removed` (§3.5) |
 | `surface:list {}` | every pinned surface (agent questions, plans, notes), then `surface:changed` / `surface:removed` |
-| `process:listActivity {}` (`{ needsInput: true }` for only what waits on the user) | `{ processes: [{ processId, sessionManagerId, name, state, phase, startedAt, lastOutputAt, evidence, background, tags, readonly, ended, badges, programStatus, agent, title, status }], daemonInstanceId }` |
+| `process:listActivity {}` (`{ needsInput: true }` for only what waits on the user) | `{ processes: [{ processId, sessionManagerId, name, state, phase, startedAt, lastOutputAt, evidence, background, tags, readonly, ended, badges, programStatus, agent, title, status, outcome, project }], daemonInstanceId }` |
 | `project:list {}` | the host's projects, then `project:changed` / `project:removed` |
 
 The web host also makes itself a (remote) window on the daemon and subscribes to surfaces, posts and projects as
@@ -355,6 +357,13 @@ soon as it starts (`MessageRouter.AnnounceRemoteWindowAsync`), so the daemon rep
 activity to it as `process:activity` within one activity tick (about a second), and pushes changes from then on,
 whether or not any phone has asked yet. `process:listActivity` is what makes the first screen right without waiting
 for that tick.
+
+A listing row describes its terminal as fully as a push does: `agent` (null for a plain shell), `title`, and `outcome
+{ at, said, kind }` — the agent's ended turn nobody has read yet (`kind` is `asked` or `finished`), null otherwise. It
+also carries `project { key, name }`, the project the terminal was started in (its launch folder, resolved by the
+daemon's project registry; null when the folder belongs to none). A listing used to omit `agent`, `title` and
+`outcome` — only pushes carried them, and only on a change — so a phone that had just connected could not tell an idle
+agent from an idle shell and listed only the terminals that were working or waiting.
 
 ### 3.5 Pushes a device is guaranteed
 
@@ -427,6 +436,23 @@ Refused, with `<type>:error { error, code, … }` (the session server's words; `
 | `held` (+ `holderClientId`) | another window holds the terminal; resending with `force: <holderClientId>` types the keys there, visibly, and the window keeps it ("Type anyway") |
 | `too-old` | the owning daemon does not declare `input.device` |
 | `exited`, `read-only`, `forbidden`, `limit` | as named |
+
+**New terminal here.** `process:spawnInProject { project, sessionManagerId? }` (terminal scope) →
+`process.spawnInProject { project }` on the host it is routed to → `{ processId, sessionManagerId, name }`. The device
+names only a project KEY (as `project:list` / a listing row's `project.key` gave it, ≤ 2048 chars): the daemon picks the
+folder from its own record of the project (the most recently active checkout that exists, else its folder or main
+root) and the program (the user's default shell), so no client names a path or a command. The terminal starts unheld
+in the host's first live session manager: no client's disconnect ends it, and the desktop window's dock lists it as
+unplaced until a desktop shows it. The phone then opens it like any other terminal (watch, and type with Full
+terminal). Refused with `code`:
+
+| `code` | When |
+| --- | --- |
+| `scope` | the device lacks the Full terminal scope (the web host's gate; nothing reaches the daemon) |
+| `bad-request` | no `project` |
+| `no-folder` | the daemon knows no folder for that key that exists on its host |
+| `no-session` | the host has no live session manager to start it in — the BeagleTerm window has not connected to it |
+| `spawn-failed` | the shell did not start |
 
 `msg:send:result` is `{ processId, messageId, status: "delivered"|"queued"|"failed", reason, state, submitted,
 queued, holderClientId }`: `queued` means it waits for the agent's prompt (up to the daemon's when-ready timeout);

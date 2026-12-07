@@ -139,7 +139,7 @@ describe('turning notifications on from the phone', () => {
 });
 
 describe('a tapped notification focuses its row', () => {
-  const activity = (processId: string) => ({ processId, sessionManagerId: null, hostKey: 'local', via: null, state: 'needs-input' as const, background: false, evidence: null, title: null, agent: 'claude', lastOutputAt: null, outcome: null, since: 0 });
+  const activity = (processId: string) => ({ processId, sessionManagerId: null, hostKey: 'local', via: null, state: 'needs-input' as const, background: false, evidence: null, title: null, agent: 'claude', lastOutputAt: null, outcome: null, since: 0, project: null });
   const inbox: MobileInbox = {
     needs: [
       { kind: 'terminal', key: 'term:p1', section: 'needs', at: 0, activity: activity('p1'), stalled: false },

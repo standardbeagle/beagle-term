@@ -14,6 +14,17 @@ import { mount, unmount, tick } from 'svelte';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { MobileTransport, SessionState } from './transport';
 import MobileApp from './MobileApp.svelte';
+import type { UpdateEnv } from './app-update';
+
+/** Refresh's update check with nothing newer behind it (the browser's would fetch `/m/`). */
+const noUpdates: UpdateEnv = {
+  registration: async () => null,
+  fetchShell: async () => null,
+  currentEntry: () => null,
+  controllerChanged: async () => {},
+  reload: () => {},
+  storage: null
+};
 
 const now = new Date().toISOString();
 const asked = {
@@ -45,6 +56,11 @@ function transport(session: SessionState, sent: Array<[string, Record<string, un
     request: async <T,>(method: string, payload: Record<string, unknown> = {}): Promise<RpcOutcome<T>> => {
       sent.push([method, payload]);
       if (method === 'post:list') return { ok: true, value: { sessionManagerId: 'sm-1', posts: [asked] } as T };
+      if (method === 'process:listActivity')
+        return { ok: true, value: { processes: [{ processId: 'p-shell', sessionManagerId: 'sm-1', state: 'idle', title: 'bash in demo',
+          project: { key: 'repo:demo', name: 'demo' } }] } as T };
+      if (method === 'project:list')
+        return { ok: true, value: { projects: [{ key: 'repo:web', name: 'web', lastActive: new Date().toISOString() }] } as T };
       if (method === 'post:answer') {
         const done = { ...asked, state: 'answered', answerable: false, answer: { actionId: 'approve', label: 'Approve', via: 'event', at: new Date().toISOString() } };
         return { ok: true, value: { post: done } as T };
@@ -63,7 +79,7 @@ let mounted: Record<string, unknown> | null = null;
 async function render(t: MobileTransport): Promise<HTMLElement> {
   const host = document.createElement('div');
   document.body.appendChild(host);
-  mounted = mount(MobileApp as never, { target: host, props: { transport: t } }) as Record<string, unknown>;
+  mounted = mount(MobileApp as never, { target: host, props: { transport: t, updates: noUpdates } }) as Record<string, unknown>;
   await vi.waitFor(async () => {
     await tick();
     if (!host.querySelector('[data-testid="mobile-section-needs"], [data-testid="mobile-gate"]')) throw new Error('not yet');
@@ -97,6 +113,32 @@ describe('MobileApp', () => {
     expect(sent.find(([m]) => m === 'post:answer')?.[1]).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve' });
   });
 
+  it('clears a Done row with its ✕ (post:dismiss on its host), and Clear all clears the section', async () => {
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const host = await render(transport({ kind: 'ready' }, sent));
+    const needs = host.querySelector('[data-testid="mobile-section-needs"]')!;
+    await vi.waitFor(() => expect(needs.querySelector('[data-surface-id="rv-1"]')).not.toBeNull());
+    // A question still waiting has its Dismiss button too (≥44px in CSS), but no Clear all in Needs you.
+    expect(needs.querySelector('[data-testid="mobile-dismiss"]')?.getAttribute('aria-label')).toBe('Dismiss this question');
+    expect(host.querySelector('[data-testid="mobile-clear-all"]')).toBeNull();
+
+    [...needs.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Approve')!.click();
+    const done = host.querySelector('[data-testid="mobile-section-done"]')!;
+    await vi.waitFor(async () => {
+      await tick();
+      expect(done.querySelector('[data-surface-id="rv-1"]')).not.toBeNull();
+    });
+    expect(done.querySelector('[data-testid="mobile-clear-all"]')).not.toBeNull();
+
+    (done.querySelector('[data-surface-id="rv-1"] [data-testid="mobile-dismiss"]') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(done.querySelector('[data-surface-id="rv-1"]')).toBeNull();
+    });
+    expect(sent.filter(([m]) => m === 'post:dismiss').map(([, p]) => p)).toEqual([{ sessionManagerId: 'sm-1', ids: ['n-ask'] }]);
+    expect(done.querySelector('[data-testid="mobile-clear-all"]')).toBeNull();
+  });
+
   it('says to pair the phone, and asks nothing of the host, when the session is not a paired device', async () => {
     const sent: Array<[string, Record<string, unknown>]> = [];
     const host = await render(transport({ kind: 'unpaired', message: 'This phone is not paired.' }, sent));
@@ -105,4 +147,76 @@ describe('MobileApp', () => {
     expect(gate.textContent).toContain('This phone is not paired.');
     expect(sent).toEqual([]);
   });
+
+  it('Refresh (the header button) re-lists every host', async () => {
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const host = await render(transport({ kind: 'ready' }, sent));
+    await vi.waitFor(() => expect(host.querySelector('[data-surface-id="rv-1"]')).not.toBeNull());
+    const listsBefore = sent.filter(([m]) => m === 'post:list').length;
+    (host.querySelector('[data-testid="mobile-refresh"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(sent.filter(([m]) => m === 'post:list').length).toBeGreaterThan(listsBefore));
+    expect(sent.some(([m]) => m === 'process:listActivity')).toBe(true);
+  });
+
+  it('the Terminals tab lists every terminal by project — an idle shell too — and offers a new one where none runs', async () => {
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const host = await render(transport({ kind: 'ready' }, sent));
+    (host.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="mobile-terminal-card"][data-process-id="p-shell"]')).not.toBeNull();
+    });
+    const card = host.querySelector('[data-testid="mobile-terminal-card"]')!;
+    expect(card.getAttribute('data-state')).toBe('ready');
+    expect(card.textContent).toContain('bash in demo');
+    expect(card.querySelector('[data-testid="mobile-terminal-state"]')?.textContent).toContain('Idle');
+    const web = host.querySelector('[data-testid="mobile-project"][data-project="repo:web"]')!;
+    (web.querySelector('[data-testid="mobile-new-terminal"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(sent.find(([m]) => m === 'process:spawnInProject')?.[1]).toEqual({ project: 'repo:web' }));
+  });
+
+  it('settings live in a drawer: ☰ opens it, a quick reply added there is kept, the scrim closes it', async () => {
+    localStorage.removeItem('beagle.mobile.quickReplies');
+    const host = await render(transport({ kind: 'ready' }, []));
+    expect(host.querySelector('[data-testid="mobile-drawer"]')).toBeNull();
+    (host.querySelector('[data-testid="mobile-menu"]') as HTMLButtonElement).click();
+    await tick();
+    const drawer = host.querySelector('[data-testid="mobile-drawer"]')!;
+    expect([...drawer.querySelectorAll('[data-testid="mobile-quick-reply-list"] li')].map((li) => li.textContent?.replace('✕', '').trim()))
+      .toEqual(['continue', 'yes', 'stop']);
+    const input = drawer.querySelector('[data-testid="mobile-quick-reply-input"]') as HTMLInputElement;
+    input.value = 'run the tests';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    (drawer.querySelector('[data-testid="mobile-quick-reply-add"]') as HTMLButtonElement).click();
+    await tick();
+    expect(JSON.parse(localStorage.getItem('beagle.mobile.quickReplies')!)).toEqual(['continue', 'yes', 'stop', 'run the tests']);
+    (host.querySelector('[data-testid="mobile-drawer-scrim"]') as HTMLElement).click();
+    await tick();
+    expect(host.querySelector('[data-testid="mobile-drawer"]')).toBeNull();
+  });
+
+  it('the main actions are a bottom bar; a project opens in a sheet whose sections are tabs', async () => {
+    const host = await render(transport({ kind: 'ready' }, []));
+    const dock = host.querySelector('[data-testid="mobile-dock"]')!;
+    expect([...dock.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(
+      expect.arrayContaining([expect.stringContaining('Inbox'), 'Terminals', 'Settings'])
+    );
+    (dock.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="mobile-project-open"]')).not.toBeNull();
+    });
+    (host.querySelector('[data-testid="mobile-project-open"]') as HTMLButtonElement).click();
+    await tick();
+    const sheet = host.querySelector('[data-testid="mobile-project-screen"]')!;
+    expect(sheet.getAttribute('aria-label')).toBe('demo');
+    expect([...sheet.querySelectorAll('[data-testid="mobile-project-tabs-tab"]')].map((t) => t.textContent)).toEqual(['Terminals', 'Messages', 'Summary']);
+    expect(sheet.querySelector('[data-testid="mobile-terminal-card"][data-process-id="p-shell"]')).not.toBeNull();
+    expect(sheet.querySelector('[data-testid="mobile-project-summary-pending"]')).not.toBeNull();
+    (sheet.querySelector('[data-testid="mobile-project-screen-close"]') as HTMLButtonElement).click();
+    await tick();
+    expect(host.querySelector('[data-testid="mobile-project-screen"]')).toBeNull();
+  });
 });
+

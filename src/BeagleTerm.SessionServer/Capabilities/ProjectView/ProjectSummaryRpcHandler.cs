@@ -1,0 +1,266 @@
+using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Checks;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
+
+/// <summary>A live terminal as the summary needs it; the daemon maps its <see cref="ManagedProcess"/> onto this.</summary>
+internal sealed record LiveTerminal(string ProcessId, string Name, string? Agent, string State, DateTime StartedAt, int? Pid, string? LaunchCwd);
+
+/// <summary>
+/// <c>project.summary {key?}</c> and <c>turn.report</c> — the project view's data, decided on the host that runs
+/// the work (capability plane). The handler GATHERS: this host's live terminals and where each one's deepest
+/// process stands, their process trees (<see cref="ProcessTreeProbe"/>), the activity ledger, the check store, the
+/// operations, the notice store's unread count, the turn ledger and, for a detail answer, each working tree's last
+/// commit. <see cref="ProjectSummaryAggregator"/> DECIDES. The window and the mobile client only draw the answer.
+///
+/// <list type="bullet">
+/// <item><c>project.summary {}</c> → every active project on this host (<see cref="ProjectSummaryResponse"/>), with
+/// timing, counts, resources, terminals, checks and features; no turns.</item>
+/// <item><c>project.summary {key}</c> → that one project in detail: its turns too, and each feature's last commit.
+/// Prompt text only for the user's window (<c>window: true</c>); anyone else gets the turns without it.</item>
+/// <item><c>turn.report {event, prompt?, files?, callerToken}</c> → <c>{recorded}</c>: the terminal its token proves
+/// reports its agent's turn — <c>prompt</c> (UserPromptSubmit), <c>tool</c> (files a tool wrote), <c>stop</c>.</item>
+/// </list>
+/// </summary>
+internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
+{
+    internal const int MaxReportFiles = 50;
+    internal const int MaxReportPromptChars = 64 * 1024;
+    internal const int MaxKeyChars = 4200;
+    internal const int MaxCommitReads = 8;
+    internal static readonly TimeSpan CommitTtl = TimeSpan.FromSeconds(60);
+    internal static readonly TimeSpan CommitBudget = TimeSpan.FromSeconds(3);
+
+    public override string CapabilityId => CapabilityIds.ProjectSummary;
+
+    /// <summary>Fed by the activity tick (<see cref="ActivityPublisher.Ledger"/>).</summary>
+    internal ActivityLedger Activity { get; } = new();
+
+    internal TurnLedger Turns { get; } = new();
+
+    private readonly ResourceSampler _sampler;
+    private readonly TimeProvider _time;
+    private readonly Lock _commitGate = new();
+    private readonly Dictionary<string, (ProjectCommit? Commit, DateTimeOffset At)> _commits = new(StringComparer.Ordinal);
+
+    // ---- sources, wired by the daemon (SessionServer.WireProjectSummary); empty by default --------------------
+
+    internal Func<IEnumerable<LiveTerminal>> Live { get; set; } = () => [];
+    /// <summary>The project a directory is in, or null when it is in none worth listing (the home directory, say).</summary>
+    internal Func<string?, (ProjectRef Project, RepoIdentity Repo)?> ResolveProject { get; set; } = _ => null;
+    internal Func<IReadOnlyList<CheckRun>> CheckRuns { get; set; } = () => [];
+    internal Func<IReadOnlyList<OperationStore.Operation>> Operations { get; set; } = () => [];
+    internal Func<string, int> UnreadNotices { get; set; } = _ => 0;
+    internal Func<ProcessTreeProbe.HostSnapshot?> Snapshot { get; set; } = ProcessTreeProbe.Snapshot;
+    /// <summary>The deepest process's working directory under a pid, given the snapshot.</summary>
+    internal Func<int, ProcessTreeProbe.HostSnapshot?, string?> DeepestCwd { get; set; } = ProcessTreeProbe.DeepestCwd;
+    internal Func<string, CancellationToken, Task<ProjectCommit?>> ReadCommit { get; set; } = GitLastCommit.ReadAsync;
+    /// <summary>How long between the two readings a first CPU rate needs.</summary>
+    internal TimeSpan BaselineDelay { get; set; } = TimeSpan.FromMilliseconds(300);
+
+    public ProjectSummaryRpcHandler(TimeProvider? time = null)
+    {
+        _time = time ?? TimeProvider.System;
+        _sampler = new ResourceSampler(_time);
+        Register(ProjectSummaryCapabilityMethods.Summary, RpcWork.Plumbing, HandleSummary);
+        Register(ProjectSummaryCapabilityMethods.ReportTurn, RpcWork.Plumbing, HandleReportTurn);
+    }
+
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    private async Task HandleSummary(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        client.TryDeclareWindow(request);
+        if (request.IsNotification) return;
+        var key = request.GetStringParam("key");
+        if (key is { Length: 0 or > MaxKeyChars } || key?.Contains('\0') == true)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "A project key is invalid", new { reason = "bad-request" }, ct);
+            return;
+        }
+        try
+        {
+            var reply = await BuildAsync(key, client.IsWindow, ct).ConfigureAwait(false);
+            await client.WriteResponseAsync(request.Id, reply, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, ProjectSummaryCapabilityMethods.Summary, ex, ct);
+        }
+    }
+
+    /// <summary>One summary: gathered here, decided by the aggregator.</summary>
+    internal async Task<ProjectSummaryResponse> BuildAsync(string? key, bool window, CancellationToken ct)
+    {
+        var live = Live().ToList();
+        var liveIds = live.Select(t => t.ProcessId).ToHashSet(StringComparer.Ordinal);
+        _sampler.Retain(liveIds);
+        Turns.Retain(liveIds.Contains, Now);
+
+        var snapshot = await Task.Run(Snapshot, ct).ConfigureAwait(false);
+        var readings = Read(live, snapshot);
+        // A first look has no rate to give: take the baseline now and look again shortly, as `beaglectl top --once` does.
+        if (snapshot is not null && _sampler.NeedsBaseline(live.Where(t => t.Pid is > 0).Select(t => t.ProcessId)))
+        {
+            foreach (var (id, r) in readings) if (r is not null) _sampler.Rate(id, r.CpuTime);
+            await Task.Delay(BaselineDelay, _time, ct).ConfigureAwait(false);
+            snapshot = await Task.Run(Snapshot, ct).ConfigureAwait(false);
+            readings = Read(live, snapshot);
+        }
+
+        var resolved = new Dictionary<string, (ProjectRef Project, RepoIdentity Repo)?>(StringComparer.Ordinal);
+        (ProjectRef Project, RepoIdentity Repo)? Resolve(string? dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return null;
+            if (resolved.TryGetValue(dir, out var hit)) return hit;
+            (ProjectRef, RepoIdentity)? r;
+            try { r = ResolveProject(dir); }
+            catch (Exception) { r = null; }
+            return resolved[dir] = r;
+        }
+
+        var terminals = new List<TerminalFact>();
+        foreach (var t in live)
+        {
+            var reading = readings.GetValueOrDefault(t.ProcessId);
+            var cwd = t.Pid is > 0 ? SafeCwd(t.Pid.Value, snapshot) : null;
+            if (Resolve(cwd ?? t.LaunchCwd) is not { } where) continue;
+            var rate = reading is null ? null : _sampler.Rate(t.ProcessId, reading.CpuTime);
+            terminals.Add(new TerminalFact(t.ProcessId, t.Name, t.Agent, t.State, t.StartedAt, where.Project,
+                where.Repo.Root, where.Repo.Branch, where.Repo.IsLinkedWorktree, reading is not null, rate,
+                reading?.RssBytes, reading?.Procs ?? 0, reading?.Ports ?? [], Activity.Get(t.ProcessId)));
+        }
+
+        var operations = new List<OperationFact>();
+        foreach (var op in Operations())
+            if (op.Launched && Resolve(op.Cwd) is { } where)
+                operations.Add(new OperationFact(op.Id, where.Project, op.State, op.ExitCode, op.StartedAt, op.FinishedAt));
+
+        var checks = new List<CheckFact>();
+        foreach (var run in CheckRuns())
+            if (Resolve(run.RepoRoot ?? run.Cwd) is { } where) checks.Add(new CheckFact(where.Project, run));
+
+        Dictionary<string, ProjectCommit?>? commits = null;
+        if (key is not null)
+        {
+            var roots = terminals.Where(t => t.Project.Key == key && t.Root is not null).Select(t => t.Root!).Distinct().Take(MaxCommitReads);
+            commits = new Dictionary<string, ProjectCommit?>(StringComparer.Ordinal);
+            foreach (var root in roots) commits[root] = await CommitAsync(root, ct).ConfigureAwait(false);
+        }
+
+        var facts = new SummaryFacts(Now, terminals, operations, checks, UnreadNotices, key,
+            key is null ? null : k => Turns.ForProject(k, ProjectSummaryAggregator.MaxTurns),
+            commits is null ? null : root => commits.GetValueOrDefault(root),
+            ShowPrompts: window);
+        return new ProjectSummaryResponse(ProjectSummaryAggregator.Ms(Now), SessionServer.InstanceId,
+            ProjectSummaryAggregator.Build(facts), window, key is not null);
+    }
+
+    private static Dictionary<string, ProcessTreeProbe.Reading?> Read(List<LiveTerminal> live, ProcessTreeProbe.HostSnapshot? snapshot)
+    {
+        var map = new Dictionary<string, ProcessTreeProbe.Reading?>(StringComparer.Ordinal);
+        foreach (var t in live)
+        {
+            try { map[t.ProcessId] = t.Pid is > 0 ? ProcessTreeProbe.Read(t.Pid.Value, snapshot) : null; }
+            catch (Exception) { map[t.ProcessId] = null; }
+        }
+        return map;
+    }
+
+    private string? SafeCwd(int pid, ProcessTreeProbe.HostSnapshot? snapshot)
+    {
+        try { return DeepestCwd(pid, snapshot); }
+        catch (Exception) { return null; }
+    }
+
+    private async Task<ProjectCommit?> CommitAsync(string root, CancellationToken ct)
+    {
+        var now = _time.GetUtcNow();
+        lock (_commitGate)
+            if (_commits.TryGetValue(root, out var hit) && now - hit.At < CommitTtl) return hit.Commit;
+        ProjectCommit? commit;
+        using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            cts.CancelAfter(CommitBudget);
+            try { commit = await ReadCommit(root, cts.Token).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { commit = null; }
+        }
+        lock (_commitGate)
+        {
+            if (_commits.Count >= 128) _commits.Clear();
+            _commits[root] = (commit, now);
+        }
+        return commit;
+    }
+
+    // ---- turn.report ------------------------------------------------------------------------------------------
+
+    private async Task HandleReportTurn(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        var caller = CallerIdentity.Of(client, request);
+        var terminal = caller.ProcessId is { } pid ? Live().FirstOrDefault(t => t.ProcessId == pid) : null;
+        if (terminal is null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, CallerIdentity.NoIdentity.Message,
+                new { reason = CallerIdentity.NoIdentity.Reason }, ct);
+            return;
+        }
+        var ev = request.GetStringParam("event");
+        bool recorded;
+        switch (ev)
+        {
+            case "prompt":
+                var prompt = request.GetStringParam("prompt");
+                if (prompt is { Length: > MaxReportPromptChars }) prompt = prompt[..MaxReportPromptChars];
+                var cwd = terminal.Pid is > 0 ? SafeCwd(terminal.Pid.Value, await Task.Run(Snapshot, ct).ConfigureAwait(false)) : null;
+                ProjectRef? project;
+                try { project = ResolveProject(cwd ?? terminal.LaunchCwd)?.Project; }
+                catch (Exception) { project = null; }
+                recorded = project is not null;
+                if (project is not null) Turns.Prompt(terminal.ProcessId, project.Key, terminal.Agent, prompt, Now);
+                break;
+            case "tool":
+                if (request.GetParam("files") is not { ValueKind: JsonValueKind.Array } arr || arr.GetArrayLength() > MaxReportFiles)
+                {
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, $"Between 0 and {MaxReportFiles} files are allowed",
+                        new { reason = "bad-request" }, ct);
+                    return;
+                }
+                recorded = Turns.Files(terminal.ProcessId,
+                    arr.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!));
+                break;
+            case "stop":
+                recorded = Turns.Stop(terminal.ProcessId, Now);
+                break;
+            default:
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "The event must be prompt, tool or stop",
+                    new { reason = "bad-request" }, ct);
+                return;
+        }
+        await client.WriteResponseAsync(request.Id, new { recorded }, ct);
+    }
+}
+
+/// <summary>A working tree's last commit, read with <c>git log -1</c> on this host.</summary>
+internal static class GitLastCommit
+{
+    public static async Task<ProjectCommit?> ReadAsync(string root, CancellationToken ct)
+    {
+        if (!Directory.Exists(root)) return null;
+        var result = await new BeagleTerm.PowerShell.Git.GitService()
+            .RunGitAsync(["log", "-1", "--format=%H%x1f%s%x1f%ct"], root, ct).ConfigureAwait(false);
+        return result.ExitCode == 0 ? Parse(result.Stdout) : null;
+    }
+
+    /// <summary>Parses <c>%H%x1f%s%x1f%ct</c>. Pure.</summary>
+    internal static ProjectCommit? Parse(string stdout)
+    {
+        var parts = stdout.Trim().Split('\u001f');
+        if (parts.Length < 3 || parts[0].Length < 7 || !long.TryParse(parts[2], out var secs)) return null;
+        var subject = parts[1].Length <= 200 ? parts[1] : parts[1][..199] + "…";
+        return new ProjectCommit(parts[0], subject, secs * 1000);
+    }
+}

@@ -196,7 +196,7 @@ internal static class DispatchOrdering
         // Daemon-level. auth is ordered pre-auth by KeyFor itself; once authenticated it is a no-op.
         Add(Unordered, "health", "auth", "server.shutdown", SessionServer.ClientSupersedeMethod, ServerCapabilities.Method);
         // A pending shutdown is one state: starting, joining and ending it keep the order they were sent in.
-        Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel);
+        Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, SessionServer.UpgradeMethod);
         Add(Unordered, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod);
 
         // Session managers (SmRpcHandler, SmRuntimeRpcHandler, PsRpcHandler).
@@ -230,6 +230,8 @@ internal static class DispatchOrdering
         // new-window creates a terminal too, and list-windows reads. Layout commands, break, join and
         // rename change one pane (or window) and stay in order with its other changes.
         Add(Unordered, "pane.split", "pane.list", "pane.newWindow", "pane.windows");
+        // "New terminal here" (a phone): creates a terminal no client holds, like a split; owns no stream.
+        Add(Unordered, "process.spawnInProject");
         // Agent templates: reads files on this host; no stream, no per-client state.
         Add(Unordered, "template.list");
         Add((r, _) => Scoped("pane", r.GetStringParam("target")), "pane.respawn", "pane.kill", "pane.setTitle",
@@ -303,6 +305,8 @@ internal static class DispatchOrdering
         Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.archiveList", "surface.archiveGet");
         // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
+        // project.summary reads stores that lock for themselves; turn.report writes the turn ledger, which does too.
+        Add(Unordered, "project.summary", "turn.report");
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
         Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",

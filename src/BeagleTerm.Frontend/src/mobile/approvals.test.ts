@@ -221,7 +221,7 @@ describe('consent cards in the inbox', () => {
       consents: [c],
       activity: [
         { processId: 'p-build', sessionManagerId: null, hostKey: 'local', via: null, state: 'needs-input', background: false,
-          evidence: null, title: null, agent: null, lastOutputAt: null, outcome: null, since: 10 }
+          evidence: null, title: null, agent: null, lastOutputAt: null, outcome: null, since: 10, project: null }
       ],
       hosts: [],
       now: 2000

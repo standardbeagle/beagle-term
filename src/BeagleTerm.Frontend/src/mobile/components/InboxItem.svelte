@@ -8,6 +8,10 @@
    * A consent card ("allow another client to type into this terminal?") is answered here only with Face ID / a
    * fingerprint, each time (`store.answerConsent` → `approvals.ts`); a remote host's card says to answer it there.
    *
+   * A post or an agent's ended turn can be cleared: the ✕ button (always there, 44px) clears it on its host at once
+   * (`store.dismiss`); a sideways swipe — on every message, a waiting question too — hides it with a few seconds of
+   * Undo before it is cleared (`store.swipeClear`). Either way it is gone in the desktop window and after a reload.
+   *
    * What the user has picked or typed is this row's own state until it is sent; the store holds the rest.
    */
   import StateRing from '$lib/components/StateRing.svelte';
@@ -15,9 +19,14 @@
   import { hostLabelOf } from '$lib/utils/host-name';
   import { answerSummary, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
-  import type { Post } from '$lib/stores/post-model';
-  import { ago, LOCAL_HOST, postAsker, postHeadline, terminalName, type InboxRow } from '../inbox-model';
+  import { asks, type Post } from '$lib/stores/post-model';
+  import { ago, dismissible, LOCAL_HOST, postAsker, postHeadline, terminalName, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
+  import { swipeToDismiss } from '../swipe-dismiss';
+  import { quickAnswersFromLines } from '../screen-model';
+  import { quickReplies } from '../quick-replies.svelte';
+  import QuickReplies from './QuickReplies.svelte';
+  import MicButton from './MicButton.svelte';
 
   interface Props {
     store: MobileInboxStore;
@@ -108,7 +117,26 @@
     return 'Waiting for its next prompt';
   });
 
+  /**
+   * An agent waiting on a menu or a yes/no: its answers, read from the prompt preview, one tap each — the same keys
+   * the terminal view's quick answers send (`store.quickKeys`). Only for an agent's terminal: a plain shell's keys
+   * need Full terminal and the terminal view.
+   */
+  const oneTap = $derived(activity?.agent && row.section === 'needs' ? quickAnswersFromLines(preview) : []);
+  /** The phone's quick replies, for an agent at (or asking from) its prompt with no menu to pick from. */
+  const offersReplies = $derived(
+    activity && activity.agent && !oneTap.length
+      ? row.kind === 'outcome' || (row.section === 'needs' && activity.state !== 'working')
+      : false
+  );
+
   const when = $derived(ago(row.at, store.now));
+
+  const canDismiss = $derived(dismissible(row));
+  const dismissLabel = $derived(row.kind === 'post' && row.section === 'needs' && asks(row.post) ? 'Dismiss this question' : 'Clear');
+  function dismiss(): void {
+    void store.dismiss(row);
+  }
 </script>
 
 <article
@@ -120,8 +148,14 @@
   data-kind={row.kind}
   data-section={row.section}
   data-surface-id={post?.surface?.id}
+  data-dismissible={canDismiss || undefined}
   aria-busy={busy}
+  use:swipeToDismiss={{ enabled: canDismiss && !busy, onDismiss: () => store.swipeClear(row) }}
 >
+  {#if canDismiss}
+    <button type="button" class="dismiss" disabled={busy} onclick={dismiss} aria-label={dismissLabel} title={dismissLabel}
+      data-testid="mobile-dismiss">✕</button>
+  {/if}
   {#if ring}<StateRing state={ring} announce={false} />{/if}
 
   {#if consent}
@@ -183,6 +217,7 @@
         <label class="reply">
           <span class="visually-hidden">Your answer</span>
           <textarea rows="2" bind:value={text} placeholder={post.replyable && !question ? 'Reply…' : 'Add a note (optional)'} disabled={busy}></textarea>
+          <MicButton value={text} onvalue={(v) => (text = v)} disabled={busy} />
         </label>
       {/if}
 
@@ -224,6 +259,16 @@
     {#if row.section === 'needs' && preview?.length}
       <pre class="preview" data-testid="mobile-preview">{preview.join('\n')}</pre>
     {/if}
+    {#if oneTap.length}
+      <div class="actions" role="group" aria-label="Answer" data-testid="mobile-one-tap">
+        {#each oneTap as a (a.keys)}
+          <button type="button" class="act" disabled={busy} data-keys={a.keys} data-testid="mobile-one-tap-answer"
+            onclick={() => void store.quickKeys(activity, a.keys, row.key)}>{a.label}</button>
+        {/each}
+      </div>
+    {:else if offersReplies}
+      <QuickReplies replies={quickReplies.list} disabled={busy} onreply={(t) => void store.quickReply(activity, t, row.key)} />
+    {/if}
     <div class="acts">
       <button type="button" class="act" data-style={row.section === 'needs' ? 'primary' : undefined}
         onclick={() => store.open(activity.processId)} data-testid="mobile-open-terminal">
@@ -245,6 +290,8 @@
 
   .item {
     position: relative;
+    /* A vertical drag scrolls the inbox; a sideways one is the row's swipe (swipe-dismiss.ts). */
+    touch-action: pan-y;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -253,6 +300,30 @@
     background: var(--surface-raised);
     border: 1px solid var(--border);
     min-width: 0;
+  }
+
+  .item[data-dismissible] .meta {
+    padding-right: 40px;
+  }
+
+  .dismiss {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 44px;
+    height: 44px;
+    border: none;
+    border-radius: 12px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 18px;
+    line-height: 1;
+    touch-action: manipulation;
+  }
+
+  .dismiss:disabled {
+    opacity: 0.4;
   }
 
   .meta {
@@ -363,7 +434,15 @@
     font-size: 13px;
   }
 
+  .reply {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+  }
+
   .reply textarea {
+    flex: 1;
+    min-width: 0;
     width: 100%;
     min-height: 64px;
     padding: 10px 12px;

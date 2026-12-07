@@ -83,6 +83,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "process.look: the user looking at a terminal, on any device, is the user reading it; it only reads, never acts"),
         [Ss + "Projects/ProjectRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "project pin / forget: the user's list, nothing runs"),
+        [Ss + "Capabilities/ProjectView/ProjectSummaryRpcHandler.cs::var reply = await BuildAsync(key, client.IsWindow, ct).ConfigureAwait(false);"] =
+            (Needs.Any, "project.summary: the user reading their own agents' prompts, on any device; it only reads, never acts"),
         [Ss + "ProcessRpcHandler.cs::internal IEnumerable<ServerClient> WindowClients() => _clients.Values.Where(c => c.IsWindow);"] =
             (Needs.Any, "who hears process.activity: every window, so a phone sees what needs the user"),
         [Ss + "OwnershipGuard.cs::!string.IsNullOrEmpty(holder) && holder != caller.Id && !caller.IsWindow"] =

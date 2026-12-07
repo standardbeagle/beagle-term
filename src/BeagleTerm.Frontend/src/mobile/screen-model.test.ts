@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyWatchEvent, keysToBase64, quickAnswers, refusalText, rowRuns, KEYS, type ScreenState } from './screen-model';
+import { applyWatchEvent, keysToBase64, quickAnswers, quickAnswersFromLines, refusalText, rowRuns, KEYS, type ScreenState } from './screen-model';
 
 const snap = (lines: string[], extra: Record<string, unknown> = {}) => ({
   type: 'snapshot',
@@ -133,5 +133,21 @@ describe('the key bar and the wire', () => {
     expect(refusalText('draft-present')).toMatch(/unsent line/);
     expect(refusalText('not-an-agent')).toMatch(/Full terminal/);
     expect(refusalText('something-new', 'Server words')).toBe('Server words');
+  });
+});
+
+describe('quickAnswersFromLines (the inbox card’s one-tap answers)', () => {
+  it('reads a menu from a prompt preview, and a yes/no on its last line', () => {
+    expect(quickAnswersFromLines([' Do you want to proceed?', ' ❯ 1. Yes', '   2. Yes, and don’t ask again', '   3. No'])).toEqual([
+      { label: '1. Yes', keys: '1' },
+      { label: '2. Yes, and don’t ask again', keys: '2' },
+      { label: '3. No', keys: '3' }
+    ]);
+    expect(quickAnswersFromLines(['Overwrite file? [y/N]'])).toEqual([
+      { label: 'Yes', keys: 'y\r' },
+      { label: 'No', keys: 'n\r' }
+    ]);
+    expect(quickAnswersFromLines(['just text'])).toEqual([]);
+    expect(quickAnswersFromLines(undefined)).toEqual([]);
   });
 });

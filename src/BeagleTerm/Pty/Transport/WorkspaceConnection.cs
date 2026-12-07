@@ -1036,10 +1036,13 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             await StopOrphanDaemonsSshAsync(ct).ConfigureAwait(false);
             step.Progress?.Report(new ConnectionProgress(DeployStage, "Deploying session server..."));
             var result = await RunWithStageTimeoutAsync(ct, DaemonStartTimeoutMs, "bootstrap:deploy",
-                c => RunCommandAsync(BuildSwapAndStartScript(layout, token, tarWord, server.UseFd, BuildDaemonStart()), c))
+                c => RunCommandAsync(BuildSwapAndStartScript(layout, token, tarWord, server.UseFd, BuildDaemonStart(),
+                    LiveUpgradeEnabled ? StagedDeploy.LiveUpgradeCommand(layout, server.UseFd, PosixShell.Quote(_dotnetPath ?? "dotnet")) : null), c))
                 .ConfigureAwait(false);
             var swapped = StagedDeploy.Parse(result);
             LogReport("swap", swapped);
+            if (swapped.Upgraded)
+                Log($"Deploy on {Host}: the session server was replaced live; no terminal was stopped");
 
             if (swapped.Installed)
             {
@@ -1389,17 +1392,19 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// flavor to start — the new one, or the previous one the swap put back.
     /// </summary>
     internal static string BuildSwapAndStartScript(RemoteHostLayout layout, string token, string tarWord, bool useFd,
-        string startScript) =>
+        string startScript, string? liveUpgrade = null) =>
         string.Join("; ",
             RemoteSocketPathPrologue,
             RecordDeployerScript,
-            StagedDeploy.SwapScript(layout, token, useFd, tarWord),
+            StagedDeploy.SwapScript(layout, token, useFd, tarWord, liveUpgrade),
             ClearDeployerScript,
             // Remove any stale PSGallery PsBash install — the version-matched module ships
             // embedded in the session server and is imported by path at runspace init. A
             // leftover gallery 0.1.0 shadows it and breaks ls/cat/etc.
             $"if [ \"$_DS\" = installed ]; then {Utilities.PsBashDeployment.GetCleanupScript()}; fi",
-            $"if [ \"$_DS\" = installed ] || {{ [ \"$_DS\" = kept ] && {StagedDeploy.StartableInstallTest(useFd)}; }}; " +
+            // Replaced live: the successor is serving the socket already, nothing to start.
+            $"if [ \"${{_UPG:-}}\" = 1 ] && [ -S \"$SOCK\" ]; then echo {DaemonStartedMarker}; " +
+            $"elif [ \"$_DS\" = installed ] || {{ [ \"$_DS\" = kept ] && {StagedDeploy.StartableInstallTest(useFd)}; }}; " +
             $"then {startScript}; else echo '{DaemonStartFailedMarker}no session server is installed'; fi");
 
     /// <summary>

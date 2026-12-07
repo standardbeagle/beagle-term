@@ -1510,8 +1510,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // Flow control: while the attached terminal is too far behind on acks, wait,
                     // so a flood backs up into the program rather than into its window (PtyOutputPump).
                     await _pump.WaitForOutputWindowAsync(cancellationToken);
-                    bytesRead = await BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(
-                        _connection.ReaderStream, buffer, cancellationToken);
+                    // A connection whose reads honour the token is read directly: a cancel can then only
+                    // land before a read, never after one has taken bytes — which is what lets a live
+                    // upgrade freeze the terminal without losing a chunk (FreezeAsync). The race wrapper
+                    // is for the blocking streams that ignore it.
+                    bytesRead = _connection.SupportsCancellableRead
+                        ? await _connection.ReaderStream.ReadAsync(buffer, cancellationToken)
+                        : await BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(
+                            _connection.ReaderStream, buffer, cancellationToken);
                 }
                 catch (OperationCanceledException) { break; }
                 // A dispose that lands on a parked read (UseAsyncIo) is the end of the stream, like EOF.
@@ -1542,6 +1548,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             ServerLog.Log($"Process {Id} read error: {ex.Message}");
         }
 
+        // Frozen for a live upgrade: the read stopped, the stream did not end. Nothing is concluded
+        // about the exit here — the adopter, or a thaw, reads on from exactly this point.
+        if (Volatile.Read(ref _frozen) == 1) return;
+
         // Waits for the exit (taking the connection's own code when the event was raised before
         // this class subscribed), then publishes "the read has ended" — see PtyExitTracker.
         var known = await _exit.OnReadEndedAsync(_connection, ExitWaitPolls,
@@ -1561,6 +1571,85 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>The secret names this process was started with (empty for none).</summary>
     public IReadOnlyList<string> SecretNames { get; }
+
+    // ── Live upgrade (docs/design/live-upgrade.md) ──────────────────────────────────────────
+
+    private int _frozen;
+
+    /// <summary>The terminal's connection, for a live upgrade to hand its master on.</summary>
+    internal IPtyConnection Connection => _connection;
+
+    /// <summary>The last cell size a window reported, for the manifest.</summary>
+    internal CellPixelSize? CellSize => _cell;
+
+    /// <summary>The exit code already collected, for the manifest (null while it runs).</summary>
+    internal int? CollectedExitCode => PendingExitCode;
+
+    /// <summary>Whether its read loop is frozen for a handover.</summary>
+    internal bool IsFrozen => Volatile.Read(ref _frozen) == 1;
+
+    /// <summary>
+    /// Stops reading the PTY without ending anything: the read loop is cancelled and awaited, so no
+    /// byte is read after this returns true, and what was read is on the screen. Only a connection
+    /// whose reads honour cancellation can be frozen (a blocking read would take the next chunk after
+    /// the snapshot); false otherwise, or when the loop did not stop within <paramref name="timeout"/>
+    /// — then the caller thaws it.
+    /// </summary>
+    internal async Task<bool> FreezeAsync(TimeSpan timeout)
+    {
+        if (!_connection.SupportsCancellableRead || _readTask is null || Volatile.Read(ref _disposed) == 1) return false;
+        Volatile.Write(ref _frozen, 1);
+        _readCts?.Cancel();
+        var task = _readTask;
+        return await Task.WhenAny(task, Task.Delay(timeout)).ConfigureAwait(false) == task;
+    }
+
+    /// <summary>Undoes <see cref="FreezeAsync"/>: the read loop starts again from where it stopped.</summary>
+    internal async Task ThawAsync()
+    {
+        if (Volatile.Read(ref _frozen) == 0) return;
+        if (_readTask is { } previous)
+        {
+            try { await previous.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+            {
+                // Still inside a delivery to a wedged client: it ends on its own (the token is
+                // cancelled); a second loop beside it would split the stream, so it is left to.
+                ServerLog.Log($"Process {Id}: read loop did not stop for the thaw; leaving it frozen");
+                return;
+            }
+        }
+        Volatile.Write(ref _frozen, 0);
+        if (Volatile.Read(ref _disposed) == 1) return;
+        var old = _readCts;
+        _readCts = new CancellationTokenSource();
+        old?.Dispose();
+        _readTask = ReadOutputAsync(_readCts.Token);
+        if (PendingExitCode is not null) _readCts.CancelAfter(TimeSpan.FromSeconds(2));
+    }
+
+    /// <summary>
+    /// The donor's last act for a terminal another daemon now serves: let go of it WITHOUT signalling
+    /// the child or closing anything — no exit is reported, no transcript or resume record is
+    /// touched, and a later <see cref="Dispose"/> is a no-op. The connection's copy of the master is
+    /// left to the process's exit.
+    /// </summary>
+    internal void ReleaseForHandover()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        _connection.ProcessExited -= OnProcessExited;
+        Secrets.SecretUsage.Process.Forget(Model.Id);
+        lock (_turnChainLock) _turnChainClosed = true;
+    }
+
+    /// <summary>The adopter's half: the donor's screen, before the first live byte.</summary>
+    internal void SeedScreen(string? snapshot)
+    {
+        if (snapshot is not null) _pump.SeedScreenFromHandover(snapshot);
+    }
+
+    /// <summary>The cell size the donor's window last reported, without a resize (the PTY already has it).</summary>
+    internal void RestoreCellSize(CellPixelSize cell) => _cell = cell;
 
     private void OnProcessExited(object? sender, PtyExitedEventArgs e)
     {

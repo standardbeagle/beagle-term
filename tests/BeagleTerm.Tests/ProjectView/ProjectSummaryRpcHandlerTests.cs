@@ -1,0 +1,109 @@
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Capabilities.ProjectView;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+
+namespace BeagleTerm.Tests.ProjectView;
+
+/// <summary>
+/// <c>project.summary</c> and <c>turn.report</c> over the wire, with the daemon's sources replaced by fixtures: a
+/// terminal reports its own turn (never another's), and the prompt it reported reaches the user's window only.
+/// </summary>
+public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
+{
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
+    private static readonly ProjectRef Web = new("origin:github.com/acme/web", "web", "git");
+    private static readonly RepoIdentity WebRepo = new(RepoIdentityStates.Repo, "/w/web", "/w/web", "main", OriginUrl: "github.com/acme/web");
+
+    private readonly MemoryStream _output = new();
+    private readonly ServerClient _client;
+    private readonly string _agentId = "proc-" + Guid.NewGuid().ToString("N");
+    private long _id;
+
+    public ProjectSummaryRpcHandlerTests()
+    {
+        _client = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        ProcessTokens.Revoke(_agentId);
+        await _client.DisposeAsync();
+    }
+
+    private ProjectSummaryRpcHandler Handler() => new()
+    {
+        Live = () => [new LiveTerminal(_agentId, "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow.AddMinutes(-5), null, "/w/web")],
+        ResolveProject = dir => dir == "/w/web" ? (Web, WebRepo) : null,
+        Snapshot = () => null,
+        ReadCommit = (_, _) => Task.FromResult<ProjectCommit?>(new ProjectCommit("abc1234", "init", 0)),
+        UnreadNotices = _ => 2,
+    };
+
+    private async Task<JsonElement> Call(ProjectSummaryRpcHandler handler, ServerClient client, string method, object args)
+    {
+        var start = _output.Length;
+        await handler.HandleAsync(method, client, new JsonRpcRequest(++_id, method, JsonSerializer.SerializeToElement(args)), CancellationToken.None)
+            .WaitAsync(Bound);
+        var text = Encoding.UTF8.GetString(_output.ToArray(), (int)start, (int)(_output.Length - start)).Trim();
+        return JsonDocument.Parse(text.Split('\n')[^1]).RootElement.Clone();
+    }
+
+    [Fact]
+    public async Task ATerminalReportsItsTurn_AndOnlyTheWindowSeesThePrompt()
+    {
+        var handler = Handler();
+        var token = ProcessTokens.Issue(_agentId);
+        await using var agentConn = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
+
+        var prompt = await Call(handler, agentConn, "turn.report", new { @event = "prompt", prompt = "fix the login bug", callerToken = token });
+        Assert.True(prompt.GetProperty("result").GetProperty("recorded").GetBoolean(), prompt.ToString());
+        var tool = await Call(handler, agentConn, "turn.report", new { @event = "tool", files = new[] { "/w/web/login.ts" }, callerToken = token });
+        Assert.True(tool.GetProperty("result").GetProperty("recorded").GetBoolean());
+
+        // Not the window: the turn is listed, its prompt is not.
+        var anon = await Call(handler, agentConn, "project.summary", new { key = Web.Key });
+        var anonTurn = anon.GetProperty("result").GetProperty("projects")[0].GetProperty("turns")[0];
+        // The wire omits nulls: no prompt, or a null one.
+        Assert.True(!anonTurn.TryGetProperty("prompt", out var withheld) || withheld.ValueKind == JsonValueKind.Null, anonTurn.ToString());
+        Assert.False(anon.GetProperty("result").GetProperty("promptsShown").GetBoolean());
+
+        var window = await Call(handler, _client, "project.summary", new { key = Web.Key, window = true });
+        var result = window.GetProperty("result");
+        Assert.True(result.GetProperty("promptsShown").GetBoolean());
+        var project = result.GetProperty("projects")[0];
+        Assert.Equal("web", project.GetProperty("name").GetString());
+        Assert.Equal(2, project.GetProperty("counts").GetProperty("unreadNotices").GetInt32());
+        var turn = project.GetProperty("turns")[0];
+        Assert.Equal("fix the login bug", turn.GetProperty("prompt").GetString());
+        Assert.Equal("/w/web/login.ts", turn.GetProperty("files")[0].GetString());
+        Assert.Equal("running", turn.GetProperty("outcome").GetString());
+        Assert.Equal("init", project.GetProperty("features")[0].GetProperty("lastCommit").GetProperty("subject").GetString());
+    }
+
+    [Fact]
+    public async Task ATurnReport_WithoutAToken_IsRefused()
+    {
+        var reply = await Call(Handler(), _client, "turn.report", new { @event = "prompt", prompt = "x" });
+        Assert.Equal("no-identity", reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task AListing_HasNoTurns_AndAnUnknownEventIsRefused()
+    {
+        var handler = Handler();
+        var list = await Call(handler, _client, "project.summary", new { window = true });
+        var project = list.GetProperty("result").GetProperty("projects")[0];
+        Assert.Equal(0, project.GetProperty("turns").GetArrayLength());
+        Assert.False(list.GetProperty("result").GetProperty("detail").GetBoolean());
+
+        var token = ProcessTokens.Issue(_agentId);
+        await using var agentConn = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
+        var bad = await Call(handler, agentConn, "turn.report", new { @event = "explode", callerToken = token });
+        Assert.Equal("bad-request", bad.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+    }
+}

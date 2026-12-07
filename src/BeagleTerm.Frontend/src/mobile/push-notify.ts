@@ -141,7 +141,11 @@ export interface WorkerScopeLike {
   addEventListener(type: 'install' | 'activate', listener: (e: ExtendableEventLike) => void): void;
   addEventListener(type: 'push', listener: (e: PushEventLike) => void): void;
   addEventListener(type: 'notificationclick', listener: (e: NotificationClickEventLike) => void): void;
+  addEventListener(type: 'message', listener: (e: { data: unknown }) => void): void;
 }
+
+/** What the page posts a waiting worker to take over now (`app-update.ts`, the Refresh button). */
+export const SKIP_WAITING_MESSAGE = 'beagle-skip-waiting';
 
 /**
  * A tap: an inbox already open is focused and told which item (it scrolls to it); otherwise one is opened at
@@ -193,5 +197,11 @@ export function installServiceWorker(scope: WorkerScopeLike): void {
   scope.addEventListener('notificationclick', (e) => {
     e.notification.close();
     e.waitUntil(openFromNotification(scope.clients, e.notification.data));
+  });
+  // A newer worker that is waiting (one installed while an older one still controlled a page) takes over when the
+  // page's Refresh asks; the page then reloads onto the new build.
+  scope.addEventListener('message', (e) => {
+    const d = e.data && typeof e.data === 'object' ? (e.data as { type?: unknown }) : null;
+    if (d?.type === SKIP_WAITING_MESSAGE) void scope.skipWaiting();
   });
 }

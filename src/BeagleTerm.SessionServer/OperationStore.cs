@@ -51,6 +51,13 @@ internal sealed class OperationStore
         public required string SessionManagerId { get; init; }
         public string? Command { get; init; }
         public DateTime StartedAt { get; init; } = DateTime.UtcNow;
+        /// <summary>The directory it was started in, when known: the project a summary files it under.</summary>
+        public string? Cwd { get; init; }
+        /// <summary>
+        /// Started as an operation (<c>beaglectl op start</c>, <c>run_command</c>: <c>launch: "operation"</c>), not as an
+        /// ordinary terminal. Every spawn is recorded here; only these are what a project summary counts as operations.
+        /// </summary>
+        public bool Launched { get; init; }
 
         internal readonly TaskCompletionSource Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool CancelRequested;
@@ -90,7 +97,8 @@ internal sealed class OperationStore
     public static string IdForProcess(string processId) => "op-" + processId;
 
     /// <summary>Starts recording an operation. Returns the existing one if the id is already known.</summary>
-    public Operation Begin(string kind, string resourceId, string sessionManagerId, string? command)
+    public Operation Begin(string kind, string resourceId, string sessionManagerId, string? command, string? cwd = null,
+        bool launched = false)
     {
         var id = IdForProcess(resourceId);
         Operation op;
@@ -111,6 +119,8 @@ internal sealed class OperationStore
                 SessionManagerId = sessionManagerId,
                 Command = command,
                 StartedAt = _time.GetUtcNow().UtcDateTime,
+                Cwd = cwd,
+                Launched = launched,
             };
             _operations[id] = op;
         }
