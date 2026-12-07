@@ -1,7 +1,7 @@
 using Xunit;
 using BeagleTerm.Utilities;
 
-namespace BeagleTerm.Tests.Utilities;
+namespace BeagleTerm.Tests.ServerImages;
 
 /// <summary>
 /// The installed daemon's server image (<see cref="ServerImage"/>): the copy it runs from on Windows so the install
