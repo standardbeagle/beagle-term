@@ -31,7 +31,7 @@ vi.mock('$lib/stores/process-preview.svelte', () => ({
 }));
 vi.mock('$lib/stores/attention.svelte', () => ({ attentionStore: { request: vi.fn(), clear: vi.fn() } }));
 vi.mock('$lib/stores/interruptions.svelte', () => ({
-  interruptions: { forOwner: () => undefined, setLostSessionSettler: () => {}, reasonFor: () => undefined }
+  interruptions: { forOwner: () => undefined, setLostSessionSettler: () => {}, reasonFor: () => undefined, restartCasualtiesFor: () => [] }
 }));
 
 import { mount, unmount, flushSync, tick } from 'svelte';
@@ -86,7 +86,7 @@ afterEach(() => {
   dockStore.cleanup();
   onForeground.mockClear();
   onLeave.mockClear();
-  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('DockSidebar — the dock key context', () => {
@@ -138,7 +138,8 @@ describe('DockSidebar — the dock key context', () => {
   });
 
   it('Delete asks before shutting down, and a declined one keeps the keyboard on the card', async () => {
-    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const ask = vi.fn(() => false);
+    vi.stubGlobal('confirm', ask);
     render();
     dockStore.requestFocus('d1', 'b');
     await settle();
