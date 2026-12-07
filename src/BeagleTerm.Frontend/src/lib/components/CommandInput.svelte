@@ -14,6 +14,7 @@
   import { dismissalAfterEdit, helpMode, helpShows, sameHelp } from '$lib/utils/command-help';
   import type { CommandHelpAtCursor } from '$lib/types/command-help';
   import CommandHelpPopup from './CommandHelpPopup.svelte';
+  import { commandForm } from '$lib/stores/command-form.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
@@ -230,6 +231,13 @@
     const next = help && name !== helpDismissedFor ? help : null;
     // A reply callback, outside any Svelte event: paint now (flush-sync rule).
     if (!sameHelp(commandHelp, next)) flushSync(() => { commandHelp = next; });
+  }
+
+  /** Opens the line's command as a form (Ctrl+Shift+F, or the help popup's Form button). */
+  function openForm() {
+    const line = desktopStore.inputBuffer;
+    if (!line.trim()) return;
+    commandForm.open({ line, sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId });
   }
 
   function dismissCommandHelp() {
@@ -592,6 +600,13 @@
         return;
       }
       if (event.defaultPrevented) return;
+    }
+
+    // Ctrl+Shift+F: the command on the line as a form, prefilled with what is typed.
+    if (event.key.toLowerCase() === 'f' && event.ctrlKey && event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      openForm();
+      return;
     }
 
     // F1 asks for the popup again — after an Escape, or before the debounce would.
@@ -994,6 +1009,7 @@
       placement={helpPlacement}
       maxHeight={helpMaxHeight}
       onDismiss={dismissCommandHelp}
+      onForm={openForm}
     />
   {/if}
 

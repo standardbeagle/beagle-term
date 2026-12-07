@@ -70,6 +70,7 @@
   import { subscribeIframeRouting } from '$lib/stores/iframe-routing';
   import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
   import SettingsOverlay from '$lib/components/SettingsOverlay.svelte';
+  import CommandFormOverlay from '$lib/components/forms/CommandFormOverlay.svelte';
   import InterviewPopup from '$lib/components/surfaces/interview/InterviewPopup.svelte';
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
@@ -1265,6 +1266,8 @@
   {/if}
   <!-- An interview's questions, over the window (opened from its pane's button, its dock card or the Inbox). -->
   <InterviewPopup />
+  <!-- A command as a form (Ctrl+Shift+F, a block's Form action, the help popup, an agent's command surface). -->
+  <CommandFormOverlay />
   {#if settingsDialog.isOpen}
     <SettingsOverlay onClose={() => settingsDialog.close()} />
   {/if}

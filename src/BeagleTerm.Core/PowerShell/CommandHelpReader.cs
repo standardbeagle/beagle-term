@@ -534,9 +534,18 @@ public sealed class CommandHelpReader
     private List<T> Invoke<T>(
         Func<System.Management.Automation.PowerShell, System.Management.Automation.PowerShell> build,
         TimeSpan budget, CancellationToken cancellationToken, bool unwrap = true)
+        => InvokeBounded<T>(_runspace, build, budget, cancellationToken, unwrap);
+
+    /// <summary>
+    /// One pipeline on <paramref name="runspace"/>, stopped if it overruns <paramref name="budget"/> (or is
+    /// cancelled): its results of type <typeparamref name="T"/>, or none. The caller holds the exec gate.
+    /// </summary>
+    internal static List<T> InvokeBounded<T>(Runspace runspace,
+        Func<System.Management.Automation.PowerShell, System.Management.Automation.PowerShell> build,
+        TimeSpan budget, CancellationToken cancellationToken, bool unwrap = true)
     {
         using var ps = System.Management.Automation.PowerShell.Create();
-        ps.Runspace = _runspace;
+        ps.Runspace = runspace;
         build(ps);
         var async = ps.BeginInvoke();
         var waited = WaitHandle.WaitAny([async.AsyncWaitHandle, cancellationToken.WaitHandle], budget);
