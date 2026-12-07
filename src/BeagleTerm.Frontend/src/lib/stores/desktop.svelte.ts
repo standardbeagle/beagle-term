@@ -2047,7 +2047,7 @@ function createDesktopStore() {
       },
       dock: (panelId) => {
         const d = desktops.find((x) => x.processes.some((p) => p.id === panelId));
-        if (d) proc.backgroundProcess(d.id, panelId);
+        if (d) proc.dockProcess(d.id, panelId);
       }
     }));
     unsubscribes.push(dockStore.onPlacement(onPlacement));
@@ -2251,7 +2251,7 @@ function createDesktopStore() {
     createPowerShellProcess: proc.createPowerShellProcess,
     createAndConnectProcess: proc.createAndConnectProcess,
     createPtyProcess: proc.createPtyProcess,
-    backgroundProcess: proc.backgroundProcess,
+    dockProcess: proc.dockProcess,
     foregroundProcess: proc.foregroundProcess,
     killProcess: proc.killProcess,
     addAgentProcess: proc.addAgentProcess,
@@ -2262,10 +2262,9 @@ function createDesktopStore() {
     detachPtySession: proc.detachPtySession,
     reattachPtySession: proc.reattachPtySession,
     renamePtySession: proc.renamePtySession,
-    backgroundPtySession: proc.backgroundPtySession,
+    dockPtySession: proc.dockPtySession,
     foregroundPtySession: proc.foregroundPtySession,
-    foregroundNextProcess: proc.foregroundNextProcess,
-    backgroundForegroundProcess: proc.backgroundForegroundProcess,
+    dockForegroundProcess: proc.dockForegroundProcess,
     killForegroundProcess: proc.killForegroundProcess,
     killAllProcesses: proc.killAllProcesses,
     execute: exec.execute,

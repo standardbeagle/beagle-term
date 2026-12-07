@@ -52,6 +52,9 @@ Press `Tab` for intelligent completion:
 | `Ctrl+K` | Clear line after cursor |
 | `Ctrl+R` | Reverse search history |
 | `F7` | Show command history |
+| `Shift+Alt+Down` | Send the process in front to the dock (works inside a running program too) |
+| `Shift+Alt+Up` | Into the dock: arrows pick a docked process, `Enter` brings it back, `Delete` shuts it down, `Esc` returns |
+| `F1` | Every app shortcut |
 
 ## Switching to PTY Mode
 

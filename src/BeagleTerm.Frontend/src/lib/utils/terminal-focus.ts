@@ -42,6 +42,18 @@ export function isPaneNavChord(event: KeyboardEvent): boolean {
     && (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown');
 }
 
+/**
+ * Shift+Alt+Down / Shift+Alt+Up: send the process in front to the dock, and go into the dock
+ * (keybindings.svelte.ts `dock:send` / `dock:focus`). The app's even inside a focused terminal:
+ * the process most worth docking is a running program, and it has the keyboard. Taken because
+ * shells and the agent CLIs bind nothing to Shift+Alt+Up/Down (Alt+Enter, Alt+arrows and
+ * Ctrl+arrows — which they do use — stay theirs).
+ */
+export function isDockChord(event: KeyboardEvent): boolean {
+  return event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey
+    && (event.key === 'ArrowUp' || event.key === 'ArrowDown');
+}
+
 /** Marks the container of a shown pane layout (Terminal.svelte's `.panes`). */
 export const PANE_NAV_ATTR = 'data-pane-nav';
 
@@ -82,16 +94,17 @@ export function isTerminalFocused(doc: Document = document): boolean {
  * focus would otherwise eat the keystroke's meaning even though xterm also received it.
  */
 export function shouldYieldToTerminal(event: KeyboardEvent, doc: Document = document): boolean {
-  return isTerminalFocused(doc) && !isTerminalEscapeChord(event) && !isPaneNavEvent(event);
+  return isTerminalFocused(doc) && !isTerminalEscapeChord(event) && !isPaneNavEvent(event) && !isDockChord(event);
 }
 
 /**
  * The terminal's own side of the same rule: xterm's custom key handler (`attachCustomKeyEventHandler`)
  * for every live terminal. True lets xterm turn the key into program input; false drops it.
  *
- * Only the reserved escape chord is refused — App's capture-phase dispatcher acts on it before
- * xterm sees it, and refusing it here as well means xterm never also sends it as input. Nothing
- * else is the app's while a terminal has focus. The inline terminal used to refuse two more
+ * Only the reserved escape chord, pane navigation and the dock pair (`isDockChord`) are refused —
+ * App's capture-phase dispatcher acts on them before xterm sees them, and refusing them here as
+ * well means xterm never also sends them as input. Nothing else is the app's while a terminal has
+ * focus. The inline terminal used to refuse two more
  * things here, and both were dead keys:
  *  - **Escape**, which it took as "leave the terminal" (blur and refocus the command input). Esc
  *    never reached the program: vim could not leave insert mode and Claude Code could not be
@@ -101,7 +114,7 @@ export function shouldYieldToTerminal(event: KeyboardEvent, doc: Document = docu
  *    them here meant that neither the app nor the program received them.
  */
 export function terminalTakesKey(event: KeyboardEvent): boolean {
-  return !isTerminalEscapeChord(event) && !isPaneNavEvent(event);
+  return !isTerminalEscapeChord(event) && !isPaneNavEvent(event) && !isDockChord(event);
 }
 
 /** Paste into a terminal: Ctrl+V, Ctrl+Shift+V, Shift+Insert. AltGr (Ctrl+Alt) and Meta are not. */

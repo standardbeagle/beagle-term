@@ -17,6 +17,8 @@
  *    collide with the modifier-driven global tier.
  *  - `git` — a focused git status panel (GitStatusWidget). Bare keys, and never while a text
  *    field inside the panel has focus (the commit message, a branch name), so typing is typing.
+ *  - `dock` — a focused dock card (Shift+Alt+Up puts the keyboard there): arrows walk the cards,
+ *    Enter brings one back, Delete shuts it down, Esc returns. Dispatched by DockSidebar.
  *  - `rail` — the left rail's trees (spec v11 §5.1). Consulted FIRST while focus is on a rail
  *    row: App.svelte's capture listener yields to it, so a destructive global key (Ctrl+W) acts
  *    on the focused row's own type or does nothing — never on "the active desktop".
@@ -39,10 +41,8 @@ export type KeybindingAction =
   | 'desktop:cycle-prev'
   | `desktop:switch-${number}`
   // Tier 2: Shift+Alt — Process management
-  | 'process:foreground-next'
-  | 'process:background'
-  | 'process:cycle-prev'
-  | 'process:cycle-next'
+  | 'dock:send'
+  | 'dock:focus'
   | 'process:new'
   | 'process:kill'
   | 'process:picker'
@@ -132,9 +132,22 @@ export type GitAction =
   | 'git:stash'
   | 'git:new-branch';
 
-export type KeyContext = 'global' | 'tree' | 'blocks' | 'rail' | 'git';
+/**
+ * A focused dock card's keys (context: `dock`). Entered with Shift+Alt+Up; acts on the active
+ * desktop's dock only (the dock is per desktop).
+ */
+export type DockAction =
+  | 'dock:next'
+  | 'dock:prev'
+  | 'dock:first'
+  | 'dock:last'
+  | 'dock:undock'
+  | 'dock:shutdown'
+  | 'dock:leave';
 
-export interface KeyBinding<A = KeybindingAction | TreeAction | BlockAction | RailAction | GitAction> {
+export type KeyContext = 'global' | 'tree' | 'blocks' | 'rail' | 'git' | 'dock';
+
+export interface KeyBinding<A = KeybindingAction | TreeAction | BlockAction | RailAction | GitAction | DockAction> {
   /** Human-readable combo, e.g. `Ctrl+Shift+Tab`. Also the parsed source. */
   keys: string;
   action: A;
@@ -172,10 +185,10 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   { keys: 'Ctrl+/', action: 'command:focus', description: 'Focus command input', context: 'global', tier: 1 },
 
   // Tier 2: Shift+Alt
-  { keys: 'Shift+Alt+Up', action: 'process:foreground-next', description: 'Foreground next process', context: 'global', tier: 2 },
-  { keys: 'Shift+Alt+Down', action: 'process:background', description: 'Background current process', context: 'global', tier: 2 },
-  { keys: 'Shift+Alt+Left', action: 'process:cycle-prev', description: 'Cycle background processes left', context: 'global', tier: 2 },
-  { keys: 'Shift+Alt+Right', action: 'process:cycle-next', description: 'Cycle background processes right', context: 'global', tier: 2 },
+  // The dock pair. Both also act from inside a focused terminal (terminal-focus.ts isDockChord), so
+  // a running program can be sent away without first leaving its terminal.
+  { keys: 'Shift+Alt+Down', action: 'dock:send', description: 'Send to dock: the process in front goes to the dock', context: 'global', tier: 2 },
+  { keys: 'Shift+Alt+Up', action: 'dock:focus', description: 'Into the dock: select the most recently docked process', context: 'global', tier: 2 },
   { keys: 'Shift+Alt+N', action: 'process:new', description: 'New process', context: 'global', tier: 2 },
   { keys: 'Shift+Alt+K', action: 'process:kill', description: 'Kill foreground process', context: 'global', tier: 2 },
   { keys: 'Shift+Alt+P', action: 'process:picker', description: 'Open process picker', context: 'global', tier: 2 },
@@ -289,6 +302,23 @@ const GIT_BINDINGS: KeyBinding<GitAction>[] = [
   { keys: 'B', action: 'git:new-branch', description: 'New branch', context: 'git' },
 ];
 
+/**
+ * The dock's cards, once Shift+Alt+Up put the keyboard there. Bare keys: a card is not a text
+ * field. Alt+Up/Down stays the list's own reorder (SortableList).
+ */
+const DOCK_BINDINGS: KeyBinding<DockAction>[] = [
+  { keys: 'Down', action: 'dock:next', description: 'Next docked process', context: 'dock' },
+  { keys: 'Up', action: 'dock:prev', description: 'Previous docked process', context: 'dock' },
+  { keys: 'Right', action: 'dock:next', description: 'Next docked process', context: 'dock' },
+  { keys: 'Left', action: 'dock:prev', description: 'Previous docked process', context: 'dock' },
+  { keys: 'Home', action: 'dock:first', description: 'First docked process', context: 'dock' },
+  { keys: 'End', action: 'dock:last', description: 'Last docked process', context: 'dock' },
+  { keys: 'Enter', action: 'dock:undock', description: 'Bring it back: off the dock, to the front, last in the list', context: 'dock' },
+  { keys: 'Space', action: 'dock:undock', description: 'Bring it back: off the dock, to the front, last in the list', context: 'dock' },
+  { keys: 'Delete', action: 'dock:shutdown', description: 'Shut it down (asks first)', context: 'dock' },
+  { keys: 'Esc', action: 'dock:leave', description: 'Back to where you were', context: 'dock' },
+];
+
 /** All bindings, by context. */
 export const KEYMAP: {
   global: KeyBinding<KeybindingAction>[];
@@ -296,12 +326,14 @@ export const KEYMAP: {
   blocks: KeyBinding<BlockAction>[];
   rail: KeyBinding<RailAction>[];
   git: KeyBinding<GitAction>[];
+  dock: KeyBinding<DockAction>[];
 } = {
   global: GLOBAL_BINDINGS,
   tree: TREE_BINDINGS,
   blocks: BLOCK_BINDINGS,
   rail: RAIL_BINDINGS,
   git: GIT_BINDINGS,
+  dock: DOCK_BINDINGS,
 };
 
 // ---------------------------------------------------------------------------
@@ -364,12 +396,13 @@ function eventSignature(event: KeyboardEvent): string {
 }
 
 /** Pre-compiled signature → action tables, one per context. */
-const COMPILED: Record<KeyContext, Map<string, KeybindingAction | TreeAction | BlockAction | RailAction | GitAction>> = {
+const COMPILED: Record<KeyContext, Map<string, KeybindingAction | TreeAction | BlockAction | RailAction | GitAction | DockAction>> = {
   global: new Map(GLOBAL_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   tree: new Map(TREE_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   blocks: new Map(BLOCK_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   rail: new Map(RAIL_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   git: new Map(GIT_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
+  dock: new Map(DOCK_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
 };
 
 /** Focus is somewhere typing goes: a key there is a character, never a command. */
@@ -416,6 +449,15 @@ function createKeybindingsStore() {
     return (COMPILED.git.get(eventSignature(event)) as GitAction) ?? null;
   }
 
+  /** Match a keyboard event against the `dock` context (a focused dock card). */
+  function matchDockAction(event: KeyboardEvent): DockAction | null {
+    return (COMPILED.dock.get(eventSignature(event)) as DockAction) ?? null;
+  }
+
+  function getDockBindings(): KeyBinding<DockAction>[] {
+    return DOCK_BINDINGS;
+  }
+
   function getGitBindings(): KeyBinding<GitAction>[] {
     return GIT_BINDINGS;
   }
@@ -456,6 +498,8 @@ function createKeybindingsStore() {
     matchRailAction,
     matchBlockAction,
     matchGitAction,
+    matchDockAction,
+    getDockBindings,
     getGitBindings,
     getBlockBindings,
     getBindings,

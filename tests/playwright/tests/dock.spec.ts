@@ -284,6 +284,66 @@ test.describe('Process docking', () => {
     await dockSidebar(page).locator('.dock-collapse').click();
     await expect(dockSidebar(page)).not.toHaveClass(/collapsed/, { timeout: 3_000 });
   });
+
+  // The keyboard path (keybindings.svelte.ts dock:send / dock:focus and the `dock` context):
+  // Shift+Alt+Down docks the process in front, Shift+Alt+Up goes into the dock on the most
+  // recently docked card, the arrows walk the cards, and Enter brings one back exactly as a click
+  // does — off the dock, in front, last in the desktop's list.
+  test('Shift+Alt+Down docks the focused process; Shift+Alt+Up, an arrow and Enter bring the other back last', async ({
+    localPage: page
+  }) => {
+    test.setTimeout(120_000);
+
+    await addSecondProcess(page);
+    const rows = page.locator('.children[data-active] [data-testid="process-row"]');
+    const order = () => rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')));
+
+    // Dock the FIRST process by the menu, so bringing it back by key is a move to the end.
+    await contextMenuAction(page, 0, /Dock to right rail/);
+    await expect(dockCards(page)).toHaveCount(1, { timeout: 5_000 });
+    const first = await dockCards(page).first().getAttribute('data-process-id');
+
+    // The process in front has the keyboard (its command input): send it to the dock.
+    const front = await rows.evaluateAll((els) => els.find((e) => e.hasAttribute('data-foreground'))?.getAttribute('data-process-id'));
+    expect(front).toBeTruthy();
+    expect(front).not.toBe(first);
+    await textarea(page).focus();
+    await page.keyboard.press('Shift+Alt+ArrowDown');
+    await expect(dockCards(page)).toHaveCount(2, { timeout: 5_000 });
+    await expect(dockCards(page).last()).toHaveAttribute('data-process-id', front!);
+    // The keyboard went to what is in front now, not nowhere.
+    await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+
+    // Into the dock: the most recently docked card has the keyboard.
+    await page.keyboard.press('Shift+Alt+ArrowUp');
+    const frontCard = page.locator(`aside.dock-sidebar .dock-card[data-process-id="${front}"]`);
+    const firstCard = page.locator(`aside.dock-sidebar .dock-card[data-process-id="${first}"]`);
+    await expect(frontCard).toBeFocused({ timeout: 5_000 });
+    await expect(frontCard).toHaveAttribute('tabindex', '0');
+    await expect(firstCard).toHaveAttribute('tabindex', '-1');
+
+    // Up walks to the other card; Down and Up again prove the walk goes both ways.
+    await page.keyboard.press('ArrowUp');
+    await expect(firstCard).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(frontCard).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(firstCard).toBeFocused();
+
+    // Enter: the first process leaves the dock, comes to the front, and is LAST in the list.
+    await page.keyboard.press('Enter');
+    await expect(dockCards(page)).toHaveCount(1, { timeout: 5_000 });
+    await expect(dockCards(page).first()).toHaveAttribute('data-process-id', front!);
+    await expect.poll(async () => (await order()).at(-1)).toBe(first);
+    await expect(rows.last()).toHaveAttribute('data-foreground', /.*/);
+
+    // Esc from the dock goes back without changing anything.
+    await page.keyboard.press('Shift+Alt+ArrowUp');
+    await expect(frontCard).toBeFocused({ timeout: 5_000 });
+    await page.keyboard.press('Escape');
+    await expect(frontCard).not.toBeFocused();
+    await expect(dockCards(page)).toHaveCount(1);
+  });
 });
 
 /**

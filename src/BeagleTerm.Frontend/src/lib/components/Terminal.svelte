@@ -279,7 +279,7 @@ import type { Execution } from '$lib/types';
         // Detaching keeps the process running and takes it off screen. A legacy pty:* session
         // is detached in its own id-space; a tile is backgrounded, which is the same act.
         if (ref.tile.sessionId) desktopStore.detachPtySession(ref.tile.sessionId);
-        else desktopStore.backgroundProcess(ref.desktopId, ref.tile.id);
+        else desktopStore.dockProcess(ref.desktopId, ref.tile.id);
         desktopStore.addSystemInfo(command, `Detached "${ref.tile.name}"`);
         return true;
       }

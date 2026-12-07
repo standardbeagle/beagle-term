@@ -224,3 +224,57 @@ describe('keybindings — the git panel context', () => {
     expect(keybindingsStore.getGitBindings().length).toBeGreaterThan(10);
   });
 });
+
+/**
+ * The dock from the keyboard. Shift+Alt+Down sends the front process to the dock and Shift+Alt+Up
+ * goes into it; inside, the `dock` context walks the cards. These replaced four Shift+Alt bindings
+ * of an older "background" vocabulary — two of which (cycle left/right) were never dispatched.
+ */
+describe('keybindings — the dock', () => {
+  it('Shift+Alt+Down sends to the dock, Shift+Alt+Up goes into it', () => {
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'ArrowDown', shift: true, alt: true }))).toBe('dock:send');
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'ArrowUp', shift: true, alt: true }))).toBe('dock:focus');
+  });
+
+  it('leaves the keys terminal programs use alone: Alt+Enter, Alt+arrows, Shift+Alt+Left/Right', () => {
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'Enter', alt: true }))).toBeNull();
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'ArrowRight', alt: true }))).toBeNull();
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'ArrowLeft', shift: true, alt: true }))).toBeNull();
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'ArrowRight', shift: true, alt: true }))).toBeNull();
+  });
+
+  it('has no binding left over from the background vocabulary', () => {
+    const actions = KEYMAP.global.map((b) => b.action as string);
+    for (const gone of ['process:foreground-next', 'process:background', 'process:cycle-prev', 'process:cycle-next']) {
+      expect(actions).not.toContain(gone);
+    }
+    expect(KEYMAP.global.find((b) => b.action === 'dock:send')?.description).toMatch(/^Send to dock/);
+  });
+
+  it.each([
+    ['ArrowDown', 'dock:next'],
+    ['ArrowRight', 'dock:next'],
+    ['ArrowUp', 'dock:prev'],
+    ['ArrowLeft', 'dock:prev'],
+    ['Home', 'dock:first'],
+    ['End', 'dock:last'],
+    ['Enter', 'dock:undock'],
+    [' ', 'dock:undock'],
+    ['Delete', 'dock:shutdown'],
+    ['Escape', 'dock:leave'],
+  ])('maps %s on a focused card to %s', (key, action) => {
+    expect(keybindingsStore.matchDockAction(kev({ key }))).toBe(action);
+  });
+
+  it('leaves Alt+Up/Down to the list\'s own reorder', () => {
+    expect(keybindingsStore.matchDockAction(kev({ key: 'ArrowUp', alt: true }))).toBeNull();
+    expect(keybindingsStore.matchDockAction(kev({ key: 'ArrowDown', alt: true }))).toBeNull();
+  });
+
+  it('is listed for the help overlay', () => {
+    expect(keybindingsStore.getDockBindings().map((b) => b.action)).toContain('dock:undock');
+    expect(keybindingsStore.getBindingsByTier(2).map((b) => b.keys)).toEqual(
+      expect.arrayContaining(['Shift+Alt+Down', 'Shift+Alt+Up']),
+    );
+  });
+});

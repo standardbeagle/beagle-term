@@ -22,6 +22,7 @@
     { title: 'General', badge: '', bindings: keybindingsStore.getBindingsByTier(4) },
     { title: 'Directory Tree / Object Navigator', badge: 'when focused', bindings: keybindingsStore.getTreeBindings() },
     { title: 'Rail', badge: 'Ctrl+Shift+B to enter', bindings: keybindingsStore.getRailBindings() },
+    { title: 'Dock', badge: 'Shift+Alt+Up to enter', bindings: keybindingsStore.getDockBindings() },
     { title: 'Git panel', badge: 'when focused', bindings: keybindingsStore.getGitBindings() },
   ];
 

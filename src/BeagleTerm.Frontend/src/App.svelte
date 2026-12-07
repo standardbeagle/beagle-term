@@ -26,6 +26,7 @@
   import { installLinkHandling } from '$lib/stores/link-open.svelte';
   import DockSidebar from '$lib/components/DockSidebar.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
+  import { entrySelection } from '$lib/utils/dock-nav';
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
   import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { taskOrderStore } from '$lib/stores/task-order.svelte';
@@ -367,8 +368,8 @@
       case 'desktop:next': desktopStore.cycleDesktop(1); break;
       case 'desktop:cycle-next': desktopStore.cycleDesktop(1); break;
       case 'desktop:cycle-prev': desktopStore.cycleDesktop(-1); break;
-      case 'process:foreground-next': desktopStore.foregroundNextProcess(); break;
-      case 'process:background': desktopStore.backgroundForegroundProcess(); break;
+      case 'dock:send': sendFrontToDock(); break;
+      case 'dock:focus': focusDock(); break;
       case 'process:kill': desktopStore.killForegroundProcess(); break;
       case 'process:picker': showProcessPicker = true; break;
       case 'process:new': showConnectionPopup = true; break;
@@ -397,6 +398,42 @@
       const n = parseInt(action.split('-')[1], 10);
       desktopStore.setActiveDesktopByIndex(n);
     }
+  }
+
+  // --- The dock from the keyboard (keybindings.svelte.ts dock:send / dock:focus / `dock`) ---
+  /**
+   * Shift+Alt+Down: the active desktop's front process goes to the dock, and the keyboard goes to
+   * whatever is in front now (its input, terminal or chat) — the docked process's own terminal
+   * just left the screen, and focus must not be left on nothing.
+   */
+  function sendFrontToDock() {
+    const desktopId = desktopStore.dockForegroundProcess();
+    if (desktopId) centerFocus.request(desktopId);
+  }
+
+  /**
+   * Shift+Alt+Up: into the active desktop's dock, on its most recently docked card. Remembers
+   * where the keyboard was so Esc goes back there. An empty dock only says so.
+   */
+  function focusDock() {
+    const desktopId = desktopStore.activeDesktopId;
+    if (!desktopId) return;
+    const ids = dockStore.dockedFor(desktopId);
+    const active = document.activeElement as HTMLElement | null;
+    const fromInside = !!active?.closest?.('.dock-sidebar');
+    if (!dockStore.requestFocus(desktopId, entrySelection(ids, dockStore.lastDockedFor(desktopId)))) {
+      notificationStore.showToast('Nothing docked', 'Shift+Alt+Down sends the process in front to the dock.', 'info',
+        { demand: 'Ambient', groupKey: 'dock:empty' });
+      return;
+    }
+    if (!fromInside) dockStore.rememberReturn(active);
+  }
+
+  /** Esc in the dock: back to where the keyboard was, else this desktop's front. */
+  function leaveDock() {
+    const back = dockStore.takeReturn();
+    if (back?.isConnected) back.focus();
+    if (!back || document.activeElement !== back) centerFocus.request(desktopStore.activeDesktopId);
   }
 
   // --- The rail and the work surface (spec v11 §5.1 Rule 3) ---
@@ -910,6 +947,7 @@
       <DockSidebar
         desktop={desktopStore.activeDesktop}
         onForeground={handleProcessForeground}
+        onLeave={leaveDock}
       />
       </IsolatedRegion>
     {/if}

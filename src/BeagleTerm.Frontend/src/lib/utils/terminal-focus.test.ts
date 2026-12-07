@@ -10,8 +10,41 @@ import {
   TERMINAL_ESCAPE_CHORD,
   isPaneNavChord,
   inPaneLayout,
-  isPaneNavEvent
+  isPaneNavEvent,
+  isDockChord
 } from './terminal-focus';
+
+/**
+ * Shift+Alt+Down / Up send the front process to the dock and go into it. They are the app's even
+ * inside a focused terminal — the process worth docking is usually the running program that has
+ * the keyboard — and the terminal refuses them so the program never also receives them.
+ */
+describe('dock chord', () => {
+  const mods = (k: string, m: Partial<KeyboardEvent> = {}) =>
+    ({ key: k, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, target: null, ...m }) as unknown as KeyboardEvent;
+  const terminalFocused = { activeElement: { closest: (sel: string) => (sel === '.xterm' ? {} : null) } } as unknown as Document;
+
+  it('is Shift+Alt+Up or Shift+Alt+Down and nothing else', () => {
+    expect(isDockChord(mods('ArrowDown', { shiftKey: true, altKey: true }))).toBe(true);
+    expect(isDockChord(mods('ArrowUp', { shiftKey: true, altKey: true }))).toBe(true);
+    expect(isDockChord(mods('ArrowLeft', { shiftKey: true, altKey: true }))).toBe(false);
+    expect(isDockChord(mods('ArrowDown', { altKey: true }))).toBe(false);
+    expect(isDockChord(mods('Enter', { altKey: true }))).toBe(false);
+    expect(isDockChord(mods('ArrowDown', { shiftKey: true, altKey: true, ctrlKey: true }))).toBe(false);
+  });
+
+  it('is not yielded to a focused terminal, and the terminal does not take it', () => {
+    const ev = mods('ArrowDown', { shiftKey: true, altKey: true });
+    expect(shouldYieldToTerminal(ev, terminalFocused)).toBe(false);
+    expect(terminalTakesKey(ev)).toBe(false);
+  });
+
+  it('leaves Alt+Enter to the program (Claude Code\'s newline)', () => {
+    const ev = mods('Enter', { altKey: true });
+    expect(shouldYieldToTerminal(ev, terminalFocused)).toBe(true);
+    expect(terminalTakesKey(ev)).toBe(true);
+  });
+});
 
 /** Alt+Arrow inside a shown pane layout is the app's pane navigation, even from a terminal. */
 describe('pane navigation chord', () => {
@@ -161,7 +194,7 @@ describe('terminalTakesKey', () => {
     expect(terminalTakesKey(key(k, mods))).toBe(true);
   });
 
-  it(`refuses only ${TERMINAL_ESCAPE_CHORD}, the app's way out`, () => {
+  it(`refuses ${TERMINAL_ESCAPE_CHORD}, the app's way out`, () => {
     expect(terminalTakesKey(key('Tab', { ctrlKey: true, shiftKey: true }))).toBe(false);
   });
 

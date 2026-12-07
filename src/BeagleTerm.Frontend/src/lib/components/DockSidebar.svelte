@@ -51,6 +51,9 @@
   import { send } from '$lib/stores/messages';
   import { processActivityState } from '$lib/utils/process-activity-state';
   import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
+  import { keybindingsStore } from '$lib/stores/keybindings.svelte';
+  import { entrySelection, moveSelection, selectionAfterRemoval } from '$lib/utils/dock-nav';
+  import { tick, untrack } from 'svelte';
 
   // The desktop's chats, for the cards of its agent processes.
   const overlayManager = getOverlayManager();
@@ -58,9 +61,11 @@
   interface Props {
     desktop: Desktop;
     onForeground: (processId: string) => void;
+    /** Esc on a docked card: the keyboard goes back to where it was before the dock (App). */
+    onLeave?: () => void;
   }
 
-  let { desktop, onForeground }: Props = $props();
+  let { desktop, onForeground, onLeave }: Props = $props();
 
   /**
    * A card's click (or Enter, or its ↗): the process leaves the dock, drops in at the END of the
@@ -71,6 +76,8 @@
    * transcript.
    */
   function undockToFront(proc: DesktopProcess) {
+    // The keyboard follows the process to the front; Esc has nothing to go back to any more.
+    dockStore.rememberReturn(null);
     if (proc.type === 'pty') ptyFillRequest.request(desktop.id, proc.id);
     onForeground(proc.id);
     // Undocked even when the foreground could not take it (it was already in front, docked as a
@@ -187,6 +194,78 @@
       .filter((p): p is NonNullable<typeof p> => p !== undefined)
   );
 
+  // --- The dock's key context (keybindings.svelte.ts `dock`, entered with Shift+Alt+Up) ---
+  let asideEl = $state<HTMLElement | null>(null);
+  /** The card the keyboard is on. Per view: a desktop switch starts again from the entry card. */
+  let selectedId = $state<string | null>(null);
+  const cardIds = $derived(dockedProcesses.map((p) => p.id));
+  /** The one card Tab lands on (roving tabindex). */
+  const tabStop = $derived(
+    selectedId && cardIds.includes(selectedId) ? selectedId : entrySelection(cardIds, dockStore.lastDockedFor(desktop.id))
+  );
+
+  function cardEl(id: string): HTMLElement | null {
+    return asideEl?.querySelector<HTMLElement>(`.dock-card[data-process-id="${CSS.escape(id)}"]`) ?? null;
+  }
+
+  function focusCard(id: string) {
+    selectedId = id;
+    void tick().then(() => cardEl(id)?.focus());
+  }
+
+  // Shift+Alt+Up (App focusDock → dockStore.requestFocus): put the keyboard on the asked card. A
+  // request is acted on once, and only by the dock showing its desktop.
+  let handledFocusSeq = 0;
+  $effect(() => {
+    const req = dockStore.focusRequest;
+    if (!req || req.seq === handledFocusSeq || req.desktopId !== desktop.id) return;
+    handledFocusSeq = req.seq;
+    untrack(() => focusCard(req.processId));
+  });
+
+  /** Delete on a card: what its × does — clear what is gone, else shut it down (asks first). */
+  async function removeFromKeyboard(proc: DesktopProcess) {
+    const after = selectionAfterRemoval(cardIds, proc.id);
+    const action = clearActionFor(desktop.id, proc.id);
+    if (action) action.run();
+    else shutDown(proc);
+    await tick();
+    if (desktop.processes.some((p) => p.id === proc.id) && dockStore.isDocked(desktop.id, proc.id)) {
+      focusCard(proc.id); // declined, or still closing: stay on it
+    } else if (after) {
+      focusCard(after);
+    } else {
+      onLeave?.();
+    }
+  }
+
+  function onDockKey(e: KeyboardEvent) {
+    // The card's own Enter/Space (undock) and its Esc-closes-details come first.
+    if (e.defaultPrevented) return;
+    const target = e.target as HTMLElement | null;
+    if (!target?.classList?.contains('dock-card')) return; // a button inside a card keeps its keys
+    const action = keybindingsStore.matchDockAction(e);
+    const proc = dockedProcesses.find((p) => p.id === target.dataset.processId);
+    if (!action || !proc) return;
+    e.preventDefault();
+    e.stopPropagation();
+    switch (action) {
+      case 'dock:undock': undockToFront(proc); break;
+      case 'dock:shutdown': void removeFromKeyboard(proc); break;
+      case 'dock:leave': onLeave?.(); break;
+      default: {
+        const next = moveSelection(cardIds, proc.id, action);
+        if (next) focusCard(next);
+      }
+    }
+  }
+
+  function onDockFocusIn(e: FocusEvent) {
+    const target = e.target as HTMLElement | null;
+    const id = target?.classList?.contains('dock-card') ? target.dataset.processId : undefined;
+    if (id) selectedId = id;
+  }
+
   // Drop ids for processes the desktop no longer has. Done as an effect rather than during
   // render so the store is never written to while deriving what to draw.
   $effect(() => {
@@ -255,6 +334,7 @@
 </script>
 
 <aside
+  bind:this={asideEl}
   class="dock-sidebar"
   class:hidden={!dockStore.visible}
   class:collapsed={dockStore.collapsed}
@@ -300,7 +380,14 @@
         <BackgroundNotifications />
       </div>
       {#if !dockStore.collapsed}<TaskPanel desktopId={desktop.id} />{/if}
-      <!-- Docked cards sort by dragging (the whole card, or its handle) or Alt+Up/Down. -->
+      <!-- Docked cards sort by dragging (the whole card, or its handle) or Alt+Up/Down. The arrows,
+           Home/End, Enter, Delete and Esc are the dock's key context (onDockKey). -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="dock-docked" onkeydown={onDockKey} onfocusin={onDockFocusIn}>
+      {#if dockedProcesses.length > 0}
+        <span class="sr-only" id="dock-keys-{desktop.id}">Arrow keys move between docked processes, Enter brings one back,
+          Delete shuts it down, Escape goes back.</span>
+      {/if}
       <SortableList
         items={dockedProcesses}
         key={(p) => p.id}
@@ -318,6 +405,8 @@
             executing={desktopStore.isProcessExecuting(proc.id)}
             hasError={desktopStore.hasProcessError(proc.id)}
             collapsed={dockStore.collapsed}
+            tabIndex={proc.id === tabStop ? 0 : -1}
+            describedBy="dock-keys-{desktop.id}"
             onUndock={() => undockToFront(proc)}
             {...clearFor(proc.id)}
             onShutdown={() => shutDown(proc)}
@@ -325,6 +414,7 @@
           />
         {/snippet}
       </SortableList>
+      </div>
 
       {#if unplacedCount > 0}
         <section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Unplaced terminals"
@@ -390,8 +480,8 @@
       {#if contentCount === 0 && !dockStore.collapsed}
         <div class="empty-state">
           <p>Nothing on the dock</p>
-          <p class="hint">Dock a process from its taskbar menu, press "Background" while a command
-            runs, or use Start-Job in PowerShell.</p>
+          <p class="hint">Shift+Alt+Down sends the process in front here. You can also dock one from
+            its taskbar menu, press "Background" while a command runs, or use Start-Job in PowerShell.</p>
         </div>
       {/if}
     </div>
@@ -566,6 +656,23 @@
   .dock-action:hover {
     opacity: 1;
     background-color: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  }
+
+  /* A wrapper for the dock's key context only: it adds no box of its own. */
+  .dock-docked {
+    display: contents;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 
   .empty-state {
