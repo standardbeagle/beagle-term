@@ -63,12 +63,19 @@
   let { desktop, onForeground }: Props = $props();
 
   /**
-   * Brings a card's process to the front. A terminal takes the whole content area: the card was
-   * a glance at it, and asking to see it means the terminal, not one block among a transcript.
+   * A card's click (or Enter, or its ↗): the process leaves the dock, drops in at the END of the
+   * desktop's process list and comes to the front — bringing a docked process to the front is
+   * what undocks it (process-state.svelte.ts foregroundProcess; the daemon moves its row to the
+   * end). A suspended one is resumed (`fg`) on the way. A terminal takes the whole content area:
+   * the card was a glance at it, and asking to see it means the terminal, not one block among a
+   * transcript.
    */
-  function bringUp(proc: DesktopProcess) {
+  function undockToFront(proc: DesktopProcess) {
     if (proc.type === 'pty') ptyFillRequest.request(desktop.id, proc.id);
     onForeground(proc.id);
+    // Undocked even when the foreground could not take it (it was already in front, docked as a
+    // desktop's only process): a click on a card always empties that card.
+    if (dockStore.isDocked(desktop.id, proc.id)) dockStore.undock(desktop.id, proc.id);
   }
 
   let resizing = $state(false);
@@ -311,13 +318,7 @@
             executing={desktopStore.isProcessExecuting(proc.id)}
             hasError={desktopStore.hasProcessError(proc.id)}
             collapsed={dockStore.collapsed}
-            onActivate={() => bringUp(proc)}
-            onRestore={() => {
-              // Undock AND focus: restoring a process you then have to go find would be a
-              // half-finished action.
-              dockStore.undock(desktop.id, proc.id);
-              bringUp(proc);
-            }}
+            onUndock={() => undockToFront(proc)}
             {...clearFor(proc.id)}
             onShutdown={() => shutDown(proc)}
             chat={proc.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(proc.id) : undefined}

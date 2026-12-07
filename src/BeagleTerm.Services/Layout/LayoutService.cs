@@ -792,6 +792,12 @@ public sealed class LayoutService
     /// Sets where a process is shown (pane or drawer) and its pinned size. Null
     /// <paramref name="size"/> / <paramref name="pinned"/> keep what was recorded. Returns the
     /// process's desktop, or null when the process is unknown.
+    /// <para>
+    /// A process that leaves the drawer for a pane drops in at the END of its desktop's process
+    /// list: undocking brings it back as the newest thing on the desktop, never into the slot it
+    /// had before it was docked. The window mirrors this (desktop.svelte.ts <c>onPlacement</c>), so
+    /// a reload shows what the click showed.
+    /// </para>
     /// </summary>
     public string? SetPlacement(string processId, string? kind, int? size = null, bool? pinned = null)
     {
@@ -809,7 +815,16 @@ public sealed class LayoutService
                     size ?? prior.Size,
                     pinned ?? prior.Pinned);
                 if (next == p.Placement) return d.Id;
-                d.Processes[idx] = p with { Placement = next };
+                var undocked = prior.Kind == ProcessPlacement.Drawer && next.Kind == ProcessPlacement.Pane;
+                if (undocked)
+                {
+                    d.Processes.RemoveAt(idx);
+                    d.Processes.Add(p with { Placement = next });
+                }
+                else
+                {
+                    d.Processes[idx] = p with { Placement = next };
+                }
                 PersistLocked(d.Id);
                 return d.Id;
             }

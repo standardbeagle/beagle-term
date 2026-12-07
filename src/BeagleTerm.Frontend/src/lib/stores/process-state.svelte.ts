@@ -54,6 +54,10 @@ export interface ProcessStateDeps {
    * way lands on the rail, where its card shows what it is doing, rather than in a second panel.
    */
   dock(desktopId: string, processId: string): void;
+  /** On the dock now (dock.svelte `isDocked`). Absent: nothing is ever docked. */
+  isDocked?(desktopId: string, processId: string): boolean;
+  /** Off the dock, to the end of its desktop's list (dock.svelte `undock`). */
+  undock?(desktopId: string, processId: string): void;
 }
 
 export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) {
@@ -375,6 +379,11 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
         ctx.updateProcess(desktopId, currentFg.id, (p) => ({ ...p, state: 'backgrounded' }));
       }
     }
+
+    // In front means off the dock: a process is either on the rail or on the desktop, never
+    // shown in front while its card still says it is docked (dock.svelte.ts). Undocking drops it
+    // at the end of the desktop's list.
+    if (deps.isDocked?.(desktopId, processId)) deps.undock?.(desktopId, processId);
 
     ctx.updateProcess(desktopId, processId, (p) => ({ ...p, state: 'running' }));
     ctx.setForeground(desktopId, processId);

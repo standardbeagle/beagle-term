@@ -60,8 +60,7 @@ function render(over: Record<string, unknown> = {}) {
       isForeground: false,
       executing: false,
       collapsed: false,
-      onRestore: () => {},
-      onActivate: () => {},
+      onUndock: () => {},
       ...over
     }
   } as never) as Record<string, unknown>;
@@ -113,9 +112,8 @@ describe('DockCard interview button', () => {
   it("shows the docked agent's interview as a button in the card's row, outside the miniature, and opens the popup", async () => {
     h.preview.set('d1', { lines: ['$ claude'], screen: { cols: 80, rows: 24, lines: ['$ claude'] } });
     surfaces.changed({ sessionId: 'sm-1', surface: interview });
-    const onActivate = vi.fn();
-    const onRestore = vi.fn();
-    render({ process: { ...proc, daemonProcessId: 'd1' }, onActivate, onRestore });
+    const onUndock = vi.fn();
+    render({ process: { ...proc, daemonProcessId: 'd1' }, onUndock });
     await settle();
     const chip = host!.querySelector<HTMLButtonElement>('[data-testid="interview-chip"]');
     expect(chip).not.toBeNull();
@@ -125,8 +123,7 @@ describe('DockCard interview button', () => {
     chip!.click();
     chip!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     expect(interviewPopup.target).toEqual({ ownerProcessId: 'd1', id: 'iv-1' });
-    expect(onActivate).not.toHaveBeenCalled();
-    expect(onRestore).not.toHaveBeenCalled();
+    expect(onUndock).not.toHaveBeenCalled();
   });
 
   it('has no button when collapsed, or for a card with no interview', async () => {
@@ -144,16 +141,32 @@ describe('DockCard interview button', () => {
 });
 
 describe('DockCard docked-app surface', () => {
-  it('offers Shut down on a running card, and clicking it does not activate the card', async () => {
+  it('offers Shut down on a running card, and clicking it does not undock the card', async () => {
     const onShutdown = vi.fn();
-    const onActivate = vi.fn();
-    render({ onShutdown, onActivate });
+    const onUndock = vi.fn();
+    render({ onShutdown, onUndock });
     await tick();
     const btn = host!.querySelector<HTMLButtonElement>('[data-testid="dock-shutdown"]');
     expect(btn).not.toBeNull();
     btn!.click();
     expect(onShutdown).toHaveBeenCalledTimes(1);
-    expect(onActivate).not.toHaveBeenCalled();
+    expect(onUndock).not.toHaveBeenCalled();
+  });
+
+  it('a click, Enter, Space or the ↗ each undock — once per act; there is no focus-without-undocking', async () => {
+    const onUndock = vi.fn();
+    render({ onUndock });
+    await tick();
+    const card = host!.querySelector<HTMLElement>('[data-testid="dock-card"]')!;
+    card.click();
+    expect(onUndock).toHaveBeenCalledTimes(1);
+    card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(onUndock).toHaveBeenCalledTimes(2);
+    card.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    expect(onUndock).toHaveBeenCalledTimes(3);
+    // The ↗ does the card's act, and does not also bubble a second one.
+    host!.querySelector<HTMLButtonElement>('.dock-restore')!.click();
+    expect(onUndock).toHaveBeenCalledTimes(4);
   });
 
   it('shows Close instead of Shut down when there is something gone to clear', async () => {

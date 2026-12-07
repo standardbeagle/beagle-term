@@ -49,10 +49,11 @@
     /** This process's last execution failed. */
     hasError?: boolean;
     collapsed: boolean;
-    /** Bring it back into the desktop. */
-    onRestore: () => void;
-    /** Focus it without undocking. */
-    onActivate: () => void;
+    /**
+     * The card's one action — a click, Enter/Space, or the ↗: off the dock, into the front, at the
+     * end of the desktop's list. There is no "focus without undocking".
+     */
+    onUndock: () => void;
     onContextMenu?: (e: MouseEvent) => void;
     /**
      * Clears what is already gone, never a stop: removes the card's process when it has exited or
@@ -85,8 +86,7 @@
     executing,
     hasError = false,
     collapsed,
-    onRestore,
-    onActivate,
+    onUndock,
     onContextMenu,
     onClear,
     clearLabel = 'Close',
@@ -270,8 +270,7 @@
   aria-label={accessibleName}
   aria-describedby={hover.open ? hover.id : undefined}
   bind:this={cardEl}
-  onclick={onActivate}
-  ondblclick={onRestore}
+  onclick={onUndock}
   onkeydown={(e) => {
     if (e.key === 'Escape' && hover.open) {
       hover.cancel();
@@ -279,7 +278,7 @@
     }
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      onActivate();
+      onUndock();
     }
   }}
   oncontextmenu={(e) => {
@@ -354,9 +353,10 @@
     </span>
 
     <!--
-      Restore is its own control, never the card's single action. A click focuses the
-      process where it already is; only restore gives it room back in the desktop. Merging
-      them would mean you could not look at a docked process without undocking it.
+      The ↗ does what a click on the card does — undock, to the front, at the end of the desktop's
+      list. It stays as the visible sign that a click brings the process back. There is no "look
+      without undocking": that showed a docked process in front behind its own card, and a stale
+      one of those outlived the reconnect that replaced its session.
     -->
     <button
       type="button"
@@ -366,7 +366,7 @@
       aria-label={suspended ? `Resume ${displayName}` : `Restore ${displayName} to desktop`}
       onclick={(e) => {
         e.stopPropagation();
-        onRestore();
+        onUndock();
       }}
     >&#8599;</button>
     {#if onClear}

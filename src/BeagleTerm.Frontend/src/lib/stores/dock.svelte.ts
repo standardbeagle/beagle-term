@@ -6,7 +6,11 @@
  * already draws: closing a desktop detaches it while its work continues, Disconnect freezes a
  * widget panel while Close disposes it, and a client disconnect releases an agent session rather
  * than killing it. A docked process keeps its session, its output and its place in the taskbar;
- * the only thing that changes is that the desktop stops giving it room. Undocking restores it.
+ * the only thing that changes is that the desktop stops giving it room. Undocking gives it back, at
+ * the END of the desktop's process list — a click on its card does it, and so does bringing it to
+ * the front any other way (process-state.svelte.ts foregroundProcess). There is no "look without
+ * undocking": a docked process shown in front while it stayed docked was a second view of it behind
+ * the dock, and a stale one of those outlived the reconnect that replaced its session.
  * Nothing here ever stops a process — killing stays an explicit, separate act.
  *
  * Scoped per desktop, because "which processes am I not looking at right now" is a fact about
@@ -51,8 +55,8 @@ export const DOCK_MAX_WIDTH = 500;
 export const DOCK_COLLAPSED_WIDTH = 40;
 
 /**
- * A process moved between the dock and the panes. `local` is this window's own act (a dock card's
- * Restore, a block's Dock); `applied` came from the daemon (restore rows, another window).
+ * A process moved between the dock and the panes. `local` is this window's own act (a click on a
+ * dock card, a block's Dock); `applied` came from the daemon (restore rows, another window).
  */
 export type PlacementListener = (desktopId: string, processId: string, kind: 'drawer' | 'pane',
   origin: 'local' | 'applied') => void;
@@ -240,11 +244,12 @@ function createDockStore() {
   }
 
   /**
-   * Out of the drawer. By default (the user's Restore) it is put back as a pane beside what is in
-   * front; `besideFront: false` leaves its place to the caller — a tmux split lays it out beside
-   * its own new pane instead (tmux-panes.ts), wherever the user happens to be looking.
+   * Out of the drawer. It drops in at the END of its desktop's process list (the daemon's
+   * SetPlacement moves its row there; desktop.svelte.ts onPlacement mirrors it) and adds no pane:
+   * whoever undocked it decides where it shows — a click on its card brings it to the front, a
+   * tmux split lays it out beside its own new pane (tmux-panes.ts).
    */
-  function undock(desktopId: string, processId: string, opts: { besideFront?: boolean } = {}): void {
+  function undock(desktopId: string, processId: string): void {
     const current = dockedFor(desktopId);
     if (!current.includes(processId)) return;
     const remaining = current.filter((id) => id !== processId);
@@ -253,8 +258,7 @@ function createDockStore() {
     else next.delete(desktopId);
     setDocked(next);
     sendLayoutCommand('desktop:setPlacement', { processId, placement: 'pane' });
-    // 'applied' is the origin that never adds a pane (desktop.svelte.ts onPlacement).
-    notifyPlacement(desktopId, processId, 'pane', opts.besideFront === false ? 'applied' : 'local');
+    notifyPlacement(desktopId, processId, 'pane', 'local');
   }
 
   /**

@@ -124,6 +124,40 @@ test.describe('Process docking', () => {
     await expect(dockCards(page)).toHaveCount(0, { timeout: 5_000 });
   });
 
+  test('a click on a docked card undocks it: out of the dock, in front, and last in the desktop\'s list — after a reload too', async ({
+    localPage: page
+  }) => {
+    test.setTimeout(120_000);
+
+    await addSecondProcess(page);
+    const rows = page.locator('.children[data-active] [data-testid="process-row"]');
+    // Dock the FIRST process, so "last" is a move and not where it already was.
+    await contextMenuAction(page, 0, /Dock to right rail/);
+    await expect(dockCards(page)).toHaveCount(1, { timeout: 5_000 });
+    const card = dockCards(page).first();
+    const id = await card.getAttribute('data-process-id');
+    expect(id).toBeTruthy();
+
+    // The card itself — not the ↗ — is the way back. There is no "look without undocking".
+    await card.locator('.dock-name').click();
+    await expect(dockCards(page)).toHaveCount(0, { timeout: 5_000 });
+
+    const order = () => rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')));
+    await expect.poll(async () => (await order()).at(-1)).toBe(id);
+    await expect(rows.last()).toHaveAttribute('data-foreground', /.*/);
+
+    // The daemon moved its row to the end with the placement: a reload agrees.
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 45_000 });
+    await expect(dockCards(page)).toHaveCount(0);
+    const folded = page.locator('[role="treeitem"][aria-selected="true"][aria-expanded="false"]');
+    if (await folded.count()) {
+      await folded.first().focus();
+      await page.keyboard.press('ArrowRight');
+    }
+    await expect.poll(async () => (await order()).at(-1), { timeout: 15_000 }).toBe(id);
+  });
+
   test('a docked process keeps running and its output survives restore', async ({
     localPage: page
   }) => {
@@ -206,10 +240,6 @@ test.describe('Process docking', () => {
     await page.mouse.down();
     await page.mouse.move(to.x + to.width / 2, to.y - 4, { steps: 10 });
     await page.mouse.up();
-    await expect.poll(ids).toEqual([first, second]);
-
-    // A plain click still selects instead of dragging.
-    await dockCards(page).nth(1).locator('.dock-name').click();
     await expect.poll(ids).toEqual([first, second]);
 
     // Back to second-first by the keyboard below, from first-second.

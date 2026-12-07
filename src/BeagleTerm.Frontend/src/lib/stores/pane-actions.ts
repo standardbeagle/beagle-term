@@ -51,7 +51,7 @@ export function createPaneActions(deps: PaneActionDeps) {
     }
   }
 
-  /** Into the dock drawer; or, docked, back out and in front (the dock card's Restore). */
+  /** Into the dock drawer; or, docked, back out and in front at the end of the list (a dock card's click). */
   function toggleDock(desktopId: string, processId: string): void {
     if (deps.isDocked(desktopId, processId)) {
       deps.undock(desktopId, processId);

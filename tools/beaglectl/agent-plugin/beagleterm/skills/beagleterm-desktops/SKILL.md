@@ -40,13 +40,16 @@ from the BeagleTerm window, which reaches every host.
 
     beaglectl desktop move <process> fleet      # move a terminal to another desktop
     beaglectl desktop dock <process>            # into the desktop's drawer (--size N, 1-100)
-    beaglectl desktop undock <process>          # back as a pane
+    beaglectl desktop undock <process>          # back as a pane, last in the desktop's list
     beaglectl desktop pin <process>             # keep its size fixed (--off to stop)
     beaglectl desktop split <process> --beside <other> [--down]   # show it beside another (--off closes)
     beaglectl desktop focus fleet               # or a process: bring it forward
 
 A `<process>` is the `processId` from `beaglectl term list`, the desktop's own process id, a name or
 a prefix. `$BEAGLE_PROCESS_ID` is the terminal you are in.
+
+In the window, a click on a docked terminal's card undocks it: it comes to the front and drops in at
+the end of the desktop's list. Bringing a docked terminal forward any other way undocks it too.
 
 ## Other hosts' desktops
 

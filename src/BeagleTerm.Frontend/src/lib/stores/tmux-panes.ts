@@ -127,7 +127,7 @@ export interface TmuxPanesDeps {
   createDesktop(name: string, host: string | undefined, opts: { id: string; activate: boolean }): string;
   /** Whether a desktop process is in the dock drawer (dock.svelte.ts) — out of the pane tree. */
   isDocked(desktopId: string, processId: string): boolean;
-  /** Out of the drawer, its place left to the caller (dockStore.undock, `besideFront: false`). */
+  /** Out of the drawer, to the end of its desktop's list; its pane is the caller's (dockStore.undock). */
   undock(desktopId: string, processId: string): void;
   /** Into the drawer (a respawned pane keeps its predecessor's place there). */
   dock(desktopId: string, processId: string): void;
@@ -243,9 +243,9 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
 
     // A docked terminal is outside the pane tree (desktop-panes layoutOf prunes it), so a pane split
     // off it used to be laid in beside whatever else was a pane — or, with no layout, become a tab
-    // no one could see — while the user looked at the docked terminal alone. A split is a layout of
-    // the two, as the user's own Split of a docked process does (desktop.svelte tileProcess): it
-    // comes out of the drawer, the same act as the dock card's Restore, recorded on its desktop.
+    // no one could see. A split is a layout of the two, as the user's own Split of a docked process
+    // does (desktop.svelte tileProcess): it comes out of the drawer, the same act as a click on its
+    // dock card, recorded on its desktop.
     if (place.owner && deps.isDocked(place.desktopId, place.owner.id)) deps.undock(place.desktopId, place.owner.id);
 
     const tile = tileFor(pane, place.owner, sessionManagerId);
