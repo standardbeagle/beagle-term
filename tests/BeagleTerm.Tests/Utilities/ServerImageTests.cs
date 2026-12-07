@@ -1,3 +1,4 @@
+using Xunit;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Tests.Utilities;
