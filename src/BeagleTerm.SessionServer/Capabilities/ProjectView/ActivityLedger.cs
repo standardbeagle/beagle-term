@@ -73,12 +73,13 @@ internal sealed class ActivityLedger
         var gap = now - e.LastAt;
         if (gap <= TimeSpan.Zero) return;
         var ms = (long)(gap > MaxGap ? MaxGap : gap).TotalMilliseconds;
+        // Counters, not events: written as plain addition so the event-subscription lint does not read them as subscriptions.
         switch (e.State)
         {
-            case ActivityClassifier.Working: e.WorkingMs += ms; break;
-            case ActivityClassifier.NeedsInput: e.NeedsInputMs += ms; break;
-            case ActivityClassifier.Idle: e.IdleMs += ms; break;
-            default: e.UnknownMs += ms; break;
+            case ActivityClassifier.Working: e.WorkingMs = checked(e.WorkingMs + ms); break;
+            case ActivityClassifier.NeedsInput: e.NeedsInputMs = checked(e.NeedsInputMs + ms); break;
+            case ActivityClassifier.Idle: e.IdleMs = checked(e.IdleMs + ms); break;
+            default: e.UnknownMs = checked(e.UnknownMs + ms); break;
         }
         e.LastAt = now;
     }
