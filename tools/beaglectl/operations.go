@@ -66,7 +66,13 @@ func cmdOp(args []string) {
 			params["force"] = force
 		}
 
-		result, err := client.Call(method, params)
+		var result json.RawMessage
+		if sub == "wait" {
+			// A server replace mid-wait: follow it to the next daemon, which answers for this id (op_wait.go).
+			result, err = waitOperation(client, func() (*Client, error) { return connectForOp(host) }, params)
+		} else {
+			result, err = client.Call(method, params)
+		}
 		if err != nil {
 			refusedOrFatal(err, "op "+sub+" "+remaining[0], force)
 		}

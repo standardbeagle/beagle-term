@@ -247,7 +247,7 @@ func cmdOpStart(args []string, host string) {
 	if opts.timeoutSec >= 0 {
 		waitParams["timeoutMs"] = int(opts.timeoutSec * 1000)
 	}
-	result, err := client.Call("operation.wait", waitParams)
+	result, err := waitOperation(client, func() (*Client, error) { return connectForOp(host) }, waitParams)
 	if err != nil {
 		fatal(err.Error())
 	}

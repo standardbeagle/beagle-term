@@ -317,6 +317,17 @@ export function createExecutionActions(ctx: DesktopContext) {
   }
 
   /**
+   * Runs again a command a stop or replace of the session server cut off, on the process that ran it — when the
+   * daemon said it should (`sm:history`'s `recovered.rerun`, the shutdown ledger's rule). The daemon takes its record
+   * once (`rerunOf`), so a second window that tries is refused and runs nothing. Returns false when nothing was sent.
+   */
+  function rerunOn(processId: string, command: string, rerunOf: string): boolean {
+    const proc = ctx.ownerOf(processId)?.process;
+    if (!proc || !command.trim()) return false;
+    return submit(proc, command, true, undefined, undefined, { rerunOf });
+  }
+
+  /**
    * @param submittedAtMs `performance.now()` at the keypress, when work ran between it and here
    *   (slash-command checks); the `fe.cmd.*` marks run from it.
    * @param onPtyRoute When given, the backend decides in this same request whether the command
@@ -329,7 +340,8 @@ export function createExecutionActions(ctx: DesktopContext) {
     command: string,
     bashMode: boolean,
     submittedAtMs?: number,
-    onPtyRoute?: PtyRouteHandler
+    onPtyRoute?: PtyRouteHandler,
+    opts?: { rerunOf?: string }
   ): boolean {
     if (!proc.sessionId) return false;
     // Checked BEFORE the pending block exists. A process with a session but no session manager (a
@@ -352,7 +364,10 @@ export function createExecutionActions(ctx: DesktopContext) {
       sessionId: proc.sessionId,
       sessionManagerId,
       startTime: new Date(),
-      outputs: []
+      // A re-run after a server replace says so at the top of its block: the user did not type it this time.
+      outputs: opts?.rerunOf
+        ? [{ type: 'info', message: 'Run again automatically: the session server was replaced while this command ran.' }]
+        : []
     };
 
     ctx.setExecutionProcess(pendingId, foregroundProcessId);
@@ -383,14 +398,16 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     perfCommandSubmitted(submittedAtMs);
     const routePty = onPtyRoute !== undefined;
-    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: false, routePty });
+    const rerunOf = opts?.rerunOf;
+    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: false, routePty, ...(rerunOf ? { rerunOf } : {}) });
     if (onPtyRoute) ptyRouteHandlers.set(pendingId, onPtyRoute);
     send('sm:exec', {
       sessionManagerId,
       command: trimmed,
       bashMode,
       executionId: pendingId,
-      ...(routePty ? { routePty: true } : {})
+      ...(routePty ? { routePty: true } : {}),
+      ...(rerunOf ? { rerunOf } : {})
     });
     return true;
   }
@@ -400,7 +417,7 @@ export function createExecutionActions(ctx: DesktopContext) {
    * longer knows the session manager can be sent again after the rebind. Removed once the
    * execution starts or fails for good.
    */
-  const pendingExecRequests = new Map<string, { command: string; bashMode: boolean; retried: boolean; routePty: boolean }>();
+  const pendingExecRequests = new Map<string, { command: string; bashMode: boolean; retried: boolean; routePty: boolean; rerunOf?: string }>();
   /**
    * How each in-flight `routePty` exec is spawned if the backend routes it to a PTY. Kept apart
    * from `pendingExecRequests` because clearing the screen drops the retry request but not the
@@ -447,7 +464,8 @@ export function createExecutionActions(ctx: DesktopContext) {
         command: request.command,
         bashMode: request.bashMode,
         executionId,
-        ...(request.routePty ? { routePty: true } : {})
+        ...(request.routePty ? { routePty: true } : {}),
+        ...(request.rerunOf ? { rerunOf: request.rerunOf } : {})
       });
     });
     return true;
@@ -1420,6 +1438,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   return {
     execute,
     executeOn,
+    rerunOn,
     captureTarget,
     resolveTarget,
     reportDroppedCommand,

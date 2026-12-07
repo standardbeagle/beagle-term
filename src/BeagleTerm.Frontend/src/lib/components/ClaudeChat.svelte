@@ -8,6 +8,7 @@
   import { processStore } from '$lib/stores/process.svelte';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
   import { summarizeToolArgs } from '$lib/utils/tools';
+  import { shouldAutoResume } from '$lib/utils/auto-resume';
   import {
     shouldAutoApprove,
     detectPermissionMode,
@@ -164,6 +165,19 @@
    */
   let daemonRestarted = false;
 
+  /** The CLI a restart of this chat replaces (it died with the daemon, or was read back from its transcript). */
+  let cutOffProcessId: string | null = null;
+
+  /** Resumed by itself once: a chat a server replace cut off mid-turn (the daemon's verdict, auto-resume.ts). */
+  let autoResumed = false;
+  function autoResumeIfCutOff(continuable: unknown) {
+    if (autoResumed || !recordFits('claude', resumeRecord) || !shouldAutoResume(continuable, true) || !recoveredNotice?.onRestart) return;
+    autoResumed = true;
+    console.info('[claude] resuming a chat the session server replace cut off, by itself');
+    const resume = recoveredNotice.onRestart;
+    queueMicrotask(resume);
+  }
+
   /**
    * The CLI exited (a live `process:exited`). The chat stays as history over the daemon's kept
    * transcript; closing it then discards that transcript (`process:transcript {forget}`) instead of
@@ -179,6 +193,7 @@
    */
   function showDaemonRestarted(sess: AiChatSession) {
     daemonRestarted = true;
+    cutOffProcessId ??= processId;
     claudeSessionId ??= sess.daemonRestarted?.agentSessionId ?? null;
     resumeRecord ??= parseResumeRecord(sess.daemonRestarted?.resume);
     // Whatever was streaming is history: nothing will finish it.
@@ -207,7 +222,10 @@
     return {
       onRestart: () => {
         lifecycle.requestRestart();
-        onRestart(chatRestart('claude', resumeRecord, fresh()).init);
+        // The restart names the CLI it replaces (`continueOf`): the daemon takes that one's shutdown-ledger record, and
+        // when a replace cut it off mid-turn the spawn's answer says what to send to continue (`continue`).
+        const init = chatRestart('claude', resumeRecord, fresh()).init;
+        onRestart(cutOffProcessId ? { ...init, continueOf: cutOffProcessId } : init);
       },
       restartLabel: chatRestart('claude', resumeRecord, fresh()).label
     };
@@ -221,10 +239,11 @@
    */
   async function loadRecoveredTranscript(sess: AiChatSession, pid: string, helpers: AiChatHelpers) {
     const outcome = await tryRequest<{
-      result?: { found?: boolean; chunks?: string[]; lastActivity?: string; cwd?: string; resume?: unknown };
+      result?: { found?: boolean; chunks?: string[]; lastActivity?: string; cwd?: string; resume?: unknown; continuable?: unknown };
     }>('process:transcript', { processId: pid, sessionManagerId }, { timeoutMs: 20_000 });
 
     const result = outcome.ok ? outcome.value.result : undefined;
+    cutOffProcessId ??= pid;
     if (result?.cwd) { claudeCwd = result.cwd; session.agentCwd = result.cwd; }
     resumeRecord = parseResumeRecord(result?.resume) ?? resumeRecord;
     if (!outcome.ok || !result?.found) {
@@ -270,6 +289,8 @@
         ...restartOffer()
       };
     });
+    // A replace cut it off mid-turn: it comes back by itself, and the daemon says what to send to continue.
+    autoResumeIfCutOff(result.continuable);
   }
 
   const providerConfig: AiChatProviderConfig = {
@@ -463,7 +484,11 @@
         // that with a command-line prompt makes it answer once and exit rather than hold a chat.
         false,
         // A restart's directory; a fresh chat passes none and the daemon uses the session's own.
-        cwd || undefined
+        cwd || undefined,
+        undefined,
+        undefined,
+        // A restart of a CLI a stop or replace cut off: the daemon takes its ledger record (and says how to continue).
+        typeof session.init?.continueOf === 'string' && session.init.continueOf ? session.init.continueOf : undefined
       );
     },
     /**
@@ -1186,10 +1211,22 @@
       if (change.status === 'disconnected' && processId) agentTurns.invalidate(processId);
     });
 
-    const unsubSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string }>('process:spawned', (payload) => {
+    const unsubSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string; continue?: { text?: unknown } }>('process:spawned', (payload) => {
       // Binds only on the answer to the spawn in flight (its own correlation id), once.
       if (!lifecycle.bind(payload.correlationId, payload.processId)) return;
       bindSpawned(payload.processId);
+      // A resume of a CLI a replace cut off mid-turn: the daemon took its record and says what to send to continue.
+      // Sent as the user's message (the stream-json envelope; the CLI reads stdin from the start), shown as one.
+      const text = typeof payload.continue?.text === 'string' ? payload.continue.text : null;
+      if (text) {
+        const id = crypto.randomUUID();
+        flushSync(() => {
+          sess.messages = [...sess.messages, { id, role: 'user', content: text, timestamp: new Date() }];
+          sess.isProcessing = true;
+          sess.updateStatus('Thinking...', sess.lastResponse);
+        });
+        sendPrompt(text, id);
+      }
     });
 
     const unsubExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {
@@ -1288,7 +1325,11 @@
         // from its record, as Resume would. Only with a record: a fresh CLI would be a different
         // conversation, and that is the user's choice to make.
         const host = payload.sessionManagerId ?? sessionManagerId;
-        if (host && interruptions.isReplacing(hostKeyOfSessionManager(host) ?? '')) {
+        // Or the daemon after a replace says so (its shutdown ledger): the chat was working or waiting when it went.
+        const verdict = ((payload as { continuable?: Record<string, unknown> }).continuable ?? {})[interruptedId ?? ''];
+        if (shouldAutoResume(verdict, true) && !autoResumed) {
+          void detailsKnown.then(() => autoResumeIfCutOff(verdict));
+        } else if (host && interruptions.isReplacing(hostKeyOfSessionManager(host) ?? '')) {
           void detailsKnown.then(() => {
             if (!recordFits('claude', resumeRecord) || !recoveredNotice?.onRestart) return;
             recoveredNotice.onRestart();

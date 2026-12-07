@@ -4,21 +4,86 @@ using System.Text.RegularExpressions;
 
 namespace BeagleTerm.SessionServer.Shutdown;
 
-/// <summary>One live terminal as the ledger records it when a stop or replace is announced.</summary>
+/// <summary>The kinds of work the ledger records. One ledger, one rule (<see cref="ShutdownLedger"/>): only the way back differs.</summary>
+internal static class LedgerKinds
+{
+    /// <summary>A terminal (<c>process.*</c>): restarted by the window that shows it, or by the daemon when it is an
+    /// operation no desktop shows (<see cref="LedgerTerminal.Relaunch"/>).</summary>
+    public const string Terminal = "terminal";
+    /// <summary>A command typed into a PowerShell tab (<c>sm.exec</c>), open when the daemon went. Id <c>exec:&lt;executionId&gt;</c>.</summary>
+    public const string Exec = "exec";
+    /// <summary>An ACP agent chat. Id <c>acp:&lt;sessionId&gt;</c>; found again by its agent's conversation (<see cref="LedgerTerminal.ConversationKey"/>).</summary>
+    public const string Acp = "acp";
+    /// <summary>A Copilot chat. Id <c>copilot:&lt;sessionId&gt;</c>; found again by the SDK's conversation id.</summary>
+    public const string Copilot = "copilot";
+
+    public static string ExecId(string executionId) => "exec:" + executionId;
+    public static string ChatId(string kind, string sessionId) => kind + ":" + sessionId;
+    public static string Conversation(string kind, string agentSessionId) => kind + ":" + agentSessionId;
+}
+
+/// <summary>One live piece of work as the ledger records it when a stop or replace is announced.</summary>
 /// <param name="State">Its activity state at the announcement (<see cref="ActivityClassifier"/>'s vocabulary).</param>
 /// <param name="Agent">The agent program it runs (<c>ManagedProcess.DetectedAgent</c>), or null for anything else.</param>
 /// <param name="CommandLine">What it runs, joined: what the not-re-runnable patterns are matched against. Never logged.</param>
 /// <param name="RunOnce">Its spawn said it must not run twice (<c>process.spawn {once}</c>, <c>op start --once</c>).</param>
-internal sealed record LedgerTerminal(string ProcessId, string State, string? Agent, string? CommandLine, bool RunOnce = false);
+internal sealed record LedgerTerminal(string ProcessId, string State, string? Agent, string? CommandLine, bool RunOnce = false)
+{
+    /// <summary>What kind of work it is (<see cref="LedgerKinds"/>).</summary>
+    public string Kind { get; init; } = LedgerKinds.Terminal;
 
-/// <summary>What the next daemon does with one recorded terminal.</summary>
-/// <param name="Restart">Start it again by itself (the window's restart / resume of the lost terminal).</param>
+    /// <summary>It needs a person at a terminal (a PowerShell command that ran a program on its own terminal): never re-run.</summary>
+    public bool Interactive { get; init; }
+
+    /// <summary>The conversation an agent chat resumes (<see cref="LedgerKinds.Conversation"/>): how its resume finds the record.</summary>
+    public string? ConversationKey { get; init; }
+
+    /// <summary>
+    /// An operation no desktop needs to show (<c>beaglectl op start</c>, <c>run_command</c>): its spawn as it was asked,
+    /// which the next daemon runs again by itself (<see cref="OperationRelaunch"/>). Null for everything else.
+    /// </summary>
+    public System.Text.Json.JsonElement? Relaunch { get; init; }
+
+    /// <summary>The operation ends with its parent (<c>endWithParent</c>): its parent is gone with the daemon, so it is not run alone.</summary>
+    public bool EndsWithParent { get; init; }
+
+    /// <summary>Which run of the operation this was: 1, or one more than the run a replace cut off before it.</summary>
+    public int Attempt { get; init; } = 1;
+
+    /// <summary>The operation ids the earlier runs had, oldest first, so a waiter on any of them finds the newest run.</summary>
+    public IReadOnlyList<string>? PriorOperationIds { get; init; }
+
+    /// <summary>
+    /// A Claude started inside a shell terminal: the command that resumes its conversation (<c>claude … --resume &lt;id&gt;</c>),
+    /// typed into the restarted shell. Null when no conversation id could be found (<see cref="ShellResumeWhy"/> says why).
+    /// </summary>
+    public IReadOnlyList<string>? ShellResume { get; init; }
+
+    /// <summary>Why <see cref="ShellResume"/> is null for a shell that ran an agent, for the log.</summary>
+    public string? ShellResumeWhy { get; init; }
+}
+
+/// <summary>What the next daemon does with one recorded piece of work.</summary>
+/// <param name="Restart">Start it again by itself (the window's restart / resume, or the daemon's own re-run).</param>
 /// <param name="Continue">Once the restarted agent is idle at its prompt, type the continuation into it.</param>
 /// <param name="Why">The reason in a word, for the log and the wire.</param>
 /// <param name="Cut">The daemon that recorded it (its instance id): the cut a continue is once per.</param>
 internal sealed record LedgerDecision(string ProcessId, bool Restart, bool Continue, string Why, string Cut, string Action)
 {
-    public object Wire() => new { restart = Restart, @continue = Continue, why = Why, cut = Cut, action = Action };
+    public string Kind { get; init; } = LedgerKinds.Terminal;
+    public string? Agent { get; init; }
+    public System.Text.Json.JsonElement? Relaunch { get; init; }
+    public int Attempt { get; init; } = 1;
+    public IReadOnlyList<string> PriorOperationIds { get; init; } = [];
+    public IReadOnlyList<string>? ShellResume { get; init; }
+    public string? ShellResumeWhy { get; init; }
+
+    /// <summary>The run a re-run of this operation is: one more than the one cut off.</summary>
+    public int NextAttempt => Attempt + 1;
+
+    public object Wire() => Kind == LedgerKinds.Terminal && Relaunch is null
+        ? new { restart = Restart, @continue = Continue, why = Why, cut = Cut, action = Action }
+        : new { restart = Restart, @continue = Continue, why = Why, cut = Cut, action = Action, kind = Kind, attempt = Attempt };
 }
 
 /// <summary>
@@ -133,7 +198,10 @@ internal sealed class ShutdownLedger
             foreach (var t in terminals)
             {
                 if (entries.TryGetValue(t.ProcessId, out var had) && had.Cut == _instanceId) continue;
-                var noRerun = t.Agent is null ? (t.RunOnce ? "once" : RerunPolicy.NotRerunnable(t.CommandLine, ExtraNoRerun ?? Environment.GetEnvironmentVariable(RerunPolicy.ExtraEnvVar))) : null;
+                var noRerun = NoRerunOf(t);
+                var relaunch = t.Relaunch is { } r && r.GetRawText().Length <= MaxRelaunchChars ? r.Clone() : (System.Text.Json.JsonElement?)null;
+                if (t.Relaunch is not null && relaunch is null)
+                    ServerLog.Log($"shutdownLedger: {t.ProcessId}: its spawn is too large to keep; it is not re-run by the daemon");
                 entries[t.ProcessId] = new Entry
                 {
                     Cut = _instanceId,
@@ -142,10 +210,19 @@ internal sealed class ShutdownLedger
                     Agent = t.Agent,
                     NoRerun = noRerun,
                     RecordedAt = now,
+                    Kind = t.Kind == LedgerKinds.Terminal ? null : t.Kind,
+                    Conversation = t.ConversationKey is { Length: > 0 and <= 300 } c ? c : null,
+                    Relaunch = relaunch,
+                    Attempt = t.Attempt > 1 ? t.Attempt : null,
+                    PriorOperationIds = t.PriorOperationIds is { Count: > 0 } prior ? prior.TakeLast(MaxPriorOperationIds).ToList() : null,
+                    ShellResume = t.ShellResume is { Count: > 0 and <= Osc7577.MaxArgs } sr ? sr.ToList() : null,
+                    ShellResumeWhy = t.ShellResumeWhy,
                 };
                 added++;
-                ServerLog.Log($"shutdownLedger: recorded {t.ProcessId} state={t.State} agent={t.Agent ?? "-"}" +
-                    (noRerun is null ? "" : $" not re-runnable ({(noRerun == "once" ? "once" : "matches '" + noRerun + "'")})"));
+                ServerLog.Log($"shutdownLedger: recorded {t.ProcessId} kind={t.Kind} state={t.State} agent={t.Agent ?? "-"}" +
+                    (noRerun is null ? "" : $" not re-runnable ({NoRerunWords(noRerun)})") +
+                    (relaunch is null ? "" : $" re-run by the daemon (attempt {t.Attempt + 1} next)") +
+                    (t.ShellResume is { Count: > 0 } ? " resumes its claude in the shell" : t.ShellResumeWhy is { } why ? $" ({why})" : ""));
             }
             if (added == 0) return;
             Trim(entries);
@@ -250,13 +327,87 @@ internal sealed class ShutdownLedger
         var restart = AutoRestart && e.NoRerun is null;
         var cont = agent && !idle;
         var why = !AutoRestart ? "auto-restart-off"
-            : e.NoRerun is not null ? (e.NoRerun == "once" ? "run-once" : "not-rerunnable")
+            : e.NoRerun is not null ? e.NoRerun switch
+            {
+                "once" => "run-once",
+                Interactive => "interactive",
+                EndsWithParentReason => "ends-with-parent",
+                _ => "not-rerunnable",
+            }
             : !agent ? "cut-off"
             : idle ? "agent-was-idle"
             : e.State == ActivityClassifier.Working ? "agent-was-working"
             : e.State == ActivityClassifier.NeedsInput ? "agent-was-waiting"
             : "agent-state-unknown";
-        return new LedgerDecision(processId, restart, cont, why, e.Cut, e.Action);
+        return new LedgerDecision(processId, restart, cont, why, e.Cut, e.Action)
+        {
+            Kind = e.Kind ?? LedgerKinds.Terminal,
+            Agent = e.Agent,
+            Relaunch = e.Relaunch,
+            Attempt = e.Attempt ?? 1,
+            PriorOperationIds = e.PriorOperationIds ?? [],
+            ShellResume = e.ShellResume,
+            ShellResumeWhy = e.ShellResumeWhy,
+        };
+    }
+
+    /// <summary>The NoRerun reason for an interactive command (<see cref="LedgerTerminal.Interactive"/>).</summary>
+    internal const string Interactive = "interactive";
+    private const string EndsWithParentReason = "ends-with-parent";
+    /// <summary>The largest spawn kept for a daemon re-run (an operation's params, its task text included).</summary>
+    internal const int MaxRelaunchChars = 64 * 1024;
+    internal const int MaxPriorOperationIds = 8;
+
+    /// <summary>
+    /// Why this must not run again, or null when it may. An agent always may: it resumes its conversation. Otherwise:
+    /// it said so (<c>once</c>), it needs a person at a terminal, it ends with a parent that is gone, or its line matches a
+    /// not-re-runnable pattern (<see cref="RerunPolicy"/>).
+    /// </summary>
+    private string? NoRerunOf(LedgerTerminal t) =>
+        t.Agent is not null ? null
+        : t.RunOnce ? "once"
+        : t.Interactive ? Interactive
+        : t.EndsWithParent && t.Relaunch is not null ? EndsWithParentReason
+        : RerunPolicy.NotRerunnable(t.CommandLine, ExtraNoRerun ?? Environment.GetEnvironmentVariable(RerunPolicy.ExtraEnvVar));
+
+    private static string NoRerunWords(string noRerun) => noRerun switch
+    {
+        "once" => "once",
+        Interactive => "interactive",
+        EndsWithParentReason => "ends with its parent",
+        _ => "matches '" + noRerun + "'",
+    };
+
+    /// <summary>The decision for a recorded PowerShell command (<see cref="LedgerKinds.Exec"/>), or null when a previous daemon recorded none.</summary>
+    public LedgerDecision? PeekExec(string executionId) => Peek(LedgerKinds.ExecId(executionId));
+
+    /// <summary>
+    /// The re-run of a recorded PowerShell command takes its record (once — a second window asking finds nothing). Null
+    /// when there is none, or the rule says it must not run again (the record then stays, answering why).
+    /// </summary>
+    public LedgerDecision? TakeExec(string executionId) =>
+        PeekExec(executionId) is { Restart: true } ? Take(LedgerKinds.ExecId(executionId)) : null;
+
+    /// <summary>
+    /// A resumed agent chat names its conversation (<c>acp.create {resumeAgentSessionId}</c>, <c>copilot.create
+    /// {resumeSessionId}</c>): the record a previous daemon kept for that conversation is taken, once. Null when none.
+    /// </summary>
+    public LedgerDecision? TakeConversation(string conversationKey)
+    {
+        if (string.IsNullOrEmpty(conversationKey)) return null;
+        string? id;
+        lock (_gate)
+            id = Load().Where(e => e.Value.Cut != _instanceId && e.Value.Conversation == conversationKey)
+                .OrderByDescending(e => e.Value.RecordedAt).Select(e => e.Key).FirstOrDefault();
+        return id is null ? null : Take(id);
+    }
+
+    /// <summary>The operations a previous daemon recorded with their spawn, for the daemon's own re-run (<see cref="OperationRelaunch"/>).</summary>
+    public IReadOnlyList<LedgerDecision> PendingRelaunches()
+    {
+        lock (_gate)
+            return Load().Where(e => e.Value.Cut != _instanceId && e.Value.Relaunch is not null)
+                .OrderBy(e => e.Value.RecordedAt).Select(e => Decide(e.Key, e.Value)).ToList();
     }
 
     // ---- storage -------------------------------------------------------------------------------------------------
@@ -329,5 +480,36 @@ internal sealed class ShutdownLedger
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Agent { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? NoRerun { get; set; }
         public DateTimeOffset RecordedAt { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Kind { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Conversation { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? Relaunch { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? Attempt { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<string>? PriorOperationIds { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<string>? ShellResume { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ShellResumeWhy { get; set; }
+    }
+}
+
+/// <summary>
+/// The continuation of an agent chat a stop or replace cut off (<c>/acp</c>, <c>/copilot</c>). The window brings a
+/// recovered chat back through its Resume (<c>acp.create {resumeAgentSessionId}</c>, <c>copilot.create {resumeSessionId}</c>),
+/// and the resume names the conversation the ledger recorded the chat under: the record is taken there, once, and a
+/// chat that was working or waiting on the user gets the continuation as its first prompt — sent by the daemon once
+/// the resumed session is up, which is when it is idle. A chat that was done is resumed and left alone.
+/// </summary>
+internal static class ChatContinuation
+{
+    /// <summary>The prompt to send, or null (no record, or the chat was idle at the announcement). Logged either way.</summary>
+    internal static string? Take(ShutdownLedger? ledger, string kind, string? agentSessionId)
+    {
+        if (ledger is null || string.IsNullOrEmpty(agentSessionId) || agentSessionId.Length > 256) return null;
+        if (ledger.TakeConversation(LedgerKinds.Conversation(kind, agentSessionId)) is not { } decision) return null;
+        if (!decision.Continue)
+        {
+            ServerLog.Log($"chatContinuation: {decision.ProcessId} resumed, not continued: {decision.Why}");
+            return null;
+        }
+        ServerLog.Log($"chatContinuation: {decision.ProcessId} resumed and continued ({decision.Why})");
+        return ProcessRpcHandler.ContinueText(decision.Action);
     }
 }

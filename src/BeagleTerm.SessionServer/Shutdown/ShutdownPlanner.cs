@@ -11,7 +11,10 @@ namespace BeagleTerm.SessionServer.Shutdown;
 internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string Name, string State, string? Cwd = null,
     string? Agent = null, string? CommandLine = null, bool RunOnce = false)
 {
-    public LedgerTerminal ForLedger() => new(ProcessId, State, Agent, CommandLine, RunOnce);
+    /// <summary>The ledger's record of it, when the host knows more than these fields (an operation's spawn, a shell's agent).</summary>
+    public LedgerTerminal? Record { get; init; }
+
+    public LedgerTerminal ForLedger() => Record ?? new(ProcessId, State, Agent, CommandLine, RunOnce);
 
     /// <summary>Only a working terminal has something a stop would cut short; idle, needs-input and unknown do not.</summary>
     public bool IsWorking => State == ActivityClassifier.Working;
@@ -48,6 +51,12 @@ internal interface IShutdownHost
     /// is idle at its prompt. Best effort; a host without auto-continue does nothing.
     /// </summary>
     void ContinueParked(LedgerDecision decision) { }
+
+    /// <summary>
+    /// Work that is not a terminal but is cut off all the same: PowerShell commands still running, agent chats. Recorded
+    /// with the terminals, under the same rule (<see cref="ShutdownLedger"/>). A host without any returns none.
+    /// </summary>
+    IReadOnlyList<LedgerTerminal> OtherWork() => [];
 
     /// <summary>Tells every attached client (bounded, best effort) — what the window shows its banner from.</summary>
     void NotifyClients(string method, object payload);
@@ -524,11 +533,9 @@ internal sealed class ShutdownPlanner : IDisposable
             var terminals = _host.Terminals();
             List<ShutdownTerminal> late;
             lock (_gate) late = terminals.Where(t => plan.Mailed.Add(t.ProcessId)).ToList();
-            if (late.Count > 0)
-            {
-                RecordLedger(plan.Action, late);
-                await MailAllAsync(plan, late, ct).ConfigureAwait(false);
-            }
+            // Late terminals, and work started meanwhile that is not a terminal (a command, a chat): first seen, first recorded.
+            RecordLedger(plan.Action, late);
+            if (late.Count > 0) await MailAllAsync(plan, late, ct).ConfigureAwait(false);
 
             bool untilIdle;
             lock (_gate) untilIdle = plan.UntilIdle;
@@ -559,9 +566,28 @@ internal sealed class ShutdownPlanner : IDisposable
 
     private void RecordLedger(string action, IReadOnlyList<ShutdownTerminal> terminals)
     {
-        if (_ledger is null || terminals.Count == 0) return;
-        try { _ledger.Record(action, terminals.Select(t => t.ForLedger()).ToList()); }
+        if (_ledger is null) return;
+        try
+        {
+            var records = terminals.Select(t => t.ForLedger()).ToList();
+            records.AddRange(OtherWork());
+            if (records.Count > 0) _ledger.Record(action, records);
+        }
         catch (Exception ex) { ServerLog.Log($"shutdown: ledger not recorded: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>The host's other work, never throwing into the plan: a failed read records nothing more.</summary>
+    private IReadOnlyList<LedgerTerminal> OtherWork() => TryOtherWork() ?? [];
+
+    /// <summary>Null when the read failed: a settle must then drop nothing, since it cannot tell what ended.</summary>
+    private IReadOnlyList<LedgerTerminal>? TryOtherWork()
+    {
+        try { return _host.OtherWork(); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"shutdown: other work not read: {ex.GetType().Name}");
+            return null;
+        }
     }
 
     private static Task RunAsync(Func<Task>? step) => step?.Invoke() ?? Task.CompletedTask;
@@ -583,7 +609,12 @@ internal sealed class ShutdownPlanner : IDisposable
         }
         ServerLog.Log($"shutdown plan {plan.Id} proceeding ({trigger})");
         // What ended during the wait was stopped, not cut off: it must not come back.
-        try { _ledger?.Settle(_host.Terminals().Select(t => t.ProcessId).ToHashSet(StringComparer.Ordinal)); }
+        try
+        {
+            if (_ledger is not null && TryOtherWork() is { } other)
+                _ledger.Settle(_host.Terminals().Select(t => t.ProcessId).Concat(other.Select(w => w.ProcessId))
+                    .ToHashSet(StringComparer.Ordinal));
+        }
         catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: ledger not settled: {ex.GetType().Name}"); }
         var data = new { id = plan.Id, action = plan.Action, reason = plan.Reason, trigger, instanceId = SessionServer.InstanceId };
         _host.Emit(ProceedingEvent, data);

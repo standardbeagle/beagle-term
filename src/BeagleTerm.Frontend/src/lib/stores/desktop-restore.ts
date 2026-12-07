@@ -62,6 +62,7 @@ import { agentProcesses } from './agent-processes.svelte';
 import { dockStore } from './dock.svelte';
 import {
   rebuildExecutionsFromHistory,
+  rerunsOf,
   isStillRunning,
   type HistoryEntryWire,
   type HistoryRecoveryWire
@@ -213,6 +214,8 @@ export interface RestoreDeps {
     completePtyExecution(executionId: string, exitCode: number | null | undefined, reason?: EndReason): void;
     /** Replays the sm:* frames held for an execution nothing had named yet (early-execution-events). */
     releaseEarlyEvents(executionId: string): void;
+    /** Runs again a command a server replace cut off, naming the cut-off run (the daemon takes its record once). */
+    rerunOn?(processId: string, command: string, rerunOf: string): boolean;
   };
   /** The user's resume rules layered over the built-ins (settings). Absent: the built-ins alone. */
   resumeRules?(): readonly ResumeRule[];
@@ -1823,6 +1826,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
         })));
       }
       settleHistory(rebuilt);
+      // What a stop or replace cut off and the daemon says runs again (the shutdown ledger): run now, below the
+      // interrupted blocks, each naming the run it replaces. Logged either way.
+      for (const r of rerunsOf(payload.recovered)) {
+        const sent = deps.exec.rerunOn?.(processId, r.command, r.executionId) ?? false;
+        console.info(`[desktop] ${sent ? 'ran again' : 'could not run again'} a command the server replace cut off (${r.executionId})`);
+      }
       // Output it produced while this reply was in flight had no route and was held; the start
       // that normally releases held frames (`sm:exec:started`) never comes for a restored
       // command, so they aged out and were lost. Released after the block exists, in order.

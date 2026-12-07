@@ -261,6 +261,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         rpcParams["objectBatches"] = true;
         // And its text in batches (sm.outputs → sm:outputs, OutputLineBatch); likewise ignored by an older daemon.
         rpcParams["outputBatches"] = true;
+        // A re-run of a command a stop or replace cut off: the daemon takes its ledger record once (ShutdownLedger) and
+        // marks the timeline. This hop only carries it.
+        if (JsonPayload.String(payload, "rerunOf") is { Length: > 0 and <= 64 } rerunOf) rpcParams["rerunOf"] = rerunOf;
 
         // `routePty: true` — the caller has not decided whether this command needs a terminal and
         // wants it decided here, in the same request (see ExecRouteAsync). Without it the command

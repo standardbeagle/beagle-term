@@ -60,6 +60,10 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         tail = op.Tail,
         // Why it ended, when the daemon ended it because its parent left (process.spawn {endWithParent}).
         endedWithParent = op.EndedWithParent,
+        // A re-run after a server replace (Shutdown.OperationRelaunch): which run, and the first run's id.
+        attempt = op.Attempt > 1 ? op.Attempt : (int?)null,
+        restartedFrom = op.RestartedFrom,
+        note = op.Attempt > 1 ? Shutdown.OperationRelaunch.Note(op.Attempt) : null,
     };
 
     private async Task<OperationStore.Operation?> ResolveAsync(ServerClient client, JsonRpcRequest request,
@@ -145,7 +149,8 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         }
 
         // A finished operation is never pushed, so there is nothing to register for it.
-        if (op is null || !op.IsDone) mine[key] = 0;
+        // Under the run's own id: an old id a replace's re-run answers for is pushed when the NEW run ends.
+        if (op is null || !op.IsDone) mine[op?.Id ?? key] = 0;
 
         await client.ReplyAsync(request, new
         {

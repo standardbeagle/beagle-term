@@ -248,7 +248,9 @@ What to do when one is pending:
    types a message telling you to continue - so park and go idle. If the shutdown is called off instead, a working agent
    is told to carry on the same way. Commands are re-run from the start after a replace (a test run or a build gives the
    same answer again); start one that must never run twice with `beaglectl op start --once` (deploys, pushes are never
-   re-run anyway).
+   re-run anyway). An operation re-run this way is a new run: `op get` / `operation_get` show `attempt`,
+   `restartedFrom` and `note` ("restarted after server replace (attempt N)"), and its old id still works - a
+   `beaglectl op wait` (or `operation_wait`) on it reconnects across the replace and returns the new run's result.
 
     beaglectl shutdown status              # pending? why? seconds left? who is still working
     beaglectl events watch --type 'server.shutdown*' --count 1 --timeout 120

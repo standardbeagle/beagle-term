@@ -4,6 +4,7 @@
   import AcpActivity from './AcpActivity.svelte';
   import { acpChatStateOf, type AcpConfigOption, type AcpPermissionOption } from '$lib/stores/acp-chat-state.svelte';
   import { isTwoStageSetting } from '$lib/utils/provider-model';
+  import { continuedPrompt, shouldAutoResume } from '$lib/utils/auto-resume';
   import { send, onConnectionChange } from '$lib/stores/messages';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
@@ -250,6 +251,30 @@
    */
   let recoveredNotice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>(null);
 
+  /** Resumed by itself once: a recovered chat a server replace cut off mid-turn (the daemon's verdict, auto-resume.ts). */
+  let autoResumed = false;
+  function autoResumeIfCutOff(continuable: unknown, resumes: boolean) {
+    if (autoResumed || !shouldAutoResume(continuable, resumes) || !recoveredNotice?.onRestart) return;
+    autoResumed = true;
+    const resume = recoveredNotice.onRestart;
+    console.info('[acp] resuming a chat the session server replace cut off, by itself');
+    queueMicrotask(resume);
+  }
+
+  /**
+   * The continuation the daemon sent as this resumed chat's first prompt (a replace cut it off mid-turn): shown as
+   * the user's message it stands for, so the answer below it reads as an answer to something.
+   */
+  function showContinued(sess: AiChatSession, payload: unknown) {
+    const text = continuedPrompt(payload);
+    if (!text) return;
+    flushSync(() => {
+      sess.isProcessing = true;
+      sess.updateStatus('Thinking...', sess.lastResponse);
+      sess.messages = [...sess.messages, { id: crypto.randomUUID(), role: 'user', content: text, timestamp: new Date() }];
+    });
+  }
+
   /**
    * Create / attach / bind / close — the machine all three agent chats share
    * (agent-chat-lifecycle.ts). This chat supplies only ACP's messages and payloads. Both go out
@@ -322,7 +347,7 @@
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
     // The session whose turn state a close forgets. Plain: a teardown reads pre-batch signals.
     let boundTurnKey: string | null = sess.sessionId ?? null;
-    const unsubCreated = lifecycle.on<{ sessionId: string; correlationId?: string }>('acp:created', (payload) => {
+    const unsubCreated = lifecycle.on<{ sessionId: string; correlationId?: string; continued?: string }>('acp:created', (payload) => {
       // Binds only on the answer to the attempt in flight, once. Already bound: this is the answer
       // to a retried attach whose first answer arrived after all — binding again would re-record
       // the attachment and re-run the initial prompt. The recovered transcript this chat replaced
@@ -330,6 +355,7 @@
       // restores both.
       if (!lifecycle.bind(payload.correlationId, payload.sessionId)) return;
       bindCreated(payload.sessionId);
+      showContinued(sess, payload);
     });
 
     /**
@@ -497,6 +523,7 @@
       command?: string | null; cwd?: string | null; agentSessionId?: string | null;
       resume?: unknown;
       turnState?: unknown;
+      continuable?: unknown;
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
@@ -529,6 +556,7 @@
               restartLabel: restart.label
             } : {})
           };
+          autoResumeIfCutOff(payload.continuable, restart.resumes);
           markExited(sess, helpers, false);
           return;
         }

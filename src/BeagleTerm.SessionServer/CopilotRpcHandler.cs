@@ -154,6 +154,11 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         var model = request.GetStringParam("model");
         var systemPrompt = request.GetStringParam("systemPrompt");
         var initialPrompt = request.GetStringParam("initialPrompt");
+        // A resume of a conversation a replace cut off mid-turn: the continuation is its first prompt (ShutdownLedger).
+        var continued = string.IsNullOrWhiteSpace(initialPrompt)
+            ? Shutdown.ChatContinuation.Take(Ledger, Shutdown.LedgerKinds.Copilot, request.GetStringParam("resumeSessionId"))
+            : null;
+        if (continued is not null) initialPrompt = continued;
         // A one-shot (/ai): nothing records or restores it, so a client disconnect ends it rather
         // than detaching it (see CleanupClient). A chat panel's session never sets this.
         var ephemeral = request.GetParam("ephemeral") is { ValueKind: JsonValueKind.True };
@@ -296,7 +301,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
         }
 
-        _surface.Send(sessionId, "copilot.created", new { sessionId, correlationId });
+        _surface.Send(sessionId, "copilot.created", new { sessionId, correlationId, continued });
         // Release whatever the SDK said before the created went out, now that the GUI can bind it.
         _surface.MarkCreated(sessionId);
 
@@ -1143,6 +1148,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                         : Array.Empty<object>(),
                     // B11: the snapshot the page baselines this chat's turns on, after the replay.
                     turnState = live?.Turns.Snapshot().ToWire(),
+                    // A recovered chat a replace cut off: whether it comes back by itself (ShutdownLedger).
+                    continuable = now.Recovered ? Ledger?.Peek(Shutdown.LedgerKinds.ChatId(Shutdown.LedgerKinds.Copilot, sessionId))?.Wire() : null,
                 };
             }, cancellationToken);
     }
@@ -1278,6 +1285,32 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         }
 
         _clientLock.Dispose();
+    }
+
+    /// <summary>What a stop or replace cuts off, kept for the daemon that comes next (<see cref="Shutdown.ShutdownLedger"/>).</summary>
+    internal Shutdown.ShutdownLedger? Ledger { get; set; }
+
+    /// <summary>
+    /// The live chats as the ledger records them at a stop or replace: working, waiting on the user (a permission or an
+    /// input request), or idle — and the SDK's conversation id, which the resume names. One-shots are not chats.
+    /// </summary>
+    internal IReadOnlyList<Shutdown.LedgerTerminal> LiveChats()
+    {
+        var rows = new List<Shutdown.LedgerTerminal>();
+        foreach (var s in _journal.List())
+        {
+            if (s.Exited || s.Recovered || !_sessions.TryGetValue(s.SessionId, out var live) || live.Ephemeral) continue;
+            var state = live.TurnInFlight ? ActivityClassifier.Working
+                : Volatile.Read(ref live.PendingInputRequest) is not null || live.Permissions.Snapshot().Count > 0 ? ActivityClassifier.NeedsInput
+                : ActivityClassifier.Idle;
+            rows.Add(new Shutdown.LedgerTerminal(Shutdown.LedgerKinds.ChatId(Shutdown.LedgerKinds.Copilot, s.SessionId), state,
+                Shutdown.LedgerKinds.Copilot, null)
+            {
+                Kind = Shutdown.LedgerKinds.Copilot,
+                ConversationKey = Shutdown.LedgerKinds.Conversation(Shutdown.LedgerKinds.Copilot, s.AgentSessionId ?? s.SessionId),
+            });
+        }
+        return rows;
     }
 
     private sealed class SessionWrapper(string id)

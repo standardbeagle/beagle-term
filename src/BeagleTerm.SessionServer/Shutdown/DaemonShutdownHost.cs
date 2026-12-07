@@ -13,8 +13,11 @@ internal sealed class DaemonShutdownHost(
     MessageRpcHandler messages,
     EventBus bus,
     Func<IReadOnlyCollection<ServerClient>> clients,
-    Func<string, Task> finalStop) : IShutdownHost
+    Func<string, Task> finalStop,
+    Func<IReadOnlyList<LedgerTerminal>>? otherWork = null) : IShutdownHost
 {
+    public IReadOnlyList<LedgerTerminal> OtherWork() => otherWork?.Invoke() ?? [];
+
     // The plan's notices in the order the planner raised them (pending before proceeding): see OrderedNotifier.
     private readonly OrderedNotifier _notices = new();
 
@@ -37,9 +40,35 @@ internal sealed class DaemonShutdownHost(
             catch (Exception) { agent = null; }
             var line = managed.Model.Args.Count > 0 ? managed.Model.Command + " " + string.Join(' ', managed.Model.Args) : managed.Model.Command;
             rows.Add(new ShutdownTerminal(id, pane, processes.NameOf(id) ?? managed.Model.Name, state, Tilde(cwd),
-                agent, line, managed.RunOnce));
+                agent, line, managed.RunOnce) { Record = LedgerRecord(managed, state, agent, line, now) });
         }
         return rows;
+    }
+
+    /// <summary>
+    /// The ledger's record of a terminal: what it runs, an operation's spawn (for the daemon's own re-run) and which run it
+    /// was, and for a shell with a Claude inside, the command that resumes that Claude's conversation.
+    /// </summary>
+    private LedgerTerminal LedgerRecord(ManagedProcess managed, string state, string? agent, string line, DateTime now)
+    {
+        var record = new LedgerTerminal(managed.Model.Id, state, agent, line, managed.RunOnce)
+        {
+            Relaunch = managed.RelaunchSpec,
+            EndsWithParent = managed.EndsWithParent,
+            Attempt = managed.RelaunchAttempt,
+            PriorOperationIds = managed.PriorOperationIds,
+        };
+        if (agent != "claude" || !managed.HasScreen || ClaudeResumeArgv.IsClaude(managed.Model.Command)) return record;
+        try
+        {
+            var (argv, why) = ShellAgentResume.Find(managed.Model.Pid ?? 0, managed.ProcessTable(), processes.ClaudeProjectsRoot(),
+                pid => LiveCwd(pid), now);
+            return record with { ShellResume = argv, ShellResumeWhy = why };
+        }
+        catch (Exception ex)
+        {
+            return record with { ShellResumeWhy = "lookup-failed: " + ex.GetType().Name };
+        }
     }
 
     /// <summary>Where the terminal's own process is now (a shell that cd'd is where it went), where /proc says.</summary>

@@ -535,6 +535,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 title: Title(request) ?? templated?.TitleFor(pane) ?? (admission.Wrapped ? ActivityClassifier.ProgramName(command) : null), cwd: cwd);
             managed.LaunchCwd = cwd;
             managed.RunOnce = request.GetParam("once") is { ValueKind: JsonValueKind.True };
+            managed.EndsWithParent = endWithParent;
+            // An operation (op start, run_command) is kept as it was asked, for the daemon's own re-run after a replace.
+            if (request.GetStringParam("launch") == "operation") managed.RelaunchSpec = Shutdown.OperationRelaunch.SpecOf(request.Params);
 
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);
@@ -545,6 +548,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             SetInitialTags(managed.Id, tags);
             WireIndexed(managed);
             _operations?.Begin("process", managed.Id, sessionManagerId, command);
+            // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
+            var continued = TakeContinuation(continueOf);
             // Before the read loop starts (it starts after the reply), so the check reads every byte.
             if (Checks?.Start(managed.Id, sessionManagerId, command, args, cwd) is { } check)
                 managed.ObserveOutput(check.Feed);
@@ -580,6 +585,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         template = templated?.Name,
                         // The agent slot it took or the tman queue it runs in; absent when neither.
                         fleet = admission.Wire,
+                        // A pipes chat a replace cut off mid-turn: the words its window sends to continue (ShutdownLedger).
+                        @continue = ContinueFor(continued, usePty),
                     }, cancellationToken);
                     // WriteLineAsync swallows transport errors and marks the client faulted
                     // instead of throwing, so a "successful" write can still have gone nowhere.
@@ -619,12 +626,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 _processOwners.TryRemove(managed.Id, out _);
                 ServerLog.Log($"process.spawn: reply to {client.Id} failed; {managed.Id} left unattached");
                 managed.AttachAndStartReading(null);
-                ArmAutoContinue(managed, autoContinue, continueOf);
+                ArmAutoContinue(managed, autoContinue, continueOf, continued);
                 return;
             }
 
             managed.AttachAndStartReading(client);
-            ArmAutoContinue(managed, autoContinue, continueOf);
+            ArmAutoContinue(managed, autoContinue, continueOf, continued);
 
             // The spawn can outlast the disconnect drain, so this client's cleanup may already
             // have walked the owners and detached its processes — and this one was claimed for a
@@ -1273,6 +1280,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // The archive's oldest chunks were left out: it is larger than one read returns.
             archiveTruncated = transcript.ArchiveTruncated,
             resume,
+            // A pipes chat (/claude) a replace cut off: whether it comes back by itself (ShutdownLedger) — its Resume then
+            // names it (continueOf) and the reply to that spawn says what to send to continue.
+            continuable = Ledger?.Peek(processId)?.Wire(),
         }, cancellationToken);
     }
 
