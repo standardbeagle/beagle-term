@@ -41,10 +41,49 @@ public sealed class RemoteHostGateTests
     [InlineData("post:answer")]
     [InlineData("post:dismiss")]
     [InlineData("surface:dismiss")]
+    [InlineData("process:settle-outcome")]
     public void AnAnswerToARemoteHost_NeedsRespond(string type)
     {
         Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], type, P(new { sessionManagerId = Route, id = "n1" })));
         Assert.Null(DeviceGate.Refuse(Phone, type, P(new { sessionManagerId = Route, id = "n1" })));
+    }
+
+    /// <summary>
+    /// The phone clears its inbox with the desktop window's own writes, so a cleared row is gone in every window and
+    /// after a reload: a post with <c>post:dismiss</c>, an agent's ended turn with <c>process:settle-outcome</c> (which
+    /// the gate refused, so a "Finished its turn" row could not be cleared from a phone at all). Its reply reaches the
+    /// device; a phone with only observe may not clear.
+    /// </summary>
+    [Fact]
+    public void ClearingAnEndedTurn_IsARespondWrite_AndItsReplyReachesTheDevice()
+    {
+        Assert.Null(DeviceGate.Refuse(Phone, "process:settle-outcome", P(new { processId = "p-1" })));
+        Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], "process:settle-outcome", P(new { processId = "p-1" })));
+        Assert.True(WebHost.Gate.AllowedTypes!.Contains("process:settle-outcome"));
+        Assert.True(DeviceGate.MaySend("process:settle-outcome:result"));
+        Assert.True(DeviceGate.MaySend("process:settle-outcome:error"));
+    }
+
+    /// <summary>
+    /// "New terminal here" starts the user's shell, which is as much power as typing into any shell: only the Full
+    /// terminal scope sends it — never observe or respond alone — on this computer and on a remote host alike, and
+    /// its reply reaches the device.
+    /// </summary>
+    [Fact]
+    public void ANewTerminal_IsTheFullTerminalScopesAlone_AndItsReplyReachesTheDevice()
+    {
+        var local = P(new { project = "repo:/w/demo" });
+        var remote = P(new { project = "repo:/w/demo", sessionManagerId = Route });
+        foreach (var payload in new[] { local, remote })
+        {
+            Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], "process:spawnInProject", payload));
+            Assert.Equal("scope", DeviceGate.Refuse(Phone, "process:spawnInProject", payload));
+            Assert.Equal("scope", DeviceGate.Refuse([.. Phone, DeviceGate.Approve], "process:spawnInProject", payload));
+            Assert.Null(DeviceGate.Refuse([.. Phone, DeviceGate.Terminal], "process:spawnInProject", payload));
+        }
+        Assert.True(WebHost.Gate.AllowedTypes!.Contains("process:spawnInProject"));
+        Assert.True(DeviceGate.MaySend("process:spawnInProject:result"));
+        Assert.True(DeviceGate.MaySend("process:spawnInProject:error"));
     }
 
     [Fact]

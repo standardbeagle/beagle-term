@@ -21,9 +21,10 @@ var mode = ParseMode(args);
 
 return mode switch
 {
-    Mode.Daemon => await RunDaemonAsync(),
+    Mode.Daemon => await RunDaemonAsync(args),
     Mode.Local => await RunLocalAsync(args),
     Mode.StopLocal => RunStopLocal(args),
+    Mode.Upgrade => await BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeClient.RunAsync(args),
     Mode.Attach => await RunAttachAsync(),
     Mode.TcpRelay => await RunTcpRelayAsync(args),
     Mode.Run => await RunScriptAsync(args),
@@ -44,6 +45,7 @@ static Mode ParseMode(string[] args)
         "--daemon" => Mode.Daemon,
         "--local" => Mode.Local,
         "--stop-local" => Mode.StopLocal,
+        "--upgrade-daemon" => Mode.Upgrade,
         "--attach" => Mode.Attach,
         BeagleTerm.Utilities.TcpRelayHandshake.Mode => Mode.TcpRelay,
         "--run" => Mode.Run,
@@ -123,7 +125,8 @@ static int RunHelp()
     Console.Error.WriteLine("  --daemon              Run as session daemon (listen on Unix socket)");
     Console.Error.WriteLine("  --local [--port <N>] [--idle-shutdown <secs>]  Run as local TCP server on 127.0.0.1");
     Console.Error.WriteLine("                        --idle-shutdown: exit after <secs> with no clients (orphan guard)");
-    Console.Error.WriteLine("  --stop-local [--all-instances]  Stop the persistent local daemon (tmux kill-server)");
+    Console.Error.WriteLine("  --stop-local [--all-instances] [--live-first]  Stop the persistent local daemon (tmux kill-server); --live-first upgrades it to this build without ending a terminal where it can");
+    Console.Error.WriteLine("  --upgrade-daemon [--local] [--to <cmd...>]  Replace the running daemon with this build (or <cmd>) without ending a terminal");
     Console.Error.WriteLine("                        Graceful (server.shutdown) first, kill only if it does not go.");
     Console.Error.WriteLine("                        --all-instances: also stop daemons in OTHER instances' namespaces");
     Console.Error.WriteLine("                        --only-pids 1,2: stop only daemons recorded with these pids");
@@ -164,9 +167,10 @@ static void ConfigurePowerShellSdk()
     PowerShellHost.StageLogger = m => ServerLog.Log(m, "PowerShellHost");
 }
 
-static async Task<int> RunDaemonAsync()
+static async Task<int> RunDaemonAsync(string[] args)
 {
     ConfigurePowerShellSdk();
+    SessionServer.LaunchArgs = args;
 
     // First line: forces ServerLog file creation so a crash during StartAsync leaves a
     // breadcrumb instead of LOG_MISSING (the live WSL/workspace failure mode).
@@ -192,6 +196,17 @@ static async Task<int> RunDaemonAsync()
     // first terminal puts them on its PATH.
     PtyEnvironment.MakeToolsExecutable(AppContext.BaseDirectory);
 
+    // A live upgrade's successor (docs/design/live-upgrade.md): take the terminals BEFORE binding —
+    // the donor releases the socket only once we hold them.
+    BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch? handover;
+    try { handover = await BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.ReceiveIfAskedAsync(args); }
+    catch (Exception ex)
+    {
+        ServerLog.Log($"live-upgrade: adoption failed before binding: {ex.GetType().Name}: {ex.Message}");
+        Console.Error.WriteLine($"live upgrade failed: {ex.Message}");
+        return 4;
+    }
+
     var server = new SessionServer();
     if (SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     server.EnableIdleMemoryTrim();
@@ -199,6 +214,15 @@ static async Task<int> RunDaemonAsync()
     try
     {
         await server.StartAsync();
+        if (handover is not null) await handover.CompleteAsync(server);
+    }
+    catch (Exception ex) when (handover is not null)
+    {
+        // The socket first: the donor re-binds it on our "fail", and finding it held would read as success.
+        await server.AbandonEndpointAsync();
+        await handover.AbortAsync(ex.GetType().Name);
+        handover.Dispose();
+        return 4;
     }
     catch (SocketInUseException ex)
     {
@@ -279,6 +303,7 @@ static async Task<int> RunDaemonAsync()
     Console.Error.WriteLine("Shutting down...");
 
     await server.DisposeAsync();
+    handover?.Dispose();
 
     sigterm?.Dispose();
     sigint?.Dispose();
@@ -290,6 +315,7 @@ static async Task<int> RunDaemonAsync()
 static async Task<int> RunLocalAsync(string[] args)
 {
     ConfigurePowerShellSdk();
+    SessionServer.LaunchArgs = args;
 
     var port = 0;
     var portIdx = Array.IndexOf(args, "--port");
@@ -323,6 +349,15 @@ static async Task<int> RunLocalAsync(string[] args)
     // RunDaemonAsync and NativeSignals for why both orderings are load-bearing.
     NativeSignals.ClearInheritedSignalIgnores();
 
+    BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch? handover;
+    try { handover = await BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.ReceiveIfAskedAsync(args); }
+    catch (Exception ex)
+    {
+        ServerLog.Log($"live-upgrade: adoption failed before binding: {ex.GetType().Name}: {ex.Message}");
+        Console.Error.WriteLine($"live upgrade failed: {ex.Message}");
+        return 4;
+    }
+
     var server = new SessionServer(port);
     // Production only: a nonzero seed is an isolated test daemon (see SessionServer(int)), which
     // should not hold a runspace nobody asked for.
@@ -331,6 +366,15 @@ static async Task<int> RunLocalAsync(string[] args)
     try
     {
         await server.StartLocalAsync();
+        if (handover is not null) await handover.CompleteAsync(server);
+    }
+    catch (Exception ex) when (handover is not null)
+    {
+        // The socket first: the donor re-binds it on our "fail", and finding it held would read as success.
+        await server.AbandonEndpointAsync();
+        await handover.AbortAsync(ex.GetType().Name);
+        handover.Dispose();
+        return 4;
     }
     catch (SocketInUseException ex)
     {
@@ -429,8 +473,10 @@ static async Task<int> RunLocalAsync(string[] args)
     Console.Error.WriteLine("Shutting down...");
     // Remove the discovery entry so a restarted GUI doesn't try to reconnect to this
     // now-dead port (a stale entry is also guarded by the GUI's connect+health probe).
-    BeagleTerm.Utilities.LocalServerDiscovery.Clear();
+    // Not after a live upgrade: the entry is the successor's now.
+    if (!server.HandedOver) BeagleTerm.Utilities.LocalServerDiscovery.Clear();
     await server.DisposeAsync();
+    handover?.Dispose();
 
     sigterm?.Dispose();
     sigint?.Dispose();
@@ -477,9 +523,34 @@ static int RunStopLocal(string[] args)
     if (graceIndex >= 0 && graceIndex + 1 < args.Length && int.TryParse(args[graceIndex + 1], out var graceSeconds) && graceSeconds >= 0)
         grace = TimeSpan.FromSeconds(graceSeconds);
 
+    // --live-first: each daemon is first asked to hand its terminals to THIS build (a live upgrade,
+    // docs/design/live-upgrade.md) instead of stopping. One that does (Linux) keeps every terminal
+    // running and is not stopped; one that refuses (an older build, a platform without a handover yet)
+    // is stopped as before — gracefully, its cut-off work recorded in the shutdown ledger.
+    var upgraded = new List<string>();
+    if (Array.IndexOf(args, "--live-first") >= 0)
+    {
+        var remaining = new HashSet<int>();
+        foreach (var found in BeagleTerm.Utilities.LocalServerDiscovery.FindAll(allInstances))
+        {
+            if (onlyPids is not null && !onlyPids.Contains(found.Endpoint.Pid)) continue;
+            var (code, line) = BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeClient
+                .UpgradeAtAsync(found.Endpoint.SocketPath, key: null, command: null).GetAwaiter().GetResult();
+            if (code == 0) upgraded.Add($"Local session daemon upgraded live: {found.Namespace} (pid {found.Endpoint.Pid}): {line}");
+            else
+            {
+                Console.Error.WriteLine($"live upgrade of pid {found.Endpoint.Pid} did not happen ({line}); stopping it instead");
+                remaining.Add(found.Endpoint.Pid);
+            }
+        }
+        onlyPids = remaining;
+    }
+
     var stopped = BeagleTerm.Utilities.LocalServerDiscovery.StopAll(
         allInstances, reason: "--stop-local", log: Console.Error.WriteLine, onlyPids: onlyPids,
         immediately: immediately, grace: grace);
+    foreach (var line in upgraded) Console.WriteLine(line);
+    if (stopped.Count == 0 && upgraded.Count > 0) return 0;
 
     if (stopped.Count == 0)
     {
@@ -655,6 +726,7 @@ static void WarmPowerShellInBackground()
 
 enum Mode
 {
+    Upgrade,
     Paths,
     TcpRelay,
     Daemon,

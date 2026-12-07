@@ -416,6 +416,11 @@ public class TerminalCellMemoryTests
         // printed character, an event-args object and a params array per sequence). Bound
         // generously: this is the mechanism's signature, not a tuned figure.
         var t = NewTerminal(200, 50, scrollback: 500);
+        // The stream enters the alternate screen at its start, so each pass enters it again. With an
+        // owner source (as the daemon has) that is the SAME program re-entering, which must not
+        // stack a layer (Terminal.AltScreenStack.cs) — a stacked layer would be a fresh screen
+        // allocated per pass, and a stale one under the program's exit.
+        t.ScreenOwners = new OneProgram();
         var feed = new TerminalByteFeed(t);
         var stream = BeagleTerm.Tests.Perf.PtyScreenMemoryProbe.TuiRedrawStream(256 * 1024);
         var chunks = new List<byte[]>();
@@ -429,6 +434,14 @@ public class TerminalCellMemoryTests
 
         Assert.True(allocated < stream.Length / 16,
             $"allocated {allocated:N0} bytes feeding {stream.Length:N0} bytes of TUI redraw");
+        Assert.Equal(1, t.AltScreenDepth);
+    }
+
+    private sealed class OneProgram : IScreenOwnerSource
+    {
+        private static readonly ScreenOwner Program = new(4242, 1);
+        public ScreenOwner? Current() => Program;
+        public bool IsAlive(ScreenOwner owner) => true;
     }
 
     // ---- the alternate buffer exists only while it is in use -------------------------------------

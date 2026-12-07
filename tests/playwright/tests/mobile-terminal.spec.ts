@@ -104,6 +104,22 @@ test.describe('mobile terminal view', () => {
       await expect(screen).toHaveAttribute('data-rows', String(before.rows));
       await phone.screenshot({ path: testInfo.outputPath('mobile-terminal-menu.png'), fullPage: true });
 
+      // ---- the text size is the phone's own: A+ grows it, the desktop's cols×rows stay, a reload remembers it ----
+      const fitPx = Number(await screen.getAttribute('data-font-px'));
+      const grow = view.getByTestId('watch-zoom-in');
+      expect((await grow.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      await grow.tap();
+      await grow.tap();
+      await expect.poll(async () => Number(await screen.getAttribute('data-font-px'))).toBeGreaterThan(fitPx);
+      await expect(screen).toHaveAttribute('data-cols', String(before.cols));
+      await expect(screen).toHaveAttribute('data-rows', String(before.rows));
+      const zoomed = await screen.getAttribute('data-font-px');
+      expect(await phone.evaluate(() => localStorage.getItem('beagle.mobile.terminalFontPx'))).toBe(String(Number(zoomed)));
+      const sized = (await desktopTerminal(page, token))!;
+      expect({ cols: sized.cols, rows: sized.rows }).toEqual({ cols: before.cols, rows: before.rows });
+      await view.getByTestId('watch-zoom-fit').tap();
+      await expect(screen).toHaveAttribute('data-fit', 'true');
+
       // ---- a quick answer, read from the screen --------------------------------------------------------
       const answers = view.getByTestId('terminal-answer');
       await expect(answers).toHaveCount(3);
@@ -155,4 +171,85 @@ test.describe('mobile terminal view', () => {
       await closeAllSessions();
     }
   });
+
+  test('every terminal is listed on the Terminals tab — an idle plain program too — and opens from there', async ({ page, browser, baseURL }, testInfo) => {
+    const token = randomUUID().slice(0, 8);
+    const dir = mkdtempSync(join(e2eTmpdir(), `beagle-mobile-idle-${token}-`));
+    const script = join(dir, 'idle.js');
+    // A plain program that draws once and waits: no agent, never "working" — the kind the phone used to leave out.
+    writeFileSync(script, `console.log('idle-${token}'); setInterval(() => {}, 1 << 30);\n`);
+
+    await closeAllSessions();
+    await waitForSession(page, '/?auto-session');
+    await runCommand(page, `node '${script}'`);
+    await expect(page.locator(`${ACTIVE} .xterm`).filter({ hasText: `idle-${token}` }).first()).toBeVisible({ timeout: 30_000 });
+
+    const phone = await openPhone(browser, baseURL);
+    try {
+      // Refresh is on the header, a phone-sized target (an installed PWA has no reload button).
+      const refresh = phone.getByTestId('mobile-refresh');
+      expect((await refresh.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      await refresh.tap();
+      await expect(refresh).toBeEnabled({ timeout: 15_000 });
+
+      await phone.getByTestId('mobile-tab-terminals').tap();
+      const card = phone.getByTestId('mobile-terminal-card').filter({ hasText: /node/i }).first();
+      await expect(card, 'the idle program never reached the Terminals tab').toBeVisible({ timeout: 30_000 });
+      await expect(card).toHaveAttribute('data-state', 'ready');
+      expect((await card.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(72);
+      await phone.screenshot({ path: testInfo.outputPath('mobile-terminals.png'), fullPage: true });
+
+      await card.tap();
+      const view = phone.getByTestId('terminal-view');
+      await expect(view.getByTestId('watch-screen')).toContainText(`idle-${token}`, { timeout: 30_000 });
+      await view.getByTestId('terminal-back').tap();
+      await expect(view).toHaveCount(0);
+    } catch (error) {
+      console.log(`[mobile terminals] phone:\n${(await phone.locator('body').innerText().catch(() => '')).slice(-2000)}`);
+      throw error;
+    } finally {
+      await phone.context().close();
+      await closeAllSessions();
+    }
+  });
+
+  test('the phone answers an agent’s menu in one tap from its inbox card, and keeps its settings in a drawer', async ({ page, browser, baseURL }, testInfo) => {
+    const token = randomUUID().slice(0, 8);
+    const launcher = writeLauncher(token);
+    await closeAllSessions();
+    await waitForSession(page, '/?auto-session');
+    await runCommand(page, isWindows ? `& '${launcher}'` : launcher);
+    await expect.poll(async () => (await desktopTerminal(page, token))?.text ?? '', { timeout: 30_000 })
+      .toContain('Do you want to proceed?');
+
+    const phone = await openPhone(browser, baseURL);
+    try {
+      const row = phone.locator('[data-testid="mobile-row"][data-row-key^="term:"]').filter({ hasText: /claude/i }).first();
+      await expect(row).toBeVisible({ timeout: 45_000 });
+      const yes = row.getByTestId('mobile-one-tap-answer').first();
+      await expect(yes, 'the card offered no one-tap answers from its prompt preview').toBeVisible({ timeout: 30_000 });
+      await expect(yes).toHaveText(/1\. Yes/);
+      expect((await yes.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      await phone.screenshot({ path: testInfo.outputPath('mobile-one-tap.png'), fullPage: true });
+      await yes.tap();
+      await expect.poll(async () => (await desktopTerminal(page, token))?.text ?? '', { timeout: 15_000 }).toContain('ANSWER:1');
+
+      // Settings are a drawer, not a page: the ☰ opens it over the list, the ✕ closes it.
+      await phone.getByTestId('mobile-menu').tap();
+      const drawer = phone.getByTestId('mobile-drawer');
+      await expect(drawer).toBeVisible();
+      await expect(drawer.getByTestId('mobile-quick-reply-list')).toContainText('continue');
+      await phone.screenshot({ path: testInfo.outputPath('mobile-drawer.png'), fullPage: true });
+      await drawer.getByTestId('mobile-drawer-close').tap();
+      await expect(drawer).toHaveCount(0);
+      await expect(phone.getByTestId('mobile-dock')).toBeVisible();
+    } catch (error) {
+      console.log(`[mobile one-tap] phone:\n${(await phone.locator('body').innerText().catch(() => '')).slice(-2000)}`);
+      throw error;
+    } finally {
+      await phone.context().close();
+      await closeAllSessions();
+    }
+  });
 });
+

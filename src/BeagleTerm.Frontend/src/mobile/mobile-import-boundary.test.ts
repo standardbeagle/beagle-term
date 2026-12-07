@@ -113,6 +113,20 @@ describe('mobile import boundary', () => {
     expect(hits).toContain('/src/lib/stores/desktop.svelte.ts');
   });
 
+  it('shares no module between the service worker and any page', () => {
+    // The worker is one classic script (vite.config.ts, serviceWorkerChunkPlugin): a module a page also loads is
+    // split into a shared chunk, the worker gets an `import`, and the production build fails. That check only runs
+    // in `vite build`, so this catches it where vitest runs.
+    const worker = closure('/src/mobile/sw.ts');
+    const shared = ['/src/main.ts', '/src/mobile/main.ts', '/src/pair/main.ts'].flatMap((entry) => {
+      const page = closure(entry);
+      return [...worker.keys()]
+        .filter((file) => file !== '/src/mobile/sw.ts' && page.has(file))
+        .map((file) => `${chain(page, file)}  (the worker: ${chain(worker, file)})`);
+    });
+    expect(shared).toEqual([]);
+  });
+
   it('keeps the phone out of the desktop entry', () => {
     const desktop = closure('/src/main.ts');
     const leaks = [...desktop.keys()].filter((file) => file.startsWith('/src/mobile/')).map((file) => chain(desktop, file));

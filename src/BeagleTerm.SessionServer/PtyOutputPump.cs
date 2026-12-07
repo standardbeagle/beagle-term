@@ -92,6 +92,10 @@ internal sealed class PtyOutputPump
     // replay must not overtake the attach reply. Guarded by _lock.
     private bool _paintPending;
 
+    // Screen mode: the newest ring seq whose chunk restored a nested alternate screen and has not
+    // yet been covered by a repaint or a resume paint, or -1. Guarded by _lock.
+    private long _repaintOwedThroughSeq = -1;
+
     /// <summary>
     /// Resumes owed: one per held claim (and per <see cref="ResumeForwardingAsync"/>), each run
     /// after its own claim's reply. Only the resume that brings this to zero paints and releases
@@ -160,6 +164,15 @@ internal sealed class PtyOutputPump
     {
         get => _screen.OscObserver;
         set => _screen.OscObserver = value;
+    }
+
+    /// <summary>
+    /// See <see cref="PtyScreen.ScreenOwners"/>. Screen mode only. Set under the lock: the feed reads it there.
+    /// </summary>
+    public XTerm.IScreenOwnerSource? ScreenOwners
+    {
+        get { lock (_lock) return _screen.ScreenOwners; }
+        set { lock (_lock) _screen.ScreenOwners = value; }
     }
 
     /// <summary>See <see cref="PtyScreen.ResetObserver"/>. Screen mode only.</summary>
@@ -480,6 +493,7 @@ internal sealed class PtyOutputPump
                     {
                         _ring.DropThrough(watermark);
                         CountSentLocked(client, epoch, paintedBytes);
+                        if (_repaintOwedThroughSeq <= watermark) _repaintOwedThroughSeq = -1;
                     }
                 }
             }
@@ -600,7 +614,13 @@ internal sealed class PtyOutputPump
             // is the cost of doing so.
             if (_hasScreen)
             {
+                var restores = _screen.AltScreenRestores;
                 _screen.Feed(bytes);
+                // A nested alternate screen's exit brought the outer one back here, while the
+                // holder's xterm (which cannot stack) drops to its main screen: the holder is owed
+                // a repaint of this screen, sent in place of the chunks through this one.
+                if (_screen.AltScreenRestores != restores)
+                    _repaintOwedThroughSeq = _ring.NewestSeq;
                 ScreenChangedLocked();
             }
         }
@@ -670,6 +690,43 @@ internal sealed class PtyOutputPump
     }
 
     /// <summary>Keeps the screen at the PTY's geometry, or a snapshot is laid out for the wrong width.</summary>
+    /// <summary>
+    /// The screen and scrollback as an attach paints them, for a live upgrade's manifest
+    /// (docs/design/live-upgrade.md §4). A tail the secret redactor is still holding is released into
+    /// the screen first, so the snapshot is everything read so far. Null for a pipe (no screen).
+    /// </summary>
+    /// <remarks>Base64 of the replayable escape sequences; <see cref="SeedScreenFromHandover"/> decodes it.</remarks>
+    internal string? SnapshotForHandover()
+    {
+        if (!_hasScreen) return null;
+        FlushRedactor();
+        lock (_lock) return _screen.TrySerialize();
+    }
+
+    /// <summary>
+    /// The adopter's half: a fresh screen is fed the donor's snapshot before the first live byte, so
+    /// the next attach paints what the donor would have. Only the screen: the ring is live delivery,
+    /// and replaying the snapshot through it would paint it twice.
+    /// </summary>
+    internal void SeedScreenFromHandover(string snapshot)
+    {
+        if (!_hasScreen || string.IsNullOrEmpty(snapshot)) return;
+        // The manifest carries the snapshot as SnapshotForHandover made it: base64 (PtyScreen.TrySerialize).
+        // Feeding the base64 text itself painted a screen of base64 and never the donor's.
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(snapshot); }
+        catch (FormatException)
+        {
+            ServerLog.Log("live-upgrade: a handed-over screen snapshot was not base64; the screen starts empty");
+            return;
+        }
+        lock (_lock)
+        {
+            _screen.Feed(bytes);
+            ScreenChangedLocked();
+        }
+    }
+
     public void ResizeScreen(int cols, int rows, CellPixelSize? cell = null)
     {
         lock (_lock)
@@ -717,8 +774,9 @@ internal sealed class PtyOutputPump
                     if (next.Repaint)
                     {
                         // The screen it painted covers everything through its watermark, and
-                        // DropThrough settles the gap it healed.
+                        // DropThrough settles the gap it healed (and any restored alternate screen).
                         _ring.DropThrough(next.Seq);
+                        if (_repaintOwedThroughSeq <= next.Seq) _repaintOwedThroughSeq = -1;
                     }
                     else if (next.MarkerBytes > 0)
                         _ring.CommitDropMarker(next.MarkerBytes); // the marker does not consume a chunk
@@ -808,6 +866,22 @@ internal sealed class PtyOutputPump
             {
                 return new PendingSend(client, repaint, repaintLength, _ring.NewestSeq, droppedBytes, _claimEpoch, 0,
                     repaintRaw, Repaint: true);
+            }
+
+            // A nested alternate screen came back (Terminal.AltScreenStack.cs): the holder's xterm
+            // went to its main screen instead, and the outer program may never redraw. Same remedy
+            // as a gap — the current screen after a reset — with the chunks it covers dropped
+            // rather than sent, so the exit that would undo it never reaches the holder. One more
+            // trigger on the one repair path, never a second path.
+            if (_repaintOwedThroughSeq >= 0 && _hasScreen)
+            {
+                if (TryRepaintFrameLocked(out var restored, out var restoredLength, out var restoredRaw))
+                {
+                    return new PendingSend(client, restored, restoredLength, _ring.NewestSeq, 0, _claimEpoch, 0,
+                        restoredRaw, Repaint: true);
+                }
+                // No snapshot (logged by the screen): the raw bytes go out as they always did.
+                _repaintOwedThroughSeq = -1;
             }
 
             if (droppedBytes > 0)

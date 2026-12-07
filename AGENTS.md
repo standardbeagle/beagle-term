@@ -642,6 +642,30 @@ records tiles on the cells, and re-emits the raw sequence in a snapshot (`XTerm.
 size → an image moves nothing, as before. Bounds, and what is not restored (scrolled-off,
 reflowed, other cell size), are in `EMULATOR-GAPS.md`.
 
+**Nested alternate screens come back intact.** xterm has one alternate screen, so a full-screen
+program started from another (vim from less, an agent opening `$EDITOR`, a pager inside a TUI)
+returned to the MAIN screen on exit and the outer program's frame was gone until it redrew — and one
+that drew once never did. The daemon's emulator stacks them, a deliberate divergence from xterm
+(`third_party/XTerm.NET/Terminal.AltScreenStack.cs`, `EMULATOR-GAPS.md` "Deliberate divergences"):
+a DIFFERENT, live program entering the alternate screen while in it saves the active one (cells,
+cursor, DECSC, kitty flags, modes, images) and starts a fresh one; the owner's exit brings it back;
+leaving with nothing saved is the single alternate screen exactly as before. "Who" is
+`PtyScreenOwners` (Linux: `tcgetpgrp` on the master, then the youngest live process of that group in
+`/proc`, by pid + start time — less runs vim through `system()`, so the group alone cannot tell them
+apart), asked only at alternate-screen switches. The same program entering again (`tput smcup`
+twice, `initscr` again, a redraw re-asserting the mode) is NOT nesting and gets xterm's one screen:
+a naive stack left it a stale layer between its exit and the shell. No source (ConPTY on Windows,
+macOS) means no stacking at all. A saved layer whose owner exited is dropped; a blank screen is not
+saved; at most 8 layers / 1M cells, oldest dropped with a daemon log line; RIS clears the stack. The window's xterm.js cannot
+stack and drops to its main screen on the inner exit, so the restore is a TRIGGER on the repair
+path below, not a path of its own: `PtyScreen.AltScreenRestores` moving across a feed marks a
+repaint owed (`PtyOutputPump._repaintOwedThroughSeq`), and the holder is sent RIS + the restored
+screen in place of the chunks through it — the exit itself never reaches the window. A detached
+PTY needs nothing: the attach paints the restored screen and settles the debt. Every snapshot now
+paints the normal screen (with scrollback) under the alternate one
+(`IncludeNormalUnderAlternate`), or the window would have an empty main screen to return to when the
+outer program exits — which an attach in the middle of vim already did.
+
 **A terminal that missed bytes is repainted from the daemon's screen, never left to the next redraw.**
 Most TUIs redraw constantly, so a block that lost the start of its stream healed a moment later and
 the loss went unseen; a program that draws ONCE and waits — Antigravity's `agy` sign-in menu, a

@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * A terminal's screen on a phone (DESIGN.md "Mobile UI › Terminal view"): the daemon's rows drawn as DOM, at the
-   * desktop's own cols×rows, scaled to fit the phone's width. Pinch (or the zoom button) to read closer, and pan by
-   * scrolling. Nothing here can change the terminal: there is no emulator, no PTY, and no size of the phone's that
+   * desktop's own cols×rows, fitted to the phone's width. Pinch, or A−/A+, to change the text size (remembered on this
+   * device, `term-zoom.ts`), and pan by scrolling. Nothing here can change the terminal: there is no emulator, no PTY, and no size of the phone's that
    * reaches the daemon.
    *
    * Styles go through the CSSOM (`el.style.cssText`), never a `style="…"` attribute: the web host's CSP
@@ -10,6 +10,17 @@
    */
   import { runStyle, type PreviewDefaults } from '$lib/utils/preview-style';
   import { rowRuns, type ScreenState } from '../screen-model';
+  import {
+    canGrow,
+    canShrink,
+    createPinch,
+    effectiveFontPx,
+    fitFontPx,
+    loadFont,
+    saveFont,
+    stepFont,
+    type TermFontSize
+  } from '../term-zoom';
 
   interface Props {
     screen: ScreenState;
@@ -17,17 +28,17 @@
 
   let { screen }: Props = $props();
 
-  /** A monospace cell is about this wide for its font size. */
-  const CELL_EM = 0.6;
-  const MIN_PX = 4;
-  const MAX_PX = 28;
-
   let width = $state(360);
-  /** 1 = the whole width on screen; pinching multiplies it. */
-  let zoom = $state(1);
+  /** The size this device chose (null: fit the width), remembered across views and reloads. */
+  let chosen = $state<TermFontSize>(loadFont());
 
-  const fitPx = $derived(Math.max(MIN_PX, Math.min(MAX_PX, (width - 12) / (screen.cols * CELL_EM))));
-  const fontPx = $derived(Math.max(MIN_PX, Math.min(MAX_PX * 2, fitPx * zoom)));
+  const fitPx = $derived(fitFontPx(width, screen.cols));
+  const fontPx = $derived(effectiveFontPx(chosen, fitPx));
+
+  function choose(next: TermFontSize): void {
+    chosen = next;
+    saveFont(next);
+  }
 
   const defaults: PreviewDefaults = { fg: 'var(--term-fg, #d4d4d4)', bg: 'var(--term-bg, #1e1e1e)' };
 
@@ -47,42 +58,51 @@
   );
 
   // ---- pinch zoom ----------------------------------------------------------------------------------
-  /** Two-finger pinch scales the screen; a non-passive listener, so the page itself does not zoom. */
+  /**
+   * Two fingers change the font size (`createPinch`); one finger scrolls natively. `touch-action: pan-x pan-y` on
+   * the pan area keeps the browser from zooming the page, which would scale the fixed view without reflowing it.
+   */
   function pinch(node: HTMLElement) {
-    let from: { distance: number; zoom: number } | null = null;
-    const distance = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
-    const start = (e: TouchEvent) => {
-      if (e.touches.length === 2) from = { distance: distance(e.touches), zoom };
-    };
+    const tracker = createPinch({
+      current: () => fontPx,
+      fit: () => fitPx,
+      apply: (size) => (chosen = size),
+      commit: choose
+    });
+    const start = (e: TouchEvent) => tracker.start(e.touches);
     const move = (e: TouchEvent) => {
-      if (!from || e.touches.length !== 2) return;
-      e.preventDefault();
-      zoom = Math.max(1, Math.min(4, from.zoom * (distance(e.touches) / from.distance)));
+      if (tracker.move(e.touches) && e.cancelable) e.preventDefault();
     };
-    const end = (e: TouchEvent) => {
-      if (e.touches.length < 2) from = null;
-    };
+    const end = (e: TouchEvent) => tracker.end(e.touches);
     node.addEventListener('touchstart', start, { passive: true });
     node.addEventListener('touchmove', move, { passive: false });
     node.addEventListener('touchend', end, { passive: true });
+    node.addEventListener('touchcancel', end, { passive: true });
     return {
       destroy() {
         node.removeEventListener('touchstart', start);
         node.removeEventListener('touchmove', move);
         node.removeEventListener('touchend', end);
+        node.removeEventListener('touchcancel', end);
       }
     };
   }
 </script>
 
 <div class="watch" bind:clientWidth={width} data-testid="watch-screen" data-cols={screen.cols} data-rows={screen.rows}
-  use:pinch>
-  <div class="tools">
+  data-font-px={fontPx.toFixed(1)} data-fit={chosen === null || undefined}>
+  <div class="tools" role="toolbar" aria-label="Text size">
     <span class="geom">{screen.cols}×{screen.rows}{#if screen.alt} · full screen{/if}</span>
-    <button type="button" class="zoom" onclick={() => (zoom = zoom > 1 ? 1 : 2)} aria-label={zoom > 1 ? 'Fit to width' : 'Zoom in'}
-      data-testid="watch-zoom">{zoom > 1 ? 'Fit' : 'Zoom'}</button>
+    <div class="sizes">
+      <button type="button" class="zoom" disabled={!canShrink(chosen)} onclick={() => choose(stepFont(chosen, fitPx, -1))}
+        aria-label="Smaller text" data-testid="watch-zoom-out">A−</button>
+      <button type="button" class="zoom fit" disabled={chosen === null} onclick={() => choose(null)}
+        aria-label="Fit to width" data-testid="watch-zoom-fit">Fit</button>
+      <button type="button" class="zoom" disabled={!canGrow(chosen, fitPx)} onclick={() => choose(stepFont(chosen, fitPx, 1))}
+        aria-label="Larger text" data-testid="watch-zoom-in">A+</button>
+    </div>
   </div>
-  <div class="pan">
+  <div class="pan" use:pinch>
     <div class="grid" use:css={gridCss} role="img" aria-label="Terminal screen">
       {#each screen.lines as line, i (i)}
         {@const runs = rowRuns(screen, i)}
@@ -115,9 +135,17 @@
     background: var(--surface-raised);
   }
 
+  .sizes {
+    display: flex;
+    gap: 4px;
+  }
+
   .zoom {
-    min-height: 32px;
-    padding: 0 12px;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 10px;
+    font-weight: 600;
+    touch-action: manipulation;
     border-radius: 8px;
     border: 1px solid var(--border);
     background: transparent;
@@ -125,8 +153,14 @@
     font: inherit;
   }
 
+  .zoom:disabled {
+    opacity: 0.4;
+  }
+
   .pan {
     overflow: auto;
+    /* One finger pans natively; two are the pinch above, never the browser's page zoom. */
+    touch-action: pan-x pan-y;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
     padding: 6px;

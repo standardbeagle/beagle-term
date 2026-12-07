@@ -1,0 +1,130 @@
+/**
+ * The project view's data: every connected host's own `project.summary`, asked through the backend's
+ * `project:summary` (one reply, a part per host) and merged by the window's project key
+ * (utils/project-summary.ts). The daemons decide what a project is doing; this store holds the latest
+ * answer and nothing else.
+ *
+ * Asked while something shows it: the sidebar's mini view and the detail panel each `start()` a viewer
+ * (counted), and the store polls every `PROJECT_SUMMARY_POLL_MS` while the window is visible, at once on
+ * becoming visible. The detail panel asks the hosts its project lives on for that project in detail
+ * (turns, commits) — `detail(view)` — on its own, faster, cadence.
+ *
+ * `projectPanel` is the one flag for the detail panel, like `fleetPanel`, so the mini view, the Projects
+ * lens and the go-to overlay open the same panel.
+ */
+import { flushSync } from 'svelte';
+import { tryRequest } from './rpc';
+import { mergeProjects, parseSummaryHosts } from '$lib/utils/project-summary';
+import type { ProjectSummaryHost, ProjectView } from '$lib/types/project-summary';
+
+export const PROJECT_SUMMARY_POLL_MS = 10_000;
+/** The panel's detail cadence: its timeline is what someone is reading now. */
+export const PROJECT_DETAIL_POLL_MS = 5_000;
+const REQUEST_TIMEOUT_MS = 25_000;
+
+function createProjectSummaryStore() {
+  let hosts = $state<ProjectSummaryHost[]>([]);
+  let projects = $state<ProjectView[]>([]);
+  let error = $state<string | null>(null);
+  let loaded = $state(false);
+  let viewers = 0;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let inFlight: Promise<void> | null = null;
+
+  async function refreshNow() {
+    const outcome = await tryRequest<unknown>('project:summary', {}, { timeoutMs: REQUEST_TIMEOUT_MS });
+    if (!outcome.ok) {
+      // Could not ask is not "no projects": keep the last answer, and say why.
+      error = outcome.error.message;
+      flushSync();
+      return;
+    }
+    apply(parseSummaryHosts(outcome.value));
+  }
+
+  function apply(next: ProjectSummaryHost[]) {
+    hosts = next;
+    projects = mergeProjects(next);
+    error = null;
+    loaded = true;
+    flushSync();
+  }
+
+  function refresh(): Promise<void> {
+    inFlight ??= refreshNow().finally(() => { inFlight = null; });
+    return inFlight;
+  }
+
+  function onVisible() {
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') void refresh();
+  }
+
+  function start(): () => void {
+    if (viewers++ === 0) {
+      void refresh();
+      timer = setInterval(onVisible, PROJECT_SUMMARY_POLL_MS);
+      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
+    }
+    let stopped = false;
+    return () => {
+      if (stopped) return;
+      stopped = true;
+      if (--viewers === 0) {
+        clearInterval(timer);
+        timer = undefined;
+        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
+      }
+    };
+  }
+
+  /**
+   * One project in detail: each host it lives on asked for it by that host's own key, merged. Resolves to
+   * the merged view (null when no host answered for it) and the hosts' errors.
+   */
+  async function detail(view: Pick<ProjectView, 'key' | 'parts'>): Promise<{ view: ProjectView | null; errors: string[] }> {
+    const answers = await Promise.all(view.parts.map((part) =>
+      tryRequest<unknown>('project:summary', { hostKey: part.hostKey, key: part.summary.key }, { timeoutMs: REQUEST_TIMEOUT_MS })));
+    const got: ProjectSummaryHost[] = [];
+    const errors: string[] = [];
+    answers.forEach((a, i) => {
+      if (!a.ok) { errors.push(`${view.parts[i].hostLabel}: ${a.error.message}`); return; }
+      for (const h of parseSummaryHosts(a.value)) {
+        if (h.error) errors.push(`${h.label}: ${h.error}`);
+        got.push(h);
+      }
+    });
+    const merged = mergeProjects(got).find((p) => p.key === view.key) ?? null;
+    return { view: merged, errors };
+  }
+
+  return {
+    get hosts(): ProjectSummaryHost[] { return hosts; },
+    get projects(): ProjectView[] { return projects; },
+    get error(): string | null { return error; },
+    get loaded(): boolean { return loaded; },
+    byKey(key: string): ProjectView | undefined { return projects.find((p) => p.key === key); },
+    start,
+    refresh,
+    apply,
+    detail,
+    /** Test reset. */
+    reset() {
+      hosts = [];
+      projects = [];
+      error = null;
+      loaded = false;
+    }
+  };
+}
+
+export const projectSummaryStore = createProjectSummaryStore();
+
+let panelKey = $state<string | null>(null);
+
+/** Whether the project detail panel is open, and on which project (the window's key). */
+export const projectPanel = {
+  get isOpen() { return panelKey !== null; },
+  get key() { return panelKey; },
+  open(key: string) { panelKey = key; },
+  close() { panelKey = null; }
+};

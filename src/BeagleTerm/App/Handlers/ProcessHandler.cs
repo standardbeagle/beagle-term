@@ -122,6 +122,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:preview", HandleProcessPreviewAsync);
         register("process:resolve-path", HandleResolvePathAsync);
         register("process:settle-outcome", HandleSettleOutcomeAsync);
+        register("process:spawnInProject", HandleSpawnInProjectAsync);
         register("process:look", HandleLookAsync);
         register("process:listActivity", HandleListActivityAsync);
         register("process:press-badge", HandlePressBadgeAsync);
@@ -1010,6 +1011,46 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId });
     }
 
+    /// <summary>
+    /// "New terminal here": <c>process:spawnInProject {project, sessionManagerId?}</c> → <c>process.spawnInProject</c> on
+    /// the host the request is routed to. Only a project KEY is relayed — the daemon decides the folder (its own record
+    /// of the project) and the program (the user's shell), so no client names a path or a command here. The web host
+    /// allows it only for a device with the Full terminal scope (DeviceGate; W3-contract.md §3.6).
+    /// </summary>
+    private async Task HandleSpawnInProjectAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:spawnInProject", ids);
+        var project = payload.TryGetProperty("project", out var pk) && pk.ValueKind == JsonValueKind.String
+            && pk.GetString() is { Length: > 0 and <= MaxProjectKeyChars } key ? key : null;
+        if (project is null)
+        {
+            scope.Error("Missing 'project'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.spawnInProject",
+            new Dictionary<string, object?> { ["project"] = project }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            var data = reply.Refusal?.Data;
+            var reason = data is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty("reason", out var r)
+                && r.ValueKind == JsonValueKind.String && r.GetString() is { Length: > 0 and <= 32 } word ? word : "spawn-failed";
+            scope.Error(reply.Refusal?.Message ?? "The terminal could not be started", reason);
+            return;
+        }
+        string? Str(string name) => result.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = Str("processId"),
+            ["sessionManagerId"] = Str("sessionManagerId"),
+            ["name"] = Str("name"),
+        });
+    }
+
+    private const int MaxProjectKeyChars = 2048;
+
     /// <summary>The most terminals one look names (the daemon holds the real bound, <c>InboxFollow</c>).</summary>
     private const int MaxLookProcesses = 8;
 
@@ -1092,7 +1133,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// <summary>What <c>process:listActivity</c> relays of a daemon row: the fields <c>process:activity</c> also carries.</summary>
     private static readonly string[] ActivityRowFields =
         ["processId", "sessionManagerId", "name", "state", "phase", "startedAt", "lastOutputAt", "evidence", "background",
-         "tags", "readonly", "ended", "badges", "programStatus", "agent", "title", "status"];
+         "tags", "readonly", "ended", "badges", "programStatus", "agent", "title", "status", "outcome", "project"];
 
     /// <summary>Longest badge key relayed; the daemon holds the real rule (<c>ProcessBadges</c>).</summary>
     private const int MaxBadgeKeyChars = 64;

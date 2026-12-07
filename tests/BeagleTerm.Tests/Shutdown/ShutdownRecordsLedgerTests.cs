@@ -1,0 +1,87 @@
+using BeagleTerm.SessionServer.Shutdown;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+using Daemon = BeagleTerm.SessionServer.SessionServer;
+
+namespace BeagleTerm.Tests.Shutdown;
+
+/// <summary>
+/// Every graceful stop records what it cuts off in the shutdown ledger BEFORE it stops — not only an
+/// announced replace. An installer's <c>--stop-local</c> sends a plain <c>server.shutdown</c> and kills
+/// the daemon soon after its answer (a fixed patience), so the record must exist by the time the
+/// reply is written: a tablet's install left no ledger at all, and nothing was restarted after it.
+/// And a daemon that ends any other way (SIGTERM, idle shutdown — its dispose) records it too.
+/// </summary>
+[Trait("Category", "Integration")]
+public sealed class ShutdownRecordsLedgerTests
+{
+    private static void SkipUnlessUnixShell() =>
+        Skip.IfNot(!OperatingSystem.IsWindows() && File.Exists("/bin/bash"), "process.spawn needs a real bash");
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ServerShutdown_RecordsTheLedger_BeforeItAnswers(bool immediately)
+    {
+        SkipUnlessUnixShell();
+        var server = Daemon.CreateIsolatedForTests();
+        var stopRequested = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.EnableRemoteShutdown(reason => stopRequested.TrySetResult(reason));
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var processId = await SpawnBashAsync(client);
+
+            var reply = await client.RequestAsync("server.shutdown",
+                new { reason = "--stop-local", immediately, graceSeconds = 30 });
+            Assert.False(reply.TryGetProperty("error", out var error), $"server.shutdown: {error}");
+            Assert.True(reply.GetProperty("result").GetProperty("stopping").GetBoolean());
+
+            // By the time the caller has its answer — the moment an installer may kill the process.
+            Assert.NotNull(NextDaemonsView(server.IsolatedStateRootForTests!).Peek(processId));
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
+    [SkippableFact]
+    public async Task ADaemonThatEndsWithoutServerShutdown_StillRecordsTheLedger()
+    {
+        SkipUnlessUnixShell();
+        var server = Daemon.CreateIsolatedForTests();
+        server.KeepStateRootOnDisposeForTests = true;
+        var root = server.IsolatedStateRootForTests!;
+        try
+        {
+            string processId;
+            await using (var client = await DaemonWireClient.ConnectAsync(server))
+                processId = await SpawnBashAsync(client);
+
+            await server.DisposeAsync();
+
+            Assert.NotNull(NextDaemonsView(root).Peek(processId));
+        }
+        finally
+        {
+            await server.DisposeAsync();
+            try { Directory.Delete(root, recursive: true); } catch { /* a test's temp dir */ }
+        }
+    }
+
+    /// <summary>The ledger as the NEXT daemon reads it (records cut by another instance than its own).</summary>
+    private static ShutdownLedger NextDaemonsView(string root) =>
+        new(Path.Combine(root, ShutdownLedger.FileName), instanceId: "the-next-daemon");
+
+    private static async Task<string> SpawnBashAsync(DaemonWireClient client)
+    {
+        var sm = await client.RequestAsync("sm.connect", new { connectionKind = "local" });
+        Assert.False(sm.TryGetProperty("error", out var e1), $"sm.connect: {e1}");
+        var smId = sm.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var spawn = await client.RequestAsync("process.spawn",
+            new { sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24 });
+        Assert.False(spawn.TryGetProperty("error", out var e2), $"process.spawn: {e2}");
+        return spawn.GetProperty("result").GetProperty("processId").GetString()!;
+    }
+}

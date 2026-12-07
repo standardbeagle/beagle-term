@@ -224,5 +224,24 @@ a fix that disappears on the next sync and never reaches upstream.
     and `TerminalSerializerGoldenTests.cs` (a mixed screen serialized to the bytes captured before
     the change). Measured by `tests/BeagleTerm.Tests/Perf/PtyScreenMemoryProbe.cs`.
 
+- **Nested alternate screens** (2026-12-07, deliberate divergence from xterm). Entering mode
+  47 / 1047 / 1049 while already in the alternate screen saves the active one as a layer and starts
+  a fresh one; the matching exit brings the layer back instead of the main screen
+  (`Terminal.AltScreenStack.cs`: `TryPushAltScreenLayer` / `TryPopAltScreenLayer`, called from the
+  mode handlers in `InputHandler`), only when a different, live program enters
+  (`Terminal.ScreenOwners` / `IScreenOwnerSource` / `ScreenOwner`, supplied by the host; none set
+  means nothing is ever stacked), and an exit pops only for the layer's owner. A layer is the buffer itself (cells, cursor, scroll region,
+  DECSC), the kitty keyboard flags, the modes the outer program set, the attribute the cursor wrote
+  with and its images (`TerminalImage.Layer` replaces the old bool; `Alternate` is now `Layer != 0`).
+  A blank alternate screen is not saved. Bounded at `MaxSavedAltScreens` (8) and
+  `MaxSavedAltScreenCells` (1,000,000 cells) across the saved layers, oldest dropped and announced
+  (`AltScreenLayerDropped`); RIS and leaving to the main screen drop them all. A restore raises
+  `AltScreenLayerRestored`, which the daemon turns into a repaint of the window.
+  `TerminalSerializeOptions.IncludeNormalUnderAlternate` (off by default, so the golden bytes are
+  unchanged) paints the normal screen and its scrollback before `CSI ? 1049 h`, so a repaint or
+  attach in the alternate screen leaves the receiver a main screen to return to. See
+  EMULATOR-GAPS.md, "Nested alternate screens". Covered by
+  `tests/BeagleTerm.Tests/SessionServer/TerminalAltScreenStackTests.cs`.
+
 For the fork's `EMULATOR-GAPS.md`: none of these opens a gap; the insert fix closes a silent
 rendering defect that was not listed there (add it as fixed when porting).

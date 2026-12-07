@@ -253,18 +253,43 @@ internal static class StagedDeploy
     /// previous install is in place; its daemon was stopped) or <c>broken</c>.
     /// </summary>
     /// <param name="tarWord">This deploy's upload as a shell word, removed either way; null when there is none on the host.</param>
-    internal static string SwapScript(RemoteHostLayout layout, string token, bool useFd, string? tarWord)
+    /// <param name="liveUpgrade">
+    /// The NEW server's <c>--upgrade-daemon</c> command line as shell (<see cref="LiveUpgradeCommand"/>), or
+    /// null for the stop-and-restart swap. With it, a daemon that is running is NOT stopped: the
+    /// directories are swapped under it (Linux keeps every open file of a renamed directory), then the
+    /// new build asks it to hand its terminals over (docs/design/live-upgrade.md) and
+    /// <c>BEAGLE_DEPLOY=UPGRADED</c> follows <c>INSTALLED</c>. A refused or failed upgrade falls back to
+    /// the old behaviour — the daemon is stopped by its pid file, and the caller's start brings up the
+    /// new one (the shutdown ledger restarts what that cuts off). A rolled-back swap leaves the old
+    /// daemon serving instead of stopped.
+    /// </param>
+    internal static string SwapScript(RemoteHostLayout layout, string token, bool useFd, string? tarWord, string? liveUpgrade = null)
     {
         var marker = MarkerFileName(useFd);
         var removeTar = tarWord is null
             ? string.Empty
             : $"rm -f {tarWord} 2>/dev/null || echo \"{WarnMarker}could not remove the upload\"; ";
+        var stop = liveUpgrade is null
+            ? $"{{ {RemoteConnectionBase.KillDaemonByPidFileScript}; }}; "
+            // A daemon that answers is upgraded after the swap; one that does not is stopped as before.
+            : "_LU=; _UPG=; _OLDPID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+              "if [ -n \"$_OLDPID\" ] && [ -S \"$SOCK\" ] && kill -0 \"$_OLDPID\" 2>/dev/null; then _LU=1; " +
+              $"else {{ {RemoteConnectionBase.KillDaemonByPidFileScript}; }}; fi; ";
+        var upgrade = liveUpgrade is null
+            ? string.Empty
+            : "if [ \"$_DS\" = installed ] && [ \"$_LU\" = 1 ]; then " +
+              $"_UP=$(cd ~ && {liveUpgrade} </dev/null 2>/dev/null); " +
+              $"case \"$_UP\" in *'{LiveUpgradeOkMarker}'*) _UPG=1; " +
+              // The donor exits after it replies; its files (in the previous install) go once it has.
+              $"_PID=$_OLDPID; {RemoteConnectionBase.AwaitPidExitScript};; " +
+              $"*) echo \"{WarnMarker}live upgrade did not happen; restarting the server instead: $(printf '%s' \"$_UP\" | tr -d '\\n' | cut -c1-300)\"; " +
+              $"{{ {RemoteConnectionBase.KillDaemonByPidFileScript}; }};; esac; fi; ";
         return
             $"{{ {PathsScript(layout, token)}; _DS=broken; _F=; " +
             $"if [ ! -f \"$_ST/{marker}\" ]; then _F='the staged install is missing'; " +
             "[ -e \"$_D\" ] && _DS=kept; fi; " +
             "if [ -z \"$_F\" ]; then " +
-            $"{{ {RemoteConnectionBase.KillDaemonByPidFileScript}; }}; " +
+            stop +
             "rm -rf \"$_BK\" 2>/dev/null; " +
             "if [ -e \"$_D\" ] && ! mv \"$_D\" \"$_BK\" 2>/dev/null; then " +
             "_F='the current install could not be moved aside'; _DS=kept; " +
@@ -273,6 +298,7 @@ internal static class StagedDeploy
             "if [ -e \"$_BK\" ] && [ ! -e \"$_D\" ] && mv \"$_BK\" \"$_D\" 2>/dev/null; then _DS=kept; fi; " +
             "else _DS=installed; fi; " +
             "fi; " +
+            upgrade +
             "if [ \"$_DS\" = installed ]; then " +
             // The daemon logs into its install directory; its log is the evidence for whatever the
             // redeploy was answering, so it moves across rather than going with the old payload.
@@ -285,8 +311,23 @@ internal static class StagedDeploy
             $"echo \"{FailedMarker}swap $_F\"; echo \"{RollbackMarker}$_DS\"; " +
             $"rm -rf \"$_ST\" 2>/dev/null || echo \"{WarnMarker}could not remove the staging directory\"; " +
             removeTar +
-            "fi; }";
+            "fi; " +
+            (liveUpgrade is null ? string.Empty : $"if [ \"$_UPG\" = 1 ]; then echo '{Marker}UPGRADED'; fi; ") +
+            "}";
     }
+
+    /// <summary>The line the new build's <c>--upgrade-daemon</c> prints when the terminals moved (LiveUpgradeClient.OkMarker).</summary>
+    internal const string LiveUpgradeOkMarker = "BEAGLE_UPGRADE=OK";
+
+    /// <summary>
+    /// The installed (new) server's <c>--upgrade-daemon</c>, as shell for <see cref="SwapScript"/>: the
+    /// flavor's command for the file in <c>$_D</c>, under this instance (<see cref="RemoteHostLayout.WithInstance"/>)
+    /// so it reaches the instance's socket. <paramref name="dotnetWord"/> is the FD flavor's <c>dotnet</c> (a shell word).
+    /// </summary>
+    internal static string LiveUpgradeCommand(RemoteHostLayout layout, bool useFd, string? dotnetWord) =>
+        layout.WithInstance(useFd
+            ? $"{dotnetWord ?? "dotnet"} \"$_D/{ServerDllName}\""
+            : $"\"$_D/{ServerBinaryName}\"") + " --upgrade-daemon";
 
     /// <summary>
     /// True (shell) when <c>$_D</c> holds an install of this flavor that a daemon start can run:
@@ -317,7 +358,10 @@ internal static class StagedDeploy
     {
         public bool Failed => FailedStage is not null;
         public bool Staged => Progress == "STAGED";
-        public bool Installed => Progress == "INSTALLED";
+        public bool Installed => Progress is "INSTALLED" or "UPGRADED";
+
+        /// <summary>The running daemon handed its terminals to the new build instead of being stopped.</summary>
+        public bool Upgraded => Progress == "UPGRADED";
         public bool SpaceOk => Progress == "SPACE_OK";
 
         /// <summary>

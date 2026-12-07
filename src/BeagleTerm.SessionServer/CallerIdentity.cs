@@ -57,6 +57,33 @@ internal static partial class ProcessTokens
     /// <summary>Whether <paramref name="processId"/> was given a token (and so can prove itself to read its mailbox).</summary>
     public static bool IsIssued(string processId) => s_tokenByProcess.ContainsKey(processId);
 
+    /// <summary>The token issued to <paramref name="processId"/>, or null — for a live upgrade's manifest only.</summary>
+    internal static string? TokenOf(string processId) => s_tokenByProcess.TryGetValue(processId, out var t) ? t : null;
+
+    /// <summary>The Program Question token issued to <paramref name="processId"/>, or null — for a live upgrade only.</summary>
+    internal static string? QuestionTokenOf(string processId) => s_questionTokenByProcess.TryGetValue(processId, out var t) ? t : null;
+
+    /// <summary>
+    /// Re-registers tokens another daemon issued (docs/design/live-upgrade.md): the terminal's
+    /// environment already carries them, so a program in it must keep proving who it is. A token in
+    /// the wrong shape is refused, never trusted.
+    /// </summary>
+    internal static void Restore(string processId, string? token, string? questionToken)
+    {
+        if (token is { Length: > 0 and <= MaxTokenChars })
+        {
+            s_tokenByProcess[processId] = token;
+            s_processByToken[token] = processId;
+            TrackLive(token);
+        }
+        if (questionToken is { Length: > 0 and <= MaxTokenChars })
+        {
+            s_questionTokenByProcess[processId] = questionToken;
+            s_processByQuestionToken[questionToken] = processId;
+            TrackLive(questionToken);
+        }
+    }
+
     /// <summary>Forgets a process's token. Called when the process leaves the index.</summary>
     public static void Revoke(string processId)
     {

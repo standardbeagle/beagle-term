@@ -79,6 +79,8 @@ func init() {
 		{name: "plugin", run: cmdPlugin},
 		{name: "agents", run: cmdAgents},
 		{name: "activity", run: cmdActivity},
+		// The agent plugin's turn hooks (turn.go): prompts and their turns for the project view.
+		{name: "turn", hidden: true, run: cmdTurn},
 		{name: "resume", run: cmdResume},
 		{name: "op", run: cmdOp},
 		{name: "check", run: cmdCheck},

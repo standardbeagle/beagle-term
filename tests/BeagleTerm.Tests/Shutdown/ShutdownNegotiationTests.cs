@@ -96,12 +96,21 @@ public sealed class ShutdownNegotiationTests
         }
     }
 
-    private static async Task<T> Drive<T>(Task<T> task, FakeTimeProvider time, int steps = 400)
+    /// <summary>
+    /// Advances fake time one second at a time until the wait under test completes. The delays it awaits
+    /// (<c>Task.Delay(…, TimeProvider)</c>) resume on the thread pool, so a second advanced before the code got back to
+    /// its next delay is a second it never saw. This used to stop after a fixed number of advances and then wait for
+    /// real time: under full-suite load the continuations fell behind, the advances ran out, and the test sat out
+    /// its two-minute hang bound (twice in one day, each time a different test of this class). So it keeps advancing
+    /// as long as it takes, bounded by wall-clock time instead, and gives each continuation a real moment to land.
+    /// </summary>
+    private static async Task<T> Drive<T>(Task<T> task, FakeTimeProvider time)
     {
-        for (var i = 0; i < steps && !task.IsCompleted; i++)
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (!task.IsCompleted && DateTime.UtcNow < deadline)
         {
             time.Advance(TimeSpan.FromSeconds(1));
-            await Task.Yield();
+            await Task.WhenAny(task, Task.Delay(1));
         }
         return await task.WaitAsync(TestTimeouts.Hang);
     }
@@ -120,7 +129,7 @@ public sealed class ShutdownNegotiationTests
             ["server.shutdownStatus"] = statuses,
         });
         var time = new FakeTimeProvider();
-        var outcome = await Drive(ShutdownNegotiation.WaitUntilIdleAsync(d.Send, "newer build", TimeSpan.FromSeconds(1), null, CancellationToken.None, time), time, 1000);
+        var outcome = await Drive(ShutdownNegotiation.WaitUntilIdleAsync(d.Send, "newer build", TimeSpan.FromSeconds(1), null, CancellationToken.None, time), time);
 
         Assert.Equal(ShutdownNegotiation.IdleWaitOutcome.Replace, outcome);
         var announce = d.Calls.Single(c => c.Method == "server.announceShutdown");

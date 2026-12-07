@@ -107,8 +107,11 @@ internal sealed class ManagedSession : IExitedPtyHolder
         _pump = new PtyOutputPump($"Session {id}", hasScreen: true, cols, rows,
             DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks,
             new OutputNotificationFrame("output", "sessionId", id));
+        _pump.ScreenOwners = PtyScreenOwners.For(_connection);
         _connection.ProcessExited += OnProcessExited;
         Secrets.SecretUsage.Process.Track(id, Secrets.SecretUsage.AutoNamesNow(), DateTimeOffset.UtcNow);
+        _cols = cols;
+        _rows = rows;
     }
 
     public void StartReading()
@@ -256,9 +259,64 @@ internal sealed class ManagedSession : IExitedPtyHolder
 
         // Wrapped lines reflow rather than clip, so this preserves text.
         _pump.ResizeScreen(cols, rows, cell);
+        Volatile.Write(ref _cols, cols);
+        Volatile.Write(ref _rows, rows);
     }
 
     private CellPixelSize? _cell;
+
+    // ── Live upgrade (docs/design/live-upgrade.md); the same contract as ManagedProcess's ──────
+
+    private int _frozen;
+    private int _cols;
+    private int _rows;
+
+    internal IPtyConnection Connection => _connection;
+    internal (int Cols, int Rows) Geometry => (Volatile.Read(ref _cols), Volatile.Read(ref _rows));
+    internal int? CollectedExitCode => PendingExitCode;
+
+    internal async Task<bool> FreezeAsync(TimeSpan timeout)
+    {
+        if (!_connection.SupportsCancellableRead || _readTask is null || Volatile.Read(ref _disposed) == 1) return false;
+        Volatile.Write(ref _frozen, 1);
+        _readCts?.Cancel();
+        var task = _readTask;
+        return await Task.WhenAny(task, Task.Delay(timeout)).ConfigureAwait(false) == task;
+    }
+
+    internal async Task ThawAsync()
+    {
+        if (Volatile.Read(ref _frozen) == 0) return;
+        if (_readTask is { } previous)
+        {
+            try { await previous.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+            {
+                ServerLog.Log($"Session {Id}: read loop did not stop for the thaw; leaving it frozen");
+                return;
+            }
+        }
+        Volatile.Write(ref _frozen, 0);
+        if (Volatile.Read(ref _disposed) == 1) return;
+        var old = _readCts;
+        old?.Dispose();
+        StartReading();
+    }
+
+    internal string? SnapshotForHandover() => _pump.SnapshotForHandover();
+
+    internal void SeedScreen(string? snapshot)
+    {
+        if (snapshot is not null) _pump.SeedScreenFromHandover(snapshot);
+    }
+
+    /// <summary>Lets go of a session another daemon now serves, without signalling or closing anything.</summary>
+    internal void ReleaseForHandover()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        _connection.ProcessExited -= OnProcessExited;
+        Secrets.SecretUsage.Process.Forget(Id);
+    }
 
     private async Task ReadOutputAsync(CancellationToken cancellationToken)
     {
@@ -281,8 +339,11 @@ internal sealed class ManagedSession : IExitedPtyHolder
                     // (dotnet/runtime#85560); CancellablePtyRead bounds the await.
                     // Dispose() Kills+disposes _connection, closing the master fd so
                     // the orphaned read unblocks.
-                    bytesRead = await BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(
-                        _connection.ReaderStream, buffer, cancellationToken);
+                    // Read directly when the stream honours the token (see ManagedProcess.ReadOutputAsync).
+                    bytesRead = _connection.SupportsCancellableRead
+                        ? await _connection.ReaderStream.ReadAsync(buffer, cancellationToken)
+                        : await BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(
+                            _connection.ReaderStream, buffer, cancellationToken);
                 }
                 catch (OperationCanceledException) { break; }
                 catch (Exception ex) when (ex is IOException or ObjectDisposedException)
@@ -323,6 +384,9 @@ internal sealed class ManagedSession : IExitedPtyHolder
         // closes before Porta.Pty delivers the exit event — or the event may have fired before
         // this class subscribed. PtyExitTracker waits briefly, takes the connection's own code
         // when the child has gone, and publishes "the read has ended".
+        // Frozen for a live upgrade (see ManagedProcess.FreezeAsync): not the end of the stream.
+        if (Volatile.Read(ref _frozen) == 1) return;
+
         var known = await _exit.OnReadEndedAsync(_connection, ExitWaitPolls,
             waitForEvent: !cancellationToken.IsCancellationRequested);
 

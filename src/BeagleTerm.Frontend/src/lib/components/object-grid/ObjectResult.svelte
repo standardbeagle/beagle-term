@@ -4,6 +4,7 @@
    * stylesheet) or Text (plain aligned columns). It opens in the type's chosen view, else the default
    * (Settings → Object styles); a switch here is remembered for this result.
    */
+  import { untrack } from 'svelte';
   import type { ObjectData } from '$lib/types';
   import ObjectTable from '../ObjectTable.svelte';
   import StyledResult from './StyledResult.svelte';
@@ -14,9 +15,11 @@
     objects: ObjectData[];
     sessionManagerId?: string;
     viewKey?: string;
+    /** Bumped by the block's Grid action: switch to the grid (and remember it for this result). */
+    gridRequest?: number;
   }
 
-  let { objects, sessionManagerId, viewKey }: Props = $props();
+  let { objects, sessionManagerId, viewKey, gridRequest = 0 }: Props = $props();
 
   const columns = $derived(objects[0]?.columns ?? []);
   const switchable = $derived(objects.length > 0 && columns.length > 0);
@@ -29,6 +32,15 @@
     picked = next;
     rememberView(viewKey, next);
   }
+
+  // Only a CHANGE asks for the grid: the value a result mounts with is not a request.
+  let seenGridRequest = untrack(() => gridRequest);
+  $effect(() => {
+    if (gridRequest !== seenGridRequest) {
+      seenGridRequest = gridRequest;
+      untrack(() => { if (view !== 'grid') choose('grid'); });
+    }
+  });
 </script>
 
 {#if switchable}

@@ -25,6 +25,7 @@ public sealed class DrainPolicyTests
         ["process.run"] = RpcWork.NewWork,
         ["session.create"] = RpcWork.NewWork,
         ["pane.split"] = RpcWork.NewWork,
+        ["process.spawnInProject"] = RpcWork.NewWork,
         ["pane.newWindow"] = RpcWork.NewWork,
         ["pane.respawn"] = RpcWork.NewWork,
         ["acp.create"] = RpcWork.NewWork,

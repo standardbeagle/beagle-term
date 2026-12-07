@@ -14,6 +14,9 @@
   import { dismissalAfterEdit, helpMode, helpShows, sameHelp } from '$lib/utils/command-help';
   import type { CommandHelpAtCursor } from '$lib/types/command-help';
   import CommandHelpPopup from './CommandHelpPopup.svelte';
+  import { commandForm } from '$lib/stores/command-form.svelte';
+  import { assistOn, assistParameterHints, assistTips } from '$lib/stores/assist-preferences.svelte';
+  import { parameterHints, withParameter } from './assist/assist-model';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
@@ -230,6 +233,27 @@
     const next = help && name !== helpDismissedFor ? help : null;
     // A reply callback, outside any Svelte event: paint now (flush-sync rule).
     if (!sameHelp(commandHelp, next)) flushSync(() => { commandHelp = next; });
+  }
+
+  // Inline parameter hints: what the command being typed still needs, from the help the popup already asked for.
+  // They sit at the input's right edge, so they share the screen with the help popup above it, but not with an
+  // open completion list (the thing a Tab is about to act on).
+  const hints = $derived(
+    assistOn(assistParameterHints) && inputFocused && desktopStore.inputBuffer.trim() && !(showDropdown && completions.length > 0)
+      ? parameterHints(commandHelp, desktopStore.inputBuffer)
+      : []
+  );
+
+  function addParameter(name: string) {
+    desktopStore.setInput(withParameter(desktopStore.inputBuffer, name));
+    inputElement?.focus();
+  }
+
+  /** Opens the line's command as a form (Ctrl+Shift+F, or the help popup's Form button). */
+  function openForm() {
+    const line = desktopStore.inputBuffer;
+    if (!line.trim()) return;
+    commandForm.open({ line, sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId });
   }
 
   function dismissCommandHelp() {
@@ -592,6 +616,13 @@
         return;
       }
       if (event.defaultPrevented) return;
+    }
+
+    // Ctrl+Shift+F: the command on the line as a form, prefilled with what is typed.
+    if (event.key.toLowerCase() === 'f' && event.ctrlKey && event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      openForm();
+      return;
     }
 
     // F1 asks for the popup again — after an Escape, or before the debounce would.
@@ -984,7 +1015,20 @@
       onclick={() => window.dispatchEvent(new CustomEvent('beagle:open-help'))}>
       <kbd>Alt+↑</kbd><span class="focus-hint-label">history</span>
       <kbd>F1</kbd><span class="focus-hint-label">help</span>
+      {#if assistOn(assistTips)}<kbd>Ctrl+Shift+F</kbd><span class="focus-hint-label">form</span>{/if}
     </button>
+  {/if}
+
+  {#if hints.length > 0}
+    <!-- Parameter hints: the ones still needed first. A click adds it to the line. -->
+    <div class="focus-hint param-hints" data-testid="parameter-hints">
+      {#each hints as h (h.name)}
+        <button type="button" class="param-hint" class:needed={h.mandatory} onmousedown={(e) => e.preventDefault()}
+          onclick={() => addParameter(h.name)} title={h.mandatory ? `Needed: -${h.name} <${h.type}>` : `-${h.name} <${h.type}>`}>
+          -{h.name}{#if !h.isSwitch}<span class="param-type"> {h.type}</span>{/if}
+        </button>
+      {/each}
+    </div>
   {/if}
 
   {#if helpVisible && commandHelp}
@@ -994,6 +1038,7 @@
       placement={helpPlacement}
       maxHeight={helpMaxHeight}
       onDismiss={dismissCommandHelp}
+      onForm={openForm}
     />
   {/if}
 
@@ -1455,4 +1500,9 @@
     background-color: var(--border-color);
     margin: 2px 0;
   }
+  .param-hints { display: flex; gap: 4px; pointer-events: auto; }
+  .param-hint { background: none; border: 1px solid var(--border-color, #444); border-radius: 3px; color: inherit; opacity: 0.75;
+    font-family: var(--font-mono, monospace); font-size: 11px; padding: 0 5px; cursor: pointer; }
+  .param-hint.needed { border-color: var(--ansi-yellow, #dd8); opacity: 1; }
+  .param-type { opacity: 0.55; }
 </style>

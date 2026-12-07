@@ -70,9 +70,12 @@
   import { subscribeIframeRouting } from '$lib/stores/iframe-routing';
   import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
   import SettingsOverlay from '$lib/components/SettingsOverlay.svelte';
+  import CommandFormOverlay from '$lib/components/forms/CommandFormOverlay.svelte';
   import InterviewPopup from '$lib/components/surfaces/interview/InterviewPopup.svelte';
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
+  import ProjectPanel from '$lib/components/project/ProjectPanel.svelte';
+  import { projectPanel } from '$lib/stores/project-summary.svelte';
   import type { FleetAgent } from '$lib/types/fleet';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
   import ClipboardPrompt from '$lib/components/ClipboardPrompt.svelte';
@@ -81,6 +84,9 @@
   // Contributes the terminal's settings so they are listed before the first (lazy) terminal opens.
   import '$lib/stores/terminal-preferences.svelte';
   import '$lib/stores/object-preferences.svelte';
+  import '$lib/stores/assist-preferences.svelte';
+  import AssistTour from '$lib/components/assist/AssistTour.svelte';
+  import { registerAssistSearch } from '$lib/components/assist/assist-search';
   import { defaultOpenTarget } from '$lib/stores/browser-preferences.svelte';
   import { preferences } from '$lib/stores/preferences.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
@@ -221,6 +227,17 @@
     desktopStore.foregroundProcess(pane.desktopId, pane.processId);
     centerFocus.request(pane.desktopId);
     fleetPanel.close();
+    return true;
+  }
+
+  /** The project panel's terminal and prompt rows: the terminal, wherever this window shows it. */
+  function focusProjectTerminal(processId: string): boolean {
+    const pane = desktopStore.locateDaemonProcessPane(processId);
+    if (!pane) return false;
+    desktopStore.setActiveDesktop(pane.desktopId);
+    desktopStore.foregroundProcess(pane.desktopId, pane.processId);
+    centerFocus.request(pane.desktopId);
+    projectPanel.close();
     return true;
   }
 
@@ -633,6 +650,7 @@
   });
 
   onMount(() => {
+    registerAssistSearch();
     // A dialog that closes with nowhere to give focus back to hands it to the work (§3.6).
     setFocusTrapFallback(() => centerFocus.request(desktopStore.activeDesktopId));
     // The focus owner's window listeners: what had focus on each desktop, and keys typed while a
@@ -1265,11 +1283,19 @@
   {/if}
   <!-- An interview's questions, over the window (opened from its pane's button, its dock card or the Inbox). -->
   <InterviewPopup />
+  <!-- A command as a form (Ctrl+Shift+F, a block's Form action, the help popup, an agent's command surface). -->
+  <CommandFormOverlay />
+  <!-- The first-run tour (Settings → Help & assist). -->
+  <AssistTour />
   {#if settingsDialog.isOpen}
     <SettingsOverlay onClose={() => settingsDialog.close()} />
   {/if}
   {#if fleetPanel.isOpen}
     <FleetPanel onClose={() => fleetPanel.close()} onFocusAgent={focusFleetAgent} />
+  {/if}
+  {#if projectPanel.key}
+    <ProjectPanel projectKey={projectPanel.key} onClose={() => projectPanel.close()}
+      onFocusTerminal={(processId) => focusProjectTerminal(processId)} />
   {/if}
   {#if reportDialog.open}
     <ReportProblem onClose={() => reportDialog.hide()} />

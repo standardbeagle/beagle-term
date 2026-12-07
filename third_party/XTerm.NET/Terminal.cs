@@ -13,7 +13,7 @@ namespace XTerm;
 /// Main terminal class - the core of xterm.js functionality.
 /// Manages buffer, parser, input handler, and terminal state.
 /// </summary>
-public class Terminal
+public partial class Terminal
 {
     private readonly EscapeSequenceParser _parser;
     private readonly InputHandler _inputHandler;
@@ -71,7 +71,9 @@ public class Terminal
     public int CursorShape { get; internal set; }
 
     private readonly KittyKeyboardState _kittyKeyboardNormal = new();
-    private readonly KittyKeyboardState _kittyKeyboardAlt = new();
+    // Not readonly: a nested alternate screen keeps the outer screen's flags with its saved layer
+    // and starts a fresh stack of its own (see PushAltScreenLayer).
+    private KittyKeyboardState _kittyKeyboardAlt = new();
 
     /// <summary>
     /// The kitty keyboard protocol flags of the ACTIVE screen. The specification keeps one stack per
@@ -380,6 +382,7 @@ public class Terminal
         // frame the program never drew and is about to overwrite.
         _normalBuffer?.Resize(cols, rows, reflow: true);
         _altBuffer?.Resize(cols, rows, reflow: false);
+        ResizeSavedAltScreens(cols, rows);
 
         // A column change reflows the normal buffer, splitting and joining the rows an image's
         // tiles sit on; the picture that would describe is not one anyone drew. Drop them.
@@ -401,6 +404,8 @@ public class Terminal
             _usingAltBuffer = false;
             _inputHandler.SetBuffer(_buffer);
         }
+        // RIS ends every alternate screen, the saved ones included.
+        ClearSavedAltScreens();
         ReleaseAltBuffer();
 
         // Reset parser
@@ -658,6 +663,8 @@ public class Terminal
         _usingAltBuffer = true;
         _inputHandler.SetBuffer(_buffer);
         Images.OnBufferChanged();
+        _altImageLayer = NewImageLayer();
+        OnEnteredAltScreen();
         BufferChanged?.Invoke(this, new TerminalEvents.BufferChangedEventArgs(BufferType.Alternate));
     }
 
@@ -672,6 +679,9 @@ public class Terminal
         _buffer = _normalBuffer!;
         _usingAltBuffer = false;
         _inputHandler.SetBuffer(_buffer);
+        // The mode handlers pop a saved alternate screen before coming here; anything still saved
+        // has no screen to return to.
+        ClearSavedAltScreens();
         Images.OnBufferChanged();
         BufferChanged?.Invoke(this, new TerminalEvents.BufferChangedEventArgs(BufferType.Normal));
     }
@@ -696,9 +706,6 @@ public class Terminal
     /// <summary>True while an alternate buffer exists (it is created lazily and released). For tests.</summary>
     internal bool HasAltBuffer => _altBuffer is not null;
 
-    /// <summary>The two screens, for the image registry's sweep of tiles on both.</summary>
-    internal Buffer.TerminalBuffer? NormalBufferForImages => _normalBuffer;
-    internal Buffer.TerminalBuffer? AltBufferForImages => _altBuffer;
 
     /// <summary>
     /// Handles C0 control characters.

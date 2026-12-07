@@ -13,7 +13,7 @@
  * a terminal another window holds only when the user says "type anyway" (the holder named, so the desktop's window
  * still holds it and shows every key). Nothing here decides any of that; it shows what the server said.
  */
-import { flushSync } from 'svelte';
+import { flushSync, untrack } from 'svelte';
 import type { RpcError } from '$lib/stores/rpc';
 import type { MobileTransport } from './transport';
 import { applyWatchEvent, keysToBase64, quickAnswers, refusalText, type QuickAnswer, type ScreenState } from './screen-model';
@@ -237,7 +237,11 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
 
     /** The terminal's agent as the inbox now knows it (a shell that started claude becomes an agent's). */
     setAgent(agent: string | null): void {
-      target = { ...target, agent };
+      // Called from the view's $effect: read untracked and write only on a change, or the effect re-runs itself
+      // forever (effect_update_depth_exceeded, which also aborted the mount before the watch was made).
+      const current = untrack(() => target);
+      if (current.agent === agent) return;
+      target = { ...current, agent };
     },
 
     answer(a: QuickAnswer): Promise<void> {

@@ -160,6 +160,13 @@ internal sealed class CommandTerminal : IPtyConnection
         return ioctl(_master, TIOCSWINSZ, ref size) == 0;
     }
 
+    /// <summary>The foreground process group of the terminal (<c>tcgetpgrp</c> on the master), or -1.</summary>
+    internal int ForegroundGroup()
+    {
+        if (Volatile.Read(ref _state) == 2) return -1;
+        return tcgetpgrp(_master);
+    }
+
     public void Kill()
     {
         if (_pid is var pid and > 0) Signal(pid, SIGKILL);
@@ -195,6 +202,7 @@ internal sealed class CommandTerminal : IPtyConnection
     [DllImport("libc", SetLastError = true)] private static extern int ptsname_r(int fd, byte[] buf, nuint len);
     [DllImport("libc", SetLastError = true)] private static extern int open([MarshalAs(UnmanagedType.LPStr)] string path, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int close(int fd);
+    [DllImport("libc", SetLastError = true)] private static extern int tcgetpgrp(int fd);
     [DllImport("libc", SetLastError = true)] private static extern int fcntl(int fd, int cmd, int arg);
     [DllImport("libc", SetLastError = true)] private static extern int ioctl(int fd, ulong request, ref WinSize size);
 }
