@@ -41,7 +41,10 @@ param(
     # again). The install never starts one itself. Default: web-restart.json in the install directory, which the window
     # reads once its local session server is up (WebHostRestart). push-windows-apply.ps1 names its own file and starts
     # them itself, in the user's session, after the window it relaunched has its daemon.
-    [string]$WebLaunchesFile
+    [string]$WebLaunchesFile,
+    # Stop the running session daemons before the swap, as installs did before live upgrade, instead of
+    # swapping first and having the NEW build take their terminals over (docs/design/live-upgrade.md §10.5).
+    [switch]$NoLiveUpgrade
 )
 
 $ErrorActionPreference = 'Stop'
@@ -390,6 +393,13 @@ catch {
 # -CloseGui; without it the install refuses — before the add-on is touched), the daemons, then whatever
 # else runs from here. Called right before the swap, and again whenever the swap is refused, because a GUI
 # can be started at any moment — and a GUI started now also starts a daemon of its own from this directory.
+#
+# While $script:keepDaemons holds (the default; -NoLiveUpgrade clears it), the session daemons are LEFT running:
+# the swap is tried with them up, and after it the new build's --stop-local --live-first asks each to hand its
+# terminals to the new build (Complete-LiveUpgrade). A swap the running daemons refuse clears it, and the next stop
+# ends them as before.
+$script:keepDaemons = -not $NoLiveUpgrade
+$script:keptDaemons = @()
 function Stop-AppDirProcesses {
     $gui = Get-AppDirGui
     if ($gui -and -not $CloseGui) {
@@ -410,6 +420,14 @@ function Stop-AppDirProcesses {
     }
 
     $procs = @(Get-AppDirProcesses | Where-Object { (Get-AppDirRole $_) -ne 'gui' })
+    if ($script:keepDaemons) {
+        $script:keptDaemons = @($procs | Where-Object { (Get-AppDirRole $_) -eq 'daemon' })
+        $procs = @($procs | Where-Object { (Get-AppDirRole $_) -ne 'daemon' })
+        if ($script:keptDaemons) {
+            Write-Host "Leaving $($script:keptDaemons.Count) session daemon(s) running for a live upgrade: $(Format-ProcessList $script:keptDaemons)" -ForegroundColor Cyan
+        }
+    }
+    else { $script:keptDaemons = @() }
     if (-not $procs) { return }
     Write-Host "Stopping $($procs.Count) process(es) running from ${appDir}: $(Format-ProcessList $procs). Work running in their sessions ends; saved layouts and transcripts are kept." -ForegroundColor Yellow
     # Graceful first: --stop-local asks each daemon to shut itself down over its own socket
@@ -435,6 +453,32 @@ function Stop-AppDirProcesses {
     Start-Sleep -Seconds 2
 }
 
+# After a swap made with the daemons running: they now run from $oldDir. The NEW build asks each to hand its
+# terminals over (--live-first; the successor is the new build, started from the new $appDir, never from $oldDir);
+# one that cannot (it predates live upgrade, or its terminals are not in the PTY host) is stopped gracefully by the
+# same command, its cut-off work recorded in the shutdown ledger. Whatever still runs from $oldDir then is killed,
+# as before, so the retired copy can be deleted.
+function Complete-LiveUpgrade {
+    $kept = @($script:keptDaemons)
+    if (-not $kept) { return }
+    $script:keptDaemons = @()
+    $newDll = Join-Path $appDir 'BeagleTerm.SessionServer.dll'
+    $pidList = @($kept | ForEach-Object { $_.ProcessId })
+    if (Test-Path -LiteralPath $newDll) {
+        Write-Host "Handing the running sessions to the new version: $(Format-ProcessList $kept)" -ForegroundColor Cyan
+        & dotnet $newDll --stop-local --all-instances --live-first --only-pids ($pidList -join ',') 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
+    }
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline -and @(Get-ProcessesUnderDir $oldDir | Where-Object { $pidList -contains $_.ProcessId })) { Start-Sleep -Milliseconds 500 }
+    foreach ($d in $kept) {
+        $live = Get-CimInstance Win32_Process -Filter "ProcessId=$($d.ProcessId)" -ErrorAction SilentlyContinue
+        if ($live -and $live.CreationDate -eq $d.CreationDate -and (Test-UnderDir $live $oldDir)) {
+            Write-Host "  killing $($d.Name) (pid $($d.ProcessId)): it neither handed over nor stopped" -ForegroundColor Gray
+            Stop-Process -Id $d.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 # From the first stop on, every way out of this script records the web host add-on for a restart (Save-WebRestartRecord
 # runs once): in the new version after a swap, in the old one after a refusal or a rollback.
 try {
@@ -453,6 +497,7 @@ Remove-Quietly $oldDir
 # Before anything is moved: an earlier in-place replacement killed part-way is restored first, and a finished one's
 # leftover rollback directory removed (at most one exists, and only while an install runs).
 try { Repair-RollbackDirectories } catch { Stop-Install "Install stopped before replacing anything: $($_.Exception.Message)" }
+$activateError = $null
 $retired = -not (Test-Path -LiteralPath $appDir)
 $guiCloses = 0
 $plainRetries = 0
@@ -471,6 +516,14 @@ while (-not $retired) {
     try { [System.IO.Directory]::Move($appDir, $oldDir); $retired = $true; break }
     catch { $moveError = $_.Exception }
     $running = Get-AppDirProcesses
+    if ($script:keepDaemons -and @($running | Where-Object { (Get-AppDirRole $_) -eq 'daemon' })) {
+        # The running daemons are what holds it (one whose working directory is inside, from an older GUI that
+        # started it there): stop them as installs always did, and try again. Not counted as a retry.
+        Write-Host "The directory cannot be moved with the session daemons running ($(Format-Exception $moveError)); stopping them instead of upgrading them live" -ForegroundColor Yellow
+        $script:keepDaemons = $false
+        Stop-AppDirProcesses
+        continue
+    }
     if (++$plainRetries -ge 5) { break }
     elseif ($running) { Stop-AppDirProcesses }
     else { Start-Sleep -Seconds 2 }
@@ -485,6 +538,7 @@ if ($retired) {
         if (Test-Path -LiteralPath $oldDir) { [System.IO.Directory]::Move($oldDir, $appDir) }
         Write-Error "Activation failed ($activateError). Rolled back to the previous version."
     }
+    if (-not $activateError) { Complete-LiveUpgrade }
     # The swap landed; the previous version has served its purpose. Failing to delete it is harmless
     # (the next run clears it), so it is not an error.
     Remove-Quietly $oldDir

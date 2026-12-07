@@ -56,7 +56,13 @@ internal static class PtyTermination
         try { pid = connection.Pid; }
         catch (Exception) { pid = 0; }
         var signalled = false;
-        if (pid > 0)
+        if (connection is PtyHost.HostPtyConnection inHost)
+        {
+            // Not this daemon's child: the PTY host, its parent, ends it hard.
+            try { signalled = inHost.KillAsync(entireProcessTree: true, grace: TimeSpan.Zero).Wait(ToMs(hardWait)); }
+            catch (Exception ex) { ServerLog.Log($"pty terminate: the PTY host's hard kill of {pid} failed: {ex.GetType().Name}"); }
+        }
+        else if (pid > 0)
         {
             try { signalled = (hardKill ?? HardKillOwnChild)(pid); }
             catch (Exception ex) { ServerLog.Log($"pty terminate: hard kill of {pid} failed: {ex.GetType().Name}: {ex.Message}"); }

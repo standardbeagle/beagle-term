@@ -1,5 +1,3 @@
-using System.Runtime.Versioning;
-
 namespace BeagleTerm.SessionServer.LiveUpgrade;
 
 /// <summary>
@@ -9,16 +7,16 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// </summary>
 internal sealed class LiveUpgradeLaunch : IDisposable
 {
-    private readonly object _adopter;
-    private readonly object _package;
+    private readonly LiveUpgradeAdopter _adopter;
+    private readonly AdoptionPackage _package;
 
-    private LiveUpgradeLaunch(object adopter, object package)
+    private LiveUpgradeLaunch(LiveUpgradeAdopter adopter, AdoptionPackage package)
     {
         _adopter = adopter;
         _package = package;
     }
 
-    /// <summary>The socket path after <c>--adopt</c>, or null.</summary>
+    /// <summary>The value after <c>--adopt</c> (a socket path, or <c>pipe:&lt;name&gt;</c>), or null.</summary>
     internal static string? SocketArg(IReadOnlyList<string> args)
     {
         for (var i = 0; i < args.Count - 1; i++)
@@ -26,17 +24,13 @@ internal sealed class LiveUpgradeLaunch : IDisposable
         return null;
     }
 
+    /// <summary>True when this daemon was started to adopt (it must not sweep the PTY host's sessions: they are being handed to it).</summary>
+    internal static bool IsAdopting(IReadOnlyList<string> args) => SocketArg(args) is not null;
+
     /// <summary>Takes the handover when <c>--adopt</c> was given; null when it was not. Throws when it failed (the donor carries on).</summary>
     internal static async Task<LiveUpgradeLaunch?> ReceiveIfAskedAsync(IReadOnlyList<string> args)
     {
         if (SocketArg(args) is not { } socket) return null;
-        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("a live upgrade is Linux-only in this build");
-        return await ReceiveLinuxAsync(socket).ConfigureAwait(false);
-    }
-
-    [SupportedOSPlatform("linux")]
-    private static async Task<LiveUpgradeLaunch> ReceiveLinuxAsync(string socket)
-    {
         ServerLog.Log($"live-upgrade: adopting from {socket}");
         var (adopter, package) = await LiveUpgradeAdopter.ReceiveAsync(socket, CancellationToken.None).ConfigureAwait(false);
         ServerLog.Log($"live-upgrade: received {package.Manifest.Processes.Count} terminal(s), {package.Manifest.Sessions.Count} session(s) from pid {package.Manifest.DonorPid}");
@@ -46,12 +40,9 @@ internal sealed class LiveUpgradeLaunch : IDisposable
     /// <summary>The daemon is bound: adopt everything and tell the donor it may go.</summary>
     internal async Task CompleteAsync(SessionServer server)
     {
-        if (!OperatingSystem.IsLinux()) return;
-        var adopter = (LiveUpgradeAdopter)_adopter;
-        var package = (AdoptionPackage)_package;
-        server.AdoptHandover(package);
+        server.AdoptHandover(_package);
         using var cts = new CancellationTokenSource(LiveUpgradeAdopter.StepTimeout);
-        try { await adopter.ServingAsync(SessionServer.InstanceId, cts.Token).ConfigureAwait(false); }
+        try { await _adopter.ServingAsync(SessionServer.InstanceId, cts.Token).ConfigureAwait(false); }
         catch (Exception ex)
         {
             // We serve every terminal now; a donor that missed this times out and exits WITHOUT reclaiming
@@ -64,15 +55,13 @@ internal sealed class LiveUpgradeLaunch : IDisposable
     /// <summary>The daemon could not start: the donor reclaims its endpoint and keeps every terminal.</summary>
     internal async Task AbortAsync(string reason)
     {
-        if (!OperatingSystem.IsLinux()) return;
         ServerLog.Log($"live-upgrade: aborting adoption: {reason}");
-        try { await ((LiveUpgradeAdopter)_adopter).FailAsync(reason).ConfigureAwait(false); } catch { }
+        try { await _adopter.FailAsync(reason).ConfigureAwait(false); } catch { }
     }
 
     public void Dispose()
     {
-        if (!OperatingSystem.IsLinux()) return;
-        ((AdoptionPackage)_package).Dispose();
-        ((LiveUpgradeAdopter)_adopter).Dispose();
+        _package.Dispose();
+        _adopter.Dispose();
     }
 }

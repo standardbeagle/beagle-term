@@ -89,6 +89,14 @@ holds a write end; this is the first thing phase 3 must prove on the tablet, and
 hold, Windows alone falls back to (b) with the local daemon's ConPTYs owned by a small host. Exit
 codes are not a problem on Windows: any process with a handle can read one.
 
+**Revised for Windows: (b) after all** (§10). Handle duplication into the `HPCON` struct depends on
+the private layout of one bundled `conpty.dll`, and every Windows terminal's survival would hang on
+that layout. The PTY host trades it for a process boundary we own and a protocol we version, and
+the objections above shrink on Windows specifically: the host is ~1 kLoC with one dependency, so
+"its own upgrade" is rare; the screen, ring and flow control stay in the daemon (the host only keeps
+a byte ring to resume from); and the extra hop is one local pipe write per chunk. Linux keeps (a);
+the host also runs there (`BEAGLE_PTY_HOST=on`), which is how the gate exercises it.
+
 ## 4. What moves, and what does not
 
 The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` with a screen) and
@@ -299,4 +307,134 @@ adopter resolves to the same process.
 | `server.upgrading` handled by the GUI as a fast reconnect (today: the bridge's ordinary reconnect) | later |
 | macOS (kqueue exit watch, `SOCK_STREAM` framing) | later |
 | `--stop-local --live-first`; every graceful `server.shutdown` records the ledger | phase 1 |
-| Windows `DuplicateHandle` handover, installer wiring | phase 3 (follow-up PR) |
+| Windows: PTY host (§10), versioned host protocol, host-mode handover over a named pipe (manifest format 2), `server.upgrade` enabled off Linux | phase 3 (stacked PR) |
+| Installer swaps first, then runs the NEW build's `--stop-local --live-first` (§10.5) | phase 3 |
+| PowerShell runspaces surviving an upgrade (§10.6) | designed, not built |
+| Adopting a crashed daemon's host sessions (today a fresh daemon ends them) | later |
+| Windows `DuplicateHandle` handover | dropped (§3, revised) |
+
+## 10. Windows: the PTY host
+
+### 10.1 Shape
+
+`BeagleTerm.PtyHost` is a separate, small executable (one dependency: Porta.Pty). It owns every
+pseudoconsole and every child process of the daemon that uses it; the daemon talks to it over one
+named pipe (`PipeOptions.CurrentUserOnly`), named per user, per instance and per protocol major:
+`beagle-ptyhost-<user>-<instance>-v<N>`. The daemon's `HostPtyConnection` implements the same
+`IPtyConnection` everything downstream already speaks, so `ManagedProcess`, `ManagedSession`, the
+screen emulator, the ring and flow control are unchanged; `PortaPtySpawn.SpawnAsync` is the one
+place that decides (`PtyHostRouting`).
+
+- **On by default** for the real daemon on Windows; off elsewhere (descriptor passing does the job)
+  unless `BEAGLE_PTY_HOST=on`; `BEAGLE_PTY_HOST=off` turns it off. An isolated test daemon never
+  routes on its own.
+- **Never runs from the install directory.** The daemon copies `ptyhost/` to
+  `<data dir>/ptyhost/<content hash>/` and starts it from there, so an installer renaming the app
+  directory never touches a running host, and a host binary that did not change between builds is
+  reused (same hash, same running host).
+- **Single instance** per pipe, by a lock file beside the copies. It exits after an idle timeout
+  with no sessions and no clients, and logs to a file only.
+- **Fallback is always "spawn directly".** A host that cannot be started or reached, or refuses a
+  spawn, gives a direct Porta spawn, exactly what the daemon did before. A terminal spawned directly
+  cannot survive an upgrade and goes to the ledger when the daemon stops, as before.
+
+### 10.2 Protocol, and how it is versioned
+
+Frames are `u32 length | u8 kind | payload`: kind 1 is a JSON control message, kind 2 output
+(`u32 session | u64 absolute offset | bytes`), kind 3 input. Control ops: `hello`/`welcome`,
+`spawn`, `attach {session, from}`, `detach`, `resize`, `kill {tree, graceMs}`, `close`, `list`;
+unsolicited `exited`, `taken`, `gap`. Each session keeps a 1 MB output ring with absolute offsets,
+so a client attaches FROM an offset and the host replays from there (or says how much it no longer
+has). A client disconnect only detaches; only `close` or `kill` ends a session. One client holds a
+session at a time: a new `attach` sends `taken` to the previous holder.
+
+- **An older host keeps serving a newer daemon.** The daemon accepts any host protocol in
+  `[MinVersion, Version]` and reads the host's optional features from `welcome` (`list`,
+  `kill-tree`, `detach`), degrading when one is missing. Unknown JSON fields are ignored both ways.
+  Adding an op or a field is a feature, not a version.
+- **A host that must change incompatibly is a new major**, which is a new pipe name: the new daemon
+  starts a fresh host beside the old one; the old host keeps the terminals it has until they end.
+  Those cannot move to the new daemon, so that upgrade — the rare one — takes the ledger path.
+  A host advertising a protocol the daemon cannot speak is refused once and not retried; terminals
+  are then spawned directly.
+- Test-only host arguments (`--advertise-protocol`, `--advertise-features`) make the real binary
+  act as an older or newer build, which is how the compatibility promise is tested.
+
+### 10.3 The handover over the host
+
+When every terminal to move lives in a host (always true on Windows with routing on), no handle
+crosses. The donor listens on a one-time named pipe and starts the successor with
+`--adopt pipe:<name>`; on Windows it checks that the client is the successor
+(`GetNamedPipeClientProcessId`). The exchange is §5.2's, with **manifest format 2**: each terminal
+names its host pipe, its host session and `Offset`, the absolute offset of the first output byte
+its donor's screen does not include (`HostPtyConnection.Consumed`, final once frozen). The adopter
+attaches each session from exactly there, so its seeded screen plus the replay is the stream with
+no byte lost or doubled. Format 1 (descriptors) is unchanged and still what Linux writes by default;
+a mixed set (some terminals in a host, some not) is refused at preflight.
+
+Failure is §6's table, with one difference that makes rollback simpler: the donor never closes
+anything, so a failed adopter just goes (its attaches are released, the host detaches it when its
+pipe closes), and the donor's next read finds its session `taken` and attaches again from what it
+had consumed.
+
+### 10.4 What a daemon stop does now
+
+A stop without a handover disposes its connections, which `close`s their host sessions: the
+terminals end as they did. A crashed daemon leaves its sessions unheld in the host; the next fresh
+daemon (not an adopter) ends them at start (`SweepOrphansAsync`), because nothing could show or
+stop them. Adopting them after a crash instead is possible (the host has the bytes) but needs the
+crashed daemon's records, which only a ledger would have: later.
+
+### 10.5 The installer
+
+`install-windows.ps1` used to stop every daemon with the OLD build's `--stop-local` before the
+swap. It now leaves the daemons running, swaps the directory (the GUI and the add-ons are still
+stopped first), and then runs the NEW build's `--stop-local --all-instances --live-first
+--only-pids <the daemons it left>`. Each old daemon, now running from `<appDir>.old`, is asked to
+hand its terminals to the new build; the successor is started from the new `<appDir>` with the
+user's home as its working directory, so nothing pins either directory. A daemon that cannot
+(an older build, terminals outside the host) is stopped gracefully by the same command, with its
+cut-off work in the ledger; whatever still runs from `<appDir>.old` afterwards is killed so it can
+be deleted. If the directory cannot be renamed while the daemons run, the installer stops them as
+before and retries; `-NoLiveUpgrade` restores the old order outright. The PTY host is outside the
+install directory, so the installer neither sees nor stops it.
+
+### 10.6 PowerShell sessions: design and size, not built
+
+A PowerShell tab's runspace lives in the daemon (`SessionManagerInstance` over `PowerShellHost`), so
+an upgrade rebuilds it: the transcript and history come back (§4), variables, loaded modules, jobs
+and a running pipeline do not. For a runspace to survive, it must live in a process the upgrade
+does not replace. The options:
+
+1. **In the PTY host.** Rejected: the runspace carries the PowerShell SDK, PsBash and our object
+   shaping, which change every build. The host would stop being the rarely upgraded thing.
+2. **PowerShell's own remoting** (`RunspaceFactory.CreateOutOfProcessRunspace`, or
+   `NamedPipeConnectionInfo` to a pwsh process). Rejected: the stdio transport dies with its parent,
+   and a named-pipe connection makes a NEW runspace in the target process on each connect (only
+   WSMan supports disconnect/reconnect of the same runspace).
+3. **A per-session runspace host (chosen design).** A small `BeagleTerm.RunspaceHost` process per
+   PowerShell session owns the runspace and keeps `PowerShellHost`; the daemon's
+   `SessionManagerInstance` becomes a client of it over a named pipe, using the same frame format
+   and versioning rules as the PTY host. On upgrade the successor attaches to each runspace host
+   like it attaches to PTY sessions (manifest entry: pipe + session generation + last delivered
+   execution seq). A runspace host is upgraded only when its session is restarted, as a pwsh window
+   is; the daemon must keep speaking every protocol version a live runspace host may speak.
+
+What moving the runspace out of process touches, which is why it is not in this PR:
+
+- `sm.exec` and its streams (output, object, error, progress, complete): object shaping must move
+  into the runspace host and stream the same DTOs.
+- Every `WithRunspace` read (completions, cwd, `Env:`, `Get-ChildItem` for the file tree,
+  `ResolveCommandForPty`, `powershell_var`), and cancellation (`sm.completions` cancel, `sm.stop`).
+- The host UI: `Read-Host`, credential prompts and confirmation become round trips to the daemon,
+  which owns the clients.
+- Command terminals (a PTY a running command opens) and PsBash transpilation.
+- Start-up cost: today one process pays the ~6.5 s cold PowerShell start once and later hosts take
+  ~1.7 s, or a few ms from the spare-host pool. Per-session processes pay a process start each, so
+  the spare pool must become a pool of warm runspace-host processes. Memory goes from ~20-40 MB per
+  runspace to ~80-150 MB per session process.
+
+Estimate: 3-5 kLoC across the daemon, a new host project and tests, plus a protocol test matrix
+like the PTY host's. Several weeks of work, best as its own PR on top of this one. Until then a
+PowerShell tab survives an upgrade the way it survives a restart: its timeline and history come back,
+its live state does not.

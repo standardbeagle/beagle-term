@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
@@ -25,10 +24,9 @@ public sealed class LiveUpgradeCollection { }
 /// </summary>
 [Trait("Category", "Integration")]
 [Collection("LiveUpgrade")]
-[SupportedOSPlatform("linux")]
 public sealed class LiveUpgradeTests
 {
-    private const string Marker = "LIVE-UPGRADE-BEFORE-7c1e";
+    internal const string Marker = "LIVE-UPGRADE-BEFORE-7c1e";
 
     private static void SkipUnlessLinux() =>
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
@@ -147,7 +145,7 @@ public sealed class LiveUpgradeTests
     // ── helpers ────────────────────────────────────────────────────────────────────────────
 
     /// <summary>The successor's side, exactly as Program runs it for <c>--adopt</c>.</summary>
-    private static Task AdoptAsync(Daemon successor, string socketPath) => Task.Run(async () =>
+    internal static Task AdoptAsync(Daemon successor, string socketPath) => Task.Run(async () =>
     {
         var launch = await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", socketPath]);
         try
@@ -165,35 +163,41 @@ public sealed class LiveUpgradeTests
     });
 
     /// <summary>An interactive bash that echoes the marker, then prints a numbered tick every 100ms; detached.</summary>
-    private static async Task<(string ProcessId, int Pid, string SessionManagerId)> StartTickingTerminalAsync(Daemon server)
+    internal static async Task<(string ProcessId, int Pid, string SessionManagerId)> StartTickingTerminalAsync(Daemon server)
     {
         await using var client = await DaemonWireClient.ConnectAsync(server);
         var sm = Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect");
         var smId = sm.GetProperty("sessionManagerId").GetString()!;
+        var (command, args) = OperatingSystem.IsWindows()
+            ? ("powershell.exe", new[] { "-NoLogo", "-NoProfile" })
+            : ("bash", new[] { "--norc", "--noprofile" });
         var spawn = Result(await client.RequestAsync("process.spawn",
-            new { sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24 }), "process.spawn");
+            new { sessionManagerId = smId, command, args, cols = 80, rows = 24 }), "process.spawn");
         var processId = spawn.GetProperty("processId").GetString()!;
         var pid = spawn.GetProperty("pid").GetInt32();
         // The marker is printed once on row 1 and the ticks rewrite row 2 in place, so the marker stays on
         // the screen however long the test runs (a scrolling loop pushes it off in ~2s). It is printed
         // in halves so the typed command line, echoed before the clear, never contains it.
         var half = Marker.Length / 2;
-        var script = $"clear; printf '%s%s\\n' '{Marker[..half]}' '{Marker[half..]}'; i=0; " +
-                     "while :; do printf '\\033[2;1Htick-%d\\033[K' $i; i=$((i+1)); sleep 0.1; done\n";
+        var script = OperatingSystem.IsWindows()
+            ? $"$e=[char]27; Clear-Host; Write-Host ('{Marker[..half]}' + '{Marker[half..]}'); $i=0; " +
+              "while ($true) { [Console]::Out.Write(\"$e[2;1Htick-$i$e[K\"); $i++; Start-Sleep -Milliseconds 100 }\r"
+            : $"clear; printf '%s%s\\n' '{Marker[..half]}' '{Marker[half..]}'; i=0; " +
+              "while :; do printf '\\033[2;1Htick-%d\\033[K' $i; i=$((i+1)); sleep 0.1; done\n";
         Result(await client.RequestAsync("process.input", new { processId, data = Convert.ToBase64String(Encoding.UTF8.GetBytes(script)) }), "process.input");
         await WaitForOutputAsync(client, processId, s => MaxTick(s) >= 3, "the loop to start");
         Result(await client.RequestAsync("process.detach", new { processId }), "process.detach");
         return (processId, pid, smId);
     }
 
-    private static JsonElement Result(JsonElement reply, string what)
+    internal static JsonElement Result(JsonElement reply, string what)
     {
         Assert.False(reply.TryGetProperty("error", out var error), $"{what} failed: {error}");
         return reply.GetProperty("result");
     }
 
     /// <summary>Everything this client has been sent for <paramref name="processId"/>, polled until <paramref name="done"/>.</summary>
-    private static async Task<string> WaitForOutputAsync(DaemonWireClient client, string processId, Func<string, bool> done, string what)
+    internal static async Task<string> WaitForOutputAsync(DaemonWireClient client, string processId, Func<string, bool> done, string what)
     {
         var sw = Stopwatch.StartNew();
         while (true)
@@ -206,7 +210,7 @@ public sealed class LiveUpgradeTests
         }
     }
 
-    private static string OutputOf(DaemonWireClient client, string processId)
+    internal static string OutputOf(DaemonWireClient client, string processId)
     {
         var sb = new StringBuilder();
         foreach (var n in client.Notifications())
@@ -220,7 +224,7 @@ public sealed class LiveUpgradeTests
         return sb.ToString();
     }
 
-    private static int MaxTick(string text)
+    internal static int MaxTick(string text)
     {
         var max = -1;
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, @"tick-(\d+)"))
@@ -231,7 +235,7 @@ public sealed class LiveUpgradeTests
     private static string Tail(string s) => s.Length > 400 ? s[^400..] : s;
     private static string Head(string s) => s.Length > 600 ? s[..600] : s;
 
-    private static bool IsAlive(int pid)
+    internal static bool IsAlive(int pid)
     {
         try
         {

@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using BeagleTerm.SessionServer.LiveUpgrade;
+using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 
@@ -78,11 +79,7 @@ public sealed partial class SessionServer
         }
         command ??= DefaultSuccessorCommand();
 
-        UpgradeOutcome outcome;
-        if (!OperatingSystem.IsLinux())
-            outcome = new UpgradeOutcome(false, "preflight", "a live upgrade is not supported on this platform yet");
-        else
-            outcome = await UpgradeAsync(path => StartAdopterProcess(command, path), CancellationToken.None);
+        var outcome = await UpgradeAsync(path => StartAdopterProcess(command, path), CancellationToken.None);
 
         if (!request.IsNotification) await client.ReplyAsync(request, outcome.Wire(InstanceId), ct);
         if (outcome.Upgraded)
@@ -109,9 +106,18 @@ public sealed partial class SessionServer
     /// <summary>Starts the successor in its own session (setsid, when the host has it) so nothing of the donor's ends it.</summary>
     private static int StartAdopterProcess(string[] command, string socketPath)
     {
-        var psi = new ProcessStartInfo { UseShellExecute = false };
+        // Never in an install directory: a working directory pins the directory it is in, so a successor
+        // in the donor's would hold the old install open (an installer renames, then deletes it), and one
+        // in its own would block the NEXT install's swap. The user's home, as the Start Menu shortcut uses.
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var psi = new ProcessStartInfo
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = Directory.Exists(home) ? home : Path.GetTempPath(),
+        };
         var argv = new List<string>(command) { "--adopt", socketPath };
-        if (CommandTerminal.SetsidPath is { } setsid)
+        if (OperatingSystem.IsLinux() && CommandTerminal.SetsidPath is { } setsid)
         {
             psi.FileName = setsid;
             foreach (var a in argv) psi.ArgumentList.Add(a);
@@ -131,7 +137,6 @@ public sealed partial class SessionServer
     /// exactly as it was (thawed, endpoint re-bound). <paramref name="startAdopter"/> is given the
     /// handover socket path and returns the successor's pid (0 when it is not a process of its own: the tests).
     /// </summary>
-    [SupportedOSPlatform("linux")]
     internal async Task<UpgradeOutcome> UpgradeAsync(Func<string, int> startAdopter, CancellationToken ct)
     {
         if (Interlocked.Exchange(ref _upgrading, 1) == 1) return new UpgradeOutcome(false, "preflight", "an upgrade is already in progress");
@@ -146,71 +151,123 @@ public sealed partial class SessionServer
     }
 
     /// <summary>Why the terminals cannot be handed over, or null when they can.</summary>
-    [SupportedOSPlatform("linux")]
     internal string? HandoverPreflight(IReadOnlyList<ManagedProcess> processes, IReadOnlyList<ManagedSession> sessions)
     {
-        if (!UnixHandles.HasPidfd()) return "this kernel has no pidfd (Linux 5.3+ is needed)";
-        if (!PortaPoller.IsBound) return "this build cannot bind the PTY poller";
         foreach (var p in processes)
-        {
-            if (!CanHandOver(p.Connection)) return $"terminal {p.Id[..Math.Min(8, p.Id.Length)]} cannot be read without blocking";
             if (_sessionManagers.TryGetValue(p.Model.SessionManagerId, out var sm) && sm.ConnectionKind == BeagleTerm.Sessions.ConnectionKind.PsRemote)
                 return "a terminal belongs to a remote PowerShell session";
+
+        var connections = processes.Select(p => (Kind: "terminal", p.Id, p.Connection))
+            .Concat(sessions.Select(s => (Kind: "session", s.Id, s.Connection))).ToList();
+        var inHost = connections.Count(c => c.Connection is HostPtyConnection { Client.IsClosed: false });
+        if (UsesHostWire(processes, sessions)) return null;
+        if (inHost > 0)
+        {
+            var outside = connections.First(c => c.Connection is not HostPtyConnection);
+            return $"{outside.Kind} {Short(outside.Id)} is not in the PTY host while others are; they cannot move together";
         }
-        foreach (var s in sessions)
-            if (!CanHandOver(s.Connection)) return $"session {s.Id[..Math.Min(8, s.Id.Length)]} cannot be read without blocking";
+        if (!OperatingSystem.IsLinux())
+        {
+            var first = connections[0];
+            return $"{first.Kind} {Short(first.Id)} was started outside the PTY host (BEAGLE_PTY_HOST), so it cannot outlive this session server";
+        }
+        if (!UnixHandles.HasPidfd()) return "this kernel has no pidfd (Linux 5.3+ is needed)";
+        if (!PortaPoller.IsBound) return "this build cannot bind the PTY poller";
+        foreach (var c in connections)
+            if (!CanHandOver(c.Connection)) return $"{c.Kind} {Short(c.Id)} cannot be read without blocking";
         return null;
+
+        static string Short(string id) => id[..Math.Min(8, id.Length)];
+    }
+
+    /// <summary>
+    /// Whether this handover goes by the PTY host (a manifest of host sessions over a pipe, any OS) rather
+    /// than by descriptors (Linux): when every terminal is in a host, or off Linux, where nothing else can move.
+    /// </summary>
+    private static bool UsesHostWire(IReadOnlyList<ManagedProcess> processes, IReadOnlyList<ManagedSession> sessions)
+    {
+        var all = processes.Select(p => p.Connection).Concat(sessions.Select(s => s.Connection)).ToList();
+        if (all.Count == 0) return !OperatingSystem.IsLinux();
+        return all.All(c => c is HostPtyConnection { Client.IsClosed: false });
     }
 
     [SupportedOSPlatform("linux")]
     private static bool CanHandOver(Porta.Pty.IPtyConnection connection) =>
         connection.SupportsCancellableRead && (connection is AdoptedPtyConnection || PortaDescriptor.Of(connection) is not null);
 
-    [SupportedOSPlatform("linux")]
     private async Task<UpgradeOutcome> UpgradeCoreAsync(Func<string, int> startAdopter, CancellationToken ct)
     {
         var processes = _processHandler.HandoverCandidates();
         var sessions = _sessionHandler.HandoverCandidates();
         if (HandoverPreflight(processes, sessions) is { } why) return new UpgradeOutcome(false, "preflight", why);
 
-        var socketPath = Path.Combine(Path.GetDirectoryName(_socketPath)!, "u-" + Guid.NewGuid().ToString("N")[..8]);
-        using var listener = HandoverChannel.NewSocket();
-        HandoverChannel? channel = null;
+        var hostWire = UsesHostWire(processes, sessions);
+        var format = hostWire ? HandoverManifest.HostFormat : HandoverManifest.Format;
+        string? socketPath = null;
+        Socket? listener = null;
+        System.IO.Pipes.NamedPipeServerStream? pipeServer = null;
+        IHandoverWire? channel = null;
         var frozen = new List<Func<Task>>();
         var temporaryFds = new List<int>();
         try
         {
-            listener.Bind(new UnixDomainSocketEndPoint(socketPath));
-            File.SetUnixFileMode(socketPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            listener.Listen(1);
+            string adoptArg;
+            if (hostWire)
+            {
+                var name = PipeHandoverWire.NewName();
+                pipeServer = PipeHandoverWire.Listen(name);
+                adoptArg = HandoverWire.PipePrefix + name;
+            }
+            else if (OperatingSystem.IsLinux())
+            {
+                socketPath = Path.Combine(Path.GetDirectoryName(_socketPath)!, "u-" + Guid.NewGuid().ToString("N")[..8]);
+                listener = HandoverChannel.NewSocket();
+                listener.Bind(new UnixDomainSocketEndPoint(socketPath));
+                File.SetUnixFileMode(socketPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                listener.Listen(1);
+                adoptArg = socketPath;
+            }
+            else
+            {
+                return new UpgradeOutcome(false, "preflight", "nothing on this platform can carry a handover without the PTY host");
+            }
 
             int adopterPid;
-            try { adopterPid = startAdopter(socketPath); }
+            try { adopterPid = startAdopter(adoptArg); }
             catch (Exception ex)
             {
                 ServerLog.Log($"live-upgrade: the successor did not start: {ex.GetType().Name}: {ex.Message}");
                 return new UpgradeOutcome(false, "start", "the new session server did not start");
             }
 
-            using (var accept = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            if (pipeServer is not null)
             {
+                var wire = await PipeHandoverWire.AcceptAsync(pipeServer, adopterPid, AdopterConnectTimeout, ct).ConfigureAwait(false);
+                if (wire is null) return new UpgradeOutcome(false, "connect", "the new session server never connected");
+                channel = wire;
+                pipeServer = null; // owned by the wire now
+            }
+            else if (OperatingSystem.IsLinux())
+            {
+                using var accept = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 accept.CancelAfter(AdopterConnectTimeout);
                 Socket peer;
-                try { peer = await listener.AcceptAsync(accept.Token).ConfigureAwait(false); }
+                try { peer = await listener!.AcceptAsync(accept.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { return new UpgradeOutcome(false, "connect", "the new session server never connected"); }
-                channel = new HandoverChannel(peer);
-                var cred = UnixHandles.PeerCredentials(channel.Fd);
+                var socketChannel = new HandoverChannel(peer);
+                channel = socketChannel;
+                var cred = UnixHandles.PeerCredentials(socketChannel.Fd);
                 if (cred is not { } c || c.Uid != UnixHandles.getuid() || (adopterPid > 0 && c.Pid != adopterPid))
                     return new UpgradeOutcome(false, "connect", "the handover socket was reached by a process that is not the successor");
             }
 
             using var step = CancellationTokenSource.CreateLinkedTokenSource(ct);
             step.CancelAfter(AdopterReadyTimeout);
-            var hello = await channel.ExpectAsync("hello", step.Token).ConfigureAwait(false);
+            var hello = await channel!.ExpectAsync("hello", step.Token).ConfigureAwait(false);
             var formats = hello["format"]?.AsArray().Select(n => n?.GetValue<int>() ?? 0).ToHashSet() ?? [];
-            if (!formats.Contains(HandoverManifest.Format))
+            if (!formats.Contains(format))
             {
-                await channel.SendAsync("fail", new { reason = $"the donor writes format {HandoverManifest.Format}" }, step.Token).ConfigureAwait(false);
+                await channel.SendAsync("fail", new { reason = $"the donor writes format {format}" }, step.Token).ConfigureAwait(false);
                 return new UpgradeOutcome(false, "format", "the new session server cannot read this one's handover format");
             }
 
@@ -224,26 +281,35 @@ public sealed partial class SessionServer
             var fds = new List<int>();
             var manifest = new HandoverManifest
             {
+                FormatVersion = format,
                 DonorInstanceId = InstanceId,
                 DonorPid = Environment.ProcessId,
                 DonorBuild = typeof(SessionServer).Assembly.GetName().Version?.ToString(),
             };
             var managerIds = new HashSet<string>(StringComparer.Ordinal);
+            // Frozen, so each host terminal's Consumed is final: exactly the bytes its snapshot holds.
+            (int Master, int Pidfd, HostTerminal? Host) Place(Porta.Pty.IPtyConnection connection)
+            {
+                if (connection is HostPtyConnection h) return (-1, -1, new HostTerminal(h.PipeName, h.Session, h.Consumed));
+                if (!OperatingSystem.IsLinux()) throw new InvalidOperationException("a terminal outside the PTY host cannot move here");
+                var (m, f) = HandleIndexes(connection, fds, temporaryFds);
+                return (m, f, null);
+            }
             foreach (var p in processes)
             {
-                var (master, pidfd) = HandleIndexes(p.Connection, fds, temporaryFds);
-                manifest.Processes.Add(_processHandler.DescribeForHandover(p, master, pidfd, p.Pump.SnapshotForHandover()));
+                var (master, pidfd, host) = Place(p.Connection);
+                manifest.Processes.Add(_processHandler.DescribeForHandover(p, master, pidfd, p.Pump.SnapshotForHandover(), host));
                 managerIds.Add(p.Model.SessionManagerId);
             }
             foreach (var s in sessions)
             {
-                var (master, pidfd) = HandleIndexes(s.Connection, fds, temporaryFds);
+                var (master, pidfd, host) = Place(s.Connection);
                 var (cols, rows) = s.Geometry;
                 manifest.Sessions.Add(new HandedSession
                 {
                     Id = s.Id, Name = s.Name, Command = s.Command, Cwd = s.Cwd, Pid = s.Pid,
                     MasterFd = master, Pidfd = pidfd, Cols = cols, Rows = rows,
-                    Screen = s.SnapshotForHandover(), ExitCode = s.CollectedExitCode,
+                    Screen = s.SnapshotForHandover(), ExitCode = s.CollectedExitCode, Host = host,
                 });
             }
             foreach (var id in managerIds)
@@ -254,8 +320,8 @@ public sealed partial class SessionServer
             manifest = manifest with { FdCount = fds.Count };
 
             await channel.SendAsync("manifest", manifest, step.Token).ConfigureAwait(false);
-            if (fds.Count > 0) channel.SendFds(fds);
-            foreach (var fd in temporaryFds) UnixHandles.close(fd);
+            if (fds.Count > 0 && OperatingSystem.IsLinux() && channel is HandoverChannel withFds) withFds.SendFds(fds);
+            if (OperatingSystem.IsLinux()) foreach (var fd in temporaryFds) UnixHandles.close(fd);
             temporaryFds.Clear();
             await channel.ExpectAsync("ready", step.Token).ConfigureAwait(false);
             if (LiveUpgradeFaults.Is("donor-after-ready")) throw new IOException("injected: donor failure after ready");
@@ -320,14 +386,16 @@ public sealed partial class SessionServer
         }
         finally
         {
-            foreach (var fd in temporaryFds) UnixHandles.close(fd);
+            if (OperatingSystem.IsLinux()) foreach (var fd in temporaryFds) UnixHandles.close(fd);
             foreach (var thaw in frozen)
             {
                 try { await thaw().ConfigureAwait(false); }
                 catch (Exception ex) { ServerLog.Log($"live-upgrade: a thaw failed: {ex.GetType().Name}"); }
             }
             channel?.Dispose();
-            try { File.Delete(socketPath); } catch { /* best effort */ }
+            pipeServer?.Dispose();
+            listener?.Dispose();
+            if (socketPath is not null) try { File.Delete(socketPath); } catch { /* best effort */ }
         }
     }
 
@@ -423,15 +491,15 @@ public sealed partial class SessionServer
     /// connection, seeded with the donor's screen, and starts reading. Session managers are rebuilt in
     /// the background once the donor has exited (see <see cref="RebuildManagersAsync"/>).
     /// </summary>
-    [SupportedOSPlatform("linux")]
     internal void AdoptHandover(AdoptionPackage package)
     {
         var manifest = package.Manifest;
         PredecessorInstanceId = manifest.DonorInstanceId;
         var byManager = new Dictionary<string, List<ManagedProcess>>(StringComparer.Ordinal);
-        foreach (var handed in manifest.Processes)
+        for (var index = 0; index < manifest.Processes.Count; index++)
         {
-            var connection = package.Connection(handed.MasterFd);
+            var handed = manifest.Processes[index];
+            var connection = package.ProcessConnection(index);
             var model = new ProcessModel
             {
                 Id = handed.Id,
@@ -461,10 +529,11 @@ public sealed partial class SessionServer
             if (!byManager.TryGetValue(handed.SessionManagerId, out var list)) byManager[handed.SessionManagerId] = list = [];
             list.Add(managed);
         }
-        foreach (var handed in manifest.Sessions)
+        for (var index = 0; index < manifest.Sessions.Count; index++)
         {
+            var handed = manifest.Sessions[index];
             var session = new ManagedSession(handed.Id, handed.Name, handed.Command, handed.Cwd,
-                package.Connection(handed.MasterFd), Math.Max(1, handed.Cols), Math.Max(1, handed.Rows));
+                package.SessionConnection(index), Math.Max(1, handed.Cols), Math.Max(1, handed.Rows));
             session.SeedScreen(handed.Screen);
             if (!_sessionHandler.AdoptHandedOver(session))
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
@@ -477,7 +546,6 @@ public sealed partial class SessionServer
     /// Rebuilds the session managers that owned the handed terminals — once the donor has exited (its
     /// transcripts are flushed and its managers' timelines no longer written), or after 30s.
     /// </summary>
-    [SupportedOSPlatform("linux")]
     private async Task RebuildManagersAsync(HandoverManifest manifest, Dictionary<string, List<ManagedProcess>> byManager)
     {
         await LiveUpgradeAdopter.WaitForExitAsync(manifest.DonorPid, TimeSpan.FromSeconds(30)).ConfigureAwait(false);

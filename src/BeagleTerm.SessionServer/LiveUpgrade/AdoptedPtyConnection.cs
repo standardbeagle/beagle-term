@@ -125,17 +125,9 @@ internal sealed class AdoptedPtyConnection : IPtyConnection
         ExitCodeKnown = known;
         _exited.Set();
         _exitedTask.TrySetResult();
-        try { ProcessExited?.Invoke(this, ExitedArgs(code, signal)); }
+        try { ProcessExited?.Invoke(this, BeagleTerm.SessionServer.PtyHost.PortaEventArgs.Exited(code, signal)); }
         catch (Exception ex) { ServerLog.Log($"live-upgrade: adopted pid {_pid} exit handler threw {ex.GetType().Name}"); }
     }
-
-    // Porta's constructors are internal; the event args are only ever built by its own
-    // connections, so an adopted one builds them the same way.
-    private static PtyExitedEventArgs ExitedArgs(int code, int signal) =>
-        (PtyExitedEventArgs)Activator.CreateInstance(
-            typeof(PtyExitedEventArgs),
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
-            binder: null, args: [code, signal], culture: null)!;
 
     public void Kill()
     {

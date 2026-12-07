@@ -167,6 +167,25 @@ static void ConfigurePowerShellSdk()
     PowerShellHost.StageLogger = m => ServerLog.Log(m, "PowerShellHost");
 }
 
+// The PTY host (docs/design/live-upgrade.md §10): where this daemon's terminals live, so they outlive
+// it. A fresh daemon (not an adopter) first ends what a crashed predecessor left there unheld.
+static async Task ConfigurePtyHostAsync(string[] args, bool production)
+{
+    if (!production) return;
+    var options = BeagleTerm.SessionServer.PtyHost.PtyHostRouting.FromEnvironment();
+    BeagleTerm.SessionServer.PtyHost.PtyHostRouting.Configure(options);
+    if (options is null || BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.IsAdopting(args)) return;
+    try
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await BeagleTerm.SessionServer.PtyHost.PtyHostRouting.SweepOrphansAsync(cts.Token);
+    }
+    catch (Exception ex)
+    {
+        ServerLog.Log($"ptyhost: orphan sweep skipped: {ex.GetType().Name}: {ex.Message}");
+    }
+}
+
 static async Task<int> RunDaemonAsync(string[] args)
 {
     ConfigurePowerShellSdk();
@@ -195,6 +214,8 @@ static async Task<int> RunDaemonAsync(string[] args)
     // The payload's tools arrive without their execute bit (see MakeToolsExecutable); before the
     // first terminal puts them on its PATH.
     PtyEnvironment.MakeToolsExecutable(AppContext.BaseDirectory);
+
+    await ConfigurePtyHostAsync(args, production: true);
 
     // A live upgrade's successor (docs/design/live-upgrade.md): take the terminals BEFORE binding —
     // the donor releases the socket only once we hold them.
@@ -348,6 +369,9 @@ static async Task<int> RunLocalAsync(string[] args)
     // before PosixSignalRegistration, so .NET installs a real handler over SIG_DFL. See
     // RunDaemonAsync and NativeSignals for why both orderings are load-bearing.
     NativeSignals.ClearInheritedSignalIgnores();
+
+    // A nonzero port is an isolated test daemon: its terminals are its own, never a shared host's.
+    await ConfigurePtyHostAsync(args, production: port == 0);
 
     BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch? handover;
     try { handover = await BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.ReceiveIfAskedAsync(args); }

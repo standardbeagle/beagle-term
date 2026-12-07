@@ -19,7 +19,7 @@ namespace BeagleTerm.SessionServer;
 /// </remarks>
 internal static class PortaPtySpawn
 {
-    public static Task<IPtyConnection> SpawnAsync(PtyOptions options, CancellationToken ct)
+    public static async Task<IPtyConnection> SpawnAsync(PtyOptions options, CancellationToken ct)
     {
         if (!options.VerbatimCommandLine)
         {
@@ -27,7 +27,18 @@ internal static class PortaPtySpawn
             options.CommandLine = commandLine;
             options.VerbatimCommandLine = verbatim;
         }
+        // The PTY host, when this daemon uses one (docs/design/live-upgrade.md §10): the terminal then
+        // outlives this process. Anything the host cannot do is done here instead — a refused spawn
+        // is retried directly, so a missing program fails with Porta's own exception, as before.
+        if (PtyHost.PtyHostRouting.Enabled && await PtyHost.PtyHostRouting.GetAsync(ct).ConfigureAwait(false) is { } host)
+        {
+            try { return await host.SpawnAsync(options, ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is PtyHost.PtyHostRequestException or IOException or TimeoutException)
+            {
+                ServerLog.Log($"ptyhost: spawn of {Path.GetFileName(options.App)} not taken by the host ({ex.GetType().Name}); spawning directly");
+            }
+        }
         if (!OperatingSystem.IsWindows()) options.UseAsyncIo = PtyAsyncIo.Enabled;
-        return PtyProvider.SpawnAsync(options, ct);
+        return await PtyProvider.SpawnAsync(options, ct).ConfigureAwait(false);
     }
 }

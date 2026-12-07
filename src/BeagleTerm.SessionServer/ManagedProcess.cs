@@ -1636,6 +1636,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         _connection.ProcessExited -= OnProcessExited;
         Secrets.SecretUsage.Process.Forget(Model.Id);
+        // A PTY-host terminal is told to stop routing here, so this daemon's exit never closes it.
+        (_connection as PtyHost.HostPtyConnection)?.Release();
         lock (_turnChainLock) _turnChainClosed = true;
     }
 

@@ -18,7 +18,7 @@ internal sealed partial class ProcessRpcHandler
         LiveProcesses().Where(p => p.HasScreen && !p.IsReadOnly && !_commandTerminals.ContainsKey(p.Id)).ToList();
 
     /// <summary>The donor's description of one terminal; its master and pidfd go at the given indexes.</summary>
-    internal HandedProcess DescribeForHandover(ManagedProcess managed, int masterIndex, int pidfdIndex, string? screen)
+    internal HandedProcess DescribeForHandover(ManagedProcess managed, int masterIndex, int pidfdIndex, string? screen, HostTerminal? host = null)
     {
         var id = managed.Id;
         var pane = _panes.TryGet(id, out var p) ? p : null;
@@ -58,6 +58,7 @@ internal sealed partial class ProcessRpcHandler
             PriorOperationIds = managed.PriorOperationIds.Count > 0 ? managed.PriorOperationIds.ToList() : null,
             UnderJobParent = managed.UnderJobParent,
             ExitCode = managed.CollectedExitCode,
+            Host = host,
         };
     }
 

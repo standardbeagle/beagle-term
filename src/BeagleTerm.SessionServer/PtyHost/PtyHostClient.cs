@@ -1,0 +1,357 @@
+using System.Collections.Concurrent;
+using System.IO.Pipes;
+using System.Text.Json.Nodes;
+using System.Threading.Channels;
+using BeagleTerm.PtyHost.Protocol;
+using Porta.Pty;
+
+namespace BeagleTerm.SessionServer.PtyHost;
+
+/// <summary>
+/// A session server's connection to the PTY host (docs/design/live-upgrade.md §10). One pipe carries
+/// every terminal: control requests are matched by <c>req</c>, output frames are routed to the
+/// <see cref="HostPtyConnection"/> that currently holds their session. All writes go through one
+/// queue drained by one task, so no caller ever blocks on the pipe and input keeps its order.
+/// </summary>
+internal sealed class PtyHostClient : IAsyncDisposable
+{
+    private readonly NamedPipeClientStream _pipe;
+    private readonly Channel<byte[]> _outbound = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonObject>> _pending = new();
+    private readonly ConcurrentDictionary<uint, HostPtyConnection> _holders = new();
+    private readonly CancellationTokenSource _stop = new();
+    private Task? _reader;
+    private Task? _writer;
+    private long _nextReq;
+    private int _closed;
+
+    private PtyHostClient(NamedPipeClientStream pipe, string pipeName)
+    {
+        _pipe = pipe;
+        PipeName = pipeName;
+    }
+
+    public string PipeName { get; }
+    public int Protocol { get; private set; }
+    public IReadOnlySet<string> Features { get; private set; } = new HashSet<string>();
+    public int HostPid { get; private set; }
+    public bool IsClosed => Volatile.Read(ref _closed) == 1;
+
+    /// <summary>Raised once when the pipe to the host is gone.</summary>
+    public event Action<PtyHostClient>? Closed;
+
+    public bool Has(string feature) => Features.Contains(feature);
+
+    /// <summary>
+    /// Connects and says hello. Null when no host answers within <paramref name="timeout"/>. Throws
+    /// <see cref="PtyHostIncompatibleException"/> when one answers that speaks a protocol this build
+    /// cannot drive — the caller then spawns terminals itself, as before the host existed.
+    /// </summary>
+    public static async Task<PtyHostClient?> ConnectAsync(string pipeName, TimeSpan timeout, CancellationToken ct)
+    {
+        var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        try
+        {
+            using var connect = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            connect.CancelAfter(timeout);
+            await pipe.ConnectAsync(connect.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or IOException or UnauthorizedAccessException)
+        {
+            await pipe.DisposeAsync().ConfigureAwait(false);
+            if (ct.IsCancellationRequested) throw;
+            return null;
+        }
+
+        var client = new PtyHostClient(pipe, pipeName);
+        try
+        {
+            client._writer = client.WriteLoopAsync();
+            client._reader = client.ReadLoopAsync();
+            var welcome = await client.RequestAsync(new JsonObject
+            {
+                ["op"] = "hello",
+                ["client"] = "beagle-term-daemon",
+                ["pid"] = Environment.ProcessId,
+                ["minProtocol"] = PtyHostProtocol.MinVersion,
+                ["maxProtocol"] = PtyHostProtocol.Version,
+            }, TimeSpan.FromSeconds(10), ct, expectOp: "welcome").ConfigureAwait(false);
+            client.Protocol = welcome["protocol"]?.GetValue<int>() ?? 0;
+            client.Features = welcome["features"]?.AsArray().Select(f => f?.GetValue<string>() ?? "").ToHashSet(StringComparer.Ordinal) ?? [];
+            client.HostPid = welcome["hostPid"]?.GetValue<int>() ?? 0;
+            if (client.Protocol < PtyHostProtocol.MinVersion || client.Protocol > PtyHostProtocol.Version)
+                throw new PtyHostIncompatibleException(client.Protocol);
+            return client;
+        }
+        catch
+        {
+            await client.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>Spawns a terminal in the host; it is attached to this client from its first byte.</summary>
+    public async Task<HostPtyConnection> SpawnAsync(PtyOptions options, CancellationToken ct)
+    {
+        // The child gets THIS daemon's environment, as a direct spawn's does — never the host's, which is
+        // whatever environment the daemon that started the host had, possibly builds and days ago.
+        var merged = new Dictionary<string, string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        if (options.InheritEnvironment)
+            foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables())
+                if (e.Key is string k && e.Value is string v) merged[k] = v;
+        foreach (var (k, v) in options.Environment) merged[k] = v;
+        var env = new JsonObject();
+        foreach (var (k, v) in merged) env[k] = v;
+        var request = new JsonObject
+        {
+            ["op"] = "spawn",
+            ["name"] = options.Name,
+            ["app"] = options.App,
+            ["args"] = new JsonArray(options.CommandLine.Select(a => (JsonNode)JsonValue.Create(a)!).ToArray()),
+            ["verbatim"] = options.VerbatimCommandLine,
+            ["cwd"] = options.Cwd,
+            ["cols"] = options.Cols,
+            ["rows"] = options.Rows,
+            ["inheritEnv"] = false,
+            ["env"] = env,
+        };
+        // The connection must be holding the session before the first output frame can arrive: the
+        // host attaches the spawner at offset 0 and may send output right behind its reply.
+        var req = Interlocked.Increment(ref _nextReq);
+        var reply = await RequestAsync(request, TimeSpan.FromSeconds(60), ct, expectOp: "spawned", req: req,
+            onReply: r =>
+            {
+                var session = r["session"]!.GetValue<uint>();
+                _holders[session] = new HostPtyConnection(this, session, r["pid"]?.GetValue<int>() ?? 0, consumed: 0);
+            }).ConfigureAwait(false);
+        return _holders[reply["session"]!.GetValue<uint>()];
+    }
+
+    /// <summary>
+    /// Takes over a session that another client (or an earlier connection of this one) holds, resuming
+    /// from <paramref name="from"/>: the next output byte the taker has not consumed.
+    /// </summary>
+    public async Task<HostPtyConnection> AttachAsync(uint session, long from, int pid, CancellationToken ct)
+    {
+        HostPtyConnection? created = null;
+        var reply = await RequestAsync(new JsonObject { ["op"] = "attach", ["session"] = session, ["from"] = from },
+            TimeSpan.FromSeconds(30), ct, expectOp: "attached",
+            onReply: r =>
+            {
+                var offset = r["offset"]?.GetValue<long>() ?? from;
+                created = new HostPtyConnection(this, session, r["pid"]?.GetValue<int>() ?? pid, consumed: offset);
+                if (_holders.TryGetValue(session, out var previous) && previous != created) previous.OnTaken();
+                _holders[session] = created;
+            }).ConfigureAwait(false);
+        if (reply["gap"]?.GetValue<bool>() == true)
+            ServerLog.Log($"ptyhost: session {session} resumed with a gap (from {from}, the host kept {reply["offset"]})");
+        return created!;
+    }
+
+    /// <summary>Re-attaches <paramref name="connection"/> itself from its consumed offset (a thaw after a failed handover).</summary>
+    internal async Task ReattachAsync(HostPtyConnection connection, CancellationToken ct)
+    {
+        var reply = await RequestAsync(new JsonObject { ["op"] = "attach", ["session"] = connection.Session, ["from"] = connection.Consumed },
+            TimeSpan.FromSeconds(30), ct, expectOp: "attached",
+            onReply: r =>
+            {
+                if (_holders.TryGetValue(connection.Session, out var previous) && previous != connection) previous.OnTaken();
+                _holders[connection.Session] = connection;
+                connection.OnReattached(r["offset"]?.GetValue<long>() ?? connection.Consumed);
+            }).ConfigureAwait(false);
+        _ = reply;
+    }
+
+    public async Task<IReadOnlyList<HostSessionInfo>> ListAsync(CancellationToken ct)
+    {
+        if (!Has(PtyHostProtocol.Features.List)) return [];
+        var reply = await RequestAsync(new JsonObject { ["op"] = "list" }, TimeSpan.FromSeconds(10), ct, expectOp: "listed").ConfigureAwait(false);
+        return reply["sessions"]?.AsArray().Select(s => new HostSessionInfo(
+            s!["session"]!.GetValue<uint>(),
+            s["pid"]?.GetValue<int>() ?? 0,
+            s["attached"]?.GetValue<bool>() ?? false,
+            s["exited"]?.GetValue<bool>() ?? false)).ToList() ?? [];
+    }
+
+    internal void SendInput(uint session, ReadOnlySpan<byte> data)
+    {
+        for (var at = 0; at < data.Length; at += PtyHostProtocol.MaxOutputChunk)
+            Enqueue(PtyHostFrames.Input(session, data.Slice(at, Math.Min(PtyHostProtocol.MaxOutputChunk, data.Length - at))));
+    }
+
+    internal void SendControl(JsonObject message) => Enqueue(PtyHostFrames.Control(message));
+
+    internal Task KillAsync(uint session, bool tree, TimeSpan? grace, CancellationToken ct)
+    {
+        var msg = new JsonObject { ["op"] = "kill", ["session"] = session, ["tree"] = tree && Has(PtyHostProtocol.Features.KillTree) };
+        if (grace is { } g) msg["graceMs"] = (int)g.TotalMilliseconds;
+        return RequestAsync(msg, TimeSpan.FromSeconds(30), ct, expectOp: "killed");
+    }
+
+    /// <summary>Stops routing <paramref name="session"/> to <paramref name="connection"/> (and tells the host, if it can be told).</summary>
+    internal void Forget(uint session, HostPtyConnection connection, bool detach)
+    {
+        if (!_holders.TryRemove(new KeyValuePair<uint, HostPtyConnection>(session, connection))) return;
+        if (detach && Has(PtyHostProtocol.Features.Detach)) SendControl(new JsonObject { ["op"] = "detach", ["session"] = session });
+    }
+
+    private void Enqueue(byte[] frame)
+    {
+        if (!_outbound.Writer.TryWrite(frame)) throw new IOException("the PTY host connection is closed");
+    }
+
+    private async Task<JsonObject> RequestAsync(JsonObject request, TimeSpan timeout, CancellationToken ct,
+        string expectOp, long? req = null, Action<JsonObject>? onReply = null)
+    {
+        var id = req ?? Interlocked.Increment(ref _nextReq);
+        request["req"] = id;
+        var tcs = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // onReply runs on the reader, before the next frame is read: what it registers is in place for
+        // the output that follows the reply on the wire.
+        _pending[id] = onReply is null ? tcs : new ReplyWithHook(tcs, onReply);
+        try
+        {
+            Enqueue(PtyHostFrames.Control(request));
+            using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct, _stop.Token);
+            bounded.CancelAfter(timeout);
+            var reply = await tcs.Task.WaitAsync(bounded.Token).ConfigureAwait(false);
+            var op = reply["op"]?.GetValue<string>();
+            if (op == "error") throw new PtyHostRequestException(reply["message"]?.GetValue<string>() ?? "the PTY host refused");
+            if (op != expectOp) throw new InvalidDataException($"the PTY host answered '{op}' to '{request["op"]}'");
+            return reply;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException(IsClosed ? "the PTY host connection closed" : $"the PTY host did not answer '{request["op"]}'");
+        }
+        finally
+        {
+            _pending.TryRemove(id, out _);
+        }
+    }
+
+    /// <summary>A pending request whose reply also runs a hook on the reader thread.</summary>
+    private sealed class ReplyWithHook(TaskCompletionSource<JsonObject> inner, Action<JsonObject> hook) : TaskCompletionSource<JsonObject>
+    {
+        public void Complete(JsonObject reply)
+        {
+            try { if (reply["op"]?.GetValue<string>() != "error") hook(reply); }
+            catch (Exception ex) { ServerLog.Log($"ptyhost: reply hook failed: {ex.GetType().Name}"); }
+            inner.TrySetResult(reply);
+        }
+
+        public void Fail(Exception ex) => inner.TrySetException(ex);
+    }
+
+    private async Task ReadLoopAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                var frame = await PtyHostFrames.ReadAsync(_pipe, _stop.Token).ConfigureAwait(false);
+                if (frame is not { } f) break;
+                if (f.Kind == PtyHostProtocol.KindOutput)
+                {
+                    var (session, offset, data) = f.Output();
+                    if (_holders.TryGetValue(session, out var holder)) holder.Deliver(offset, data);
+                    continue;
+                }
+                if (f.Kind != PtyHostProtocol.KindControl) continue;
+                var msg = f.Control();
+                if (msg["req"]?.GetValue<long>() is { } req && _pending.TryGetValue(req, out var pending))
+                {
+                    if (pending is ReplyWithHook hooked) hooked.Complete(msg);
+                    else pending.TrySetResult(msg);
+                    continue;
+                }
+                var sessionId = msg["session"]?.GetValue<uint>();
+                HostPtyConnection? target = sessionId is { } sid && _holders.TryGetValue(sid, out var h) ? h : null;
+                switch (msg["op"]?.GetValue<string>())
+                {
+                    case "exited":
+                        target?.OnExited(msg["exitCode"]?.GetValue<int>() ?? -1, msg["exitSignal"]?.GetValue<int>() ?? 0, known: true);
+                        break;
+                    case "taken":
+                        if (target is not null && sessionId is { } taken)
+                        {
+                            _holders.TryRemove(new KeyValuePair<uint, HostPtyConnection>(taken, target));
+                            target.OnTaken();
+                        }
+                        break;
+                    case "gap":
+                        ServerLog.Log($"ptyhost: session {sessionId} lost output {msg["from"]}..{msg["to"]} (the host's ring wrapped)");
+                        break;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            // Whatever ended the read, the connection is over: Close() fails what is pending and tells every holder.
+            if (!_stop.IsCancellationRequested) ServerLog.Log($"ptyhost: connection to {PipeName} ended: {ex.GetType().Name}: {ex.Message}");
+        }
+        Close();
+    }
+
+    private async Task WriteLoopAsync()
+    {
+        try
+        {
+            await foreach (var frame in _outbound.Reader.ReadAllAsync(_stop.Token).ConfigureAwait(false))
+            {
+                await _pipe.WriteAsync(frame, _stop.Token).ConfigureAwait(false);
+                // Flushed when nothing else is queued. TryPeek, never Reader.Count: a single-reader channel
+                // cannot count, and the NotSupportedException ended this loop after the first frame.
+                if (!_outbound.Reader.TryPeek(out _)) await _pipe.FlushAsync(_stop.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            // Any failure ends the connection, never just this loop: a writer that died quietly left every
+            // later request unanswered until its timeout.
+            if (!_stop.IsCancellationRequested) ServerLog.Log($"ptyhost: write to {PipeName} failed: {ex.GetType().Name}");
+        }
+        Close();
+    }
+
+    /// <summary>
+    /// The host is gone (or this client is closing): every terminal routed here ends with an unknown
+    /// exit code, as a terminal whose PTY vanished would.
+    /// </summary>
+    private void Close()
+    {
+        if (Interlocked.Exchange(ref _closed, 1) == 1) return;
+        _outbound.Writer.TryComplete();
+        foreach (var p in _pending.Values)
+        {
+            var lost = new IOException("the PTY host connection closed");
+            if (p is ReplyWithHook hooked) hooked.Fail(lost);
+            else p.TrySetException(lost);
+        }
+        foreach (var holder in _holders.Values) holder.OnHostLost();
+        _holders.Clear();
+        try { Closed?.Invoke(this); } catch { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        // Leaving detaches every session on the host's side, never ends one (the host's rule).
+        _stop.Cancel();
+        Close();
+        try { await _pipe.DisposeAsync().ConfigureAwait(false); } catch { }
+        if (_reader is { } r) try { await r.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
+        if (_writer is { } w) try { await w.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
+    }
+}
+
+internal sealed record HostSessionInfo(uint Session, int Pid, bool Attached, bool Exited);
+
+/// <summary>The host answered with a protocol this build cannot drive.</summary>
+internal sealed class PtyHostIncompatibleException(int protocol)
+    : Exception($"the PTY host speaks protocol {protocol}; this session server drives {PtyHostProtocol.MinVersion}..{PtyHostProtocol.Version}")
+{
+    public int Protocol { get; } = protocol;
+}
+
+/// <summary>The host refused a request (its message is the host's own and is logged, never sent to a client).</summary>
+internal sealed class PtyHostRequestException(string message) : Exception(message);
