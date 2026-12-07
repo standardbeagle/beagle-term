@@ -418,7 +418,9 @@
   function focusDock() {
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
-    const ids = dockStore.dockedFor(desktopId);
+    // Only ids with a card: the dock record is reconciled against the desktop after render.
+    const live = desktopStore.activeDesktop?.processes ?? [];
+    const ids = dockStore.dockedFor(desktopId).filter((id) => live.some((p) => p.id === id));
     const active = document.activeElement as HTMLElement | null;
     const fromInside = !!active?.closest?.('.dock-sidebar');
     if (!dockStore.requestFocus(desktopId, entrySelection(ids, dockStore.lastDockedFor(desktopId)))) {
