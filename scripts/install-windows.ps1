@@ -32,7 +32,12 @@ param(
     # test itself raced the swap and lost on a fast box).
     [string]$BeforeSwapHook,
     # How long a web host add-on is given to stop after its exit event before it is killed.
-    [int]$WebStopTimeoutSec = 10
+    [int]$WebStopTimeoutSec = 10,
+    # Where the web hosts this install stopped are recorded (the `BeagleTerm.exe --serve` arguments that start each
+    # again). The install never starts one itself. Default: web-restart.json in the install directory, which the window
+    # reads once its local session server is up (WebHostRestart). push-windows-apply.ps1 names its own file and starts
+    # them itself, in the user's session, after the window it relaunched has its daemon.
+    [string]$WebLaunchesFile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -71,8 +76,10 @@ $binDir = Join-Path $env:USERPROFILE '.local\bin'
 #                  already closed it passes -CloseGui, and it is closed again before the swap.
 #   the web host — the optional add-on (beagle-web, `beaglectl web start`) runs from here too and
 #                  outlives every window. Its command line is recorded, it is asked to stop through
-#                  its exit event, and it is started again with the same command line once the
-#                  install is done — or rolled back: either way there is an app to serve.
+#                  its exit event, and it is NOT started again here: it is recorded for whoever starts
+#                  it in the user's desktop session once the window's daemon is up (see -WebLaunchesFile).
+#                  Started here it ran in this script's session and with its token — session 0 and
+#                  elevated over ssh — and started a daemon there that locked the window out.
 #   the daemon   — the local SessionServer deliberately outlives the GUI (tmux model), so
 #                  it is still holding the directory long after the window is gone. Reaping
 #                  it is the installer's job, not the user's. It also runs as `dotnet exec
@@ -82,42 +89,60 @@ function Get-AppDirProcesses { Get-ProcessesUnderDir $appDir }
 
 function Get-AppDirGui { @(Get-AppDirProcesses | Where-Object { (Get-AppDirRole $_) -eq 'gui' }) }
 
-# The web hosts this install stopped, by command line, and whether they have been started again.
-$script:webLaunches = @()
-$script:webRestarted = $false
+# The web hosts this install stopped, as `BeagleTerm.exe --serve` arguments (windows-appdir-processes.ps1). A record
+# left by an earlier run that was refused or failed is carried over: it lives in the directory this run replaces.
+$installRecord = Get-WebRestartRecordPath $appDir
+$webRecord = if ($WebLaunchesFile) { $WebLaunchesFile } else { $installRecord }
+$script:webLaunches = @(@(Read-WebRestartRecord $installRecord) + @(Read-WebRestartRecord $WebLaunchesFile) | Select-Object -Unique)
+$script:webRecorded = $false
 
 function Save-WebAddonLaunches($Processes) {
     foreach ($l in Get-WebAddonLaunches $Processes) {
-        if (-not ($script:webLaunches | Where-Object { $_.CommandLine -eq $l.CommandLine })) {
-            $script:webLaunches += $l
-            Write-Host "Web host add-on running: $($l.Name) (pid $($l.ProcessId)): $($l.CommandLine)" -ForegroundColor Gray
+        $serve = ConvertTo-WebServeArguments $l.CommandLine
+        if (-not $serve) {
+            Write-Warning "Web host add-on running as something this install cannot start again: $($l.CommandLine)"
+            continue
         }
+        if ($script:webLaunches -notcontains $serve) { $script:webLaunches += $serve }
+        Write-Host "Web host add-on running: $($l.Name) (pid $($l.ProcessId)): $($l.CommandLine)" -ForegroundColor Gray
     }
 }
 
-# Starts again every web host this install stopped, with the command line it had. Once, whatever path the
-# install leaves by (done, rolled back, refused for a GUI).
-function Restart-WebAddons {
-    if ($script:webRestarted -or -not $script:webLaunches) { return }
-    $script:webRestarted = $true
-    foreach ($l in $script:webLaunches) {
-        $file = Get-CommandLineExecutable $l.CommandLine
-        if ([IO.Path]::IsPathRooted($file) -and -not (Test-Path -LiteralPath $file)) {
-            Write-Warning "Not restarting the web host add-on: $file is not in this version. Start it with 'beaglectl web start' once it is installed."
-            continue
+# Records every web host this install stopped, once, whatever path the install leaves by (done, rolled back, refused
+# for a GUI) — for the version now in the install directory. Starting them is NOT this script's job (see above).
+function Save-WebRestartRecord {
+    if ($script:webRecorded) { return }
+    $script:webRecorded = $true
+    if (-not $script:webLaunches) {
+        if (-not $WebLaunchesFile) { Remove-Item -LiteralPath $installRecord -ErrorAction SilentlyContinue }
+        return
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $appDir 'BeagleTerm.exe'))) {
+        Write-Warning "Not recording the web host add-on: there is no BeagleTerm.exe in $appDir. Start it with 'beaglectl web start' once BeagleTerm is installed."
+        return
+    }
+    $hasAddon = (Test-Path -LiteralPath (Join-Path $appDir 'beagle-web.exe')) -or (Test-Path -LiteralPath (Join-Path $appDir 'beagle-web.dll'))
+    if (-not $hasAddon) {
+        Write-Warning "Not recording the web host add-on: it is not in this version. Start it with 'beaglectl web start' once it is installed."
+        if (-not $WebLaunchesFile) { Remove-Item -LiteralPath $installRecord -ErrorAction SilentlyContinue }
+        return
+    }
+    try {
+        Write-WebRestartRecord $webRecord $script:webLaunches
+        # Carried over into the caller's file: the window must not ALSO find it and start the same host twice.
+        if ($WebLaunchesFile) { Remove-Item -LiteralPath $installRecord -ErrorAction SilentlyContinue }
+        $who = if ($WebLaunchesFile) { 'the deploy starts it in your desktop session' } else { 'BeagleTerm starts it' }
+        foreach ($a in $script:webLaunches) {
+            Write-Host "Web host add-on recorded; $who once BeagleTerm's session server is up: BeagleTerm.exe $a" -ForegroundColor Green
         }
-        try {
-            $newPid = Start-DetachedCommandLine $l.CommandLine $appDir
-            Write-Host "Restarted the web host add-on (pid $newPid): $($l.CommandLine)" -ForegroundColor Green
-        } catch {
-            Write-Warning "Could not restart the web host add-on ($($_.Exception.Message)). Its command line was: $($l.CommandLine)"
-        }
+    } catch {
+        Write-Warning "Could not record the web host add-on ($($_.Exception.Message)). Start it again with 'beaglectl web start'."
     }
 }
 
 function Exit-GuiRunning([string]$Why) {
     Remove-Quietly $stageDir
-    Restart-WebAddons
+    Save-WebRestartRecord
     [Console]::Error.WriteLine("ERROR: $Why")
     exit $ExitGuiRunning
 }
@@ -230,8 +255,8 @@ function Stop-AppDirProcesses {
     Start-Sleep -Seconds 2
 }
 
-# From the first stop on, every way out of this script starts the web host add-on again (Restart-WebAddons
-# runs once): the new version after a swap, the old one after a refusal or a rollback.
+# From the first stop on, every way out of this script records the web host add-on for a restart (Save-WebRestartRecord
+# runs once): in the new version after a swap, in the old one after a refusal or a rollback.
 try {
 Stop-AppDirProcesses
 
@@ -286,7 +311,7 @@ catch {
 Remove-Quietly $oldDir
 }
 finally {
-    Restart-WebAddons
+    Save-WebRestartRecord
 }
 
 # Launcher on PATH

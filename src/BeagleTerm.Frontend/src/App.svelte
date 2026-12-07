@@ -56,6 +56,8 @@
   import ReplaceServerChoiceDialog from '$lib/components/ReplaceServerChoiceDialog.svelte';
   import { replaceChoice } from '$lib/stores/replace-choice.svelte';
   import ReplaceServersBar from '$lib/components/ReplaceServersBar.svelte';
+  import LocalHolderBar from '$lib/components/LocalHolderBar.svelte';
+  import { localHolder } from '$lib/stores/local-holder.svelte';
   import ShutdownAlertBar from '$lib/components/ShutdownAlertBar.svelte';
   import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
   import WebDeviceApprovalDialog from '$lib/components/WebDeviceApprovalDialog.svelte';
@@ -691,6 +693,8 @@
     // Drain → Replace → Continue: a host whose server is replaced once idle holds new terminals; their blocks, the
     // Inbox and the host row show the phase. Read whole on load, so a reload mid-flow loses nothing.
     const stopReplaceFlows = replaceFlows.initialize();
+    // This computer's session socket held by a daemon the window will not use (elevated / another session): say so.
+    const stopLocalHolder = localHolder.initialize();
     // Terminals raise attention like the agent chats do: `claude` typed at the command bar asks
     // and finishes on its tab too, whether it is a tile, a docked card or a block's terminal.
     const terminalAttention = createProcessAttention({
@@ -886,6 +890,7 @@
       stopHostIdentity();
       stopSlotWaits();
       stopReplaceFlows();
+      stopLocalHolder();
       stopProcessLook();
       sessionStore.cleanup();
       sessionManagerStore.cleanup();
@@ -918,6 +923,8 @@
     <main class="main">
       <!-- The app's header line for hosts on an older session server: one question after an
            upgrade, asked above every desktop rather than on whichever tab is open. -->
+      <!-- This computer's session server is held by one the window will not use: which, and Stop it and start fresh. -->
+      <IsolatedRegion name="local holder bar"><LocalHolderBar /></IsolatedRegion>
       <IsolatedRegion name="server replace bar"><ReplaceServersBar /></IsolatedRegion>
       <!-- A host's session server is about to stop or be replaced: one alert per host, with the countdown
            and the three choices (Shutdown/ShutdownPlanner owns the decision). -->

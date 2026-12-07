@@ -35,6 +35,36 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     /// </summary>
     internal Func<CancellationToken, Task<ISessionBridge?>>? BridgeFactory { get; set; }
 
+    /// <summary>
+    /// Attach-only: the production factory connects to a running daemon and never starts one
+    /// (<see cref="LocalSessionBridge.TryAttachAsync"/>); with none running, a request fails with
+    /// <see cref="LocalDaemonNotRunningException"/>. Set by a backend that must not start the daemon where it runs
+    /// (the web host in session 0 or elevated, <see cref="LocalDaemonPlacement"/>).
+    /// </summary>
+    public bool AttachOnly { get; init; }
+
+    /// <summary>Where this manager's log lines go; tests capture them.</summary>
+    internal Action<string> Log { get; set; } = m => DiagnosticLog.Log(m);
+
+    /// <summary>
+    /// The holder of the local socket this process refused to use (an elevated daemon, or one it cannot identify),
+    /// or null. Cleared by a successful connect. What the window's banner shows (<c>connection:localHolder</c>).
+    /// </summary>
+    internal LocalDaemonHolder? RefusedHolder => Volatile.Read(ref _refusedHolder);
+
+    private LocalDaemonHolder? _refusedHolder;
+    private LocalDaemonHeldElsewhereException? _lastRefusal;
+
+    // The holder last written to the log, by key: the refusal is logged once per holder, not on every retry.
+    private string? _loggedHolderKey;
+    private string? _loggedOtherSessionKey;
+
+    /// <summary>
+    /// Raised when the refused holder changes: a new one (the banner appears) or none (a connect succeeded, it goes).
+    /// Once per change, never per retry.
+    /// </summary>
+    internal event EventHandler<LocalDaemonHolder?>? RefusedHolderChanged;
+
     private ISessionBridge? _bridge;
     private readonly SemaphoreSlim _createLock = new(1, 1);
     private int _disposed;
@@ -129,12 +159,22 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             }
 
             DiagnosticLog.Log("[LocalSessionBridgeManager] Local bridge initialized");
+            NoteConnected(bridge);
 
             // This bridge replaces a dropped one: we won the race with the reconnect loop, so we
             // own the announcement (the loop sees the published bridge and stands down).
             if (Interlocked.Exchange(ref _dropPending, 0) == 1)
                 announce = bridge;
             return true;
+        }
+        catch (LocalDaemonHeldElsewhereException held)
+        {
+            NoteRefused(held);
+            return false;
+        }
+        catch (LocalDaemonNotRunningException)
+        {
+            return false; // attach-only and nothing to attach to yet: the caller waits, and says so on its pages
         }
         catch (Exception ex)
         {
@@ -187,6 +227,12 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
                 return bridge;
         }
 
+        // Said for the user when there is something to say: the holder it refused, or (attach-only) that BeagleTerm
+        // is not running yet. Both messages are composed for the client (ErrorSanitizer allowlists the types).
+        if (RefusedHolder is not null && Volatile.Read(ref _lastRefusal) is { } refusal)
+            throw new LocalDaemonHeldElsewhereException(refusal.Holder, refusal.Verdict);
+        if (AttachOnly)
+            throw new LocalDaemonNotRunningException();
         throw new InvalidOperationException(
             "Local SessionServer bridge is not available (failed to start the local session server)");
     }
@@ -259,8 +305,92 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             ? factory(ct)
             : CreateLocalBridgeAsync(ct);
 
-    private static async Task<ISessionBridge?> CreateLocalBridgeAsync(CancellationToken ct)
-        => await LocalSessionBridge.TryCreateAsync(ct).ConfigureAwait(false);
+    private async Task<ISessionBridge?> CreateLocalBridgeAsync(CancellationToken ct)
+    {
+        if (!AttachOnly) return await LocalSessionBridge.TryCreateAsync(ct).ConfigureAwait(false);
+        return await LocalSessionBridge.TryAttachAsync(ct).ConfigureAwait(false)
+            ?? throw new LocalDaemonNotRunningException();
+    }
+
+    /// <summary>
+    /// A refusal: logged once per holder with everything that identifies it (pid, session, elevation), and the
+    /// banner raised once. The window used to log "Lost the spawn race" / "could not be discovered or reached" every
+    /// ~13s for as long as it ran, and show nothing at all.
+    /// </summary>
+    private void NoteRefused(LocalDaemonHeldElsewhereException held)
+    {
+        var holder = held.Holder;
+        if (!string.Equals(Interlocked.Exchange(ref _loggedHolderKey, holder.Key), holder.Key, StringComparison.Ordinal))
+        {
+            var self = LocalProcessIdentity.Current();
+            Log($"[LocalSessionBridgeManager] The local session server socket is held by a daemon this process will not use " +
+                $"({held.Verdict}): {holder.Describe()}; socket {holder.SocketPath}. This process: session " +
+                $"{self.SessionId?.ToString() ?? "n/a"}, elevated: {(self.Elevated ? "yes" : "no")}. " +
+                "Offering to stop it and start fresh; not logged again for this holder.");
+        }
+        Volatile.Write(ref _lastRefusal, held);
+        var prior = Interlocked.Exchange(ref _refusedHolder, holder);
+        if (prior is null || prior.Key != holder.Key)
+            RefusedHolderChanged?.Invoke(this, holder);
+    }
+
+    private void NoteConnected(ISessionBridge bridge)
+    {
+        Volatile.Write(ref _loggedHolderKey, null);
+        if (Interlocked.Exchange(ref _refusedHolder, null) is not null)
+            RefusedHolderChanged?.Invoke(this, null);
+        if ((bridge as LocalSessionBridge)?.AttachedHolder is { } other
+            && !string.Equals(Interlocked.Exchange(ref _loggedOtherSessionKey, other.Key), other.Key, StringComparison.Ordinal))
+        {
+            Log($"[LocalSessionBridgeManager] Attached to a local session server in another Windows session ({other.Describe()}); " +
+                "its terminals run in that session.");
+        }
+    }
+
+    /// <summary>
+    /// "Stop it and start fresh": asks the refused holder to shut down over its socket (<c>server.shutdown</c> — the
+    /// one way to reach a daemon this process can neither see nor kill), then kills it if it is ours to kill, then
+    /// connects (starting this process's own daemon). The pid in the request must be the holder's: a click on a stale
+    /// banner stops nothing. Returns what happened, in words for the user.
+    /// </summary>
+    public async Task<LocalHolderStopOutcome> StopRefusedHolderAndStartFreshAsync(int? expectedPid, CancellationToken ct)
+    {
+        if (RefusedHolder is not { } holder)
+            return new(true, "Nothing holds the socket any more.", await TryInitializeAsync(ct).ConfigureAwait(false));
+        if (holder.Pid != expectedPid)
+            return new(false, "The session server changed since this was shown; look again.", false);
+
+        var stopped = await Task.Run(() =>
+        {
+            if (BeagleTerm.Utilities.LocalServerDiscovery.RequestShutdownAt(holder.SocketPath,
+                    "replaced by the BeagleTerm window (it could not use this session server)", TimeSpan.FromSeconds(10)))
+                return true;
+            if (holder.Pid is not { } pid) return false;
+            try
+            {
+                using var p = System.Diagnostics.Process.GetProcessById(pid);
+                p.Kill(entireProcessTree: true);
+                return p.WaitForExit(5000);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                return false;
+            }
+        }, ct).ConfigureAwait(false);
+
+        Log($"[LocalSessionBridgeManager] Stop requested for the refused holder ({holder.Describe()}): " +
+            (stopped ? "it stopped" : "it did not stop"));
+        if (!stopped)
+            return new(false, holder.Elevated is false
+                ? "It did not stop. End it in Task Manager, then try again."
+                : "It did not stop, and it runs elevated: end it from an administrator prompt or Task Manager (as administrator), then try again.",
+                false);
+
+        Volatile.Write(ref _refusedHolder, null);
+        var connected = await TryInitializeAsync(ct).ConfigureAwait(false);
+        if (connected) return new(true, "Stopped it; BeagleTerm started its own session server.", true);
+        return new(true, "Stopped it, but the new session server did not start. See the diagnostic log.", false);
+    }
 
     /// <summary>
     /// Starts the reconnect loop for <paramref name="key"/> unless one already owns it. The loop
@@ -359,6 +489,12 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             {
                 break;
             }
+            catch (LocalDaemonHeldElsewhereException held)
+            {
+                lastException = held;
+                NoteRefused(held);
+                continue;
+            }
             catch (Exception ex)
             {
                 lastException = ex;
@@ -384,6 +520,8 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
                 StandDownFor(key, winner);
                 return;
             }
+
+            NoteConnected(bridge);
 
             // From here this loop only raises events. A drop inside those handlers must be able to
             // start a NEW loop rather than finding this one and deferring to it.
@@ -446,3 +584,6 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
         _disposeCts.Dispose();
     }
 }
+
+/// <summary>The answer to "Stop it and start fresh" (<see cref="LocalSessionBridgeManager.StopRefusedHolderAndStartFreshAsync"/>).</summary>
+public sealed record LocalHolderStopOutcome(bool Stopped, string Message, bool Connected);

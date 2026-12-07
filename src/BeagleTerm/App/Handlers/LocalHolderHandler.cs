@@ -1,0 +1,67 @@
+using System.Text.Json;
+using BeagleTerm.Pty.Transport;
+
+namespace BeagleTerm.App.Handlers;
+
+/// <summary>
+/// The window's side of a local socket held by a daemon it will not use (<see cref="LocalDaemonHolder"/>): what the
+/// banner shows, and its one button.
+/// <list type="bullet">
+/// <item><c>connection:getLocalHolder</c> → the current holder (<see cref="Payload"/>), for a page that loaded after
+/// <c>connection:localHolder</c> was sent.</item>
+/// <item><c>connection:stopLocalHolder {pid}</c> → "Stop it and start fresh": a graceful <c>server.shutdown</c> over the
+/// socket, a kill if that fails and the process is ours to kill, then this window's own connect. The pid must be the
+/// holder's (a stale banner stops nothing). Answers <c>{stopped, connected, message}</c>.</item>
+/// </list>
+/// </summary>
+internal sealed class LocalHolderHandler(MessageSender sender, LocalSessionBridgeManager local) : IMessageHandler
+{
+    public void Register(Action<string, Func<JsonElement, Task>> register)
+    {
+        register("connection:getLocalHolder", p =>
+        {
+            sender.Reply("connection:getLocalHolder", RequestIds.From(p), Payload(local.RefusedHolder));
+            return Task.CompletedTask;
+        });
+        register("connection:stopLocalHolder", StopAsync);
+    }
+
+    /// <summary>The wire shape of a holder; <c>held: false</c> when there is none.</summary>
+    internal static Dictionary<string, object?> Payload(LocalDaemonHolder? holder)
+    {
+        if (holder is null) return new() { ["held"] = false };
+        var self = LocalProcessIdentity.Current();
+        return new()
+        {
+            ["held"] = true,
+            ["pid"] = holder.Pid,
+            ["sessionId"] = holder.SessionId,
+            // "yes" / "no" / "unknown": unknown is a token this window may not read (elevated, or another user).
+            ["elevated"] = holder.Elevated switch { true => "yes", false => "no", null => "unknown" },
+            ["ownSessionId"] = self.SessionId,
+            ["ownElevated"] = self.Elevated,
+        };
+    }
+
+    private async Task StopAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        int? pid = payload.TryGetProperty("pid", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var n) ? n : null;
+        try
+        {
+            var outcome = await local.StopRefusedHolderAndStartFreshAsync(pid, CancellationToken.None).ConfigureAwait(false);
+            sender.Reply("connection:stopLocalHolder", ids, new Dictionary<string, object?>
+            {
+                ["stopped"] = outcome.Stopped,
+                ["connected"] = outcome.Connected,
+                // Composed by the manager for the user: fixed sentences, no paths.
+                ["message"] = outcome.Message,
+            });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[LocalHolderHandler] stop failed: {ex}");
+            sender.ReplyError("connection:stopLocalHolder", ids, ErrorSanitizer.ForClient(ex));
+        }
+    }
+}

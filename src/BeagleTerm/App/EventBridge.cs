@@ -59,6 +59,7 @@ internal sealed class EventBridge : IDisposable
         // rendered as each streamed chunk doubled: "WhichWhich one one would would...".
         WireBackgroundManagerEvents();
         WireConnectionEvents();
+        WireLocalHolderEvents();
         WireJobManagerEvents();
         WireNotificationEvents();
         // No layout wiring: the `desktop:layout` broadcast had no consumer (see LayoutService).
@@ -505,6 +506,23 @@ internal sealed class EventBridge : IDisposable
     /// outlive this bridge (a page reload builds a new one), so the window also reads them whole with
     /// <c>connection:replaceFlows</c>.
     /// </summary>
+    /// <summary>
+    /// The local socket is held by a daemon this window will not use (elevated, or unidentifiable): the window's banner
+    /// (<c>LocalHolderBar.svelte</c>) shows it, with "Stop it and start fresh". Sent once per change, and once with
+    /// <c>held: false</c> when a connect succeeds. <c>connection:getLocalHolder</c> answers the same for a page that
+    /// loaded after it was raised.
+    /// </summary>
+    private void WireLocalHolderEvents()
+    {
+        var local = _services.LocalBridgeManager;
+        EventHandler<Pty.Transport.LocalDaemonHolder?> onHolder = (_, holder) =>
+        {
+            try { _sender.Send("connection:localHolder", Handlers.LocalHolderHandler.Payload(holder)); }
+            catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:localHolder: {ex.Message}"); }
+        };
+        _tracker.Track(() => local.RefusedHolderChanged += onHolder, () => local.RefusedHolderChanged -= onHolder);
+    }
+
     private void WireReplaceFlowEvents()
     {
         var flows = ReplaceFlows.Default;

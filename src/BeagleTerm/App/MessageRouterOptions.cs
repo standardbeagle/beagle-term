@@ -42,6 +42,22 @@ public sealed record MessageRouterOptions
     /// </summary>
     public bool AppUpdates { get; init; } = true;
 
+    /// <summary>
+    /// Whether this backend may START the local session server when none is running. The window always may: its
+    /// session is the user's desktop session by definition. The web host may only where a daemon it starts is one the
+    /// window can use — the user's interactive session, not elevated (<c>LocalDaemonPlacement</c>); elsewhere it only
+    /// attaches, retrying until the window's daemon appears, and its pages say it is waiting for BeagleTerm. An install
+    /// over ssh once started the web host in session 0, elevated, and the daemon it started there locked the window out.
+    /// </summary>
+    public bool StartsLocalDaemon { get; init; } = true;
+
+    /// <summary>
+    /// Whether this router starts again the web host add-on an install or an update stopped (<c>WebHostRestart</c>),
+    /// once its local session server is up — never before, so the add-on attaches to the window's daemon instead of
+    /// racing it. Only the desktop window does (<c>AppHost</c>).
+    /// </summary>
+    public bool ResumesWebHost { get; init; }
+
     /// <summary>Which inbound message types the dispatcher runs (<see cref="MessageGate"/>). Every type, by default.</summary>
     public MessageGate Gate { get; init; } = MessageGate.AllowAll;
 }

@@ -18,7 +18,7 @@ namespace BeagleTerm.App;
 internal sealed class ServiceContainer : IDisposable
 {
     private readonly SessionManager _sessionManager;
-    private readonly LocalSessionBridgeManager _localBridgeManager = new();
+    private readonly LocalSessionBridgeManager _localBridgeManager;
     private readonly bool _ownsSessionStore;
     private bool _disposed;
 
@@ -32,9 +32,14 @@ internal sealed class ServiceContainer : IDisposable
     /// (<see cref="MessageRouterOptions.ControlSocket"/>): even an unstarted one deletes the per-instance
     /// socket path and discovery file when it is disposed.
     /// </param>
-    public ServiceContainer(SessionManager sessionManager, SessionStore? sessionStore = null, bool controlSocket = true)
+    /// <param name="localDaemonAttachOnly">
+    /// Never start the local daemon, only attach to a running one (<see cref="MessageRouterOptions.StartsLocalDaemon"/>).
+    /// </param>
+    public ServiceContainer(SessionManager sessionManager, SessionStore? sessionStore = null, bool controlSocket = true,
+        bool localDaemonAttachOnly = false)
     {
         _sessionManager = sessionManager;
+        _localBridgeManager = new LocalSessionBridgeManager { AttachOnly = localDaemonAttachOnly };
         BackgroundManager = new BackgroundProcessManager();
         PtySessionManager = new PtySessionManager();
         CopilotService = new CopilotService();

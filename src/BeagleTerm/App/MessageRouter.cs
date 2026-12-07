@@ -53,7 +53,8 @@ public sealed class MessageRouter : IDisposable
         _options = options ?? MessageRouterOptions.DesktopWindow;
         _window = WindowDeclaration.For(_options.RemoteWindow);
         _dispatcher = new MessageDispatcher(transport, _options.Gate);
-        _services = new ServiceContainer(sessionManager, controlSocket: _options.ControlSocket);
+        _services = new ServiceContainer(sessionManager, controlSocket: _options.ControlSocket,
+            localDaemonAttachOnly: !_options.StartsLocalDaemon);
 
         _ptyCoordinator = new PtyEventCoordinator(
             _services.PtySessionManager,
@@ -159,18 +160,45 @@ public sealed class MessageRouter : IDisposable
         }
     }
 
+    private readonly CancellationTokenSource _lifetime = new();
+
+    /// <summary>
+    /// Backoff while an attach-only backend waits for the window's daemon: quick at first (the window and the web host
+    /// often start together), then every 15s for as long as it takes.
+    /// </summary>
+    internal static readonly TimeSpan[] AttachWaitBackoff =
+        [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(15)];
+
     private async Task InitializeLocalBridgeAsync()
     {
         try
         {
             var success = await _services.LocalBridgeManager.TryInitializeAsync();
+            if (!success && _services.LocalBridgeManager.AttachOnly)
+            {
+                // Attach-only (the web host where it may not start the daemon): wait for the window's, however long.
+                // Each request a page makes meanwhile fails with "BeagleTerm is not running on this computer yet",
+                // which the page shows; once the daemon appears this wires it exactly as a first connect would.
+                DiagnosticLog.Log("[MessageRouter] No local session server yet; waiting for BeagleTerm's (attach-only)");
+                var lifetime = _lifetime.Token;
+                for (var attempt = 0; !success; attempt++)
+                {
+                    try { await Task.Delay(AttachWaitBackoff[Math.Min(attempt, AttachWaitBackoff.Length - 1)], lifetime); }
+                    catch (OperationCanceledException) { return; }
+                    success = await _services.LocalBridgeManager.TryInitializeAsync(lifetime);
+                }
+            }
             if (!success)
             {
-                DiagnosticLog.Log("[MessageRouter] Local bridge binary not found — createSession will surface error");
+                DiagnosticLog.Log("[MessageRouter] Local bridge not available — createSession will surface error");
                 return;
             }
 
             DiagnosticLog.Log("[MessageRouter] Local SessionServer bridge ready");
+
+            // The add-on an install or an update stopped starts again now that the daemon is up, never before:
+            // started earlier it would race the window for the daemon (WebHostRestart).
+            if (_options.ResumesWebHost) RemoteAccess.WebHostRestart.ResumePendingOnce(msg => DiagnosticLog.Log(msg));
 
             var bridge = await _services.LocalBridgeManager.GetOrCreateBridgeAsync(
                 new LocalTransportConfig());
@@ -392,6 +420,8 @@ public sealed class MessageRouter : IDisposable
             // Settings → Remote access and the new-device approval card are the desktop window's: the web
             // host's router (a remote window) never builds them, and its gate would refuse them anyway.
             _options.RemoteWindow ? null : new RemoteAccessMessageHandler(_dispatcher.Sender, _services.SessionStore),
+            // The banner for a local socket held by a daemon the window will not use, and its "Stop it and start fresh".
+            _options.RemoteWindow ? null : new LocalHolderHandler(_dispatcher.Sender, _services.LocalBridgeManager),
             _webDevices = _options.RemoteWindow ? null : new WebDeviceMessageHandler(_dispatcher.Sender, VaultBridgeAsync) { Window = _window },
 
             // The web host's attach-only view of the user's WSL/SSH hosts for paired devices (W3-contract.md §3.3).
@@ -516,6 +546,8 @@ public sealed class MessageRouter : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        // Cancelled, not disposed: the attach wait may still be reading its token (a CTS with no timer holds nothing).
+        _lifetime.Cancel();
 
         _remoteHosts?.Dispose();
         _retirement.Dispose();

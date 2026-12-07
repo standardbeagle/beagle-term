@@ -11,7 +11,10 @@ param(
     # How many times an install is run in all when it refuses because a GUI is running (exit 3).
     [int]$InstallAttempts = 3,
     # The GUI's instance (BEAGLETERM_INSTANCE), which names the exit event a polite close sets.
-    [string]$Instance = 'default'
+    [string]$Instance = 'default',
+    # How long the relaunched window is given to bring its local session server up before the web host add-on the
+    # install stopped is left for the window to start itself (it does, once its daemon is up).
+    [int]$DaemonWaitSec = 90
 )
 $ErrorActionPreference = 'Stop'
 if (-not $InstallScript) { $InstallScript = Join-Path $PSScriptRoot 'install-windows.ps1' }
@@ -24,7 +27,15 @@ $exe = Join-Path $appDir 'BeagleTerm.exe'
 # in session 0 (WSL interop from an ssh login) and the GUI in the user's session, which is why the
 # Process.CloseMainWindow() used here before never closed anything: see windows-gui-close.ps1.
 . (Join-Path $PSScriptRoot 'windows-gui-close.ps1')
+. (Join-Path $PSScriptRoot 'windows-appdir-processes.ps1')
 function Get-Gui { Get-BeagleTermGui $appDir }
+
+# The web hosts the install stops are recorded here (install-windows.ps1 -WebLaunchesFile), and started below — in the
+# user's desktop session, not elevated, after the relaunched window's daemon is up. Never by the install: it runs in
+# this session (0, over ssh) with this token (elevated, for an administrator), and a web host started there started
+# its own daemon there, which the window could then neither use nor replace.
+$webLaunchesFile = Join-Path $env:TEMP 'beagle-push-web-launches.json'
+Remove-Item -LiteralPath $webLaunchesFile -ErrorAction SilentlyContinue
 
 # Closed here, at the start, so the window goes when the deploy begins rather than part-way; the
 # install closes it AGAIN right before it swaps files (-CloseGui), because one can be relaunched while
@@ -51,7 +62,7 @@ function Invoke-Install {
     if (-not $pwsh) { throw 'pwsh is not installed; install-windows.ps1 needs PowerShell 7.' }
     $install = $InstallScript
     try {
-        & $pwsh -NoProfile -ExecutionPolicy Bypass -File $install -Source $Source -CloseGui -Instance $Instance | Out-Host
+        & $pwsh -NoProfile -ExecutionPolicy Bypass -File $install -Source $Source -CloseGui -Instance $Instance -WebLaunchesFile $webLaunchesFile | Out-Host
         return $LASTEXITCODE
     } catch [System.Management.Automation.ApplicationFailedException] {
         Write-Host "pwsh cannot start from this session ($(($_.Exception.Message -split "`n")[0].Trim())); installing from the desktop session"
@@ -61,13 +72,14 @@ function Invoke-Install {
     $done = "$log.exit"
     Remove-Item -LiteralPath $log, $done -ErrorAction SilentlyContinue
     $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
-    $body = "`$code = 1; try { & $(& $q $install) -Source $(& $q $Source) -CloseGui -Instance $(& $q $Instance) *> $(& $q $log); `$code = `$LASTEXITCODE } " +
+    $body = "`$code = 1; try { & $(& $q $install) -Source $(& $q $Source) -CloseGui -Instance $(& $q $Instance) -WebLaunchesFile $(& $q $webLaunchesFile) *> $(& $q $log); `$code = `$LASTEXITCODE } " +
         "catch { `$_ | Out-File -Append -LiteralPath $(& $q $log) } finally { Set-Content -LiteralPath $(& $q $done) -Value `$code }"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($body))
     $task = 'BeagleTermInstall'
     $action = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
-    $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive
-    Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Force | Out-Null
+    $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Settings $settings -Force | Out-Null
     try {
         Start-ScheduledTask -TaskName $task
         $deadline = (Get-Date).AddMinutes(10)
@@ -97,32 +109,72 @@ foreach ($attempt in 1..$InstallAttempts) {
 }
 
 # Relaunch even when the install failed: it rolls back to the previous version, and the user is
-# better served by the old app than by no app. Through a one-shot interactive scheduled task: over
-# an ssh login, WSL interop runs in session 0, where `explorer.exe <exe>` silently starts nothing and
-# Start-Process / Win32_Process.Create put the GUI on a desktop nobody can see. `/IT` runs the task in
-# the logged-on user's own desktop session (measured: task -> session 1, WMI -> session 0, explorer
-# -> no process), parented to the task scheduler rather than this interop session.
+# better served by the old app than by no app. Through a one-shot interactive scheduled task
+# (Start-InteractiveTask): over an ssh login, WSL interop runs in session 0, where `explorer.exe <exe>`
+# silently starts nothing and Start-Process / Win32_Process.Create put the GUI on a desktop nobody can
+# see. An Interactive-logon task runs in the logged-on user's own desktop session (measured: task ->
+# session 1, WMI -> session 0, explorer -> no process), parented to the task scheduler rather than this
+# interop session, and with the user's own non-elevated token.
+$gui = $null
 $running = Get-Gui
 if ($NoRelaunch) { }
-elseif ($running) { Write-Host "BeagleTerm is already running (pid $($running.Id -join ', ')); not starting another" }
+elseif ($running) {
+    Write-Host "BeagleTerm is already running (pid $($running.Id -join ', ')); not starting another"
+    $gui = $running | Select-Object -First 1
+}
 elseif (Test-Path $exe) {
-    $task = 'BeagleTermRelaunch'
     $before = @(Get-Process BeagleTerm -ErrorAction SilentlyContinue | ForEach-Object Id)
-    # The cmdlets, not schtasks.exe: Windows PowerShell mangles a quoted /TR argument (the path
-    # arrived as `...BeagleTerm.exe\'`), and an Interactive principal is what `/IT` meant.
-    $action = New-ScheduledTaskAction -Execute $exe -WorkingDirectory (Split-Path $exe)
-    $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive
-    Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Force | Out-Null
-    Start-ScheduledTask -TaskName $task
-    $started = $null
-    foreach ($i in 1..20) {
-        Start-Sleep -Milliseconds 500
-        $started = Get-Process BeagleTerm -ErrorAction SilentlyContinue |
+    $gui = Start-InteractiveTask -TaskName 'BeagleTermRelaunch' -Execute $exe -WorkingDirectory (Split-Path $exe) -WaitSec 10 -Started {
+        Get-Process BeagleTerm -ErrorAction SilentlyContinue |
             Where-Object { $before -notcontains $_.Id -and $_.SessionId -ne 0 } | Select-Object -First 1
-        if ($started) { break }
     }
-    Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
-    if ($started) { Write-Host "Started $exe (pid $($started.Id), session $($started.SessionId))" }
+    if ($gui) { Write-Host "Started $exe (pid $($gui.Id), session $($gui.SessionId))" }
     else { Write-Warning "BeagleTerm did not start within 10s; launch it from the Start Menu." }
+}
+
+# The web host add-on the install stopped starts again only now: after the window is up in the user's session AND its
+# local session server is (the add-on attaches to that one instead of starting its own), through the same kind of
+# Interactive-logon task, never elevated. Without a window to wait for — no one logged on, -NoRelaunch, a window that
+# never brought its daemon up — the record goes into the install directory, and the window starts the add-on itself
+# the next time it starts (WebHostRestart), never here in session 0.
+$webLaunches = @(Read-WebRestartRecord $webLaunchesFile)
+Remove-Item -LiteralPath $webLaunchesFile -ErrorAction SilentlyContinue
+if ($webLaunches) {
+    $daemon = $null
+    if ($gui -and -not $NoRelaunch) {
+        Write-Host "Waiting up to ${DaemonWaitSec}s for BeagleTerm's session server before starting the web host add-on"
+        $deadline = (Get-Date).AddSeconds($DaemonWaitSec)
+        while (-not $daemon -and (Get-Date) -lt $deadline) {
+            $daemon = Get-ProcessesUnderDir $appDir |
+                Where-Object { (Get-AppDirRole $_) -eq 'daemon' -and [int]$_.SessionId -eq [int]$gui.SessionId } |
+                Select-Object -First 1
+            if (-not $daemon) { Start-Sleep -Seconds 1 }
+        }
+    }
+    $left = @()
+    if ($daemon) {
+        Write-Host "BeagleTerm's session server is up (pid $($daemon.ProcessId), session $($daemon.SessionId))"
+        foreach ($a in $webLaunches) {
+            $before = @(Get-ProcessesUnderDir $appDir | Where-Object { (Get-AppDirRole $_) -in 'web', 'web-launcher' } | ForEach-Object { [int]$_.ProcessId })
+            $web = Start-InteractiveTask -TaskName 'BeagleTermWebRestart' -Execute $exe -Argument $a -WorkingDirectory $appDir -WaitSec 15 -Started {
+                Get-ProcessesUnderDir $appDir |
+                    Where-Object { (Get-AppDirRole $_) -in 'web', 'web-launcher' -and $before -notcontains [int]$_.ProcessId -and [int]$_.SessionId -eq [int]$gui.SessionId } |
+                    Select-Object -First 1
+            }
+            if ($web) { Write-Host "Started the web host add-on (pid $($web.ProcessId), session $($web.SessionId)): BeagleTerm.exe $a" }
+            else { Write-Warning "The web host add-on did not start within 15s: BeagleTerm.exe $a. Start it with 'beaglectl web start'."; $left += $a }
+        }
+    }
+    else {
+        $left = $webLaunches
+    }
+    if ($left) {
+        $record = Get-WebRestartRecordPath $appDir
+        if (Test-Path -LiteralPath $appDir) {
+            Write-WebRestartRecord $record (@(Read-WebRestartRecord $record) + $left)
+            Write-Host "The web host add-on starts when BeagleTerm next starts (recorded in $record)"
+        }
+        else { Write-Warning "The web host add-on was not started: there is no install at $appDir." }
+    }
 }
 if ($installExit -ne 0) { Write-Error "install-windows.ps1 failed (exit $installExit); the previous version was restarted." }

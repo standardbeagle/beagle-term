@@ -61,6 +61,11 @@ internal static class ErrorSanitizer
         // Two fixed sentences chosen by the constructor: an imported profile cannot be edited or
         // deleted here, and where to make the change instead.
         typeof(BeagleTerm.Store.ReadOnlyProfileException),
+        // Composed by the constructor from a pid and a Windows session number: which local session server holds the
+        // socket and why this process will not use it (elevated / unidentifiable). No path, no command line.
+        typeof(LocalDaemonHeldElsewhereException),
+        // One fixed sentence: BeagleTerm is not running on this computer yet (the attach-only web host waits for it).
+        typeof(LocalDaemonNotRunningException),
     };
 
     /// <summary>

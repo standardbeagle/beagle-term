@@ -76,6 +76,22 @@ internal sealed class WebHost : IAsyncDisposable
         WslConnectionManager.Default.RestrictToAttachOnly();
     }
 
+    /// <summary>
+    /// <see cref="RouterOptions"/> for this process: it starts the local daemon only where a daemon it starts is one the
+    /// window can use (<see cref="LocalDaemonPlacement"/>: the user's desktop session, not elevated). Anywhere else —
+    /// an ssh login's session 0, an elevated task — it attaches only and waits for the window's daemon; its pages say
+    /// "BeagleTerm is not running on this computer yet". Attach-only everywhere was the alternative, and it would break
+    /// the start-at-log-in entry (<c>beaglectl web start --at-login</c>), which runs before any window and in the right
+    /// place, where starting the daemon is exactly what the window would have done.
+    /// </summary>
+    internal static MessageRouterOptions RouterOptionsHere()
+    {
+        var whyNot = LocalDaemonPlacement.WhyNotHere();
+        if (whyNot is null) return RouterOptions;
+        DiagnosticLog.Log($"[WebHost] attach-only: not starting a local session server, because {whyNot}; waiting for BeagleTerm's");
+        return RouterOptions with { StartsLocalDaemon = false };
+    }
+
     private readonly WebHostOptions _options;
     private readonly WebRequestPolicy _policy;
     private readonly WebAuth _auth;
@@ -274,7 +290,7 @@ internal sealed class WebHost : IAsyncDisposable
         {
             // The hub is the router's transport, so it exists first; the router then owns the store the auth reads.
             var hub = new DeviceSocketHub(hubTime);
-            router = new MessageRouter(hub, sessionManager, attention: null, RouterOptions);
+            router = new MessageRouter(hub, sessionManager, attention: null, RouterOptionsHere());
             var services = router.Services;
             var approver = new DaemonDeviceApprover(async token =>
             {
