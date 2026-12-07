@@ -15,7 +15,7 @@ public static class ImageTile
 public sealed class TerminalImage
 {
     internal TerminalImage(int id, int pixelWidth, int pixelHeight, int cols, int rows,
-        double cellWidth, double cellHeight, bool alternate, bool scrolling, byte[]? sequence)
+        double cellWidth, double cellHeight, int layer, bool scrolling, byte[]? sequence)
     {
         Id = id;
         PixelWidth = pixelWidth;
@@ -24,7 +24,7 @@ public sealed class TerminalImage
         Rows = rows;
         CellWidth = cellWidth;
         CellHeight = cellHeight;
-        Alternate = alternate;
+        Layer = layer;
         Scrolling = scrolling;
         Sequence = sequence;
     }
@@ -37,8 +37,14 @@ public sealed class TerminalImage
     public int Rows { get; }
     public double CellWidth { get; }
     public double CellHeight { get; }
-    /// <summary>Drawn on the alternate screen; dropped when the screen switches (the addon's wipeAlternate).</summary>
-    public bool Alternate { get; }
+    /// <summary>Drawn on an alternate screen; dropped when it is left (the addon's wipeAlternate).</summary>
+    public bool Alternate => Layer != 0;
+    /// <summary>
+    /// The screen it was drawn on: 0 for the normal screen, otherwise the alternate screen's own
+    /// number, so the images of a nested alternate screen's saved layer survive under it
+    /// (Terminal.AltScreenStack.cs).
+    /// </summary>
+    public int Layer { get; }
     /// <summary>Drawn with sixel scrolling on (at the cursor) rather than off (at the top-left).</summary>
     public bool Scrolling { get; }
     /// <summary>The complete escape sequence that drew it (ASCII), or null when it was over the capture bound.</summary>
@@ -159,7 +165,18 @@ public sealed class TerminalImages
         _retainedBytes = 0;
     }
 
-    /// <summary>The active screen changed: alternate-screen images go (the addon's wipeAlternate).</summary>
+    /// <summary>A nested alternate screen was left or dropped: its images go with it.</summary>
+    internal void RemoveLayer(int layer)
+    {
+        if (layer == 0) return;
+        List<int>? gone = null;
+        foreach (var image in _images.Values)
+            if (image.Layer == layer) (gone ??= new()).Add(image.Id);
+        if (gone is not null)
+            foreach (var id in gone) Remove(id);
+    }
+
+    /// <summary>The active screen changed between normal and alternate: alternate-screen images go (the addon's wipeAlternate).</summary>
     internal void OnBufferChanged()
     {
         List<int>? gone = null;
@@ -239,7 +256,7 @@ public sealed class TerminalImages
         // on each add as well); then the new one, then the bounds.
         SweepUnreferenced();
         var image = new TerminalImage(id, pixelWidth, pixelHeight, cols, rows, CellWidth, CellHeight,
-            _terminal.IsAlternateBufferActive, scrolling, sequence);
+            _terminal.ActiveImageLayer, scrolling, sequence);
         _images[id] = image;
         if (sequence is not null) _retainedBytes += sequence.Length;
         while (_images.Count > MaxImages || _retainedBytes > MaxRetainedBytes)
@@ -261,9 +278,9 @@ public sealed class TerminalImages
     {
         if (_images.Count == 0) return;
         var seen = new HashSet<int>();
-        Collect(_terminal.Buffer, seen);
-        var other = _terminal.IsAlternateBufferActive ? _terminal.NormalBufferForImages : _terminal.AltBufferForImages;
-        if (other is not null) Collect(other, seen);
+        // Every screen, the saved alternate ones included: an image under a nested full-screen
+        // program is still owed to its screen when that program exits.
+        foreach (var buffer in _terminal.BuffersForImages()) Collect(buffer, seen);
         List<int>? gone = null;
         foreach (var id in _images.Keys)
             if (!seen.Contains(id)) (gone ??= new()).Add(id);

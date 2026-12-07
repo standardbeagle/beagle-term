@@ -14,6 +14,7 @@
   import { openPage } from '$lib/stores/browser-open';
   import { processStore } from '$lib/stores/process.svelte';
   import SurfaceChart from './SurfaceChart.svelte';
+  import { commandForm } from '$lib/stores/command-form.svelte';
   import SurfaceFrame from './SurfaceFrame.svelte';
   import { nativeAppFor, type SurfaceAppComponent } from './surface-apps';
   import { readRows, ROW_STATUSES, type RowStatus } from './surface-table';
@@ -162,6 +163,12 @@
   async function dismiss() {
     error = await surfaces.dismiss(surface);
   }
+
+  /** A `command` surface: the agent offers a command; the form runs in the PowerShell session the user is in. */
+  async function openCommandForm(command: string | undefined, line: string | undefined) {
+    const { desktopStore } = await import('$lib/stores/desktop.svelte');
+    commandForm.open({ command, line, sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId ?? surface.sessionManagerId });
+  }
 </script>
 
 <section class="surface" class:flash class:bare data-kind={surface.kind} data-state={surface.state}
@@ -254,6 +261,16 @@
             </label>
           {/each}
         </form>
+      {:else if surface.kind === 'command'}
+        {@const formCommand = typeof surface.data.command === 'string' ? surface.data.command : undefined}
+        {@const formLine = typeof surface.data.line === 'string' ? surface.data.line : undefined}
+        <div class="command-offer">
+          <code>{formLine ?? formCommand}</code>
+          {#if !readOnly}
+            <button type="button" data-testid="surface-open-form" onclick={() => openCommandForm(formCommand, formLine)}>Open form</button>
+          {/if}
+        </div>
+        {#if caption}<div class="detail caption">{caption}</div>{/if}
       {:else if surface.kind === 'chart'}
         <SurfaceChart data={surface.data} />
         {#if caption}<div class="detail caption">{caption}</div>{/if}
@@ -542,4 +559,6 @@
     color: var(--accent-red, #d66);
     font-size: 11px;
   }
+  .command-offer { display: flex; gap: 8px; align-items: center; }
+  .command-offer code { font-family: var(--font-mono, monospace); overflow-x: auto; }
 </style>

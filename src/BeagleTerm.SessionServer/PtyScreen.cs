@@ -80,6 +80,27 @@ internal sealed class PtyScreen
         _feed = new XTerm.TerminalByteFeed(_terminal);
         _terminal.OscReceived += payload => OscObserver?.Invoke(payload);
         _terminal.FullReset += () => ResetObserver?.Invoke();
+        _terminal.AltScreenLayerRestored += () => AltScreenRestores++;
+        _terminal.AltScreenLayerDropped += reason => ServerLog.Log($"{_ownerId} screen: {reason}");
+    }
+
+    /// <summary>
+    /// How many times leaving a nested alternate screen brought the one under it back
+    /// (<see cref="XTerm.Terminal.AltScreenLayerRestored"/>). The window's xterm cannot stack
+    /// alternate screens and has dropped to its main screen instead, so the owner compares this
+    /// across a feed and repaints the holder from this screen when it moved
+    /// (<see cref="PtyOutputPump"/>). Under the owner's lock, like everything here.
+    /// </summary>
+    public long AltScreenRestores { get; private set; }
+
+    /// <summary>
+    /// Who draws on the PTY (<see cref="PtyScreenOwners"/>); without one the emulator never stacks
+    /// alternate screens. Set once, by the owner, before output flows.
+    /// </summary>
+    public XTerm.IScreenOwnerSource? ScreenOwners
+    {
+        get => _terminal.ScreenOwners;
+        set => _terminal.ScreenOwners = value;
     }
 
     /// <summary>
@@ -473,6 +494,10 @@ internal sealed class PtyScreen
                 // DECSET 1000/1006 included) is delivered to live, the frontend's xterm, which acts
                 // on mouse modes itself. The snapshot reaches no reader the live stream would not.
                 IncludeMouseModes = true,
+                // The shell's screen under a full-screen program: a repaint (a nested alternate
+                // screen's exit, a gap) or an attach in the middle of vim otherwise leaves the window
+                // an empty main screen to return to when the program exits.
+                IncludeNormalUnderAlternate = true,
             });
             if (string.IsNullOrEmpty(text)) return null;
 

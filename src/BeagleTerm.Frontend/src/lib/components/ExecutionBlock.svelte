@@ -1,12 +1,17 @@
 <script lang="ts">
   import OutputBlock from './OutputBlock.svelte';
-  import ObjectTable from './ObjectTable.svelte';
+  import { commandForm } from '$lib/stores/command-form.svelte';
+  import { assistOn, assistHoverHelp, assistResultActions } from '$lib/stores/assist-preferences.svelte';
+  import HelpCard from './assist/HelpCard.svelte';
+  import ExplainPanel from './assist/ExplainPanel.svelte';
+  import PipelineXray from './object-grid/PipelineXray.svelte';
+  import ObjectResult from './object-grid/ObjectResult.svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import SlotStartAgain from './SlotStartAgain.svelte';
   import type { SpawnedLaunch } from '$lib/stores/launch';
   import type { Execution } from '$lib/types';
-  import type { Snippet } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
   import { stopControlFor, stopControlLabel } from '$lib/utils/execution-stop';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
@@ -126,10 +131,42 @@
   );
   // Header-only blocks (an `ls`-less `cd`, a silent command) sit tight against the next prompt.
   const hasContent = $derived(execution.outputs.length > 0 || !!execution.lostSessionId);
+
+  // --- Help and assist: a help card on the command, and X-ray / Grid / Explain on a finished PowerShell block ---
+  let blockEl: HTMLElement | undefined = $state();
+  let showHelpCard = $state(false);
+  let helpTimer: ReturnType<typeof setTimeout> | undefined;
+  let explaining = $state(false);
+  let xrayHidden = $state(false);
+  const assistable = $derived(!hasPty && !!execution.endTime && !!execution.command.trim() && !execution.command.trim().startsWith('/'));
+  const hasObjects = $derived(execution.outputs.some(o => o.type === 'object'));
+
+  function hoverCommand(on: boolean) {
+    clearTimeout(helpTimer);
+    if (!on) { helpTimer = setTimeout(() => { showHelpCard = false; }, 250); return; }
+    if (!assistable || !assistOn(assistHoverHelp)) return;
+    helpTimer = setTimeout(() => { showHelpCard = true; }, 600);
+  }
+
+  // Grid asks every object result in the block to show its grid (a result may be on Styled or Text), then focuses
+  // the first grid's filter once it is drawn.
+  let gridRequest = $state(0);
+
+  async function focusGrid() {
+    collapsed = false;
+    gridRequest += 1;
+    await tick();
+    const filter = blockEl?.querySelector<HTMLInputElement>('.grid-filter');
+    filter?.scrollIntoView({ block: 'nearest' });
+    filter?.focus();
+  }
+
+  $effect(() => () => clearTimeout(helpTimer));
 </script>
 
 <!-- data-execution-id: a `pending-…` id means the daemon has not started the command yet. -->
 <div
+  bind:this={blockEl}
   class="execution-block"
   class:fullscreen={filled}
   class:fills-pane={fillsPane}
@@ -161,7 +198,13 @@
       {collapsed ? '\u25B8' : '\u25BE'}
     </button>
     <span class="prompt">$</span>
-    <span class="command">{execution.command}</span>
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <span class="command" class:has-card={showHelpCard} onmouseenter={() => hoverCommand(true)} onmouseleave={() => hoverCommand(false)}>
+      {execution.command}
+      {#if showHelpCard}
+        <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; }} />
+      {/if}
+    </span>
     {#if execution.dismissed === 'not-found'}
       <!-- The cancel was answered not-found: nothing on the server will ever complete it. -->
       <span
@@ -266,6 +309,25 @@
           <span class="check-dot" aria-hidden="true"></span>Checks{check.state === 'running' ? '' : ` · ${countsLabel(check)}`}
         </button>
       {/if}
+      {#if assistable && assistOn(assistResultActions)}
+        {#if execution.xray && execution.xray.stages.length > 1}
+          <button type="button" class="ctrl-btn" data-testid="execution-xray" aria-pressed={!xrayHidden}
+            onclick={() => { xrayHidden = !xrayHidden; collapsed = false; }}
+            title={xrayHidden ? 'Show what each pipeline stage passed on' : 'Hide the pipeline X-ray'}>X-ray</button>
+        {/if}
+        {#if hasObjects}
+          <button type="button" class="ctrl-btn" data-testid="execution-grid" onclick={focusGrid}
+            title="Filter, sort and select this result (rows you tick become $sel)">Grid</button>
+        {/if}
+        <button type="button" class="ctrl-btn" data-testid="execution-explain" aria-pressed={explaining}
+          onclick={() => { explaining = !explaining; collapsed = false; }}
+          title="What each part of this line did, and which parameter each argument bound to">Explain</button>
+      {/if}
+      {#if !hasPty && execution.endTime && execution.command.trim()}
+        <button type="button" class="ctrl-btn" data-testid="execution-form"
+          onclick={() => commandForm.open({ line: execution.command, sessionManagerId: execution.sessionManagerId })}
+          title="Open this command as a form, filled in as it ran">Form</button>
+      {/if}
       {#if hasPty && placementControls && !execution.endTime}
         {@render placementControls()}
       {:else if hasPty && onDock && liveSessionId && !execution.endTime}
@@ -302,11 +364,17 @@
   -->
   {#if hasPty || !collapsed}
     <div class="content" class:collapsed={collapsed} class:pty-fullscreen-content={hasPty && filled}>
+      {#if explaining}
+        <ExplainPanel line={execution.command} sessionManagerId={execution.sessionManagerId} />
+      {/if}
+      {#if execution.xray && execution.xray.stages.length > 1 && !xrayHidden}
+        <PipelineXray report={execution.xray} sessionManagerId={execution.sessionManagerId} viewKey={execution.id} />
+      {/if}
       {#each groupOutputs(execution.outputs) as group (group.key)}
         {#if group.type === 'text'}
           <OutputBlock block={group.block.block} />
         {:else if group.type === 'objects'}
-          <ObjectTable objects={group.objects} sessionManagerId={execution.sessionManagerId} viewKey={`${execution.id}:${group.key}`} />
+          <ObjectResult objects={group.objects} sessionManagerId={execution.sessionManagerId} viewKey={`${execution.id}:${group.key}`} {gridRequest} />
         {:else if group.type === 'error'}
           <div class="error-message">{group.message}</div>
         {:else if group.type === 'info'}
@@ -445,6 +513,7 @@
 
   .command {
     color: var(--fg-primary);
+    position: relative; /* anchors the help card */
   }
 
   .badge {

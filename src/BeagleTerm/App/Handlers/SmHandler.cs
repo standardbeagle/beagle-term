@@ -57,6 +57,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // A program of a running command needs a terminal: the daemon opened one as a process of this
             // session ({ sessionId, executionId, processId }) and the command's block attaches to it inline.
             ["sm.terminal"] = "sm:terminal",
+            // What each stage of an X-rayed pipeline emitted ({ sessionId, executionId, stages, limits }), sent once
+            // when the command ends, before its sm.complete.
+            ["sm.xray"] = "sm:xray",
             // A psremote:// session's remote link dropped, is coming back, or was lost: the daemon owns
             // that runspace, so it reports the state in the connection vocabulary under the channel's key.
             ["sm.connectionState"] = "connection:stateChanged",
@@ -261,6 +264,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         rpcParams["objectBatches"] = true;
         // And its text in batches (sm.outputs → sm:outputs, OutputLineBatch); likewise ignored by an older daemon.
         rpcParams["outputBatches"] = true;
+        // The page asks for the pipeline X-ray (sm.xray → sm:xray) unless the user switched it off.
+        if (payload.TryGetProperty("xray", out var xrayEl) && xrayEl.ValueKind == JsonValueKind.True) rpcParams["xray"] = true;
         // A re-run of a command a stop or replace cut off: the daemon takes its ledger record once (ShutdownLedger) and
         // marks the timeline. This hop only carries it.
         if (JsonPayload.String(payload, "rerunOf") is { Length: > 0 and <= 64 } rerunOf) rpcParams["rerunOf"] = rerunOf;

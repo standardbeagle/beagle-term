@@ -606,7 +606,8 @@ internal sealed class SessionManagerInstance : IDisposable
         Action<ObjectData> onObject,
         Action<string> onError,
         CancellationToken cancellationToken = default,
-        string? syncCwd = null)
+        string? syncCwd = null,
+        Action<BeagleTerm.PowerShell.Xray.XrayReport>? onXray = null)
     {
         if (ConnectionKind is not (ConnectionKind.Local or ConnectionKind.PsRemote))
         {
@@ -642,19 +643,21 @@ internal sealed class SessionManagerInstance : IDisposable
                 RefreshCwd();
                 if (failure != null) throw new CwdSyncException(syncCwd, failure);
             }
+            // A grid selection made while the runspace was busy becomes $sel now, inside this command's turn.
+            ApplyPendingSelection();
             // Cleared before every run, or a command that ends before the suffix (exit, return,
             // break at the top level) reports the PREVIOUS command's code. See ReadCapturedExitCode.
             if (CapturesExitCode)
             {
                 _host.SetVariable(ExitCaptureVar, null);
-                await _host.ExecuteAsync(command + ExitCaptureSuffix, onOutput, onObject, onError, cancellationToken);
+                await _host.ExecuteAsync(command + ExitCaptureSuffix, onOutput, onObject, onError, cancellationToken, onXray);
                 LastExitCode = ReadCapturedExitCode();
             }
             else
             {
                 // A constrained endpoint (JEA: NoLanguage) refuses the capture suffix's script, and
                 // would refuse the user's command along with it. Success is "it did not throw".
-                await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken);
+                await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray);
                 LastExitCode = 0;
             }
             RefreshCwd();
@@ -696,6 +699,95 @@ internal sealed class SessionManagerInstance : IDisposable
     }
 
     public void Cancel() => _host.Cancel();
+
+    // ---- grids: selection ($sel) and cell edits -------------------------------------------------
+
+    /// <summary>The session variable a grid selection becomes.</summary>
+    public const string SelectionVariable = "sel";
+
+    private readonly object _selectionLock = new();
+    // A selection waiting for the runspace (null: none waiting).
+    private System.Management.Automation.PSObject[]? _pendingSelection;
+
+    /// <summary>
+    /// Makes the live objects behind <paramref name="rowIds"/> this session's <c>$sel</c>, in the order given —
+    /// now when the runspace is free, else at the start of the next command's turn (never by waiting on a running
+    /// command, and never on a runspace another pipeline holds). Answers how many were found and which ids are no
+    /// longer retained (<see cref="ResultObjectIndex"/>), so the caller can say so instead of selecting less.
+    /// </summary>
+    public (int Count, IReadOnlyList<string> Missing) SetSelection(IReadOnlyList<string> rowIds)
+    {
+        var (found, missing) = _host.ResultObjects.Resolve(rowIds);
+        var value = found.ToArray();
+        lock (_selectionLock) _pendingSelection = value;
+        if (!_runspaceAbandoned && !IsStopping && _execGate.Wait(0))
+        {
+            try { ApplyPendingSelection(); }
+            finally { _execGate.Release(); }
+        }
+        return (value.Length, missing);
+    }
+
+    /// <summary>Sets a waiting selection as <c>$sel</c>. The caller holds the exec gate.</summary>
+    private void ApplyPendingSelection()
+    {
+        System.Management.Automation.PSObject[]? value;
+        lock (_selectionLock)
+        {
+            value = _pendingSelection;
+            _pendingSelection = null;
+        }
+        if (value is null) return;
+        try { _host.SetVariable(SelectionVariable, value); }
+        catch (Exception ex) { ServerLog.Log($"$sel not set for {Id}: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>The editable cells of each retained row in <paramref name="rowIds"/> (rows not retained are left out).</summary>
+    public Dictionary<string, IReadOnlyList<EditableProperty>> GetEditableCells(IReadOnlyList<string> rowIds)
+    {
+        var result = new Dictionary<string, IReadOnlyList<EditableProperty>>(StringComparer.Ordinal);
+        foreach (var id in rowIds)
+        {
+            if (!_host.ResultObjects.TryGet(id, out var obj)) continue;
+            try { result[id] = ObjectEditMap.EditableFor(obj); }
+            catch (Exception ex) { ServerLog.Log($"editable cells of a row failed: {ex.GetType().Name}"); }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Renders retained rows through a Strata stylesheet to HTML (<see cref="BeagleTerm.PowerShell.Styling.StrataHtmlRenderer"/>).
+    /// A read like any other: selectors and cell text read the live objects' members, and a script property is a
+    /// pipeline on this runspace, so it runs under the gate (busy after <see cref="ReadWait"/>) with the runspace as
+    /// the thread's default. Rows no longer retained are left out and named in <c>Missing</c>.
+    /// </summary>
+    public (BeagleTerm.PowerShell.Styling.StyledRender Render, IReadOnlyList<string> Missing) RenderStyled(
+        IReadOnlyList<string> rowIds, IReadOnlyList<string> columns, BeagleTerm.PowerShell.Styling.ObjectStylesheet sheet,
+        Func<string, string> redact)
+    {
+        var (found, missing) = _host.ResultObjects.Resolve(rowIds);
+        var render = WithRunspace(() =>
+        {
+            var previous = System.Management.Automation.Runspaces.Runspace.DefaultRunspace;
+            System.Management.Automation.Runspaces.Runspace.DefaultRunspace = _host.GetRunspace();
+            try { return BeagleTerm.PowerShell.Styling.StrataHtmlRenderer.Render(found, columns, sheet, redact); }
+            finally { System.Management.Automation.Runspaces.Runspace.DefaultRunspace = previous; }
+        }, ReadWait);
+        return (render, missing);
+    }
+
+    /// <summary>The command that would set one cell of a retained row (<see cref="ObjectEditMap"/>).</summary>
+    public EditPlan PlanCellEdit(string rowId, string property, string? value)
+    {
+        if (!_host.ResultObjects.TryGet(rowId, out var obj))
+            return EditPlan.No("That row is no longer retained; run the command again to edit it");
+        try { return ObjectEditMap.Plan(obj, property, value); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"edit plan failed: {ex.GetType().Name}");
+            return EditPlan.No("The object could not be read");
+        }
+    }
 
     /// <summary>
     /// Whether a command's exit code is captured with the suffix script: always locally, and on a
@@ -756,6 +848,79 @@ internal sealed class SessionManagerInstance : IDisposable
     public CommandHelpAtCursor GetCommandHelp(string input, int cursorPosition, CancellationToken cancellationToken)
         => WithRunspace(() => (_helpReader ??= new CommandHelpReader(_host.GetRunspace()))
             .Read(input, cursorPosition, cancellationToken), ReadWait, cancellationToken);
+
+    /// <summary>
+    /// What a command line does, stage by stage (<see cref="BeagleTerm.PowerShell.Assist.CommandExplainer"/>): parsed
+    /// and bound, never run. A read like help: under the gate with the runspace as the thread's default.
+    /// </summary>
+    public BeagleTerm.PowerShell.Assist.CommandExplanation ExplainLine(string line, CancellationToken cancellationToken)
+        => WithRunspace(() =>
+        {
+            var previous = System.Management.Automation.Runspaces.Runspace.DefaultRunspace;
+            System.Management.Automation.Runspaces.Runspace.DefaultRunspace = _host.GetRunspace();
+            try
+            {
+                return BeagleTerm.PowerShell.Assist.CommandExplainer.Explain(line,
+                    _helpReader ??= new CommandHelpReader(_host.GetRunspace()), cancellationToken);
+            }
+            finally { System.Management.Automation.Runspaces.Runspace.DefaultRunspace = previous; }
+        }, ReadWait, cancellationToken);
+
+    // ---- parameter forms ------------------------------------------------------------------------
+
+    private BeagleTerm.PowerShell.Forms.CommandFormReader? _formReader;
+    private readonly object _formsLock = new();
+    // The last forms read, by command name: building a line is answered from the schema the form shows.
+    private readonly Dictionary<string, BeagleTerm.PowerShell.Forms.CommandFormSchema> _forms = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Queue<string> _formOrder = new();
+    private const int MaxForms = 32;
+
+    /// <summary>
+    /// The form of a command (<see cref="BeagleTerm.PowerShell.Forms.CommandFormReader"/>): a read like help, under
+    /// the gate, busy after <see cref="ReadWait"/>. Kept for <see cref="BuildCommandLine"/>.
+    /// </summary>
+    public BeagleTerm.PowerShell.Forms.CommandFormSchema? ReadCommandForm(string name, IReadOnlyList<string>? positional,
+        CancellationToken cancellationToken)
+    {
+        var schema = WithRunspace(() => (_formReader ??= new BeagleTerm.PowerShell.Forms.CommandFormReader(_host.GetRunspace()))
+            .Read(name, positional, cancellationToken), ReadWait, cancellationToken);
+        if (schema is null) return null;
+        lock (_formsLock)
+        {
+            if (!_forms.ContainsKey(name)) _formOrder.Enqueue(name);
+            _forms[name] = schema;
+            while (_formOrder.Count > MaxForms) _forms.Remove(_formOrder.Dequeue());
+        }
+        return schema;
+    }
+
+    /// <summary>
+    /// The form of the first command in a typed <paramref name="line"/>, with the values that line gives its
+    /// parameters (<see cref="BeagleTerm.PowerShell.Forms.CommandLineValues"/>): "Form" on a line opens prefilled.
+    /// </summary>
+    public (BeagleTerm.PowerShell.Forms.CommandFormSchema? Form, Dictionary<string, object?> Values, bool FromSelection) ReadCommandFormForLine(
+        string line, CancellationToken cancellationToken)
+    {
+        var parsed = WithRunspace(() =>
+        {
+            var previous = System.Management.Automation.Runspaces.Runspace.DefaultRunspace;
+            System.Management.Automation.Runspaces.Runspace.DefaultRunspace = _host.GetRunspace();
+            try { return BeagleTerm.PowerShell.Forms.CommandLineValues.Parse(line); }
+            finally { System.Management.Automation.Runspaces.Runspace.DefaultRunspace = previous; }
+        }, ReadWait, cancellationToken);
+        if (parsed is null) return (null, new(), false);
+        var form = ReadCommandForm(parsed.Command, null, cancellationToken);
+        return (form, parsed.Values, parsed.FromSelection);
+    }
+
+    /// <summary>The command line a form's values mean, from the form last read for <paramref name="name"/>; null when none was.</summary>
+    public BeagleTerm.PowerShell.Forms.FormBuild? BuildCommandLine(string name, string? setName,
+        IReadOnlyDictionary<string, System.Text.Json.JsonElement> values)
+    {
+        BeagleTerm.PowerShell.Forms.CommandFormSchema? schema;
+        lock (_formsLock) _forms.TryGetValue(name, out schema);
+        return schema is null ? null : BeagleTerm.PowerShell.Forms.CommandLineBuilder.Build(schema, setName, values);
+    }
 
     /// <summary>
     /// A variable of THIS session's runspace, read under the gate so it is never read mid-pipeline.

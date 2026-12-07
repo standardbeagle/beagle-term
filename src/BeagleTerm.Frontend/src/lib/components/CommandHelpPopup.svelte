@@ -29,8 +29,10 @@
     /** The room on that side, in px. Unset, it falls back to a share of the viewport. */
     maxHeight?: number;
     onDismiss?: () => void;
+    /** Opens the command as a form (shown when given). */
+    onForm?: () => void;
   }
-  let { help, mode = 'command', placement = 'above', maxHeight, onDismiss }: Props = $props();
+  let { help, mode = 'command', placement = 'above', maxHeight, onDismiss, onForm }: Props = $props();
 
   const command = $derived(help.command!);
   const current = $derived(currentParameter(help));
@@ -57,6 +59,10 @@
       <span class="alias" title="alias">{command.aliasOf} →</span>
     {/if}
     <span class="kind">{command.commandType}{command.module ? ` · ${command.module}` : ''}</span>
+    {#if onForm && command.parameterSets.length > 0}
+      <button type="button" class="form-btn" title="Fill this command in as a form (Ctrl+Shift+F)" data-testid="help-form"
+        onmousedown={(e) => e.preventDefault()} onclick={onForm}>Form</button>
+    {/if}
     {#if onDismiss}
       <button type="button" class="dismiss" title="Hide (Esc)" aria-label="Hide command help"
         onmousedown={(e) => e.preventDefault()} onclick={onDismiss}>×</button>
@@ -266,4 +272,5 @@
     border-radius: 3px;
     background: var(--bg-secondary);
   }
+  .form-btn { margin-left: auto; background: none; border: 1px solid var(--border-color, #555); border-radius: 3px; color: inherit; font-size: 11px; padding: 0 6px; cursor: pointer; }
 </style>

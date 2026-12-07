@@ -611,6 +611,45 @@
           "SQLitePCLRaw.core": "2.1.11"
         }
       },
+      "StandardBeagle.Strata.Abstractions": {
+        "type": "Transitive",
+        "resolved": "0.1.0-alpha.6",
+        "contentHash": "7D65eRPRPc9InMnvTaB0LGRvIaNVG0hzsJdN5HTM2mVeJApKzmwpzU8sMx1M8duyU8fIutzq5ApaEeD03/uisg=="
+      },
+      "StandardBeagle.Strata.Adapters.PSObject": {
+        "type": "Transitive",
+        "resolved": "0.1.0-alpha.6",
+        "contentHash": "boanplyOeY1CEg5lAshwKgl1U9qw4eXz16dSfNzWmgH9LcdjSEO4wGJGiufAgTP46Oy3SZkuUkZwIDiHiPbZGA==",
+        "dependencies": {
+          "StandardBeagle.Strata.Abstractions": "0.1.0-alpha.6"
+        }
+      },
+      "StandardBeagle.Strata.Core": {
+        "type": "Transitive",
+        "resolved": "0.1.0-alpha.6",
+        "contentHash": "8XpXrA9PcCnlRLB3SmAVDKt7/D9hZ0HPLKetjAp73QKYYoNWnEsK3U7LGMp3LeVrWVwUtGJAducUvbqIAf2RLg==",
+        "dependencies": {
+          "StandardBeagle.Strata.Abstractions": "0.1.0-alpha.6"
+        }
+      },
+      "StandardBeagle.Strata.Css": {
+        "type": "Transitive",
+        "resolved": "0.1.0-alpha.6",
+        "contentHash": "BKMJJ3MQ9Rz9RC3QWRxv9y0qiaN5jI3k0lLy+CEOoqkdzBsz8N8/sNtVzbQ3/rxsZJEebCx2vEZWeDSKZwyROw==",
+        "dependencies": {
+          "StandardBeagle.Strata.Abstractions": "0.1.0-alpha.6",
+          "StandardBeagle.Strata.Core": "0.1.0-alpha.6"
+        }
+      },
+      "StandardBeagle.Strata.Properties.Styling": {
+        "type": "Transitive",
+        "resolved": "0.1.0-alpha.6",
+        "contentHash": "bWy+EkR3/53ZZ8UNHWhzo04x1k8b6PU1ad2Ju0WWrAek3hhSWAfNotI2IQ2HBU4SL9SVPS9nxSpmk+cPLCzi0Q==",
+        "dependencies": {
+          "StandardBeagle.Strata.Abstractions": "0.1.0-alpha.6",
+          "StandardBeagle.Strata.Core": "0.1.0-alpha.6"
+        }
+      },
       "StreamJsonRpc": {
         "type": "Transitive",
         "resolved": "2.24.84",
@@ -902,7 +941,10 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.PowerShell.SDK": "[7.5.10, )",
-          "PsBash.Core": "[0.15.7, )"
+          "PsBash.Core": "[0.15.7, )",
+          "StandardBeagle.Strata.Adapters.PSObject": "[0.1.0-alpha.6, )",
+          "StandardBeagle.Strata.Css": "[0.1.0-alpha.6, )",
+          "StandardBeagle.Strata.Properties.Styling": "[0.1.0-alpha.6, )"
         }
       },
       "beagleterm.services": {

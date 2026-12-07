@@ -36,6 +36,13 @@ internal sealed class SmQueryRelay : IMessageHandler
         register("sm:completions", HandleSmCompletionsAsync);
         register("sm:children", HandleSmChildrenAsync);
         register("sm:command-help", HandleSmCommandHelpAsync);
+        register("sm:grid-select", p => RelayGridAsync(p, "sm:grid-select", "sm.grid.select", "rowIds"));
+        register("sm:grid-editable", p => RelayGridAsync(p, "sm:grid-editable", "sm.grid.editable", "rowIds"));
+        register("sm:grid-edit-plan", p => RelayGridAsync(p, "sm:grid-edit-plan", "sm.grid.editPlan", "rowId", "property", "value"));
+        register("sm:grid-styled", p => RelayGridAsync(p, "sm:grid-styled", "sm.grid.styled", "rowIds", "columns", "stylesheet"));
+        register("sm:form-read", p => RelayGridAsync(p, "sm:form-read", "sm.form.read", "command", "line", "positional"));
+        register("sm:form-build", p => RelayGridAsync(p, "sm:form-build", "sm.form.build", "command", "set", "values"));
+        register("sm:form-explain", p => RelayGridAsync(p, "sm:form-explain", "sm.form.explain", "line"));
         register("sm:list-active", HandleSmListActiveAsync);
     }
 
@@ -280,6 +287,37 @@ internal sealed class SmQueryRelay : IMessageHandler
             return;
         }
 
+        scope.Result(MessageSenderReplyExtensions.Flatten(result));
+    }
+
+    /// <summary>
+    /// The two-way grid requests (<c>sm:grid-select</c>, <c>sm:grid-editable</c>, <c>sm:grid-edit-plan</c>): one RPC
+    /// each to the daemon that owns the session (<c>sm.grid.*</c>, SmRuntimeRpcHandler.Grid), which decides
+    /// everything — what <c>$sel</c> holds, which cells can be edited and with which command. This hop carries the
+    /// named fields as they came and answers <c>{method}:result</c> / <c>:error</c> with the request's ids.
+    /// </summary>
+    private async Task RelayGridAsync(JsonElement payload, string method, string rpcMethod, params string[] fields)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var scope = MethodScope(method, ids, sessionManagerId);
+
+        var rpcParams = SessionParams(sessionManagerId, "sessionManagerId");
+        foreach (var field in fields)
+            if (payload.TryGetProperty(field, out var value)) rpcParams[field] = value.Clone();
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, rpcMethod, rpcParams, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? $"{rpcMethod} failed");
+            return;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult(rpcMethod));
+            return;
+        }
         scope.Result(MessageSenderReplyExtensions.Flatten(result));
     }
 

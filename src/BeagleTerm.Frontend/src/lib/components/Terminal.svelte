@@ -1,4 +1,6 @@
 <script lang="ts">
+  import EmptyStateTip from './assist/EmptyStateTip.svelte';
+  import { assistOn, assistTips } from '$lib/stores/assist-preferences.svelte';
   import { frontKindOf } from '$lib/utils/placeholder';
   import { centerFocus, serveCenterFocus } from '$lib/stores/center-focus.svelte';
   import type { CenterFocusSpec } from '$lib/utils/center-focus';
@@ -1967,6 +1969,7 @@ import type { Execution } from '$lib/types';
       {#if agentInFront}<AgentHost processId={foregroundId!} {desktopId} {overlay} />{/if}
       {#if browserInFront}<BrowserHost processId={foregroundId!} {desktopId} />{/if}
       {#each renderedExecutions as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
+      {#if !agentInFront && !browserInFront && renderedExecutions.length === 0 && assistOn(assistTips)}<EmptyStateTip />{/if}
     {/if}
 
 
