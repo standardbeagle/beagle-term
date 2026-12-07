@@ -75,7 +75,8 @@ public class LocalSessionBridgeStartInfoTests
     {
         var psi = LocalSessionBridge.BuildServerStartInfo("/opt/beagle/BeagleTerm.SessionServer");
 
-        // The PS SDK is hosted outside pwsh.exe and resolves its assemblies from PSHOME.
-        Assert.Equal(AppContext.BaseDirectory, psi.Environment["PSHOME"]);
+        // The PS SDK is hosted outside pwsh.exe and resolves its assemblies from PSHOME: the daemon's own
+        // directory, which on Windows is its server image rather than the window's install (ServerImage).
+        Assert.Equal(Path.GetDirectoryName(Path.GetFullPath("/opt/beagle/BeagleTerm.SessionServer")), psi.Environment["PSHOME"]);
     }
 }
