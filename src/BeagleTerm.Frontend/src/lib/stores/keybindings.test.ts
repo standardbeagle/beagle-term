@@ -187,9 +187,9 @@ describe('keybindings — the rail context (spec §5.1)', () => {
     }
   });
 
-  it('binds Ctrl+Shift+B globally, distinct from Ctrl+B', () => {
+  it('binds Ctrl+Shift+B globally; Ctrl+B is the prefix key, not a global binding', () => {
     expect(keybindingsStore.processKeyEvent(kev({ key: 'B', ctrl: true, shift: true }))).toBe('rail:focus-toggle');
-    expect(keybindingsStore.processKeyEvent(kev({ key: 'b', ctrl: true }))).toBe('sidebar:toggle-collapse');
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'b', ctrl: true }))).toBeNull();
   });
 
   it('lists no swallowed key in the help overlay', () => {
@@ -222,5 +222,71 @@ describe('keybindings — the git panel context', () => {
 
   it('is listed for the help overlay', () => {
     expect(keybindingsStore.getGitBindings().length).toBeGreaterThan(10);
+  });
+});
+
+/**
+ * The dock from the keyboard. Ctrl+Shift+D sends the front process to the dock and Ctrl+Shift+F
+ * goes into it; inside, the `dock` context walks the cards. These replaced four Shift+Alt bindings
+ * of an older "background" vocabulary — two of which (cycle left/right) were never dispatched.
+ */
+describe('keybindings — the dock', () => {
+  it('Ctrl+Shift+D sends to the dock, Ctrl+Shift+F goes into it', () => {
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'D', ctrl: true, shift: true }))).toBe('dock:send');
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'F', ctrl: true, shift: true }))).toBe('dock:focus');
+  });
+
+  it('leaves the keys terminal programs use alone: Ctrl+D/E/F, Alt+Enter, every Alt+arrow', () => {
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'd', ctrl: true }))).toBeNull();
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'e', ctrl: true }))).toBeNull();
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'f', ctrl: true }))).toBeNull();
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'Enter', alt: true }))).toBeNull();
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'ArrowRight', alt: true }))).toBeNull();
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'ArrowDown', alt: true }))).toBeNull();
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'ArrowDown', shift: true, alt: true }))).toBeNull();
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'ArrowUp', shift: true, alt: true }))).toBeNull();
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'ArrowLeft', shift: true, alt: true }))).toBeNull();
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'ArrowRight', shift: true, alt: true }))).toBeNull();
+  });
+
+  it('binds each key once: neither dock key collides with another global binding', () => {
+    const keys = KEYMAP.global.map((b) => b.keys.toLowerCase());
+    expect(keys.filter((k) => k === 'ctrl+shift+d')).toHaveLength(1);
+    expect(keys.filter((k) => k === 'ctrl+shift+f')).toHaveLength(1);
+  });
+
+  it('has no binding left over from the background vocabulary', () => {
+    const actions = KEYMAP.global.map((b) => b.action as string);
+    for (const gone of ['process:foreground-next', 'process:background', 'process:cycle-prev', 'process:cycle-next']) {
+      expect(actions).not.toContain(gone);
+    }
+    expect(KEYMAP.global.find((b) => b.action === 'dock:send')?.description).toMatch(/^Send to dock/);
+  });
+
+  it.each([
+    ['ArrowDown', 'dock:next'],
+    ['ArrowRight', 'dock:next'],
+    ['ArrowUp', 'dock:prev'],
+    ['ArrowLeft', 'dock:prev'],
+    ['Home', 'dock:first'],
+    ['End', 'dock:last'],
+    ['Enter', 'dock:undock'],
+    [' ', 'dock:undock'],
+    ['Delete', 'dock:shutdown'],
+    ['Escape', 'dock:leave'],
+  ])('maps %s on a focused card to %s', (key, action) => {
+    expect(keybindingsStore.matchDockAction(kev({ key }))).toBe(action);
+  });
+
+  it('leaves Alt+Up/Down to the list\'s own reorder', () => {
+    expect(keybindingsStore.matchDockAction(kev({ key: 'ArrowUp', alt: true }))).toBeNull();
+    expect(keybindingsStore.matchDockAction(kev({ key: 'ArrowDown', alt: true }))).toBeNull();
+  });
+
+  it('is listed for the help overlay', () => {
+    expect(keybindingsStore.getDockBindings().map((b) => b.action)).toContain('dock:undock');
+    expect(keybindingsStore.getBindingsByTier(1).map((b) => b.keys)).toEqual(
+      expect.arrayContaining(['Ctrl+Shift+D', 'Ctrl+Shift+F']),
+    );
   });
 });

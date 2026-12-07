@@ -87,6 +87,19 @@ function createDockStore() {
    */
   let dockedCount = $state(0);
   const placementListeners = new Set<PlacementListener>();
+  /**
+   * desktopId -> the process most recently docked there: the card Ctrl+Shift+F selects
+   * (dock-nav.ts entrySelection). Plain: only read when the key is pressed, never rendered.
+   */
+  const lastDocked = new Map<string, string>();
+  /**
+   * The keyboard was sent into the dock (Ctrl+Shift+F): DockSidebar focuses this card. `seq`
+   * makes a second press on the same card a new request.
+   */
+  let focusRequest = $state<{ desktopId: string; processId: string; seq: number } | null>(null);
+  let focusSeq = 0;
+  /** Where the keyboard was before it went into the dock, for Esc (like the rail's railStore). */
+  let returnTo: HTMLElement | null = null;
 
   function notifyPlacement(desktopId: string, processId: string, kind: 'drawer' | 'pane', origin: 'local' | 'applied') {
     for (const listener of placementListeners) {
@@ -131,6 +144,7 @@ function createDockStore() {
     const current = dockedFor(desktopId);
     if (current.includes(processId)) return;
     setDocked(new Map(byDesktop).set(desktopId, [...current, processId]));
+    lastDocked.set(desktopId, processId);
     sendLayoutCommand('desktop:setPlacement', { processId, placement: 'drawer' });
     notifyPlacement(desktopId, processId, 'drawer', 'local');
   }
@@ -155,6 +169,7 @@ function createDockStore() {
     }
     if (kind === 'drawer') {
       next.set(desktopId, [...current, processId]);
+      lastDocked.set(desktopId, processId);
       hidden = false;
     } else {
       const remaining = current.filter((id) => id !== processId);
@@ -275,6 +290,36 @@ function createDockStore() {
     setDocked(new Map(byDesktop).set(desktopId, next));
   }
 
+  /**
+   * Ctrl+Shift+F: put the keyboard on `processId`'s card in this desktop's dock, bringing the rail
+   * out (expanded) if it was put away or collapsed. False when it is not docked there — the caller
+   * says so instead.
+   */
+  function requestFocus(desktopId: string, processId: string | null): boolean {
+    if (!desktopId || !processId || !isDocked(desktopId, processId)) return false;
+    if (hidden || collapsed || !isVisible()) open();
+    focusRequest = { desktopId, processId, seq: ++focusSeq };
+    flushSync();
+    return true;
+  }
+
+  /** The most recently docked process on a desktop, if any (see `lastDocked`). */
+  function lastDockedFor(desktopId: string | null | undefined): string | null {
+    return desktopId ? (lastDocked.get(desktopId) ?? null) : null;
+  }
+
+  /** Remember where the keyboard was before going into the dock; null forgets. */
+  function rememberReturn(el: HTMLElement | null): void {
+    returnTo = el;
+  }
+
+  /** Where Esc goes back to (once). */
+  function takeReturn(): HTMLElement | null {
+    const el = returnTo;
+    returnTo = null;
+    return el;
+  }
+
   function toggle(desktopId: string, processId: string): void {
     if (isDocked(desktopId, processId)) undock(desktopId, processId);
     else dock(desktopId, processId);
@@ -300,6 +345,7 @@ function createDockStore() {
 
   /** Forget a whole desktop's rail — used when the desktop itself is gone. */
   function forgetDesktop(desktopId: string): void {
+    lastDocked.delete(desktopId);
     if (!byDesktop.has(desktopId)) return;
     const next = new Map(byDesktop);
     next.delete(desktopId);
@@ -410,6 +456,9 @@ function createDockStore() {
     countScope = undefined;
     hidden = false;
     openedEmpty = false;
+    lastDocked.clear();
+    focusRequest = null;
+    returnTo = null;
   }
 
   return {
@@ -432,6 +481,14 @@ function createDockStore() {
       placementListeners.add(listener);
       return () => placementListeners.delete(listener);
     },
+    /** The pending "keyboard into the dock" request (DockSidebar acts on it). */
+    get focusRequest() {
+      return focusRequest;
+    },
+    requestFocus,
+    lastDockedFor,
+    rememberReturn,
+    takeReturn,
     reveal,
     open,
     toggleVisible,

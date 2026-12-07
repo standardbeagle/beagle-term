@@ -116,7 +116,7 @@
    */
   function handlePtyClick() {
     if (activePtyProcess?.sessionId) {
-      desktopStore.backgroundPtySession(activePtyProcess.sessionId);
+      desktopStore.dockPtySession(activePtyProcess.sessionId);
     } else if (backgroundedCount > 0) {
       const firstBackgrounded = desktopStore.backgroundedPtyProcesses[0];
       if (firstBackgrounded?.sessionId) {

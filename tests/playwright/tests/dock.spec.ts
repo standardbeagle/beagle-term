@@ -284,6 +284,119 @@ test.describe('Process docking', () => {
     await dockSidebar(page).locator('.dock-collapse').click();
     await expect(dockSidebar(page)).not.toHaveClass(/collapsed/, { timeout: 3_000 });
   });
+
+  // The keyboard path (keybindings.svelte.ts dock:send / dock:focus and the `dock` context):
+  // Ctrl+Shift+D docks the process in front, Ctrl+Shift+F goes into the dock on the most
+  // recently docked card, the arrows walk the cards, and Enter brings one back exactly as a click
+  // does — off the dock, in front, last in the desktop's list.
+  test('Ctrl+Shift+D docks the focused process; Ctrl+Shift+F, an arrow and Enter bring the other back last', async ({
+    localPage: page
+  }) => {
+    test.setTimeout(120_000);
+
+    await addSecondProcess(page);
+    const rows = page.locator('.children[data-active] [data-testid="process-row"]');
+    const order = () => rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')));
+
+    // Dock the FIRST process by the menu, so bringing it back by key is a move to the end.
+    await contextMenuAction(page, 0, /Dock to right rail/);
+    await expect(dockCards(page)).toHaveCount(1, { timeout: 5_000 });
+    const first = await dockCards(page).first().getAttribute('data-process-id');
+
+    // The process in front has the keyboard (its command input): send it to the dock.
+    const front = await rows.evaluateAll((els) => els.find((e) => e.hasAttribute('data-foreground'))?.getAttribute('data-process-id'));
+    expect(front).toBeTruthy();
+    expect(front).not.toBe(first);
+    await textarea(page).focus();
+    await page.keyboard.press('Control+Shift+D');
+    await expect(dockCards(page)).toHaveCount(2, { timeout: 5_000 });
+    await expect(dockCards(page).last()).toHaveAttribute('data-process-id', front!);
+    // The keyboard went to what is in front now, not nowhere.
+    await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+
+    // Into the dock: the most recently docked card has the keyboard.
+    await page.keyboard.press('Control+Shift+F');
+    const frontCard = page.locator(`aside.dock-sidebar .dock-card[data-process-id="${front}"]`);
+    const firstCard = page.locator(`aside.dock-sidebar .dock-card[data-process-id="${first}"]`);
+    await expect(frontCard).toBeFocused({ timeout: 5_000 });
+    await expect(frontCard).toHaveAttribute('tabindex', '0');
+    await expect(firstCard).toHaveAttribute('tabindex', '-1');
+
+    // Up walks to the other card; Down and Up again prove the walk goes both ways.
+    await page.keyboard.press('ArrowUp');
+    await expect(firstCard).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(frontCard).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(firstCard).toBeFocused();
+
+    // Enter: the first process leaves the dock, comes to the front, and is LAST in the list.
+    await page.keyboard.press('Enter');
+    await expect(dockCards(page)).toHaveCount(1, { timeout: 5_000 });
+    await expect(dockCards(page).first()).toHaveAttribute('data-process-id', front!);
+    await expect.poll(async () => (await order()).at(-1)).toBe(first);
+    await expect(rows.last()).toHaveAttribute('data-foreground', /.*/);
+
+    // Esc from the dock goes back without changing anything.
+    await page.keyboard.press('Control+Shift+F');
+    await expect(frontCard).toBeFocused({ timeout: 5_000 });
+    await page.keyboard.press('Escape');
+    await expect(frontCard).not.toBeFocused();
+    await expect(dockCards(page)).toHaveCount(1);
+  });
+
+  // Claude Code uses the Alt+arrow combinations itself (its shells and subagents), Shift+Alt
+  // included, so inside a focused terminal they are program input: the app must not dock or enter
+  // the dock on them, and the terminal must keep the keyboard.
+  test('Alt+Down and Shift+Alt+Down inside a focused terminal are left to the program', async ({
+    localPage: page
+  }) => {
+    test.setTimeout(90_000);
+
+    await textarea(page).fill('/x pwsh -NoLogo -NoProfile');
+    await textarea(page).press('Enter');
+    await expect(xtermContainer(page)).toContainText('PS', { timeout: 45_000 });
+    await focusXterm(page);
+    const helper = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .xterm-helper-textarea').last();
+    await expect(helper).toBeFocused({ timeout: 5_000 });
+    const cards = await dockCards(page).count();
+
+    for (const chord of ['Alt+ArrowDown', 'Shift+Alt+ArrowDown']) {
+      await page.keyboard.press(chord);
+      await expect(helper).toBeFocused();
+      await expect(dockCards(page)).toHaveCount(cards);
+    }
+
+    await page.keyboard.type('exit\n');
+  });
+
+  // The prefix key (prefix-key.svelte.ts): Ctrl+B, then d, docks the process in front — from
+  // inside a focused terminal too, where every other app chord stands down.
+  test('Ctrl+B then d docks the focused process, from inside its terminal', async ({
+    localPage: page
+  }) => {
+    test.setTimeout(120_000);
+
+    await addSecondProcess(page);
+    const rows = page.locator('.children[data-active] [data-testid="process-row"]');
+    const front = await rows.evaluateAll((els) => els.find((e) => e.hasAttribute('data-foreground'))?.getAttribute('data-process-id'));
+    expect(front).toBeTruthy();
+
+    // A running program in the front process has the keyboard.
+    await textarea(page).fill('/x pwsh -NoLogo -NoProfile');
+    await textarea(page).press('Enter');
+    await expect(xtermContainer(page)).toContainText('PS', { timeout: 45_000 });
+    await focusXterm(page);
+    const cards = await dockCards(page).count();
+
+    await page.keyboard.press('Control+b');
+    await expect(page.getByTestId('prefix-indicator')).toBeVisible({ timeout: 2_000 });
+    await page.keyboard.press('d');
+    await expect(page.getByTestId('prefix-indicator')).toHaveCount(0);
+
+    await expect(dockCards(page)).toHaveCount(cards + 1, { timeout: 5_000 });
+    await expect(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${front}"]`)).toHaveCount(1);
+  });
 });
 
 /**

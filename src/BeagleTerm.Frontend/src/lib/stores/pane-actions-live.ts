@@ -11,7 +11,7 @@ export const paneActions = createPaneActions({
   tile: (desktopId, processId) => desktopStore.tileProcess(desktopId, processId),
   closeSplit: (desktopId) => desktopStore.closeSplit(desktopId),
   foreground: (desktopId, processId) => desktopStore.foregroundProcess(desktopId, processId),
-  dock: (desktopId, processId) => desktopStore.backgroundProcess(desktopId, processId),
+  dock: (desktopId, processId) => desktopStore.dockProcess(desktopId, processId),
   undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
   move: (processId, toDesktopId) => desktopStore.moveProcess(processId, toDesktopId)
 });

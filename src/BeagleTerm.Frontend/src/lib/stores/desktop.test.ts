@@ -517,7 +517,7 @@ describe('workspace:progress process matching', () => {
 
     // Background the process (changes state from 'running' to 'backgrounded',
     // which also covers the exited case since the predicate requires state === 'running')
-    desktopStore.backgroundProcess(desktopId, proc!.id);
+    desktopStore.dockProcess(desktopId, proc!.id);
 
     emit('workspace:progress', {
       host: 'ssh://my-server',
@@ -532,14 +532,14 @@ describe('workspace:progress process matching', () => {
     expect(bgProc!.connectionStatus).toBeUndefined();
   });
 
-  it('backgrounding a process docks it — the dock is where background work lives', async () => {
+  it('docking a process puts it on the dock — the dock is where background work lives', async () => {
     const { dockStore } = await import('./dock.svelte');
     const desktopId = desktopStore.desktops[0].id;
     setupSessionManager('sm-bg', 'local', 'local://');
     desktopStore.createPowerShellProcess(desktopId, 'sm-bg');
     const proc = foregroundProcess();
 
-    desktopStore.backgroundProcess(desktopId, proc!.id);
+    desktopStore.dockProcess(desktopId, proc!.id);
 
     expect(dockStore.isDocked(desktopId, proc!.id)).toBe(true);
     dockStore.cleanup();
@@ -557,7 +557,7 @@ describe('workspace:progress process matching', () => {
     const docked = foregroundProcess()!.id;
     desktopStore.createPowerShellProcess(desktopId, 'sm-b');
     desktopStore.createPowerShellProcess(desktopId, 'sm-c');
-    desktopStore.backgroundProcess(desktopId, docked);
+    desktopStore.dockProcess(desktopId, docked);
     expect(dockStore.isDocked(desktopId, docked)).toBe(true);
     const order = () => desktopStore.desktops.find((d) => d.id === desktopId)!.processes.map((p) => p.id);
     // Docking does not move it: it keeps its slot while on the dock.
@@ -574,6 +574,66 @@ describe('workspace:progress process matching', () => {
     expect(order().at(-1)).toBe(docked);
     // Persisted through the daemon's placement, which moves the row to the end the same way.
     expect(mockSend).toHaveBeenCalledWith('desktop:setPlacement', expect.objectContaining({ processId: docked, placement: 'pane' }));
+    dockStore.cleanup();
+  });
+
+  // Ctrl+Shift+D (App sendFrontToDock): the front process goes to the dock, the next one takes
+  // the front, and the caller learns which desktop to hand the keyboard to.
+  it('dockForegroundProcess docks the front process and hands the front to the next one', async () => {
+    const { dockStore } = await import('./dock.svelte');
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManagers([
+      { id: 'sm-a', connectionKind: 'local', connectionUri: 'local://' },
+      { id: 'sm-b', connectionKind: 'local', connectionUri: 'local://' }
+    ]);
+    desktopStore.createPowerShellProcess(desktopId, 'sm-a');
+    const first = foregroundProcess()!.id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-b');
+    const front = foregroundProcess()!.id;
+    expect(front).not.toBe(first);
+
+    expect(desktopStore.dockForegroundProcess()).toBe(desktopId);
+
+    expect(dockStore.isDocked(desktopId, front)).toBe(true);
+    expect(dockStore.lastDockedFor(desktopId)).toBe(front);
+    expect(desktopStore.desktops.find((d) => d.id === desktopId)!.foregroundProcessId).toBe(first);
+    dockStore.cleanup();
+  });
+
+  it('dockForegroundProcess does nothing to a front process that is already docked (a tab\'s only one)', async () => {
+    const { dockStore } = await import('./dock.svelte');
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManager('sm-only', 'local', 'local://');
+    desktopStore.createPowerShellProcess(desktopId, 'sm-only');
+    const only = foregroundProcess()!.id;
+    expect(desktopStore.dockForegroundProcess()).toBe(desktopId);
+    expect(dockStore.isDocked(desktopId, only)).toBe(true);
+    mockSend.mockClear();
+
+    expect(desktopStore.dockForegroundProcess()).toBeNull();
+    expect(mockSend).not.toHaveBeenCalledWith('desktop:setPlacement', expect.anything());
+    dockStore.cleanup();
+  });
+
+  it('dockForegroundProcess acts on the ACTIVE desktop only', async () => {
+    const { dockStore } = await import('./dock.svelte');
+    const d1 = desktopStore.desktops[0].id;
+    setupSessionManagers([
+      { id: 'sm-1', connectionKind: 'local', connectionUri: 'local://' },
+      { id: 'sm-2', connectionKind: 'local', connectionUri: 'local://' }
+    ]);
+    desktopStore.createPowerShellProcess(d1, 'sm-1');
+    const onD1 = foregroundProcess()!.id;
+    desktopStore.createDesktop();
+    const d2 = desktopStore.activeDesktopId!;
+    expect(d2).not.toBe(d1);
+    desktopStore.createPowerShellProcess(d2, 'sm-2');
+    const onD2 = desktopStore.desktops.find((d) => d.id === d2)!.foregroundProcessId!;
+
+    expect(desktopStore.dockForegroundProcess()).toBe(d2);
+
+    expect(dockStore.isDocked(d2, onD2)).toBe(true);
+    expect(dockStore.isDocked(d1, onD1)).toBe(false);
     dockStore.cleanup();
   });
 });

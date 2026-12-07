@@ -1067,7 +1067,7 @@ describe('the front after a tile ends', () => {
     emit('desktop:restored', { desktops: [desktop('d1', true)] });
     emit('sm:connected', { correlationId: 'x', sessionManagerId: 'sm-d1', cwd: '/', env: {}, shell: '/bin/sh' });
 
-    desktopStore.backgroundProcess('d1', 'd1-p0');
+    desktopStore.dockProcess('d1', 'd1-p0');
 
     expect(front()).toBe('d1-p0');
     expect(frontKindOf(frontProcess())).toBe('session');
@@ -1077,7 +1077,7 @@ describe('the front after a tile ends', () => {
     restoreTwoDesktops();
     spawnTile('tile-1');
 
-    desktopStore.backgroundProcess('d1', 'tile-1');
+    desktopStore.dockProcess('d1', 'tile-1');
 
     expect(front()).toBe('d1-p0');
   });

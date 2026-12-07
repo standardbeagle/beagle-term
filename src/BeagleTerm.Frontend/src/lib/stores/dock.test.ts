@@ -423,3 +423,51 @@ describe('dockStore strip', () => {
     expect(seen).toEqual(['d1/p1/drawer/local', 'd1/p1/pane/local', 'd1/p2/drawer/applied']);
   });
 });
+
+/**
+ * Ctrl+Shift+F puts the keyboard in the dock (App focusDock → requestFocus; DockSidebar focuses
+ * the card). The dock is per desktop, so everything here is keyed by desktop.
+ */
+describe('dockStore keyboard entry', () => {
+  beforeEach(() => dockStore.cleanup());
+  afterEach(() => dockStore.cleanup());
+
+  it('remembers the most recently docked process per desktop, from either path', () => {
+    dockStore.dock('d1', 'p1');
+    dockStore.dock('d1', 'p2');
+    dockStore.dock('d2', 'q1');
+    dockStore.applyPlacement('d2', 'q2', 'drawer');
+    expect(dockStore.lastDockedFor('d1')).toBe('p2');
+    expect(dockStore.lastDockedFor('d2')).toBe('q2');
+    dockStore.forgetDesktop('d1');
+    expect(dockStore.lastDockedFor('d1')).toBeNull();
+  });
+
+  it('requests focus for a card docked on that desktop, expanding a collapsed rail', () => {
+    dockStore.dock('d1', 'p1');
+    dockStore.setContentCount(1, 'd1', 1);
+    dockStore.setCollapsed(true);
+    expect(dockStore.requestFocus('d1', 'p1')).toBe(true);
+    expect(dockStore.collapsed).toBe(false);
+    expect(dockStore.visible).toBe(true);
+    const first = dockStore.focusRequest;
+    expect(first).toMatchObject({ desktopId: 'd1', processId: 'p1' });
+    // A second press is a new request, even for the same card.
+    dockStore.requestFocus('d1', 'p1');
+    expect(dockStore.focusRequest!.seq).toBeGreaterThan(first!.seq);
+  });
+
+  it('refuses a card that is not docked on that desktop (or nothing at all)', () => {
+    dockStore.dock('d1', 'p1');
+    expect(dockStore.requestFocus('d2', 'p1')).toBe(false);
+    expect(dockStore.requestFocus('d1', null)).toBe(false);
+    expect(dockStore.focusRequest).toBeNull();
+  });
+
+  it('hands back where the keyboard came from, once', () => {
+    const el = {} as HTMLElement;
+    dockStore.rememberReturn(el);
+    expect(dockStore.takeReturn()).toBe(el);
+    expect(dockStore.takeReturn()).toBeNull();
+  });
+});

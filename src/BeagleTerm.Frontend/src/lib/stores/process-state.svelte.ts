@@ -340,7 +340,12 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     return resolvedProcessId;
   }
 
-  function backgroundProcess(desktopId: string, processId: string): void {
+  /**
+   * Sends a process to the dock — the app's one place for work running out of the way. This was
+   * called "background" (and the Shift+Alt+Down binding "Background current process") while it
+   * already docked; the process state `backgrounded` still only means "not in front".
+   */
+  function dockProcess(desktopId: string, processId: string): void {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop) return;
     const proc = desktop.processes.find((p) => p.id === processId);
@@ -559,11 +564,11 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     send('session:rename', { sessionId, name });
   }
 
-  function backgroundPtySession(sessionId: string): void {
+  function dockPtySession(sessionId: string): void {
     const match = findPtyProcessBySessionId(sessionId);
     if (!match) return;
-    // backgroundProcess tells the backend; sending it here as well announced it twice.
-    backgroundProcess(match.desktopId, match.processId);
+    // dockProcess tells the backend; sending it here as well announced it twice.
+    dockProcess(match.desktopId, match.processId);
   }
 
   function foregroundPtySession(sessionId: string): void {
@@ -572,20 +577,18 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
 
   // --- Convenience methods for foreground process ---
 
-  function foregroundNextProcess() {
+  /**
+   * Ctrl+Shift+D: the active desktop's front process goes to the dock (dockProcess picks what
+   * takes the front next). Returns the desktop it acted on, so the caller can hand the keyboard to
+   * the new front, or null when there was nothing in front to dock. A process already docked (a
+   * tab's only process stays the front while docked) is not docked again.
+   */
+  function dockForegroundProcess(): string | null {
     const desktop = ctx.getActiveDesktop();
-    if (!desktop || desktop.processes.length <= 1) return;
-    const bgProcesses = desktop.processes.filter(
-      (p) => p.state === 'backgrounded' || (p.state === 'running' && p.id !== desktop.foregroundProcessId)
-    );
-    if (bgProcesses.length === 0) return;
-    foregroundProcess(desktop.id, bgProcesses[0].id);
-  }
-
-  function backgroundForegroundProcess() {
-    const desktop = ctx.getActiveDesktop();
-    if (!desktop?.foregroundProcessId) return;
-    backgroundProcess(desktop.id, desktop.foregroundProcessId);
+    const front = desktop?.foregroundProcessId;
+    if (!desktop || !front || deps.isDocked?.(desktop.id, front)) return null;
+    dockProcess(desktop.id, front);
+    return desktop.id;
   }
 
   function killForegroundProcess() {
@@ -709,7 +712,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     createPowerShellProcess,
     createAndConnectProcess,
     createPtyProcess,
-    backgroundProcess,
+    dockProcess,
     foregroundProcess,
     killProcess,
     canDismissProcess,
@@ -719,10 +722,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     detachPtySession,
     reattachPtySession,
     renamePtySession,
-    backgroundPtySession,
+    dockPtySession,
     foregroundPtySession,
-    foregroundNextProcess,
-    backgroundForegroundProcess,
+    dockForegroundProcess,
     killForegroundProcess,
     killAllProcesses
   };

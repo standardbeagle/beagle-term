@@ -383,7 +383,7 @@
         return !!desktopId && !!slot.processId && dockStore.isDocked(desktopId, slot.processId);
       },
       dock() {
-        if (desktopId && slot.processId) desktopStore.backgroundProcess(desktopId, slot.processId);
+        if (desktopId && slot.processId) desktopStore.dockProcess(desktopId, slot.processId);
         focusTerminalSoon();
       },
       undock() {

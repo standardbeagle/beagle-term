@@ -78,6 +78,13 @@
     desktopName?: string;
     /** The card is being dragged to a new place: no hover card while it moves. */
     dragging?: boolean;
+    /**
+     * The dock's roving tab stop: 0 on the card the keyboard is on (DockSidebar's selection), -1
+     * on the others, so Tab enters the dock once and the arrows walk it.
+     */
+    tabIndex?: number;
+    /** An element that describes the card beyond its name — the dock's key help (DockSidebar). */
+    describedBy?: string;
   }
 
   let {
@@ -93,7 +100,9 @@
     onShutdown,
     chat,
     desktopName,
-    dragging = false
+    dragging = false,
+    tabIndex = 0,
+    describedBy
   }: Props = $props();
 
   /** The one process-name rule: a shell named only after its host shows the host's name now. */
@@ -266,13 +275,15 @@
   data-lead-kind={identity.leadKind}
   style:--agent-color={identity.color}
   role="button"
-  tabindex="0"
+  tabindex={tabIndex}
   aria-label={accessibleName}
-  aria-describedby={hover.open ? hover.id : undefined}
+  aria-describedby={[hover.open ? hover.id : null, describedBy ?? null].filter(Boolean).join(' ') || undefined}
   bind:this={cardEl}
   onclick={onUndock}
   onkeydown={(e) => {
     if (e.key === 'Escape' && hover.open) {
+      // Not marked handled: the dock's own Esc (DockSidebar, leave) still takes the keyboard back,
+      // and leaving the card would close the details anyway.
       hover.cancel();
       return;
     }
