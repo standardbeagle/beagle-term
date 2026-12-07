@@ -16,6 +16,7 @@
   import RemoteAccessSettings from './settings/RemoteAccessSettings.svelte';
   import ShellSettings from './settings/ShellSettings.svelte';
   import PreferenceList from './settings/PreferenceList.svelte';
+  import ObjectStyleSettings from './settings/ObjectStyleSettings.svelte';
 
   interface Props {
     onClose: () => void;
@@ -35,6 +36,8 @@
     // A phone on your tailnet, paired by QR (docs/design/web-client/W3-contract.md §4).
     { id: 'remote', label: 'Remote access', icon: '⇄' },
     { id: 'shell', label: 'Shell', icon: '⌫' },
+    // Grid / Styled / Text, and the Strata stylesheet styled results are drawn with.
+    { id: 'objects', label: 'Object styles', icon: '▤' },
     // Every setting a command or widget contributes (`contributePreference`), searchable.
     { id: 'commands', label: 'Commands & widgets', icon: '⧉' },
   ];
@@ -175,6 +178,8 @@
           <RemoteAccessSettings />
         {:else if active === 'shell'}
           <ShellSettings />
+        {:else if active === 'objects'}
+          <ObjectStyleSettings />
         {:else if active === 'commands'}
           <PreferenceList bind:query={prefQuery} />
         {/if}

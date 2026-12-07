@@ -29,6 +29,52 @@ internal sealed partial class SmRuntimeRpcHandler
         Register("sm.grid.select", RpcWork.Plumbing, HandleGridSelect);
         Register("sm.grid.editable", RpcWork.Plumbing, HandleGridEditable);
         Register("sm.grid.editPlan", RpcWork.Plumbing, HandleGridEditPlan);
+        Register("sm.grid.styled", RpcWork.Plumbing, HandleGridStyled);
+    }
+
+    /// <summary>The most columns a styled render may name.</summary>
+    internal const int MaxStyledColumns = 64;
+
+    /// <summary>
+    /// <c>sm.grid.styled { sessionManagerId, rowIds[], columns[], stylesheet }</c> → <c>{ html, rows, truncated,
+    /// missing[], diagnostics[] }</c>: the rows through the user's Strata stylesheet, as HTML the projection built
+    /// (never stylesheet text). The stylesheet travels with each request — the GUI's settings are its one home, so a
+    /// hot reload is the next render — and its diagnostics come back with the render.
+    /// </summary>
+    private Task HandleGridStyled(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            if (ReadRowIds(request) is not { } rowIds || ReadColumns(request) is not { } columns)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    $"'rowIds' (at most {MaxGridRows}) and 'columns' (at most {MaxStyledColumns}) must be arrays of names", ct);
+                return;
+            }
+            var sheet = BeagleTerm.PowerShell.Styling.ObjectStylesheet.Parse(request.GetStringParam("stylesheet"));
+            var (render, missing) = sm.RenderStyled(rowIds, columns, sheet, Secrets.SecretText.Redact);
+            await client.WriteResponseAsync(request.Id, new
+            {
+                html = render.Html,
+                rows = render.Rows,
+                truncated = render.Truncated,
+                missing,
+                diagnostics = sheet.Diagnostics,
+            }, ct);
+        });
+
+    /// <summary>The request's <c>columns</c>: absent is none (the first row's properties), else short names only.</summary>
+    internal static List<string>? ReadColumns(JsonRpcRequest request)
+    {
+        var el = request.GetParam("columns");
+        if (el is null || el.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return [];
+        if (el.Value.ValueKind != JsonValueKind.Array || el.Value.GetArrayLength() > MaxStyledColumns) return null;
+        var names = new List<string>();
+        foreach (var c in el.Value.EnumerateArray())
+        {
+            if (c.ValueKind != JsonValueKind.String || c.GetString() is not { Length: > 0 and <= 256 } name) return null;
+            names.Add(name);
+        }
+        return names;
     }
 
     private Task HandleGridSelect(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>

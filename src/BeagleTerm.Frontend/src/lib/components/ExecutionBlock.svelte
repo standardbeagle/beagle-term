@@ -1,17 +1,17 @@
 <script lang="ts">
   import OutputBlock from './OutputBlock.svelte';
-  import ObjectTable from './ObjectTable.svelte';
   import { commandForm } from '$lib/stores/command-form.svelte';
   import { assistOn, assistHoverHelp, assistResultActions } from '$lib/stores/assist-preferences.svelte';
   import HelpCard from './assist/HelpCard.svelte';
   import ExplainPanel from './assist/ExplainPanel.svelte';
   import PipelineXray from './object-grid/PipelineXray.svelte';
+  import ObjectResult from './object-grid/ObjectResult.svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import SlotStartAgain from './SlotStartAgain.svelte';
   import type { SpawnedLaunch } from '$lib/stores/launch';
   import type { Execution } from '$lib/types';
-  import type { Snippet } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
   import { stopControlFor, stopControlLabel } from '$lib/utils/execution-stop';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
@@ -148,8 +148,14 @@
     helpTimer = setTimeout(() => { showHelpCard = true; }, 600);
   }
 
-  function focusGrid() {
+  // Grid asks every object result in the block to show its grid (a result may be on Styled or Text), then focuses
+  // the first grid's filter once it is drawn.
+  let gridRequest = $state(0);
+
+  async function focusGrid() {
     collapsed = false;
+    gridRequest += 1;
+    await tick();
     const filter = blockEl?.querySelector<HTMLInputElement>('.grid-filter');
     filter?.scrollIntoView({ block: 'nearest' });
     filter?.focus();
@@ -368,7 +374,7 @@
         {#if group.type === 'text'}
           <OutputBlock block={group.block.block} />
         {:else if group.type === 'objects'}
-          <ObjectTable objects={group.objects} sessionManagerId={execution.sessionManagerId} viewKey={`${execution.id}:${group.key}`} />
+          <ObjectResult objects={group.objects} sessionManagerId={execution.sessionManagerId} viewKey={`${execution.id}:${group.key}`} {gridRequest} />
         {:else if group.type === 'error'}
           <div class="error-message">{group.message}</div>
         {:else if group.type === 'info'}
