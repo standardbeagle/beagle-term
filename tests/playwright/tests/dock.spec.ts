@@ -370,6 +370,36 @@ test.describe('Process docking', () => {
     await page.keyboard.type('exit\n');
   });
 
+  // Dragging a full-size process onto the dock (process-drag.svelte.ts): a split pane's title is
+  // its handle. The dock is put away here (resetAppState), so it comes out as its strip for the
+  // drop, highlights while the pane is over it, and the release docks through dockProcess.
+  test('dragging a pane by its title onto the dock docks that process', async ({ localPage: page }) => {
+    test.setTimeout(120_000);
+
+    await addSecondProcess(page);
+    await page.keyboard.press('Control+Alt+s');
+    await expect(page.locator('.desktop-content:not(.hidden) [data-testid="split-panes"]')).toBeVisible({ timeout: 5_000 });
+    const pane = page.locator('.desktop-content:not(.hidden) [data-testid="layout-pane"]').first();
+    const processId = await pane.getAttribute('data-process-id');
+    expect(processId).toBeTruthy();
+    const cards = await dockCards(page).count();
+
+    const title = (await pane.getByTestId('pane-title').boundingBox())!;
+    await page.mouse.move(title.x + title.width / 2, title.y + title.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(title.x + title.width / 2 + 30, title.y + title.height / 2 + 10, { steps: 5 });
+    await expect(page.getByTestId('process-drag-ghost')).toBeVisible();
+    await expect(dockSidebar(page)).toBeVisible({ timeout: 2_000 });
+    const dock = (await dockSidebar(page).boundingBox())!;
+    await page.mouse.move(dock.x + dock.width / 2, dock.y + dock.height / 2, { steps: 10 });
+    await expect(dockSidebar(page)).toHaveAttribute('data-drop-target', 'true');
+    await page.mouse.up();
+
+    await expect(dockCards(page)).toHaveCount(cards + 1, { timeout: 5_000 });
+    await expect(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${processId}"]`)).toHaveCount(1);
+    await expect(page.getByTestId('process-drag-ghost')).toHaveCount(0);
+  });
+
   // The prefix key (prefix-key.svelte.ts): Ctrl+B, then d, docks the process in front — from
   // inside a focused terminal too, where every other app chord stands down.
   test('Ctrl+B then d docks the focused process, from inside its terminal', async ({

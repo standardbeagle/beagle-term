@@ -7,8 +7,13 @@
    *
    * Leaving a modal is part of every other act: Split, Dock and Move each end it first, so the panel
    * is shown where it was asked to go.
+   *
+   * The grip (⋮⋮) carries the process to the dock by dragging (process-drag.svelte.ts): the Dock
+   * button's act by pointer, touch or pen. It starts on the press, being a handle, and is absent for
+   * a process already docked.
    */
   import { paneActions } from '$lib/stores/pane-actions-live';
+  import { processDrag } from '$lib/stores/process-drag-live';
 
   interface Props {
     desktopId: string;
@@ -46,6 +51,20 @@
 </script>
 
 <div class="pane-controls" role="group" aria-label="Placement" data-testid="pane-controls">
+  {#if !pane.docked}
+    <!-- The keyboard's way to the dock is the Dock button beside it (and Ctrl+Shift+D). -->
+    <span
+      class="grip"
+      data-testid="pane-drag-handle"
+      aria-hidden="true"
+      title="Drag to the dock"
+      onpointerdown={(e) => {
+        e.stopPropagation();
+        processDrag.press(e, desktopId, processId, {
+          el: e.currentTarget as HTMLElement, immediate: true, beforeDock: leaveModal
+        });
+      }}>⋮⋮</span>
+  {/if}
   <button
     type="button"
     data-testid="pane-split"
@@ -132,6 +151,25 @@
   .pane-controls select:hover,
   .pane-controls button[aria-pressed='true'] {
     border-color: var(--border-color);
+  }
+
+  .grip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 3px;
+    font-size: 11px;
+    line-height: 1;
+    color: var(--text-muted, #888);
+    cursor: grab;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    border-radius: 3px;
+  }
+
+  .grip:hover {
+    color: var(--text-primary);
+    background-color: var(--bg-hover, rgba(127, 127, 127, 0.15));
   }
 
   .pane-controls select {

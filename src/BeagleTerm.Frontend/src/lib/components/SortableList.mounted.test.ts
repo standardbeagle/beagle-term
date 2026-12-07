@@ -132,3 +132,61 @@ describe('SortableList', () => {
     expect(onReorder).toHaveBeenCalledWith(['b', 'c', 'a']);
   });
 });
+
+describe('SortableList: dragging out, and marking a drop place', () => {
+  const move = (x: number, y: number) =>
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: x, clientY: y, cancelable: true }));
+  const up = (x: number, y: number) => window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: x, clientY: y }));
+  const handleDown = (id: string) => itemEl(id).querySelector<HTMLElement>('[data-testid="sortable-handle"]')!
+    .dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, button: 0, clientX: 5, clientY: 5 }));
+
+  it('released where `outside` holds, the item goes to onDropOutside and no reorder is sent', async () => {
+    const onDropOutside = vi.fn();
+    const onReorder = render(rows, vi.fn(), { outside: (x: number) => x > 500, onDropOutside });
+    await tick();
+    handleDown('a');
+    move(600, 60);
+    await tick();
+    expect(itemEl('a').classList).toContain('outside');
+    up(600, 60);
+    await tick();
+    expect(onDropOutside).toHaveBeenCalledWith('a');
+    expect(onReorder).not.toHaveBeenCalled();
+  });
+
+  it('one item can still be dragged out when there is somewhere to drag it', async () => {
+    const onDropOutside = vi.fn();
+    render([rows[0]], vi.fn(), { outside: (x: number) => x > 500, onDropOutside });
+    await tick();
+    handleDown('a');
+    move(600, 5);
+    up(600, 5);
+    expect(onDropOutside).toHaveBeenCalledWith('a');
+  });
+
+  it('Esc mid-drag cancels: neither a reorder nor a drop outside', async () => {
+    const onDropOutside = vi.fn();
+    const onReorder = render(rows, vi.fn(), { outside: (x: number) => x > 500, onDropOutside });
+    await tick();
+    handleDown('a');
+    move(600, 60);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    up(600, 60);
+    await tick();
+    expect(onDropOutside).not.toHaveBeenCalled();
+    expect(onReorder).not.toHaveBeenCalled();
+    expect(host!.querySelector('.dragging')).toBeNull();
+  });
+
+  it('insertAt marks the gap before an item, or after the last', async () => {
+    render(rows, vi.fn(), { insertAt: 1 });
+    await tick();
+    expect(itemEl('b').classList).toContain('insert-before');
+    expect(host!.querySelectorAll('.insert-before, .insert-after')).toHaveLength(1);
+    unmount(mounted!);
+    host!.remove();
+    render(rows, vi.fn(), { insertAt: 3 });
+    await tick();
+    expect(itemEl('c').classList).toContain('insert-after');
+  });
+});

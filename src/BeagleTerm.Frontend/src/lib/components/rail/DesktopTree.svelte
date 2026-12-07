@@ -18,6 +18,7 @@
   import { cubicOut } from 'svelte/easing';
   import { dropIndex, moveTo } from '$lib/utils/drag-sort';
   import { DRAG_INTERACTIVE, SETTLE_MS, startPointerDrag } from '$lib/utils/pointer-drag';
+  import { processDrag } from '$lib/stores/process-drag-live';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -497,7 +498,8 @@
   // - A process row (a process, or a chat that is a desktop process) lifts and follows the pointer;
   //   released over another desktop's block it moves there, still running
   //   (desktopStore.moveProcess, the path tmux join-pane takes: `desktop:addProcess` onto the new
-  //   desktop, which the LayoutService treats as a move). Released anywhere else it settles back. Processes
+  //   desktop, which the LayoutService treats as a move). Released over the active desktop's dock it
+  //   docks there (process-drag.svelte.ts). Released anywhere else it settles back. Processes
   //   are not reordered within a desktop: that order is the daemon's and it has no command for it.
 
   type DragState =
@@ -595,7 +597,10 @@
   }
 
   function pressProcess(e: PointerEvent, desktopId: string, node: RailNode, processId: string) {
-    if (e.button > 0 || desktopStore.desktops.length < 2) return;
+    // Another desktop to move to, or this desktop's dock to drop on (process-drag.svelte.ts: only
+    // the active desktop's dock takes a drop).
+    const canDock = desktopId === desktopStore.activeDesktopId;
+    if (e.button > 0 || (desktopStore.desktops.length < 2 && !canDock)) return;
     const row = e.currentTarget as HTMLElement;
     endDrag?.();
     const startY = e.clientY;
@@ -605,16 +610,25 @@
       onStart: () => {
         settlingKey = null;
         drag = { kind: 'process', key: node.key, desktopId, processId, dy: 0, target: null };
+        // The row lifts itself; no chip follows the pointer.
+        processDrag.begin(desktopId, processId, e.clientX, e.clientY, false);
       },
       onMove: (ev) => {
         const d = drag;
         if (d?.kind !== 'process') return;
-        drag = { ...d, dy: ev.clientY - startY, target: desktopAt(ev.clientX, ev.clientY, desktopId) };
+        processDrag.move(ev.clientX, ev.clientY);
+        const target = processDrag.current?.overDock ? null : desktopAt(ev.clientX, ev.clientY, desktopId);
+        drag = { ...d, dy: ev.clientY - startY, target };
       },
       onEnd: (commit) => {
         endDrag = null;
         const d = drag;
         drag = null;
+        if (processDrag.end(commit)) {
+          settle(node.key);
+          railStore.say(`Docked ${node.title}.`);
+          return;
+        }
         const target = commit && d?.kind === 'process' ? d.target : null;
         if (!target || !desktopStore.moveProcess(processId, target)) {
           settle(node.key);

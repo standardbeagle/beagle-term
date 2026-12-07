@@ -10,6 +10,7 @@
  * - `immediate` (a drag handle): the drag starts on the press itself.
  * - A press on a control inside the row (`ignore`) is never a drag start.
  * - The click that ends a drag is swallowed: releasing a row is not clicking it.
+ * - Esc ends a drag (or a pending press) without committing: nothing moves.
  *
  * Pure DOM plumbing; what a move MEANS (a new order, a drop target) is the caller's.
  */
@@ -95,6 +96,7 @@ export function startPointerDrag(e: PointerEvent, o: PointerDragOptions): (() =>
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onUp);
     window.removeEventListener('pointercancel', onCancel);
+    window.removeEventListener('keydown', onKey, { capture: true });
     if (!started) return;
     window.removeEventListener('touchmove', blockScroll);
     // The menu a long press raises comes after the release; give it the same tick as the click.
@@ -105,12 +107,19 @@ export function startPointerDrag(e: PointerEvent, o: PointerDragOptions): (() =>
     setTimeout(() => window.removeEventListener('click', swallowClick, { capture: true }), 0);
     o.onEnd(commit);
   };
+  const onKey = (ke: KeyboardEvent) => {
+    if (ke.key !== 'Escape') return;
+    // The Esc that cancels a drag is the drag's: it must not also close a dialog or leave the dock.
+    if (started) { ke.preventDefault(); ke.stopPropagation(); }
+    finish(false);
+  };
   const onUp = (ev: PointerEvent) => { if (ev.pointerId === pointerId) finish(true); };
   const onCancel = (ev: PointerEvent) => { if (ev.pointerId === pointerId) finish(false); };
 
   window.addEventListener('pointermove', onMove, { passive: false });
   window.addEventListener('pointerup', onUp);
   window.addEventListener('pointercancel', onCancel);
+  window.addEventListener('keydown', onKey, { capture: true });
   if (o.immediate) begin();
   else if (touchHold) holdTimer = setTimeout(() => { holdTimer = null; begin(); }, TOUCH_HOLD_MS);
   return () => finish(false);
