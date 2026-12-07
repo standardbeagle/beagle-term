@@ -243,9 +243,12 @@ What to do when one is pending:
 3. Go idle (end your turn; do not leave a command running or a question open). The user may have chosen "when all
    idle", in which case the server proceeds the moment every terminal is idle or waiting on them - sooner than the
    deadline - so going idle promptly is what lets it go ahead.
-4. If you need to wait for the outcome: `beaglectl events watch --type 'server.*' --count 1`. On
-   `server.shutdownCancelled` carry on with your work. After a replacement your terminal is gone; the next session picks up
-   from what you saved.
+4. You do not need to wait for the outcome. When the new server is up, BeagleTerm restarts your terminal by itself (an
+   agent resumes its conversation, e.g. `claude --continue`), and if you were working when the shutdown was announced it
+   types a message telling you to continue - so park and go idle. If the shutdown is called off instead, a working agent
+   is told to carry on the same way. Commands are re-run from the start after a replace (a test run or a build gives the
+   same answer again); start one that must never run twice with `beaglectl op start --once` (deploys, pushes are never
+   re-run anyway).
 
     beaglectl shutdown status              # pending? why? seconds left? who is still working
     beaglectl events watch --type 'server.shutdown*' --count 1 --timeout 120

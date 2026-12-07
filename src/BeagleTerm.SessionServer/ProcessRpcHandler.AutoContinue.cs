@@ -40,11 +40,72 @@ internal sealed partial class ProcessRpcHandler
         }
     }
 
-    private void ArmAutoContinue(ManagedProcess managed, (AutoContinueRequest Request, CutEvidence Evidence)? armed)
+    /// <summary>
+    /// What a stop or replace cut off, as the daemon that went recorded it (<see cref="Shutdown.ShutdownLedger"/>):
+    /// a restart naming a record (<c>process.spawn {continueOf}</c>) takes it. Null when not wired.
+    /// </summary>
+    internal Shutdown.ShutdownLedger? Ledger { get; set; }
+
+    /// <summary>The words typed into an agent a replace (or a stop) cut off, once it is back at its prompt.</summary>
+    internal static string ContinueText(string action) => action switch
     {
+        Shutdown.ShutdownPlanner.ActionReplace => "BeagleTerm's session server was replaced by a newer build and is back. Continue what you were doing.",
+        Shutdown.ShutdownLedger.ActionCancelled => "BeagleTerm's session server update was called off; nothing was stopped. Continue what you were doing.",
+        _ => "BeagleTerm's session server was restarted and is back. Continue what you were doing.",
+    };
+
+    /// <summary>The spawn's <c>continueOf</c>: the lost terminal's id on the daemon that went, when this restarts one.</summary>
+    internal static string? ContinueOf(JsonRpcRequest request) =>
+        request.GetStringParam("continueOf") is { Length: > 0 and <= 64 } id && !id.Any(char.IsControl) ? id : null;
+
+    /// <summary>
+    /// Arms auto-continue for a spawn that just started. A restart that names a recorded casualty
+    /// (<paramref name="continueOf"/>) takes the record, and the record decides — it was taken at the announcement,
+    /// before the shutdown note made the agent park, which the conversation's own tail cannot tell. Otherwise the
+    /// spawn's own <c>autoContinue</c> request, on the conversation's evidence.
+    /// </summary>
+    private void ArmAutoContinue(ManagedProcess managed, (AutoContinueRequest Request, CutEvidence Evidence)? armed, string? continueOf = null)
+    {
+        if (continueOf is not null && Ledger?.Take(continueOf) is { } decision)
+        {
+            if (!decision.Continue)
+            {
+                ServerLog.Log($"autoContinue: {managed.Id} (restart of {continueOf}) not armed: {decision.Why}");
+                return;
+            }
+            ArmFromLedger(managed, decision);
+            return;
+        }
         if (armed is not { } a || AutoContinue is not { } coordinator || !managed.HasScreen) return;
         _ = coordinator.Arm(new ManagedProcessTarget(this, managed), a.Request, a.Evidence);
     }
+
+    /// <summary>
+    /// Arms the continuation the ledger decided on: the turn counts as open (the agent was working, waiting on the
+    /// user, or nobody could tell), once per (recorded terminal, cut). The coordinator's guards all still apply:
+    /// it types only at an idle prompt, never over the user's draft, and stands down on anyone's input.
+    /// </summary>
+    internal void ArmFromLedger(ManagedProcess managed, Shutdown.LedgerDecision decision)
+    {
+        if (AutoContinue is not { } coordinator)
+        {
+            ServerLog.Log($"autoContinue: {managed.Id} not armed: no coordinator");
+            return;
+        }
+        if (!managed.HasScreen)
+        {
+            ServerLog.Log($"autoContinue: {managed.Id} not armed: no screen");
+            return;
+        }
+        var (request, evidence) = LedgerContinuation(decision);
+        ServerLog.Log($"autoContinue: {managed.Id} continues {decision.ProcessId} ({decision.Why})");
+        _ = coordinator.Arm(new ManagedProcessTarget(this, managed), request, evidence);
+    }
+
+    /// <summary>The request and evidence a ledger decision arms: the turn counts as open, once per (recorded terminal, cut).</summary>
+    internal static (AutoContinueRequest Request, CutEvidence Evidence) LedgerContinuation(Shutdown.LedgerDecision decision) =>
+        (new AutoContinueRequest(ContinueText(decision.Action), decision.Cut),
+         new CutEvidence(TurnAtCut.Open, "ledger:" + decision.ProcessId, "shutdown-ledger:" + decision.Why));
 
     /// <summary>
     /// Wires the coordinator's reports to the terminal: the pinned note (in <paramref name="surfaces"/>, whose
@@ -63,8 +124,8 @@ internal sealed partial class ProcessRpcHandler
         var submitted = report.Outcome == AutoContinue.Outcome.Fired;
         var shown = report.Text.Length > 60 ? report.Text[..60] + "…" : report.Text;
         var markdown = submitted
-            ? $"BeagleTerm typed **{Escape(shown)}** because this agent's turn was cut off by a restart."
-            : $"BeagleTerm typed **{Escape(shown)}** because this agent's turn was cut off by a restart, " +
+            ? $"BeagleTerm typed **{Escape(shown)}** because this agent's work was cut off by a restart."
+            : $"BeagleTerm typed **{Escape(shown)}** because this agent's work was cut off by a restart, " +
               "but it may **not have been submitted** — check the agent's input box.";
         PostAutoContinueNote(report.ProcessId, "Auto-continued", markdown, withTurnOff: true);
         Notify(report.ProcessId, "Auto-continued", submitted ? "Typed \"" + shown + "\" after a restart" : "Typed \"" + shown + "\" after a restart (not submitted)",

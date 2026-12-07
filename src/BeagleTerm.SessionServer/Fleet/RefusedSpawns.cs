@@ -26,7 +26,7 @@ internal sealed class RefusedSpawns
 
     /// <summary>Request parameters that belong to one request or one caller, never to the record.</summary>
     internal static readonly string[] PerRequest =
-        ["correlationId", "cols", "rows", "cellWidth", "cellHeight", "callerToken", "respawnOf", "window", "autoContinue"];
+        ["correlationId", "cols", "rows", "cellWidth", "cellHeight", "callerToken", "respawnOf", "window", "autoContinue", "continueOf"];
 
     private readonly TimeProvider _time;
     private readonly object _gate = new();

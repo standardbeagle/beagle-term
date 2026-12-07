@@ -1,0 +1,346 @@
+using System.Collections.Concurrent;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Shutdown;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+using Outcome = BeagleTerm.SessionServer.AutoContinue.Outcome;
+
+namespace BeagleTerm.Tests.Shutdown;
+
+/// <summary>
+/// <see cref="ShutdownLedger"/>: what a stop or replace cut off, recorded by the daemon that goes (state at the
+/// announcement) and decided on by the daemon that comes next — restart unless not re-runnable, continue an agent
+/// unless it was idle — taken once by the restart that names it.
+/// </summary>
+public sealed class ShutdownLedgerTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-ledger-tests", Guid.NewGuid().ToString("N"));
+    private string PathOf => Path.Combine(_dir, ShutdownLedger.FileName);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch { }
+    }
+
+    private ShutdownLedger Daemon(string instance, TimeProvider? time = null) =>
+        new(PathOf, instance, time) { AutoRestart = true, ExtraNoRerun = "" };
+
+    private static LedgerTerminal Agent(string id, string state) => new(id, state, "claude", "claude --model opus");
+    private static LedgerTerminal Command(string id, string line, bool once = false) => new(id, ActivityClassifier.Working, null, line, once);
+
+    [Fact]
+    public void TheRecord_SurvivesTheReplace_AndIsTakenExactlyOnce()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Agent("p-1", ActivityClassifier.Working)]);
+        Assert.True(File.Exists(PathOf));
+
+        // A new process: the daemon that comes next reads the file the old one wrote.
+        var next = Daemon("new");
+        var peek = next.Peek("p-1");
+        Assert.NotNull(peek);
+        Assert.True(peek!.Restart);
+        Assert.True(peek.Continue);
+        Assert.Equal("old", peek.Cut);
+        Assert.Equal(ShutdownPlanner.ActionReplace, peek.Action);
+
+        var taken = next.Take("p-1");
+        Assert.NotNull(taken);
+        Assert.Null(next.Take("p-1"));
+        Assert.Null(next.Peek("p-1"));
+        // Consumed: the file goes with its last record, and a third daemon finds nothing.
+        Assert.False(File.Exists(PathOf));
+        Assert.Null(Daemon("third").Peek("p-1"));
+    }
+
+    [Fact]
+    public void ADaemon_NeverActsOnItsOwnRecords()
+    {
+        var self = Daemon("old");
+        self.Record(ShutdownPlanner.ActionReplace, [Agent("p-1", ActivityClassifier.Working)]);
+        Assert.Null(self.Peek("p-1"));
+        Assert.Null(self.Take("p-1"));
+    }
+
+    [Theory]
+    [InlineData(ActivityClassifier.Working, true, "agent-was-working")]
+    [InlineData(ActivityClassifier.NeedsInput, true, "agent-was-waiting")]
+    [InlineData(ActivityClassifier.Unknown, true, "agent-state-unknown")]
+    [InlineData(ActivityClassifier.Idle, false, "agent-was-idle")]
+    public void AnAgent_IsContinuedUnlessItWasIdleAtTheAnnouncement(string state, bool continues, string why)
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Agent("p-1", state)]);
+        var d = Daemon("new").Peek("p-1")!;
+        // Every agent comes back (it resumes its conversation); only one that was in the middle of work is told to go on.
+        Assert.True(d.Restart);
+        Assert.Equal(continues, d.Continue);
+        Assert.Equal(why, d.Why);
+    }
+
+    [Fact]
+    public void TheStateIsTheOneAtTheAnnouncement_NotAfterTheNoteMadeTheAgentPark()
+    {
+        var old = Daemon("old");
+        old.Record(ShutdownPlanner.ActionReplace, [Agent("p-1", ActivityClassifier.Working)]);
+        // The agent parks and goes idle; a later record (a late tick, the final stop) does not overwrite it.
+        old.Record(ShutdownPlanner.ActionReplace, [Agent("p-1", ActivityClassifier.Idle)]);
+        Assert.True(Daemon("new").Peek("p-1")!.Continue);
+    }
+
+    [Fact]
+    public void ACommand_IsReRun_ButNeverContinued()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Command("p-1", "tman gate")]);
+        var d = Daemon("new").Peek("p-1")!;
+        Assert.True(d.Restart);
+        Assert.False(d.Continue);
+        Assert.Equal("cut-off", d.Why);
+    }
+
+    [Theory]
+    [InlineData("git push origin main")]
+    [InlineData("fleet-run --cores 8 -- tman push-win")]
+    [InlineData("gh pr merge 85 --squash")]
+    [InlineData("tman run --name x -- npm publish")]
+    public void ADeployOrPush_IsNotReRun(string line)
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Command("p-1", line)]);
+        var d = Daemon("new").Peek("p-1")!;
+        Assert.False(d.Restart);
+        Assert.Equal("not-rerunnable", d.Why);
+    }
+
+    [Theory]
+    [InlineData("tman gate")]
+    [InlineData("git status")]
+    [InlineData("git pushd-helper")]
+    [InlineData("pnpm vitest")]
+    public void TestsBuildsAndLookalikes_AreReRun(string line) =>
+        Assert.Null(RerunPolicy.NotRerunnable(line, extra: ""));
+
+    [Fact]
+    public void ExtraPatterns_AndRunOnce_AreNotReRun()
+    {
+        Assert.Equal("make deploy", RerunPolicy.NotRerunnable("make deploy PROD=1", extra: "make deploy; kubectl apply"));
+        Daemon("old").Record(ShutdownPlanner.ActionStop, [Command("p-1", "./migrate.sh", once: true)]);
+        var d = Daemon("new").Peek("p-1")!;
+        Assert.False(d.Restart);
+        Assert.Equal("run-once", d.Why);
+    }
+
+    [Fact]
+    public void SwitchedOff_NothingRestartsByItself()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Command("p-1", "tman gate")]);
+        var next = Daemon("new");
+        next.AutoRestart = false;
+        var d = next.Peek("p-1")!;
+        Assert.False(d.Restart);
+        Assert.Equal("auto-restart-off", d.Why);
+    }
+
+    [Fact]
+    public void WhatEndedDuringTheWait_IsDropped_AndACancelReturnsWhatToTellToCarryOn()
+    {
+        var old = Daemon("old");
+        old.Record(ShutdownPlanner.ActionReplace,
+            [Agent("a", ActivityClassifier.Working), Agent("b", ActivityClassifier.Idle), Command("c", "tman gate")]);
+        old.Settle(new HashSet<string>(["a", "b"]));
+        Assert.Null(Daemon("new").Peek("c"));
+
+        var cancelled = old.ForgetOwn();
+        Assert.Equal(["a"], cancelled.Where(d => d.Continue).Select(d => d.ProcessId));
+        Assert.False(File.Exists(PathOf));
+    }
+
+    [Fact]
+    public void AnUnclaimedRecord_ExpiresAfterTheTtl()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-06T00:00:00Z"));
+        Daemon("old", time).Record(ShutdownPlanner.ActionReplace, [Agent("p-1", ActivityClassifier.Working)]);
+        time.Advance(ShutdownLedger.Ttl + TimeSpan.FromMinutes(1));
+        Assert.Null(Daemon("new", time).Peek("p-1"));
+        Assert.False(File.Exists(PathOf));
+    }
+
+    [Fact]
+    public void AnUnreadableFile_IsEmpty_NotFatal()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(PathOf, "{ not json");
+        Assert.Null(Daemon("new").Peek("p-1"));
+    }
+
+    [Fact]
+    public void ARecordFromTwoDaemonsAgo_StaysUntilTaken()
+    {
+        Daemon("a").Record(ShutdownPlanner.ActionReplace, [Agent("p-1", ActivityClassifier.Working)]);
+        // Daemon b came up and was replaced before anyone restored p-1: its own records join a's.
+        Daemon("b").Record(ShutdownPlanner.ActionReplace, [Command("p-9", "tman gate")]);
+        var c = Daemon("c");
+        Assert.Equal("a", c.Peek("p-1")!.Cut);
+        Assert.Equal("b", c.Peek("p-9")!.Cut);
+    }
+
+    [Fact]
+    public void TheWire_AnswersOnlyForRecordedIds()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Agent("p-1", ActivityClassifier.Idle)]);
+        var wire = Daemon("new").Wire(["p-1", "p-2"]);
+        Assert.NotNull(wire);
+        Assert.Equal(["p-1"], wire!.Keys);
+        var json = System.Text.Json.JsonSerializer.Serialize(wire["p-1"]);
+        Assert.Contains("\"restart\":true", json);
+        Assert.Contains("\"continue\":false", json);
+    }
+
+    // ---- through the planner ---------------------------------------------------------------------------------
+
+    private sealed class Host : IShutdownHost
+    {
+        public readonly List<ShutdownTerminal> Live = [];
+        public readonly List<LedgerDecision> Continued = [];
+        public IReadOnlyList<ShutdownTerminal> Terminals() => Live.ToList();
+        public Task<bool> MailAsync(string processId, string text, CancellationToken ct) => Task.FromResult(true);
+        public void Emit(string type, object data) { }
+        public void NotifyClients(string method, object payload) { }
+        public Task FinalStopAsync(string reason, CancellationToken ct) => Task.CompletedTask;
+        public void ContinueParked(LedgerDecision decision) => Continued.Add(decision);
+        public void Set(string id, string state, string? agent = "claude")
+        {
+            Live.RemoveAll(t => t.ProcessId == id);
+            Live.Add(new ShutdownTerminal(id, null, id, state, null, agent, agent ?? "make"));
+        }
+    }
+
+    [Fact]
+    public async Task TheAnnouncement_RecordsEachTerminal_AndProceedingDropsWhatEnded()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-06T00:00:00Z"));
+        var host = new Host();
+        host.Set("agent", ActivityClassifier.Working);
+        host.Set("idler", ActivityClassifier.Idle);
+        host.Set("build", ActivityClassifier.Working, agent: null);
+        var ledger = Daemon(BeagleTerm.SessionServer.SessionServer.InstanceId, time);
+        using var planner = new ShutdownPlanner(host, time, startTimer: false, ledger);
+
+        var announced = await planner.AnnounceAsync(new ShutdownRequest(ShutdownPlanner.ActionReplace, "update", TimeSpan.FromSeconds(30),
+            WhenIdle: false, Immediately: false, ReplaceWith: null, RequestedBy: "window"));
+        // The note says what happens after, so a parked agent does not wait on the event stream for ever.
+        Assert.Contains("restarts this terminal by itself", ShutdownPlanner.NoteText(announced.Plan, comesBack: true));
+
+        // The note makes the agent park; the build is stopped by the user during the wait.
+        host.Set("agent", ActivityClassifier.Idle);
+        host.Live.RemoveAll(t => t.ProcessId == "build");
+        time.Advance(TimeSpan.FromSeconds(31));
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+
+        var next = Daemon("next", time);
+        Assert.True(next.Peek("agent")!.Continue);
+        Assert.False(next.Peek("idler")!.Continue);
+        Assert.True(next.Peek("idler")!.Restart);
+        Assert.Null(next.Peek("build"));
+    }
+
+    [Fact]
+    public async Task ACancelledPlan_TellsTheAgentItParkedToCarryOn()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-06T00:00:00Z"));
+        var host = new Host();
+        host.Set("agent", ActivityClassifier.Working);
+        host.Set("idler", ActivityClassifier.Idle);
+        using var planner = new ShutdownPlanner(host, time, startTimer: false, Daemon(BeagleTerm.SessionServer.SessionServer.InstanceId, time));
+        await planner.AnnounceAsync(new ShutdownRequest(ShutdownPlanner.ActionReplace, "update", TimeSpan.FromSeconds(30),
+            WhenIdle: false, Immediately: false, ReplaceWith: null, RequestedBy: "window"));
+
+        Assert.True(planner.Cancel(null, "window", null).Cancelled);
+        var told = Assert.Single(host.Continued);
+        Assert.Equal("agent", told.ProcessId);
+        Assert.Equal(ShutdownLedger.ActionCancelled, told.Action);
+        Assert.False(File.Exists(PathOf));
+    }
+
+    // ---- the continuation the ledger arms --------------------------------------------------------------------
+
+    private sealed class Target(FakeTimeProvider time) : IAutoContinueTarget
+    {
+        private TaskCompletionSource _changed = New();
+        public string Id => "p-new";
+        public bool IsLive => true;
+        // Starting up (resuming its conversation): not yet a verdict anything acts on.
+        public volatile ActivityClassifier.Verdict? Verdict = new(ActivityClassifier.Unknown);
+        public ActivityClassifier.Verdict? Activity(DateTime utcNow) => Verdict;
+        public bool HasPromptRules => true;
+        public DateTime? LastOutputAt { get; set; } = time.GetUtcNow().UtcDateTime - TimeSpan.FromSeconds(30);
+        public long UserInputSeq { get; set; }
+        public long OtherInputSeq { get; set; }
+        public int DraftLength { get; set; }
+        public Task NextChange() { lock (this) return _changed.Task; }
+        public void Changed() { TaskCompletionSource old; lock (this) { old = _changed; _changed = New(); } old.TrySetResult(); }
+        public readonly ConcurrentQueue<string> Typed = new();
+        public Task<InputOutcome> WriteAsync(string line, CancellationToken ct)
+        {
+            Typed.Enqueue(line);
+            return Task.FromResult(new InputOutcome(true) { Submitted = true, EnterPresses = 1 });
+        }
+        private static TaskCompletionSource New() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private static LedgerDecision Working() => new("p-old", Restart: true, Continue: true, "agent-was-working", "daemon-old", ShutdownPlanner.ActionReplace);
+
+    [Fact]
+    public async Task TheContinuation_IsTypedOnlyOnceTheResumedAgentIsIdle()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-06T00:00:00Z"));
+        var coordinator = new AutoContinue(time) { Enabled = true };
+        var target = new Target(time);
+        var (request, evidence) = ProcessRpcHandler.LedgerContinuation(Working());
+        var run = coordinator.Arm(target, request, evidence);
+
+        // Still starting (resuming its conversation): nothing typed.
+        await Task.Delay(30);
+        Assert.Empty(target.Typed);
+
+        target.Verdict = new ActivityClassifier.Verdict(ActivityClassifier.Idle);
+        target.LastOutputAt = time.GetUtcNow().UtcDateTime;
+        time.Advance(ActivityClassifier.QuietBeforeIdle + AutoContinue.Settle + TimeSpan.FromSeconds(1));
+        target.Changed();
+
+        Assert.Equal(Outcome.Fired, await run.WaitAsync(TestTimeouts.Hang));
+        var typed = Assert.Single(target.Typed);
+        Assert.Contains("replaced by a newer build", typed);
+        Assert.Contains("Continue what you were doing", typed);
+
+        // Exactly once: the same record armed again (a second restart of it) never types.
+        var again = new Target(time) { Verdict = new ActivityClassifier.Verdict(ActivityClassifier.Idle) };
+        Assert.Equal(Outcome.AlreadyDone, await coordinator.Arm(again, request, evidence).WaitAsync(TestTimeouts.Hang));
+    }
+
+    [Fact]
+    public async Task TextTheUserLeftInThePrompt_BlocksTheContinuation()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-06T00:00:00Z"));
+        var coordinator = new AutoContinue(time) { Enabled = true };
+        var target = new Target(time) { Verdict = new ActivityClassifier.Verdict(ActivityClassifier.Idle), DraftLength = 5 };
+        var (request, evidence) = ProcessRpcHandler.LedgerContinuation(Working());
+        Assert.Equal(Outcome.DraftPresent, await coordinator.Arm(target, request, evidence).WaitAsync(TestTimeouts.Hang));
+        Assert.Empty(target.Typed);
+    }
+
+    [Fact]
+    public async Task TheUserTypingAfterTheRestart_StandsItDown()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-06T00:00:00Z"));
+        var coordinator = new AutoContinue(time) { Enabled = true };
+        var target = new Target(time);
+        var (request, evidence) = ProcessRpcHandler.LedgerContinuation(Working());
+        var run = coordinator.Arm(target, request, evidence);
+        await Task.Delay(30);
+        target.UserInputSeq++;
+        target.Changed();
+        Assert.Equal(Outcome.UserTyped, await run.WaitAsync(TestTimeouts.Hang));
+        Assert.Empty(target.Typed);
+    }
+}

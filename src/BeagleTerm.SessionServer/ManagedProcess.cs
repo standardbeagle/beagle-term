@@ -79,6 +79,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     public string? LaunchCwd { get; set; }
 
     /// <summary>
+    /// Its spawn said it must not run twice (<c>process.spawn {once}</c>, <c>beaglectl op start --once</c>): a stop or
+    /// replace that cuts it off does not start it again by itself (<see cref="Shutdown.ShutdownLedger"/>).
+    /// </summary>
+    public bool RunOnce { get; set; }
+
+    /// <summary>
     /// The <c>process.*</c> spelling of a final exit: the model is <see cref="ProcessModelState.Exited"/>
     /// (whose transition stamps <c>ExitedAt</c>). Detached and Backgrounded are alive — not
     /// <see cref="IsRunning"/>, and never reaped. The same rule for a pipes process (<c>/claude</c>)

@@ -52,7 +52,7 @@ describe('inline PTY daemon-restart interruption: OSC 7577 Resume', () => {
     expect(entry.resumeCommand?.('p-2')).toBeUndefined();
 
     expect(entry.resume?.('p-1')).toMatchObject({ ok: true });
-    expect(deps.resumeInline).toHaveBeenCalledWith('proc-a', { argv: ['nvim', '-S', '/tmp/s.vim'], cwd: '/src' }, 'sm-1');
+    expect(deps.resumeInline).toHaveBeenCalledWith('proc-a', { argv: ['nvim', '-S', '/tmp/s.vim'], cwd: '/src' }, 'sm-1', 'p-1');
     expect(deps.spawnInline).not.toHaveBeenCalled();
     expect(deps.removeBlock).toHaveBeenCalledWith('proc-a', 'e1');
     expect(deps.removeBlock).not.toHaveBeenCalledWith('proc-a', 'e2');
@@ -149,5 +149,21 @@ describe('inline PTY daemon-restart interruption: a replaced daemon (sm:retired)
       reason: 'daemon-restarted', connectionKey: 'beagle@hub:22', sessionIds: ['p-1']
     }));
     report.mockRestore();
+  });
+});
+
+describe("inline PTY daemon-restart interruption: the daemon's continuable answer", () => {
+  it('carries the per-session restart verdict and names the lost id on the restart', () => {
+    const { deps, handler } = setup([['proc-a', { executions: [block('e1', 'p-1'), block('e2', 'p-2')] }]]);
+    handler.handle({
+      sessionManagerId: 'sm-1', processIds: ['p-1', 'p-2'], reason: 'daemon-restarted',
+      continuable: { 'p-1': { restart: true, continue: true, why: 'agent-was-working' }, 'p-2': { restart: false, continue: false, why: 'not-rerunnable' } }
+    });
+    const entry = interruptions.interruptions[0];
+    expect(entry.autoRestart?.('p-1')).toBe(true);
+    expect(entry.autoRestart?.('p-2')).toBe(false);
+    expect(entry.autoRestart?.('p-3')).toBeUndefined();
+    void entry.restart?.('p-1');
+    expect(deps.spawnInline).toHaveBeenCalledWith('proc-a', '/x htop', 'sm-1', 'p-1');
   });
 });

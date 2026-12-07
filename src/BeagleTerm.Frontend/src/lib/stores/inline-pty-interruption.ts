@@ -17,7 +17,7 @@
 import type { Execution } from '$lib/types';
 import type { ResumeTarget } from './resume-records';
 import { interruptions } from './interruptions.svelte';
-import { parseResumable, type RestartChoice, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
+import { parseContinuable, parseResumable, type RestartChoice, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
 
 export interface ProcessInterruptedPayload {
   sessionManagerId?: string;
@@ -28,6 +28,8 @@ export interface ProcessInterruptedPayload {
   connectionKey?: string;
   /** OSC 7577: the resume command each casualty's program recorded, as its daemon answered (`resumable`). */
   resumable?: unknown;
+  /** What a stop or replace cut off and the daemon decided comes back by itself (`continuable`, its shutdown ledger). */
+  continuable?: unknown;
 }
 
 export interface InlinePtyInterruptionDeps {
@@ -45,13 +47,13 @@ export interface InlinePtyInterruptionDeps {
   spawnInline(ownerProcessId: string, commandLine: string, sessionManagerId?: string, sessionId?: string,
     choice?: RestartChoice): RestartResult | Promise<RestartResult>;
   /** Runs a recorded OSC 7577 resume command as a fresh inline terminal under `ownerProcessId`. */
-  resumeInline?(ownerProcessId: string, cmd: ResumeCommand, sessionManagerId?: string): RestartResult | Promise<RestartResult>;
+  resumeInline?(ownerProcessId: string, cmd: ResumeCommand, sessionManagerId?: string, sessionId?: string): RestartResult | Promise<RestartResult>;
   /**
    * Appends a fresh terminal block under `ownerProcessId` and returns its id (null when the owner is gone): the
    * spawn a resume target runs (`resume-records.ts`), for a replace's Continue.
    */
   spawnTerminal?(ownerProcessId: string, label: string,
-    info: { command: string; args: string[]; sessionManagerId?: string; cwd?: string }): string | null;
+    info: { command: string; args: string[]; sessionManagerId?: string; cwd?: string; continueOf?: string }): string | null;
   /** Whether restarting this session will have to ask where (see `Interruption.restartNeedsCwd`). */
   restartNeedsCwd?(sessionId: string, commandLine: string): boolean;
   /**
@@ -91,6 +93,7 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
     }
 
     const resumable = parseResumable(payload.resumable);
+    const continuable = parseContinuable(payload.continuable);
     for (const [ownerProcessId, lost] of byOwner) {
       for (const { sessionId } of lost) deps.dropFromReverify(sessionId);
       // Replaced only once the new one started: a refused restart or resume leaves the lost block,
@@ -124,7 +127,7 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
           ? (sessionId) => {
             const cmd = resumable[sessionId];
             if (!cmd) return { ok: false, message: 'Not resumed: no resume command was recorded for this terminal.' };
-            const result = deps.resumeInline!(ownerProcessId, cmd, payload.sessionManagerId);
+            const result = deps.resumeInline!(ownerProcessId, cmd, payload.sessionManagerId, sessionId);
             return result instanceof Promise ? result.then(replaced(sessionId)) : replaced(sessionId)(result);
           }
           : undefined,
@@ -134,12 +137,14 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
           ? (sessionId): ResumeTarget => ({
             surface: 'terminal',
             spawn: (label, info) => {
-              const id = deps.spawnTerminal!(ownerProcessId, label, { ...info, sessionManagerId: payload.sessionManagerId });
+              const id = deps.spawnTerminal!(ownerProcessId, label, { ...info, sessionManagerId: payload.sessionManagerId, continueOf: sessionId });
               if (id) replaced(sessionId)({ ok: true });
               return id;
             }
           })
-          : undefined
+          : undefined,
+        // Not already stopped when the server went: the daemon says it comes back by itself.
+        autoRestart: (sessionId) => continuable[sessionId]?.restart
       });
     }
     return byOwner.size > 0;

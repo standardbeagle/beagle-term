@@ -668,8 +668,12 @@ public sealed class SessionServer : IAsyncDisposable
         {
             Log = _eventLog,
         };
+        // What a stop or replace cuts off, kept for the daemon that comes next (and read from the one before).
+        var ledger = Shutdown.ShutdownLedger.In(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
+        _processHandler.Ledger = ledger;
+        _smHandler.Ledger = ledger;
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,
-            () => _clients.Values.ToArray(), FinalStopAsync));
+            () => _clients.Values.ToArray(), FinalStopAsync), ledger: ledger);
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;
@@ -1248,6 +1252,8 @@ public sealed class SessionServer : IAsyncDisposable
         // client: one wedged GUI held its write for the full send timeout, the grace ran out, and
         // the daemon was killed before SaveState ever ran — the one thing a graceful stop is for.
         SaveState();
+        // Whatever is still running is cut off by this stop: recorded so the next daemon brings it back.
+        _shutdown.RecordAtFinalStop();
 
         var notification = JsonRpcProtocol.SerializeNotification("server.shuttingDown", new
         {

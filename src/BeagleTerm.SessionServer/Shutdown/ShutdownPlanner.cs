@@ -5,8 +5,14 @@ namespace BeagleTerm.SessionServer.Shutdown;
 
 /// <summary>One live terminal as a pending shutdown sees it: who it is, and what it is doing (the activity vocabulary).</summary>
 /// <param name="Cwd">Where it runs, for a person to recognise it ("claude in ~/work/agnt"); the host's home is <c>~</c>. Null when unknown.</param>
-internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string Name, string State, string? Cwd = null)
+/// <param name="Agent">The agent program it runs, or null (what the shutdown ledger records; never on the wire).</param>
+/// <param name="CommandLine">What it runs, joined, for the ledger's not-re-runnable patterns; never on the wire or logged.</param>
+/// <param name="RunOnce">Its spawn said it must not run twice (<c>process.spawn {once}</c>).</param>
+internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string Name, string State, string? Cwd = null,
+    string? Agent = null, string? CommandLine = null, bool RunOnce = false)
 {
+    public LedgerTerminal ForLedger() => new(ProcessId, State, Agent, CommandLine, RunOnce);
+
     /// <summary>Only a working terminal has something a stop would cut short; idle, needs-input and unknown do not.</summary>
     public bool IsWorking => State == ActivityClassifier.Working;
 
@@ -36,6 +42,12 @@ internal interface IShutdownHost
 
     /// <summary>Raises an event on the daemon's stream.</summary>
     void Emit(string type, object data);
+
+    /// <summary>
+    /// A cancelled plan: the agent the note made park (it was working at the announcement) is told to carry on once it
+    /// is idle at its prompt. Best effort; a host without auto-continue does nothing.
+    /// </summary>
+    void ContinueParked(LedgerDecision decision) { }
 
     /// <summary>Tells every attached client (bounded, best effort) — what the window shows its banner from.</summary>
     void NotifyClients(string method, object payload);
@@ -209,6 +221,7 @@ internal sealed class ShutdownPlanner : IDisposable
     }
 
     private readonly IShutdownHost _host;
+    private readonly ShutdownLedger? _ledger;
     private readonly TimeProvider _time;
     private readonly object _gate = new();
     private readonly SemaphoreSlim _ticking = new(1, 1);
@@ -216,9 +229,10 @@ internal sealed class ShutdownPlanner : IDisposable
     private Plan? _plan;
     private long _seq;
 
-    public ShutdownPlanner(IShutdownHost host, TimeProvider? time = null, bool startTimer = true)
+    public ShutdownPlanner(IShutdownHost host, TimeProvider? time = null, bool startTimer = true, ShutdownLedger? ledger = null)
     {
         _host = host;
+        _ledger = ledger;
         _time = time ?? TimeProvider.System;
         if (startTimer) _timer = _time.CreateTimer(_ => _ = SafeTickAsync(), null, TickEvery, TickEvery);
     }
@@ -367,6 +381,8 @@ internal sealed class ShutdownPlanner : IDisposable
     {
         var terminals = _host.Terminals();
         lock (_gate) foreach (var t in terminals) plan.Mailed.Add(t.ProcessId);
+        // What each terminal is doing NOW, before the note makes an agent park: what the next daemon brings back.
+        RecordLedger(plan.Action, terminals);
         var view = ViewOf(plan, terminals);
         ServerLog.Log($"shutdown plan {plan.Id} ({plan.Action}, by {plan.RequestedBy}): {plan.Reason}; " +
             (plan.UntilIdle ? "until idle (no deadline)" : $"grace {plan.Grace.TotalSeconds:0}s whenIdle={plan.WhenIdle}") +
@@ -393,16 +409,30 @@ internal sealed class ShutdownPlanner : IDisposable
     }
 
     /// <summary>The one note an agent finds in its mailbox. Plain text, one purpose: what is coming, by when, what to do.</summary>
-    internal static string NoteText(ShutdownPlanView plan)
-        => plan.UntilIdle ? UntilIdleNoteText(plan.Action, plan.Reason) : NoteText(plan.Action, plan.Reason, plan.Deadline, plan.GraceSeconds);
+    /// <param name="comesBack">The next daemon restarts this terminal and tells a working agent to continue (the shutdown ledger is on).</param>
+    internal static string NoteText(ShutdownPlanView plan, bool comesBack = true)
+        => plan.UntilIdle ? UntilIdleNoteText(plan.Action, plan.Reason, comesBack) : NoteText(plan.Action, plan.Reason, plan.Deadline, plan.GraceSeconds, comesBack);
 
-    private static string NoteText(Plan plan)
+    private string NoteText(Plan plan)
         // A bool read is atomic; a plan switched to until-idle mid-mailing tells the rest the gentler note.
-        => Volatile.Read(ref plan.UntilIdle) ? UntilIdleNoteText(plan.Action, plan.Reason)
-            : NoteText(plan.Action, plan.Reason, plan.Deadline.ToUnixTimeMilliseconds(), (int)plan.Grace.TotalSeconds);
+        => Volatile.Read(ref plan.UntilIdle) ? UntilIdleNoteText(plan.Action, plan.Reason, ComesBack)
+            : NoteText(plan.Action, plan.Reason, plan.Deadline.ToUnixTimeMilliseconds(), (int)plan.Grace.TotalSeconds, ComesBack);
+
+    /// <summary>Whether what a stop cuts off comes back by itself (the ledger records it, and the restart is on).</summary>
+    private bool ComesBack => _ledger is { AutoRestart: true };
+
+    /// <summary>
+    /// What happens after the replace, in the note: the terminal is restarted, and an agent that was working is told
+    /// to continue — so an agent parks and goes idle instead of waiting on the event stream for ever.
+    /// </summary>
+    private static string AfterText(string action, bool comesBack) => comesBack
+        ? $"You do not need to wait for the outcome: when the {(action == ActionReplace ? "newer server" : "server")} is back, BeagleTerm restarts " +
+          "this terminal by itself (an agent resumes its conversation), and if you were in the middle of work it types a message " +
+          "telling you to continue. Leave notes so you can pick up from them. "
+        : "Watch for the outcome: beaglectl events watch --type 'server.*' (server.shutdownCancelled means carry on). ";
 
     /// <summary>The note for a plan that waits for every terminal: nothing is cut short, so it asks for nothing to be.</summary>
-    private static string UntilIdleNoteText(string action, string reason)
+    private static string UntilIdleNoteText(string action, string reason, bool comesBack)
     {
         var what = action == ActionReplace ? "replaced by a newer build" : "stopped";
         return $"[beagleterm shutdown] This BeagleTerm session server will be {what} ({reason}) once no terminal on this host " +
@@ -411,11 +441,11 @@ internal sealed class ShutdownPlanner : IDisposable
             "are refused with 'draining'), while running terminals - this one included - continue as usual. " +
             "When you are done, go idle rather than starting long new work; the server (and every terminal on it) is replaced " +
             "as soon as every terminal is idle. " +
-            "Watch for the outcome: beaglectl events watch --type 'server.*' (server.shutdownCancelled means carry on). " +
+            AfterText(action, comesBack) +
             "Read it again any time: beaglectl shutdown status.";
     }
 
-    private static string NoteText(string action, string reason, long deadlineMs, int graceSeconds)
+    private static string NoteText(string action, string reason, long deadlineMs, int graceSeconds, bool comesBack)
     {
         var what = action == ActionReplace ? "replaced by a newer build" : "stopped";
         var by = DateTimeOffset.FromUnixTimeMilliseconds(deadlineMs).UtcDateTime.ToString("HH:mm:ss'Z'", CultureInfo.InvariantCulture);
@@ -423,7 +453,7 @@ internal sealed class ShutdownPlanner : IDisposable
             $"Every terminal on this host ends with it - within about {graceSeconds}s (by {by}), sooner if every terminal is idle and the user chose to wait for that. " +
             "Reach a stopping point now: finish or park what you are doing, save your work and whatever you need to resume (commit, write notes), " +
             "then stop and go idle. Do not start long new work. " +
-            "Watch for the outcome: beaglectl events watch --type 'server.*' (server.shutdownCancelled means carry on). " +
+            AfterText(action, comesBack) +
             "Read it again any time: beaglectl shutdown status.";
     }
 
@@ -448,6 +478,17 @@ internal sealed class ShutdownPlanner : IDisposable
     private void Cancelled(Plan plan, string by, string reason)
     {
         ServerLog.Log($"shutdown plan {plan.Id} cancelled by {by}: {reason}");
+        try
+        {
+            if (_ledger is not null)
+                foreach (var decision in _ledger.ForgetOwn())
+                {
+                    if (!decision.Continue) continue;
+                    ServerLog.Log($"shutdown plan {plan.Id}: {decision.ProcessId} is told to carry on ({decision.Why})");
+                    _host.ContinueParked(decision with { Action = ShutdownLedger.ActionCancelled });
+                }
+        }
+        catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: ledger not cleared: {ex.GetType().Name}"); }
         var data = new { id = plan.Id, action = plan.Action, reason, by, instanceId = SessionServer.InstanceId };
         _host.Emit(CancelledEvent, data);
         _host.NotifyClients(CancelledEvent, data);
@@ -483,7 +524,11 @@ internal sealed class ShutdownPlanner : IDisposable
             var terminals = _host.Terminals();
             List<ShutdownTerminal> late;
             lock (_gate) late = terminals.Where(t => plan.Mailed.Add(t.ProcessId)).ToList();
-            if (late.Count > 0) await MailAllAsync(plan, late, ct).ConfigureAwait(false);
+            if (late.Count > 0)
+            {
+                RecordLedger(plan.Action, late);
+                await MailAllAsync(plan, late, ct).ConfigureAwait(false);
+            }
 
             bool untilIdle;
             lock (_gate) untilIdle = plan.UntilIdle;
@@ -499,6 +544,24 @@ internal sealed class ShutdownPlanner : IDisposable
             if (changed) Update(plan, terminals);
         }
         finally { _ticking.Release(); }
+    }
+
+    /// <summary>
+    /// A stop with no plan before it (<c>server.shutdown {immediately}</c>): every live terminal is cut off now. A
+    /// terminal a plan already recorded keeps its announcement-time state.
+    /// </summary>
+    public void RecordAtFinalStop()
+    {
+        string action;
+        lock (_gate) action = _plan?.Action ?? ActionStop;
+        RecordLedger(action, _host.Terminals());
+    }
+
+    private void RecordLedger(string action, IReadOnlyList<ShutdownTerminal> terminals)
+    {
+        if (_ledger is null || terminals.Count == 0) return;
+        try { _ledger.Record(action, terminals.Select(t => t.ForLedger()).ToList()); }
+        catch (Exception ex) { ServerLog.Log($"shutdown: ledger not recorded: {ex.GetType().Name}"); }
     }
 
     private static Task RunAsync(Func<Task>? step) => step?.Invoke() ?? Task.CompletedTask;
@@ -519,6 +582,9 @@ internal sealed class ShutdownPlanner : IDisposable
             plan.ProceededAt = _time.GetUtcNow();
         }
         ServerLog.Log($"shutdown plan {plan.Id} proceeding ({trigger})");
+        // What ended during the wait was stopped, not cut off: it must not come back.
+        try { _ledger?.Settle(_host.Terminals().Select(t => t.ProcessId).ToHashSet(StringComparer.Ordinal)); }
+        catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: ledger not settled: {ex.GetType().Name}"); }
         var data = new { id = plan.Id, action = plan.Action, reason = plan.Reason, trigger, instanceId = SessionServer.InstanceId };
         _host.Emit(ProceedingEvent, data);
         _host.NotifyClients(ProceedingEvent, data);

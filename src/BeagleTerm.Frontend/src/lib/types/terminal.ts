@@ -314,6 +314,11 @@ export type TerminalOutput =
       fromCommand?: boolean;
       /** Spawn the request the daemon kept under this id (a "Start again"), not command/args/cwd, which only label it. */
       respawnOf?: string;
+      /**
+       * A restart of a terminal a stop or replace cut off: its id on the daemon that went. The spawn names it so the
+       * daemon takes its shutdown-ledger record (and types the continuation into an agent that was working).
+       */
+      continueOf?: string;
       /** The repository `cwd` is in, as the daemon read it at the spawn (its reply's `repo`). In memory only. */
       repo?: RepoIdentity }
   | { type: 'ai-response'; content: string; done: boolean };

@@ -82,6 +82,8 @@ export interface InlineSpawnRequest {
   cwd?: string;
   /** A "Start again": the daemon's kept request (see the pty output's `respawnOf`). */
   respawnOf?: string;
+  /** A restart of a terminal a stop or replace cut off (see the pty output's `continueOf`). */
+  continueOf?: string;
 }
 
 /** The `code` the backend puts on a refusal from a daemon that no longer knows the manager. */
@@ -800,10 +802,10 @@ function createDesktopStore() {
     }, ownerProcessId, rec, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId, choice);
   // Resume (OSC 7577): the program's own command, as its daemon recorded it — same owner, same
   // current-manager rule as Restart.
-  const resumeInline = (ownerProcessId: string, cmd: ResumeCommand, sessionManagerId?: string) =>
+  const resumeInline = (ownerProcessId: string, cmd: ResumeCommand, sessionManagerId?: string, continueOf?: string) =>
     resumeInlinePty({
       spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info)
-    }, ownerProcessId, cmd, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId);
+    }, ownerProcessId, cmd, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId, continueOf);
   const restore = createDesktopRestore({
     ctx,
     exec,
@@ -1265,7 +1267,7 @@ function createDesktopStore() {
       });
       const correlationId = processStore.spawnProcess(
         sessionManagerId, request.command, request.cols, request.rows, request.args, true, request.cwd, request.respawnOf,
-        inlineSpawnPlacement(executionId));
+        inlineSpawnPlacement(executionId), request.continueOf);
       registerInlineSpawn(executionId, correlationId, request);
       for (const listener of [...(inlineSpawnResendListeners.get(executionId) ?? [])]) listener(correlationId);
       flushSync();
@@ -1542,9 +1544,10 @@ function createDesktopStore() {
     forgetRecord: (sessionId) => forgetInlinePtySession(sessionId),
     spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId, choice) => {
       const rec = sessionId ? restore.recordedPty(sessionId) : undefined;
-      return restartInline(ownerProcessId, { command: commandLine, argv: rec?.argv, cwd: rec?.cwd }, sessionManagerId, choice);
+      return restartInline(ownerProcessId, { command: commandLine, argv: rec?.argv, cwd: rec?.cwd,
+        ...(sessionId ? { continueOf: sessionId } : {}) }, sessionManagerId, choice);
     },
-    resumeInline: (ownerProcessId, cmd, sessionManagerId) => resumeInline(ownerProcessId, cmd, sessionManagerId),
+    resumeInline: (ownerProcessId, cmd, sessionManagerId, sessionId) => resumeInline(ownerProcessId, cmd, sessionManagerId, sessionId),
     spawnTerminal: (ownerProcessId, label, info) => exec.createPtyExecutionForProcess(ownerProcessId, label, info),
     restartNeedsCwd: (sessionId, commandLine) => {
       const rec = restore.recordedPty(sessionId);

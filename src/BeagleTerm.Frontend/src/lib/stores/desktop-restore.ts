@@ -54,7 +54,7 @@ import { rememberAgentLaunch } from './agent-attachment';
 import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
 import { readonlyTerminals } from './readonly-terminals.svelte';
 import { isReadonlyRow, READONLY_LOST_DETAIL, readonlyLostText } from '$lib/utils/readonly-terminal';
-import { mergeRules, parseResumable, planTileRestart, recordArgv, type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeCommand, type ResumeRule } from '$lib/utils/process-resume';
+import { mergeRules, parseContinuable, parseResumable, planTileRestart, recordArgv, type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeCommand, type ResumeRule } from '$lib/utils/process-resume';
 import { tileArgv } from '$lib/utils/desktop-pty-tile';
 import { restartNeedsChoice, startCwdFor, type StartCwd, type StartCwdDeps } from './restart-cwd';
 import { followBackgroundRefusal } from './inline-pty-restart';
@@ -233,10 +233,10 @@ export interface RestoreDeps {
    * Runs the OSC 7577 resume command a lost inline terminal's program recorded (the daemon's
    * `resumable` answer) as a fresh terminal under its owner. Absent: the marker offers Restart only.
    */
-  resumeInlinePty?(ownerProcessId: string, cmd: ResumeCommand, sessionManagerId: string): RestartResult | Promise<RestartResult>;
+  resumeInlinePty?(ownerProcessId: string, cmd: ResumeCommand, sessionManagerId: string, continueOf?: string): RestartResult | Promise<RestartResult>;
   /** Appends a fresh terminal block under its owner, returning its id: the spawn a replace's Continue resumes into. */
   spawnInlineTerminal?(ownerProcessId: string, label: string,
-    info: { command: string; args: string[]; sessionManagerId?: string; cwd?: string }): string | null;
+    info: { command: string; args: string[]; sessionManagerId?: string; cwd?: string; continueOf?: string }): string | null;
   /** How a tile with no recorded directory gets one (restart-cwd.ts); defaults to the host lookup and no suggestion. */
   restartCwd?: StartCwdDeps;
   /** The desktop's pane layout, from its `panes` attachment (desktop-panes.ts). */
@@ -1884,6 +1884,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
       verdicts?: RestoreVerdicts;
       /** OSC 7577: recorded terminals whose program left a resume command on the host (`resumeFor`). */
       resumable?: unknown;
+      /** What a stop or replace cut off and the daemon decided comes back by itself (its shutdown ledger). */
+      continuable?: unknown;
     }>('sm:list-processes', 'sm:processes', ['sm:error'],
       { sessionManagerId, verify: verifyRecords(mine.map((r) => ({ id: r.sessionId, daemonInstanceId: r.daemonInstanceId }))) },
       sessionManagerId,
@@ -2030,6 +2032,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     if (lost.length > 0) {
       // The daemon's answer, not ours: what each casualty's own program said it resumes with.
       const resumable = parseResumable(outcome.value.resumable);
+      const continuable = parseContinuable(outcome.value.continuable);
       const resumeInline = deps.resumeInlinePty;
       interruptions.report({
         sessionManagerId,
@@ -2049,7 +2052,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         restart: (sessionId, choice) => {
           const rec = mine.find((r) => r.sessionId === sessionId);
           return deps.restartInlinePty(ownerProcessId, {
-            command: rec?.command ?? '', argv: rec?.argv, cwd: rec?.cwd
+            command: rec?.command ?? '', argv: rec?.argv, cwd: rec?.cwd, continueOf: sessionId
           }, sessionManagerId, choice);
         },
         restartNeedsCwd: (sessionId) => {
@@ -2063,17 +2066,19 @@ export function createDesktopRestore(deps: RestoreDeps) {
           ? (sessionId) => {
             const cmd = resumable[sessionId];
             return cmd
-              ? resumeInline(ownerProcessId, cmd, sessionManagerId)
+              ? resumeInline(ownerProcessId, cmd, sessionManagerId, sessionId)
               : { ok: false, message: 'Not resumed: no resume command was recorded for this terminal.' };
           }
           : undefined,
         // Continue's target (a replace's last phase): a fresh block under the same owner.
         resumeTarget: deps.spawnInlineTerminal
-          ? (): ResumeTarget => ({
+          ? (sessionId): ResumeTarget => ({
             surface: 'terminal',
-            spawn: (label, info) => deps.spawnInlineTerminal!(ownerProcessId, label, { ...info, sessionManagerId })
+            spawn: (label, info) => deps.spawnInlineTerminal!(ownerProcessId, label, { ...info, sessionManagerId, continueOf: sessionId })
           })
-          : undefined
+          : undefined,
+        // Not already stopped when the server went: the daemon says it comes back by itself.
+        autoRestart: (sessionId) => continuable[sessionId]?.restart
       });
     }
 
@@ -2315,6 +2320,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
         verdicts?: RestoreVerdicts;
         /** OSC 7577: the tile's resume command, when its program left one on the host (`resumeFor`). */
         resumable?: unknown;
+        /** What a stop or replace cut off and the daemon decided comes back by itself (its shutdown ledger). */
+        continuable?: unknown;
       }>('sm:list-processes', 'sm:processes', ['sm:error'],
         { sessionManagerId, verify: verifyRecords([{ id: daemonProcessId, daemonInstanceId: p.daemonInstanceId }]) },
         sessionManagerId,
@@ -2465,6 +2472,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         let restarted = false;
         // OSC 7577: the command the tile's own program said it resumes with, as the daemon kept it.
         const tileResume = parseResumable(outcome.value.resumable)[daemonProcessId];
+        const tileContinuable = parseContinuable(outcome.value.continuable)[daemonProcessId];
         interruptions.report({
           sessionManagerId,
           sessionIds: [daemonProcessId],
@@ -2507,11 +2515,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
               restarted = true;
               ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
               const current = currentManager();
-              const spawnInTile = (run: RestartInvocation) => exec.createDesktopPtyTerminal(
+              const spawnInTile = (run: RestartInvocation, continueOf?: string) => exec.createDesktopPtyTerminal(
                 processId,
                 { command: run.command, args: run.args },
-                { sessionManagerId: current, ...(run.cwd ? { cwd: run.cwd } : {}) });
-              const executionId = spawnInTile(plan.run);
+                { sessionManagerId: current, ...(run.cwd ? { cwd: run.cwd } : {}), ...(continueOf ? { continueOf } : {}) });
+              const executionId = spawnInTile(plan.run, daemonProcessId);
               // A `claude --continue` refused because its conversation runs in the background is
               // followed by `claude attach <id>`, as on an inline restart (inline-pty-restart.ts).
               if (executionId) followBackgroundRefusal(executionId, plan.run, spawnInTile);
@@ -2538,7 +2546,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
                   exec.createDesktopPtyTerminal(
                     processId,
                     { command: info.command, args: info.args },
-                    { sessionManagerId: current, ...(info.cwd ? { cwd: info.cwd } : {}) });
+                    { sessionManagerId: current, ...(info.cwd ? { cwd: info.cwd } : {}), continueOf: daemonProcessId });
                   return processId;
                 }
               });
@@ -2561,13 +2569,15 @@ export function createDesktopRestore(deps: RestoreDeps) {
                   exec.createDesktopPtyTerminal(
                     processId,
                     { command: info.command, args: info.args },
-                    { sessionManagerId: current, ...(info.cwd ? { cwd: info.cwd } : {}) });
+                    { sessionManagerId: current, ...(info.cwd ? { cwd: info.cwd } : {}), continueOf: daemonProcessId });
                   flushSync();
                   return processId;
                 }
               };
             }
-            : undefined
+            : undefined,
+          // Not already stopped when the server went: the daemon says it comes back by itself.
+          autoRestart: () => tileContinuable?.restart
         });
         flushSync();
       });
