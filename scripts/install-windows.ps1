@@ -31,6 +31,10 @@ param(
     # install, so a test can start a GUI exactly where a relaunch would land (a relaunch timed by the
     # test itself raced the swap and lost on a fast box).
     [string]$BeforeSwapHook,
+    # Installer tests only: a script run after each file the in-place fallback writes, with the file's path relative to
+    # the install directory as its argument. Throwing from it fails the replacement at that file, so a test can prove the
+    # rollback puts every touched file back.
+    [string]$InPlaceFileHook,
     # How long a web host add-on is given to stop after its exit event before it is killed.
     [int]$WebStopTimeoutSec = 10,
     # Where the web hosts this install stopped are recorded (the `BeagleTerm.exe --serve` arguments that start each
@@ -170,6 +174,182 @@ function Remove-Quietly([string]$Path) {
     }
 }
 
+# Ends the install with $Message, printed whole first: pwsh's error view wraps a long message into the console's width
+# behind a source excerpt, and this is the line a deploy log is read for.
+function Stop-Install([string]$Message) {
+    Write-Host "ERROR: $Message" -ForegroundColor Red
+    Write-Error $Message
+}
+
+# "<type>: <message> (0x<hresult>)" for the exception a .NET call threw, unwrapped from PowerShell's
+# MethodInvocationException — the real reason, never a guess at it.
+function Format-Exception($e) {
+    if (-not $e) { return 'no exception was recorded' }
+    while ($e -is [System.Management.Automation.MethodInvocationException] -and $e.InnerException) { $e = $e.InnerException }
+    '{0}: {1} (0x{2:X8})' -f $e.GetType().FullName, $e.Message.Trim(), $e.HResult
+}
+
+# Relative paths of the files under $Root that something has open: each is opened with no sharing, which fails while
+# any other handle with data access exists (a running image, a loaded DLL, a reader). Restart Manager cannot see
+# what a process of another account holds; an exclusive open fails whoever holds it.
+function Get-FilesInUse([string]$Root) {
+    $busy = [System.Collections.Generic.List[string]]::new()
+    foreach ($f in Get-ChildItem -LiteralPath $Root -Recurse -File -Force -ErrorAction SilentlyContinue) {
+        $access = if ($f.IsReadOnly) { [System.IO.FileAccess]::Read } else { [System.IO.FileAccess]::ReadWrite }
+        try { ([System.IO.File]::Open($f.FullName, [System.IO.FileMode]::Open, $access, [System.IO.FileShare]::None)).Dispose() }
+        catch { $busy.Add($f.FullName.Substring($Root.Length).TrimStart('\')) }
+    }
+    , $busy.ToArray()
+}
+
+# The in-place fallback's rollback directory: a sibling of the install directory (same volume, so every save is a
+# rename), holding the files it replaced or removed under files\, a journal of every step taken BEFORE the step, and an
+# in-progress marker removed only once the new version is verified. At most one exists: a finished one is deleted, and
+# the next install deletes a stale one or, if it is still marked in progress (a run killed part-way), restores from it.
+$rollbackPrefix = "$(Split-Path -Leaf $appDir).rollback-"
+
+# Puts back every file a replacement recorded in $Rollback's journal, newest step first: an added file is deleted, a
+# saved one moved back over whatever is there, a created directory removed if empty. Returns the problems; empty means
+# the install directory is again exactly what it was, and the rollback directory has been removed.
+function Restore-FromRollback([string]$Rollback, [string]$Target) {
+    $problems = [System.Collections.Generic.List[string]]::new()
+    $journal = Join-Path $Rollback 'journal.txt'
+    $steps = if (Test-Path -LiteralPath $journal) { @(Get-Content -LiteralPath $journal) } else { @() }
+    [array]::Reverse($steps)
+    foreach ($line in $steps) {
+        $kind, $rel = $line -split "`t", 2
+        if (-not $rel) { continue }
+        $dst = Join-Path $Target $rel
+        try {
+            switch ($kind) {
+                'added' { if (Test-Path -LiteralPath $dst -PathType Leaf) { Remove-Item -LiteralPath $dst -Force } }
+                'saved' {
+                    $saved = Join-Path (Join-Path $Rollback 'files') $rel
+                    # Missing: the step was journaled but never taken, so the original never left.
+                    if (Test-Path -LiteralPath $saved -PathType Leaf) {
+                        if (Test-Path -LiteralPath $dst -PathType Leaf) { Remove-Item -LiteralPath $dst -Force }
+                        New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
+                        [System.IO.File]::Move($saved, $dst)
+                    }
+                }
+                'dir' {
+                    if ((Test-Path -LiteralPath $dst -PathType Container) -and -not (Get-ChildItem -LiteralPath $dst -Force)) {
+                        Remove-Item -LiteralPath $dst -Force
+                    }
+                }
+            }
+        } catch {
+            $problems.Add("${rel}: $(Format-Exception $_.Exception)")
+        }
+    }
+    if (-not $problems.Count) {
+        Remove-Item -LiteralPath (Join-Path $Rollback 'in-progress') -Force -ErrorAction SilentlyContinue
+        Remove-Quietly $Rollback
+    }
+    , $problems.ToArray()
+}
+
+# Rollback directories left by earlier runs: one still marked in progress is a replacement that was killed part-way,
+# and the install directory is a mix of two versions until it is restored; any other is a finished one whose deletion
+# failed, and goes. Throws if a mixed install cannot be restored: installing over it would make the mix the thing a
+# later rollback returns to.
+function Repair-RollbackDirectories {
+    $parent = Split-Path $appDir
+    if (-not (Test-Path -LiteralPath $parent)) { return }
+    foreach ($d in Get-ChildItem -LiteralPath $parent -Directory -Force -Filter "$rollbackPrefix*") {
+        if (Test-Path -LiteralPath (Join-Path $d.FullName 'in-progress')) {
+            Write-Host "Restoring the files an interrupted in-place install replaced, from $($d.FullName)" -ForegroundColor Yellow
+            $problems = Restore-FromRollback $d.FullName $appDir
+            if ($problems) {
+                throw "an interrupted in-place install left $appDir part-replaced, and $($problems.Count) file(s) could not be restored from $($d.FullName): $($problems -join '; ')"
+            }
+        } else {
+            Write-Host "Removing a leftover rollback directory: $($d.FullName)" -ForegroundColor Gray
+            Remove-Quietly $d.FullName
+        }
+    }
+}
+
+# Replaces the install directory's contents with $Stage's, file by file, when the directory itself cannot be moved
+# aside. Every file it overwrites or removes is first moved into the rollback directory and every step journaled
+# before it is taken; the result is checked (every file present at its staged size, nothing extra, and
+# verify-package.ps1 unless -SkipVerify) before the old files are discarded. Any failure restores every touched file,
+# so the version that was installed still works — what the directory swap guaranteed — and throws saying so.
+function Install-InPlace([string]$Stage, [string]$Target) {
+    $rollback = Join-Path (Split-Path $Target) ($rollbackPrefix + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    New-Item -ItemType Directory -Force -Path (Join-Path $rollback 'files') | Out-Null
+    Set-Content -LiteralPath (Join-Path $rollback 'in-progress') -Value $Target
+    $journal = Join-Path $rollback 'journal.txt'
+    $step = { param($kind, $rel) [System.IO.File]::AppendAllText($journal, "$kind`t$rel`r`n") }
+
+    $stageRoot = (Resolve-Path -LiteralPath $Stage).Path.TrimEnd('\')
+    $targetRoot = (Resolve-Path -LiteralPath $Target).Path.TrimEnd('\')
+    $relOf = { param($root, $full) $full.Substring($root.Length).TrimStart('\') }
+    $staged = @{} # case-insensitive, as the file system is
+    foreach ($f in Get-ChildItem -LiteralPath $stageRoot -Recurse -File -Force) { $staged[(& $relOf $stageRoot $f.FullName)] = $f.Length }
+
+    $save = {
+        param($rel)
+        & $step 'saved' $rel
+        $to = Join-Path (Join-Path $rollback 'files') $rel
+        New-Item -ItemType Directory -Force -Path (Split-Path $to) | Out-Null
+        [System.IO.File]::Move((Join-Path $targetRoot $rel), $to)
+    }
+    $ensureDir = {
+        param($dir)
+        $missing = @()
+        while (-not (Test-Path -LiteralPath $dir)) { $missing = @($dir) + $missing; $dir = Split-Path $dir }
+        foreach ($m in $missing) { & $step 'dir' (& $relOf $targetRoot $m); New-Item -ItemType Directory -Path $m | Out-Null }
+    }
+
+    try {
+        # What the new version no longer has goes first, so nothing of the old version is left beside the new.
+        foreach ($f in @(Get-ChildItem -LiteralPath $targetRoot -Recurse -File -Force)) {
+            $rel = & $relOf $targetRoot $f.FullName
+            if (-not $staged.ContainsKey($rel)) { & $save $rel }
+        }
+        foreach ($rel in @($staged.Keys | Sort-Object)) {
+            $dst = Join-Path $targetRoot $rel
+            & $ensureDir (Split-Path $dst)
+            if (Test-Path -LiteralPath $dst -PathType Leaf) { & $save $rel } else { & $step 'added' $rel }
+            [System.IO.File]::Move((Join-Path $stageRoot $rel), $dst)
+            if ($InPlaceFileHook) { & $InPlaceFileHook $rel }
+        }
+
+        $wrong = @()
+        $present = @(Get-ChildItem -LiteralPath $targetRoot -Recurse -File -Force)
+        if ($present.Count -ne $staged.Count) { $wrong += "$($present.Count) files where the package has $($staged.Count)" }
+        foreach ($rel in $staged.Keys) {
+            $p = Join-Path $targetRoot $rel
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { $wrong += "missing $rel" }
+            elseif ((Get-Item -LiteralPath $p -Force).Length -ne $staged[$rel]) { $wrong += "wrong size: $rel" }
+        }
+        if ($wrong) { throw "the replaced files do not match the package: $(($wrong | Select-Object -First 5) -join '; ')" }
+        if (-not $SkipVerify) {
+            & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'verify-package.ps1') -Path $targetRoot -SkipSmoke
+            if ($LASTEXITCODE -ne 0) { throw "the replaced install failed verification (verify-package.ps1 exit $LASTEXITCODE)" }
+        }
+    } catch {
+        $why = Format-Exception $_.Exception
+        $problems = Restore-FromRollback $rollback $Target
+        if ($problems) {
+            throw "$why. Restoring the previous version also failed for $($problems.Count) file(s) ($($problems -join '; ')); they are kept in $rollback and the next install restores them before anything else"
+        }
+        throw "$why. Every file it touched was put back; the current version is untouched and still works"
+    }
+
+    # Verified: the old version's files have served their purpose. The marker goes first, so a deletion that fails
+    # part-way leaves a plain leftover the next install removes, never a "restore me" over the new version.
+    Remove-Item -LiteralPath (Join-Path $rollback 'in-progress') -Force
+    Remove-Quietly $rollback
+    if (Test-Path -LiteralPath $rollback) { Write-Warning "Could not remove $rollback; the next install removes it." }
+    # Directories only the old version had, now empty (the staged tree still has every directory the new one has).
+    Get-ChildItem -LiteralPath $targetRoot -Recurse -Directory -Force | Sort-Object { $_.FullName.Length } -Descending |
+        Where-Object { -not (Test-Path -LiteralPath (Join-Path $stageRoot (& $relOf $targetRoot $_.FullName))) } |
+        Where-Object { -not (Get-ChildItem -LiteralPath $_.FullName -Force) } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+}
+
 # An earlier run killed between its two renames leaves no install and a complete .old: put it back
 # before doing anything else, or this run would treat the machine as a first install.
 if (-not (Test-Path -LiteralPath $appDir) -and (Test-Path -LiteralPath $oldDir)) {
@@ -270,9 +450,13 @@ Write-Host "Installing to $appDir" -ForegroundColor Cyan
 # just-stopped daemon lingers briefly): retry a few times, then give up with the current version
 # intact. Nothing has been deleted at this point, so failure here costs nothing.
 Remove-Quietly $oldDir
+# Before anything is moved: an earlier in-place replacement killed part-way is restored first, and a finished one's
+# leftover rollback directory removed (at most one exists, and only while an install runs).
+try { Repair-RollbackDirectories } catch { Stop-Install "Install stopped before replacing anything: $($_.Exception.Message)" }
 $retired = -not (Test-Path -LiteralPath $appDir)
 $guiCloses = 0
 $plainRetries = 0
+$moveError = $null
 while (-not $retired) {
     if ($BeforeSwapHook) { & $BeforeSwapHook }
     if (Get-AppDirGui) {
@@ -285,30 +469,56 @@ while (-not $retired) {
         continue # look again before swapping
     }
     try { [System.IO.Directory]::Move($appDir, $oldDir); $retired = $true; break }
-    catch { }
+    catch { $moveError = $_.Exception }
     $running = Get-AppDirProcesses
     if (++$plainRetries -ge 5) { break }
     elseif ($running) { Stop-AppDirProcesses }
     else { Start-Sleep -Seconds 2 }
 }
-if (-not $retired) {
-    Remove-Quietly $stageDir
+if ($retired) {
+    try {
+        [System.IO.Directory]::Move($stageDir, $appDir)
+    }
+    catch {
+        $activateError = Format-Exception $_.Exception
+        # Put the working version back before reporting; the staged copy stays for inspection.
+        if (Test-Path -LiteralPath $oldDir) { [System.IO.Directory]::Move($oldDir, $appDir) }
+        Write-Error "Activation failed ($activateError). Rolled back to the previous version."
+    }
+    # The swap landed; the previous version has served its purpose. Failing to delete it is harmless
+    # (the next run clears it), so it is not an error.
+    Remove-Quietly $oldDir
+    Write-Host "Installed by swapping the directory" -ForegroundColor Green
+}
+else {
+    # The directory could not be moved aside. Measured on a tablet, four deploys in a row: with every process of the
+    # install's tree stopped, the top-level move was refused for 10+ s while every subdirectory could be renamed, no
+    # file had a holder (Restart Manager, handle64), and wsl --shutdown changed nothing — a handle on the directory
+    # ITSELF, held by something this account cannot see (Defender, the indexer, a SYSTEM service). That blocks the
+    # rename and nothing inside, so when no file is in use the files are replaced in place instead, with a rollback.
+    $moveWhy = Format-Exception $moveError
+    Write-Host "Could not move $appDir aside: $moveWhy" -ForegroundColor Yellow
     $holders = @(Get-AppDirProcesses)
-    $what = if ($holders) { "still running from it: $(Format-ProcessList $holders)" } else { 'no process runs from it, so a handle or a working directory inside it holds it' }
-    Write-Error "Could not replace ${appDir}: something still holds it open ($what). The current version is untouched and still works. Close anything running from it (or run 'tman stop-daemon') and re-run."
+    if ($holders) {
+        Remove-Quietly $stageDir
+        Stop-Install "Could not replace ${appDir} ($moveWhy): still running from it: $(Format-ProcessList $holders). The current version is untouched and still works. Close anything running from it (or run 'tman stop-daemon') and re-run."
+    }
+    $busy = @(Get-FilesInUse $appDir)
+    if ($busy) {
+        Remove-Quietly $stageDir
+        Stop-Install "Could not replace ${appDir} ($moveWhy), and $($busy.Count) file(s) in it are open in another process ($(($busy | Select-Object -First 5) -join ', ')). The current version is untouched and still works; re-run once whatever holds them has let go."
+    }
+    Write-Host "No file in it is in use: replacing files in place (the directory itself is held by a process this account cannot see)" -ForegroundColor Yellow
+    try {
+        Install-InPlace $stageDir $appDir
+    }
+    catch {
+        Remove-Quietly $stageDir
+        Stop-Install "Could not replace ${appDir}: moving it aside failed ($moveWhy), and replacing its files in place failed: $($_.Exception.Message)."
+    }
+    Remove-Quietly $stageDir
+    Write-Host "Installed by replacing files in place: the directory itself is held by a process this account cannot see ($moveWhy)" -ForegroundColor Green
 }
-try {
-    [System.IO.Directory]::Move($stageDir, $appDir)
-}
-catch {
-    $activateError = $_.Exception.Message
-    # Put the working version back before reporting; the staged copy stays for inspection.
-    if (Test-Path -LiteralPath $oldDir) { [System.IO.Directory]::Move($oldDir, $appDir) }
-    Write-Error "Activation failed ($activateError). Rolled back to the previous version."
-}
-# The swap landed; the previous version has served its purpose. Failing to delete it is harmless
-# (the next run clears it), so it is not an error.
-Remove-Quietly $oldDir
 }
 finally {
     Save-WebRestartRecord
@@ -325,7 +535,9 @@ if (-not $NoShortcut) {
     New-Item -ItemType Directory -Force -Path $startMenu | Out-Null
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $startMenu 'BeagleTerm.lnk'))
     $shortcut.TargetPath = $installedExe
-    $shortcut.WorkingDirectory = $appDir
+    # Never the install directory: every child of the window (shells, tman, ssh, the WebView) inherits its working
+    # directory, and a working directory inside the install pins it against the next install's swap.
+    $shortcut.WorkingDirectory = $env:USERPROFILE
     $shortcut.Description = 'BeagleTerm'
     $shortcut.Save()
     Write-Host "Start Menu: $startMenu\BeagleTerm.lnk" -ForegroundColor Gray

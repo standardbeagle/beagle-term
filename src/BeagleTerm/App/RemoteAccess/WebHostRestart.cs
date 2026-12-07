@@ -49,7 +49,7 @@ internal static class WebHostRestart
         var exe = Environment.ProcessPath;
         if (string.IsNullOrEmpty(exe)) return;
         foreach (var arguments in TakeInstallRecord(AppContext.BaseDirectory, log))
-            Start(exe, arguments, AppContext.BaseDirectory, log);
+            Start(exe, arguments, BeagleTerm.Utilities.LaunchDirectory.ForChildren(), log);
     }
 
     /// <summary>

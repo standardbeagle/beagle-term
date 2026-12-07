@@ -204,6 +204,20 @@ WSL/SSH hosts, not the local daemon.
 publish paths `rm -rf` the output dir first; this is how six-month-old session servers got
 into a "fresh" build.
 
+**The Windows install swaps directories, and replaces files in place only when it must.**
+`install-windows.ps1` stages and verifies `<app>.new`, then renames the install aside and the stage
+in. On a tablet that rename was refused on every deploy with every BeagleTerm process stopped, no
+file held and every subdirectory renamable: something the account cannot see (Defender, the
+indexer, a SYSTEM service) held the directory ITSELF. When the move is refused, nothing runs from
+the directory and no file in it is open, the install replaces files in place: each overwritten or
+removed file goes to `<app>.rollback-<stamp>` first, every step is journaled before it is taken,
+the result is checked (count, sizes, `verify-package.ps1`), and any failure puts every touched file
+back. A rollback directory still marked `in-progress` (a killed run) is restored by the next install
+before anything else; any other is deleted. The output says which path ran and the move's real
+exception. Launchers never start the GUI or the web host in the install directory, and the
+processes leave it at start-up (`LaunchDirectory`): every child inherits the working directory,
+and one inside the install pins it.
+
 **The FD and SC session-server flavors must not share `bin`/`obj`.** Both publish for
 `linux-x64`, so by default they build into the same `bin/<cfg>/net10.0/linux-x64/`, and the
 SDK's deps.json generator is incremental on inputs that do not include `SelfContained` — the
