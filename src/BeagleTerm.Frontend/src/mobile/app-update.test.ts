@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { checkForUpdate, takeUpdatedFlag, UPDATED_FLAG, type UpdateEnv } from './app-update';
-import { SKIP_WAITING_MESSAGE } from './push-notify';
+import { checkForUpdate, takeUpdatedFlag, UPDATED_FLAG, SKIP_WAITING_MESSAGE, type UpdateEnv } from './app-update';
+import { SKIP_WAITING_MESSAGE as WORKER_SKIP_WAITING_MESSAGE } from './push-notify';
 
 function memory() {
   const m = new Map<string, string>();
@@ -52,5 +52,11 @@ describe('Refresh looks for a newer build', () => {
       expect(await checkForUpdate(e)).toBe('current');
       expect(reload).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('the skip-waiting message', () => {
+  it('is the name the worker listens for (the page keeps its own copy so it shares no chunk with the worker)', () => {
+    expect(SKIP_WAITING_MESSAGE).toBe(WORKER_SKIP_WAITING_MESSAGE);
   });
 });

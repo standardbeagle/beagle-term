@@ -11,7 +11,13 @@
  *
  * Pure over an injected environment, so vitest drives it without a browser.
  */
-import { SKIP_WAITING_MESSAGE } from './push-notify';
+/**
+ * What the page posts a waiting worker to take over now. The worker's copy is `push-notify.ts`'s, and the two are
+ * pinned equal by `app-update.test.ts`. It is not imported from there because anything the page shares with the
+ * worker becomes a shared chunk, and the worker must be one classic script (`serviceWorkerChunkPlugin` in
+ * vite.config.ts fails the build, and `mobile-import-boundary.test.ts` fails first).
+ */
+export const SKIP_WAITING_MESSAGE = 'beagle-skip-waiting';
 
 export const UPDATED_FLAG = 'beagle.mobile.updated';
 /** How long a waiting worker is given to take over before the page reloads anyway. */
