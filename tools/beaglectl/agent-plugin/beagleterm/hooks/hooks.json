@@ -13,7 +13,8 @@
       {
         "hooks": [
           { "type": "command", "command": "beaglectl activity hook user-prompt-submit", "timeout": 10 },
-          { "type": "command", "command": "beaglectl msg hook user-prompt-submit", "timeout": 10 }
+          { "type": "command", "command": "beaglectl msg hook user-prompt-submit", "timeout": 10 },
+          { "type": "command", "command": "beaglectl turn hook user-prompt-submit", "timeout": 10 }
         ]
       }
     ],
@@ -34,7 +35,8 @@
       {
         "hooks": [
           { "type": "command", "command": "beaglectl activity hook post-tool-use", "timeout": 10 },
-          { "type": "command", "command": "beaglectl msg hook post-tool-use", "timeout": 10 }
+          { "type": "command", "command": "beaglectl msg hook post-tool-use", "timeout": 10 },
+          { "type": "command", "command": "beaglectl turn hook post-tool-use", "timeout": 10 }
         ]
       }
     ],
@@ -49,7 +51,8 @@
       {
         "hooks": [
           { "type": "command", "command": "beaglectl activity hook stop", "timeout": 10 },
-          { "type": "command", "command": "beaglectl msg hook stop", "timeout": 10 }
+          { "type": "command", "command": "beaglectl msg hook stop", "timeout": 10 },
+          { "type": "command", "command": "beaglectl turn hook stop", "timeout": 10 }
         ]
       }
     ],
