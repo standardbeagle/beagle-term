@@ -424,6 +424,20 @@ internal sealed class ProjectRegistry
         return path.StartsWith(root.EndsWith(sep) ? root : root + sep, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Where a terminal opened "in" a project starts: its most recently active checkout, else its folder, else its main
+    /// working tree — the first that still exists on this host. Null for none (or no entry).
+    /// </summary>
+    internal static string? RootOf(ProjectEntry? e)
+    {
+        if (e is null) return null;
+        var candidates = e.Checkouts.OrderByDescending(c => c.LastActive).Select(c => c.Root)
+            .Append(e.Folder).Append(e.MainRoot);
+        foreach (var root in candidates)
+            if (!string.IsNullOrEmpty(root) && Path.IsPathRooted(root) && Directory.Exists(root)) return root;
+        return null;
+    }
+
     /// <summary>What a window is told about an entry.</summary>
     internal static object Wire(ProjectEntry e) => new
     {

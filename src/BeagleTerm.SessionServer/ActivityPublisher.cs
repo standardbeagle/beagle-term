@@ -116,6 +116,7 @@ internal sealed class ActivityPublisher : IDisposable
         _interval = pollInterval ?? PollInterval;
         processes.ActivityNudge = Nudge;
         processes.SettleOutcome = Settle;
+        processes.OutcomeOf = OutcomeOf;
     }
 
     /// <summary>The user read this process's ended turn. False when it had none to settle.</summary>

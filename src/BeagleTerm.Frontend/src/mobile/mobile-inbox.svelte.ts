@@ -26,9 +26,11 @@ import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import type { Approvals } from './approvals';
+import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
 import {
   buildMobileInbox,
   consentKey,
+  clearAnswersAgent,
   dismissible,
   type InboxRow,
   parseConsent,
@@ -48,6 +50,15 @@ export const PREVIEW_LINES = 4;
 export const LIST_RETRY_MS = 5000;
 /** The clock "ago" and stall read: coarse on purpose, a phone glance does not need seconds. */
 export const CLOCK_TICK_MS = 15_000;
+/** How long a swiped-away row waits, with Undo, before it is cleared on its host. */
+export const UNDO_MS = 5000;
+
+/** A swipe-cleared row still within its Undo window. */
+export interface PendingClear {
+  key: string;
+  /** What the snackbar says. */
+  text: string;
+}
 
 export interface RowStatus {
   busy: boolean;
@@ -169,6 +180,11 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   /** The opened terminal as it was when opened: a terminal that leaves the listing (it ended) keeps its view. */
   let openedAs: TerminalActivity | null = null;
   let placesTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Projects each host's daemon knows (`project:list` / `project:changed`), by `<hostKey>|<key>`. */
+  let projects = $state<Record<string, HostProject>>({});
+  /** Swiped-away rows within their Undo window, oldest first; hidden from the inbox until cleared or undone. */
+  let pending = $state<PendingClear[]>([]);
+  const pendingRows = new Map<string, { row: InboxRow; timer: ReturnType<typeof setTimeout> }>();
 
   /** Route id → the remote host it reaches, from `hosts:list` / `hosts:changed` (absent: this computer). */
   const hosts = new Map<string, HostRecord>();
@@ -289,7 +305,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     const via = routing ? { sessionManagerId: routing } : {};
     const host = rowHostVia(routing);
     void listConsents(via, host);
-    void transport.request('project:list', via);
+    void listProjects(via, host);
     const asked = activity;
     const outcome = await transport.request<ActivityListReply>('process:listActivity', via);
     if (stoppedStore || !outcome.ok) return;
@@ -299,7 +315,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       const id = raw && typeof raw === 'object' ? (raw as { processId?: unknown }).processId : undefined;
       if (typeof id !== 'string') continue;
       const row = parseActivity(raw, at, activity[id], host);
-      if (row && row.state !== 'unknown') listedRows[id] = row;
+      // Every live terminal, whatever its state: one the classifier has no word for yet (a shell that has drawn
+      // nothing) is still a terminal the user can open.
+      if (row) listedRows[id] = row;
     }
     const next: Record<string, TerminalActivity> = {};
     for (const [id, current] of Object.entries(activity)) {
@@ -312,7 +330,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (id in next) continue;
       // The listing carries no turn outcome, title or agent: what a push already said is kept.
       const prior = activity[id];
-      next[id] = prior ? { ...row, outcome: row.outcome ?? prior.outcome, title: row.title ?? prior.title, agent: row.agent ?? prior.agent } : row;
+      next[id] = prior ? { ...row, outcome: row.outcome ?? prior.outcome, title: row.title ?? prior.title, agent: row.agent ?? prior.agent, project: row.project ?? prior.project } : row;
     }
     activity = next;
     if (Object.keys(previews).some((id) => !(id in next))) {
@@ -323,6 +341,17 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     flushSync();
     for (const id of Object.keys(next)) if (!(id in places)) placeSoon(id);
     void pollPreviews();
+  }
+
+  /** `project:list` (which also subscribes to `project:changed` / `project:removed`): the host's projects, replaced. */
+  async function listProjects(via: Record<string, unknown>, host: RowHost): Promise<void> {
+    const outcome = await transport.request<{ projects?: unknown[] }>('project:list', via);
+    if (stoppedStore || !outcome.ok) return;
+    const next: Record<string, HostProject> = {};
+    for (const [k, p] of Object.entries(projects)) if (p.hostKey !== host.key) next[k] = p;
+    for (const p of parseProjects(outcome.value, host.key, host.via)) next[`${p.hostKey}|${p.key}`] = p;
+    projects = next;
+    flushSync();
   }
 
   /** `surface:list` (which also subscribes): the host's open consent questions, replacing what it had. */
@@ -398,6 +427,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     for (const [id, lines] of Object.entries(previews)) if (id in keptActivity) keptPreviews[id] = lines;
     const keptConsents: Record<string, ConsentCard> = {};
     for (const [k, c] of Object.entries(consents)) if (c.hostKey !== key) keptConsents[k] = c;
+    const keptProjects: Record<string, HostProject> = {};
+    for (const [k, p] of Object.entries(projects)) if (p.hostKey !== key) keptProjects[k] = p;
+    projects = keptProjects;
     posts = keptPosts;
     activity = keptActivity;
     previews = keptPreviews;
@@ -443,7 +475,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     if (fromHiddenHost(raw as Stamped)) return;
     const host = rowHostOf(raw as Stamped);
     const next = parseActivity(raw, clock(), activity[id], host);
-    if (!next || (next.state === 'unknown' && !next.outcome)) {
+    if (!next) {
       forgetProcess(id);
       return;
     }
@@ -636,7 +668,38 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     if (link === 'disconnected') {
       hostList.push({ sessionManagerId: null, hostKey: null, label: null, reachable: false, reason: 'The connection dropped. Reconnecting…' });
     }
-    return buildMobileInbox({ posts: Object.values(posts), activity: Object.values(activity), hosts: hostList, now, consents: Object.values(consents) });
+    const built = buildMobileInbox({ posts: Object.values(posts), activity: Object.values(activity), hosts: hostList, now, consents: Object.values(consents) });
+    if (!pending.length) return built;
+    // A swiped-away row is gone from view while its Undo is offered.
+    const hidden = new Set(pending.map((p) => p.key));
+    const keep = (rows: InboxRow[]) => rows.filter((r) => !hidden.has(r.key));
+    return { ...built, needs: keep(built.needs), done: keep(built.done), working: keep(built.working), idle: keep(built.idle) };
+  }
+
+  /** Clears a swiped row once its Undo window has passed (or at once, when the store stops). */
+  function commitPending(key: string): void {
+    const held = pendingRows.get(key);
+    if (!held) return;
+    clearTimeout(held.timer);
+    pendingRows.delete(key);
+    void clear([held.row]).finally(() => {
+      if (stoppedStore) return;
+      pending = pending.filter((p) => p.key !== key);
+      flushSync();
+    });
+  }
+
+  function pendingText(row: InboxRow): string {
+    if (clearAnswersAgent(row)) return 'Question dismissed';
+    return row.kind === 'outcome' ? 'Marked as read' : 'Cleared';
+  }
+
+  /** The hosts the page cannot reach now, by key (their terminal cards say disconnected). */
+  function unreachableKeys(): Set<string> {
+    const out = new Set<string>();
+    for (const h of remote) if (h.state === 'offline') out.add(h.connectionKey);
+    if (link === 'disconnected') for (const a of Object.values(activity)) out.add(a.hostKey);
+    return out;
   }
 
   return {
@@ -734,6 +797,69 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     dismiss(row: InboxRow): Promise<string | null> {
       return clear([row]);
     },
+    /**
+     * A swipe: the row leaves the view at once and is cleared on its host after `UNDO_MS`, unless `undoClear` takes
+     * it back first. Every message can be swiped, a waiting question too (it is then dismissed): the Undo is what
+     * makes that safe, never a refusal to swipe.
+     */
+    swipeClear(row: InboxRow): void {
+      if (!dismissible(row) || pendingRows.has(row.key) || rowStatus[row.key]?.busy) return;
+      const timer = setTimeout(() => commitPending(row.key), UNDO_MS);
+      pendingRows.set(row.key, { row, timer });
+      pending = [...pending, { key: row.key, text: pendingText(row) }];
+      flushSync();
+    },
+    /** Undo a swipe still within its window: the row comes back, nothing was sent. */
+    undoClear(key: string): void {
+      const held = pendingRows.get(key);
+      if (!held) return;
+      clearTimeout(held.timer);
+      pendingRows.delete(key);
+      pending = pending.filter((p) => p.key !== key);
+      flushSync();
+    },
+    /** Swiped rows within their Undo window, oldest first. */
+    get pending(): readonly PendingClear[] {
+      return pending;
+    },
+    /** Every terminal on every host, grouped by host and project (the Terminals view). */
+    get terminals(): HostGroup[] {
+      return buildTerminalGroups({
+        activity: Object.values(activity),
+        projects: Object.values(projects),
+        now,
+        unreachable: unreachableKeys(),
+        placeName: (id) => places[id]?.name
+      });
+    },
+    /**
+     * "New terminal here": the user's shell in the project's folder on its host, started by that host's daemon
+     * (`process:spawnInProject`; the Full terminal scope on the web host). Opens it. Resolves to a refusal, or null.
+     */
+    async newTerminal(project: Pick<HostProject, 'key' | 'name' | 'hostKey' | 'via'>): Promise<string | null> {
+      const outcome = await transport.request<{ processId?: string; sessionManagerId?: string | null }>('process:spawnInProject', {
+        project: project.key,
+        ...(project.via ? { sessionManagerId: project.via } : {})
+      });
+      if (stoppedStore) return null;
+      if (!outcome.ok) return outcome.error.message;
+      const processId = outcome.value.processId;
+      if (!processId) return 'Your computer did not start the terminal.';
+      if (!activity[processId]) {
+        const host: RowHost = project.via ? { key: project.hostKey, via: project.via } : THIS_COMPUTER;
+        const row = parseActivity(
+          { processId, sessionManagerId: outcome.value.sessionManagerId ?? null, state: 'idle', project: { key: project.key, name: project.name } },
+          clock(),
+          undefined,
+          host
+        );
+        if (row) activity = { ...activity, [processId]: row };
+      }
+      opened = processId;
+      openedAs = activity[processId] ?? null;
+      flushSync();
+      return null;
+    },
     /** "Clear all": clears these rows (the Done section, `clearAllRows`) on their hosts. Resolves to the first refusal, or null. */
     clearAll(rows: readonly InboxRow[]): Promise<string | null> {
       return clear(rows);
@@ -764,6 +890,22 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
           flushSync();
         }),
         transport.on('process:activity', onActivity),
+        transport.on<Stamped & { project?: unknown }>('project:changed', (p) => {
+          if (fromHiddenHost(p)) return;
+          const host = rowHostOf(p);
+          const parsed = parseProject(p.project, host.key, host.via);
+          if (!parsed) return;
+          projects = { ...projects, [`${parsed.hostKey}|${parsed.key}`]: parsed };
+          flushSync();
+        }),
+        transport.on<Stamped & { key?: unknown }>('project:removed', (p) => {
+          if (fromHiddenHost(p) || typeof p.key !== 'string') return;
+          const k = `${rowHostOf(p).key}|${p.key}`;
+          if (!(k in projects)) return;
+          const { [k]: _gone, ...rest } = projects;
+          projects = rest;
+          flushSync();
+        }),
         transport.on<Stamped & { surface?: unknown }>('surface:changed', onSurfaceChanged),
         transport.on<{ id?: unknown; ownerProcessId?: unknown }>('surface:removed', onSurfaceRemoved),
         transport.on<{ processId?: string }>('process:exited', (p) => {
@@ -793,6 +935,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       void refresh();
     },
     stop(): void {
+      // A swipe's Undo window ends with the page: what was swiped is cleared, as the user asked.
+      for (const key of [...pendingRows.keys()]) commitPending(key);
       stoppedStore = true;
       for (const u of unsubs) u();
       unsubs = [];

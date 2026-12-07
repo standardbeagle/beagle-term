@@ -1,0 +1,167 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Sessions;
+using BeagleTerm.Terminal;
+using Porta.Pty;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// What the phone's Terminals list needs from the daemon (W3-contract.md §3.4, §3.6):
+/// <c>process.listActivity</c> describes every live terminal as <c>process.activity</c> would — its agent, title and
+/// unread ended turn — plus the project it was started in, so a client that just connected lists all of them (it used to
+/// see only working and waiting ones); and <c>process.spawnInProject</c> starts the user's shell in a project's checkout
+/// from a project key alone.
+/// </summary>
+public class ProjectTerminalRpcTests
+{
+    private sealed class QuietPty : IPtyConnection
+    {
+        public Stream ReaderStream { get; } = new BlockingReader();
+        public Stream WriterStream { get; } = new MemoryStream();
+        public int Pid => 1;
+        public int ExitCode => 0;
+#pragma warning disable CS0067
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+#pragma warning restore CS0067
+        public bool WaitForExit(int ms) => false;
+        public void Kill() { }
+        public void Resize(int c, int r) { }
+        public void Dispose() { }
+
+        private sealed class BlockingReader : Stream
+        {
+            public override async ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct = default)
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+                return 0;
+            }
+            public override int Read(byte[] b, int o, int c) => ReadAsync(b.AsMemory(o, c)).AsTask().GetAwaiter().GetResult();
+            public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
+            public override long Length => 0; public override long Position { get => 0; set { } }
+            public override void Flush() { } public override long Seek(long o, SeekOrigin w) => 0;
+            public override void SetLength(long v) { } public override void Write(byte[] b, int o, int c) { }
+        }
+    }
+
+    private sealed class Conn
+    {
+        public readonly MemoryStream Sink = new();
+        public readonly ServerClient Client;
+        public Conn() => Client = new ServerClient(new StreamReader(Stream.Null),
+            new StreamWriter(Sink, new UTF8Encoding(false)) { AutoFlush = true });
+    }
+
+    private static ManagedProcess Process(string id, string? launchCwd)
+    {
+        var model = new ProcessModel
+        {
+            Id = id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "bash", Name = "bash",
+            StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
+        };
+        return new ManagedProcess(model, new QuietPty(), onExited: null) { ProcessTable = () => [], LaunchCwd = launchCwd };
+    }
+
+    private static (ProcessRpcHandler Handler, Conn Window) Make()
+    {
+        var clients = new ConcurrentDictionary<string, ServerClient>();
+        var handler = new ProcessRpcHandler(new(), clients);
+        var window = new Conn();
+        clients[window.Client.Id] = window.Client;
+        Assert.True(window.Client.TryDeclareWindow());
+        return (handler, window);
+    }
+
+    private static async Task<JsonElement> CallAsync(ProcessRpcHandler handler, Conn conn, string method, object args)
+    {
+        conn.Sink.SetLength(0);
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, args))!;
+        await handler.HandleAsync(method, conn.Client, request, CancellationToken.None);
+        var lines = Encoding.UTF8.GetString(conn.Sink.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        return JsonDocument.Parse(lines.Single(l => l.Contains("\"id\":7"))).RootElement.Clone();
+    }
+
+    /// <summary>Null or left out (the wire omits nulls): either reads as "none" to every client.</summary>
+    private static bool IsAbsent(JsonElement row, string name) =>
+        !row.TryGetProperty(name, out var v) || v.ValueKind == JsonValueKind.Null;
+
+    private static string? Reason(JsonElement reply) =>
+        reply.TryGetProperty("error", out var e) && e.TryGetProperty("data", out var d) && d.TryGetProperty("reason", out var r)
+            ? r.GetString() : null;
+
+    [Fact]
+    public async Task TheListing_NamesEachTerminalsProject_AndItsUnreadEndedTurn_ReadingAProjectOncePerFolder()
+    {
+        var (handler, window) = Make();
+        var id = "pt-" + Guid.NewGuid().ToString("N");
+        var other = "pt-" + Guid.NewGuid().ToString("N");
+        var bare = "pt-" + Guid.NewGuid().ToString("N");
+        handler.SeedProcessForTest(Process(id, "/work/demo"));
+        handler.SeedProcessForTest(Process(other, "/work/demo"));
+        handler.SeedProcessForTest(Process(bare, null));
+        var reads = 0;
+        handler.ProjectOfCwd = cwd => { reads++; return cwd == "/work/demo" ? ("repo:/work/demo", "demo") : null; };
+        var at = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
+        handler.OutcomeOf = pid => pid == id ? new ActivityPublisher.TurnOutcome(at, "All tests pass.") : null;
+
+        var reply = await CallAsync(handler, window, "process.listActivity", new { });
+        var rows = reply.GetProperty("result").GetProperty("processes").EnumerateArray()
+            .ToDictionary(r => r.GetProperty("processId").GetString()!);
+
+        Assert.Equal("repo:/work/demo", rows[id].GetProperty("project").GetProperty("key").GetString());
+        Assert.Equal("demo", rows[id].GetProperty("project").GetProperty("name").GetString());
+        Assert.Equal("demo", rows[other].GetProperty("project").GetProperty("name").GetString());
+        Assert.True(IsAbsent(rows[bare], "project"));
+        Assert.Equal(1, reads);
+        var outcome = rows[id].GetProperty("outcome");
+        Assert.Equal(new DateTimeOffset(at).ToUnixTimeMilliseconds(), outcome.GetProperty("at").GetInt64());
+        Assert.Equal("All tests pass.", outcome.GetProperty("said").GetString());
+        Assert.Equal("finished", outcome.GetProperty("kind").GetString());
+        Assert.True(IsAbsent(rows[other], "outcome"));
+    }
+
+    [Fact]
+    public async Task SpawnInProject_TakesAProjectKey_AndRefusesWithAReason()
+    {
+        var (handler, window) = Make();
+        Assert.Equal("bad-request", Reason(await CallAsync(handler, window, "process.spawnInProject", new { })));
+
+        handler.ProjectRoot = _ => null;
+        Assert.Equal("no-folder", Reason(await CallAsync(handler, window, "process.spawnInProject", new { project = "repo:/gone" })));
+
+        // A host with no live session manager has nothing to start it in; nothing connects one.
+        handler.ProjectRoot = _ => Path.GetTempPath();
+        Assert.Equal("no-session", Reason(await CallAsync(handler, window, "process.spawnInProject", new { project = "repo:/work/demo" })));
+    }
+
+    [Fact]
+    public async Task SpawnInProject_StartsTheUsersShell_InTheProjectsFolder_Unheld_AndListsIt()
+    {
+        var (handler, window) = Make();
+        var root = Path.GetTempPath();
+        handler.ProjectRoot = key => key == "repo:/work/demo" ? root : null;
+        string? startedShell = null, startedIn = null;
+        var id = "pt-" + Guid.NewGuid().ToString("N");
+        handler.SpawnInProjectOverride = (_, shell, cwd, _) =>
+        {
+            startedShell = shell;
+            startedIn = cwd;
+            return Task.FromResult(Process(id, null));
+        };
+
+        var reply = await CallAsync(handler, window, "process.spawnInProject", new { project = "repo:/work/demo" });
+
+        Assert.Equal(id, reply.GetProperty("result").GetProperty("processId").GetString());
+        Assert.Equal(root, startedIn);
+        Assert.False(string.IsNullOrEmpty(startedShell));
+        Assert.True(handler.TryGetLiveProcess(id, out var managed));
+        Assert.Equal(root, managed.LaunchCwd);
+        // Unheld: no client's disconnect ends it, and the window's dock lists it until a desktop shows it.
+        Assert.False(handler.TryGetOwnerClient(id, out _));
+        var list = await CallAsync(handler, window, "process.listActivity", new { });
+        Assert.Contains(list.GetProperty("result").GetProperty("processes").EnumerateArray(), r => r.GetProperty("processId").GetString() == id);
+    }
+}

@@ -64,6 +64,28 @@ public sealed class RemoteHostGateTests
         Assert.True(DeviceGate.MaySend("process:settle-outcome:error"));
     }
 
+    /// <summary>
+    /// "New terminal here" starts the user's shell, which is as much power as typing into any shell: only the Full
+    /// terminal scope sends it — never observe or respond alone — on this computer and on a remote host alike, and
+    /// its reply reaches the device.
+    /// </summary>
+    [Fact]
+    public void ANewTerminal_IsTheFullTerminalScopesAlone_AndItsReplyReachesTheDevice()
+    {
+        var local = P(new { project = "repo:/w/demo" });
+        var remote = P(new { project = "repo:/w/demo", sessionManagerId = Route });
+        foreach (var payload in new[] { local, remote })
+        {
+            Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], "process:spawnInProject", payload));
+            Assert.Equal("scope", DeviceGate.Refuse(Phone, "process:spawnInProject", payload));
+            Assert.Equal("scope", DeviceGate.Refuse([.. Phone, DeviceGate.Approve], "process:spawnInProject", payload));
+            Assert.Null(DeviceGate.Refuse([.. Phone, DeviceGate.Terminal], "process:spawnInProject", payload));
+        }
+        Assert.True(WebHost.Gate.AllowedTypes!.Contains("process:spawnInProject"));
+        Assert.True(DeviceGate.MaySend("process:spawnInProject:result"));
+        Assert.True(DeviceGate.MaySend("process:spawnInProject:error"));
+    }
+
     [Fact]
     public void ARemoteSessionServersOwnQuestion_IsNotActedOnFromThePhone_EitherAsAnyOther()
     {

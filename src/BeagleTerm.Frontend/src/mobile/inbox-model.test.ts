@@ -4,7 +4,7 @@ import {
   buildMobileInbox,
   dismissible,
   parseActivity,
-  swipeable,
+  clearAnswersAgent,
   postIsDone,
   postNeedsYou,
   terminalName,
@@ -68,6 +68,7 @@ function act(over: Partial<TerminalActivity> = {}): TerminalActivity {
     lastOutputAt: null,
     outcome: null,
     since: NOW - 30_000,
+    project: null,
     ...over
   };
 }
@@ -239,12 +240,20 @@ describe('clearing rows', () => {
     expect(dismissible(consent)).toBe(false);
   });
 
-  it('a question still waiting is never swiped away (its Dismiss button still clears it); Done rows are', () => {
+  it('clearing a waiting question tells its agent (a swipe on it is held with Undo); Done rows tell nobody', () => {
     const inbox = build(
       [asked(), post({ id: 'n-2', state: 'answered', question: { options: [] }, answer: { at: iso(1000), via: 'event' } })],
       [act({ processId: 'p-done', agent: 'claude', outcome: { at: NOW - 1000, said: 'Done.', kind: 'finished' } })]
     );
-    expect(swipeable(inbox.needs[0])).toBe(false);
-    for (const r of inbox.done) expect(swipeable(r)).toBe(true);
+    expect(clearAnswersAgent(inbox.needs[0])).toBe(true);
+    for (const r of inbox.done) expect(clearAnswersAgent(r)).toBe(false);
+  });
+
+  it('a listed terminal names its project; a push keeps what the listing said', () => {
+    const listed = parseActivity({ processId: 'p-1', state: 'idle', project: { key: 'repo:/w/demo', name: 'demo' } }, NOW);
+    expect(listed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo' });
+    const pushed = parseActivity({ processId: 'p-1', state: 'working' }, NOW, listed!);
+    expect(pushed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo' });
+    expect(parseActivity({ processId: 'p-2', state: 'idle', project: { name: 'no key' } }, NOW)?.project).toBeNull();
   });
 });

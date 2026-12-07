@@ -4,6 +4,7 @@ import {
   FOCUS_MESSAGE,
   installServiceWorker,
   notificationFor,
+  SKIP_WAITING_MESSAGE,
   openFromNotification,
   parsePayload,
   refFromHash,
@@ -51,6 +52,10 @@ function fakeScope(windows: WindowClientLike[] = []) {
     opened,
     badges,
     clients,
+    skipWaiting: (scope as unknown as { skipWaiting: ReturnType<typeof vi.fn> }).skipWaiting,
+    message(data: unknown) {
+      (listeners.message as (e: { data: unknown }) => void)({ data });
+    },
     async push(data: unknown, raw?: PushEventLike['data']) {
       const e = event<Omit<PushEventLike, 'waitUntil'>>({ data: raw === undefined ? { json: () => data } : raw });
       (listeners.push as (e: PushEventLike) => void)(e);
@@ -151,5 +156,17 @@ describe('the page and the worker agree', () => {
       expect(page.refFromHash(hash)).toBeNull();
       expect(refFromHash(hash)).toBeNull();
     }
+  });
+});
+
+describe('the service worker: a newer build', () => {
+  it('takes over when the page’s Refresh asks it to, and ignores any other message', () => {
+    const w = fakeScope();
+    const before = w.skipWaiting.mock.calls.length;
+    w.message({ type: 'something-else' });
+    w.message(null);
+    expect(w.skipWaiting.mock.calls.length).toBe(before);
+    w.message({ type: SKIP_WAITING_MESSAGE });
+    expect(w.skipWaiting.mock.calls.length).toBe(before + 1);
   });
 });

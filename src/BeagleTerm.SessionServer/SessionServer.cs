@@ -295,6 +295,10 @@ public sealed class SessionServer : IAsyncDisposable
                 ? (processes.NameOf(pid) ?? p.Model.Name, p.DetectedAgent, p.LaunchCwd)
                 : null,
         };
+        // A listed terminal names the project it was started in; "New terminal here" opens one in a project's checkout.
+        processes.ProjectOfCwd = cwd => notices.ProjectFor(cwd, null) is var (key, name) && key != Posts.AnswerDelivery.UnfiledKey
+            ? (key, name) : null;
+        processes.ProjectRoot = key => Projects.ProjectRegistry.RootOf(handler.Registry.Get(key));
         // Project-scoped tool config (docs/features/project-config.md): read here, trusted on first use
         // through a notice in the project's queue, the answers kept beside the registry.
         // The user's own config is ~/.beagleterm/config; a test daemon reads its own temp root, never the developer's.

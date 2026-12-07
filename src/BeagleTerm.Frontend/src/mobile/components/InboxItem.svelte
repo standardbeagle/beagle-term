@@ -8,9 +8,9 @@
    * A consent card ("allow another client to type into this terminal?") is answered here only with Face ID / a
    * fingerprint, each time (`store.answerConsent` → `approvals.ts`); a remote host's card says to answer it there.
    *
-   * A post or an agent's ended turn can be cleared: the ✕ button (always there, 44px), or a sideways swipe on rows
-   * that are not a question still waiting (`swipeable`). Either clears it on its host (`store.dismiss`), so it is gone
-   * in the desktop window and after a reload too.
+   * A post or an agent's ended turn can be cleared: the ✕ button (always there, 44px) clears it on its host at once
+   * (`store.dismiss`); a sideways swipe — on every message, a waiting question too — hides it with a few seconds of
+   * Undo before it is cleared (`store.swipeClear`). Either way it is gone in the desktop window and after a reload.
    *
    * What the user has picked or typed is this row's own state until it is sent; the store holds the rest.
    */
@@ -20,7 +20,7 @@
   import { answerSummary, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
   import { asks, type Post } from '$lib/stores/post-model';
-  import { ago, dismissible, LOCAL_HOST, postAsker, postHeadline, swipeable, terminalName, type InboxRow } from '../inbox-model';
+  import { ago, dismissible, LOCAL_HOST, postAsker, postHeadline, terminalName, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { swipeToDismiss } from '../swipe-dismiss';
 
@@ -133,7 +133,7 @@
   data-surface-id={post?.surface?.id}
   data-dismissible={canDismiss || undefined}
   aria-busy={busy}
-  use:swipeToDismiss={{ enabled: swipeable(row) && !busy, onDismiss: dismiss }}
+  use:swipeToDismiss={{ enabled: canDismiss && !busy, onDismiss: () => store.swipeClear(row) }}
 >
   {#if canDismiss}
     <button type="button" class="dismiss" disabled={busy} onclick={dismiss} aria-label={dismissLabel} title={dismissLabel}

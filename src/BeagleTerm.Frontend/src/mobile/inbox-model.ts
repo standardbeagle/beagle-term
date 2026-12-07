@@ -57,6 +57,10 @@ export interface TerminalActivity {
   outcome: { at: number; said: string | null; kind: 'finished' | 'asked' } | null;
   /** When this state began, as this page saw it (epoch ms). */
   since: number;
+  /** The project it was started in, as its host's daemon names it (`process:listActivity`); null when none or not said. */
+  project: { key: string; name: string } | null;
+  /** The program the daemon says runs in it (`node`, `bash`), when said: what a card is called when nothing else names it. */
+  program?: string | null;
 }
 
 export interface InboxHost {
@@ -240,11 +244,11 @@ export function dismissible(row: InboxRow): boolean {
 }
 
 /**
- * Whether a row may be swiped away. Not a question still waiting on an answer: dismissing it tells the agent
- * "dismissed", which a stray swipe while scrolling must not do. Its Dismiss button still does.
+ * Whether clearing a row tells an agent something: a question still waiting on an answer hears "dismissed". A swipe
+ * on one is held for a few seconds with Undo (`store.swipeClear`) — a stray swipe while scrolling must be reversible.
  */
-export function swipeable(row: InboxRow): boolean {
-  return dismissible(row) && !(row.kind === 'post' && row.section === 'needs' && asks(row.post));
+export function clearAnswersAgent(row: InboxRow): boolean {
+  return row.kind === 'post' && row.section === 'needs' && asks(row.post);
 }
 
 const KNOWN = new Set<DaemonState>(['needs-input', 'working', 'idle']);
@@ -278,8 +282,18 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     agent: str(p.agent),
     lastOutputAt: last ? time(last) || null : null,
     outcome,
-    since: prev && prev.state === state ? prev.since : now
+    since: prev && prev.state === state ? prev.since : now,
+    // Only the listing says it; a push keeps what the listing said.
+    project: projectOf(p.project) ?? prev?.project ?? null,
+    program: typeof p.name === 'string' && p.name ? p.name : (prev?.program ?? null)
   };
+}
+
+function projectOf(v: unknown): { key: string; name: string } | null {
+  if (!v || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  if (typeof r.key !== 'string' || !r.key) return null;
+  return { key: r.key, name: typeof r.name === 'string' && r.name ? r.name : r.key };
 }
 
 /** What a terminal row is called: what it said it is about, else the agent, else "Terminal". */
