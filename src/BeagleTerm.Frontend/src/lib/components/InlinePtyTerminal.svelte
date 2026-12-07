@@ -984,6 +984,8 @@
       }
 
       let spawnCorrelationId: string | null = null;
+      /** The spawn in flight was adopted from the store, not sent at this terminal's measured size. */
+      let spawnAdopted = false;
       /** This block's own `process:attach`, so its refusal is told apart from another window's. */
       let attachCorrelationId: string | null = null;
       let ourSessionCreated = false;
@@ -1263,6 +1265,9 @@
           if (adopted) {
             spawnCorrelationId = adopted;
             slotCorrelationId = adopted;
+            // Its size was asked by someone else (a remount's predecessor, or the store's spawn of a restart sent
+            // before this terminal had a box): the PTY is told this terminal's measured size once it binds.
+            spawnAdopted = true;
           } else {
             spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd, respawnOf,
               desktopStore.inlineSpawnPlacement(_executionId), continueOf);
@@ -1311,6 +1316,7 @@
         if (payload.sessionManagerId) answeringManager = payload.sessionManagerId;
         ourSessionCreated = true;
         handleSessionReady();
+        if (spawnAdopted && !exited && lastCols > 0 && lastRows > 0) processStore.resizeProcess(payload.processId, lastCols, lastRows);
 
         const boundId = payload.processId;
         unsubProcessOutput = processStore.onOutput(boundId, receiveOutput, () => resyncFromScreen(boundId, 'gap'));

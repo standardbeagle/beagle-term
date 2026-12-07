@@ -354,6 +354,52 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         SignalActivityChange();
     }
 
+    // The agent's lifecycle, as its own hooks report it (AgentLifecycle): held until the next report, never
+    // expired by output or input. Null until the agent reports one; then it is the authority on this terminal.
+    private LifecycleReport? _lifecycle;
+
+    /// <summary>
+    /// The agent's lifecycle hook says where its turn is (<c>hook:Stop</c> → idle, <c>hook:UserPromptSubmit</c> →
+    /// working, <c>hook:SessionStart</c> → idle …). Holds until the next report (<see cref="AgentLifecycle"/>).
+    /// </summary>
+    internal void ReportLifecycle(string state, string source, string? evidence, DateTime now)
+    {
+        lock (_activityLock) ReportLifecycleLocked(state, source, evidence, now);
+        SignalActivityChange();
+    }
+
+    private void ReportLifecycleLocked(string state, string source, string? evidence, DateTime now)
+    {
+        var had = _lifecycle;
+        _lifecycle = new LifecycleReport(state, source, evidence, now, InputCount);
+        if (had?.State != state || had.Source != source)
+            ServerLog.Log($"activity: {Model.Id} reported {state} ({source}{(evidence is null ? "" : ": " + Trim(evidence))})");
+    }
+
+    /// <summary>Every write to this terminal so far, by anyone (the user's keys and every other writer's).</summary>
+    private long InputCount => Draft.UserInputSeq + Draft.OtherInputSeq;
+
+    /// <summary>The lifecycle report in force, if any. Test seam.</summary>
+    internal LifecycleReport? LifecycleForTest { get { lock (_activityLock) return _lifecycle; } }
+
+    // The state and source last logged, so a transition is logged once with what decided it.
+    private string? _loggedActivity;
+
+    /// <summary>Logs a change of this terminal's verdict with its source (hook:…, osc, report, heuristic:…, screen). Under _activityLock.</summary>
+    private void LogTransitionLocked(ActivityClassifier.Verdict verdict, string source)
+    {
+        var key = verdict.State + "|" + source;
+        if (key == _loggedActivity) return;
+        var was = _loggedActivity;
+        _loggedActivity = key;
+        // The screen classifier's flips are not logged (they are the guess, and frequent) unless the terminal has an
+        // agent that reports its lifecycle, where a screen reading that overrides the report is exactly the line to see.
+        if (source == "screen" && _lifecycle is null) return;
+        ServerLog.Log($"activity: {Model.Id} {(was is null ? "-" : was.Split('|')[0])} -> {verdict.State} ({source})");
+    }
+
+    private static string Trim(string s) => s.Length > 60 ? s[..60] + "…" : s;
+
     /// <summary>When this process last wrote anything, or null if never.</summary>
     internal DateTime? LastOutputAt => _pump.LastOutputAt;
 
@@ -425,6 +471,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // for the user to read until they close it: idle, saying why.
         if (Feed is { IsEnded: true }) return Handed(new ActivityClassifier.Verdict(ActivityClassifier.Idle, FeedEndedEvidence));
         var last = _pump.LastOutputAt;
+        LifecycleReport? lifecycle;
         lock (_activityLock)
         {
             if (_userWaits > 0 || utcNow - _userWaitEndedAt < UserWaitGrace)
@@ -433,15 +480,34 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             // the newest statement winning — the precedence is written once, in ProgramStatusActivity.
             if (last is { } l0) ExpireLegacyStateLocked(l0);
             var spoken = ProgramStatusActivity.Decide(_programStatus.Snapshot, last, ReportGrace);
+            var source = "osc";
             if (_reported is { } r)
             {
                 if (last is { } l && l > r.At + ReportGrace) _reported = null;
-                else if (spoken is null || r.At >= spoken.Value.At) spoken = (new ActivityClassifier.Verdict(r.State, r.Evidence), r.At);
+                else if (spoken is null || r.At >= spoken.Value.At) { spoken = (new ActivityClassifier.Verdict(r.State, r.Evidence), r.At); source = "report"; }
             }
-            if (spoken is { } said) return Handed(WithBackground(said.Verdict, utcNow));
+            // The agent's lifecycle report, newer than any other statement, decides with the screen below.
+            lifecycle = _lifecycle is { } lc && (spoken is null || lc.At >= spoken.Value.At) ? lc : null;
+            if (lifecycle is null && spoken is { } said)
+            {
+                var v = WithBackground(said.Verdict, utcNow);
+                LogTransitionLocked(v, source);
+                return Handed(v);
+            }
         }
 
-        if (!_pump.HasScreen) return Handed(ActivityClassifier.Verdict.UnknownVerdict);
+        if (!_pump.HasScreen)
+        {
+            if (lifecycle is null) return Handed(ActivityClassifier.Verdict.UnknownVerdict);
+            lock (_activityLock)
+            {
+                var (v, src) = AgentLifecycle.Decide(lifecycle, ActivityClassifier.Verdict.UnknownVerdict,
+                    last is null ? null : utcNow - last.Value, InputCount != lifecycle.InputMark, utcNow);
+                v = WithBackground(v, utcNow);
+                LogTransitionLocked(v, src);
+                return Handed(v);
+            }
+        }
 
         // Lock order: the pump's lock is held while it feeds the emulator, and the emulator's OSC
         // callback (OnOsc) takes _activityLock. Reading the screen tail UNDER _activityLock here
@@ -472,11 +538,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
         lock (_activityLock)
         {
-            var verdict = ActivityClassifier.Decide(match, last is null ? null : utcNow - last.Value, _lastClassified);
+            var sinceOutput = last is null ? (TimeSpan?)null : utcNow - last.Value;
+            var verdict = ActivityClassifier.Decide(match, sinceOutput, _lastClassified);
             // The screen's own verdict is what holds a prompt or an idle through its repaints; the
             // background hold goes on top, so an idle footer's ticking timers do not unsettle it.
             _lastClassified = verdict;
-            return Handed(WithBackground(verdict, utcNow));
+            var source = "screen";
+            if (lifecycle is not null)
+                (verdict, source) = AgentLifecycle.Decide(lifecycle, verdict, sinceOutput, InputCount != lifecycle.InputMark, utcNow);
+            verdict = WithBackground(verdict, utcNow);
+            LogTransitionLocked(verdict, source);
+            return Handed(verdict);
         }
     }
 
@@ -696,6 +768,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // An alias of OSC 7501 (see ProgramStatusSet): the same records, the same precedence.
                     statusChanged = _programStatus.ApplyAlias(ProgramStatusActivity.FromBeagleState(s.Value, s.Evidence),
                         ProgramStatusProtocol.SourceBeagleState, DateTime.UtcNow, carriesProgress: false);
+                    // BeagleState is what the documented agent hooks print (Claude's, Codex's notify, Gemini's): a
+                    // lifecycle statement, held until the next one rather than until the program next prints.
+                    if (AgentLifecycle.StateOf(s.Value) is { } lifecycleState)
+                    {
+                        ReportLifecycleLocked(lifecycleState, "hook:beagle-state", s.Evidence, DateTime.UtcNow);
+                        statusChanged = true;
+                    }
                     break;
                 case OscSignals.Status st:
                     _status = st.Text.Length == 0 ? null : st.Text;

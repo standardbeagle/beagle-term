@@ -663,6 +663,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         StartAbandonedSweep();
         // The operations a replace cut off that no desktop shows: this daemon runs them again itself.
         _ = RelaunchCutOperationsAsync(_acceptCts.Token);
+        // What the daemon before this one recorded and nothing has brought back by now is said, with why.
+        _ = ReportUntakenLedgerAsync(_acceptCts.Token);
 
         await Task.CompletedTask;
     }
@@ -701,6 +703,19 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             ServerLog.Log($"operationRelaunch: failed: {ex.GetType().Name}: {ex.Message}");
         }
+    }, CancellationToken.None);
+
+    /// <summary>Logs the ledger records still untaken <see cref="Shutdown.ShutdownLedger.UntakenReportAfter"/> after start (never silent).</summary>
+    private Task ReportUntakenLedgerAsync(CancellationToken ct) => Task.Run(async () =>
+    {
+        if (_processHandler.Ledger is not { } ledger) return;
+        try
+        {
+            await Task.Delay(Shutdown.ShutdownLedger.UntakenReportAfter, ct).ConfigureAwait(false);
+            ledger.ReportUntaken();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { ServerLog.Log($"shutdownLedger: untaken report failed: {ex.GetType().Name}"); }
     }, CancellationToken.None);
 
     /// <summary>The re-run continues the cut-off run: its attempt, the ids before it, and their redirect to it.</summary>

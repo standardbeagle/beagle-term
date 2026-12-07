@@ -1409,6 +1409,34 @@ describe('createPtyExecutionForProcess is idempotent on the process a block runs
 });
 
 /**
+ * The 2026-12-07 replace: each restart of a cut-off terminal waited for its block to have a box to measure, so a
+ * terminal on a desktop nobody was looking at came back only when that desktop was opened (minutes later), and one
+ * on a desktop never opened never came back. A restart's spawn (`continueOf`) is sent by the store at once.
+ */
+describe('a restart of a cut-off terminal spawns now, not when its block is first on screen', () => {
+  it('asks the store to spawn a continueOf block at once, and nothing else', () => {
+    handlers.clear();
+    const ctx = createMockContext();
+    const spawnInlineNow = vi.fn();
+    ctx.spawnInlineNow = spawnInlineNow;
+    ctx.processStates.set('tab-on-hidden-desktop', createDefaultTabState());
+    const actions = createExecutionActions(ctx);
+
+    const restart = actions.createPtyExecutionForProcess('tab-on-hidden-desktop', 'claude', {
+      command: 'claude', args: ['--dangerously-skip-permissions', '-c'], sessionManagerId: 'sm-1', cwd: '/w', continueOf: 'old-1'
+    })!;
+    expect(spawnInlineNow).toHaveBeenCalledWith(restart, {
+      sessionManagerId: 'sm-1', command: 'claude', args: ['--dangerously-skip-permissions', '-c'], cwd: '/w', continueOf: 'old-1'
+    });
+
+    // A typed command, and an attach, still spawn (or attach) from their terminal as before.
+    actions.createPtyExecutionForProcess('tab-on-hidden-desktop', 'htop', { command: 'htop', args: [], sessionManagerId: 'sm-1' });
+    actions.createPtyExecutionForProcess('tab-on-hidden-desktop', 'claude', { args: [], sessionManagerId: 'sm-1', attachSessionId: 'live-1', continueOf: 'old-2' });
+    expect(spawnInlineNow).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
  * A command is for the tab it was typed into. Routing it can wait up to 30s behind a running
  * command, and by then "the active tab" may be another one on another host — so the target is
  * captured at the keypress and every later step addresses it explicitly.
