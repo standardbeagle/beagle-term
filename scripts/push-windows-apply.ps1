@@ -21,6 +21,10 @@ if (-not $InstallScript) { $InstallScript = Join-Path $PSScriptRoot 'install-win
 
 $appDir = Join-Path $env:USERPROFILE '.local\opt\beagle-term'
 $exe = Join-Path $appDir 'BeagleTerm.exe'
+# The working directory the window and the web host are started in: never the install directory. Every child they
+# start (the daemon, shells, tman, ssh, the WebView) inherits it, and a working directory inside the install pins the
+# directory against the next install's swap.
+$launchDir = $env:USERPROFILE
 
 # Close-BeagleTermGui: the GUI's own exit request first (a clean exit flushes the layout), WM_CLOSE
 # where a window is reachable, a kill last, and it says which one ended each process. This script runs
@@ -124,7 +128,7 @@ elseif ($running) {
 }
 elseif (Test-Path $exe) {
     $before = @(Get-Process BeagleTerm -ErrorAction SilentlyContinue | ForEach-Object Id)
-    $gui = Start-InteractiveTask -TaskName 'BeagleTermRelaunch' -Execute $exe -WorkingDirectory (Split-Path $exe) -WaitSec 10 -Started {
+    $gui = Start-InteractiveTask -TaskName 'BeagleTermRelaunch' -Execute $exe -WorkingDirectory $launchDir -WaitSec 10 -Started {
         Get-Process BeagleTerm -ErrorAction SilentlyContinue |
             Where-Object { $before -notcontains $_.Id -and $_.SessionId -ne 0 } | Select-Object -First 1
     }
@@ -156,7 +160,7 @@ if ($webLaunches) {
         Write-Host "BeagleTerm's session server is up (pid $($daemon.ProcessId), session $($daemon.SessionId))"
         foreach ($a in $webLaunches) {
             $before = @(Get-ProcessesUnderDir $appDir | Where-Object { (Get-AppDirRole $_) -in 'web', 'web-launcher' } | ForEach-Object { [int]$_.ProcessId })
-            $web = Start-InteractiveTask -TaskName 'BeagleTermWebRestart' -Execute $exe -Argument $a -WorkingDirectory $appDir -WaitSec 15 -Started {
+            $web = Start-InteractiveTask -TaskName 'BeagleTermWebRestart' -Execute $exe -Argument $a -WorkingDirectory $launchDir -WaitSec 15 -Started {
                 Get-ProcessesUnderDir $appDir |
                     Where-Object { (Get-AppDirRole $_) -in 'web', 'web-launcher' -and $before -notcontains [int]$_.ProcessId -and [int]$_.SessionId -eq [int]$gui.SessionId } |
                     Select-Object -First 1

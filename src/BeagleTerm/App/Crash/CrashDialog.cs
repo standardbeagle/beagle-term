@@ -121,7 +121,7 @@ internal static class CrashDialog
         try
         {
             if (Environment.ProcessPath is not { } exe) return;
-            var psi = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = AppContext.BaseDirectory };
+            var psi = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren() };
             foreach (var a in Environment.GetCommandLineArgs().Skip(1)) psi.ArgumentList.Add(a);
             Process.Start(psi);
         }

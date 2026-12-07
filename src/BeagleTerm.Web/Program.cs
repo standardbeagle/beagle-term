@@ -23,6 +23,9 @@ internal static class Program
             return 0;
         }
 
+        // Out of the install directory: a working directory inside it pins it against the next install.
+        BeagleTerm.Utilities.LaunchDirectory.LeaveInstallDirectory();
+
         var hosts = new List<string>();
         int? port = null;
         string? wwwroot = null;

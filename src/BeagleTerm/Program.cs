@@ -22,6 +22,10 @@ public static class Program
         if (OperatingSystem.IsWindows())
             HiddenConsole.ClaimHidden();
 
+        // Out of the install directory before anything is started: the daemon, shells, tman, ssh and the WebView all
+        // inherit this process's working directory, and one inside the install pins it against the next install.
+        BeagleTerm.Utilities.LaunchDirectory.LeaveInstallDirectory();
+
         // Several handlers used to wait synchronously on a bridge (ResolvePty, GetHistory,
         // GetEnvironmentInfo — sync-over-async), and during a reconnect each parked a pool thread
         // for the whole window. With the default minimum (one per core) the pool then grew a thread

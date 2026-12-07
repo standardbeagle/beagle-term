@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
 
@@ -261,6 +263,167 @@ public class InstallWindowsScriptTests : IDisposable
         Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")), output);
         Assert.False(Directory.Exists(app + ".new"));
         Assert.False(Directory.Exists(app + ".old"));
+    }
+
+    // ── The directory itself held ─────────────────────────────────────────────────────────────────────
+    //
+    // On a tablet the top-level move failed on four deploys in a row with every process of the install stopped, while
+    // every subdirectory could be renamed and no file had a holder: a handle on the directory ITSELF, by something the
+    // installing account cannot see. These tests hold one the same way — the directory opened with
+    // FILE_FLAG_BACKUP_SEMANTICS, sharing read and write but not delete — which refuses the rename and nothing inside.
+
+    private const uint GenericRead = 0x80000000;
+    private const uint FileShareRead = 0x1, FileShareWrite = 0x2;
+    private const uint OpenExisting = 3;
+    private const uint FileFlagBackupSemantics = 0x02000000;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+
+    private static SafeFileHandle HoldDirectory(string dir)
+    {
+        var handle = CreateFileW(dir, GenericRead, FileShareRead | FileShareWrite, IntPtr.Zero, OpenExisting,
+            FileFlagBackupSemantics, IntPtr.Zero);
+        if (handle.IsInvalid) throw new IOException($"could not open {dir}: error {Marshal.GetLastWin32Error()}");
+        return handle;
+    }
+
+    private static string[] RollbackDirs(string app) =>
+        Directory.GetDirectories(Path.GetDirectoryName(app)!, Path.GetFileName(app) + ".rollback-*");
+
+    [SkippableFact]
+    public void ADirectoryHeldByAnUnseenProcessIsReplacedInPlace_AndTheOutputNamesTheRealErrorAndThePath()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        Directory.CreateDirectory(Path.Combine(app, "only-old"));
+        File.WriteAllText(Path.Combine(app, "only-old", "gone.txt"), "x");
+
+        int code; string output;
+        using (HoldDirectory(app))
+        {
+            (code, output) = RunInstaller(home, source);
+            // Still held: the install did not get there by moving it.
+            Assert.Throws<IOException>(() => Directory.Move(app, app + ".probe"));
+        }
+
+        Assert.True(code == 0, output);
+        Assert.Contains("System.IO.IOException", output);
+        Assert.Contains("Installed by replacing files in place: the directory itself is held by a process this account cannot see", output);
+        Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
+        Assert.Equal("<html/>", File.ReadAllText(Path.Combine(app, "wwwroot", "index.html")));
+        Assert.True(File.Exists(Path.Combine(app, "locked.dll")));
+        Assert.False(File.Exists(Path.Combine(app, "old-sentinel.txt")));
+        Assert.False(Directory.Exists(Path.Combine(app, "only-old")));
+        Assert.False(Directory.Exists(app + ".new"));
+        Assert.False(Directory.Exists(app + ".old"));
+        Assert.Empty(RollbackDirs(app));
+    }
+
+    [SkippableFact]
+    public void AnUnheldDirectoryIsStillSwapped()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, _, source) = Lay();
+
+        var (code, output) = RunInstaller(home, source);
+
+        Assert.True(code == 0, output);
+        Assert.Contains("Installed by swapping the directory", output);
+        Assert.DoesNotContain("in place", output);
+    }
+
+    [SkippableFact]
+    public void AFailurePartWayThroughTheInPlaceReplacementPutsEveryTouchedFileBack()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        var hook = Path.Combine(_root, "fail-hook.ps1");
+        // Files are written in sorted order: BeagleTerm.exe (replaced) and locked.dll (added) land before this one fails.
+        File.WriteAllText(hook, "param($rel) if ($rel -like 'wwwroot*') { throw 'simulated failure writing ' + $rel }");
+
+        int code; string output;
+        using (HoldDirectory(app))
+            (code, output) = RunInstaller(home, source, "-InPlaceFileHook", hook);
+
+        Assert.True(code != 0, output);
+        Assert.Contains("moving it aside failed (System.IO.IOException", output);
+        Assert.Contains("simulated failure writing", output);
+        Assert.Contains("Every file it touched was put back", output);
+        Assert.Equal("old-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
+        Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")));
+        Assert.False(File.Exists(Path.Combine(app, "locked.dll")), "a file only the new version has was left behind");
+        Assert.False(Directory.Exists(Path.Combine(app, "wwwroot")), "a directory only the new version has was left behind");
+        Assert.Equal(2, Directory.GetFiles(app, "*", SearchOption.AllDirectories).Length);
+        Assert.False(Directory.Exists(app + ".new"));
+        Assert.Empty(RollbackDirs(app));
+    }
+
+    [SkippableFact]
+    public void AHeldDirectoryWithAFileInUseIsNotReplacedInPlace()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+
+        int code; string output;
+        using (HoldDirectory(app))
+        using (new FileStream(Path.Combine(app, "old-sentinel.txt"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            (code, output) = RunInstaller(home, source);
+
+        Assert.True(code != 0, output);
+        Assert.Contains("open in another process (old-sentinel.txt)", output);
+        Assert.Equal("old-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
+        Assert.False(Directory.Exists(app + ".new"));
+        Assert.Empty(RollbackDirs(app));
+    }
+
+    [SkippableFact]
+    public void ALeftoverRollbackDirectoryIsRemoved()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        var stale = app + ".rollback-20260101-000000";
+        Directory.CreateDirectory(Path.Combine(stale, "files"));
+        File.WriteAllText(Path.Combine(stale, "files", "BeagleTerm.exe"), "older-version");
+
+        var (code, output) = RunInstaller(home, source);
+
+        Assert.True(code == 0, output);
+        Assert.Empty(RollbackDirs(app));
+        Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
+    }
+
+    /// <summary>
+    /// A replacement killed part-way leaves its rollback directory marked in progress and the install a mix of two
+    /// versions. The next install restores it first, so a failure of its own would fall back to a working version.
+    /// </summary>
+    [SkippableFact]
+    public void AnInterruptedInPlaceReplacementIsRestoredBeforeTheNextInstall()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        File.WriteAllText(Path.Combine(app, "BeagleTerm.exe"), "half-replaced");
+        File.WriteAllText(Path.Combine(app, "added-by-the-new.dll"), "n");
+        var interrupted = app + ".rollback-20260101-000000";
+        Directory.CreateDirectory(Path.Combine(interrupted, "files"));
+        File.WriteAllText(Path.Combine(interrupted, "files", "BeagleTerm.exe"), "old-version");
+        File.WriteAllText(Path.Combine(interrupted, "journal.txt"), "saved\tBeagleTerm.exe\r\nadded\tadded-by-the-new.dll\r\n");
+        File.WriteAllText(Path.Combine(interrupted, "in-progress"), app);
+        // The install that follows fails before it changes anything, so what is left is what the restore made.
+        var hook = Path.Combine(_root, "fail-hook.ps1");
+        File.WriteAllText(hook, "param($rel) throw 'stop here'");
+
+        int code; string output;
+        using (HoldDirectory(app))
+            (code, output) = RunInstaller(home, source, "-InPlaceFileHook", hook);
+
+        Assert.True(code != 0, output);
+        Assert.Contains("Restoring the files an interrupted in-place install replaced", output);
+        Assert.Equal("old-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
+        Assert.False(File.Exists(Path.Combine(app, "added-by-the-new.dll")));
+        Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")));
+        Assert.Empty(RollbackDirs(app));
     }
 
     /// <summary>

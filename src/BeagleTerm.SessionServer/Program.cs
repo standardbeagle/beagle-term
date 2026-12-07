@@ -10,6 +10,10 @@ using BeagleTerm.Utilities;
 if (SessionEnvironmentLauncher.TryRun(args, out var launcherExitCode))
     return launcherExitCode;
 
+// Out of the install directory (never in launcher mode above, which runs a command in the session's directory): every
+// shell and process this daemon starts inherits its working directory, and one inside the install pins it.
+LaunchDirectory.LeaveInstallDirectory();
+
 // PowerShell is configured by the modes that host it (ConfigurePowerShellSdk), not here: an
 // `--attach` relay — one per WSL/SSH bridge, alive as long as it — is a byte pump, and touching
 // PowerShellHost at the top level ran its static initialisation in every one of them.
