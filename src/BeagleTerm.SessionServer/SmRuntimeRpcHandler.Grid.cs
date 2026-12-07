@@ -50,8 +50,9 @@ internal sealed partial class SmRuntimeRpcHandler
                     $"'rowIds' (at most {MaxGridRows}) and 'columns' (at most {MaxStyledColumns}) must be arrays of names", ct);
                 return;
             }
-            var sheet = BeagleTerm.PowerShell.Styling.ObjectStylesheet.Parse(request.GetStringParam("stylesheet"));
-            var (render, missing) = sm.RenderStyled(rowIds, columns, sheet, Secrets.SecretText.Redact);
+            var css = request.GetStringParam("stylesheet");
+            var sheet = BeagleTerm.PowerShell.Styling.ObjectStylesheet.Parse(css);
+            var (render, missing) = sm.RenderStyled(rowIds, columns, css, sheet, Secrets.SecretText.RedactHtml, Secrets.SecretText.Redact);
             await client.WriteResponseAsync(request.Id, new
             {
                 html = render.Html,

@@ -284,19 +284,52 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var spares = SpareHosts;
         var demand = spares?.BeginDemand();
         SpareHostSpec? spec = null;
+        // Where the runspace ended up (docs/design/live-upgrade.md §11): a host process, or this
+        // daemon — and, for the second when hosts are on, why (the limit, a host that failed).
+        string? runspaceHost = null;
+        string? runspaceHostReason = null;
         try
         {
             SpareHost? spare = null;
+            SessionManagerInstance? hostedManager = null;
+            if (RunspaceHost.RunspaceHostLauncher.Current is { } launcher && connectionKind == ConnectionKind.Local)
+            {
+                try
+                {
+                    var hosted = await launcher.LaunchAsync(new SpareHostSpec(null, defaultPsBashRc), cancellationToken);
+                    try { hostedManager = new SessionManagerInstance(hosted.SessionId, client.Id, hosted, connectionKind, connectionUri); }
+                    catch
+                    {
+                        await hosted.StopAsync();
+                        throw;
+                    }
+                    runspaceHost = "process";
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    // The session is still had, in this daemon, as before hosts existed: a host that
+                    // cannot be started must never be why a tab has no shell.
+                    runspaceHost = "in-daemon";
+                    runspaceHostReason = ex is RunspaceHost.RunspaceHostLimitException
+                        ? ex.Message
+                        : "the PowerShell host process could not be started";
+                    ServerLog.Log($"sm.connect: runspace host unavailable ({ex.GetType().Name}: {ex.Message}); building in the daemon");
+                }
+            }
             // Hosts carry no environment of their own any more: the user's shell environment is
             // applied to the daemon process, which every runspace reads live — so a spare built
             // before the shell reported is as good as one built after.
-            if (spares is not null)
+            if (hostedManager is null && spares is not null)
             {
                 spec = new SpareHostSpec(null, defaultPsBashRc);
                 spare = await spares.TryTakeAsync(spec, PowerShellWarmup.MaxWait, cancellationToken);
             }
 
-            if (spare is not null)
+            if (hostedManager is not null)
+            {
+                sm = hostedManager;
+            }
+            else if (spare is not null)
             {
                 // Adopted under the id it was built for (its host is named after it). A throw
                 // past adoption disposes the spare with the manager, as for a host of its own.
@@ -451,7 +484,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             hostName = ComputerName.Current,
             daemonInstanceId = SessionServer.InstanceId,
             // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
-            predecessorInstanceIds = SessionServer.PredecessorInstanceIds
+            predecessorInstanceIds = SessionServer.PredecessorInstanceIds,
+            runspaceHost,
+            runspaceHostReason,
         }, cancellationToken);
     }
 
@@ -1200,7 +1235,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                                 s.record.FlushHeldLocked();
                                 _ = s.sm.SendNotificationAsync(XrayCapture.Notification(s.sessionId, s.executionId, s.report));
                             })
-                            : null);
+                            : null,
+                        // A hosted runspace runs it under this id, so a successor can find it after an upgrade.
+                        executionId: executionId);
                 }
                 finally
                 {

@@ -487,7 +487,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             {
                 sessionId,
                 type = "ps",
-                name = sm.Host.Name,
+                name = sm.HostName,
                 cwd = sm.Cwd,
                 // A manager is in this list only while it is live. Without the field the GUI's
                 // reconcile read every surviving PowerShell session as exited after a reconnect.
