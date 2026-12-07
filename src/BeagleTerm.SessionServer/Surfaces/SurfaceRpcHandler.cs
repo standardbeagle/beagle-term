@@ -42,6 +42,8 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     internal static readonly HashSet<string> Kinds = new(StringComparer.Ordinal)
     {
         "markdown", "table", "chart", "form", "list", "progress", "frame",
+        // A PowerShell command offered as a parameter form in the window (data.command or data.line).
+        "command",
     };
 
     internal static readonly HashSet<string> Placements = new(StringComparer.Ordinal)
@@ -417,6 +419,10 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             case "form":
                 if (!data.TryGetProperty("fields", out var fields) || fields.ValueKind != JsonValueKind.Array)
                     return "form needs data.fields";
+                break;
+            case "command":
+                if (Str(data, "command") is not { Length: > 0 and <= MaxCommandChars } && Str(data, "line") is not { Length: > 0 and <= 16384 })
+                    return "command needs data.command (a command name) or data.line (a command line to prefill from)";
                 break;
             case "list":
                 if (!data.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)

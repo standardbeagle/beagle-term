@@ -828,6 +828,62 @@ internal sealed class SessionManagerInstance : IDisposable
         => WithRunspace(() => (_helpReader ??= new CommandHelpReader(_host.GetRunspace()))
             .Read(input, cursorPosition, cancellationToken), ReadWait, cancellationToken);
 
+    // ---- parameter forms ------------------------------------------------------------------------
+
+    private BeagleTerm.PowerShell.Forms.CommandFormReader? _formReader;
+    private readonly object _formsLock = new();
+    // The last forms read, by command name: building a line is answered from the schema the form shows.
+    private readonly Dictionary<string, BeagleTerm.PowerShell.Forms.CommandFormSchema> _forms = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Queue<string> _formOrder = new();
+    private const int MaxForms = 32;
+
+    /// <summary>
+    /// The form of a command (<see cref="BeagleTerm.PowerShell.Forms.CommandFormReader"/>): a read like help, under
+    /// the gate, busy after <see cref="ReadWait"/>. Kept for <see cref="BuildCommandLine"/>.
+    /// </summary>
+    public BeagleTerm.PowerShell.Forms.CommandFormSchema? ReadCommandForm(string name, IReadOnlyList<string>? positional,
+        CancellationToken cancellationToken)
+    {
+        var schema = WithRunspace(() => (_formReader ??= new BeagleTerm.PowerShell.Forms.CommandFormReader(_host.GetRunspace()))
+            .Read(name, positional, cancellationToken), ReadWait, cancellationToken);
+        if (schema is null) return null;
+        lock (_formsLock)
+        {
+            if (!_forms.ContainsKey(name)) _formOrder.Enqueue(name);
+            _forms[name] = schema;
+            while (_formOrder.Count > MaxForms) _forms.Remove(_formOrder.Dequeue());
+        }
+        return schema;
+    }
+
+    /// <summary>
+    /// The form of the first command in a typed <paramref name="line"/>, with the values that line gives its
+    /// parameters (<see cref="BeagleTerm.PowerShell.Forms.CommandLineValues"/>): "Form" on a line opens prefilled.
+    /// </summary>
+    public (BeagleTerm.PowerShell.Forms.CommandFormSchema? Form, Dictionary<string, object?> Values, bool FromSelection) ReadCommandFormForLine(
+        string line, CancellationToken cancellationToken)
+    {
+        var parsed = WithRunspace(() =>
+        {
+            var previous = System.Management.Automation.Runspaces.Runspace.DefaultRunspace;
+            System.Management.Automation.Runspaces.Runspace.DefaultRunspace = _host.GetRunspace();
+            try { return BeagleTerm.PowerShell.Forms.CommandLineValues.Parse(line); }
+            finally { System.Management.Automation.Runspaces.Runspace.DefaultRunspace = previous; }
+        }, ReadWait, cancellationToken);
+        if (parsed is null) return (null, new(), false);
+        var form = ReadCommandForm(parsed.Command, null, cancellationToken);
+        return (form, parsed.Values, parsed.FromSelection);
+    }
+
+    /// <summary>The command line a form's values mean, from the form last read for <paramref name="name"/>; null when none was.</summary>
+    public BeagleTerm.PowerShell.Forms.FormBuild? BuildCommandLine(string name, string? setName,
+        IReadOnlyDictionary<string, System.Text.Json.JsonElement> values)
+    {
+        BeagleTerm.PowerShell.Forms.CommandFormSchema? schema;
+        lock (_formsLock) _forms.TryGetValue(name, out schema);
+        return schema is null ? null : BeagleTerm.PowerShell.Forms.CommandLineBuilder.Build(schema, setName, values);
+    }
+
     /// <summary>
     /// A variable of THIS session's runspace, read under the gate so it is never read mid-pipeline.
     /// The CLI's <c>bt var</c> used to read the GUI's own companion runspace, which never saw what

@@ -67,6 +67,7 @@ the answer reaches you the same way. The `data` shape depends on the kind:
 | progress | `{value, max?, label?}` |
 | form | `{fields: [{name, label?, type: text or textarea or select or checkbox or number, options?, value?}], markdown?}` |
 | frame | `{html}`: a full HTML page in a sandbox |
+| command | `{command}` or `{line}`: offers a PowerShell command as a parameter form (a tab per parameter set, a field per parameter, the exact line shown as it is filled in); the user runs it in the session they are in, so it lands in their history. `{line}` opens it prefilled from a command line |
 
 `surface_update {id, data?, title?, state?: fresh or stale, actions?}` changes only what you pass. Mark
 results `stale` while you recompute rather than deleting them.

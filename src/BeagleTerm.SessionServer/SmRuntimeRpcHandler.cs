@@ -56,6 +56,7 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
         Register("sm.modules.addPath", RpcWork.Plumbing, HandleModulesAddPath);
         Register("sm.modules.install", RpcWork.Plumbing, HandleModulesInstall);
         RegisterGrid();
+        RegisterForms();
     }
 
     /// <summary>Whether <paramref name="method"/> belongs to this handler (routed before the generic <c>sm.</c> case).</summary>
@@ -63,6 +64,7 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
         method.StartsWith("sm.jobs.", StringComparison.Ordinal)
         || method.StartsWith("sm.modules.", StringComparison.Ordinal)
         || method.StartsWith("sm.grid.", StringComparison.Ordinal)
+        || method.StartsWith("sm.form.", StringComparison.Ordinal)
         || method is "sm.variable.get" or "sm.widget.get" or "sm.status";
 
     // ---- jobs ----------------------------------------------------------------------------

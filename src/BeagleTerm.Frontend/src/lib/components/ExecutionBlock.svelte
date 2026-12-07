@@ -1,6 +1,7 @@
 <script lang="ts">
   import OutputBlock from './OutputBlock.svelte';
   import ObjectTable from './ObjectTable.svelte';
+  import { commandForm } from '$lib/stores/command-form.svelte';
   import PipelineXray from './object-grid/PipelineXray.svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
@@ -266,6 +267,11 @@
           title="Open the Checks panel for {check.repoRoot ?? check.cwd ?? 'this repository'}">
           <span class="check-dot" aria-hidden="true"></span>Checks{check.state === 'running' ? '' : ` · ${countsLabel(check)}`}
         </button>
+      {/if}
+      {#if !hasPty && execution.endTime && execution.command.trim()}
+        <button type="button" class="ctrl-btn" data-testid="execution-form"
+          onclick={() => commandForm.open({ line: execution.command, sessionManagerId: execution.sessionManagerId })}
+          title="Open this command as a form, filled in as it ran">Form</button>
       {/if}
       {#if hasPty && placementControls && !execution.endTime}
         {@render placementControls()}

@@ -14,7 +14,7 @@ import { onSessionManagerGone } from './session-manager-gone';
 import { tryRequest } from './rpc';
 import type { RepoIdentity } from '$lib/types';
 
-export type SurfaceKind = 'markdown' | 'table' | 'chart' | 'form' | 'list' | 'progress' | 'frame';
+export type SurfaceKind = 'markdown' | 'table' | 'chart' | 'form' | 'list' | 'progress' | 'frame' | 'command';
 export type SurfacePlacement = 'inline' | 'pinned' | 'panel' | 'overlay';
 export type SurfaceState = 'fresh' | 'stale' | 'closed';
 
