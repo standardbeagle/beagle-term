@@ -390,14 +390,36 @@ crashed daemon's records, which only a ledger would have: later.
 `install-windows.ps1` used to stop every daemon with the OLD build's `--stop-local` before the
 swap. It now leaves the daemons running, swaps the directory (the GUI and the add-ons are still
 stopped first), and then runs the NEW build's `--stop-local --all-instances --live-first
---only-pids <the daemons it left>`. Each old daemon, now running from `<appDir>.old`, is asked to
-hand its terminals to the new build; the successor is started from the new `<appDir>` with the
-user's home as its working directory, so nothing pins either directory. A daemon that cannot
-(an older build, terminals outside the host) is stopped gracefully by the same command, with its
-cut-off work in the ledger; whatever still runs from `<appDir>.old` afterwards is killed so it can
-be deleted. If the directory cannot be renamed while the daemons run, the installer stops them as
-before and retries; `-NoLiveUpgrade` restores the old order outright. The PTY host is outside the
-install directory, so the installer neither sees nor stops it.
+--only-pids <the daemons it left>`. Each old daemon is asked to hand its terminals to the new
+build. A daemon that cannot (an older build, terminals outside the host) is stopped gracefully by
+the same command, with its cut-off work in the ledger; whichever of them still runs afterwards is
+killed. `-NoLiveUpgrade` restores the old order outright. The PTY host is outside the install
+directory, so the installer neither sees nor stops it.
+
+**The daemon runs from a server image, not from the install** (`ServerImage`). Windows refuses to
+rename a directory while a process has a file in it mapped, and a daemon maps every assembly it has
+loaded: run as `dotnet <appDir>\BeagleTerm.SessionServer.dll`, it pinned the install, the swap was
+refused, and the installer fell back to stopping it — every time. The first real install test on a
+Windows box found this; every unit and CI test runs the daemon from a build output nobody renames.
+So on Windows the window starts an installed daemon from `<data>\server-images\<fingerprint>\`: a
+copy of the daemon's part of the install (all of it except `session-server\`, the remote-host
+payloads, and `wwwroot\`, about a fifth of the install), made once per build — staged, counted,
+then renamed into place — and named by its files' paths, sizes and write times. A live upgrade's
+successor runs from the NEW build's image the same way (`LiveUpgradeClient.OwnProgram`), so no
+daemon ever runs from `<appDir>` or `<appDir>.old`.
+
+- Each image names its install in `.image-source`. The installer and `push-windows-apply.ps1` find
+  the install's daemons by it (`Get-ImageDaemons`), and terminals get the install's tools
+  (`beaglectl`, the tmux shim, the agent plugin: `ServerImage.ToolDirectory`), which outlive the
+  image.
+- An image is removed only when a rename of the whole directory succeeds — refused while anything
+  runs from it — so a sweep never deletes part of a running daemon. Sweeps run whenever an image is
+  prepared.
+- A daemon still under `<appDir>` (started by a build from before images) holds the directory, so
+  the first install over such a build cannot upgrade live: the swap is refused, the daemon is
+  stopped gracefully, and the ledger brings its work back. Every install after that can.
+- `BEAGLE_SERVER_IMAGE=off` runs the daemon from the install as before. A dev tree or a test output
+  (no `BeagleTerm.exe` beside the daemon) always runs in place.
 
 ### 10.6 PowerShell sessions: design and size, not built
 

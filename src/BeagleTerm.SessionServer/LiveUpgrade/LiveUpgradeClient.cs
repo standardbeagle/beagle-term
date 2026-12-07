@@ -124,7 +124,7 @@ internal static class LiveUpgradeClient
         // The successor of an installed daemon runs from the install's server image, as the window starts it: run
         // from the install directory, it would pin that directory against the next install's swap (ServerImage).
         if (viaDotnet && entry.Length > 0 && Path.GetDirectoryName(entry) is { } dir && ServerImage.IsInstall(dir))
-            entry = ServerImage.DaemonPathFor(dir, ServerLog.Log);
+            entry = ServerImage.DaemonPathFor(dir, m => ServerLog.Log(m));
         return viaDotnet && entry.Length > 0 ? [host, entry] : [host];
     }
 
