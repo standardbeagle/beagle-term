@@ -112,7 +112,7 @@ public sealed class ShutdownNegotiationTests
             time.Advance(TimeSpan.FromSeconds(1));
             await Task.WhenAny(task, Task.Delay(1));
         }
-        return await task.WaitAsync(TimeSpan.FromSeconds(5));
+        return await task.WaitAsync(TestTimeouts.Hang);
     }
 
     private const string Preview = """{"total":2,"working":1,"needsInput":0,"idle":1,"terminals":[]}""";
