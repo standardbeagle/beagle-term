@@ -160,11 +160,76 @@ public class AutoContinueTests
     }
 
     [Fact]
-    public async Task TheAgentWorkingOnItsOwn_Disarms()
+    public async Task TheAgentGoingBackToWorkOnItsOwn_AfterItWasAtItsPrompt_Disarms()
     {
         var (c, time, _) = New();
-        var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working, Busy: true) };
-        Assert.Equal(Outcome.AgentWorking, await c.Arm(target, Ask, Cut()).WaitAsync(Bound));
+        // At its prompt, quiet past QuietBeforeIdle but not yet past the settle.
+        var target = new FakeTarget(time) { LastOutputAt = time.GetUtcNow().UtcDateTime - ActivityClassifier.QuietBeforeIdle };
+        var run = c.Arm(target, Ask, Cut());
+        await Task.Delay(50);
+        Assert.False(run.IsCompleted);
+        // Then its own busy marker, with nobody's input: a turn of its own.
+        target.Verdict = new(ActivityClassifier.Working, Marked: true, Busy: true);
+        target.LastOutputAt = time.GetUtcNow().UtcDateTime;
+        target.Changed();
+        Assert.Equal(Outcome.AgentWorking, await run.WaitAsync(Bound));
+        Assert.Empty(target.Typed);
+    }
+
+    /// <summary>
+    /// The 2026-12-07 replace: a resumed Claude (the cut left its conversation's last turn open) draws its busy marker
+    /// while it comes up, then sits idle at its prompt. It was armed and stood down as "AgentWorking" 1.5s later, and
+    /// nothing was ever typed. The busy marker before the agent was ever at its prompt is start-up, waited through.
+    /// </summary>
+    [Fact]
+    public async Task AResumedAgent_BusyWhileItComesUp_ThenIdleAtItsPrompt_IsContinued()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working, Marked: true, Busy: true) };
+        target.LastOutputAt = time.GetUtcNow().UtcDateTime;
+        var run = c.Arm(target, Ask, Cut(TurnAtCut.Open));
+        await StepAsync(time, target, TimeSpan.FromSeconds(2));
+        await Task.Delay(50);
+        Assert.False(run.IsCompleted);
+
+        // At its prompt now: the marker is gone and the screen goes quiet.
+        target.Verdict = new(ActivityClassifier.Idle, Marked: true);
+        target.LastOutputAt = time.GetUtcNow().UtcDateTime;
+        await StepAsync(time, target, ActivityClassifier.QuietBeforeIdle + AutoContinue.Settle);
+        Assert.Equal(Outcome.Fired, await run.WaitAsync(Bound));
+        Assert.Equal(["continue"], target.Typed);
+    }
+
+    [Fact]
+    public async Task AResumedAgentWhoseSessionStartHookSaysIdle_IsContinued_ThoughItsFooterNeverGoesQuiet()
+    {
+        // Claude's SessionStart(resume) hook: at its prompt. Its footer repaints, so the screen is never quiet for
+        // QuietBeforeIdle — the hook's word, held for the settle, is what the continue acts on.
+        var (c, time, _) = New();
+        var now = time.GetUtcNow().UtcDateTime;
+        var target = new FakeTarget(time)
+        {
+            Verdict = new(ActivityClassifier.Idle, Marked: true, Source: "hook:SessionStart", ReportedAt: now),
+            LastOutputAt = now,
+        };
+        var run = c.Arm(target, Ask, Cut(TurnAtCut.Open));
+        await Task.Delay(50);
+        Assert.False(run.IsCompleted);
+
+        target.LastOutputAt = time.GetUtcNow().UtcDateTime + AutoContinue.Settle;   // still repainting
+        await StepAsync(time, target, AutoContinue.Settle);
+        Assert.Equal(Outcome.Fired, await run.WaitAsync(Bound));
+        Assert.Equal(["continue"], target.Typed);
+    }
+
+    [Fact]
+    public async Task AnAgentStillBusyAtTheDeadline_GivesUp_NeverHangs()
+    {
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working, Marked: true, Busy: true) };
+        var run = c.Arm(target, Ask, Cut());
+        await StepAsync(time, target, AutoContinue.ArmWait + TimeSpan.FromSeconds(1));
+        Assert.Equal(Outcome.TimedOut, await run.WaitAsync(Bound));
         Assert.Empty(target.Typed);
     }
 

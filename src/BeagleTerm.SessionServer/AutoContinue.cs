@@ -55,10 +55,17 @@ internal interface IAutoContinueTarget
 /// <see cref="TurnAtCut.EndedError"/>). Ended, interrupted by the user and unknown never send.</item>
 /// <item><b>Disarmed by anyone's input</b>: a key of the user's (<see cref="UserDraft.UserInputSeq"/>; a
 /// terminal reply is not one), or any write by anyone else (<see cref="UserDraft.OtherInputSeq"/>).</item>
-/// <item><b>Disarmed by the agent itself</b>: its busy marker (it is working on its own) or needs-input (a trust
-/// prompt, a question — never answered by an Enter of ours).</item>
-/// <item><b>Settled idle</b>: an idle verdict from an agent with prompt rules, quiet past
-/// <see cref="ActivityClassifier.QuietBeforeIdle"/> plus <see cref="Settle"/>; up to <see cref="ArmWait"/>.</item>
+/// <item><b>Disarmed by the agent itself</b>: needs-input (a trust prompt, a question — never answered by an Enter
+/// of ours), or its busy marker AFTER it was seen at its prompt (it went back to work on its own). A busy marker
+/// before that is the agent coming up — a resumed Claude draws "esc to interrupt" while it loads the conversation
+/// and runs its start-up hooks — and is waited through: standing down on it is what left a resumed agent idle at
+/// its prompt with nothing typed (the 2026-12-07 replace: armed, then "AgentWorking" 1.5s later, never fired).</item>
+/// <item><b>Settled idle</b>, read from the terminal's LIVE state, never from the conversation's last turn (which a
+/// cut leaves open by definition): the agent's own lifecycle hook saying it is at its prompt (<see cref="AgentLifecycle"/>
+/// — <c>Stop</c>, or <c>SessionStart</c> for a resume) held for <see cref="Settle"/>; or, from an agent that reports no
+/// lifecycle, an idle verdict from an agent with prompt rules, quiet past
+/// <see cref="ActivityClassifier.QuietBeforeIdle"/> plus <see cref="Settle"/>; up to <see cref="ArmWait"/>, after
+/// which it gives up and logs what the screen last said.</item>
 /// <item><b>A pending draft skips</b>; <b>turned off</b> for the conversation by the note's action.</item>
 /// <item><b>Daemon-wide cap</b>: <see cref="CapCount"/> per <see cref="CapWindow"/>.</item>
 /// </list>
@@ -76,7 +83,7 @@ internal sealed class AutoContinue
     internal const int MaxCutChars = 128;
     internal const int CapCount = 20;
     internal static readonly TimeSpan CapWindow = TimeSpan.FromMinutes(10);
-    internal static readonly TimeSpan ArmWait = TimeSpan.FromSeconds(120);
+    internal static readonly TimeSpan ArmWait = TimeSpan.FromMinutes(5);
     internal static readonly TimeSpan Settle = TimeSpan.FromSeconds(2);
     internal static readonly TimeSpan Recheck = TimeSpan.FromSeconds(1);
     /// <summary>Most (conversation, cut) pairs and turned-off conversations remembered; the oldest go first.</summary>
@@ -200,6 +207,9 @@ internal sealed class AutoContinue
         var deadline = _time.GetUtcNow() + ArmWait;
         var userSeq = target.UserInputSeq;
         var otherSeq = target.OtherInputSeq;
+        // Seen at its prompt (idle, quiet past QuietBeforeIdle): from then on its busy marker is a turn of its own.
+        var seenAtPrompt = false;
+        var last = "no verdict";
         while (true)
         {
             var changed = target.NextChange();
@@ -209,12 +219,36 @@ internal sealed class AutoContinue
             var now = _time.GetUtcNow();
             if (target.Activity(now.UtcDateTime) is not { } verdict) return (Outcome.Exited, null);
             if (verdict.State == ActivityClassifier.NeedsInput) return (Outcome.NeedsInput, null);
-            if (verdict.Busy) return (Outcome.AgentWorking, null);
-            var quiet = target.LastOutputAt is { } last ? now.UtcDateTime - last : TimeSpan.MaxValue;
-            if (verdict is { State: ActivityClassifier.Idle, Generic: false } && target.HasPromptRules
-                && quiet >= ActivityClassifier.QuietBeforeIdle + Settle)
+            var quiet = target.LastOutputAt is { } lastOutput ? now.UtcDateTime - lastOutput : TimeSpan.MaxValue;
+            var idle = verdict is { State: ActivityClassifier.Idle, Generic: false } && target.HasPromptRules;
+            // The agent's own lifecycle hook says it is at its prompt (Stop, or SessionStart for a resume): that is
+            // the word to act on, settled from the report — a repainting footer is never quiet, and need not be.
+            if (verdict is { State: ActivityClassifier.Idle, ReportedAt: { } reportedAt, Source: { } source }
+                && source.StartsWith("hook:", StringComparison.Ordinal))
+            {
+                if (now.UtcDateTime - reportedAt >= Settle) return await FireAsync(target, request, ct).ConfigureAwait(false);
+                seenAtPrompt = true;
+                last = $"idle by {source}, settling";
+            }
+            else if (verdict.Busy)
+            {
+                if (seenAtPrompt) return (Outcome.AgentWorking, null);
+                last = "busy (still coming up)";
+            }
+            else if (idle && quiet >= ActivityClassifier.QuietBeforeIdle + Settle)
                 return await FireAsync(target, request, ct).ConfigureAwait(false);
-            if (now >= deadline) return (Outcome.TimedOut, null);
+            else
+            {
+                if (idle && quiet >= ActivityClassifier.QuietBeforeIdle) seenAtPrompt = true;
+                last = !target.HasPromptRules ? "no prompt rules for this agent"
+                    : verdict.Generic ? "generic prompt"
+                    : $"{verdict.State}, quiet {(quiet == TimeSpan.MaxValue ? "never wrote" : $"{quiet.TotalSeconds:0.#}s")}";
+            }
+            if (now >= deadline)
+            {
+                ServerLog.Log($"autoContinue: {target.Id} gave up after {ArmWait.TotalMinutes:0.#} min: never settled at its prompt (last: {last})");
+                return (Outcome.TimedOut, null);
+            }
 
             var left = deadline - now;
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);

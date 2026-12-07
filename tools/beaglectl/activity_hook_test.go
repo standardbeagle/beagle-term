@@ -99,3 +99,61 @@ func TestActivityHook_ReportsToTheDaemon_AndNeverFailsTheTurn(t *testing.T) {
 		t.Fatalf("stderr = %q", errOut.String())
 	}
 }
+
+// Claude Code's own lifecycle hooks are the authority on where its turn is: each one reports a state the daemon
+// holds until the next one, tagged with the hook that said it.
+func TestActivityHook_ReportsTheLifecycleStateOfEachHook(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
+	t.Setenv(ProcessTokenEnv, "tok")
+	cases := []struct {
+		event, payload, state, source, evidence string
+	}{
+		// A resumed session is at its prompt until the next prompt is submitted — the agent that sat "working".
+		{"session-start", `{"hook_event_name":"SessionStart","source":"resume"}`, "idle", "hook:SessionStart", "resumed"},
+		{"session-start", `{"source":"startup"}`, "idle", "hook:SessionStart", ""},
+		{"user-prompt-submit", `{"prompt":"go"}`, "working", "hook:UserPromptSubmit", ""},
+		{"pre-tool-use", `{"tool_name":"Bash"}`, "working", "hook:PreToolUse", ""},
+		{"post-tool-use", `{"tool_name":"Bash"}`, "working", "hook:PostToolUse", ""},
+		{"notification", `{"notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}`,
+			"needs-input", "hook:Notification", "Claude needs your permission to use Bash"},
+		{"notification", `{"notification_type":"idle_prompt","message":"Claude is waiting for your input"}`, "idle", "hook:Notification", ""},
+		{"notification", `{"message":"Claude needs your permission to use Edit"}`, "needs-input", "hook:Notification", "Claude needs your permission to use Edit"},
+		{"stop", `{"stop_hook_active":false}`, "idle", "hook:Stop", ""},
+	}
+	for _, c := range cases {
+		f := &fakeHookCaller{}
+		activityHook([]string{c.event}, strings.NewReader(c.payload), io.Discard, func() (hookCaller, error) { return f, nil })
+		p, _ := f.params.(map[string]any)
+		if p == nil || p["state"] != c.state || p["lifecycle"] != c.source {
+			t.Errorf("%s %s: params = %v", c.event, c.payload, p)
+			continue
+		}
+		if ev, _ := p["evidence"].(string); ev != c.evidence {
+			t.Errorf("%s: evidence = %q, want %q", c.event, ev, c.evidence)
+		}
+	}
+}
+
+func TestActivityHook_StopCarriesTheBackgroundWithItsState_SubagentStopOnlyTheBackground(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
+	t.Setenv(ProcessTokenEnv, "tok")
+	f := &fakeHookCaller{}
+	activityHook([]string{"stop"}, strings.NewReader(stopPayload), io.Discard, func() (hookCaller, error) { return f, nil })
+	p := f.params.(map[string]any)
+	if p["state"] != "idle" || p["background"] == nil {
+		t.Fatalf("stop params = %v", p)
+	}
+	f = &fakeHookCaller{}
+	activityHook([]string{"subagent-stop"}, strings.NewReader(stopPayload), io.Discard, func() (hookCaller, error) { return f, nil })
+	p = f.params.(map[string]any)
+	if _, has := p["state"]; has || p["background"] == nil {
+		t.Fatalf("subagent-stop params = %v", p)
+	}
+	// A Notification that is neither an input request nor the idle reminder says nothing: no call at all.
+	f = &fakeHookCaller{}
+	activityHook([]string{"notification"}, strings.NewReader(`{"notification_type":"auth_success","message":"ok"}`), io.Discard,
+		func() (hookCaller, error) { return f, nil })
+	if f.method != "" {
+		t.Fatalf("an unrelated notification was reported: %v", f.params)
+	}
+}

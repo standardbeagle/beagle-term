@@ -63,11 +63,14 @@ vi.mock('./launch', async () => ({
 }));
 
 const mockAdoptProcess = vi.fn();
+const mockSpawnProcess = vi.fn((..._args: unknown[]) => `spawn-${mockSpawnProcess.mock.calls.length}`);
 vi.mock('$lib/stores/process.svelte', () => ({
   processStore: {
     adoptProcess: (...args: unknown[]) => mockAdoptProcess(...args),
     foregroundProcess: vi.fn(),
     onOutput: vi.fn(() => () => {}),
+    // A restart of a cut-off terminal is spawned by the store at once (spawnInlineNow), not by its block on mount.
+    spawnProcess: (...args: unknown[]) => mockSpawnProcess(...args),
   }
 }));
 
@@ -499,6 +502,12 @@ describe('inline PTY reattach on restore', () => {
       type: 'pty', command: 'htop', args: ['-d', '5'], sessionManagerId: 'sm-wsl'
     });
     expect((spawned?.outputs[0] as { attachSessionId?: string }).attachSessionId).toBeUndefined();
+    // Spawned by the store now, naming the record it continues — not left for the block to spawn when it is first
+    // on screen, which held a terminal on a hidden desktop until that desktop was opened.
+    const call = mockSpawnProcess.mock.calls.at(-1)!;
+    expect(call.slice(0, 2)).toEqual(['sm-wsl', 'htop']);
+    expect(call[4]).toEqual(['-d', '5']);
+    expect(call[9]).toBe('p-top');
   });
 
   it('restarts on the pane\'s CURRENT session manager once the tab has reconnected under a new one', async () => {
