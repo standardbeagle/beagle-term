@@ -25,15 +25,6 @@ public class InstallWindowsScriptTests : IDisposable
     public void Dispose()
     {
         KillRelaunched();
-        lock (_restarted)
-        {
-            foreach (var pid in _restarted)
-            {
-                try { using var p = Process.GetProcessById(pid); p.Kill(); p.WaitForExit(5000); }
-                catch (ArgumentException) { } // already gone
-                catch (InvalidOperationException) { }
-            }
-        }
         lock (_guis)
         {
             foreach (var p in _guis)
@@ -295,19 +286,6 @@ public class InstallWindowsScriptTests : IDisposable
         return p;
     }
 
-    private readonly List<int> _restarted = [];
-
-    private static string? CommandLineOf(int pid)
-    {
-        var psi = new ProcessStartInfo("pwsh") { RedirectStandardOutput = true, UseShellExecute = false };
-        foreach (var a in new[] { "-NoProfile", "-Command", $"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine" })
-            psi.ArgumentList.Add(a);
-        using var p = Process.Start(psi)!;
-        var output = p.StandardOutput.ReadToEndAsync();
-        Assert.True(p.WaitForExit(TestTimeouts.Hang), "the command-line query did not finish");
-        return output.Result.Trim() is { Length: > 0 } s ? s : null;
-    }
-
     /// <summary>
     /// The install used to stop a fixed list of names (the GUI and the daemon), and the web host add-on, which
     /// also runs from the install directory, held it open: the swap failed and rolled back. Any exe under the
@@ -330,12 +308,13 @@ public class InstallWindowsScriptTests : IDisposable
     }
 
     /// <summary>
-    /// A web host running before the install runs after it, started with the command line it had, detached from
-    /// the install (Win32_Process.Create), from the new version. The stand-in has no exit event, so the log says
-    /// it was killed after the grace period.
+    /// A web host running before the install is stopped and RECORDED, never started by the install: started there it ran
+    /// in the installer's session and with its token (session 0 and elevated over ssh) and started a daemon the window
+    /// could not use. The record is the `BeagleTerm.exe --serve` arguments, in the new version's directory, for the window
+    /// to start once its daemon is up (WebHostRestart).
     /// </summary>
     [SkippableFact]
-    public void ARunningWebHostIsStartedAgainWithTheSameCommandLine()
+    public void ARunningWebHostIsRecordedForTheWindow_NotStartedByTheInstall()
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
         var (home, app, source) = Lay();
@@ -349,16 +328,34 @@ public class InstallWindowsScriptTests : IDisposable
         Assert.True(code == 0, output);
         Assert.True(web.WaitForExit(TestTimeouts.Hang), "the old web host still runs");
         Assert.Contains("Stopping the web host add-on", output);
-        var line = output.Split('\n').FirstOrDefault(l => l.Contains("Restarted the web host add-on (pid "));
-        Assert.True(line is not null, output);
-        var pid = int.Parse(line![(line.IndexOf("(pid ", StringComparison.Ordinal) + 5)..line.IndexOf(')')]);
-        lock (_restarted) _restarted.Add(pid);
+        Assert.DoesNotContain("Restarted the web host add-on", output);
+        Assert.Empty(Process.GetProcessesByName("beagle-web").Where(p => SafePath(p)?.StartsWith(app, StringComparison.OrdinalIgnoreCase) == true));
+        var record = File.ReadAllText(Path.Combine(app, "web-restart.json"));
+        Assert.Contains("--serve /k rem " + Args, record);
+    }
 
-        using var restarted = Process.GetProcessById(pid);
-        Assert.False(restarted.HasExited);
-        Assert.Equal(Path.Combine(app, "beagle-web.exe"), restarted.MainModule!.FileName, ignoreCase: true);
-        var commandLine = CommandLineOf(pid);
-        Assert.True(commandLine is not null && commandLine.EndsWith("/k rem " + Args, StringComparison.Ordinal), commandLine);
+    /// <summary>With -WebLaunchesFile (push-windows-apply) the record goes to the caller's file, and none is left for the window.</summary>
+    [SkippableFact]
+    public void AWebHostIsRecordedInTheCallersFileWhenOneIsNamed()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), Path.Combine(source, "beagle-web.exe"));
+        var web = StartStandIn(Path.Combine(app, "beagle-web.exe"), "--port 5298");
+        var file = Path.Combine(_root, "launches.json");
+
+        var (code, output) = RunInstaller(home, source, "-WebStopTimeoutSec", "1", "-WebLaunchesFile", file);
+
+        Assert.True(code == 0, output);
+        Assert.True(web.WaitForExit(TestTimeouts.Hang), "the old web host still runs");
+        Assert.Contains("--serve /k rem --port 5298", File.ReadAllText(file));
+        Assert.False(File.Exists(Path.Combine(app, "web-restart.json")));
+    }
+
+    private static string? SafePath(Process p)
+    {
+        try { return p.MainModule?.FileName; }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { return null; }
     }
 
     /// <summary>
@@ -411,6 +408,7 @@ public class InstallWindowsScriptTests : IDisposable
         var tools = Directory.CreateDirectory(Path.Combine(_root, "tools")).FullName;
         File.Copy(FindScript("push-windows-apply.ps1"), Path.Combine(tools, "push-windows-apply.ps1"));
         File.Copy(FindScript("windows-gui-close.ps1"), Path.Combine(tools, "windows-gui-close.ps1"));
+        File.Copy(FindScript("windows-appdir-processes.ps1"), Path.Combine(tools, "windows-appdir-processes.ps1"));
         var (count, _) = FakeInstall(refusals: 0, Path.Combine(tools, "install-windows.ps1"));
 
         var (code, output) = Run("powershell.exe", Path.Combine(tools, "push-windows-apply.ps1"), home,

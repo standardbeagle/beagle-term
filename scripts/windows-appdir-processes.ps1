@@ -113,29 +113,108 @@ function Stop-WebAddon {
     }
 }
 
-# Starts $CommandLine detached from this script, its console and its session's job: an install over ssh runs
-# in a job that ends every child with the session, and Win32_Process.Create makes the process a child of the
-# WMI service instead. The window is hidden (a console app such as beagle-web would otherwise open one). Returns
-# the new pid; throws when Windows refuses.
-function Start-DetachedCommandLine([string]$CommandLine, [string]$WorkingDirectory) {
-    $class = Get-CimClass -ClassName Win32_ProcessStartup -Namespace root/cimv2
-    $startup = New-CimInstance -CimClass $class -ClientOnly -Property @{ ShowWindow = [uint16]0 }
-    $r = Invoke-CimMethod -ClassName Win32_Process -Namespace root/cimv2 -MethodName Create -Arguments @{
-        CommandLine = $CommandLine
-        CurrentDirectory = $WorkingDirectory
-        ProcessStartupInformation = $startup
-    }
-    if ($r.ReturnValue -ne 0) { throw "Win32_Process.Create returned $($r.ReturnValue)" }
-    [int]$r.ProcessId
-}
+# How a stopped web host comes back. NEVER started by the install itself: it used to be, right after the swap and
+# before the window was relaunched, through Win32_Process.Create — which over ssh put it in session 0 with the
+# installer's elevated token, where it started the local daemon itself; the window, relaunched into the user's session,
+# could neither use that daemon nor replace it. Now each host is recorded as the arguments for `BeagleTerm.exe --serve`
+# (the hidden launcher a log-in entry uses), and started in the user's desktop session, not elevated, only once the
+# window's own daemon is up: by push-windows-apply.ps1 through an Interactive-logon scheduled task when it relaunched
+# the window, otherwise by the window itself when it next starts (WebHostRestart, which reads the same record).
 
-# The executable a command line starts: its first token, quoted or not.
-function Get-CommandLineExecutable([string]$CommandLine) {
+# The record the window reads (WebHostRestart.InstallRecordName in src/BeagleTerm/App/RemoteAccess): change both.
+function Get-WebRestartRecordPath([string]$AppDir) { Join-Path $AppDir 'web-restart.json' }
+
+# The first token of a command line (quoted or not) and the rest, verbatim.
+function Split-CommandLineHead([string]$CommandLine) {
     $s = $CommandLine.TrimStart()
     if ($s.StartsWith('"')) {
         $end = $s.IndexOf('"', 1)
-        if ($end -gt 0) { return $s.Substring(1, $end - 1) }
-        return $s.Substring(1)
+        if ($end -lt 0) { return @($s.Substring(1), '') }
+        return @($s.Substring(1, $end - 1), $s.Substring($end + 1).TrimStart())
     }
-    ($s -split '\s', 2)[0]
+    $parts = $s -split '\s+', 2
+    $rest = if ($parts.Count -gt 1) { $parts[1] } else { '' }
+    @($parts[0], $rest)
+}
+
+# The `BeagleTerm.exe` arguments that start the same web host hidden: `--serve` and the host's own arguments.
+#   BeagleTerm.exe --serve <args>        -> unchanged (it is the launcher already)
+#   beagle-web.exe <args>                -> --serve <args>
+#   dotnet [exec] ...\beagle-web.dll <args> -> --serve <args>
+# Null for anything else.
+function ConvertTo-WebServeArguments([string]$CommandLine) {
+    if (-not $CommandLine) { return $null }
+    $head, $rest = Split-CommandLineHead $CommandLine
+    $name = ($head -split '[\\/]')[-1] # both separators: the same answer wherever the script is read
+    if ($name -ieq 'BeagleTerm.exe' -or $name -ieq 'BeagleTerm') {
+        if ($rest -match '(^|\s)--serve(\s|$)') { return $rest.Trim() }
+        return $null
+    }
+    if ($name -ieq 'beagle-web.exe' -or $name -ieq 'beagle-web') { return ('--serve ' + $rest).Trim() }
+    if ($name -ieq 'dotnet.exe' -or $name -ieq 'dotnet') {
+        $s = $rest
+        while ($s) {
+            $tok, $s = Split-CommandLineHead $s
+            if ($tok -imatch 'beagle-web\.dll$') { return ('--serve ' + $s).Trim() }
+        }
+    }
+    $null
+}
+
+function Read-WebRestartRecord([string]$Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return @() }
+    try {
+        $json = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+        @($json.launches | Where-Object { $_.arguments } | ForEach-Object { [string]$_.arguments })
+    } catch {
+        @()
+    }
+}
+
+# Writes the record (a set: an argument string recorded twice is one host), or removes it when there is nothing in it.
+function Write-WebRestartRecord([string]$Path, [string[]]$Arguments) {
+    $unique = @($Arguments | Where-Object { $_ } | Select-Object -Unique)
+    if (-not $unique) { Remove-Item -LiteralPath $Path -ErrorAction SilentlyContinue; return }
+    $body = @{ launches = @($unique | ForEach-Object { @{ arguments = $_ } }) } | ConvertTo-Json -Depth 4
+    Set-Content -LiteralPath $Path -Value $body -Encoding UTF8
+}
+
+# Runs $Execute once in the logged-on user's own desktop session, with the user's own (filtered, NOT elevated) token,
+# through a one-shot Interactive-logon scheduled task: the one way from session 0 (an ssh login, WSL interop) to put a
+# process on the user's desktop. Start-Process and Win32_Process.Create both start it in session 0 instead, and with
+# whatever token this script has — elevated, over an administrator's ssh login. RunLevel is Limited on purpose: never
+# Highest, whatever runs this. Waits up to $WaitSec for $Started to return something (the process it launched) and
+# returns that, or $null; the task definition is removed either way (that does not stop what it started).
+function Start-InteractiveTask {
+    param(
+        [Parameter(Mandatory)][string]$TaskName,
+        [Parameter(Mandatory)][string]$Execute,
+        [string]$Argument,
+        [Parameter(Mandatory)][string]$WorkingDirectory,
+        [Parameter(Mandatory)][scriptblock]$Started,
+        [int]$WaitSec = 10
+    )
+    $action = if ($Argument) {
+        New-ScheduledTaskAction -Execute $Execute -Argument $Argument -WorkingDirectory $WorkingDirectory
+    } else {
+        New-ScheduledTaskAction -Execute $Execute -WorkingDirectory $WorkingDirectory
+    }
+    $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+    # The defaults would refuse to start on battery (a tablet), stop the process if the charger is pulled, and end it
+    # after 72 hours: none of that is wanted for an app the task only launches.
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+    try {
+        Start-ScheduledTask -TaskName $TaskName
+        $deadline = (Get-Date).AddSeconds($WaitSec)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+            $found = & $Started
+            if ($found) { return $found }
+        }
+        return $null
+    }
+    finally {
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+    }
 }

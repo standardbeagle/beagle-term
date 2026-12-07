@@ -173,14 +173,38 @@ Paths are relative to the repository root.
   `args`. A host can therefore be started again from its command line alone.
 - **Install (`scripts/install-windows.ps1`, `tman push-win`).** Every process whose image is under the
   install directory, or whose command line names a file there, is stopped (`windows-appdir-processes.ps1`),
-  not a list of names. The list used to be the GUI and the daemon: a running `beagle-web` held the directory
-  open, and the swap failed and rolled back. A web host's command line is recorded before it is stopped,
-  and the host is started again with it afterwards (`Win32_Process.Create`, hidden window, outside the
-  installer's ssh job), from the new version, or from the old one after a rollback or a refusal. The output
-  names what was stopped and what was restarted.
+  not a list of names. A running `beagle-web` held the directory open, and the swap failed and rolled back.
+  A web host's command line is recorded before it is stopped, as the arguments for `BeagleTerm.exe --serve …`
+  (the hidden launcher). **The install never starts it again itself.** It used to, right after the swap and
+  before the window was relaunched, with `Win32_Process.Create`. Over ssh that is session 0 with the
+  installer's elevated token. The add-on found no daemon and started one there, and the relaunched window
+  could neither use it nor replace it. It sat at "Loading desktops" with "Lost the spawn race" in its log every
+  13s. The add-on now comes back only after the window and its daemon are up, in the user's desktop session,
+  not elevated:
+  - `push-windows-apply.ps1` relaunches the window through an Interactive-logon scheduled task
+    (`Start-InteractiveTask`, `-RunLevel Limited`, never Highest). It then waits for the window's daemon in
+    the window's session (bounded, `-DaemonWaitSec`, 90s) and starts each recorded host through the same
+    kind of task. The install records into the deploy's own file (`-WebLaunchesFile`).
+  - Otherwise the record is `web-restart.json` in the install directory: a plain install, nobody logged on,
+    a window that never brought its daemon up. The window starts the add-on itself once its daemon is up
+    (`WebHostRestart`, `MessageRouterOptions.ResumesWebHost`). Only `--serve` command lines are honoured, and
+    the record is deleted before anything starts.
 - **In-app update (Velopack).** Before the update is applied, the host's `args` go to `web.resume.json`
-  beside web.json and it is stopped through its event (`WebHostResume`). The relaunched app starts it
-  again and deletes the record first, so a host that cannot start is reported once, not at every launch.
+  beside web.json, and it is stopped through its event (`WebHostResume`). The relaunched app starts it again
+  once its local daemon is up, never at start-up, where it raced the window for the daemon. The record is
+  deleted first, so a host that cannot start is reported once, not at every launch.
+- **The web host starts the local daemon only where the window could use it** (`LocalDaemonPlacement`): the
+  user's own desktop session, not elevated. Anywhere else (session 0, elevated) it attaches only. It retries
+  with backoff until the window's daemon appears, and its pages say "BeagleTerm is not running on this
+  computer yet". Attach-only everywhere would break the start-at-log-in entry, which runs before any window,
+  in the right place.
+- **A window that meets a daemon it must not use says so** (`LocalDaemonHolderPolicy`). An elevated daemon
+  is refused by a non-elevated window, and so is one whose token it cannot read or one discovery cannot name.
+  The window shows a banner naming the holder's pid and session, with **Stop it and start fresh**
+  (`connection:stopLocalHolder`): `server.shutdown` over the socket, a kill if that fails, then its own
+  daemon. The refusal is logged once per holder, with pid, session and elevation. Discovery used to call that
+  daemon dead: `HasExited` opens the process, and an elevated daemon's DACL refuses a non-elevated caller. A
+  process that exists but cannot be opened is now alive, with its identity unproven.
 - **Start at log-in (opt-in).** `beaglectl web start --at-login [--port N] [--allow-host …]` starts the
   host and records the same arguments as a per-user log-in entry. `beaglectl web autostart status|off`
   shows it or removes it. One entry per instance (`BeagleTermWeb` / `BeagleTermWeb-<instance>`). None of

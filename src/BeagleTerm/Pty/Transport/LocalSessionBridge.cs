@@ -69,6 +69,12 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
     /// </summary>
     public string? DaemonInstanceId { get; private set; }
 
+    /// <summary>
+    /// The daemon this bridge attached to when it runs in ANOTHER Windows session (usable, but worth saying once:
+    /// its terminals are in that session). Null otherwise.
+    /// </summary>
+    public LocalDaemonHolder? AttachedHolder { get; private init; }
+
     public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
     public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
 
@@ -111,6 +117,24 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
         try
         {
             return await TryCreateCoreAsync(ct);
+        }
+        finally
+        {
+            PerfTrace.RecordSince("connect.total", totalStart, "local");
+        }
+    }
+
+    /// <summary>
+    /// Attach-only: connects to the running local daemon and never starts one. Null when none is running. For a
+    /// backend that must not start the daemon where it runs (the web host in session 0 or elevated —
+    /// <see cref="LocalDaemonPlacement"/>): it waits for the window's.
+    /// </summary>
+    public static async Task<LocalSessionBridge?> TryAttachAsync(CancellationToken ct = default)
+    {
+        var totalStart = PerfTrace.Now();
+        try
+        {
+            return await TryConnectExistingAsync(ct, mayClearStaleEntry: false);
         }
         finally
         {
@@ -307,10 +331,11 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
 
             // Discovery still shows nothing after the incumbent had every chance to publish
             // itself. NOW it is a genuine failure and the caller should hear about it.
-            throw new InvalidOperationException(
-                "Another local SessionServer holds the socket, but it could not be discovered or " +
-                "reached. Stop it with --stop-local, or set BEAGLETERM_INSTANCE for a namespace " +
-                "of your own.");
+            // Typed, so the window can say so and offer to stop it (over the socket, the one way to
+            // reach a holder it cannot see or kill) instead of retrying the same race forever.
+            throw new LocalDaemonHeldElsewhereException(
+                new LocalDaemonHolder(null, null, null, BeagleTerm.Utilities.LocalServerDiscovery.SocketPath),
+                LocalDaemonHolderVerdict.Unverifiable);
         }
         catch (Exception ex)
         {
@@ -365,6 +390,15 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
             return null;
         }
 
+        // Who holds it, and may this process use it? Asked BEFORE connecting: a connect to an elevated
+        // daemon succeeds (the socket's ACL is the user's), and attaching would run every terminal of this
+        // window elevated, in whatever session that daemon was started in. Refused with a typed exception
+        // the window turns into a banner (LocalSessionBridgeManager.HolderRefused).
+        var holder = LocalDaemonHolderPolicy.Describe(endpoint.Pid, endpoint.SocketPath);
+        var verdict = LocalDaemonHolderPolicy.Classify(holder, LocalProcessIdentity.Current(), OperatingSystem.IsWindows());
+        if (LocalDaemonHolderPolicy.Refuses(verdict))
+            throw new LocalDaemonHeldElsewhereException(holder, verdict);
+
         Socket? socket = null;
         try
         {
@@ -396,7 +430,10 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
             bridge.StartReading();
 
             // serverProcess is null — we did NOT spawn this daemon, so we must not own its lifetime.
-            var localBridge = new LocalSessionBridge(null, socket, bridge);
+            var localBridge = new LocalSessionBridge(null, socket, bridge)
+            {
+                AttachedHolder = verdict == LocalDaemonHolderVerdict.OtherSession ? holder : null,
+            };
             await localBridge.VerifyHealthAsync(ct);
 
             DiagnosticLog.Log(
@@ -719,6 +756,10 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
+            }
+            catch (LocalDaemonHeldElsewhereException)
+            {
+                throw; // a verdict, not a transient: waiting does not change who holds the socket
             }
             catch (Exception ex)
             {

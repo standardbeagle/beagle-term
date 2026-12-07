@@ -31,7 +31,13 @@ public static class LocalServerDiscovery
     /// session-server sockets (<c>$XDG_RUNTIME_DIR/beagle-term</c> or <c>{TEMP}/beagle-term-{user}</c>).
     /// </summary>
     public static string FilePath =>
-        Path.ChangeExtension(SocketPathBuilder.Build("local-server"), ".info");
+        Path.ChangeExtension(SocketPath, ".info");
+
+    /// <summary>
+    /// The socket the production local daemon binds (SessionServer's port-0 seed, <c>local-server</c>). Needed by a
+    /// caller that lost the bind race and found nobody in discovery: it still knows WHERE the holder listens.
+    /// </summary>
+    public static string SocketPath => SocketPathBuilder.Build("local-server");
 
     /// <summary>
     /// Names a discovery file can have in a runtime directory. <c>local-server.info</c> is the
@@ -524,16 +530,70 @@ public static class LocalServerDiscovery
         }
     }
 
-    private static bool IsProcessAlive(int pid, long? recordedStartTicks)
+    /// <summary>
+    /// Whether the recorded daemon still runs. <see cref="Process.GetProcessById(int)"/> enumerates live processes
+    /// and needs no access to the process; <see cref="Process.HasExited"/> opens it, and an ELEVATED daemon's DACL
+    /// refuses a non-elevated caller ("Access is denied", a <see cref="System.ComponentModel.Win32Exception"/>).
+    /// That used to fall into the catch-all and read as "no such process": a window met a live, elevated daemon in
+    /// session 0, found "nobody" in discovery, lost the bind race to it every ~13s, and never said why. A process
+    /// that exists but cannot be opened is ALIVE with its identity unprovable — the same answer
+    /// <see cref="IsRecordedProcess"/> gives when the start time cannot be read — and the caller decides whether it
+    /// may use it (LocalDaemonHolderPolicy in the GUI).
+    /// </summary>
+    internal static bool IsProcessAlive(int pid, long? recordedStartTicks)
     {
+        Process p;
+        try { p = Process.GetProcessById(pid); }
+        catch { return false; } // no such process
+
+        using (p)
+        {
+            try
+            {
+                return !p.HasExited && IsRecordedProcess(p, recordedStartTicks);
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                return true; // exists, and refuses to be opened by us: alive, identity unprovable
+            }
+            catch
+            {
+                return false; // exited between the lookup and the check
+            }
+        }
+    }
+
+    /// <summary>
+    /// Asks whatever listens on <paramref name="socketPath"/> to shut down (<c>server.shutdown</c>, immediately), and
+    /// waits up to <paramref name="wait"/> for the socket to stop accepting. True when it went. For a holder this
+    /// process cannot kill — an elevated daemon refuses a non-elevated <c>TerminateProcess</c> — the socket is the one
+    /// way to reach it, and a local daemon auto-authenticates a same-user connect.
+    /// </summary>
+    public static bool RequestShutdownAt(string socketPath, string reason, TimeSpan wait)
+    {
+        if (!RequestShutdown(socketPath, reason, immediately: true, grace: null).Stopping) return false;
+        var deadline = DateTime.UtcNow + wait;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (!IsListening(socketPath)) return true;
+            Thread.Sleep(200);
+        }
+        return !IsListening(socketPath);
+    }
+
+    private static bool IsListening(string socketPath)
+    {
+        if (!File.Exists(socketPath)) return false;
         try
         {
-            using var p = Process.GetProcessById(pid);
-            return !p.HasExited && IsRecordedProcess(p, recordedStartTicks);
+            using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), cts.Token).AsTask().GetAwaiter().GetResult();
+            return true;
         }
         catch
         {
-            return false; // no such process
+            return false;
         }
     }
 
