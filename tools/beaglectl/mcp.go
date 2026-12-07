@@ -573,7 +573,8 @@ func terminalMCPTools() []mcpTool {
 					if timeout < 0 || timeout > 600 {
 						timeout = 600
 					}
-					r, err := c.Call("operation.wait", map[string]any{"operationId": opID, "timeoutMs": int(timeout * 1000)})
+					r, err := waitOperation(c, func() (*Client, error) { return s.dial(strArg(a, "host")) },
+						map[string]any{"operationId": opID, "timeoutMs": int(timeout * 1000)})
 					return string(r), err
 				})
 			},
@@ -652,7 +653,14 @@ func opCall(s *mcpServer, a map[string]any, method string, extra map[string]any)
 		params[k] = v
 	}
 	return s.withClient(a, func(c *Client) (string, error) {
-		r, err := c.Call(method, params)
+		var r json.RawMessage
+		var err error
+		if method == "operation.wait" {
+			// A server replace mid-wait: follow it to the next daemon, which answers for this id (op_wait.go).
+			r, err = waitOperation(c, func() (*Client, error) { return s.dial(strArg(a, "host")) }, params)
+		} else {
+			r, err = c.Call(method, params)
+		}
 		return string(r), err
 	})
 }

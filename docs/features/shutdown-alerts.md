@@ -140,8 +140,35 @@ anything (`Shutdown/ShutdownLedger.cs`, the daemon's decision; the window only c
 - **Logged.** `shutdownLedger:` lines say what was recorded, dropped and taken; `autoContinue:` lines say what was armed,
   typed or skipped, and why.
 
-Not yet: commands run in a PowerShell runspace (`sm.exec`), `beaglectl op start` operations no desktop shows, and the
-agent chats (`/acp`, `/copilot`, `/claude`) are not restarted by themselves.
+Beyond terminals, the same ledger and the same rule cover the rest of what a replace cuts off. The departing daemon
+records it beside the terminals (`IShutdownHost.OtherWork`); the next daemon decides; each item is taken once and
+logged with its reason. `BEAGLE_AUTO_RESTART=off` stops all of it.
+
+- **Operations** (`beaglectl op start`, `run_command`) that no desktop shows are re-run by the daemon itself
+  (`Shutdown/OperationRelaunch.cs`): the spawn as it was asked (command, args, template, cwd, env without the parent's
+  report-to, secret NAMES - resolved again), through its own `process.spawn` with `continueOf`, so every spawn check
+  applies again. Not re-run: `--once`, the `RerunPolicy` patterns, one that ended with its (gone) parent, or one a
+  desktop records (that window restarts it - never both; desktops that cannot be read re-run nothing). The new run's
+  record says `attempt` / `restartedFrom` / `note: "restarted after server replace (attempt N)"` on `op get`,
+  `op wait` and `operation_get`, and the ids of every earlier run redirect to it (`OperationStore.Redirect`), so a waiter
+  on the old id gets the new run's result. `beaglectl op wait` / `op start --wait` / `operation_wait` follow the daemon
+  across the replace: a dropped connection reconnects (bounded, 3 min) and asks again under the same id (`op_wait.go`).
+- **PowerShell tab commands** (`sm.exec`) still running at the announcement are recorded (`exec:<executionId>`). The
+  next daemon's `sm.getHistory` names them in `recovered.rerun` with the verdict; the window re-submits each one it may
+  (`sm:exec {rerunOf}`), the daemon takes the record (a second window is refused, `rerun-gone`) and writes a
+  `rerun-after-restart` System entry naming the run it replaces, and the block opens with "Run again automatically".
+  Never re-run: an interactive command (its terminal had user input, or was waiting on the user) or a no-rerun one.
+- **Agent chats.** `/acp` and `/copilot` chats are recorded with their turn state and conversation id. A recovered chat
+  whose verdict says `continue` (it was mid-turn or waiting on the user) resumes by itself through the chat's Resume,
+  and the create that resumes the conversation takes the record and sends the continuation as its first prompt
+  (`ChatContinuation`, `*.created {continued}`). A chat that was done stays recovered until the user acts. `/claude`
+  (a pipes process) gets the same: the restart names the old process (`continueOf`) and `process:spawned` carries
+  `continue.text`, which the chat sends once.
+- **Claude inside a shell tile.** A Claude the user started at a bash prompt has no resume record of its own. At the
+  announcement the daemon finds it under the shell and its conversation - the id in its argv, else the newest
+  conversation of the directory it runs in (`Shutdown/ShellAgentResume.cs`) - and records `claude … --resume <id>`. The
+  next daemon types that into the restarted shell once it is at its prompt, then continues it as any agent. Nothing
+  found: the shell comes back as a shell, and the log says why (`no-claude-process`, `no-conversation-found`, ...).
 
 ## CLI / MCP
 

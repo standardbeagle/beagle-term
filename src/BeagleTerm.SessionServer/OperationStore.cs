@@ -63,7 +63,15 @@ internal sealed class OperationStore
         public string? EndedWithParent { get; internal set; }
 
         public bool IsDone => State != States.Running;
+
+        /// <summary>Which run this is: 1, or one more than the run a server replace cut off (<see cref="Shutdown.OperationRelaunch"/>).</summary>
+        public int Attempt { get; internal set; } = 1;
+        /// <summary>The first run's operation id, when this run restarted one a replace cut off.</summary>
+        public string? RestartedFrom { get; internal set; }
     }
+
+    // Old operation id (a run a replace cut off) -> the run that replaced it. Bounded with the records.
+    private readonly ConcurrentDictionary<string, string> _redirects = new(StringComparer.Ordinal);
 
     private readonly ConcurrentDictionary<string, Operation> _operations = new();
     private readonly Lock _gate = new();
@@ -147,8 +155,40 @@ internal sealed class OperationStore
         }
     }
 
-    public Operation? Get(string operationId) =>
-        _operations.TryGetValue(operationId, out var op) ? op : null;
+    /// <summary>
+    /// The operation, or — for the id of a run a server replace cut off — the run that replaced it, so a caller holding
+    /// the old id (a waiter, a script) gets the new run's answer instead of "not found".
+    /// </summary>
+    public Operation? Get(string operationId)
+    {
+        if (_operations.TryGetValue(operationId, out var op)) return op;
+        return _redirects.TryGetValue(operationId, out var to) && _operations.TryGetValue(to, out var next) ? next : null;
+    }
+
+    /// <summary>The run that replaced <paramref name="operationId"/>, when one did (the id it was asked by is not its own).</summary>
+    public bool IsRedirected(string operationId) => !_operations.ContainsKey(operationId) && _redirects.ContainsKey(operationId);
+
+    /// <summary>
+    /// A re-run after a replace (<see cref="Shutdown.OperationRelaunch"/>): <paramref name="newOperationId"/> is run
+    /// <paramref name="attempt"/> of what <paramref name="priorOperationIds"/> (oldest first) were, and each of those ids
+    /// now answers with it. Bounded: at most <see cref="MaxRecords"/> redirects, oldest arbitrary ones out.
+    /// </summary>
+    public void Redirect(IReadOnlyList<string> priorOperationIds, string newOperationId, int attempt)
+    {
+        if (priorOperationIds.Count == 0 || !_operations.TryGetValue(newOperationId, out var op)) return;
+        lock (_gate)
+        {
+            op.Attempt = attempt;
+            op.RestartedFrom = priorOperationIds[0];
+            foreach (var old in priorOperationIds)
+            {
+                if (old == newOperationId) continue;
+                if (_redirects.Count >= MaxRecords && !_redirects.ContainsKey(old))
+                    foreach (var k in _redirects.Keys.Take(_redirects.Count - MaxRecords + 1)) _redirects.TryRemove(k, out _);
+                _redirects[old] = newOperationId;
+            }
+        }
+    }
 
     /// <summary>Snapshot, newest first. <paramref name="runningOnly"/> narrows it to live operations.</summary>
     public IReadOnlyList<Operation> List(bool runningOnly = false) =>

@@ -59,18 +59,45 @@ internal sealed partial class ProcessRpcHandler
         request.GetStringParam("continueOf") is { Length: > 0 and <= 64 } id && !id.Any(char.IsControl) ? id : null;
 
     /// <summary>
-    /// Arms auto-continue for a spawn that just started. A restart that names a recorded casualty
-    /// (<paramref name="continueOf"/>) takes the record, and the record decides — it was taken at the announcement,
-    /// before the shutdown note made the agent park, which the conversation's own tail cannot tell. Otherwise the
-    /// spawn's own <c>autoContinue</c> request, on the conversation's evidence.
+    /// The record a restart names (<c>process.spawn {continueOf}</c>), taken as soon as the program runs — once: a second
+    /// spawn naming it finds nothing. Taken before the spawn's reply, which tells a pipes chat (<c>/claude</c>) what to
+    /// send to continue: a pipe has no prompt for the daemon to type at, so its window sends it (<see cref="ContinueFor"/>).
     /// </summary>
-    private void ArmAutoContinue(ManagedProcess managed, (AutoContinueRequest Request, CutEvidence Evidence)? armed, string? continueOf = null)
+    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf) =>
+        continueOf is null ? null : Ledger?.Take(continueOf);
+
+    /// <summary>The <c>continue</c> a spawn's reply carries for a pipes chat its window must continue; null otherwise.</summary>
+    internal static object? ContinueFor(Shutdown.LedgerDecision? decision, bool usePty) =>
+        !usePty && decision is { Continue: true } ? new { text = ContinueText(decision.Action), cut = decision.Cut } : null;
+
+    /// <summary>
+    /// Arms auto-continue for a spawn that just started. A restart that named a recorded casualty took its record
+    /// (<paramref name="taken"/>), and the record decides — it was taken at the announcement, before the shutdown note
+    /// made the agent park, which the conversation's own tail cannot tell. A shell that had a Claude inside gets that
+    /// Claude resumed in it first (<see cref="Shutdown.ShellAgentResume"/>). Otherwise the spawn's own
+    /// <c>autoContinue</c> request, on the conversation's evidence.
+    /// </summary>
+    private void ArmAutoContinue(ManagedProcess managed, (AutoContinueRequest Request, CutEvidence Evidence)? armed,
+        string? continueOf = null, Shutdown.LedgerDecision? taken = null)
     {
-        if (continueOf is not null && Ledger?.Take(continueOf) is { } decision)
+        if (continueOf is not null && taken is { } decision)
         {
+            var spawnedClaude = ClaudeResumeArgv.IsClaude(managed.Model.Command);
+            if (decision.ShellResume is { Count: > 0 } resume && managed.HasScreen && !spawnedClaude)
+            {
+                _ = ResumeAgentInShellAsync(managed, decision, resume);
+                return;
+            }
+            if (decision.Agent == "claude" && decision.ShellResumeWhy is { } why && !spawnedClaude)
+                ServerLog.Log($"autoContinue: {managed.Id} (restart of {continueOf}) comes back as a shell: its claude could not be resumed ({why})");
             if (!decision.Continue)
             {
                 ServerLog.Log($"autoContinue: {managed.Id} (restart of {continueOf}) not armed: {decision.Why}");
+                return;
+            }
+            if (!managed.HasScreen)
+            {
+                ServerLog.Log($"autoContinue: {managed.Id} (restart of {continueOf}) is a pipe: its window sends the continuation ({decision.Why})");
                 return;
             }
             ArmFromLedger(managed, decision);
@@ -78,6 +105,47 @@ internal sealed partial class ProcessRpcHandler
         }
         if (armed is not { } a || AutoContinue is not { } coordinator || !managed.HasScreen) return;
         _ = coordinator.Arm(new ManagedProcessTarget(this, managed), a.Request, a.Evidence);
+    }
+
+    /// <summary>How long a Claude typed into a restarted shell is given to come up at its prompt before the continuation.</summary>
+    internal static readonly TimeSpan ShellAgentStartWait = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Types <c>claude … --resume &lt;id&gt;</c> into the restarted shell once it is at its prompt, waits for that Claude to
+    /// be up and idle, then arms the continuation as for any agent. Logged at each step.
+    /// </summary>
+    private async Task ResumeAgentInShellAsync(ManagedProcess managed, Shutdown.LedgerDecision decision, IReadOnlyList<string> resume)
+    {
+        try
+        {
+            var line = Shutdown.ShellAgentResume.CommandLine(resume, managed.Model.Command);
+            var typed = await Shutdown.ShellAgentResume.TypeWhenReadyAsync(managed.Preview, () => managed.IsRunning,
+                text => managed.WriteInput(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text))), line).ConfigureAwait(false);
+            if (!typed)
+            {
+                ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): the shell ended before its claude could be resumed");
+                return;
+            }
+            ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): resumed its claude in the shell");
+            if (!decision.Continue)
+            {
+                ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}) not armed: {decision.Why}");
+                return;
+            }
+            var deadline = DateTime.UtcNow + ShellAgentStartWait;
+            while (DateTime.UtcNow < deadline)
+            {
+                if (!managed.IsRunning) return;
+                var verdict = managed.CurrentActivity(DateTime.UtcNow);
+                if (managed.DetectedAgent == "claude" && verdict is { State: ActivityClassifier.Idle, Generic: false }) break;
+                await Task.Delay(500).ConfigureAwait(false);
+            }
+            ArmFromLedger(managed, decision);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"autoContinue: {managed.Id}: resuming its claude in the shell failed: {ex.GetType().Name}");
+        }
     }
 
     /// <summary>

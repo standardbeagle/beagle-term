@@ -85,6 +85,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     public bool RunOnce { get; set; }
 
     /// <summary>
+    /// An operation's spawn as it was asked (<c>beaglectl op start</c>, <c>run_command</c>: <c>launch: "operation"</c>), kept
+    /// so the daemon after a replace can run it again by itself (<see cref="Shutdown.OperationRelaunch"/>). Null for anything else.
+    /// </summary>
+    public System.Text.Json.JsonElement? RelaunchSpec { get; set; }
+
+    /// <summary>It ends with its parent (<c>process.spawn {endWithParent}</c>).</summary>
+    public bool EndsWithParent { get; set; }
+
+    /// <summary>Which run of its operation this is: 1, or one more than the run a replace cut off (<see cref="Shutdown.OperationRelaunch"/>).</summary>
+    public int RelaunchAttempt { get; set; } = 1;
+
+    /// <summary>The operation ids of the runs before this one, oldest first.</summary>
+    public IReadOnlyList<string> PriorOperationIds { get; set; } = [];
+
+    /// <summary>
     /// The <c>process.*</c> spelling of a final exit: the model is <see cref="ProcessModelState.Exited"/>
     /// (whose transition stamps <c>ExitedAt</c>). Detached and Backgrounded are alive — not
     /// <see cref="IsRunning"/>, and never reaped. The same rule for a pipes process (<c>/claude</c>)

@@ -36,6 +36,23 @@ export interface HistoryRecoveryWire {
   at?: string;
   throughSeq: number;
   entries?: number;
+  /**
+   * The commands a stop or replace of the session server cut off, with the daemon's verdict (the shutdown ledger):
+   * `rerun` ones are run again by the window, naming the cut-off run (`sm:exec {rerunOf}`).
+   */
+  rerun?: Array<{ executionId: string; command: string; rerun: boolean; why?: string }> | null;
+}
+
+/**
+ * The commands the daemon said to run again after a replace, in the order they ran. Only what it said: an interactive
+ * command, a deploy or a push, or one with `BEAGLE_AUTO_RESTART=off` comes back as its interrupted block and no more.
+ */
+export function rerunsOf(recovery?: HistoryRecoveryWire | null): Array<{ executionId: string; command: string }> {
+  const rows = Array.isArray(recovery?.rerun) ? recovery!.rerun! : [];
+  return rows
+    .filter((r) => r && r.rerun === true && typeof r.executionId === 'string' && r.executionId
+      && typeof r.command === 'string' && r.command.trim() !== '')
+    .map((r) => ({ executionId: r.executionId, command: r.command }));
 }
 
 export function rebuildExecutionsFromHistory(

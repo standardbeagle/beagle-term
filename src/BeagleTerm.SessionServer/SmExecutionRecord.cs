@@ -28,6 +28,12 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
 
     public CancellationTokenSource Cts { get; } = cts;
 
+    /// <summary>The command as typed (what a re-run after a server replace runs again). Never logged.</summary>
+    public string? Command { get; init; }
+
+    /// <summary>The process of the terminal the command's programs run on (<c>sm.terminal</c>), once one was opened.</summary>
+    public volatile string? TerminalProcessId;
+
     /// <summary>
     /// The execution's held rows when its client asked for <c>sm.objects</c> batches; null sends each row as its own
     /// <c>sm.object</c>. Touched only under the report lock: every other report and the settlement flush it first.

@@ -648,8 +648,59 @@ public sealed class SessionServer : IAsyncDisposable
         _acceptCts = new CancellationTokenSource();
         _acceptTask = AcceptLoopAsync(_acceptCts.Token);
         StartAbandonedSweep();
+        // The operations a replace cut off that no desktop shows: this daemon runs them again itself.
+        _ = RelaunchCutOperationsAsync(_acceptCts.Token);
 
         await Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Re-runs the operations the daemon before this one recorded at a replace (<see cref="Shutdown.OperationRelaunch"/>),
+    /// as the daemon itself: through its own <c>sm.connect</c> / <c>process.spawn</c>, then lets go of what it spawned the
+    /// way a <c>beaglectl op start</c> does when it exits (released, not ended).
+    /// </summary>
+    private Task RelaunchCutOperationsAsync(CancellationToken ct) => Task.Run(async () =>
+    {
+        if (_processHandler.Ledger is not { } ledger) return;
+        try
+        {
+            if (ledger.PendingRelaunches().Count == 0) return;
+            IReadOnlySet<string>? recorded;
+            try { recorded = _desktopHandler.RecordedDaemonProcesses(); }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"operationRelaunch: desktops not read: {ex.GetType().Name}");
+                recorded = null;
+            }
+            var self = new Shutdown.DaemonSelfClient(_callers);
+            try
+            {
+                await Shutdown.OperationRelaunch.RunAsync(ledger, recorded, async (method, p) =>
+                {
+                    var (request, reply) = self.Make(method, p);
+                    await DispatchAsync(self.Client, request, ct).ConfigureAwait(false);
+                    return reply();
+                }, AdoptRelaunch, ct).ConfigureAwait(false);
+            }
+            finally { await CleanupDisconnectedClientAsync(self.Client).ConfigureAwait(false); }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ServerLog.Log($"operationRelaunch: failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }, CancellationToken.None);
+
+    /// <summary>The re-run continues the cut-off run: its attempt, the ids before it, and their redirect to it.</summary>
+    private void AdoptRelaunch(string newProcessId, Shutdown.LedgerDecision decision)
+    {
+        var prior = decision.PriorOperationIds.Append(OperationStore.IdForProcess(decision.ProcessId))
+            .TakeLast(Shutdown.ShutdownLedger.MaxPriorOperationIds).ToList();
+        if (_processHandler.TryGetLiveProcess(newProcessId, out var managed))
+        {
+            managed.RelaunchAttempt = decision.NextAttempt;
+            managed.PriorOperationIds = prior;
+        }
+        _operations.Redirect(prior, OperationStore.IdForProcess(newProcessId), decision.NextAttempt);
     }
 
 
@@ -672,8 +723,15 @@ public sealed class SessionServer : IAsyncDisposable
         var ledger = Shutdown.ShutdownLedger.In(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
         _processHandler.Ledger = ledger;
         _smHandler.Ledger = ledger;
+        _acpHandler.Ledger = ledger;
+        _copilotHandler.Ledger = ledger;
+        // A command's terminal the user was at (typed into, or it waits on them) makes the command interactive: never re-run.
+        _smHandler.TerminalIsInteractive = pid => _processHandler.TryGetLiveProcess(pid, out var terminal)
+            && (terminal.Draft.UserInputSeq > 0 || terminal.CurrentActivity(DateTime.UtcNow)?.State == ActivityClassifier.NeedsInput);
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,
-            () => _clients.Values.ToArray(), FinalStopAsync), ledger: ledger);
+            () => _clients.Values.ToArray(), FinalStopAsync,
+            // Not terminals, cut off all the same: PowerShell commands still running, and agent chats.
+            () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats(), .. _copilotHandler.LiveChats()]), ledger: ledger);
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;

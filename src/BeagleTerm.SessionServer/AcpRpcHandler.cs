@@ -139,6 +139,33 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         Register("acp.detach", RpcWork.Plumbing, (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
     }
 
+    /// <summary>What a stop or replace cuts off, kept for the daemon that comes next (<see cref="Shutdown.ShutdownLedger"/>).</summary>
+    internal Shutdown.ShutdownLedger? Ledger { get; set; }
+
+    /// <summary>
+    /// The live chats as the ledger records them at a stop or replace: working (a turn in flight), waiting on the user
+    /// (a permission prompt), or idle — and the agent's conversation, which the resume names.
+    /// </summary>
+    internal IReadOnlyList<Shutdown.LedgerTerminal> LiveChats()
+    {
+        var rows = new List<Shutdown.LedgerTerminal>();
+        foreach (var s in _journal.List())
+        {
+            if (s.Exited || s.Recovered) continue;
+            var state = _acp.IsTurnInFlight(s.SessionId) ? ActivityClassifier.Working
+                : _acp.PendingPermissionRequestIds(s.SessionId).Count > 0 ? ActivityClassifier.NeedsInput
+                : ActivityClassifier.Idle;
+            var conversation = s.AgentSessionId ?? _acp.AgentSessionIdOf(s.SessionId);
+            rows.Add(new Shutdown.LedgerTerminal(Shutdown.LedgerKinds.ChatId(Shutdown.LedgerKinds.Acp, s.SessionId), state,
+                Shutdown.LedgerKinds.Acp, null)
+            {
+                Kind = Shutdown.LedgerKinds.Acp,
+                ConversationKey = conversation is null ? null : Shutdown.LedgerKinds.Conversation(Shutdown.LedgerKinds.Acp, conversation),
+            });
+        }
+        return rows;
+    }
+
     /// <summary>A detached-but-running agent keeps the daemon alive — see SessionServer.CheckIdle.</summary>
     internal bool HasRunningAgents => _journal.HasRunningSessions();
 
@@ -196,6 +223,11 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         var correlationId = request.GetStringParam("correlationId");
         var command = request.GetStringParam("command");
         var initialPrompt = request.GetStringParam("initialPrompt");
+        // A resume of a conversation a replace cut off mid-turn: the continuation is its first prompt (ShutdownLedger).
+        var continued = string.IsNullOrWhiteSpace(initialPrompt)
+            ? Shutdown.ChatContinuation.Take(Ledger, Shutdown.LedgerKinds.Acp, request.GetStringParam("resumeAgentSessionId"))
+            : null;
+        if (continued is not null) initialPrompt = continued;
 
         // Required, like sessionId. Only the caller knows which session this agent belongs to, so
         // only the caller can name its directory; this daemon's own cwd is whatever launched it,
@@ -258,7 +290,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 RpcErrorScrub.LogFault("acp.create response", ex);
             }
             if (client.IsFaulted) _journal.Detach(sessionId, client.Id);
-            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId });
+            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId, continued });
             ServerLog.Log($"ACP session created: id={sessionId} owner={client.Id[..Math.Min(8, client.Id.Length)]}");
 
             // Release anything the agent reported during session/new — its model, mode and
@@ -600,6 +632,8 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 resume,
                 busy = _acp.IsTurnInFlight(sessionId),
                 pendingPermissionIds = _acp.PendingPermissionRequestIds(sessionId),
+                // A recovered chat a replace cut off: whether it comes back by itself (ShutdownLedger).
+                continuable = v.Summary.Recovered ? Ledger?.Peek(Shutdown.LedgerKinds.ChatId(Shutdown.LedgerKinds.Acp, sessionId))?.Wire() : null,
                 // B11: the snapshot the page baselines this chat's turns on, after the replay.
                 turnState = _acp.TurnState(sessionId)?.ToWire(),
             }, ct);

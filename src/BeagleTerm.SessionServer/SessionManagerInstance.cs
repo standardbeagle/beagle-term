@@ -2173,12 +2173,14 @@ internal sealed class ConsoleProcess
             seeded += entries[start].Bytes;
         }
         var open = new HashSet<string>(StringComparer.Ordinal);
+        var openOrder = new List<(string ExecutionId, string Command)>();
         for (var i = start; i < entries.Count; i++)
         {
             var (e, bytes, _) = entries[i];
             if (e.ExecutionId is { } xid)
             {
-                if (e.Kind == HistoryEntryKind.Command) open.Add(xid);
+                if (e.Kind == HistoryEntryKind.Command && open.Add(xid))
+                    openOrder.Add((xid, e.Data is JsonElement { ValueKind: JsonValueKind.String } j ? j.GetString() ?? "" : e.Data as string ?? ""));
                 else if (e.Kind == HistoryEntryKind.Complete) open.Remove(xid);
             }
             _history.Enqueue((new HistoryEntryModel
@@ -2203,7 +2205,10 @@ internal sealed class ConsoleProcess
             lastActivity = recovered.LastWriteUtc,
             at,
         });
-        Recovery = new ConsoleRecovery(previous, recovered.LastWriteUtc, at, throughSeq, _history.Count);
+        Recovery = new ConsoleRecovery(previous, recovered.LastWriteUtc, at, throughSeq, _history.Count)
+        {
+            Interrupted = openOrder.Where(o => open.Contains(o.ExecutionId)).ToList(),
+        };
         ServerLog.Log($"Console transcript recovered for {Model.SessionManagerId[..Math.Min(8, Model.SessionManagerId.Length)]}: " +
                       $"{_history.Count} entries, {open.Count} interrupted, previous daemon {previous ?? "unknown"}");
 
@@ -2557,4 +2562,8 @@ internal sealed class CwdSyncException : InvalidOperationException
 /// <param name="ThroughSeq">Seq of the last recovered entry; later seqs happened on this daemon.</param>
 /// <param name="Entries">How many entries came back.</param>
 internal sealed record ConsoleRecovery(
-    string? PreviousDaemonInstanceId, DateTime LastActivity, DateTime RecoveredAt, long ThroughSeq, int Entries);
+    string? PreviousDaemonInstanceId, DateTime LastActivity, DateTime RecoveredAt, long ThroughSeq, int Entries)
+{
+    /// <summary>The commands still open when the previous daemon went (executionId, the command as typed), in order.</summary>
+    public IReadOnlyList<(string ExecutionId, string Command)> Interrupted { get; init; } = [];
+}

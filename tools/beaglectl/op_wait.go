@@ -1,0 +1,90 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+// A server replace ends the daemon a wait is talking to. The daemon that comes next re-runs the operation when it
+// may (the shutdown ledger: a test run or a build starts over, `op start --once` and deploys do not) and answers
+// for the old id with the new run — its record says "restarted after server replace (attempt N)". So a wait whose
+// connection drops reconnects and asks again under the same id, instead of failing with a bare broken pipe.
+const (
+	// How long a dropped wait keeps trying to reach the next daemon: a replace is seconds, a cold start a few more.
+	replaceReconnectWindow = 3 * time.Minute
+	// How many times one wait follows the daemon going away: each replace is one.
+	maxReplaceFollows = 5
+)
+
+// opCaller is the part of a client a wait uses.
+type opCaller interface {
+	Call(method string, params any) (json.RawMessage, error)
+	Close() error
+}
+
+// waitAcrossReplace sends operation.wait, and when the connection (not the daemon) fails, reconnects with connect
+// and asks again under the same operation id with whatever time is left. A daemon's own answer — the result, or an
+// error such as not-found — ends it. It returns the client it ended on, for the caller to close.
+func waitAcrossReplace(c opCaller, connect func() (opCaller, error), params map[string]any,
+	sleep func(time.Duration)) (json.RawMessage, opCaller, error) {
+	var deadline time.Time
+	if ms, ok := params["timeoutMs"].(int); ok && ms >= 0 {
+		deadline = time.Now().Add(time.Duration(ms) * time.Millisecond)
+	}
+	for follows := 0; ; follows++ {
+		res, err := c.Call("operation.wait", params)
+		var rpc *RPCError
+		if err == nil || errors.As(err, &rpc) || follows >= maxReplaceFollows {
+			return res, c, err
+		}
+		_ = c.Close()
+		next, cerr := reconnectWithin(connect, replaceReconnectWindow, sleep)
+		if cerr != nil {
+			return nil, nil, err
+		}
+		c = next
+		if !deadline.IsZero() {
+			left := time.Until(deadline)
+			if left < 0 {
+				left = 0
+			}
+			params["timeoutMs"] = int(left / time.Millisecond)
+		}
+	}
+}
+
+// reconnectWithin retries connect with a growing pause until it works or window has passed.
+func reconnectWithin(connect func() (opCaller, error), window time.Duration, sleep func(time.Duration)) (opCaller, error) {
+	start := time.Now()
+	pause := 500 * time.Millisecond
+	for {
+		sleep(pause)
+		c, err := connect()
+		if err == nil {
+			return c, nil
+		}
+		if time.Since(start) >= window {
+			return nil, err
+		}
+		if pause < 5*time.Second {
+			pause *= 2
+		}
+	}
+}
+
+// waitOperation is waitAcrossReplace for a CLI client: it reconnects the way the client was connected (local, or
+// --host) and closes whatever it ends on except the client it was given, which the caller still owns.
+func waitOperation(client *Client, connect func() (*Client, error), params map[string]any) (json.RawMessage, error) {
+	res, last, err := waitAcrossReplace(client, func() (opCaller, error) {
+		c, err := connect()
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	}, params, time.Sleep)
+	if last != nil && last != opCaller(client) {
+		_ = last.Close()
+	}
+	return res, err
+}

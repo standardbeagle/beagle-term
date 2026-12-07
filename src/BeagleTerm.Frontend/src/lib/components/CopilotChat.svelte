@@ -5,6 +5,7 @@
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
   import { createAgentChatLifecycle, watchCreateOn } from '$lib/stores/agent-chat-lifecycle';
   import { summarizeToolArgs } from '$lib/utils/tools';
+  import { continuedPrompt, shouldAutoResume } from '$lib/utils/auto-resume';
   import { parseCopilotQuotas, type CopilotUsagePayload, type CopilotContextUsagePayload } from '$lib/utils/copilot-usage';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
@@ -189,6 +190,30 @@
 
   /** See AcpChat: set when `copilot:attached` says the transcript is a previous daemon's. */
   let recoveredNotice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>(null);
+
+  /** Resumed by itself once: a recovered chat a server replace cut off mid-turn (the daemon's verdict, auto-resume.ts). */
+  let autoResumed = false;
+  function autoResumeIfCutOff(continuable: unknown, resumes: boolean) {
+    if (autoResumed || !shouldAutoResume(continuable, resumes) || !recoveredNotice?.onRestart) return;
+    autoResumed = true;
+    const resume = recoveredNotice.onRestart;
+    console.info('[copilot] resuming a chat the session server replace cut off, by itself');
+    queueMicrotask(resume);
+  }
+
+  /**
+   * The continuation the daemon sent as this resumed chat's first prompt (a replace cut it off mid-turn): shown as
+   * the user's message it stands for, so the answer below it reads as an answer to something.
+   */
+  function showContinued(sess: AiChatSession, payload: unknown) {
+    const text = continuedPrompt(payload);
+    if (!text) return;
+    flushSync(() => {
+      sess.isProcessing = true;
+      sess.updateStatus('Thinking...', sess.lastResponse);
+      sess.messages = [...sess.messages, { id: crypto.randomUUID(), role: 'user', content: text, timestamp: new Date() }];
+    });
+  }
   /** Silence budget for a create — see CREATE_SILENCE_MS in AcpChat (a cold remote start is slow). */
   const CREATE_SILENCE_MS = 60_000;
 
@@ -317,6 +342,7 @@
       // restart replaced in the same step this chat's own record is written below. See AcpChat.
       if (!lifecycle.bind(payload.correlationId, payload.sessionId)) return;
       bindCreated(payload.sessionId);
+      showContinued(sess, payload);
     });
 
     /**
@@ -449,6 +475,7 @@
       resume?: unknown;
       pendingPermissions?: CopilotPermissionRequestPayload[];
       turnState?: unknown;
+      continuable?: unknown;
     }>('copilot:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
@@ -503,6 +530,7 @@
               restartLabel: restart.label
             } : {})
           };
+          autoResumeIfCutOff(payload.continuable, restart.resumes);
         }
         sess.isConnected = false;
         sess.isProcessing = false;
