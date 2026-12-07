@@ -8,6 +8,10 @@
    * A consent card ("allow another client to type into this terminal?") is answered here only with Face ID / a
    * fingerprint, each time (`store.answerConsent` → `approvals.ts`); a remote host's card says to answer it there.
    *
+   * A post or an agent's ended turn can be cleared: the ✕ button (always there, 44px), or a sideways swipe on rows
+   * that are not a question still waiting (`swipeable`). Either clears it on its host (`store.dismiss`), so it is gone
+   * in the desktop window and after a reload too.
+   *
    * What the user has picked or typed is this row's own state until it is sent; the store holds the rest.
    */
   import StateRing from '$lib/components/StateRing.svelte';
@@ -15,9 +19,10 @@
   import { hostLabelOf } from '$lib/utils/host-name';
   import { answerSummary, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
-  import type { Post } from '$lib/stores/post-model';
-  import { ago, LOCAL_HOST, postAsker, postHeadline, terminalName, type InboxRow } from '../inbox-model';
+  import { asks, type Post } from '$lib/stores/post-model';
+  import { ago, dismissible, LOCAL_HOST, postAsker, postHeadline, swipeable, terminalName, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
+  import { swipeToDismiss } from '../swipe-dismiss';
 
   interface Props {
     store: MobileInboxStore;
@@ -109,6 +114,12 @@
   });
 
   const when = $derived(ago(row.at, store.now));
+
+  const canDismiss = $derived(dismissible(row));
+  const dismissLabel = $derived(row.kind === 'post' && row.section === 'needs' && asks(row.post) ? 'Dismiss this question' : 'Clear');
+  function dismiss(): void {
+    void store.dismiss(row);
+  }
 </script>
 
 <article
@@ -120,8 +131,14 @@
   data-kind={row.kind}
   data-section={row.section}
   data-surface-id={post?.surface?.id}
+  data-dismissible={canDismiss || undefined}
   aria-busy={busy}
+  use:swipeToDismiss={{ enabled: swipeable(row) && !busy, onDismiss: dismiss }}
 >
+  {#if canDismiss}
+    <button type="button" class="dismiss" disabled={busy} onclick={dismiss} aria-label={dismissLabel} title={dismissLabel}
+      data-testid="mobile-dismiss">✕</button>
+  {/if}
   {#if ring}<StateRing state={ring} announce={false} />{/if}
 
   {#if consent}
@@ -245,6 +262,8 @@
 
   .item {
     position: relative;
+    /* A vertical drag scrolls the inbox; a sideways one is the row's swipe (swipe-dismiss.ts). */
+    touch-action: pan-y;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -253,6 +272,30 @@
     background: var(--surface-raised);
     border: 1px solid var(--border);
     min-width: 0;
+  }
+
+  .item[data-dismissible] .meta {
+    padding-right: 40px;
+  }
+
+  .dismiss {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 44px;
+    height: 44px;
+    border: none;
+    border-radius: 12px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 18px;
+    line-height: 1;
+    touch-action: manipulation;
+  }
+
+  .dismiss:disabled {
+    opacity: 0.4;
   }
 
   .meta {

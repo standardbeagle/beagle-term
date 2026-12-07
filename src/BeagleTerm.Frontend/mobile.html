@@ -2,8 +2,11 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <!-- viewport-fit=cover: the shell pads itself by env(safe-area-inset-*), so it can draw under a notch. -->
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <!-- viewport-fit=cover: the shell pads itself by env(safe-area-inset-*), so it can draw under a notch.
+       interactive-widget=resizes-content: Android Chrome shrinks the layout viewport for the keyboard, so the
+       terminal view's fixed compose box stays above it (visual-viewport.ts covers browsers that ignore it).
+       No maximum-scale / user-scalable=no: the inbox stays page-zoomable; the terminal zooms its own text. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#1e1e1e" media="(prefers-color-scheme: dark)">

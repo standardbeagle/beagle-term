@@ -6,7 +6,9 @@
  * `process:activity` as it changes, turn outcomes included), and the redacted prompt lines of a terminal that is waiting
  * (`process:preview`, polled only for those rows, only while the page is visible). Writes only answers
  * (respond scope): `post:answer` for a question or a surface the agent waits on, `post:action` / `post:read`
- * for a call to act. It never connects a session, attaches a terminal or touches a desktop.
+ * for a call to act, and the clears — `post:dismiss` for a post, `process:settle-outcome` for an agent's ended turn —
+ * which are the same writes the desktop window makes, so a cleared row is gone there too and stays gone after a
+ * reload. It never connects a session, attaches a terminal or touches a desktop.
  *
  * Consent cards (the session server's `beagle-consent-` surfaces, from `surface:list` / `surface:changed`) are held
  * too, and answered only through `approvals.ts` — a fresh Face ID / fingerprint assertion each time, never a frame.
@@ -19,7 +21,7 @@
  * The daemon owns every answer; nothing here is persisted. A reload (or a phone that slept) re-lists.
  */
 import { flushSync } from 'svelte';
-import { parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { asks, parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
@@ -27,6 +29,8 @@ import type { Approvals } from './approvals';
 import {
   buildMobileInbox,
   consentKey,
+  dismissible,
+  type InboxRow,
   parseConsent,
   type ConsentCard,
   LOCAL_HOST,
@@ -542,6 +546,77 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     return null;
   }
 
+  /** A post has left the queue: what only informed is gone, what asked is kept closed (the host's frames confirm it). */
+  function dropDismissed(ids: readonly string[]): void {
+    const at = new Date(clock()).toISOString();
+    const next = { ...posts };
+    for (const id of ids) {
+      const p = next[id];
+      if (!p) continue;
+      if (asks(p)) next[id] = { ...p, dismissedAt: p.dismissedAt ?? at, state: p.state === 'open' ? 'dismissed' : p.state };
+      else delete next[id];
+    }
+    posts = next;
+  }
+
+  /** An agent's ended turn was read: its row leaves (the daemon's next `process:activity` carries no outcome). */
+  function dropOutcome(processId: string): void {
+    const a = activity[processId];
+    if (a?.outcome) activity = { ...activity, [processId]: { ...a, outcome: null } };
+  }
+
+  /** The route a terminal's daemon is reached by: a remote host's route id, else this computer's session manager. */
+  const terminalRoute = (a: TerminalActivity): string | null => a.via ?? a.sessionManagerId ?? null;
+
+  /**
+   * Clears rows on their hosts: posts with one `post:dismiss` per host, ended turns with `process:settle-outcome`
+   * each. A row is dropped here only once its host took the clear; one that was refused keeps its row, with the
+   * refusal on it. Resolves to the first refusal in words, or null.
+   */
+  async function clear(rows: readonly InboxRow[]): Promise<string | null> {
+    const todo = rows.filter((r) => dismissible(r) && !rowStatus[r.key]?.busy);
+    if (!todo.length) return null;
+    for (const r of todo) setRow(r.key, { busy: true, error: null });
+    flushSync();
+    const byHost = new Map<string, Array<Extract<InboxRow, { kind: 'post' }>>>();
+    const outcomes: Array<Extract<InboxRow, { kind: 'outcome' }>> = [];
+    for (const r of todo) {
+      if (r.kind === 'post') byHost.set(r.post.sessionManagerId, [...(byHost.get(r.post.sessionManagerId) ?? []), r]);
+      else if (r.kind === 'outcome') outcomes.push(r);
+    }
+    let refused: string | null = null;
+    const settleRows = (group: readonly InboxRow[], error: string | null) => {
+      for (const r of group) setRow(r.key, error ? { busy: false, error } : null);
+      if (error) refused ??= error;
+    };
+    await Promise.all([
+      ...[...byHost].map(async ([sessionManagerId, group]) => {
+        const ids = group.map((r) => r.post.id);
+        const outcome = await transport.request<{ ids?: unknown }>('post:dismiss', {
+          ...(sessionManagerId ? { sessionManagerId } : {}),
+          ids
+        });
+        if (stoppedStore) return;
+        if (!outcome.ok) return settleRows(group, outcome.error.message);
+        dropDismissed(ids);
+        settleRows(group, null);
+      }),
+      ...outcomes.map(async (r) => {
+        const route = terminalRoute(r.activity);
+        const outcome = await transport.request('process:settle-outcome', {
+          processId: r.activity.processId,
+          ...(route ? { sessionManagerId: route } : {})
+        });
+        if (stoppedStore) return;
+        if (!outcome.ok) return settleRows([r], outcome.error.message);
+        dropOutcome(r.activity.processId);
+        settleRows([r], null);
+      })
+    ]);
+    if (!stoppedStore) flushSync();
+    return refused;
+  }
+
   /** Projected on read; a component holds it in a `$derived`, which caches it between changes. */
   function project(): MobileInbox {
     const hostList: InboxHost[] = [];
@@ -654,6 +729,14 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     /** Press one of a notice's own actions. */
     press(p: Post, actionId: string): Promise<string | null> {
       return act(p, 'post:action', { id: p.id, actionId });
+    },
+    /** Clears one row from the inbox, on its host (it is gone in the desktop window too). Resolves to a refusal, or null. */
+    dismiss(row: InboxRow): Promise<string | null> {
+      return clear([row]);
+    },
+    /** "Clear all": clears these rows (the Done section, `clearAllRows`) on their hosts. Resolves to the first refusal, or null. */
+    clearAll(rows: readonly InboxRow[]): Promise<string | null> {
+      return clear(rows);
     },
     /** "Got it": a call to act the user has seen to. */
     markRead(p: Post): Promise<string | null> {

@@ -142,7 +142,7 @@
 
       <InboxSection {store} {focusKey} id="needs" title="Needs you" rows={inbox.needs}
         empty={store.listed ? 'Nothing needs you right now.' : 'Looking…'} />
-      <InboxSection {store} {focusKey} id="done" title="Done" rows={inbox.done} empty="Nothing finished in the last day." />
+      <InboxSection {store} {focusKey} id="done" title="Done" rows={inbox.done} clearable empty="Nothing finished in the last day." />
       {#if inbox.working.length}
         <InboxSection {store} {focusKey} id="working" title="Working" rows={inbox.working} />
       {/if}

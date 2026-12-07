@@ -1,7 +1,8 @@
 /**
  * The phone's inbox (docs/design/web-client/DESIGN.md, W4) on a phone viewport, against the same backend the
  * desktop window uses: an agent's question appears under "Needs you", the phone answers it with a tap, and
- * it moves to "Done" — while the agent that asked gets the answer it was waiting for.
+ * it moves to "Done" — while the agent that asked gets the answer it was waiting for — and is then cleared with its
+ * ✕, on the host: gone from the other phone at once and still gone after a reload.
  *
  * The agent is mock-claude (a `/claude` chat in the desktop window, BEAGLE_CLAUDE_PATH): its `/run` probe is
  * the real CLI's Bash tool, so the question is posted by the chat's own process with its own identity
@@ -111,6 +112,20 @@ test.describe('mobile inbox', () => {
       await expect(chat.locator('.messages')).toContainText('approve');
       await shoot(phone, 'mobile-done-light');
       await shoot(phoneDark, 'mobile-done-dark');
+
+      // ---- cleared from the phone: on its host, so every phone (and window) loses it, and a reload too ----------
+      const clear = done.getByTestId('mobile-dismiss');
+      const clearBox = await clear.boundingBox();
+      expect(clearBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+      expect(clearBox?.width ?? 0).toBeGreaterThanOrEqual(44);
+      await clear.tap();
+      await expect(rowIn(phone, 'done', id), 'the cleared row stayed on the phone').toHaveCount(0, { timeout: 15_000 });
+      await expect(rowIn(phoneDark, 'done', id), 'the clear never reached the other phone').toHaveCount(0, { timeout: 15_000 });
+      await phone.reload();
+      await expect(phone.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
+      await expect(section(phone, 'done')).toBeVisible();
+      await expect(rowIn(phone, 'done', id), 'the cleared row came back after a reload').toHaveCount(0);
+      await expect(rowIn(phone, 'needs', id)).toHaveCount(0);
     } catch (error) {
       const msgs = await chat.locator('.messages').innerText().catch(() => '');
       console.log(`[mobile inbox] chat:\n${msgs.slice(-2000)}`);

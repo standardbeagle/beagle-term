@@ -97,6 +97,32 @@ describe('MobileApp', () => {
     expect(sent.find(([m]) => m === 'post:answer')?.[1]).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve' });
   });
 
+  it('clears a Done row with its ✕ (post:dismiss on its host), and Clear all clears the section', async () => {
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const host = await render(transport({ kind: 'ready' }, sent));
+    const needs = host.querySelector('[data-testid="mobile-section-needs"]')!;
+    await vi.waitFor(() => expect(needs.querySelector('[data-surface-id="rv-1"]')).not.toBeNull());
+    // A question still waiting has its Dismiss button too (≥44px in CSS), but no Clear all in Needs you.
+    expect(needs.querySelector('[data-testid="mobile-dismiss"]')?.getAttribute('aria-label')).toBe('Dismiss this question');
+    expect(host.querySelector('[data-testid="mobile-clear-all"]')).toBeNull();
+
+    [...needs.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Approve')!.click();
+    const done = host.querySelector('[data-testid="mobile-section-done"]')!;
+    await vi.waitFor(async () => {
+      await tick();
+      expect(done.querySelector('[data-surface-id="rv-1"]')).not.toBeNull();
+    });
+    expect(done.querySelector('[data-testid="mobile-clear-all"]')).not.toBeNull();
+
+    (done.querySelector('[data-surface-id="rv-1"] [data-testid="mobile-dismiss"]') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(done.querySelector('[data-surface-id="rv-1"]')).toBeNull();
+    });
+    expect(sent.filter(([m]) => m === 'post:dismiss').map(([, p]) => p)).toEqual([{ sessionManagerId: 'sm-1', ids: ['n-ask'] }]);
+    expect(done.querySelector('[data-testid="mobile-clear-all"]')).toBeNull();
+  });
+
   it('says to pair the phone, and asks nothing of the host, when the session is not a paired device', async () => {
     const sent: Array<[string, Record<string, unknown>]> = [];
     const host = await render(transport({ kind: 'unpaired', message: 'This phone is not paired.' }, sent));

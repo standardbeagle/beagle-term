@@ -94,6 +94,9 @@ internal static partial class DeviceGate
             "surface:action", "surface:dismiss",
             "notice:answer", "notice:action", "notice:dismiss", "notice:read",
             "post:answer", "post:action", "post:dismiss", "post:read",
+            // Reading an agent's ended turn (the inbox's "Finished its turn" row): the same clear the desktop window
+            // makes, so a row cleared on the phone is gone there too and after a reload. It changes no terminal.
+            "process:settle-outcome",
         }.Concat(AgentInput).ToFrozenSet(StringComparer.Ordinal),
         [Approve] = FrozenSet<string>.Empty,
         [Terminal] = AnyTerminalInput.ToFrozenSet(StringComparer.Ordinal),

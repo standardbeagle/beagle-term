@@ -15,6 +15,7 @@
   import { createTerminalView, type TerminalTarget } from '../terminal-view.svelte';
   import { KEYS, type KeyName } from '../screen-model';
   import WatchScreen from './WatchScreen.svelte';
+  import { fitVisualViewport } from '../visual-viewport';
 
   interface Props {
     transport: MobileTransport;
@@ -64,7 +65,7 @@
   const sending = $derived(view.status?.kind === 'sending');
 </script>
 
-<section class="term" data-testid="terminal-view" data-process-id={target.processId} aria-label="Terminal {name}">
+<section class="term" use:fitVisualViewport data-testid="terminal-view" data-process-id={target.processId} aria-label="Terminal {name}">
   <header class="head">
     <button type="button" class="back" onclick={onclose} data-testid="terminal-back" aria-label="Back to the inbox">‹</button>
     {#if ring}<StateRing state={ring} announce={false} />{/if}

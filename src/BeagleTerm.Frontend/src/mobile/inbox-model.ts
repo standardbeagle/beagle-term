@@ -156,9 +156,14 @@ export function postNeedsYou(p: Post): boolean {
   return p.kind === 'action' && p.readAt === null;
 }
 
-/** A post the user has dealt with: a question answered, or a call to act that was pressed or resolved. */
+/**
+ * A post the user has dealt with: a question answered, or a call to act that was pressed or resolved — and not yet
+ * cleared. A dismissed post has left the queue (`post:dismiss`, from this phone or the desktop window), answered or
+ * not: it is the archive's, not Done's. (Only the user's dismiss closes an answered post; its poster closing the
+ * surface withdraws only what is still open.)
+ */
 export function postIsDone(p: Post): boolean {
-  if (p.dismissedAt !== null && p.state !== 'answered') return false;
+  if (p.dismissedAt !== null) return false;
   if (p.state === 'answered' || p.answer) return true;
   return p.kind === 'action' && (p.pressed !== null || p.resolved !== null);
 }
@@ -223,6 +228,23 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
     idle,
     unreachable: input.hosts.filter((h) => !h.reachable)
   };
+}
+
+/**
+ * Whether a row can be cleared from the phone, and how it is cleared on the host (so it is gone from every window
+ * and after a reload, never hidden here only): a post is dismissed (`post:dismiss`), an agent's ended turn is read
+ * (`process:settle-outcome`). A terminal's live state and a consent card are not the user's to clear.
+ */
+export function dismissible(row: InboxRow): boolean {
+  return row.kind === 'post' || row.kind === 'outcome';
+}
+
+/**
+ * Whether a row may be swiped away. Not a question still waiting on an answer: dismissing it tells the agent
+ * "dismissed", which a stray swipe while scrolling must not do. Its Dismiss button still does.
+ */
+export function swipeable(row: InboxRow): boolean {
+  return dismissible(row) && !(row.kind === 'post' && row.section === 'needs' && asks(row.post));
 }
 
 const KNOWN = new Set<DaemonState>(['needs-input', 'working', 'idle']);

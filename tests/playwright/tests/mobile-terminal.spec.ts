@@ -104,6 +104,22 @@ test.describe('mobile terminal view', () => {
       await expect(screen).toHaveAttribute('data-rows', String(before.rows));
       await phone.screenshot({ path: testInfo.outputPath('mobile-terminal-menu.png'), fullPage: true });
 
+      // ---- the text size is the phone's own: A+ grows it, the desktop's cols×rows stay, a reload remembers it ----
+      const fitPx = Number(await screen.getAttribute('data-font-px'));
+      const grow = view.getByTestId('watch-zoom-in');
+      expect((await grow.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      await grow.tap();
+      await grow.tap();
+      await expect.poll(async () => Number(await screen.getAttribute('data-font-px'))).toBeGreaterThan(fitPx);
+      await expect(screen).toHaveAttribute('data-cols', String(before.cols));
+      await expect(screen).toHaveAttribute('data-rows', String(before.rows));
+      const zoomed = await screen.getAttribute('data-font-px');
+      expect(await phone.evaluate(() => localStorage.getItem('beagle.mobile.terminalFontPx'))).toBe(String(Number(zoomed)));
+      const sized = (await desktopTerminal(page, token))!;
+      expect({ cols: sized.cols, rows: sized.rows }).toEqual({ cols: before.cols, rows: before.rows });
+      await view.getByTestId('watch-zoom-fit').tap();
+      await expect(screen).toHaveAttribute('data-fit', 'true');
+
       // ---- a quick answer, read from the screen --------------------------------------------------------
       const answers = view.getByTestId('terminal-answer');
       await expect(answers).toHaveCount(3);
