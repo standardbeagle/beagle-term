@@ -588,6 +588,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             _pump.OscObserver = OnOsc;
             _pump.ResetObserver = OnFullReset;
+            // Nested alternate screens stack only for genuine nesting, which needs to know who is
+            // drawing (Terminal.AltScreenStack.cs); null where that cannot be known.
+            _pump.ScreenOwners = PtyScreenOwners.For(connection);
         }
         else
         {

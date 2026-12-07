@@ -88,6 +88,54 @@ stored per line, keyed by column: `BufferLine.GetHyperlink`), and the OSC 52 set
   mode, `TerminalImages.SixelScrolling`) is tracked and re-emitted, and DECSTR / RIS reset it.
   Covered by `tests/BeagleTerm.Tests/SessionServer/TerminalImageTests.cs`.
 
+## Deliberate divergences from xterm
+
+- **Nested alternate screens** (2026-12-07). xterm has one alternate screen and no stack: when a
+  full-screen program starts another (vim from less, an agent opening `$EDITOR`, a pager inside a
+  TUI), the inner program's `CSI ? 1049 l` returns to the MAIN screen, and the outer program's frame
+  is gone until it redraws — which a program that drew once never does. This emulator stacks them
+  (`Terminal.AltScreenStack.cs`) — but only for GENUINE nesting. Each alternate screen has an owner,
+  the program that entered it, named by the host (`Terminal.ScreenOwners`; the daemon's
+  `PtyScreenOwners` names the youngest live process of the PTY's foreground process group, by pid
+  and start time — the group alone cannot tell less from the vim it runs through `system()`).
+  Entering 47 / 1047 / 1049 while in the alternate screen, by a program that is NOT the owner while
+  the owner is still alive, saves the active one — cells, cursor, DECSC, scroll region, kitty flags, the modes the outer program set
+  (cursor keys, keypad, bracketed paste, mouse, focus, cursor visibility and shape, origin,
+  wraparound, insert, reverse video, sixel scrolling), and its images — and enters a FRESH alternate
+  screen, as each first `CSI ? 1049 h` does (see "Alternate buffer lifetime" below); the nested
+  entry saves no cursor, so the outer program's DECSC and the main screen's 1049 cursor are both
+  kept. The matching exit, whatever its mode, brings the saved layer back and restores those modes.
+  Leaving with nothing saved is exactly the single alternate screen: 47 / 1047 / 1049 behave per
+  mode as before.
+  - **Re-entry is not nesting.** The owner entering again (`tput smcup` twice in one script, a
+    curses program calling `initscr` again, a redraw that re-asserts the mode), or anyone entering
+    after the owner has exited, gets xterm's one screen — cleared or reused, nothing pushed. A naive
+    stack left such a program a stale layer between its one exit and the shell, which is worse than
+    xterm. With no owner source (Windows' ConPTY, macOS, tests) or an owner that cannot be named,
+    nothing is ever stacked.
+  - **Which exit pops.** The active screen's owner leaving pops one layer. So does any exit while
+    the active owner is already dead: vim writes its exit and is gone microseconds later, so the
+    bytes are often parsed after it. (That is indistinguishable from vim having been KILLED without
+    leaving and less then leaving; that rarer case shows less's last frame instead of the shell,
+    until something redraws.) The owner of a saved layer leaving removes its layer and everything
+    above it. Any other exit is the old one, to the main screen.
+  - **A saved layer whose owner has exited is dropped**, checked at every alternate-screen switch.
+  - **A transient child can be named the owner.** If the outer program has a short-lived child
+    running (a `sleep`, a `git` call) when its entry is read, that child is the youngest process of
+    the group and becomes the owner; once it exits, a genuinely nested entry reads as re-entry and
+    gets xterm's single screen. That is the safe direction — never a stale layer.
+  - **A blank alternate screen is not saved**: there is nothing to bring back.
+  - **Bounds.** At most 8 saved layers (`MaxSavedAltScreens`) and 1,000,000 cells across them
+    (`MaxSavedAltScreenCells`); past either the OLDEST is dropped and `AltScreenLayerDropped` says
+    why (the daemon logs it). The exit that would have shown a dropped layer shows the main screen,
+    as before. RIS drops every layer.
+  - **Renderers cannot stack.** xterm.js drops to its main screen on the inner exit. The daemon
+    repaints the window from this screen when a layer comes back (`AltScreenLayerRestored` →
+    `PtyOutputPump`, the same RIS + screen repair a gap gets), with the normal screen painted under
+    the alternate one (`TerminalSerializeOptions.IncludeNormalUnderAlternate`) so the window still
+    has the shell to return to.
+  - Saved layers are resized with the terminal, not reflowed, like the active alternate screen.
+
 ## Rule for new entries
 
 Add a row when you find a sequence that is accepted and dropped. Name the function, say what it

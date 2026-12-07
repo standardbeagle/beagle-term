@@ -2086,18 +2086,29 @@ public class InputHandler
                     _terminal.BracketedPasteMode = true;
                     break;
 
+                // Entering while already in the alternate screen saves it and starts a fresh one
+                // (Terminal.AltScreenStack.cs). No cursor is saved for a nested entry: the saved
+                // layer keeps its own buffer, cursor and DECSC, and writing DECSC here would
+                // overwrite the outer program's.
                 case TerminalMode.AltBuffer:
-                    _terminal.SwitchToAltBuffer();
+                    if (!_terminal.TryPushAltScreenLayer(_curAttr))
+                        _terminal.SwitchToAltBuffer();
                     break;
 
                 case TerminalMode.AltBufferCursor:
-                    SaveCursor();
-                    _terminal.SwitchToAltBuffer();
+                    if (!_terminal.TryPushAltScreenLayer(_curAttr))
+                    {
+                        SaveCursor();
+                        _terminal.SwitchToAltBuffer();
+                    }
                     break;
 
                 case TerminalMode.AltBufferFull:
-                    SaveCursor();
-                    _terminal.SwitchToAltBuffer();
+                    if (!_terminal.TryPushAltScreenLayer(_curAttr))
+                    {
+                        SaveCursor();
+                        _terminal.SwitchToAltBuffer();
+                    }
                     _buffer.SetCursor(0, 0);
                     EraseInDisplay(new Params()); // Clear screen
                     break;
@@ -2283,16 +2294,31 @@ public class InputHandler
                     _terminal.BracketedPasteMode = false;
                     break;
 
+                // Leaving a nested alternate screen brings the saved one back, with the cursor and
+                // attribute it had; only the last one returns to the main screen.
                 case TerminalMode.AltBuffer:
-                    _terminal.SwitchToNormalBuffer();
+                    if (_terminal.TryPopAltScreenLayer() is { } attr47)
+                        _curAttr = attr47;
+                    else
+                        _terminal.SwitchToNormalBuffer();
                     break;
 
                 case TerminalMode.AltBufferCursor:
+                    if (_terminal.TryPopAltScreenLayer() is { } attr1047)
+                    {
+                        _curAttr = attr1047;
+                        break;
+                    }
                     _terminal.SwitchToNormalBuffer();
                     RestoreCursor();
                     break;
 
                 case TerminalMode.AltBufferFull:
+                    if (_terminal.TryPopAltScreenLayer() is { } attr1049)
+                    {
+                        _curAttr = attr1049;
+                        break;
+                    }
                     _terminal.SwitchToNormalBuffer();
                     RestoreCursor();
                     // 1049 clears the alternate screen on entry, so nothing in it is owed to the

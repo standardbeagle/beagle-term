@@ -107,6 +107,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         _pump = new PtyOutputPump($"Session {id}", hasScreen: true, cols, rows,
             DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks,
             new OutputNotificationFrame("output", "sessionId", id));
+        _pump.ScreenOwners = PtyScreenOwners.For(_connection);
         _connection.ProcessExited += OnProcessExited;
         Secrets.SecretUsage.Process.Track(id, Secrets.SecretUsage.AutoNamesNow(), DateTimeOffset.UtcNow);
     }
