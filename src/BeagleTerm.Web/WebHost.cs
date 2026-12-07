@@ -253,7 +253,7 @@ internal sealed class WebHost : IAsyncDisposable
     /// open web.sock, publish <c>web.json</c>, serve until cancelled. Returns the process exit code: 0 stopped,
     /// 2 another web host holds the lock, 1 could not start.
     /// </summary>
-    public static async Task<int> RunAsync(WebHostOptions options, CancellationToken ct)
+    public static async Task<int> RunAsync(WebHostOptions options, CancellationToken ct, IReadOnlyList<string>? launchArgs = null)
     {
         var settings = PathSettings.Current;
         var instance = BeagleTermPaths.InstanceName;
@@ -314,7 +314,7 @@ internal sealed class WebHost : IAsyncDisposable
                 // table and the sweep. Serve anyway, and say so.
                 DiagnosticLog.Log($"[WebHost] web.sock not started: {ex.GetType().Name}");
             }
-            hostLock.PublishInfo(BeagleTermPaths.WebInfoPathFor(instance, settings), host.Port);
+            hostLock.PublishInfo(BeagleTermPaths.WebInfoPathFor(instance, settings), host.Port, launchArgs);
             DiagnosticLog.Log($"[WebHost] serving on 127.0.0.1:{host.Port} for {options.AllowedHosts.Count} configured host name(s)");
             Console.WriteLine($"Serving http://127.0.0.1:{host.Port}/");
 

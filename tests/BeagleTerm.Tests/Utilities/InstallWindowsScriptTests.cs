@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.InstallerScript;
 
@@ -24,6 +25,15 @@ public class InstallWindowsScriptTests : IDisposable
     public void Dispose()
     {
         KillRelaunched();
+        lock (_restarted)
+        {
+            foreach (var pid in _restarted)
+            {
+                try { using var p = Process.GetProcessById(pid); p.Kill(); p.WaitForExit(5000); }
+                catch (ArgumentException) { } // already gone
+                catch (InvalidOperationException) { }
+            }
+        }
         lock (_guis)
         {
             foreach (var p in _guis)
@@ -260,6 +270,95 @@ public class InstallWindowsScriptTests : IDisposable
         Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")), output);
         Assert.False(Directory.Exists(app + ".new"));
         Assert.False(Directory.Exists(app + ".old"));
+    }
+
+    /// <summary>
+    /// Starts a stand-in at <paramref name="exe"/> (a copy of cmd.exe that waits on a stdin that never closes) with
+    /// <paramref name="args"/> after <c>/k rem</c>, so its command line carries them and cmd ignores them.
+    /// </summary>
+    private Process StartStandIn(string exe, string args)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(exe)!);
+        if (!File.Exists(exe) || new FileInfo(exe).Length < 1024)
+            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), exe, overwrite: true);
+        var psi = new ProcessStartInfo(exe, "/k rem " + args)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            WorkingDirectory = Path.GetTempPath(),
+        };
+        var p = Process.Start(psi)!;
+        p.StandardOutput.ReadToEndAsync();
+        lock (_guis) _guis.Add(p);
+        return p;
+    }
+
+    private readonly List<int> _restarted = [];
+
+    private static string? CommandLineOf(int pid)
+    {
+        var psi = new ProcessStartInfo("pwsh") { RedirectStandardOutput = true, UseShellExecute = false };
+        foreach (var a in new[] { "-NoProfile", "-Command", $"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine" })
+            psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi)!;
+        var output = p.StandardOutput.ReadToEndAsync();
+        Assert.True(p.WaitForExit(TestTimeouts.Hang), "the command-line query did not finish");
+        return output.Result.Trim() is { Length: > 0 } s ? s : null;
+    }
+
+    /// <summary>
+    /// The install used to stop a fixed list of names (the GUI and the daemon), and the web host add-on, which
+    /// also runs from the install directory, held it open: the swap failed and rolled back. Any exe under the
+    /// directory, whatever its name, is now stopped.
+    /// </summary>
+    [SkippableFact]
+    public void AnyProgramRunningFromTheInstallDirectoryIsStopped_WhateverItIsCalled()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        var addon = StartStandIn(Path.Combine(app, "addons", "some-future-addon.exe"), "--serve-something");
+
+        var (code, output) = RunInstaller(home, source);
+
+        Assert.True(code == 0, output);
+        Assert.True(addon.WaitForExit(TestTimeouts.Hang), "the add-on still runs from the retired install");
+        Assert.Contains("some-future-addon.exe", output);
+        Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
+        Assert.False(Directory.Exists(app + ".old"));
+    }
+
+    /// <summary>
+    /// A web host running before the install runs after it, started with the command line it had, detached from
+    /// the install (Win32_Process.Create), from the new version. The stand-in has no exit event, so the log says
+    /// it was killed after the grace period.
+    /// </summary>
+    [SkippableFact]
+    public void ARunningWebHostIsStartedAgainWithTheSameCommandLine()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        // The new version carries the add-on too, as a package built with it does.
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), Path.Combine(source, "beagle-web.exe"));
+        const string Args = "--port 5299 --allow-host box.example.ts.net:8443 --instance work";
+        var web = StartStandIn(Path.Combine(app, "beagle-web.exe"), Args);
+
+        var (code, output) = RunInstaller(home, source, "-WebStopTimeoutSec", "1");
+
+        Assert.True(code == 0, output);
+        Assert.True(web.WaitForExit(TestTimeouts.Hang), "the old web host still runs");
+        Assert.Contains("Stopping the web host add-on", output);
+        var line = output.Split('\n').FirstOrDefault(l => l.Contains("Restarted the web host add-on (pid "));
+        Assert.True(line is not null, output);
+        var pid = int.Parse(line![(line.IndexOf("(pid ", StringComparison.Ordinal) + 5)..line.IndexOf(')')]);
+        lock (_restarted) _restarted.Add(pid);
+
+        using var restarted = Process.GetProcessById(pid);
+        Assert.False(restarted.HasExited);
+        Assert.Equal(Path.Combine(app, "beagle-web.exe"), restarted.MainModule!.FileName, ignoreCase: true);
+        var commandLine = CommandLineOf(pid);
+        Assert.True(commandLine is not null && commandLine.EndsWith("/k rem " + Args, StringComparison.Ordinal), commandLine);
     }
 
     /// <summary>

@@ -43,6 +43,26 @@ public sealed class WebHostLockTests : IDisposable
         Assert.False(File.Exists(info));
     }
 
+    /// <summary>
+    /// The app's update path starts a stopped host again from web.json's <c>args</c>
+    /// (WebHostResume), so they are the host's own arguments, in order, and the app reads them back.
+    /// </summary>
+    [Fact]
+    public void TheInfoFile_CarriesTheArgumentsTheHostWasStartedWith()
+    {
+        var info = Path.Combine(_dir, "web.json");
+        string[] args = ["--port", "5290", "--allow-host", "box.tail1.ts.net:8443", "--instance", "work"];
+        using var held = WebHostLock.TryAcquire(Path.Combine(_dir, "web.lock"));
+        // This process stands in for the host: web.json names a live pid.
+        held!.PublishInfo(info, 5290, args);
+
+        var control = new BeagleTerm.App.RemoteAccess.WebHostControl(info, Path.Combine(_dir, "web.sock"));
+        Assert.Equal(args, control.RunningArgs());
+
+        held.PublishInfo(info, 5290);
+        Assert.Empty(control.RunningArgs()!);
+    }
+
     [Fact]
     public void TheLockPath_IsPerInstance_InTheStateDirectory()
     {

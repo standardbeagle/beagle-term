@@ -3,9 +3,15 @@ using System.Runtime.InteropServices;
 namespace BeagleTerm.Web;
 
 /// <summary>
-/// <c>beagle-web [--port N] [--allow-host name[:port]]... [--wwwroot dir]</c>. Exit codes: 0 stopped,
-/// 1 could not start (bad argument, port taken), 2 another web host holds this instance's lock. The
+/// <c>beagle-web [--port N] [--allow-host name[:port]]... [--wwwroot dir] [--instance name]</c>. Exit codes:
+/// 0 stopped, 1 could not start (bad argument, port taken), 2 another web host holds this instance's lock. The
 /// app's <c>WebHostLauncher</c> and <c>beaglectl web</c> read these.
+/// <para>
+/// <c>--instance</c> is <c>BEAGLETERM_INSTANCE</c> said on the command line, so the command line alone says
+/// everything this host needs: an install that stops it starts it again from its recorded command line, and a
+/// log-in entry (<c>beaglectl web start --at-login</c>) has no environment to carry. The arguments are also
+/// published in web.json (<c>args</c>) for the app's own update path (<c>WebHostResume</c>).
+/// </para>
 /// </summary>
 internal static class Program
 {
@@ -29,6 +35,11 @@ internal static class Program
                 case "--allow-host" when value is not null: hosts.Add(value); i++; break;
                 case "--port" when int.TryParse(value, out var p) && p is > 0 and <= 65535: port = p; i++; break;
                 case "--wwwroot" when value is not null: wwwroot = value; i++; break;
+                case "--instance" when !string.IsNullOrWhiteSpace(value):
+                    // Before anything reads it: every path this host uses follows the instance.
+                    Environment.SetEnvironmentVariable(BeagleTerm.Utilities.BeagleTermPaths.InstanceVariable, value);
+                    i++;
+                    break;
                 default:
                     Console.Error.WriteLine($"beagle-web: unknown or incomplete argument {args[i]}");
                     return 1;
@@ -51,6 +62,8 @@ internal static class Program
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
         using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; cts.Cancel(); });
-        return WebHost.RunAsync(options, cts.Token).GetAwaiter().GetResult();
+        // Windows has no SIGTERM: a stop (beaglectl web stop, an install, an app update) sets this event instead.
+        using var exitEvent = BeagleTerm.App.RemoteAccess.WebHostExitEvent.Listen(() => cts.Cancel());
+        return WebHost.RunAsync(options, cts.Token, args).GetAwaiter().GetResult();
     }
 }

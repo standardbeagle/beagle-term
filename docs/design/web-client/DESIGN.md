@@ -159,6 +159,43 @@ Paths are relative to the repository root.
 - **Static containment fix:** `PackagedResourceServer.ResolveStaticFile` compared case-insensitively on every
   platform. It now compares ordinally on Linux and refuses NUL and backslash.
 
+### Lifetime: stop, install, update, log-in
+
+`beagle-web` runs out of the install directory and outlives every window, so it is part of every install.
+
+- **Stop.** On Unix, SIGTERM. Windows has no SIGTERM, and a console app started with no window has no
+  Ctrl+C to receive, so the host creates a named event keyed on its own pid, `Local\beagle-web.<pid>.Exit`
+  (`WebHostExitEvent`; `Session\<id>\…` from another session, e.g. a deploy over ssh). Setting it stops the
+  host exactly as SIGTERM does: web.lock released, web.json removed, device sockets closed. `beaglectl web
+  stop` sets it and kills only after 10s; a build from before the event is killed at once.
+- **The command line says everything.** `--instance <name>` is `BEAGLETERM_INSTANCE` on the command line;
+  `beaglectl web start` and Settings → Remote access pass it for a named instance. web.json also records
+  `args`. A host can therefore be started again from its command line alone.
+- **Install (`scripts/install-windows.ps1`, `tman push-win`).** Every process whose image is under the
+  install directory, or whose command line names a file there, is stopped (`windows-appdir-processes.ps1`),
+  not a list of names. The list used to be the GUI and the daemon: a running `beagle-web` held the directory
+  open, and the swap failed and rolled back. A web host's command line is recorded before it is stopped,
+  and the host is started again with it afterwards (`Win32_Process.Create`, hidden window, outside the
+  installer's ssh job), from the new version, or from the old one after a rollback or a refusal. The output
+  names what was stopped and what was restarted.
+- **In-app update (Velopack).** Before the update is applied, the host's `args` go to `web.resume.json`
+  beside web.json and it is stopped through its event (`WebHostResume`). The relaunched app starts it
+  again and deletes the record first, so a host that cannot start is reported once, not at every launch.
+- **Start at log-in (opt-in).** `beaglectl web start --at-login [--port N] [--allow-host …]` starts the
+  host and records the same arguments as a per-user log-in entry. `beaglectl web autostart status|off`
+  shows it or removes it. One entry per instance (`BeagleTermWeb` / `BeagleTermWeb-<instance>`). None of
+  them needs elevation:
+  - **Windows:** a value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. It runs
+    `BeagleTerm.exe --serve <args>` when the app is beside beaglectl. The app is a GUI-subsystem exe that
+    claims a hidden console before it starts the add-on, so nothing flashes on screen at log-in. The
+    uninstaller removes the entries (Velopack's before-uninstall hook, `WebAutostart.RemoveAll`).
+    `install-windows.ps1` and `windows-gui-close.ps1` treat a `--serve` process as part of the add-on,
+    never as a window to close.
+  - **Linux:** `~/.config/autostart/<name>.desktop` (XDG).
+  - **macOS:** `~/Library/LaunchAgents/com.beagleterm.<name>.plist`.
+
+  The desktop app gains no prerequisite: the entry exists only after someone asks for it.
+
 ### W5 (terminal view and input)
 
 - **The daemon decides what a device may type, not the gate.** A device's typing reaches the session server with

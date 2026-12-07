@@ -10,7 +10,11 @@ public static class Program
     {
         // Velopack's install / update / uninstall hooks. Runs first and exits the process for those
         // invocations; for a normal launch (or a dev build) it returns at once.
-        Velopack.VelopackApp.Build().Run();
+        // Before an uninstall, the web host's start-at-log-in entries go too: they name an exe that is
+        // about to be deleted (beaglectl web start --at-login; WebAutostart).
+        Velopack.VelopackApp.Build()
+            .OnBeforeUninstallFastCallback(_ => App.RemoteAccess.WebAutostart.RemoveAll())
+            .Run();
 
         // FIRST, before Photino, the WebView, or any message pump: take this process's console and
         // hide it. Creating a local PTY allocates one in-process, and in a shell-launched GUI that

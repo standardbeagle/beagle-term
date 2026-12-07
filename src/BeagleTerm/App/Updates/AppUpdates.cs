@@ -22,9 +22,20 @@ internal static class AppUpdates
         if (!feed.EndsWith('/')) feed += "/";
         var channel = Environment.GetEnvironmentVariable("BEAGLE_UPDATE_CHANNEL");
 
+        // The web host add-on runs out of the install directory too. The updater would end it and nothing would
+        // start it again; it is stopped through its own stop and started again by the relaunched app.
+        var webHost = RemoteAccess.WebHostControl.ForThisInstance();
+        var webResume = RemoteAccess.WebHostResume.PathFor(BeagleTerm.Utilities.PathSettings.Current);
+        void Log(string m) => DiagnosticLog.Log($"[AppUpdates] {m}");
+        RemoteAccess.WebHostResume.ResumeInBackground(webHost, webResume, Log);
+
         var service = new UpdateService(
             new VelopackUpdateEngine(feed, string.IsNullOrWhiteSpace(channel) ? null : channel),
-            () => AppControl.StopLocalDaemon("applying an update"),
+            () =>
+            {
+                RemoteAccess.WebHostResume.RecordAndStop(webHost, webResume, TimeSpan.FromSeconds(10), Log);
+                AppControl.StopLocalDaemon("applying an update");
+            },
             enabled: enabled);
         service.Start();
         return service;
