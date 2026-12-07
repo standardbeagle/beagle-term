@@ -212,5 +212,44 @@ test.describe('mobile terminal view', () => {
       await closeAllSessions();
     }
   });
+
+  test('the phone answers an agent’s menu in one tap from its inbox card, and keeps its settings in a drawer', async ({ page, browser, baseURL }, testInfo) => {
+    const token = randomUUID().slice(0, 8);
+    const launcher = writeLauncher(token);
+    await closeAllSessions();
+    await waitForSession(page, '/?auto-session');
+    await runCommand(page, isWindows ? `& '${launcher}'` : launcher);
+    await expect.poll(async () => (await desktopTerminal(page, token))?.text ?? '', { timeout: 30_000 })
+      .toContain('Do you want to proceed?');
+
+    const phone = await openPhone(browser, baseURL);
+    try {
+      const row = phone.locator('[data-testid="mobile-row"][data-row-key^="term:"]').filter({ hasText: /claude/i }).first();
+      await expect(row).toBeVisible({ timeout: 45_000 });
+      const yes = row.getByTestId('mobile-one-tap-answer').first();
+      await expect(yes, 'the card offered no one-tap answers from its prompt preview').toBeVisible({ timeout: 30_000 });
+      await expect(yes).toHaveText(/1\. Yes/);
+      expect((await yes.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      await phone.screenshot({ path: testInfo.outputPath('mobile-one-tap.png'), fullPage: true });
+      await yes.tap();
+      await expect.poll(async () => (await desktopTerminal(page, token))?.text ?? '', { timeout: 15_000 }).toContain('ANSWER:1');
+
+      // Settings are a drawer, not a page: the ☰ opens it over the list, the ✕ closes it.
+      await phone.getByTestId('mobile-menu').tap();
+      const drawer = phone.getByTestId('mobile-drawer');
+      await expect(drawer).toBeVisible();
+      await expect(drawer.getByTestId('mobile-quick-reply-list')).toContainText('continue');
+      await phone.screenshot({ path: testInfo.outputPath('mobile-drawer.png'), fullPage: true });
+      await drawer.getByTestId('mobile-drawer-close').tap();
+      await expect(drawer).toHaveCount(0);
+      await expect(phone.getByTestId('mobile-dock')).toBeVisible();
+    } catch (error) {
+      console.log(`[mobile one-tap] phone:\n${(await phone.locator('body').innerText().catch(() => '')).slice(-2000)}`);
+      throw error;
+    } finally {
+      await phone.context().close();
+      await closeAllSessions();
+    }
+  });
 });
 

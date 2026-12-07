@@ -13,9 +13,11 @@
 
   interface Props {
     store: MobileInboxStore;
+    /** Opens a project's own screen (its terminals, messages and summary, in a sheet). */
+    onproject?: (g: ProjectGroup) => void;
   }
 
-  let { store }: Props = $props();
+  let { store, onproject }: Props = $props();
   const groups = $derived(store.terminals);
   const multiHost = $derived(groups.length > 1);
   let starting = $state<string | null>(null);
@@ -44,7 +46,12 @@
       {#each host.projects as g (g.id)}
         <div class="project" data-testid="mobile-project" data-project={g.key ?? ''}>
           <h3>
-            <span class="pname">{g.name}</span>
+            {#if onproject && g.key}
+              <button type="button" class="pname open" onclick={() => onproject(g)} data-testid="mobile-project-open"
+                aria-label="Open project {g.name}">{g.name} <span aria-hidden="true">›</span></button>
+            {:else}
+              <span class="pname">{g.name}</span>
+            {/if}
             {#if g.waiting}<span class="waiting">{g.waiting} waiting</span>{/if}
             {#if g.key && g.cards.length && host.reachable}
               <button type="button" class="add" aria-label="New terminal in {g.name}" title="New terminal here"
@@ -113,6 +120,17 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .open {
+    min-height: 44px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-weight: 650;
+    text-align: left;
   }
 
   .waiting {

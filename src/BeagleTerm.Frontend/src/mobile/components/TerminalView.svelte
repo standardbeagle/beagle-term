@@ -16,6 +16,9 @@
   import { KEYS, type KeyName } from '../screen-model';
   import WatchScreen from './WatchScreen.svelte';
   import { fitVisualViewport } from '../visual-viewport';
+  import { quickReplies } from '../quick-replies.svelte';
+  import QuickReplies from './QuickReplies.svelte';
+  import MicButton from './MicButton.svelte';
 
   interface Props {
     transport: MobileTransport;
@@ -111,9 +114,14 @@
       {/each}
     </div>
 
+    {#if target.agent && !view.answers.length}
+      <QuickReplies replies={quickReplies.list} disabled={sending} onreply={(t) => void view.compose(t)} />
+    {/if}
+
     <form class="compose" onsubmit={(e) => { e.preventDefault(); void send(); }}>
       <textarea bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
         enterkeyhint="send" onkeydown={onKeydown} data-testid="terminal-compose" aria-label="Compose"></textarea>
+      <MicButton value={text} onvalue={(v) => (text = v)} disabled={sending} />
       <button type="submit" class="send" disabled={sending || !text.trim()} data-testid="terminal-send">Send</button>
     </form>
   {:else}

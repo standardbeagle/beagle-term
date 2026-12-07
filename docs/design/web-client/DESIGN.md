@@ -71,6 +71,20 @@ Paths are relative to the repository root.
 - **Terminal view:** a `screen:watch` / `screen:unwatch` relay over `process.watch` (counted per device). `WatchScreen.svelte` draws rows as DOM. Fit to width, pinch zoom and pan. Never resize, never attach.
 - **Key bar:** Esc, Tab, sticky Ctrl, arrows, Enter, ^C, PgUp/PgDn, plus quick answers read from a visible numbered menu.
 - **Compose box:** `msg:send` with typed + whenReady, i.e. `TypedMessageWhenReady` with confirmed submit. It shows queued, sent or not-submitted.
+- **Interaction model: a phone app, not a small desktop.**
+  - **Layout:** a sticky bottom bar holds the main actions (Inbox, Terminals, Settings). Settings live in a drawer that slides in from the left. It opens from ☰ or from a swipe that starts just inside Android's back-gesture band, and never inside it (`edge-drawer.ts`). Details open in bottom sheets that close when dragged down (`BottomSheet.svelte`).
+  - **Gestures:**
+    - A sideways swipe clears an inbox card, with Undo.
+    - Pull down to refresh.
+    - Lists scroll with native momentum.
+    - A project's sections (Terminals / Messages / Summary) are a scroll-snap track that you swipe between (`SwipeTabs.svelte`). The browser runs the gesture.
+  - **Targets:** every target is at least 44px, and no control depends on hover.
+  - **Acting from a card:**
+    - Questions, plans and surfaces are answered in one tap through `post:answer`, the same path the desktop uses.
+    - A waiting agent's menu or yes/no prompt is answered in one tap from its prompt preview (`quickAnswersFromLines`). The tap sends `screen:input`, the same keys the terminal view's quick answers send.
+    - An agent at its prompt gets the phone's quick replies through `msg:send`.
+  - **Quick replies and dictation:** quick replies ("continue", "yes", "stop" by default) are set in the drawer and kept on the device (`mobile-settings.ts`). Compose boxes have a mic button wherever the Web Speech API exists (`speech.ts`). Dictated words go into the box for the user to send; they are never sent on their own.
+  - **Project screen:** `ProjectScreen.svelte` takes the project view's summary as a snippet once that API exists. Until then its Summary tab says the summary is not available yet.
 - **Agent chats** (ACP / Copilot / `/claude`) come later (W7). They need a read-only `*.peek`, and `pendingPermission` in `*.list`.
 
 ## Push (W6)

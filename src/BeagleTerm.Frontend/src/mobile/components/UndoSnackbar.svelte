@@ -26,7 +26,8 @@
     position: fixed;
     left: calc(12px + env(safe-area-inset-left));
     right: calc(12px + env(safe-area-inset-right));
-    bottom: calc(16px + env(safe-area-inset-bottom));
+    /* Above the bottom bar (MobileApp .dock: 56px + padding). */
+    bottom: calc(80px + env(safe-area-inset-bottom));
     z-index: 30;
     display: flex;
     align-items: center;

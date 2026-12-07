@@ -181,6 +181,27 @@ export function quickAnswers(screen: ScreenState | null): QuickAnswer[] {
   return [];
 }
 
+/**
+ * The same answers, read from a terminal's prompt PREVIEW (the redacted bottom lines the inbox shows for a terminal
+ * that waits): what lets the inbox card answer in one tap without opening the screen. The cursor is taken to be on
+ * the last line, where a yes/no prompt waits.
+ */
+export function quickAnswersFromLines(lines: readonly string[] | undefined): QuickAnswer[] {
+  if (!lines?.length) return [];
+  return quickAnswers({
+    cols: Math.max(1, ...lines.map((l) => l.length)),
+    rows: lines.length,
+    lines: [...lines],
+    runs: lines.map(() => null),
+    cursor: { row: lines.length - 1, col: lines[lines.length - 1].length, visible: true },
+    alt: false,
+    state: 'needs-input',
+    exited: false,
+    exitCode: null,
+    seq: 0
+  });
+}
+
 // ---- the key bar -----------------------------------------------------------------------------------
 
 /** The key bar (DESIGN.md "Key bar"): what each key sends, as a terminal in normal cursor mode reads it. */
