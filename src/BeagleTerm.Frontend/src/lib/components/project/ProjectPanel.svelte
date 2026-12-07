@@ -1,0 +1,256 @@
+<script lang="ts">
+  /**
+   * The project detail panel, the project view's counterpart of the Fleet panel: one project across every
+   * host it lives on, in six sections — Timing, Agents, Resources, Tests & Builds, Features, Prompts. A modal
+   * dialog over the window; Esc or the backdrop closes it, focus starts on the close button.
+   *
+   * It asks each of the project's hosts for that project in detail (`project:summary {hostKey, key}`, which
+   * adds turns and commits) every few seconds while open, and shows the listing's answer until the first
+   * detail lands. It decides nothing: every figure is the daemons'.
+   */
+  import { onMount } from 'svelte';
+  import { projectSummaryStore, PROJECT_DETAIL_POLL_MS } from '$lib/stores/project-summary.svelte';
+  import type { ProjectView } from '$lib/types/project-summary';
+  import { hostLabelOf } from '$lib/utils/host-name';
+  import { agoText, countBadges, projectActivityState } from '$lib/utils/project-summary';
+  import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
+  import StateRing from '../StateRing.svelte';
+  import ProjectTimingSection from './ProjectTimingSection.svelte';
+  import ProjectAgentsSection from './ProjectAgentsSection.svelte';
+  import ProjectResourcesSection from './ProjectResourcesSection.svelte';
+  import ProjectChecksSection from './ProjectChecksSection.svelte';
+  import ProjectFeaturesSection from './ProjectFeaturesSection.svelte';
+  import ProjectPromptsSection from './ProjectPromptsSection.svelte';
+
+  interface Props {
+    /** The window's key of the project to show. */
+    projectKey: string;
+    onClose: () => void;
+    /** Brings a terminal forward; false when this window does not show it. */
+    onFocusTerminal?: (processId: string, hostKey: string) => boolean;
+    /** The detail cadence (tests shorten it). */
+    pollMs?: number;
+  }
+
+  let { projectKey, onClose, onFocusTerminal, pollMs = PROJECT_DETAIL_POLL_MS }: Props = $props();
+
+  let closeBtn: HTMLButtonElement | undefined = $state();
+  let now = $state(Date.now());
+  let detailed = $state<ProjectView | null>(null);
+  let detailAt = $state<number | null>(null);
+  let errors = $state<string[]>([]);
+  let loading = $state(false);
+  let destroyed = false;
+  /** Whether a detail ask has been made: the listing landing late asks once, never in a loop. */
+  let asked = false;
+
+  const listed = $derived(projectSummaryStore.byKey(projectKey));
+  const project = $derived(detailed ?? listed ?? null);
+  const ring = $derived(project ? projectActivityState(project) : 'disconnected');
+
+  async function loadDetail() {
+    const base = listed ?? detailed;
+    if (!base || loading) return;
+    asked = true;
+    loading = true;
+    const result = await projectSummaryStore.detail(base);
+    if (destroyed) return;
+    loading = false;
+    errors = result.errors;
+    if (result.view) {
+      detailed = result.view;
+      detailAt = Date.now();
+    }
+  }
+
+  onMount(() => {
+    const stopList = projectSummaryStore.start();
+    closeBtn?.focus();
+    void loadDetail();
+    const detailTimer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') void loadDetail();
+    }, pollMs);
+    const tick = setInterval(() => { now = Date.now(); }, 1_000);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, { capture: true });
+    return () => {
+      destroyed = true;
+      stopList();
+      clearInterval(detailTimer);
+      clearInterval(tick);
+      window.removeEventListener('keydown', onKey, { capture: true });
+    };
+  });
+
+  // The listing may land after the panel opened (opened from a deep link before the first poll).
+  $effect(() => {
+    if (listed && !asked) void loadDetail();
+  });
+
+  const hosts = $derived(project ? project.parts.map((p) => hostLabelOf(p.hostKey, p.hostLabel)).join(', ') : '');
+</script>
+
+<div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+  <div class="project-panel" role="dialog" aria-modal="true" aria-labelledby="project-panel-title" data-testid="project-panel">
+    <header class="panel-head">
+      <span class="ring-dot" aria-hidden="true"><StateRing state={ring} announce={false} /></span>
+      <h2 id="project-panel-title">{project?.name ?? 'Project'}</h2>
+      {#if project}
+        <span class="summary" data-testid="project-panel-summary">
+          {ACTIVITY_STATE_LABEL[ring]} · {countBadges(project.counts).map((b) => b.label).join(' · ')}{hosts ? ` · on ${hosts}` : ''}
+        </span>
+      {/if}
+      {#if detailAt !== null}<span class="as-of">updated {agoText(detailAt, now)}</span>{/if}
+      <button type="button" class="icon-btn" onclick={() => void loadDetail()} disabled={loading}
+        title="Ask the hosts again" aria-label="Refresh">⟳</button>
+      <button type="button" class="icon-btn" bind:this={closeBtn} onclick={onClose}
+        title="Close (Esc)" aria-label="Close project panel">✕</button>
+    </header>
+
+    {#if errors.length > 0}
+      <div class="notice" role="alert" data-testid="project-panel-errors">{errors.join(' · ')}</div>
+    {/if}
+
+    <div class="panel-body">
+      {#if !project}
+        <p class="empty" data-testid="project-panel-empty">
+          {projectSummaryStore.loaded ? 'This project has nothing running on any connected host now.' : 'Asking the hosts…'}
+        </p>
+      {:else}
+        <section aria-labelledby="pp-timing"><h3 id="pp-timing">Timing</h3>
+          <ProjectTimingSection {project} {now} /></section>
+        <section aria-labelledby="pp-agents"><h3 id="pp-agents">Agents</h3>
+          <ProjectAgentsSection {project} {now} {onFocusTerminal} /></section>
+        <section aria-labelledby="pp-resources"><h3 id="pp-resources">Resources</h3>
+          <ProjectResourcesSection {project} /></section>
+        <section aria-labelledby="pp-checks"><h3 id="pp-checks">Tests &amp; Builds</h3>
+          <ProjectChecksSection {project} {now} /></section>
+        <section aria-labelledby="pp-features"><h3 id="pp-features">Features</h3>
+          <ProjectFeaturesSection {project} {now} /></section>
+        <section class="wide" aria-labelledby="pp-prompts"><h3 id="pp-prompts">Prompts</h3>
+          <ProjectPromptsSection {project} {now} {onFocusTerminal} /></section>
+      {/if}
+    </div>
+  </div>
+</div>
+
+<style>
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 900;
+    background: var(--scrim-overlay);
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    padding: 24px;
+  }
+
+  .project-panel {
+    display: flex;
+    flex-direction: column;
+    width: min(1100px, 100%);
+    max-height: 100%;
+    background: var(--surface-base);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-family: var(--font-ui);
+    overflow: hidden;
+  }
+
+  .panel-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .ring-dot {
+    position: relative;
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+  }
+
+  h2 {
+    margin: 0;
+    font-size: var(--font-size);
+    font-weight: 700;
+  }
+
+  .summary {
+    font-size: var(--fs-meta);
+    color: var(--text-muted);
+    flex: 1;
+    min-width: 0;
+  }
+
+  .as-of {
+    font-size: var(--fs-meta);
+    color: var(--text-subtle);
+  }
+
+  .icon-btn {
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 14px;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+
+  .icon-btn:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text-primary);
+  }
+
+  .icon-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .notice {
+    padding: 6px 14px;
+    background: var(--intent-error-bg);
+    color: var(--tx-error);
+    font-size: var(--fs-meta);
+  }
+
+  .panel-body {
+    container-type: inline-size;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
+    gap: 14px 20px;
+    padding: 12px 14px 16px;
+    overflow: auto;
+  }
+
+  .wide {
+    grid-column: 1 / -1;
+  }
+
+  h3 {
+    margin: 0 0 6px;
+    font-size: var(--fs-label);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+  }
+
+  .empty {
+    margin: 0;
+    color: var(--text-subtle);
+    font-size: var(--fs-meta);
+  }
+</style>

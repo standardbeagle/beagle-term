@@ -168,6 +168,9 @@ internal sealed class ActivityPublisher : IDisposable
         }
     }
 
+    /// <summary>Each terminal's time by activity state (the project view's timing); fed once per tick, never throws into it.</summary>
+    internal Capabilities.ProjectView.ActivityLedger? Ledger { get; init; }
+
     public void Start() => _timer ??= new Timer(_ => Poll(DateTime.UtcNow), null, _interval, _interval);
 
     /// <summary>
@@ -230,6 +233,8 @@ internal sealed class ActivityPublisher : IDisposable
                 // Which agent CLI runs here (claude, codex, …), decided by the daemon's own rule.
                 var agent = process.DetectedAgent;
                 var outcome = TrackTurn(id, verdict, now);
+                // How the terminal's time goes, by state, for the project view (ActivityLedger).
+                Ledger?.Observe(id, verdict.State, agent, now);
                 // An outcome nobody has heard yet that the user is reading as it lands: settled before it is sent.
                 if (outcome is not null && !HeardOutcome(id, outcome) && ReadOnArrival?.Invoke(id, outcome) == true)
                 {
@@ -315,6 +320,7 @@ internal sealed class ActivityPublisher : IDisposable
                     if (_sent[id].Heard.Contains(c.Id)) _ = c.WriteLineAsync(gone, CancellationToken.None);
                 _sent.Remove(id);
             }
+            Ledger?.Retain(seen);
             foreach (var id in _emitted.Keys.Where(k => !seen.Contains(k)).ToList()) _emitted.Remove(id);
             foreach (var id in _statusEmitted.Keys.Where(k => !seen.Contains(k)).ToList()) _statusEmitted.Remove(id);
             lock (_turnsLock)

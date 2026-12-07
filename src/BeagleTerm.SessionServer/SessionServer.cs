@@ -96,6 +96,7 @@ public sealed class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
+        _projectSummaryHandler,
     ];
 
     /// <summary>
@@ -175,6 +176,8 @@ public sealed class SessionServer : IAsyncDisposable
     internal void UseDrainPlannerForTests(Shutdown.ShutdownPlanner planner) => _shutdown = planner;
     /// <summary><c>check.*</c>: the build/test/lint runs this host's terminals ran (docs/features/checks.md).</summary>
     private Checks.CheckRpcHandler _checkHandler = null!;
+    private Checks.CheckStore? _checkStore;
+    private Capabilities.ProjectView.ProjectSummaryRpcHandler _projectSummaryHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
     private readonly DesktopRpcHandler _desktopHandler;
@@ -757,6 +760,7 @@ public sealed class SessionServer : IAsyncDisposable
         _messageHandler.Bus = _events;
         _desktopHandler.Feed.Bus = _events;
         WireChecks();
+        WireProjectSummary();
         WireFleet();
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
         _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
@@ -780,7 +784,46 @@ public sealed class SessionServer : IAsyncDisposable
         // Config recognizers first (a trusted project's, then the user's), then the built-in table.
         var tracker = new Checks.CheckTracker(new Checks.CheckStore(file), RepoRootOf, _projectHandler.Config is { } config ? config.RecognizersFor : null);
         _processHandler.Checks = tracker;
+        _checkStore = tracker.Store;
         _checkHandler = new Checks.CheckRpcHandler(tracker, RepoRootOf) { Bus = _events };
+    }
+
+    /// <summary>
+    /// The project view's data (<c>project.summary</c>, <c>turn.report</c>; docs/features/project-view.md): this host's
+    /// projects aggregated from its own terminals, activity tick, check store, operations, notices and turn ledger.
+    /// Called from <see cref="WireEvents"/> after <see cref="WireChecks"/>, so both constructors wire it.
+    /// </summary>
+    private void WireProjectSummary()
+    {
+        var registry = _projectHandler.Registry;
+        var repos = _smHandler.Repos;
+        var checks = _checkStore;
+        var posts = _noticeHandler.Store;
+        _projectSummaryHandler = new Capabilities.ProjectView.ProjectSummaryRpcHandler
+        {
+            Live = () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly).Select(p =>
+            {
+                var m = p.Model;
+                return new Capabilities.ProjectView.LiveTerminal(m.Id, _processHandler.NameOf(m.Id) ?? m.Name, p.DetectedAgent,
+                    p.CurrentActivity(DateTime.UtcNow)?.State ?? ActivityClassifier.Unknown, m.StartedAt, m.Pid, p.LaunchCwd);
+            }),
+            ResolveProject = dir =>
+            {
+                var id = repos.Get(dir);
+                if (Projects.ProjectRegistry.KeyOf(id, dir) is not { } key) return null;
+                var entry = registry.Get(key);
+                // A folder counts only where the registry keeps it: a shell in the home directory is in no project.
+                if (id.State != BeagleTerm.Capabilities.RepoIdentityStates.Repo && entry is null) return null;
+                var name = entry?.Name ?? Projects.ProjectRegistry.NameOf(id, Projects.ProjectRegistry.NormalizeFolder(dir));
+                var kind = entry?.Kind ?? (id.State == BeagleTerm.Capabilities.RepoIdentityStates.Repo
+                    ? Projects.ProjectRegistry.KindGit : Projects.ProjectRegistry.KindFolder);
+                return (new Capabilities.ProjectView.ProjectRef(key, name, kind), id);
+            },
+            CheckRuns = () => checks?.List(history: true) ?? [],
+            Operations = () => _operations.List(),
+            UnreadNotices = key => posts.List(key, unreadOnly: true).Count,
+        };
+        _capabilities.Catalog.Register(_projectSummaryHandler);
     }
 
     /// <summary>
@@ -845,6 +888,7 @@ public sealed class SessionServer : IAsyncDisposable
         _activityPublisher ??= new ActivityPublisher(_processHandler)
         {
             Bus = _events,
+            Ledger = _projectSummaryHandler.Activity,
             ReadOnArrival = (pid, outcome) => _inboxFollow?.ReadsAsItAppears(pid, outcome) ?? false,
         };
         _activityPublisher.Start();

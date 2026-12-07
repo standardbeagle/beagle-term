@@ -95,6 +95,8 @@ internal static partial class DeviceGate
             "process:listActivity",
             "surface:list", "surface:listArchive", "surface:getArchived",
             "notice:list", "notice:get", "post:list", "post:get", "project:list",
+            // The project view's data (each host's project.summary), for the mobile project screen.
+            "project:summary",
         }.Concat(RemoteHostReads).Concat(TerminalViewReads).ToFrozenSet(StringComparer.Ordinal),
         [Respond] = new[]
         {

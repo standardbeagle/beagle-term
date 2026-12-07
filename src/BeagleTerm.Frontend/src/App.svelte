@@ -73,6 +73,8 @@
   import InterviewPopup from '$lib/components/surfaces/interview/InterviewPopup.svelte';
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
+  import ProjectPanel from '$lib/components/project/ProjectPanel.svelte';
+  import { projectPanel } from '$lib/stores/project-summary.svelte';
   import type { FleetAgent } from '$lib/types/fleet';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
   import ClipboardPrompt from '$lib/components/ClipboardPrompt.svelte';
@@ -220,6 +222,17 @@
     desktopStore.foregroundProcess(pane.desktopId, pane.processId);
     centerFocus.request(pane.desktopId);
     fleetPanel.close();
+    return true;
+  }
+
+  /** The project panel's terminal and prompt rows: the terminal, wherever this window shows it. */
+  function focusProjectTerminal(processId: string): boolean {
+    const pane = desktopStore.locateDaemonProcessPane(processId);
+    if (!pane) return false;
+    desktopStore.setActiveDesktop(pane.desktopId);
+    desktopStore.foregroundProcess(pane.desktopId, pane.processId);
+    centerFocus.request(pane.desktopId);
+    projectPanel.close();
     return true;
   }
 
@@ -1269,6 +1282,10 @@
   {/if}
   {#if fleetPanel.isOpen}
     <FleetPanel onClose={() => fleetPanel.close()} onFocusAgent={focusFleetAgent} />
+  {/if}
+  {#if projectPanel.key}
+    <ProjectPanel projectKey={projectPanel.key} onClose={() => projectPanel.close()}
+      onFocusTerminal={(processId) => focusProjectTerminal(processId)} />
   {/if}
   {#if reportDialog.open}
     <ReportProblem onClose={() => reportDialog.hide()} />
