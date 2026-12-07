@@ -82,6 +82,9 @@
   // Contributes the terminal's settings so they are listed before the first (lazy) terminal opens.
   import '$lib/stores/terminal-preferences.svelte';
   import '$lib/stores/object-preferences.svelte';
+  import '$lib/stores/assist-preferences.svelte';
+  import AssistTour from '$lib/components/assist/AssistTour.svelte';
+  import { registerAssistSearch } from '$lib/components/assist/assist-search';
   import { defaultOpenTarget } from '$lib/stores/browser-preferences.svelte';
   import { preferences } from '$lib/stores/preferences.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
@@ -634,6 +637,7 @@
   });
 
   onMount(() => {
+    registerAssistSearch();
     // A dialog that closes with nowhere to give focus back to hands it to the work (§3.6).
     setFocusTrapFallback(() => centerFocus.request(desktopStore.activeDesktopId));
     // The focus owner's window listeners: what had focus on each desktop, and keys typed while a
@@ -1268,6 +1272,8 @@
   <InterviewPopup />
   <!-- A command as a form (Ctrl+Shift+F, a block's Form action, the help popup, an agent's command surface). -->
   <CommandFormOverlay />
+  <!-- The first-run tour (Settings → Help & assist). -->
+  <AssistTour />
   {#if settingsDialog.isOpen}
     <SettingsOverlay onClose={() => settingsDialog.close()} />
   {/if}

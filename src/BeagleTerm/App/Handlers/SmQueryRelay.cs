@@ -41,6 +41,7 @@ internal sealed class SmQueryRelay : IMessageHandler
         register("sm:grid-edit-plan", p => RelayGridAsync(p, "sm:grid-edit-plan", "sm.grid.editPlan", "rowId", "property", "value"));
         register("sm:form-read", p => RelayGridAsync(p, "sm:form-read", "sm.form.read", "command", "line", "positional"));
         register("sm:form-build", p => RelayGridAsync(p, "sm:form-build", "sm.form.build", "command", "set", "values"));
+        register("sm:form-explain", p => RelayGridAsync(p, "sm:form-explain", "sm.form.explain", "line"));
         register("sm:list-active", HandleSmListActiveAsync);
     }
 

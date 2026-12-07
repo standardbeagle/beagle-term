@@ -828,6 +828,23 @@ internal sealed class SessionManagerInstance : IDisposable
         => WithRunspace(() => (_helpReader ??= new CommandHelpReader(_host.GetRunspace()))
             .Read(input, cursorPosition, cancellationToken), ReadWait, cancellationToken);
 
+    /// <summary>
+    /// What a command line does, stage by stage (<see cref="BeagleTerm.PowerShell.Assist.CommandExplainer"/>): parsed
+    /// and bound, never run. A read like help: under the gate with the runspace as the thread's default.
+    /// </summary>
+    public BeagleTerm.PowerShell.Assist.CommandExplanation ExplainLine(string line, CancellationToken cancellationToken)
+        => WithRunspace(() =>
+        {
+            var previous = System.Management.Automation.Runspaces.Runspace.DefaultRunspace;
+            System.Management.Automation.Runspaces.Runspace.DefaultRunspace = _host.GetRunspace();
+            try
+            {
+                return BeagleTerm.PowerShell.Assist.CommandExplainer.Explain(line,
+                    _helpReader ??= new CommandHelpReader(_host.GetRunspace()), cancellationToken);
+            }
+            finally { System.Management.Automation.Runspaces.Runspace.DefaultRunspace = previous; }
+        }, ReadWait, cancellationToken);
+
     // ---- parameter forms ------------------------------------------------------------------------
 
     private BeagleTerm.PowerShell.Forms.CommandFormReader? _formReader;

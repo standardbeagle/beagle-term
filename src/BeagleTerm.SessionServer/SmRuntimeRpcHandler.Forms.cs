@@ -25,7 +25,24 @@ internal sealed partial class SmRuntimeRpcHandler
     {
         Register("sm.form.read", RpcWork.Plumbing, HandleFormRead);
         Register("sm.form.build", RpcWork.Plumbing, HandleFormBuild);
+        Register("sm.form.explain", RpcWork.Plumbing, HandleFormExplain);
     }
+
+    /// <summary>
+    /// <c>sm.form.explain { sessionManagerId, line }</c> → <c>{ stages[], errors[] }</c>: each stage's command, what it
+    /// is, its synopsis, and every argument with the parameter it binds to and that parameter's help. Runs nothing.
+    /// </summary>
+    private Task HandleFormExplain(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            if (request.GetStringParam("line") is not { Length: > 0 and <= BeagleTerm.PowerShell.Assist.CommandExplainer.MaxLineChars } line)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "'line' must be a command line", ct);
+                return;
+            }
+            var explanation = sm.ExplainLine(line, ct);
+            await client.WriteResponseAsync(request.Id, new { stages = explanation.Stages, errors = explanation.Errors }, ct);
+        });
 
     private static string? CommandParam(JsonRpcRequest request) =>
         request.GetStringParam("command") is { Length: > 0 and <= 512 } c && !c.Contains('\n') ? c.Trim() : null;
