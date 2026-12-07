@@ -148,6 +148,16 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
 
+      # The one production frontend build CI runs. Every dotnet step here and in dotnet-tests.yml
+      # passes -p:SkipFrontend=true and the specs run against Vite's dev server, so nothing else
+      # ever ran `vite build` - and only `vite build` runs the bundle checks in vite.config.ts.
+      # A service worker that imported a shared chunk merged green and broke every publish
+      # (`tman push-win`) on main. Here, not only in Fast Checks: this job runs on every pull
+      # request on the runners publishing uses, and the Fast Checks frontend job depends on
+      # build3's runners alone (~35s).
+      - name: Production frontend build
+        run: pnpm --dir src/BeagleTerm.Frontend build
+
       - name: Install Playwright dependencies
         run: |
           pnpm --dir tests/playwright install --frozen-lockfile

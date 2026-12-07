@@ -51,6 +51,9 @@ jobs:
     # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
     # buildhost3 only: on the other Linux runner (a WSL distro on a workstation) svelte-check alone took
     # 15 minutes against ~1 here, and the job hit its ceiling: 13 of its 74 jobs ended cancelled.
+    # So this job has no runner at all while build3-1/build3-2 are offline: it queues, never fails,
+    # and a pull request merges without it (both were OOM-killed on 2026-12-06 and systemd did not
+    # restart them). Nothing that must block a merge may live only here.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
     # A hang ceiling: svelte-check + vitest take a few minutes, but a stalled runner cancelled the
     # old 10 while healthy.
@@ -77,6 +80,12 @@ jobs:
 
       - name: vitest
         run: pnpm --dir src/BeagleTerm.Frontend test
+
+      # `vite build` is the only thing that runs vite.config.ts's bundle checks (one self-contained
+      # service worker, among others). e2e.yml's smoke job runs it too, on the Windows runners, so a
+      # broken build still fails a pull request when build3's runners are down.
+      - name: Production build
+        run: pnpm --dir src/BeagleTerm.Frontend build
 
       - name: Perf budget overruns
         if: always()
