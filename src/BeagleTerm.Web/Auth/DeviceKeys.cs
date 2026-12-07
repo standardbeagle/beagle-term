@@ -104,7 +104,9 @@ internal sealed class DeviceKey
         {
             using var _ = key.CreateEcdsa();   // validates that the point is on the curve
         }
-        catch (CryptographicException)
+        // Windows CNG refuses a point that is not on the curve with PlatformNotSupportedException ("curve
+        // or its parameters are not valid"), not CryptographicException; both mean "not a key".
+        catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException)
         {
             return null;
         }

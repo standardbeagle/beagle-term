@@ -115,11 +115,12 @@ internal sealed partial class HostLoadSignals : IDisposable
         {
             windows ? Path.GetPathRoot(Environment.SystemDirectory) : "/",
             home,
-            windows ? env("LOCALAPPDATA") : env("XDG_CACHE_HOME") ?? (home is null ? null : Path.Combine(home, ".cache")),
+            windows ? env("LOCALAPPDATA") : env("XDG_CACHE_HOME") ?? (home is null ? null : home.TrimEnd('/') + "/.cache"),
             windows ? env("TEMP") : env("TMPDIR") ?? "/tmp",
         };
         if (env("BEAGLE_DISK_WATCH") is { Length: > 0 } extra)
-            list.AddRange(extra.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(8));
+            // The separator is the target's, not this process's (`windows` is a parameter so tests can ask either).
+            list.AddRange(extra.Split(windows ? ';' : ':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(8));
         return list.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!).Distinct(StringComparer.Ordinal).ToList();
     }
 
