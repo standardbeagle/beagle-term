@@ -8,7 +8,7 @@ namespace BeagleTerm.SessionServer.Shutdown;
 /// gives a fresh shell. When the replace is announced, the daemon that is going finds the Claude under the shell and the
 /// conversation it was in — its argv when that names one, else the newest conversation of the directory it runs in —
 /// and records <c>claude … --resume &lt;id&gt;</c> (<see cref="ClaudeResumeArgv"/>, the one resume rule). The daemon
-/// that comes next types that into the restarted shell once it is at its prompt (<see cref="TypeWhenReadyAsync"/>),
+/// that comes next types that into the restarted shell once it is at its prompt (<see cref="WaitUntilReadyAsync"/>),
 /// then the continuation follows as for any agent. No conversation found: the shell comes back as it is, and the log
 /// says why.
 /// </summary>
@@ -88,11 +88,11 @@ internal static class ShellAgentResume
     internal static readonly TimeSpan Quiet = TimeSpan.FromMilliseconds(600);
 
     /// <summary>
-    /// Types <paramref name="line"/> (and Enter) into the shell once it has drawn something and gone quiet — its prompt —
-    /// or after <see cref="ReadyWait"/> regardless: a terminal's input is queued until the shell reads it, so a slow rc
-    /// file delays the command, it does not lose it. False when the shell ended first.
+    /// Waits until the shell has drawn something and gone quiet — its prompt — or <see cref="ReadyWait"/> has passed
+    /// regardless: a terminal's input is queued until the shell reads it, so a slow rc file delays the command, it does
+    /// not lose it. False when the shell ended first. The line itself is typed through the daemon's one input writer.
     /// </summary>
-    internal static async Task<bool> TypeWhenReadyAsync(Func<string?> screen, Func<bool> alive, Action<string> write, string line,
+    internal static async Task<bool> WaitUntilReadyAsync(Func<string?> screen, Func<bool> alive,
         TimeProvider? time = null, CancellationToken ct = default)
     {
         time ??= TimeProvider.System;
@@ -108,8 +108,6 @@ internal static class ShellAgentResume
             else if (!string.IsNullOrWhiteSpace(tail) && now - since >= Quiet) break;
             await Task.Delay(TimeSpan.FromMilliseconds(150), time, ct).ConfigureAwait(false);
         }
-        if (!alive()) return false;
-        write(line + "\r");
-        return true;
+        return alive();
     }
 }

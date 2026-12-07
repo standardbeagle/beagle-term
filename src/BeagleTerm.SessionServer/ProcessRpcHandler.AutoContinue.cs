@@ -119,11 +119,18 @@ internal sealed partial class ProcessRpcHandler
         try
         {
             var line = Shutdown.ShellAgentResume.CommandLine(resume, managed.Model.Command);
-            var typed = await Shutdown.ShellAgentResume.TypeWhenReadyAsync(managed.Preview, () => managed.IsRunning,
-                text => managed.WriteInput(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text))), line).ConfigureAwait(false);
-            if (!typed)
+            var ready = await Shutdown.ShellAgentResume.WaitUntilReadyAsync(managed.Preview, () => managed.IsRunning).ConfigureAwait(false);
+            if (!ready)
             {
                 ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): the shell ended before its claude could be resumed");
+                return;
+            }
+            // Through the one writer: its guards (a screen, the user's unsent text) apply to this line too.
+            var outcome = await Input.WriteAsync(managed, InputPayload.Line(line, submit: true), InputPolicy.ShellResume,
+                caller: null, CancellationToken.None).ConfigureAwait(false);
+            if (!outcome.Written)
+            {
+                ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): its claude was not resumed: {outcome.Reason}");
                 return;
             }
             ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): resumed its claude in the shell");

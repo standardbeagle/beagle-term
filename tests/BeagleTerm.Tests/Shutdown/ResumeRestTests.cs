@@ -3,6 +3,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.Sessions;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Shutdown;
@@ -167,9 +168,9 @@ public sealed class ResumeRestTests : IDisposable
         Assert.Equal(3, op.Attempt);
         Assert.Equal("op-p-1", op.RestartedFrom);
 
-        var waiting = store.WaitAsync(viaOld!, TimeSpan.FromSeconds(10), CancellationToken.None);
+        var waiting = store.WaitAsync(viaOld!, TestTimeouts.Hang, CancellationToken.None);
         store.Complete("p-new", 0, "ok");
-        Assert.True(await waiting.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.True(await waiting.WaitAsync(TestTimeouts.Hang));
         Assert.Equal(OperationStore.States.Exited, store.Get("op-p-1")!.State);
     }
 
@@ -363,21 +364,24 @@ public sealed class ResumeRestTests : IDisposable
         Assert.Equal("no-conversation-found", none.ShellResumeWhy);
     }
 
-    /// <summary>The resume is typed once the shell has drawn its prompt and gone quiet, not into a shell still starting.</summary>
+    /// <summary>The resume waits for the shell to draw its prompt and go quiet, and is never typed into a shell that ended.</summary>
     [Fact]
-    public async Task TheResume_IsTypedOnceTheShellIsAtItsPrompt()
+    public async Task TheResume_WaitsForTheShellsPrompt()
     {
         var screens = new Queue<string?>([null, "", "user@host:~$ "]);
         string? last = null;
-        var written = new List<string>();
-        var typed = await ShellAgentResume.TypeWhenReadyAsync(
-            () => { if (screens.Count > 0) last = screens.Dequeue(); return last; },
-            () => true, written.Add, "claude --resume abc");
-        Assert.True(typed);
-        Assert.Equal(["claude --resume abc\r"], written);
+        var quietReads = 0;
+        var ready = await ShellAgentResume.WaitUntilReadyAsync(() =>
+        {
+            if (screens.Count > 0) last = screens.Dequeue();
+            else quietReads++;
+            return last;
+        }, () => true);
+        Assert.True(ready);
+        Assert.Empty(screens);
+        Assert.True(quietReads >= 1);
 
-        Assert.False(await ShellAgentResume.TypeWhenReadyAsync(() => "$ ", () => false, written.Add, "x"));
-        Assert.Single(written);
+        Assert.False(await ShellAgentResume.WaitUntilReadyAsync(() => "$ ", () => false));
     }
 
     /// <summary>The line is quoted in the shell's own way only when a word needs it.</summary>

@@ -634,6 +634,14 @@ internal sealed record InputPolicy(
         EnterRetries: TerminalInputWriter.DefaultEnterRetries);
 
     /// <summary>
+    /// The resume line BeagleTerm types into a shell restarted after a server replace, for the Claude that ran in it
+    /// (<see cref="Shutdown.ShellAgentResume"/>): a screen, any live state (a shell just drawn is not yet "idle"), no
+    /// holder check (the restart is the user's terminal coming back), never over the user's unsent text.
+    /// </summary>
+    public static readonly InputPolicy ShellResume = new(true, ActivityGate.Any, false, false, DraftRule.WaitThenSkip,
+        LogName: "input.shellResume");
+
+    /// <summary>
     /// Auto-continue (<see cref="AutoContinue"/>): the line BeagleTerm types into an agent resumed after its turn
     /// was cut by a daemon restart. A screen, idle only (never needs-input, where Enter answers a question — a
     /// trust prompt included), an agent CLI at its prompt with prompt rules, no holder check (the user armed it,
