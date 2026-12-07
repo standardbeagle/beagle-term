@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import { RpcError } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
-import { createMobileInbox, LIST_RETRY_MS } from './mobile-inbox.svelte';
+import { createMobileInbox, LIST_RETRY_MS, UNDO_MS } from './mobile-inbox.svelte';
 
 type Handler = (payload: Record<string, unknown>) => RpcOutcome<unknown> | Promise<RpcOutcome<unknown>>;
 
@@ -434,6 +434,254 @@ describe('mobile inbox, several hosts (W3-contract.md §3.3)', () => {
     expect(store.inbox.needs.some((r) => r.key === 'post:n-box' || r.key === 'term:p-box')).toBe(false);
     expect(store.inbox.unreachable).toEqual([]);
     expect(store.remoteHosts).toEqual([]);
+    store.stop();
+  });
+});
+
+describe('clearing the inbox from the phone', () => {
+  const answeredPost = (id: string, over: Record<string, unknown> = {}) =>
+    askPost({
+      id,
+      state: 'answered',
+      answerable: false,
+      updatedAt: new Date(NOW - 5_000).toISOString(),
+      answer: { actionId: 'approve', label: 'Approve', via: 'event', at: new Date(NOW - 5_000).toISOString() },
+      ...over
+    });
+  const finished = (processId: string, over: Record<string, unknown> = {}) => ({
+    processId,
+    sessionManagerId: 'sm-1',
+    state: 'idle',
+    agent: 'claude',
+    outcome: { at: NOW - 10_000, said: 'All tests pass.', kind: 'finished' },
+    ...over
+  });
+
+  it('dismisses a Done post with post:dismiss on its own host, and the row goes (and stays gone when the host confirms)', async () => {
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [answeredPost('n-done')] }),
+      'post:dismiss': (p) => ok({ dismissed: 1, ids: p.ids })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const row = store.inbox.done[0];
+    expect(row.key).toBe('post:n-done');
+
+    expect(await store.dismiss(row)).toBeNull();
+    expect(t.sent.find((s) => s.method === 'post:dismiss')?.payload).toEqual({ sessionManagerId: 'sm-1', ids: ['n-done'] });
+    expect(store.inbox.done).toEqual([]);
+    expect(store.rowStatus('post:n-done')).toBeUndefined();
+
+    // The daemon's own frame: an answered post that asked is kept closed, out of the queue — still not Done.
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post: answeredPost('n-done', { dismissedAt: new Date(NOW).toISOString(), updatedAt: new Date(NOW).toISOString() }) });
+    expect(store.inbox.done).toEqual([]);
+    store.stop();
+  });
+
+  it('a notice that only informed is deleted locally once dismissed (post:removed confirms it)', async () => {
+    const notice = { id: 'n-act', projectKey: 'repo:demo', projectName: 'demo', kind: 'action', title: 'Sign in', state: 'open',
+      createdAt: new Date(NOW - 1000).toISOString(), updatedAt: new Date(NOW - 1000).toISOString(), from: { processId: 'p-1' } };
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [notice] }),
+      'post:dismiss': () => ok({ dismissed: 1 })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    expect(store.inbox.needs.map((r) => r.key)).toEqual(['post:n-act']);
+    expect(await store.dismiss(store.inbox.needs[0])).toBeNull();
+    expect(store.inbox.needs).toEqual([]);
+    store.stop();
+  });
+
+  it('clears an agent’s ended turn with process:settle-outcome on its daemon — the desktop window’s own read', async () => {
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'process:settle-outcome': (p) => ok({ processId: p.processId })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    t.emit('process:activity', finished('p-done'));
+    const row = store.inbox.done[0];
+    expect(row).toMatchObject({ kind: 'outcome', key: 'term:p-done' });
+
+    expect(await store.dismiss(row)).toBeNull();
+    expect(t.sent.find((s) => s.method === 'process:settle-outcome')?.payload).toEqual({ processId: 'p-done', sessionManagerId: 'sm-1' });
+    expect(store.inbox.done).toEqual([]);
+    store.stop();
+  });
+
+  it('Clear all sends one post:dismiss per host and one settle per ended turn, and clears every row the hosts took', async () => {
+    const route = 'host:me@box:22';
+    const t = fakeTransport({
+      'hosts:list': () => ok({ hosts: [{ sessionManagerId: route, connectionKey: 'me@box:22', state: 'online' }] }),
+      'post:list': (p) =>
+        p.sessionManagerId === route
+          ? ok({ sessionManagerId: 'remote-sm', posts: [answeredPost('r-1')] })
+          : ok({ sessionManagerId: 'sm-1', posts: [answeredPost('l-1'), answeredPost('l-2')] }),
+      'post:dismiss': () => ok({ dismissed: 1 }),
+      'process:settle-outcome': () => ok({})
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+    t.emit('process:activity', finished('p-done'));
+    const keys = store.inbox.done.map((r) => r.key).sort();
+    expect(keys).toEqual(['post:l-1', 'post:l-2', 'post:r-1', 'term:p-done']);
+
+    expect(await store.clearAll(store.inbox.done)).toBeNull();
+    const dismisses = t.sent.filter((s) => s.method === 'post:dismiss').map((s) => s.payload);
+    expect(dismisses).toHaveLength(2);
+    expect(dismisses).toContainEqual({ sessionManagerId: 'sm-1', ids: ['l-1', 'l-2'] });
+    expect(dismisses).toContainEqual({ sessionManagerId: route, ids: ['r-1'] });
+    expect(t.sent.filter((s) => s.method === 'process:settle-outcome').map((s) => s.payload)).toEqual([{ processId: 'p-done', sessionManagerId: 'sm-1' }]);
+    expect(store.inbox.done).toEqual([]);
+    store.stop();
+  });
+
+  it('a refused clear keeps its row, with the refusal on it; never hidden locally', async () => {
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [answeredPost('n-done')] }),
+      'post:dismiss': () => ({ ok: false, error: new RpcError('backend', 'post:dismiss', 'c', 'Not allowed from this device') })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    expect(await store.dismiss(store.inbox.done[0])).toBe('Not allowed from this device');
+    expect(store.inbox.done.map((r) => r.key)).toEqual(['post:n-done']);
+    expect(store.rowStatus('post:n-done')).toEqual({ busy: false, error: 'Not allowed from this device' });
+    store.stop();
+  });
+
+  it('never clears a live terminal row or a consent card', async () => {
+    const t = fakeTransport({ 'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }) });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    t.emit('process:activity', { processId: 'p-wait', sessionManagerId: 'sm-1', state: 'needs-input' });
+    expect(await store.clearAll(store.inbox.needs)).toBeNull();
+    expect(t.sent.some((s) => s.method === 'post:dismiss' || s.method === 'process:settle-outcome')).toBe(false);
+    expect(store.inbox.needs.map((r) => r.key)).toEqual(['term:p-wait']);
+    store.stop();
+  });
+});
+
+describe('swipe to clear, with Undo', () => {
+  it('hides a swiped waiting question at once, sends nothing while Undo is offered, and Undo brings it back', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }),
+      'post:dismiss': (p) => ok({ dismissed: 1, ids: p.ids })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const row = store.inbox.needs[0];
+
+    store.swipeClear(row);
+    expect(store.inbox.needs).toEqual([]);
+    expect(store.pending).toEqual([{ key: 'post:n-ask', text: 'Question dismissed' }]);
+    await vi.advanceTimersByTimeAsync(UNDO_MS - 100);
+    expect(t.sent.some((s) => s.method === 'post:dismiss')).toBe(false);
+
+    store.undoClear('post:n-ask');
+    expect(store.inbox.needs.map((r) => r.key)).toEqual(['post:n-ask']);
+    expect(store.pending).toEqual([]);
+    await vi.advanceTimersByTimeAsync(UNDO_MS);
+    expect(t.sent.some((s) => s.method === 'post:dismiss')).toBe(false);
+    store.stop();
+  });
+
+  it('clears the swiped row on its host once the Undo window passes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }),
+      'post:dismiss': (p) => ok({ dismissed: 1, ids: p.ids })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await vi.advanceTimersByTimeAsync(0);
+    store.swipeClear(store.inbox.needs[0]);
+    await vi.advanceTimersByTimeAsync(UNDO_MS + 10);
+    expect(t.sent.find((s) => s.method === 'post:dismiss')?.payload).toEqual({ sessionManagerId: 'sm-1', ids: ['n-ask'] });
+    expect(store.pending).toEqual([]);
+    expect(store.inbox.needs).toEqual([]);
+    store.stop();
+  });
+
+  it('a page that closes inside the window clears what was swiped, as the user asked', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }),
+      'post:dismiss': (p) => ok({ dismissed: 1, ids: p.ids })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await vi.advanceTimersByTimeAsync(0);
+    store.swipeClear(store.inbox.needs[0]);
+    store.stop();
+    expect(t.sent.some((s) => s.method === 'post:dismiss')).toBe(true);
+  });
+});
+
+describe('every terminal, grouped by project', () => {
+  const listing = (rows: unknown[]) => ok({ sessionManagerId: 'sm-1', processes: rows });
+
+  it('lists idle shells and terminals the classifier has no word for, under the project the daemon names', async () => {
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'process:listActivity': () =>
+        listing([
+          { processId: 'p-shell', sessionManagerId: 'sm-1', state: 'idle', project: { key: 'repo:/w/demo', name: 'demo' } },
+          { processId: 'p-new', sessionManagerId: 'sm-1', state: 'unknown', project: { key: 'repo:/w/demo', name: 'demo' } },
+          { processId: 'p-agent', sessionManagerId: 'sm-1', state: 'working', agent: 'claude' }
+        ]),
+      'project:list': () => ok({ projects: [{ key: 'repo:/w/demo', name: 'demo', lastActive: new Date(NOW).toISOString() },
+        { key: 'repo:/w/web', name: 'web', lastActive: new Date(NOW - 1000).toISOString() }] })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+
+    const [host] = store.terminals;
+    const byName = Object.fromEntries(host.projects.map((g) => [g.name, g.cards.map((c) => c.processId)]));
+    expect(byName.demo.sort()).toEqual(['p-new', 'p-shell']);
+    expect(byName['Other terminals']).toEqual(['p-agent']);
+    // A project the host knows with nothing running is offered for a new terminal.
+    expect(byName.web).toEqual([]);
+    store.stop();
+  });
+
+  it('"New terminal here" asks the daemon with the project key only, and opens what it started', async () => {
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'process:spawnInProject': () => ok({ processId: 'p-started', sessionManagerId: 'sm-1', name: 'bash' })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+
+    expect(await store.newTerminal({ key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null })).toBeNull();
+    expect(t.sent.find((s) => s.method === 'process:spawnInProject')?.payload).toEqual({ project: 'repo:/w/web' });
+    expect(store.opened?.processId).toBe('p-started');
+    expect(store.opened?.project).toEqual({ key: 'repo:/w/web', name: 'web' });
+    store.stop();
+  });
+
+  it('says why when the web host refuses it (no Full terminal scope)', async () => {
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'process:spawnInProject': () => ({ ok: false, error: new RpcError('backend', 'process:spawnInProject', 'c', 'Turn on Full terminal for this phone') })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    expect(await store.newTerminal({ key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null })).toMatch(/Full terminal/);
+    expect(store.opened).toBeNull();
     store.stop();
   });
 });

@@ -55,6 +55,15 @@ public class IdleShutdownTests
 
         try
         {
+            // A finished connect() is not a registered client: the kernel completes it from the listen backlog,
+            // before the daemon's accept loop has taken the socket and counted it. Arming first raced that: when the
+            // accept ran later than the first idle check (1s here; a loaded Windows CI runner, once), the daemon had
+            // never seen a client and fired correctly, for a client it did not have yet. A reply proves it has one.
+            await using (var writer = new StreamWriter(client, leaveOpen: true) { AutoFlush = true })
+                await writer.WriteLineAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"health\"}");
+            using (var reader = new StreamReader(client, leaveOpen: true))
+                Assert.NotNull(await reader.ReadLineAsync().WaitAsync(TestTimeouts.Hang));
+
             var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             server.EnableIdleShutdown(TimeSpan.FromSeconds(1), () => fired.TrySetResult());
 

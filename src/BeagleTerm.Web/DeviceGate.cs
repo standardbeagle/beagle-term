@@ -69,6 +69,13 @@ internal static partial class DeviceGate
     /// <summary>Full terminal (the <see cref="Terminal"/> scope): keys into plain shells too.</summary>
     private static readonly string[] AnyTerminalInput = ["screen:inputAny"];
 
+    /// <summary>
+    /// Full terminal: "New terminal here" — the user's shell started in a project's checkout (the daemon picks the
+    /// folder and the shell from a project key). A new shell is as much power as typing into any shell, so it is the
+    /// Full terminal scope's and no other's (W3-contract.md §3.6).
+    /// </summary>
+    private static readonly string[] NewTerminal = ["process:spawnInProject"];
+
     /// <summary>Pushed: a watched terminal's screen — to the socket that holds the watch only (DeviceSocketHub).</summary>
     private static readonly string[] TerminalViewPushes = ["screen:event"];
 
@@ -94,9 +101,12 @@ internal static partial class DeviceGate
             "surface:action", "surface:dismiss",
             "notice:answer", "notice:action", "notice:dismiss", "notice:read",
             "post:answer", "post:action", "post:dismiss", "post:read",
+            // Reading an agent's ended turn (the inbox's "Finished its turn" row): the same clear the desktop window
+            // makes, so a row cleared on the phone is gone there too and after a reload. It changes no terminal.
+            "process:settle-outcome",
         }.Concat(AgentInput).ToFrozenSet(StringComparer.Ordinal),
         [Approve] = FrozenSet<string>.Empty,
-        [Terminal] = AnyTerminalInput.ToFrozenSet(StringComparer.Ordinal),
+        [Terminal] = AnyTerminalInput.Concat(NewTerminal).ToFrozenSet(StringComparer.Ordinal),
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>The web host router's gate: every type any scope lists, and nothing else.</summary>

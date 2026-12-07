@@ -1,0 +1,86 @@
+import { describe, it, expect } from 'vitest';
+import type { TerminalActivity } from './inbox-model';
+import { buildTerminalGroups, cardState, IDLE_PROJECT_WINDOW_MS, parseProjects, toCard, type HostProject } from './terminals-model';
+import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
+
+const NOW = Date.parse('2026-12-07T12:00:00Z');
+
+function act(over: Partial<TerminalActivity> = {}): TerminalActivity {
+  return {
+    processId: 'p-1',
+    sessionManagerId: 'sm-1',
+    hostKey: 'local',
+    via: null,
+    state: 'idle',
+    background: false,
+    evidence: null,
+    title: null,
+    agent: null,
+    lastOutputAt: null,
+    outcome: null,
+    since: NOW - 30_000,
+    project: null,
+    ...over
+  };
+}
+
+const proj = (over: Partial<HostProject> = {}): HostProject => ({
+  key: 'repo:/w/demo', name: 'demo', hostKey: 'local', via: null, lastActive: NOW - 1000, pinned: false, ...over
+});
+const demo = { key: 'repo:/w/demo', name: 'demo' };
+
+describe('terminal cards speak the shared activity vocabulary', () => {
+  it('maps the daemon’s states onto needs-input / stalled / working / ready / disconnected', () => {
+    expect(cardState(act({ state: 'needs-input' }), NOW)).toBe('needs-input');
+    expect(cardState(act({ state: 'idle', outcome: { at: NOW, said: 'Commit it?', kind: 'asked' } }), NOW)).toBe('needs-input');
+    expect(cardState(act({ state: 'working', lastOutputAt: NOW - 1000 }), NOW)).toBe('working');
+    expect(cardState(act({ state: 'working', lastOutputAt: NOW - 60_000 }), NOW)).toBe('stalled');
+    expect(cardState(act({ state: 'working', background: true, lastOutputAt: NOW - 60_000 }), NOW)).toBe('working');
+    expect(cardState(act({ state: 'idle' }), NOW)).toBe('ready');
+    expect(cardState(act({ state: 'unknown' as TerminalActivity['state'] }), NOW)).toBe('ready');
+    expect(cardState(act({ state: 'needs-input' }), NOW, false)).toBe('disconnected');
+  });
+
+  it('labels with the shared words; an idle agent waits for its prompt, an idle shell is idle', () => {
+    expect(toCard(act({ state: 'needs-input' }), NOW).label).toBe(ACTIVITY_STATE_LABEL['needs-input']);
+    expect(toCard(act({ agent: 'claude' }), NOW).label).toBe('Waiting for its next prompt');
+    expect(toCard(act(), NOW).label).toBe('Idle');
+    expect(toCard(act({ agent: 'claude', outcome: { at: NOW - 5000, said: 'Done.', kind: 'finished' } }), NOW)).toMatchObject({
+      label: 'Finished its turn', line: 'Done.', since: NOW - 5000
+    });
+  });
+});
+
+describe('every terminal, grouped by host and project', () => {
+  it('lists every terminal — idle shells included — waiting ones first, and projects with nothing running', () => {
+    const groups = buildTerminalGroups({
+      now: NOW,
+      activity: [
+        act({ processId: 'p-shell', project: demo }),
+        act({ processId: 'p-ask', state: 'needs-input', agent: 'claude', project: demo }),
+        act({ processId: 'p-loose', state: 'working', lastOutputAt: NOW }),
+        act({ processId: 'p-remote', hostKey: 'build3', via: 'sm-r', state: 'idle' })
+      ],
+      projects: [proj(), proj({ key: 'repo:/w/web', name: 'web' }), proj({ key: 'repo:/w/old', name: 'old', lastActive: NOW - IDLE_PROJECT_WINDOW_MS - 1 }),
+        proj({ key: 'repo:/w/pin', name: 'pinned', lastActive: 0, pinned: true })]
+    });
+    expect(groups.map((h) => h.hostKey)).toEqual(['local', 'build3']);
+    const local = groups[0].projects;
+    expect(local.map((g) => g.name)).toEqual(['demo', 'Other terminals', 'pinned', 'web']);
+    expect(local[0].cards.map((c) => c.processId)).toEqual(['p-ask', 'p-shell']);
+    expect(local[0].waiting).toBe(1);
+    expect(local[2].cards).toEqual([]);
+    expect(groups[1].projects[0].cards[0].processId).toBe('p-remote');
+  });
+
+  it('a host the page cannot reach shows its terminals as disconnected', () => {
+    const [h] = buildTerminalGroups({ now: NOW, activity: [act({ hostKey: 'build3', via: 'sm-r' })], projects: [], unreachable: new Set(['build3']) });
+    expect(h.reachable).toBe(false);
+    expect(h.projects[0].cards[0].state).toBe('disconnected');
+  });
+
+  it('reads project:list, skipping rows without a key', () => {
+    const list = parseProjects({ projects: [{ key: 'repo:/a', name: 'a', lastActive: new Date(NOW).toISOString(), pinned: true }, { name: 'x' }] }, 'local', null);
+    expect(list).toEqual([{ key: 'repo:/a', name: 'a', hostKey: 'local', via: null, lastActive: NOW, pinned: true }]);
+  });
+});

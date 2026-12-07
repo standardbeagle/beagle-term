@@ -1,6 +1,6 @@
 <script lang="ts">
   /** One section of the phone's inbox: a heading with its count, then its rows (or a line saying it is empty). */
-  import type { InboxRow, InboxSection } from '../inbox-model';
+  import { dismissible, type InboxRow, type InboxSection } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import InboxItem from './InboxItem.svelte';
 
@@ -12,16 +12,39 @@
     empty?: string;
     /** The row a tapped notification points at, if it is in this section. */
     focusKey?: string | null;
+    /** Offers "Clear all" for the section's clearable rows (Done). */
+    clearable?: boolean;
   }
 
-  let { store, id, title, rows, empty, focusKey = null }: Props = $props();
+  let { store, id, title, rows, empty, focusKey = null, clearable = false }: Props = $props();
+
+  /** What "Clear all" clears: this section's rows that can be cleared on their host. */
+  const clearRows = $derived(clearable ? rows.filter(dismissible) : []);
+  let clearing = $state(false);
+  let clearError = $state<string | null>(null);
+
+  async function clearAll(): Promise<void> {
+    if (clearing) return;
+    clearing = true;
+    clearError = null;
+    try {
+      clearError = await store.clearAll(clearRows);
+    } finally {
+      clearing = false;
+    }
+  }
 </script>
 
 <section class="section" data-testid="mobile-section-{id}" data-section={id} aria-labelledby="mobile-h-{id}">
   <h2 id="mobile-h-{id}">
     {title}
     {#if rows.length}<span class="count" data-section={id}>{rows.length}</span>{/if}
+    {#if clearRows.length}
+      <button type="button" class="clear" disabled={clearing} onclick={() => void clearAll()}
+        data-testid="mobile-clear-all" data-section={id}>Clear all</button>
+    {/if}
   </h2>
+  {#if clearError}<p class="error" role="alert">{clearError}</p>{/if}
   {#if rows.length}
     <ul class="rows">
       {#each rows as row (row.key)}
@@ -49,6 +72,32 @@
     letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--text-muted);
+    padding: 0 4px;
+  }
+
+  .clear {
+    margin-left: auto;
+    min-height: 44px;
+    padding: 0 12px;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+    touch-action: manipulation;
+  }
+
+  .clear:disabled {
+    opacity: 0.5;
+  }
+
+  .error {
+    font-size: 14px;
+    color: var(--intent-error);
     padding: 0 4px;
   }
 

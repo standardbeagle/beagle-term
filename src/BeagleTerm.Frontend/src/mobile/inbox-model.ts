@@ -57,6 +57,10 @@ export interface TerminalActivity {
   outcome: { at: number; said: string | null; kind: 'finished' | 'asked' } | null;
   /** When this state began, as this page saw it (epoch ms). */
   since: number;
+  /** The project it was started in, as its host's daemon names it (`process:listActivity`); null when none or not said. */
+  project: { key: string; name: string } | null;
+  /** The program the daemon says runs in it (`node`, `bash`), when said: what a card is called when nothing else names it. */
+  program?: string | null;
 }
 
 export interface InboxHost {
@@ -156,9 +160,14 @@ export function postNeedsYou(p: Post): boolean {
   return p.kind === 'action' && p.readAt === null;
 }
 
-/** A post the user has dealt with: a question answered, or a call to act that was pressed or resolved. */
+/**
+ * A post the user has dealt with: a question answered, or a call to act that was pressed or resolved — and not yet
+ * cleared. A dismissed post has left the queue (`post:dismiss`, from this phone or the desktop window), answered or
+ * not: it is the archive's, not Done's. (Only the user's dismiss closes an answered post; its poster closing the
+ * surface withdraws only what is still open.)
+ */
 export function postIsDone(p: Post): boolean {
-  if (p.dismissedAt !== null && p.state !== 'answered') return false;
+  if (p.dismissedAt !== null) return false;
   if (p.state === 'answered' || p.answer) return true;
   return p.kind === 'action' && (p.pressed !== null || p.resolved !== null);
 }
@@ -225,6 +234,23 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
   };
 }
 
+/**
+ * Whether a row can be cleared from the phone, and how it is cleared on the host (so it is gone from every window
+ * and after a reload, never hidden here only): a post is dismissed (`post:dismiss`), an agent's ended turn is read
+ * (`process:settle-outcome`). A terminal's live state and a consent card are not the user's to clear.
+ */
+export function dismissible(row: InboxRow): boolean {
+  return row.kind === 'post' || row.kind === 'outcome';
+}
+
+/**
+ * Whether clearing a row tells an agent something: a question still waiting on an answer hears "dismissed". A swipe
+ * on one is held for a few seconds with Undo (`store.swipeClear`) — a stray swipe while scrolling must be reversible.
+ */
+export function clearAnswersAgent(row: InboxRow): boolean {
+  return row.kind === 'post' && row.section === 'needs' && asks(row.post);
+}
+
 const KNOWN = new Set<DaemonState>(['needs-input', 'working', 'idle']);
 
 /**
@@ -256,8 +282,18 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     agent: str(p.agent),
     lastOutputAt: last ? time(last) || null : null,
     outcome,
-    since: prev && prev.state === state ? prev.since : now
+    since: prev && prev.state === state ? prev.since : now,
+    // Only the listing says it; a push keeps what the listing said.
+    project: projectOf(p.project) ?? prev?.project ?? null,
+    program: typeof p.name === 'string' && p.name ? p.name : (prev?.program ?? null)
   };
+}
+
+function projectOf(v: unknown): { key: string; name: string } | null {
+  if (!v || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  if (typeof r.key !== 'string' || !r.key) return null;
+  return { key: r.key, name: typeof r.name === 'string' && r.name ? r.name : r.key };
 }
 
 /** What a terminal row is called: what it said it is about, else the agent, else "Terminal". */

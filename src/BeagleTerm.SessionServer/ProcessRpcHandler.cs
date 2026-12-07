@@ -97,6 +97,16 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>Settles a process's unread ended turn (<see cref="ActivityPublisher.Settle"/>), once wired.</summary>
     internal Func<string, bool>? SettleOutcome { get; set; }
 
+    /// <summary>A process's unread ended turn (<see cref="ActivityPublisher.OutcomeOf"/>), once wired: listed with its row.</summary>
+    internal Func<string, ActivityPublisher.TurnOutcome?>? OutcomeOf { get; set; }
+
+    /// <summary>
+    /// The project a directory is in on this host (<c>PostRpcHandler.ProjectFor</c>: its repository, else its folder),
+    /// or null when it is in none; once wired. A listed row carries the project its terminal was started in, so a
+    /// client can group terminals by project without reading a path.
+    /// </summary>
+    internal Func<string?, (string Key, string Name)?>? ProjectOfCwd { get; set; }
+
     private void NudgeActivity() => ActivityNudge?.Invoke();
 
     /// <summary>
@@ -308,6 +318,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         RegisterTagMethods();
         RegisterReadonlyMethods();
         RegisterLookMethods();
+        RegisterProjectTerminalMethods();
         _panes.Changed = (processId, pane, opened) => Bus?.Emit(
             opened ? Events.EventTypes.PaneOpened : Events.EventTypes.PaneClosed,
             new Events.EventSubject(ProcessId: processId, PaneId: PaneRegistry.PaneId(pane.Number),
@@ -738,20 +749,25 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var onlyWaiting = request.GetParam("needsInput") is { ValueKind: JsonValueKind.True };
         var now = DateTime.UtcNow;
         var rows = new List<object>();
+        // One project read per start directory per listing: many terminals share a checkout.
+        var projects = new Dictionary<string, (string Key, string Name)?>(StringComparer.Ordinal);
         foreach (var managed in LiveProcesses())
         {
             var verdict = managed.CurrentActivity(now);
             if (onlyWaiting && verdict?.State != ActivityClassifier.NeedsInput) continue;
-            rows.Add(ActivityRow(managed, verdict));
+            rows.Add(ActivityRow(managed, verdict, projects));
         }
         await client.WriteResponseAsync(request.Id,
             new { processes = rows, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
     }
 
     /// <summary>One process's activity row: the shape of process.listActivity and process.waitActivity.</summary>
-    private object ActivityRow(ManagedProcess managed, ActivityClassifier.Verdict? verdict)
+    private object ActivityRow(ManagedProcess managed, ActivityClassifier.Verdict? verdict,
+        Dictionary<string, (string Key, string Name)?>? projects = null)
     {
         var m = managed.Model;
+        var outcome = OutcomeOf?.Invoke(m.Id);
+        var project = projects is null ? null : ProjectOfRow(managed, projects);
         return new
         {
             processId = m.Id,
@@ -774,7 +790,35 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             badges = ProcessBadges.Wire(managed.Badges),
             // The program's own status records (OSC 7501; ProgramStatus.cs), root first; null when none.
             programStatus = ProgramStatusActivity.Wire(managed.ProgramStatus),
+            // What process.activity also says, so a client that just connected lists every terminal as the push
+            // would describe it: the agent CLI it runs, its title, and its unread ended turn. Without them a client
+            // knew only working and waiting terminals until each next changed (an idle agent looked like a shell).
+            agent = managed.DetectedAgent,
+            title = managed.CurrentSurface().Title,
+            outcome = outcome is null ? null : new
+            {
+                at = new DateTimeOffset(DateTime.SpecifyKind(outcome.At, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
+                said = outcome.Said,
+                kind = outcome.Kind,
+            },
+            // The project it was started in (listing only): a key and a display name, never a path.
+            project = project is { } p ? new { key = p.Key, name = p.Name } : null,
         };
+    }
+
+    private (string Key, string Name)? ProjectOfRow(ManagedProcess managed, Dictionary<string, (string Key, string Name)?> cache)
+    {
+        if (ProjectOfCwd is null || managed.LaunchCwd is not { Length: > 0 } cwd) return null;
+        if (cache.TryGetValue(cwd, out var known)) return known;
+        (string Key, string Name)? project;
+        try { project = ProjectOfCwd(cwd); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"process.listActivity: project read failed ({ex.GetType().Name})");
+            project = null;
+        }
+        cache[cwd] = project;
+        return project;
     }
 
     /// <summary>The longest a single process.waitActivity waits; a caller wanting longer asks again.</summary>

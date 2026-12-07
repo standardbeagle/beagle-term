@@ -18,6 +18,10 @@
   import PushControl from './components/PushControl.svelte';
   import ApproveControl from './components/ApproveControl.svelte';
   import { createApprovals, type Approvals } from './approvals';
+  import TerminalsView from './components/TerminalsView.svelte';
+  import UndoSnackbar from './components/UndoSnackbar.svelte';
+  import { browserUpdateEnv, checkForUpdate, takeUpdatedFlag, type UpdateEnv } from './app-update';
+  import { pullToRefresh, type PullPhase } from './pull-refresh';
 
   /** A host the inbox cannot reach, as the rest of the app names it; the link itself is "Your computer". */
   const hostName = (h: InboxHost) => (h.hostKey ? hostLabelOf(h.hostKey, h.label) : 'Your computer');
@@ -29,9 +33,43 @@
     push?: PushClient;
     /** Test seam: consent approvals with WebAuthn, on the web host, instead of the browser's. */
     approvals?: Approvals;
+    /** Test seam: how Refresh looks for a newer build (the browser's service worker and `/m/` otherwise). */
+    updates?: UpdateEnv;
   }
 
-  let { transport: given, push: givenPush, approvals: givenApprovals }: Props = $props();
+  let { transport: given, push: givenPush, approvals: givenApprovals, updates: givenUpdates }: Props = $props();
+
+  /** Which list is on screen: what needs the user, or every terminal. */
+  let view = $state<'inbox' | 'terminals'>('inbox');
+  let refreshing = $state(false);
+  let pull = $state<{ distance: number; phase: PullPhase | 'refreshing' }>({ distance: 0, phase: 'idle' });
+  let pullEl = $state<HTMLElement | null>(null);
+  /** "Updated" once, on the page a Refresh moved onto a newer build. */
+  let updated = $state(false);
+  let updatedTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * Refresh (the header button, pull-to-refresh): re-lists every host — posts, terminals, projects — and moves onto a
+   * newer build if the host serves one. Never a bare reload: that would drop the wire and re-pair nothing new.
+   */
+  async function refresh(): Promise<void> {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      const check = checkForUpdate(givenUpdates ?? browserUpdateEnv()).catch(() => 'current' as const);
+      if (store) await store.refresh();
+      else if (session.kind !== 'ready' && session.kind !== 'starting') await begin();
+      await check;
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  $effect(() => {
+    if (!pullEl) return;
+    // Through the CSSOM: the web host's CSP refuses style attributes.
+    pullEl.style.height = `${pull.distance}px`;
+  });
 
   /** Consent approvals (Face ID / fingerprint): only on the web host — the dev server has no /api/consent. */
   let approvals = $state.raw<Approvals | null>(null);
@@ -77,6 +115,10 @@
 
   onMount(() => {
     void begin();
+    if (takeUpdatedFlag(givenUpdates ? givenUpdates.storage : browserUpdateEnv().storage)) {
+      updated = true;
+      updatedTimer = setTimeout(() => (updated = false), 4000);
+    }
     const onHash = () => (focusRef = refFromHash(location.hash));
     // Back on screen: what the notifications said is in front of the user, so they (and the badge) go.
     const onVisible = () => {
@@ -86,6 +128,7 @@
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       destroyed = true;
+      if (updatedTimer) clearTimeout(updatedTimer);
       window.removeEventListener('hashchange', onHash);
       document.removeEventListener('visibilitychange', onVisible);
       unsubLost?.();
@@ -114,15 +157,37 @@
 
 <div class="mobile" data-testid="mobile-app">
   <header class="bar">
-    <h1>Inbox</h1>
+    <h1>{view === 'inbox' ? 'Inbox' : 'Terminals'}</h1>
     {#if store}
       <span class="link" data-link={store.link} data-testid="mobile-link" role="status">
         <span class="dot" aria-hidden="true"></span>{linkWord}
       </span>
     {/if}
+    <button type="button" class="refresh" data-testid="mobile-refresh" aria-label="Refresh" title="Refresh"
+      disabled={refreshing || session.kind === 'starting'} data-refreshing={refreshing || undefined} onclick={() => void refresh()}>
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor"
+        d="M12 4a8 8 0 0 1 7.75 6h-2.1A6 6 0 1 0 18 14h2.05A8 8 0 1 1 12 4zm5 1h3v5h-5V8h1.9A6 6 0 0 0 12 6V4c2 0 3.8.7 5 1.9z"/></svg>
+    </button>
   </header>
+  {#if session.kind === 'ready' && store}
+    <nav class="tabs" aria-label="Views">
+      <button type="button" class="tab" aria-pressed={view === 'inbox'} data-testid="mobile-tab-inbox" onclick={() => (view = 'inbox')}>
+        Inbox{#if inbox?.needs.length}<span class="count">{inbox.needs.length}</span>{/if}
+      </button>
+      <button type="button" class="tab" aria-pressed={view === 'terminals'} data-testid="mobile-tab-terminals"
+        onclick={() => (view = 'terminals')}>Terminals</button>
+    </nav>
+  {/if}
+  {#if updated}
+    <p class="updated" role="status" data-testid="mobile-updated">Updated</p>
+  {/if}
 
-  <main class="scroll">
+  <main class="scroll" use:pullToRefresh={{ onRefresh: refresh, onPull: (distance, phase) => (pull = { distance, phase }) }}>
+    <div class="pull" bind:this={pullEl} data-phase={pull.phase} data-testid="mobile-pull" aria-hidden={pull.phase === 'idle'}>
+      {#if pull.phase !== 'idle'}
+        {pull.phase === 'refreshing' ? 'Refreshing…' : pull.phase === 'armed' ? 'Release to refresh' : 'Pull to refresh'}
+      {/if}
+    </div>
     {#if session.kind === 'starting'}
       <p class="center muted">Connecting to your computer…</p>
     {:else if session.kind !== 'ready'}
@@ -131,6 +196,11 @@
         <p>{session.message}</p>
         <button type="button" class="primary" onclick={() => void begin()}>Try again</button>
       </section>
+    {:else if store && inbox && view === 'terminals'}
+      {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
+        <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
+      {/each}
+      <TerminalsView {store} />
     {:else if store && inbox}
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
         <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
@@ -142,7 +212,7 @@
 
       <InboxSection {store} {focusKey} id="needs" title="Needs you" rows={inbox.needs}
         empty={store.listed ? 'Nothing needs you right now.' : 'Looking…'} />
-      <InboxSection {store} {focusKey} id="done" title="Done" rows={inbox.done} empty="Nothing finished in the last day." />
+      <InboxSection {store} {focusKey} id="done" title="Done" rows={inbox.done} clearable empty="Nothing finished in the last day." />
       {#if inbox.working.length}
         <InboxSection {store} {focusKey} id="working" title="Working" rows={inbox.working} />
       {/if}
@@ -157,6 +227,10 @@
       {/if}
     {/if}
   </main>
+
+  {#if store && !opened}
+    <UndoSnackbar pending={store.pending} onundo={(key) => store?.undoClear(key)} />
+  {/if}
 
   {#if store && opened && transport}
     {#key opened.processId}
@@ -195,6 +269,97 @@
   h1 {
     font-size: 20px;
     font-weight: 650;
+    margin-right: auto;
+  }
+
+  .refresh {
+    width: 44px;
+    height: 44px;
+    display: inline-grid;
+    place-items: center;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-primary);
+  }
+
+  .refresh:disabled {
+    opacity: 0.5;
+  }
+
+  .refresh[data-refreshing] svg {
+    animation: spin 0.9s linear infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .refresh[data-refreshing] svg {
+      animation: none;
+    }
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .tabs {
+    display: flex;
+    gap: 6px;
+    padding: 6px calc(12px + env(safe-area-inset-right)) 6px calc(12px + env(safe-area-inset-left));
+    background: var(--surface-raised);
+    border-bottom: 1px solid var(--border);
+    flex: none;
+  }
+
+  .tab {
+    flex: 1;
+    min-height: 44px;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .tab[aria-pressed='true'] {
+    background: var(--surface-overlay);
+    color: var(--text-primary);
+  }
+
+  .count {
+    min-width: 22px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--intent-warning);
+    color: var(--surface-base);
+    font-size: 13px;
+    line-height: 22px;
+  }
+
+  .updated {
+    text-align: center;
+    padding: 6px;
+    font-size: 14px;
+    font-weight: 600;
+    background: var(--intent-success-bg, var(--surface-overlay));
+    flex: none;
+  }
+
+  .pull {
+    flex: none;
+    height: 0;
+    margin: -12px 0 -20px;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    font-size: 14px;
+    color: var(--text-muted);
   }
 
   .link {

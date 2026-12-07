@@ -230,6 +230,8 @@ internal static class DispatchOrdering
         // new-window creates a terminal too, and list-windows reads. Layout commands, break, join and
         // rename change one pane (or window) and stay in order with its other changes.
         Add(Unordered, "pane.split", "pane.list", "pane.newWindow", "pane.windows");
+        // "New terminal here" (a phone): creates a terminal no client holds, like a split; owns no stream.
+        Add(Unordered, "process.spawnInProject");
         // Agent templates: reads files on this host; no stream, no per-client state.
         Add(Unordered, "template.list");
         Add((r, _) => Scoped("pane", r.GetStringParam("target")), "pane.respawn", "pane.kill", "pane.setTitle",

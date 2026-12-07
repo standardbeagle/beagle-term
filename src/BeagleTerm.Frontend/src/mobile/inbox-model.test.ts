@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { parsePost, type Post } from '$lib/stores/post-model';
 import {
   buildMobileInbox,
+  dismissible,
   parseActivity,
+  clearAnswersAgent,
   postIsDone,
   postNeedsYou,
   terminalName,
@@ -66,6 +68,7 @@ function act(over: Partial<TerminalActivity> = {}): TerminalActivity {
     lastOutputAt: null,
     outcome: null,
     since: NOW - 30_000,
+    project: null,
     ...over
   };
 }
@@ -206,5 +209,51 @@ describe('words', () => {
     expect(ago(NOW - 5 * 60_000, NOW)).toBe('5 min ago');
     expect(ago(NOW - 3 * 3_600_000, NOW)).toBe('3 h ago');
     expect(ago(NOW - 72 * 3_600_000, NOW)).toBe('3 d ago');
+  });
+});
+
+describe('clearing rows', () => {
+  it('a dismissed post has left Done, answered or not (the user cleared it, here or at the computer)', () => {
+    const answered = asked({ state: 'answered', answerable: false, answer: { actionId: 'approve', label: 'Approve', via: 'event', at: iso(5_000) } });
+    expect(postIsDone(answered)).toBe(true);
+    const cleared = asked({ state: 'answered', answerable: false, answer: { actionId: 'approve', label: 'Approve', via: 'event', at: iso(5_000) }, dismissedAt: iso(1_000) });
+    expect(postIsDone(cleared)).toBe(false);
+    expect(build([cleared]).done).toEqual([]);
+  });
+
+  it('posts and ended turns can be cleared; live terminals and consent cards cannot', () => {
+    const inbox = build(
+      [asked(), post({ id: 'n-2', state: 'answered', question: { options: [] }, answer: { at: iso(1000), via: 'event' } })],
+      [
+        act({ processId: 'p-done', agent: 'claude', outcome: { at: NOW - 1000, said: 'Done.', kind: 'finished' } }),
+        act({ processId: 'p-work', state: 'working' })
+      ]
+    );
+    const byKey = Object.fromEntries([...inbox.needs, ...inbox.done, ...inbox.working].map((r) => [r.key, r]));
+    expect(dismissible(byKey['post:n-1'])).toBe(true);
+    expect(dismissible(byKey['post:n-2'])).toBe(true);
+    expect(dismissible(byKey['term:p-done'])).toBe(true);
+    expect(dismissible(byKey['term:p-work'])).toBe(false);
+    const consent = buildMobileInbox({ posts: [], activity: [], hosts: [], now: NOW, consents: [
+      { id: 'beagle-consent-1', ownerProcessId: 'p-1', title: null, markdown: null, hostKey: 'local', via: null, since: NOW }
+    ] }).needs[0];
+    expect(dismissible(consent)).toBe(false);
+  });
+
+  it('clearing a waiting question tells its agent (a swipe on it is held with Undo); Done rows tell nobody', () => {
+    const inbox = build(
+      [asked(), post({ id: 'n-2', state: 'answered', question: { options: [] }, answer: { at: iso(1000), via: 'event' } })],
+      [act({ processId: 'p-done', agent: 'claude', outcome: { at: NOW - 1000, said: 'Done.', kind: 'finished' } })]
+    );
+    expect(clearAnswersAgent(inbox.needs[0])).toBe(true);
+    for (const r of inbox.done) expect(clearAnswersAgent(r)).toBe(false);
+  });
+
+  it('a listed terminal names its project; a push keeps what the listing said', () => {
+    const listed = parseActivity({ processId: 'p-1', state: 'idle', project: { key: 'repo:/w/demo', name: 'demo' } }, NOW);
+    expect(listed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo' });
+    const pushed = parseActivity({ processId: 'p-1', state: 'working' }, NOW, listed!);
+    expect(pushed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo' });
+    expect(parseActivity({ processId: 'p-2', state: 'idle', project: { name: 'no key' } }, NOW)?.project).toBeNull();
   });
 });
