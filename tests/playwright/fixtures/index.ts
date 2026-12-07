@@ -62,7 +62,7 @@ export const statusBar = (page: Page): Locator => page.locator(".status-bar");
  */
 export const sidebar = (page: Page): Locator => page.locator("aside.dock-sidebar");
 
-/** The desktop switcher — `<nav class="sidebar">`, the thing Ctrl+B collapses. */
+/** The desktop switcher — `<nav class="sidebar">`, the thing the prefix key then b (Ctrl+B b) collapses. */
 export const desktopSidebar = (page: Page): Locator => page.locator("nav.sidebar");
 
 /**

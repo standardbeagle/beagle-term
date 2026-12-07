@@ -480,7 +480,7 @@
       {#if contentCount === 0 && !dockStore.collapsed}
         <div class="empty-state">
           <p>Nothing on the dock</p>
-          <p class="hint">Ctrl+Shift+D sends the process in front here. You can also dock one from
+          <p class="hint">Ctrl+Shift+D (or Ctrl+B then d) sends the process in front here. You can also dock one from
             its taskbar menu, press "Background" while a command runs, or use Start-Job in PowerShell.</p>
         </div>
       {/if}

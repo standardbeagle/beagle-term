@@ -17,6 +17,8 @@
  *    collide with the modifier-driven global tier.
  *  - `git` — a focused git status panel (GitStatusWidget). Bare keys, and never while a text
  *    field inside the panel has focus (the commit message, a branch name), so typing is typing.
+ *  - `prefix` — the one key after the prefix (Ctrl+B by default; prefix-key.svelte.ts). Read
+ *    first, before every other context, and inside a focused terminal too.
  *  - `dock` — a focused dock card (Ctrl+Shift+F puts the keyboard there): arrows walk the cards,
  *    Enter brings one back, Delete shuts it down, Esc returns. Dispatched by DockSidebar.
  *  - `rail` — the left rail's trees (spec v11 §5.1). Consulted FIRST while focus is on a rail
@@ -53,7 +55,7 @@ export type KeybindingAction =
   | 'shelf:jump'
   | 'pane:split'
   | 'desktop:kill-all'
-  // Sidebar
+  // Sidebar (prefix b; Ctrl+B is the prefix key now)
   | 'sidebar:toggle-collapse'
   | 'rail:focus-toggle'
   // Command input
@@ -145,9 +147,23 @@ export type DockAction =
   | 'dock:shutdown'
   | 'dock:leave';
 
-export type KeyContext = 'global' | 'tree' | 'blocks' | 'rail' | 'git' | 'dock';
+/**
+ * What the key after the prefix (Ctrl+B by default, prefix-key.svelte.ts) does (context:
+ * `prefix`). Mostly the global actions, reused — the prefix is a second way to reach them that
+ * also works inside a focused terminal. The rest have no direct chord.
+ */
+export type PrefixAction =
+  | KeybindingAction
+  | 'pane:focus-left'
+  | 'pane:focus-right'
+  | 'pane:focus-up'
+  | 'pane:focus-down'
+  | 'pane:zoom'
+  | 'prefix:help';
 
-export interface KeyBinding<A = KeybindingAction | TreeAction | BlockAction | RailAction | GitAction | DockAction> {
+export type KeyContext = 'global' | 'tree' | 'blocks' | 'rail' | 'git' | 'dock' | 'prefix';
+
+export interface KeyBinding<A = KeybindingAction | TreeAction | BlockAction | RailAction | GitAction | DockAction | PrefixAction> {
   /** Human-readable combo, e.g. `Ctrl+Shift+Tab`. Also the parsed source. */
   keys: string;
   action: A;
@@ -155,6 +171,8 @@ export interface KeyBinding<A = KeybindingAction | TreeAction | BlockAction | Ra
   context: KeyContext;
   /** Help-overlay grouping for the `global` context (4 = unmodified general keys). */
   tier?: 1 | 2 | 3 | 4;
+  /** A prefix command that asks before it acts (x: kill). */
+  confirm?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -180,7 +198,6 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
     context: 'global' as KeyContext,
     tier: 1 as const,
   })),
-  { keys: 'Ctrl+B', action: 'sidebar:toggle-collapse', description: 'Toggle sidebar collapse', context: 'global', tier: 1 },
   { keys: 'Ctrl+Shift+B', action: 'rail:focus-toggle', description: 'Move focus to the rail and back to where you were', context: 'global', tier: 1 },
   { keys: 'Ctrl+/', action: 'command:focus', description: 'Focus command input', context: 'global', tier: 1 },
   // The dock pair. Both also act from inside a focused terminal (terminal-focus.ts isDockChord), so
@@ -250,8 +267,8 @@ const TREE_BINDINGS: KeyBinding<TreeAction>[] = [
 ];
 
 /**
- * The rail's trees (§5.1). Ctrl+Tab, Ctrl+1..9, Ctrl+T and Ctrl+B are deliberately absent: they
- * stay global while the rail has focus.
+ * The rail's trees (§5.1). Ctrl+Tab, Ctrl+1..9 and Ctrl+T are deliberately absent: they stay
+ * global while the rail has focus (and the prefix key, Ctrl+B, is read before any context).
  */
 const RAIL_BINDINGS: KeyBinding<RailAction>[] = [
   { keys: 'Down', action: 'rail:next', description: 'Next row', context: 'rail' },
@@ -322,6 +339,28 @@ const DOCK_BINDINGS: KeyBinding<DockAction>[] = [
   { keys: 'Esc', action: 'dock:leave', description: 'Back to where you were', context: 'dock' },
 ];
 
+/**
+ * After the prefix, one key (tmux's model). Unmodified keys only: the prefix chord pressed again
+ * is the literal pass-through (prefix-key.svelte.ts), and `?` is matched on its character.
+ */
+const PREFIX_BINDINGS: KeyBinding<PrefixAction>[] = [
+  { keys: 'D', action: 'dock:send', description: 'Send to dock: the process in front goes to the dock', context: 'prefix' },
+  { keys: 'E', action: 'dock:focus', description: 'Into the dock', context: 'prefix' },
+  { keys: 'Tab', action: 'dock:focus', description: 'Into the dock', context: 'prefix' },
+  { keys: 'Left', action: 'pane:focus-left', description: 'Focus the pane to the left', context: 'prefix' },
+  { keys: 'Right', action: 'pane:focus-right', description: 'Focus the pane to the right', context: 'prefix' },
+  { keys: 'Up', action: 'pane:focus-up', description: 'Focus the pane above', context: 'prefix' },
+  { keys: 'Down', action: 'pane:focus-down', description: 'Focus the pane below', context: 'prefix' },
+  { keys: 'N', action: 'desktop:next', description: 'Next desktop', context: 'prefix' },
+  { keys: 'P', action: 'desktop:prev', description: 'Previous desktop', context: 'prefix' },
+  { keys: 'C', action: 'process:new', description: 'New process', context: 'prefix' },
+  { keys: 'X', action: 'process:kill', description: 'Kill the process in front (asks first)', context: 'prefix', confirm: true },
+  { keys: 'Z', action: 'pane:zoom', description: 'Fullscreen the pane, or the live terminal block', context: 'prefix' },
+  { keys: 'S', action: 'pane:split', description: 'Split: show the next terminal beside this one (again to close)', context: 'prefix' },
+  { keys: 'B', action: 'sidebar:toggle-collapse', description: 'Toggle sidebar collapse', context: 'prefix' },
+  { keys: '?', action: 'prefix:help', description: 'Show these prefix keys', context: 'prefix' },
+];
+
 /** All bindings, by context. */
 export const KEYMAP: {
   global: KeyBinding<KeybindingAction>[];
@@ -330,6 +369,7 @@ export const KEYMAP: {
   rail: KeyBinding<RailAction>[];
   git: KeyBinding<GitAction>[];
   dock: KeyBinding<DockAction>[];
+  prefix: KeyBinding<PrefixAction>[];
 } = {
   global: GLOBAL_BINDINGS,
   tree: TREE_BINDINGS,
@@ -337,6 +377,7 @@ export const KEYMAP: {
   rail: RAIL_BINDINGS,
   git: GIT_BINDINGS,
   dock: DOCK_BINDINGS,
+  prefix: PREFIX_BINDINGS,
 };
 
 // ---------------------------------------------------------------------------
@@ -399,13 +440,15 @@ function eventSignature(event: KeyboardEvent): string {
 }
 
 /** Pre-compiled signature → action tables, one per context. */
-const COMPILED: Record<KeyContext, Map<string, KeybindingAction | TreeAction | BlockAction | RailAction | GitAction | DockAction>> = {
+const COMPILED: Record<KeyContext, Map<string, KeybindingAction | TreeAction | BlockAction | RailAction | GitAction | DockAction | PrefixAction>> = {
   global: new Map(GLOBAL_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   tree: new Map(TREE_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   blocks: new Map(BLOCK_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   rail: new Map(RAIL_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   git: new Map(GIT_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   dock: new Map(DOCK_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
+  // `?` is matched on its character in matchPrefixBinding, so it never needs a signature here.
+  prefix: new Map(PREFIX_BINDINGS.filter((b) => b.keys !== '?').map((b) => [parseBinding(b.keys), b.action])),
 };
 
 /** Focus is somewhere typing goes: a key there is a character, never a command. */
@@ -450,6 +493,22 @@ function createKeybindingsStore() {
   function matchGitAction(event: KeyboardEvent): GitAction | null {
     if (event.repeat || isTextEntry(event.target)) return null;
     return (COMPILED.git.get(eventSignature(event)) as GitAction) ?? null;
+  }
+
+  /**
+   * The key pressed after the prefix, as its binding (action and whether it asks first), or null
+   * when nothing is bound to it. `?` is Shift+/ on most layouts, so it is matched on the character.
+   */
+  function matchPrefixBinding(event: KeyboardEvent): KeyBinding<PrefixAction> | null {
+    if (event.key === '?' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      return PREFIX_BINDINGS.find((b) => b.keys === '?') ?? null;
+    }
+    const sig = eventSignature(event);
+    return PREFIX_BINDINGS.find((b) => b.keys !== '?' && parseBinding(b.keys) === sig) ?? null;
+  }
+
+  function getPrefixBindings(): KeyBinding<PrefixAction>[] {
+    return PREFIX_BINDINGS;
   }
 
   /** Match a keyboard event against the `dock` context (a focused dock card). */
@@ -503,6 +562,8 @@ function createKeybindingsStore() {
     matchGitAction,
     matchDockAction,
     getDockBindings,
+    matchPrefixBinding,
+    getPrefixBindings,
     getGitBindings,
     getBlockBindings,
     getBindings,

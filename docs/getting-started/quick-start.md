@@ -56,6 +56,26 @@ Press `Tab` for intelligent completion:
 | `Ctrl+Shift+F` | Into the dock: arrows pick a docked process, `Enter` brings it back, `Delete` shuts it down, `Esc` returns |
 | `F1` | Every app shortcut |
 
+### The prefix key
+
+Like tmux: press `Ctrl+B`, then one key. It works inside a running program too (vim, Claude Code, a shell), because only the prefix itself is taken. While it waits for the key, a small indicator shows; it gives up on `Esc`, on any other key, or after 2 seconds.
+
+| After `Ctrl+B` | Action |
+|----------|--------|
+| `d` | Send the process in front to the dock |
+| `e` or `Tab` | Into the dock |
+| arrows | Move to the pane in that direction |
+| `n` / `p` | Next / previous desktop |
+| `c` | New process |
+| `x` | Kill the process in front (asks first) |
+| `z` | Fullscreen the pane, or the live terminal block (again to restore) |
+| `s` | Split |
+| `b` | Collapse / expand the sidebar (this was `Ctrl+B` on its own) |
+| `?` | List these keys |
+| `Ctrl+B` | Send `Ctrl+B` itself to the program — how a tmux running inside a terminal gets its prefix |
+
+Settings → Terminal → Prefix key moves it to `Ctrl+A`, `Ctrl+Space` or `Ctrl+]`, or turns it off.
+
 ## Switching to PTY Mode
 
 For TUI applications, switch to raw PTY mode:

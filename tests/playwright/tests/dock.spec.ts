@@ -369,6 +369,34 @@ test.describe('Process docking', () => {
 
     await page.keyboard.type('exit\n');
   });
+
+  // The prefix key (prefix-key.svelte.ts): Ctrl+B, then d, docks the process in front — from
+  // inside a focused terminal too, where every other app chord stands down.
+  test('Ctrl+B then d docks the focused process, from inside its terminal', async ({
+    localPage: page
+  }) => {
+    test.setTimeout(120_000);
+
+    await addSecondProcess(page);
+    const rows = page.locator('.children[data-active] [data-testid="process-row"]');
+    const front = await rows.evaluateAll((els) => els.find((e) => e.hasAttribute('data-foreground'))?.getAttribute('data-process-id'));
+    expect(front).toBeTruthy();
+
+    // A running program in the front process has the keyboard.
+    await textarea(page).fill('/x pwsh -NoLogo -NoProfile');
+    await textarea(page).press('Enter');
+    await expect(xtermContainer(page)).toContainText('PS', { timeout: 45_000 });
+    await focusXterm(page);
+    const cards = await dockCards(page).count();
+
+    await page.keyboard.press('Control+b');
+    await expect(page.getByTestId('prefix-indicator')).toBeVisible({ timeout: 2_000 });
+    await page.keyboard.press('d');
+    await expect(page.getByTestId('prefix-indicator')).toHaveCount(0);
+
+    await expect(dockCards(page)).toHaveCount(cards + 1, { timeout: 5_000 });
+    await expect(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${front}"]`)).toHaveCount(1);
+  });
 });
 
 /**

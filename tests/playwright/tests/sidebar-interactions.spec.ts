@@ -55,7 +55,7 @@ async function addConnectedDesktop(page: Page): Promise<void> {
 async function ensureExpanded(page: Page): Promise<void> {
   const sb = desktopSidebar(page);
   if (await sb.evaluate((el) => el.classList.contains('collapsed'))) {
-    await page.keyboard.press('Control+b');
+    await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
     await expect(sb).not.toHaveClass(/collapsed/, { timeout: 3_000 });
   }
 }
@@ -128,18 +128,18 @@ test('context menu: items, Rename, Duplicate, Move to Top, and Close (confirm ke
 
 // ── Collapse / resize ───────────────────────────────────────────────────────
 
-test('collapse: Ctrl+B, the footer button, icons-only view, resize reset, and persistence across reload', async ({ localPage: page }) => {
+test('collapse: Ctrl+B b (prefix), the footer button, icons-only view, resize reset, and persistence across reload', async ({ localPage: page }) => {
   const sb = desktopSidebar(page);
   await expect(sb).toBeVisible({ timeout: 3_000 });
   await ensureExpanded(page);
   await expect.soft(page.locator('.sidebar .tab .tab-name').first(), 'expanded shows names').toBeVisible(SOFT);
 
-  // Ctrl+B collapses to icons only, and back.
-  await page.keyboard.press('Control+b');
+  // Ctrl+B b (the prefix key, then b) collapses to icons only, and back.
+  await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
   await expect(sb).toHaveClass(/collapsed/, { timeout: 3_000 });
   await expect.soft(page.locator('.sidebar .tab .card-initials').first(), 'collapsed shows initials').toBeVisible(SOFT);
   await expect.soft(page.locator('.sidebar .tab .tab-name'), 'collapsed hides names').toHaveCount(0, SOFT);
-  await page.keyboard.press('Control+b');
+  await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
   await expect(sb).not.toHaveClass(/collapsed/, { timeout: 3_000 });
 
   // The footer button does the same.
@@ -170,11 +170,11 @@ test('collapse: Ctrl+B, the footer button, icons-only view, resize reset, and pe
   await soft.poll(width, { timeout: 5_000, message: 'double-click resets width' }).toBe(264);
 
   // The collapse state round-trips through the server, in both directions.
-  await page.keyboard.press('Control+b');
+  await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
   await expect(sb).toHaveClass(/collapsed/, { timeout: 3_000 });
   await page.reload();
   await expect.soft(desktopSidebar(page), 'collapsed state restored after reload').toHaveClass(/collapsed/, { timeout: 5_000 });
-  await page.keyboard.press('Control+b');
+  await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
   await expect(desktopSidebar(page)).not.toHaveClass(/collapsed/, { timeout: 3_000 });
   await page.reload();
   await expect.soft(desktopSidebar(page), 'expanded state restored after reload').not.toHaveClass(/collapsed/, { timeout: 5_000 });

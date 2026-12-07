@@ -187,9 +187,9 @@ describe('keybindings — the rail context (spec §5.1)', () => {
     }
   });
 
-  it('binds Ctrl+Shift+B globally, distinct from Ctrl+B', () => {
+  it('binds Ctrl+Shift+B globally; Ctrl+B is the prefix key, not a global binding', () => {
     expect(keybindingsStore.processKeyEvent(kev({ key: 'B', ctrl: true, shift: true }))).toBe('rail:focus-toggle');
-    expect(keybindingsStore.processKeyEvent(kev({ key: 'b', ctrl: true }))).toBe('sidebar:toggle-collapse');
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'b', ctrl: true }))).toBeNull();
   });
 
   it('lists no swallowed key in the help overlay', () => {

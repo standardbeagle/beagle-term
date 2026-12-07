@@ -1127,8 +1127,16 @@ import type { Execution } from '$lib/types';
    * input through the one focus owner (center-focus.svelte.ts). True when it handled the key.
    */
   function movePaneFocus(event: KeyboardEvent): boolean {
+    return movePaneFocusToward(event.key);
+  }
+
+  /**
+   * The same move by arrow key name (`ArrowLeft`…), for the prefix key's arrows (App.svelte).
+   * True when there was a pane that way.
+   */
+  export function movePaneFocusToward(arrowKey: string): boolean {
     if (!desktopId || !drawnLayout || !foregroundId || drawnLayout.zoomed) return false;
-    const direction = ARROW_DIRECTION[event.key];
+    const direction = ARROW_DIRECTION[arrowKey];
     const next = direction ? neighbor(drawnLayout, foregroundId, direction) : null;
     if (!next || next === foregroundId) return false;
     focusPane(next);
@@ -1490,6 +1498,28 @@ import type { Execution } from '$lib/types';
     }
     lastInputHidden = hidden;
   });
+
+  /**
+   * The prefix key's `z`, tmux's zoom: with panes on screen the focused pane fills the view (again
+   * to restore); otherwise the live terminal block in front goes fullscreen, or back. False when
+   * there is nothing to zoom.
+   */
+  export function toggleZoom(): boolean {
+    if (desktopId && foregroundId && splitActive) {
+      desktopStore.togglePaneZoom(desktopId, foregroundId);
+      return true;
+    }
+    if (fullscreenExecutionId !== null) {
+      toggleFullscreen(fullscreenExecutionId);
+      return true;
+    }
+    const spec = centerSpec;
+    if (spec.kind === 'xterm' && spec.executionId) {
+      toggleFullscreen(spec.executionId);
+      return true;
+    }
+    return false;
+  }
 
   function toggleFullscreen(executionId: string) {
     if (fullscreenExecutionId === executionId) {

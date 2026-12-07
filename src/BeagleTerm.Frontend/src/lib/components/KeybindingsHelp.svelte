@@ -1,12 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { keybindingsStore, type KeyBinding } from '$lib/stores/keybindings.svelte';
+  import { prefixKey } from '$lib/stores/prefix-key.svelte';
 
   interface Props {
     onClose: () => void;
+    /** Open filtered (the prefix key's `?` opens on its own section). */
+    initialQuery?: string;
   }
 
-  let { onClose }: Props = $props();
+  let { onClose, initialQuery = '' }: Props = $props();
 
   interface Section {
     title: string;
@@ -15,6 +18,7 @@
   }
 
   const sections: Section[] = [
+    { title: 'Prefix', badge: `${prefixKey.label} then`, bindings: keybindingsStore.getPrefixBindings() },
     { title: 'Browsing history', badge: 'Alt+Up to enter', bindings: keybindingsStore.getBlockBindings() },
     { title: 'Desktop Management', badge: 'Ctrl', bindings: keybindingsStore.getBindingsByTier(1) },
     { title: 'Process Management', badge: 'Shift+Alt', bindings: keybindingsStore.getBindingsByTier(2) },
@@ -26,7 +30,8 @@
     { title: 'Git panel', badge: 'when focused', bindings: keybindingsStore.getGitBindings() },
   ];
 
-  let query = $state('');
+  // svelte-ignore state_referenced_locally
+  let query = $state(initialQuery);
   let filterEl: HTMLInputElement | undefined = $state();
 
   const visible = $derived.by(() => {

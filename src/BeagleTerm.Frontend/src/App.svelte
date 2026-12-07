@@ -27,6 +27,9 @@
   import DockSidebar from '$lib/components/DockSidebar.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { entrySelection } from '$lib/utils/dock-nav';
+  import { prefixKey, type PrefixOutcome } from '$lib/stores/prefix-key.svelte';
+  import { processTitle } from '$lib/stores/process-title';
+  import type { KeybindingAction } from '$lib/stores/keybindings.svelte';
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
   import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { taskOrderStore } from '$lib/stores/task-order.svelte';
@@ -171,11 +174,13 @@
     desktopStore.activeDesktop !== undefined && desktopStore.activeDesktop.processes.length === 0
   );
 
-  // --- Sidebar collapse (exposed for Ctrl+B keybinding) ---
+  // --- Sidebar collapse (exposed for the prefix key's b) ---
   let sidebarRef: DesktopSidebar | undefined = $state();
 
   // --- Modal overlays (not per-desktop --- they are transient popups, not persistent overlay state) ---
   let showKeybindingsHelp = $state(false);
+  /** The help opened filtered to one section (the prefix key's `?` opens it on "Prefix"). */
+  let keybindingsHelpQuery = $state('');
   let showPowerMenu = $state(false);
 
   // The window's own life, owned by the host (AppHost): Exit leaves sessions running in the
@@ -392,11 +397,44 @@
       case 'sidebar:toggle-collapse': sidebarRef?.toggleCollapse(); break;
       case 'command:focus': terminalRef?.focusInput(); break;
       case 'rail:focus-toggle': toggleRailFocus(); break;
-      case 'help:toggle': showKeybindingsHelp = !showKeybindingsHelp; break;
+      case 'help:toggle': keybindingsHelpQuery = ''; showKeybindingsHelp = !showKeybindingsHelp; break;
     }
     if (action.startsWith('desktop:switch-')) {
       const n = parseInt(action.split('-')[1], 10);
       desktopStore.setActiveDesktopByIndex(n);
+    }
+  }
+
+  // --- The prefix key (prefix-key.svelte.ts; keybindings.svelte.ts `prefix`) ---
+  /**
+   * What the key after the prefix does. Its commands are the global actions, through the same
+   * handler their direct chords use; only the pane moves, the zoom and the help are prefix-only.
+   */
+  function runPrefix(outcome: PrefixOutcome) {
+    if (outcome.kind === 'unknown') {
+      notificationStore.showToast('Nothing on that key',
+        `${prefixKey.label} then ${outcome.key === ' ' ? 'Space' : outcome.key} does nothing. ${prefixKey.label} then ? lists the prefix keys.`,
+        'info', { demand: 'Ambient', groupKey: 'prefix:unknown' });
+      return;
+    }
+    if (outcome.kind !== 'command') return;
+    const { action, confirm: asks } = outcome.binding;
+    if (asks && action === 'process:kill') {
+      const desktop = desktopStore.activeDesktop;
+      const front = desktop?.processes.find((p) => p.id === desktop.foregroundProcessId);
+      if (!front || !confirm(`Kill "${processTitle(front)}"? This ends what it is running.`)) return;
+    }
+    switch (action) {
+      case 'pane:focus-left': terminalRef?.movePaneFocusToward?.('ArrowLeft'); break;
+      case 'pane:focus-right': terminalRef?.movePaneFocusToward?.('ArrowRight'); break;
+      case 'pane:focus-up': terminalRef?.movePaneFocusToward?.('ArrowUp'); break;
+      case 'pane:focus-down': terminalRef?.movePaneFocusToward?.('ArrowDown'); break;
+      case 'pane:zoom': terminalRef?.toggleZoom?.(); break;
+      case 'prefix:help':
+        keybindingsHelpQuery = 'Prefix';
+        showKeybindingsHelp = true;
+        break;
+      default: handleKeybindingAction(action as KeybindingAction);
     }
   }
 
@@ -701,6 +739,18 @@
     const uninstallOpenGuard = installWindowOpenGuard(window);
 
     function globalKeyDown(event: KeyboardEvent) {
+      // The prefix key first, before the terminal check: it is the one chord read inside a
+      // focused terminal, and the key after it is the app's. Not armed, every other key passes.
+      const prefix = prefixKey.handle(event);
+      // The prefix twice: this keydown goes on to the focused program, which receives the prefix
+      // itself (a tmux inside the terminal, readline's Ctrl+B). Nothing else acts on it.
+      if (prefix.kind === 'literal') return;
+      if (prefix.kind !== 'pass') {
+        event.preventDefault();
+        event.stopPropagation();
+        runPrefix(prefix);
+        return;
+      }
       // A focused terminal owns the keyboard. This listener is in the CAPTURE phase, so without
       // this check it consumed keys before xterm could see them at all — Ctrl+W, Ctrl+B, Ctrl+T,
       // Ctrl+/ and Ctrl+1..9 are bound here and every one of them means something to a terminal.
@@ -751,6 +801,7 @@
     }
     function handleWindowBlur() {
       attentionStore.noteWindowFocus(false, null);
+      prefixKey.reset();
     }
     window.addEventListener('focus', handleWindowFocus);
     window.addEventListener('blur', handleWindowBlur);
@@ -1109,8 +1160,14 @@
   </IsolatedRegion>
   <IsolatedRegion name="notifications"><NotificationToast /></IsolatedRegion>
   <LinkMenu />
+  <!-- The prefix key is armed: the next key is a command (prefix-key.svelte.ts). Static, no
+       animation; announced politely so a screen reader hears that the next key is taken. -->
+  {#if prefixKey.armed}
+    <div class="prefix-indicator" role="status" data-testid="prefix-indicator">{prefixKey.label} … then a key (? lists them)</div>
+  {/if}
+
   {#if showKeybindingsHelp}
-    <KeybindingsHelp onClose={() => { showKeybindingsHelp = false; }} />
+    <KeybindingsHelp initialQuery={keybindingsHelpQuery} onClose={() => { showKeybindingsHelp = false; keybindingsHelpQuery = ''; }} />
   {/if}
   {#if showProcessPicker && desktopStore.activeDesktop}
     <ProcessPicker
@@ -1211,6 +1268,20 @@
 </div>
 
 <style>
+  .prefix-indicator {
+    position: fixed;
+    right: 12px;
+    bottom: 32px;
+    z-index: 1000;
+    padding: 3px 8px;
+    border: 1px solid var(--accent, #4a9eff);
+    border-radius: 4px;
+    background: var(--bg-secondary);
+    color: var(--fg-primary, inherit);
+    font-size: 11px;
+    pointer-events: none;
+  }
+
   /*
    * The window never scrolls sideways. Two things made it, and each is closed where it starts:
    *
