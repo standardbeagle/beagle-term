@@ -55,6 +55,17 @@ and one component per section (`ProjectTimingSection`, `ProjectAgentsSection`,
 
 ## Mobile
 
-The mobile client calls the same `project:summary` over its transport (it is in the device gate's
-Observe scope): `{}` for the list, `{hostKey, key}` for a project's detail, and feeds the reply to
-`parseSummaryHosts` + `mergeProjects` (`lib/utils/project-summary.ts`) and the section components.
+A project sheet's **Summary** tab (`src/mobile/components/ProjectSummary.svelte`) shows the six
+sections as one column of cards. A phone's project is one host's project, so it asks that host for
+that project in detail, `project:summary {hostKey, key}` (in the device gate's Observe scope), and
+reads the answer with `parseSummaryHosts` + `mergeProjects` (`src/mobile/project-summary-model.ts`).
+It asks only while the tab shows and the page is visible, every 5s. Whole rows are the tap targets: an
+agent opens its terminal, a prompt expands to what its turn did and opens its terminal. Bars are SVG,
+since the phone's CSP allows no style attributes.
+
+**Prompt text reaches the phone.** The phone is served by the web host, which every daemon knows as
+the user's *remote window* (`window: true, remote: true`), so prompts come back with their text. That
+is consistent with the device model (AGENTS.md, security item 6; `DeviceGate`): the web host enforces
+the device's scopes, and Observe already includes watching any terminal's screen (`screen:watch`),
+where the same prompt was typed. A host that withholds it (`promptsShown: false`) gets its turns
+listed without text, with a line saying so.

@@ -3,28 +3,24 @@
    * One project on a phone, in a bottom sheet: its sections are tabs you swipe between (`SwipeTabs`) — its terminals,
    * its messages, and its summary.
    *
-   * The summary (timing, counts, resources, test and build history, active features, prompts linked to output) is
-   * the project view's data, built elsewhere (feat/project-view). This screen does not compute it: it renders the
-   * `summary` snippet when a caller provides one, and says it is not available yet otherwise. Wiring it in is giving
-   * this component that snippet.
+   * The summary is the project view's data (#97: timing, agents, resources, builds and tests, features, prompts), asked
+   * of this project's host while its tab shows (`ProjectSummary`). Terminals in no project have no summary to ask for.
    */
-  import type { Snippet } from 'svelte';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import type { ProjectGroup } from '../terminals-model';
   import BottomSheet from './BottomSheet.svelte';
   import SwipeTabs from './SwipeTabs.svelte';
   import TerminalCard from './TerminalCard.svelte';
   import InboxItem from './InboxItem.svelte';
+  import ProjectSummary from './ProjectSummary.svelte';
 
   interface Props {
     store: MobileInboxStore;
     group: ProjectGroup;
     onclose: () => void;
-    /** The project's summary (the project view's API), when there is one to show. */
-    summary?: Snippet<[ProjectGroup]>;
   }
 
-  let { store, group, onclose, summary }: Props = $props();
+  let { store, group, onclose }: Props = $props();
 
   const TABS = [
     { id: 'terminals', label: 'Terminals' },
@@ -40,6 +36,13 @@
   let starting = $state(false);
   let error = $state<string | null>(null);
 
+  /** Opens a terminal from the summary; the sheet closes only when the phone could open it. */
+  function jump(processId: string): boolean {
+    if (!store.open(processId)) return false;
+    onclose();
+    return true;
+  }
+
   async function newTerminal(): Promise<void> {
     if (!group.key || starting) return;
     starting = true;
@@ -51,7 +54,7 @@
 
 <BottomSheet title={group.name} {onclose} testid="mobile-project-screen">
   <SwipeTabs tabs={TABS} testid="mobile-project-tabs">
-    {#snippet panel(id)}
+    {#snippet panel(id, shown)}
       {#if id === 'terminals'}
         {#each live.cards as card (card.processId)}
           <TerminalCard {card} now={store.now} preview={store.preview(card.processId)}
@@ -71,13 +74,11 @@
         {:else}
           <p class="muted">No messages from this project.</p>
         {/each}
-      {:else if summary}
-        {@render summary(live)}
+      {:else if group.key}
+        <ProjectSummary load={(p) => store.projectSummary(p)} project={{ hostKey: group.hostKey, key: group.key }}
+          active={shown} onjump={jump} />
       {:else}
-        <p class="muted" data-testid="mobile-project-summary-pending">
-          The project summary — time spent, builds and tests, active work — will show here once your computer’s
-          BeagleTerm provides it.
-        </p>
+        <p class="muted" data-testid="mobile-project-summary-none">These terminals are in no project, so there is no summary.</p>
       {/if}
     {/snippet}
   </SwipeTabs>

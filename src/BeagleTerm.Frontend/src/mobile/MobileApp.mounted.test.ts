@@ -49,12 +49,14 @@ const asked = {
   }
 };
 
-function transport(session: SessionState, sent: Array<[string, Record<string, unknown>]>): MobileTransport {
+function transport(session: SessionState, sent: Array<[string, Record<string, unknown>]>,
+  overrides: Record<string, (payload: Record<string, unknown>) => unknown> = {}): MobileTransport {
   return {
     name: 'dev',
     start: async () => session,
     request: async <T,>(method: string, payload: Record<string, unknown> = {}): Promise<RpcOutcome<T>> => {
       sent.push([method, payload]);
+      if (overrides[method]) return { ok: true, value: overrides[method](payload) as T };
       if (method === 'post:list') return { ok: true, value: { sessionManagerId: 'sm-1', posts: [asked] } as T };
       if (method === 'process:listActivity')
         return { ok: true, value: { processes: [{ processId: 'p-shell', sessionManagerId: 'sm-1', state: 'idle', title: 'bash in demo',
@@ -197,7 +199,8 @@ describe('MobileApp', () => {
   });
 
   it('the main actions are a bottom bar; a project opens in a sheet whose sections are tabs', async () => {
-    const host = await render(transport({ kind: 'ready' }, []));
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const host = await render(transport({ kind: 'ready' }, sent));
     const dock = host.querySelector('[data-testid="mobile-dock"]')!;
     expect([...dock.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(
       expect.arrayContaining([expect.stringContaining('Inbox'), 'Terminals', 'Settings'])
@@ -213,10 +216,87 @@ describe('MobileApp', () => {
     expect(sheet.getAttribute('aria-label')).toBe('demo');
     expect([...sheet.querySelectorAll('[data-testid="mobile-project-tabs-tab"]')].map((t) => t.textContent)).toEqual(['Terminals', 'Messages', 'Summary']);
     expect(sheet.querySelector('[data-testid="mobile-terminal-card"][data-process-id="p-shell"]')).not.toBeNull();
-    expect(sheet.querySelector('[data-testid="mobile-project-summary-pending"]')).not.toBeNull();
+    // The summary is there, and not asked for while its tab is swiped away.
+    expect(sheet.querySelector('[data-testid="mobile-project-summary"]')).not.toBeNull();
+    expect(sent.some(([m]) => m === 'project:summary')).toBe(false);
     (sheet.querySelector('[data-testid="mobile-project-screen-close"]') as HTMLButtonElement).click();
     await tick();
     expect(host.querySelector('[data-testid="mobile-project-screen"]')).toBeNull();
+  });
+
+  it('the Summary tab asks the project’s host, shows the six sections as cards, and a turn opens its terminal', async () => {
+    const { fixtureReply } = await import('$lib/components/project/project-fixtures');
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const host = await render(transport({ kind: 'ready' }, sent, {
+      'process:listActivity': () => ({ processes: [{ processId: 'claude-1', sessionManagerId: 'sm-1', state: 'working', agent: 'claude',
+        title: 'claude in web', project: { key: 'origin:github.com/acme/web', name: 'web' } }] }),
+      'project:list': () => ({ projects: [] }),
+      'project:summary': () => fixtureReply()
+    }));
+    (host.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="mobile-project-open"]')).not.toBeNull();
+    });
+    (host.querySelector('[data-testid="mobile-project-open"]') as HTMLButtonElement).click();
+    await tick();
+    const sheet = host.querySelector('[data-testid="mobile-project-screen"]')!;
+    const summaryTab = [...sheet.querySelectorAll('[data-testid="mobile-project-tabs-tab"]')].find((t) => t.textContent === 'Summary') as HTMLButtonElement;
+    summaryTab.click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(sheet.querySelector('[data-testid="mobile-summary-prompts"]')).not.toBeNull();
+    });
+    expect(sent.filter(([m]) => m === 'project:summary').map(([, p]) => p)[0])
+      .toEqual({ hostKey: 'local', key: 'origin:github.com/acme/web' });
+    // One ask per poll, never an answer-driven loop (the effect once re-ran on its own `loading` state).
+    const asks = sent.filter(([m]) => m === 'project:summary').length;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(sent.filter(([m]) => m === 'project:summary').length).toBe(asks);
+    expect(asks).toBe(1);
+    for (const id of ['timing', 'agents', 'resources', 'checks', 'features', 'prompts'])
+      expect(sheet.querySelector(`[data-testid="mobile-summary-${id}"]`), id).not.toBeNull();
+    expect([...sheet.querySelectorAll('[data-testid="mobile-summary-terminal"]')].map((b) => b.getAttribute('data-process-id')))
+      .toEqual(['claude-1', 'sh-1']);
+    // The user's own prompt, on their own phone (the web host relays as their remote window).
+    const turn = sheet.querySelector('[data-testid="mobile-summary-turn"][data-turn-id="turn-1"]')!;
+    expect(turn.textContent).toContain('fix the login bug');
+    (turn.querySelector('button[aria-expanded]') as HTMLButtonElement).click();
+    await tick();
+    expect(turn.querySelector('[data-testid="mobile-summary-turn-detail"]')?.textContent).toContain('/w/web/login.ts');
+    (turn.querySelector('[data-testid="mobile-summary-turn-jump"]') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="terminal-view"][data-process-id="claude-1"]')).not.toBeNull();
+    });
+    expect(host.querySelector('[data-testid="mobile-project-screen"]')).toBeNull();
+  });
+
+  it('a terminal the phone does not list stays put and says so', async () => {
+    const { fixtureReply } = await import('$lib/components/project/project-fixtures');
+    const host = await render(transport({ kind: 'ready' }, [], {
+      'process:listActivity': () => ({ processes: [{ processId: 'claude-1', sessionManagerId: 'sm-1', state: 'working', agent: 'claude',
+        project: { key: 'origin:github.com/acme/web', name: 'web' } }] }),
+      'project:list': () => ({ projects: [] }),
+      'project:summary': () => fixtureReply()
+    }));
+    (host.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="mobile-project-open"]')).not.toBeNull();
+    });
+    (host.querySelector('[data-testid="mobile-project-open"]') as HTMLButtonElement).click();
+    await tick();
+    const sheet = host.querySelector('[data-testid="mobile-project-screen"]')!;
+    ([...sheet.querySelectorAll('[data-testid="mobile-project-tabs-tab"]')].find((t) => t.textContent === 'Summary') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(sheet.querySelector('[data-testid="mobile-summary-terminal"][data-process-id="sh-1"]')).not.toBeNull();
+    });
+    (sheet.querySelector('[data-testid="mobile-summary-terminal"][data-process-id="sh-1"]') as HTMLButtonElement).click();
+    await tick();
+    expect(host.querySelector('[data-testid="mobile-project-screen"]')).not.toBeNull();
+    expect(sheet.querySelector('[data-testid="mobile-summary-agents"] [role="status"]')?.textContent).toContain('does not list');
   });
 });
 

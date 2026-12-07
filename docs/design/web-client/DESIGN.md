@@ -84,7 +84,7 @@ Paths are relative to the repository root.
     - A waiting agent's menu or yes/no prompt is answered in one tap from its prompt preview (`quickAnswersFromLines`). The tap sends `screen:input`, the same keys the terminal view's quick answers send.
     - An agent at its prompt gets the phone's quick replies through `msg:send`.
   - **Quick replies and dictation:** quick replies ("continue", "yes", "stop" by default) are set in the drawer and kept on the device (`mobile-settings.ts`). Compose boxes have a mic button wherever the Web Speech API exists (`speech.ts`). Dictated words go into the box for the user to send; they are never sent on their own.
-  - **Project screen:** `ProjectScreen.svelte` takes the project view's summary as a snippet once that API exists. Until then its Summary tab says the summary is not available yet.
+  - **Project screen:** `ProjectScreen.svelte`'s Summary tab is the project view (#97) as cards (`ProjectSummary.svelte`): Timing, Agents, Resources, Tests & Builds, Features, Prompts. It asks the project's host while the tab shows; an agent row or a prompt's turn opens its terminal (docs/features/project-view.md, "Mobile").
 - **Agent chats** (ACP / Copilot / `/claude`) come later (W7). They need a read-only `*.peek`, and `pendingPermission` in `*.list`.
 
 ## Push (W6)

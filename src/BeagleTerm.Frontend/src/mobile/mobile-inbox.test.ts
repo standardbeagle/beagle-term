@@ -733,4 +733,36 @@ describe('answering from the inbox card', () => {
     expect(store.rowsForProject('repo:/w/demo', 'local').map((r) => r.key).sort()).toEqual(['post:n-ask', 'term:p-ask']);
     store.stop();
   });
+
+  describe('project summary', () => {
+    it('asks the project’s host for that project, through the web host (no routing id), and reads it', async () => {
+      const { fixtureReply } = await import('$lib/components/project/project-fixtures');
+      const t = fakeTransport({ 'project:summary': () => ok(fixtureReply()) });
+      const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+      const s = await store.projectSummary({ hostKey: 'wsl:Ubuntu', key: 'origin:github.com/acme/web' });
+      expect(t.sent.filter((x) => x.method === 'project:summary').map((x) => x.payload))
+        .toEqual([{ hostKey: 'wsl:Ubuntu', key: 'origin:github.com/acme/web' }]);
+      expect(s.error).toBeNull();
+      expect(s.view?.state).toBe('needs-input');
+    });
+
+    it('a failed ask is an error in words, never an empty project', async () => {
+      const t = fakeTransport({});
+      const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+      const s = await store.projectSummary({ hostKey: 'local', key: 'repo:demo' });
+      expect(s.view).toBeNull();
+      expect(s.error).toContain('project:summary');
+    });
+
+    it('open says whether the phone lists the terminal', async () => {
+      const t = fakeTransport({
+        'process:listActivity': () => ok({ processes: [{ processId: 'p-1', sessionManagerId: 'sm-1', state: 'idle' }] })
+      });
+      const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+      store.start();
+      await settle();
+      expect(store.open('p-unknown')).toBe(false);
+      expect(store.open('p-1')).toBe(true);
+    });
+  });
 });
