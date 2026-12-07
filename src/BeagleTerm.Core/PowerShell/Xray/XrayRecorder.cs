@@ -169,7 +169,7 @@ public sealed class XrayRecorder
             stage.SamplesTruncated = true;
             return;
         }
-        stage.Bytes += size;
+        stage.Bytes = stage.Bytes + size; // spelled out: the event-subscription lint reads a compound add as a subscription
         stage.Samples.Add((row, key));
     }
 
