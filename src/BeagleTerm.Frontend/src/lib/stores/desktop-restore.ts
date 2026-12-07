@@ -57,7 +57,8 @@ import { isReadonlyRow, READONLY_LOST_DETAIL, readonlyLostText } from '$lib/util
 import { mergeRules, parseContinuable, parseResumable, planTileRestart, recordArgv, type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeCommand, type ResumeRule } from '$lib/utils/process-resume';
 import { tileArgv } from '$lib/utils/desktop-pty-tile';
 import { restartNeedsChoice, startCwdFor, type StartCwd, type StartCwdDeps } from './restart-cwd';
-import { followBackgroundRefusal } from './inline-pty-restart';
+import { followBackgroundRefusal, restartInlinePty, resumeInlinePty } from './inline-pty-restart';
+import { createDetachedRestart, type DetachedDesktopWire, type DetachedProcessWire } from './detached-restart';
 import { agentProcesses } from './agent-processes.svelte';
 import { dockStore } from './dock.svelte';
 import {
@@ -260,6 +261,79 @@ function recordedArgv(value: unknown): string[] | null {
 export function createDesktopRestore(deps: RestoreDeps) {
   const { ctx, exec, trackUntilFired } = deps;
 
+  /** The connection key of a recorded host, the same way for a tab and for a detached desktop's process. */
+  const recordedHostKey = (source: { kind?: string | null; uri?: string | null } | undefined) =>
+    processConnectionKey({ source: source?.kind ? { kind: source.kind, uri: source.uri ?? undefined } : undefined });
+
+  /**
+   * What a stop or replace cut off on a detached desktop, restarted when its host comes up for this page
+   * (detached-restart.ts). The daemon's ledger decides; this only asks and spawns.
+   */
+  const detachedRestart = createDetachedRestart({
+    connect: (_desktopId, p: DetachedProcessWire) => {
+      const remote = !!(p.sourceKind && p.sourceKind !== 'local' && p.sourceUri);
+      const kind = remote ? connectionKindFromString(p.sourceKind!) : 'local';
+      const key = p.sessionKey ?? p.id;
+      const connect = p.connectionProfileId
+        ? sessionManagerStore.createSessionManager(kind, remote ? p.sourceUri! : null, undefined, key, { profileId: p.connectionProfileId })
+        : sessionManagerStore.createSessionManager(kind, remote ? p.sourceUri! : null, undefined, key);
+      return connect.then((r) => r.sessionManagerId ?? null);
+    },
+    list: (sessionManagerId, records) => new Promise((resolve) => {
+      listRequest<{ verdicts?: RestoreVerdicts; resumable?: unknown; continuable?: unknown }>(
+        'sm:list-processes', 'sm:processes', ['sm:error'],
+        { sessionManagerId, verify: verifyRecords(records.map((r) => ({ id: r.sessionId, daemonInstanceId: r.daemonInstanceId }))) },
+        sessionManagerId, (outcome) => resolve(outcome.ok ? outcome.value : null));
+    }),
+    restart: (rec, sessionManagerId, spawn) => restartInlinePty({
+      rules: () => deps.resumeRules?.() ?? [],
+      spawn: (_owner, label, info) => spawn(label, info),
+      ...(deps.restartCwd ? { cwd: deps.restartCwd } : {})
+    }, '', rec, sessionManagerId),
+    resume: (cmd, sessionManagerId, continueOf, spawn) =>
+      resumeInlinePty({ spawn: (_owner, label, info) => spawn(label, info) }, '', cmd, sessionManagerId, continueOf),
+    spawn: (desktopId, ownerProcessId, sessionManagerId) => (info, onSpawned) => {
+      const command = info.command ?? '';
+      if (!command) return false;
+      const correlationId = processStore.spawnProcess(sessionManagerId, command, 120, 32, info.args, true, info.cwd,
+        undefined, { desktopId, ownerProcessId }, info.continueOf);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const unsub = on<{ correlationId?: string; processId?: string; daemonInstanceId?: string; command?: string; args?: string[]; cwd?: string }>(
+        'process:spawned', (payload) => {
+          if (payload.correlationId !== correlationId || !payload.processId) return;
+          unsub();
+          if (timer) clearTimeout(timer);
+          onSpawned({
+            processId: payload.processId,
+            daemonInstanceId: payload.daemonInstanceId ?? sessionManagerStore.getSessionManager(sessionManagerId)?.daemonInstanceId,
+            command: payload.command ?? command,
+            args: payload.args ?? info.args,
+            ...(payload.cwd ?? info.cwd ? { cwd: payload.cwd ?? info.cwd } : {})
+          });
+        });
+      timer = setTimeout(unsub, 60_000);
+      return true;
+    },
+    moveRecord: (desktopId, lost, ownerProcessId, spawned) => {
+      const owner = detachedOwner(desktopId, ownerProcessId);
+      send('desktop:recordAttachment', {
+        desktopId, id: spawned.processId, kind: 'pty', ownerProcessId, command: lost.command,
+        sourceKind: owner?.sourceKind ?? undefined, sourceUri: owner?.sourceUri ?? undefined,
+        daemonInstanceId: spawned.daemonInstanceId,
+        payload: { ...(spawned.cwd ? { cwd: spawned.cwd } : {}), argv: [spawned.command, ...spawned.args] }
+      });
+      send('desktop:forgetAttachment', { id: lost.sessionId });
+      // A desktop this page detached itself held the lost terminal's block: its reattach comes back cold, so it
+      // attaches to the restart instead of showing the block that died.
+      forgetDetached(desktopId);
+    },
+    keyOf: (p) => recordedHostKey({ kind: p.sourceKind, uri: p.sourceUri }),
+    log: (message) => console.info(message)
+  });
+  let detachedWire: DetachedDesktopWire[] = [];
+  const detachedOwner = (desktopId: string, processId: string) =>
+    detachedWire.find((d) => d.id === desktopId)?.processes?.find((p) => p.id === processId);
+
   /**
    * desktopId → processId → what that process was bound to when its tab was detached IN THIS
    * PAGE. Consumed by the reattach path; a reload empties it, which is exactly when the cold
@@ -447,6 +521,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
           }))
       );
     }
+
+    // The detached desktops whose cut-off terminals come back when their host comes up (detached-restart.ts).
+    detachedWire = only
+      ? detachedWire.filter((d) => d.id !== only || allDesktops.some((x: any) => x.id === only && !!x.detachedAt))
+      : allDesktops.filter((d: any) => !!d.detachedAt);
+    detachedRestart.setDetached(detachedWire);
 
     // Warm reattach: this page detached the desktop and still holds its process state, session
     // managers and inline PTY bindings. The tab is rebuilt from the backend's record, but the
@@ -832,6 +912,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // The same for the tasks this process owns, or adopts (an owner gone, the same host).
       drawSafely(() => taskStore.bindOwner(desktopId, p.id, result.sessionManagerId));
       drawSafely(() => flushSync());
+      // This host is up for the page: what a stop or replace cut off on a detached desktop there comes back too.
+      void detachedRestart.hostUp(recordedHostKey(p.source),
+        sessionManagerStore.getSessionManager(result.sessionManagerId)?.daemonInstanceId);
       // A correlated request: only THIS window's answer is applied (process-session.ts). A
       // second window restoring the same layout sends its own open for the same process ids.
       deps.openSession(p.id, {

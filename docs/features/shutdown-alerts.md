@@ -137,8 +137,21 @@ anything (`Shutdown/ShutdownLedger.cs`, the daemon's decision; the window only c
   you were doing." once the agent is idle at its prompt, never over the user's draft, and stands down on anyone's input
   (`BEAGLE_AUTO_CONTINUE=off` switches the typing off). A restart that is refused keeps the tombstone, which then says an
   automatic restart was tried.
+- **Every desktop, not the one on screen.** A restart's spawn is sent by the store the moment its block is made
+  (`spawnInlineNow`), at a provisional size the terminal corrects when it is first shown: it used to wait for the block
+  to have a box to measure, so a terminal on a desktop nobody looked at came back only when that desktop was opened, and
+  one never opened never came back. A **detached** desktop is not a tab, so restore never verified its terminals; when a
+  tab brings its host up on a daemon other than the one its records name, `detached-restart.ts` connects the owner's
+  session under its own key, asks the same `continuable`, restarts what it says, and moves the desktop's record to the
+  new process (a reattach then attaches to it). A host no tab connects to is not woken; its records wait for a reattach.
+- **Ready means the live screen.** The cut leaves a resumed conversation's last turn open by definition, so readiness is
+  read from the terminal: settled idle at its prompt. Its busy marker before it was ever at its prompt is the agent
+  coming up (a resumed Claude draws "esc to interrupt" while it loads and runs its start-up hooks) and is waited
+  through; only busy AFTER it was at its prompt is a turn of its own, which stands it down. Bounded: after
+  `AutoContinue.ArmWait` (5 min) it gives up and logs what the screen last said.
 - **Logged.** `shutdownLedger:` lines say what was recorded, dropped and taken; `autoContinue:` lines say what was armed,
-  typed or skipped, and why.
+  typed or skipped, and why. Ten minutes after start the daemon logs every record nothing has taken, with why
+  (`ReportUntaken`), and a record that expires unclaimed is logged the same way.
 
 Beyond terminals, the same ledger and the same rule cover the rest of what a replace cuts off. The departing daemon
 records it beside the terminals (`IShutdownHost.OtherWork`); the next daemon decides; each item is taken once and

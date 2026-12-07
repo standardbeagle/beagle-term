@@ -741,6 +741,17 @@ export function createExecutionActions(ctx: DesktopContext) {
     // desktop owns the terminal, so the session is never recorded for restore.
     ctx.setExecutionProcess(executionId, foregroundProcessId);
 
+    // A restart of what a stop or replace cut off runs now, not when the block is first on screen.
+    if (ptyInfo.continueOf && !ptyInfo.attachSessionId && ptyInfo.sessionManagerId && ptyInfo.command) {
+      ctx.spawnInlineNow?.(executionId, {
+        sessionManagerId: ptyInfo.sessionManagerId,
+        command: ptyInfo.command,
+        args: ptyInfo.args,
+        ...(ptyInfo.cwd ? { cwd: ptyInfo.cwd } : {}),
+        continueOf: ptyInfo.continueOf
+      });
+    }
+
     return executionId;
   }
 

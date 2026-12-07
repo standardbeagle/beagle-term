@@ -438,6 +438,14 @@ export interface DesktopContext {
    * "unreachable": the process is ended as soon as it is bound (recordInlinePtySession).
    */
   hasPendingInlineSpawn?(executionId: string): boolean;
+  /**
+   * Sends a block's spawn NOW, from the store, instead of when its terminal first has a box to measure. For a
+   * restart of a terminal a stop or replace cut off (`continueOf`): its block may sit on a desktop nobody is
+   * looking at, behind a docked owner, or not be mounted at all, and the terminal must come back regardless —
+   * waiting for the layout is what held each restart until its desktop was opened. The terminal adopts the
+   * pending spawn (or attaches to what it bound) when it does mount, and fits its real size then.
+   */
+  spawnInlineNow?(executionId: string, request: { sessionManagerId: string; command: string; args: string[]; cwd?: string; continueOf: string }): void;
 
   // Agent chats that survived a reload, waiting to be reopened.
   //

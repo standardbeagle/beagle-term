@@ -410,6 +410,36 @@ internal sealed class ShutdownLedger
                 .OrderBy(e => e.Value.RecordedAt).Select(e => Decide(e.Key, e.Value)).ToList();
     }
 
+    /// <summary>How long after a daemon starts the records it has not seen taken are reported (<see cref="ReportUntaken"/>).</summary>
+    internal static readonly TimeSpan UntakenReportAfter = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Logs every record a previous daemon left that nothing has taken yet, each with the reason. Called once,
+    /// <see cref="UntakenReportAfter"/> after this daemon started: by then every window that was going to restart
+    /// what it shows has done so, and a record still here is a terminal that did not come back by itself. The records
+    /// stay (a window that opens later may still restart them) until taken or expired. Returns how many were reported.
+    /// </summary>
+    public int ReportUntaken()
+    {
+        List<KeyValuePair<string, Entry>> untaken;
+        lock (_gate) untaken = Load().Where(e => e.Value.Cut != _instanceId).OrderBy(e => e.Value.RecordedAt).ToList();
+        foreach (var (id, e) in untaken)
+            ServerLog.Log($"shutdownLedger: {id} not taken {UntakenReportAfter.TotalMinutes:0} min after this server started: {UntakenWhy(id, e)}");
+        return untaken.Count;
+    }
+
+    /// <summary>Why a record was never taken, in words, for the log: what its decision was and who was to act on it.</summary>
+    private string UntakenWhy(string id, Entry e)
+    {
+        var d = Decide(id, e);
+        var what = $"kind={d.Kind} state={e.State} agent={e.Agent ?? "-"}";
+        if (!d.Restart) return $"{what}; not restarted by rule ({d.Why}), so only its tombstone's Restart brings it back";
+        if (d.Relaunch is not null) return $"{what}; the daemon's own re-run of it did not happen";
+        return d.Kind == LedgerKinds.Terminal
+            ? $"{what}; restartable ({d.Why}) but no window restarted it — no window has verified the desktop that records it (none open, or it was not restored)"
+            : $"{what}; restartable ({d.Why}) but nothing resumed it";
+    }
+
     // ---- storage -------------------------------------------------------------------------------------------------
 
     private void Trim(Dictionary<string, Entry> entries)
@@ -436,11 +466,14 @@ internal sealed class ShutdownLedger
             }
         }
         var now = _time.GetUtcNow();
-        var expired = _entries.Where(e => now - e.Value.RecordedAt > Ttl).Select(e => e.Key).ToList();
+        var expired = _entries.Where(e => now - e.Value.RecordedAt > Ttl).ToList();
         if (expired.Count > 0)
         {
-            foreach (var id in expired) _entries.Remove(id);
-            ServerLog.Log($"shutdownLedger: {expired.Count} record(s) expired unclaimed");
+            foreach (var (id, e) in expired)
+            {
+                _entries.Remove(id);
+                ServerLog.Log($"shutdownLedger: {id} expired unclaimed after {Ttl.TotalHours:0}h: {UntakenWhy(id, e)}");
+            }
             Save(_entries);
         }
         return _entries;
