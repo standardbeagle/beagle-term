@@ -281,6 +281,10 @@ adopter resolves to the same process.
   exec-in-place with a lifeboat (§3).
 - **Pipes processes, agents and runspaces restart** (§4), through the ledger, as before.
 - **A kernel older than 5.3** (no pidfd) refuses the handover.
+- **An agent's lifecycle report is not carried** (`ManagedProcess.ReportLifecycle`, the hook-held
+  activity state). An adopted terminal's activity is read from its screen until the agent's next
+  hook reports again (every turn boundary does). Carrying it needs the input marks the report is
+  compared against, which are per-process counters; manifest format 2 can add both.
 
 ## 9. Status
 

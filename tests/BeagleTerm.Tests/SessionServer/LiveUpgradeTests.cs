@@ -11,7 +11,7 @@ using Xunit;
 namespace BeagleTerm.Tests.Sessions;
 
 [CollectionDefinition("LiveUpgrade")]
-public sealed class LiveUpgradeCollection;
+public sealed class LiveUpgradeCollection { }
 
 /// <summary>
 /// Live upgrade (docs/design/live-upgrade.md): a daemon hands a running terminal to a second daemon
@@ -42,7 +42,7 @@ public sealed class LiveUpgradeTests
         Daemon? successor = null;
         try
         {
-            var (processId, pid) = await StartTickingTerminalAsync(donor);
+            var (processId, pid, smId) = await StartTickingTerminalAsync(donor);
             var token = ProcessTokens.TokenOf(processId);
             Assert.False(string.IsNullOrEmpty(token), "a spawned terminal has a process token");
 
@@ -61,9 +61,14 @@ public sealed class LiveUpgradeTests
             Assert.Equal(processId, ProcessTokens.ProcessOf(token));
 
             await using var client = await DaemonWireClient.ConnectAsync(successor);
-            var list = await client.RequestAsync("process.list", new { });
+            // The session manager that owned it is rebuilt under the same id, and lists it.
+            var list = Result(await client.RequestAsync("process.list", new { sessionManagerId = smId }), "process.list on the successor");
             Assert.Contains(processId, list.GetRawText());
             Assert.Contains($"\"pid\":{pid}", list.GetRawText().Replace(" ", ""));
+
+            // The successor's own screen holds what the donor's did, before anyone attaches.
+            var preview = Result(await client.RequestAsync("process.preview", new { processIds = new[] { processId } }), "process.preview").GetRawText();
+            Assert.True(preview.Contains(Marker), $"the successor's screen was seeded with the donor's: {preview}");
 
             var attach = await client.RequestAsync("process.attach", new { processId, cols = 80, rows = 24 });
             Assert.False(attach.TryGetProperty("error", out var err), $"process.attach on the successor: {err}");
@@ -100,7 +105,7 @@ public sealed class LiveUpgradeTests
         var successor = Daemon.CreateSuccessorForTests(donor);
         try
         {
-            var (processId, pid) = await StartTickingTerminalAsync(donor);
+            var (processId, pid, _) = await StartTickingTerminalAsync(donor);
 
             Task? adoption = null;
             LiveUpgradeFaults.Override = failAt;
@@ -160,7 +165,7 @@ public sealed class LiveUpgradeTests
     });
 
     /// <summary>An interactive bash that echoes the marker, then prints a numbered tick every 100ms; detached.</summary>
-    private static async Task<(string ProcessId, int Pid)> StartTickingTerminalAsync(Daemon server)
+    private static async Task<(string ProcessId, int Pid, string SessionManagerId)> StartTickingTerminalAsync(Daemon server)
     {
         await using var client = await DaemonWireClient.ConnectAsync(server);
         var sm = Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect");
@@ -169,11 +174,16 @@ public sealed class LiveUpgradeTests
             new { sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24 }), "process.spawn");
         var processId = spawn.GetProperty("processId").GetString()!;
         var pid = spawn.GetProperty("pid").GetInt32();
-        var script = $"echo {Marker}; i=0; while :; do echo tick-$i; i=$((i+1)); sleep 0.1; done\n";
+        // The marker is printed once on row 1 and the ticks rewrite row 2 in place, so the marker stays on
+        // the screen however long the test runs (a scrolling loop pushes it off in ~2s). It is printed
+        // in halves so the typed command line, echoed before the clear, never contains it.
+        var half = Marker.Length / 2;
+        var script = $"clear; printf '%s%s\\n' '{Marker[..half]}' '{Marker[half..]}'; i=0; " +
+                     "while :; do printf '\\033[2;1Htick-%d\\033[K' $i; i=$((i+1)); sleep 0.1; done\n";
         Result(await client.RequestAsync("process.input", new { processId, data = Convert.ToBase64String(Encoding.UTF8.GetBytes(script)) }), "process.input");
         await WaitForOutputAsync(client, processId, s => MaxTick(s) >= 3, "the loop to start");
         Result(await client.RequestAsync("process.detach", new { processId }), "process.detach");
-        return (processId, pid);
+        return (processId, pid, smId);
     }
 
     private static JsonElement Result(JsonElement reply, string what)
@@ -190,7 +200,8 @@ public sealed class LiveUpgradeTests
         {
             var text = OutputOf(client, processId);
             if (done(text)) return text;
-            if (sw.Elapsed > TestTimeouts.Hang) throw new TimeoutException($"timed out waiting for {what}; got: {Tail(text)}");
+            if (sw.Elapsed > TestTimeouts.Hang)
+                throw new TimeoutException($"timed out waiting for {what}; got {text.Length} chars, from: {Head(text)} ... to: {Tail(text)}");
             await Task.Delay(50);
         }
     }
@@ -218,6 +229,7 @@ public sealed class LiveUpgradeTests
     }
 
     private static string Tail(string s) => s.Length > 400 ? s[^400..] : s;
+    private static string Head(string s) => s.Length > 600 ? s[..600] : s;
 
     private static bool IsAlive(int pid)
     {

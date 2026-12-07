@@ -369,7 +369,7 @@ public class SessionServerProgramModeTests
     }
 
     [Theory]
-    [InlineData("static async Task<int> RunDaemonAsync()")]
+    [InlineData("static async Task<int> RunDaemonAsync(string[] args)")]
     [InlineData("static async Task<int> RunLocalAsync(string[] args)")]
     [InlineData("static async Task<int> RunScriptAsync(string[] args)")]
     public void EveryPowerShellMode_ConfiguresTheSdkFirst(string signature)

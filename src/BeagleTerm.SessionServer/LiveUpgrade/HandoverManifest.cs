@@ -55,7 +55,7 @@ internal sealed record HandedProcess
     public double? CellHeight { get; init; }
     public DateTime StartedAt { get; init; }
     public string? LaunchCwd { get; init; }
-    /// <summary>The screen and scrollback as an attach paints them (<see cref="PtyScreen.TrySerialize"/>).</summary>
+    /// <summary>The screen and scrollback as an attach paints them, base64 (<see cref="PtyScreen.TrySerialize"/>).</summary>
     public string? Screen { get; init; }
     public string? Token { get; init; }
     public string? QuestionToken { get; init; }

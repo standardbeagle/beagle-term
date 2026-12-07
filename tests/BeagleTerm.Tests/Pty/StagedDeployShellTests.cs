@@ -351,7 +351,7 @@ public sealed class StagedDeployShellTests : IDisposable
         Assert.False(report.Upgraded, output);
         Assert.True(report.Installed, output);
         Assert.Contains("restarting the server instead", output);
-        Assert.True(daemon.WaitForExit(TimeSpan.FromSeconds(10)), "the daemon is stopped when it was not upgraded");
+        Assert.True(daemon.WaitForExit(TestTimeouts.Hang), "the daemon is stopped when it was not upgraded");
         Assert.False(File.Exists(Path.Combine(_home, "run", "s.pid")));
         GC.KeepAlive(socket);
     }

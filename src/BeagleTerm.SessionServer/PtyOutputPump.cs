@@ -675,6 +675,7 @@ internal sealed class PtyOutputPump
     /// (docs/design/live-upgrade.md §4). A tail the secret redactor is still holding is released into
     /// the screen first, so the snapshot is everything read so far. Null for a pipe (no screen).
     /// </summary>
+    /// <remarks>Base64 of the replayable escape sequences; <see cref="SeedScreenFromHandover"/> decodes it.</remarks>
     internal string? SnapshotForHandover()
     {
         if (!_hasScreen) return null;
@@ -690,9 +691,18 @@ internal sealed class PtyOutputPump
     internal void SeedScreenFromHandover(string snapshot)
     {
         if (!_hasScreen || string.IsNullOrEmpty(snapshot)) return;
+        // The manifest carries the snapshot as SnapshotForHandover made it: base64 (PtyScreen.TrySerialize).
+        // Feeding the base64 text itself painted a screen of base64 and never the donor's.
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(snapshot); }
+        catch (FormatException)
+        {
+            ServerLog.Log("live-upgrade: a handed-over screen snapshot was not base64; the screen starts empty");
+            return;
+        }
         lock (_lock)
         {
-            _screen.Feed(System.Text.Encoding.UTF8.GetBytes(snapshot));
+            _screen.Feed(bytes);
             ScreenChangedLocked();
         }
     }
