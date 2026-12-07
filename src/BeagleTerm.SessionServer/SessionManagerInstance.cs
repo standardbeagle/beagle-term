@@ -755,6 +755,27 @@ internal sealed class SessionManagerInstance : IDisposable
         return result;
     }
 
+    /// <summary>
+    /// Renders retained rows through a Strata stylesheet to HTML (<see cref="BeagleTerm.PowerShell.Styling.StrataHtmlRenderer"/>).
+    /// A read like any other: selectors and cell text read the live objects' members, and a script property is a
+    /// pipeline on this runspace, so it runs under the gate (busy after <see cref="ReadWait"/>) with the runspace as
+    /// the thread's default. Rows no longer retained are left out and named in <c>Missing</c>.
+    /// </summary>
+    public (BeagleTerm.PowerShell.Styling.StyledRender Render, IReadOnlyList<string> Missing) RenderStyled(
+        IReadOnlyList<string> rowIds, IReadOnlyList<string> columns, BeagleTerm.PowerShell.Styling.ObjectStylesheet sheet,
+        Func<string, string> redact)
+    {
+        var (found, missing) = _host.ResultObjects.Resolve(rowIds);
+        var render = WithRunspace(() =>
+        {
+            var previous = System.Management.Automation.Runspaces.Runspace.DefaultRunspace;
+            System.Management.Automation.Runspaces.Runspace.DefaultRunspace = _host.GetRunspace();
+            try { return BeagleTerm.PowerShell.Styling.StrataHtmlRenderer.Render(found, columns, sheet, redact); }
+            finally { System.Management.Automation.Runspaces.Runspace.DefaultRunspace = previous; }
+        }, ReadWait);
+        return (render, missing);
+    }
+
     /// <summary>The command that would set one cell of a retained row (<see cref="ObjectEditMap"/>).</summary>
     public EditPlan PlanCellEdit(string rowId, string property, string? value)
     {

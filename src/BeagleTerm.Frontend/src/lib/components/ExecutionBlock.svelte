@@ -1,7 +1,7 @@
 <script lang="ts">
   import OutputBlock from './OutputBlock.svelte';
-  import ObjectTable from './ObjectTable.svelte';
   import PipelineXray from './object-grid/PipelineXray.svelte';
+  import ObjectResult from './object-grid/ObjectResult.svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import SlotStartAgain from './SlotStartAgain.svelte';
@@ -310,7 +310,7 @@
         {#if group.type === 'text'}
           <OutputBlock block={group.block.block} />
         {:else if group.type === 'objects'}
-          <ObjectTable objects={group.objects} sessionManagerId={execution.sessionManagerId} viewKey={`${execution.id}:${group.key}`} />
+          <ObjectResult objects={group.objects} sessionManagerId={execution.sessionManagerId} viewKey={`${execution.id}:${group.key}`} />
         {:else if group.type === 'error'}
           <div class="error-message">{group.message}</div>
         {:else if group.type === 'info'}

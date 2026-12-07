@@ -336,6 +336,7 @@ public sealed class MessageRouter : IDisposable
                     _sessionTransportRegistry,
                     id => DesktopShutdown.StopRawPtyAsync(_services.PtySessionManager, id)).StopAsync),
             new UiPreferencesHandler(_dispatcher.Sender, _services.SessionStore),
+            new ObjectStyleHandler(_dispatcher.Sender),
 
             new Browser.BrowserMessageHandler(_dispatcher.Sender, _browserHub),
 

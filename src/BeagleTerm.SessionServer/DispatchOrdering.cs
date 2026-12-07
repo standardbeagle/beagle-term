@@ -207,7 +207,7 @@ internal static class DispatchOrdering
             "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren", "sm.commandHelp",
             "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
-            "sm.grid.select", "sm.grid.editable", "sm.grid.editPlan",
+            "sm.grid.select", "sm.grid.editable", "sm.grid.editPlan", "sm.grid.styled",
             "sm.modules.import", "sm.modules.remove", "sm.modules.addPath", "sm.modules.install",
             "ps.execute", "ps.cancel", "ps.getCompletions", "ps.getChildren", "ps.resolveCommand", "ps.resolveLaunch",
             "ps.getEnvironment", "ps.getEnvVars", "ps.setEnvVar", "ps.deleteEnvVar");
