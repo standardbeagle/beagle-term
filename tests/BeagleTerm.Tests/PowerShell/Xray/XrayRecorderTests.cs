@@ -111,8 +111,8 @@ public class XrayRecorderTests
     public void A_scalar_becomes_a_Value_row_and_types_are_counted()
     {
         var rec = new XrayRecorder(1, _ => null);
-        rec.Record(0, new PSObject("hello"));
-        rec.Record(0, new PSObject(3));
+        rec.Record(0, PSObject.AsPSObject("hello"));
+        rec.Record(0, PSObject.AsPSObject(3));
         rec.Record(0, null);
 
         var stage = rec.Build(["a"], [true]).Stages[0];
