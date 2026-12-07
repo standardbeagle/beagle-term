@@ -88,12 +88,12 @@ function createDockStore() {
   let dockedCount = $state(0);
   const placementListeners = new Set<PlacementListener>();
   /**
-   * desktopId -> the process most recently docked there: the card Shift+Alt+Up selects
+   * desktopId -> the process most recently docked there: the card Ctrl+Shift+F selects
    * (dock-nav.ts entrySelection). Plain: only read when the key is pressed, never rendered.
    */
   const lastDocked = new Map<string, string>();
   /**
-   * The keyboard was sent into the dock (Shift+Alt+Up): DockSidebar focuses this card. `seq`
+   * The keyboard was sent into the dock (Ctrl+Shift+F): DockSidebar focuses this card. `seq`
    * makes a second press on the same card a new request.
    */
   let focusRequest = $state<{ desktopId: string; processId: string; seq: number } | null>(null);
@@ -291,7 +291,7 @@ function createDockStore() {
   }
 
   /**
-   * Shift+Alt+Up: put the keyboard on `processId`'s card in this desktop's dock, bringing the rail
+   * Ctrl+Shift+F: put the keyboard on `processId`'s card in this desktop's dock, bringing the rail
    * out (expanded) if it was put away or collapsed. False when it is not docked there — the caller
    * says so instead.
    */

@@ -43,15 +43,18 @@ export function isPaneNavChord(event: KeyboardEvent): boolean {
 }
 
 /**
- * Shift+Alt+Down / Shift+Alt+Up: send the process in front to the dock, and go into the dock
+ * Ctrl+Shift+D / Ctrl+Shift+F: send the process in front to the dock, and go into the dock
  * (keybindings.svelte.ts `dock:send` / `dock:focus`). The app's even inside a focused terminal:
- * the process most worth docking is a running program, and it has the keyboard. Taken because
- * shells and the agent CLIs bind nothing to Shift+Alt+Up/Down (Alt+Enter, Alt+arrows and
- * Ctrl+arrows — which they do use — stay theirs).
+ * the process most worth docking is a running program, and it has the keyboard.
+ *
+ * Never an Alt+arrow: Claude Code uses Alt+arrows for its shells and subagents, and Shift+Alt
+ * arrows are program input too. Plain Ctrl+D (EOF) and Ctrl+F stay the program's — Shift makes
+ * this a different key event. Matched on the key's letter (event.key), lowercased for Shift.
  */
 export function isDockChord(event: KeyboardEvent): boolean {
-  return event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey
-    && (event.key === 'ArrowUp' || event.key === 'ArrowDown');
+  if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return false;
+  const k = event.key.toLowerCase();
+  return k === 'd' || k === 'f';
 }
 
 /** Marks the container of a shown pane layout (Terminal.svelte's `.panes`). */
@@ -150,7 +153,7 @@ export type UnclaimedTerminalKey = 'paste' | 'copy' | 'swallow' | 'pass';
 const LONE_MODIFIERS = new Set(['Control', 'Shift', 'Alt', 'AltGraph', 'Meta', 'OS', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn']);
 
 export function unclaimedTerminalKey(event: KeyboardEvent, isWindows: boolean = isWindowsPlatform()): UnclaimedTerminalKey {
-  if (isTerminalEscapeChord(event) || isPaneNavEvent(event)) return 'pass';
+  if (isTerminalEscapeChord(event) || isPaneNavEvent(event) || isDockChord(event)) return 'pass';
   if (isTerminalPasteChord(event)) return 'paste';
   if (isTerminalCopyChord(event)) return 'copy';
   if (event.isComposing || event.key === 'Process' || event.key === 'Dead' || LONE_MODIFIERS.has(event.key)) return 'pass';

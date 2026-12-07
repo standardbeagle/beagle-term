@@ -90,7 +90,7 @@ afterEach(() => {
 });
 
 describe('DockSidebar — the dock key context', () => {
-  it('Shift+Alt+Up\'s request focuses the asked card, and only it is the tab stop', async () => {
+  it('Ctrl+Shift+F\'s request focuses the asked card, and only it is the tab stop', async () => {
     render();
     expect(dockStore.requestFocus('d1', 'c')).toBe(true);
     await settle();

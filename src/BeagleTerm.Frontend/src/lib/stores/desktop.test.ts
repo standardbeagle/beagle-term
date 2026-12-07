@@ -577,7 +577,7 @@ describe('workspace:progress process matching', () => {
     dockStore.cleanup();
   });
 
-  // Shift+Alt+Down (App sendFrontToDock): the front process goes to the dock, the next one takes
+  // Ctrl+Shift+D (App sendFrontToDock): the front process goes to the dock, the next one takes
   // the front, and the caller learns which desktop to hand the keyboard to.
   it('dockForegroundProcess docks the front process and hands the front to the next one', async () => {
     const { dockStore } = await import('./dock.svelte');

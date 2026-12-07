@@ -286,10 +286,10 @@ test.describe('Process docking', () => {
   });
 
   // The keyboard path (keybindings.svelte.ts dock:send / dock:focus and the `dock` context):
-  // Shift+Alt+Down docks the process in front, Shift+Alt+Up goes into the dock on the most
+  // Ctrl+Shift+D docks the process in front, Ctrl+Shift+F goes into the dock on the most
   // recently docked card, the arrows walk the cards, and Enter brings one back exactly as a click
   // does — off the dock, in front, last in the desktop's list.
-  test('Shift+Alt+Down docks the focused process; Shift+Alt+Up, an arrow and Enter bring the other back last', async ({
+  test('Ctrl+Shift+D docks the focused process; Ctrl+Shift+F, an arrow and Enter bring the other back last', async ({
     localPage: page
   }) => {
     test.setTimeout(120_000);
@@ -308,14 +308,14 @@ test.describe('Process docking', () => {
     expect(front).toBeTruthy();
     expect(front).not.toBe(first);
     await textarea(page).focus();
-    await page.keyboard.press('Shift+Alt+ArrowDown');
+    await page.keyboard.press('Control+Shift+D');
     await expect(dockCards(page)).toHaveCount(2, { timeout: 5_000 });
     await expect(dockCards(page).last()).toHaveAttribute('data-process-id', front!);
     // The keyboard went to what is in front now, not nowhere.
     await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
 
     // Into the dock: the most recently docked card has the keyboard.
-    await page.keyboard.press('Shift+Alt+ArrowUp');
+    await page.keyboard.press('Control+Shift+F');
     const frontCard = page.locator(`aside.dock-sidebar .dock-card[data-process-id="${front}"]`);
     const firstCard = page.locator(`aside.dock-sidebar .dock-card[data-process-id="${first}"]`);
     await expect(frontCard).toBeFocused({ timeout: 5_000 });
@@ -338,11 +338,36 @@ test.describe('Process docking', () => {
     await expect(rows.last()).toHaveAttribute('data-foreground', /.*/);
 
     // Esc from the dock goes back without changing anything.
-    await page.keyboard.press('Shift+Alt+ArrowUp');
+    await page.keyboard.press('Control+Shift+F');
     await expect(frontCard).toBeFocused({ timeout: 5_000 });
     await page.keyboard.press('Escape');
     await expect(frontCard).not.toBeFocused();
     await expect(dockCards(page)).toHaveCount(1);
+  });
+
+  // Claude Code uses the Alt+arrow combinations itself (its shells and subagents), Shift+Alt
+  // included, so inside a focused terminal they are program input: the app must not dock or enter
+  // the dock on them, and the terminal must keep the keyboard.
+  test('Alt+Down and Shift+Alt+Down inside a focused terminal are left to the program', async ({
+    localPage: page
+  }) => {
+    test.setTimeout(90_000);
+
+    await textarea(page).fill('/x pwsh -NoLogo -NoProfile');
+    await textarea(page).press('Enter');
+    await expect(xtermContainer(page)).toContainText('PS', { timeout: 45_000 });
+    await focusXterm(page);
+    const helper = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .xterm-helper-textarea').last();
+    await expect(helper).toBeFocused({ timeout: 5_000 });
+    const cards = await dockCards(page).count();
+
+    for (const chord of ['Alt+ArrowDown', 'Shift+Alt+ArrowDown']) {
+      await page.keyboard.press(chord);
+      await expect(helper).toBeFocused();
+      await expect(dockCards(page)).toHaveCount(cards);
+    }
+
+    await page.keyboard.type('exit\n');
   });
 });
 

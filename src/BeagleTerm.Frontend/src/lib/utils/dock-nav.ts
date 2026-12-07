@@ -1,12 +1,12 @@
 /**
  * Which dock card the keyboard is on, as pure functions over the dock's card order (the ids
  * DockSidebar draws, in order). The dock's key context (keybindings.svelte.ts `dock`) and the
- * Shift+Alt+Up entry both ask here, so the rules have one copy and a unit test.
+ * Ctrl+Shift+F entry both ask here, so the rules have one copy and a unit test.
  */
 import type { DockAction } from '$lib/stores/keybindings.svelte';
 
 /**
- * The card Shift+Alt+Up selects: the most recently docked one while it is still on the dock,
+ * The card Ctrl+Shift+F selects: the most recently docked one while it is still on the dock,
  * else the last card (the dock's order is dock order until the user drags it). Null when the
  * dock holds nothing.
  */

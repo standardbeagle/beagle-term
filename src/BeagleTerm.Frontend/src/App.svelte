@@ -402,7 +402,7 @@
 
   // --- The dock from the keyboard (keybindings.svelte.ts dock:send / dock:focus / `dock`) ---
   /**
-   * Shift+Alt+Down: the active desktop's front process goes to the dock, and the keyboard goes to
+   * Ctrl+Shift+D: the active desktop's front process goes to the dock, and the keyboard goes to
    * whatever is in front now (its input, terminal or chat) — the docked process's own terminal
    * just left the screen, and focus must not be left on nothing.
    */
@@ -412,7 +412,7 @@
   }
 
   /**
-   * Shift+Alt+Up: into the active desktop's dock, on its most recently docked card. Remembers
+   * Ctrl+Shift+F: into the active desktop's dock, on its most recently docked card. Remembers
    * where the keyboard was so Esc goes back there. An empty dock only says so.
    */
   function focusDock() {
@@ -424,7 +424,7 @@
     const active = document.activeElement as HTMLElement | null;
     const fromInside = !!active?.closest?.('.dock-sidebar');
     if (!dockStore.requestFocus(desktopId, entrySelection(ids, dockStore.lastDockedFor(desktopId)))) {
-      notificationStore.showToast('Nothing docked', 'Shift+Alt+Down sends the process in front to the dock.', 'info',
+      notificationStore.showToast('Nothing docked', 'Ctrl+Shift+D sends the process in front to the dock.', 'info',
         { demand: 'Ambient', groupKey: 'dock:empty' });
       return;
     }

@@ -194,7 +194,7 @@
       .filter((p): p is NonNullable<typeof p> => p !== undefined)
   );
 
-  // --- The dock's key context (keybindings.svelte.ts `dock`, entered with Shift+Alt+Up) ---
+  // --- The dock's key context (keybindings.svelte.ts `dock`, entered with Ctrl+Shift+F) ---
   let asideEl = $state<HTMLElement | null>(null);
   /** The card the keyboard is on. Per view: a desktop switch starts again from the entry card. */
   let selectedId = $state<string | null>(null);
@@ -213,7 +213,7 @@
     void tick().then(() => cardEl(id)?.focus());
   }
 
-  // Shift+Alt+Up (App focusDock → dockStore.requestFocus): put the keyboard on the asked card. A
+  // Ctrl+Shift+F (App focusDock → dockStore.requestFocus): put the keyboard on the asked card. A
   // request is acted on once, and only by the dock showing its desktop.
   let handledFocusSeq = 0;
   $effect(() => {
@@ -480,7 +480,7 @@
       {#if contentCount === 0 && !dockStore.collapsed}
         <div class="empty-state">
           <p>Nothing on the dock</p>
-          <p class="hint">Shift+Alt+Down sends the process in front here. You can also dock one from
+          <p class="hint">Ctrl+Shift+D sends the process in front here. You can also dock one from
             its taskbar menu, press "Background" while a command runs, or use Start-Job in PowerShell.</p>
         </div>
       {/if}

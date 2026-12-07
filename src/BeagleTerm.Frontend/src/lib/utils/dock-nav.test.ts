@@ -3,7 +3,7 @@ import { entrySelection, moveSelection, selectionAfterRemoval } from './dock-nav
 
 const ids = ['a', 'b', 'c'];
 
-describe('entrySelection — the card Shift+Alt+Up lands on', () => {
+describe('entrySelection — the card Ctrl+Shift+F lands on', () => {
   it('is the most recently docked card while it is still docked', () => {
     expect(entrySelection(ids, 'b')).toBe('b');
   });

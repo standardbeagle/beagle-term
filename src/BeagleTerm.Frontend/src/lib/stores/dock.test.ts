@@ -425,7 +425,7 @@ describe('dockStore strip', () => {
 });
 
 /**
- * Shift+Alt+Up puts the keyboard in the dock (App focusDock → requestFocus; DockSidebar focuses
+ * Ctrl+Shift+F puts the keyboard in the dock (App focusDock → requestFocus; DockSidebar focuses
  * the card). The dock is per desktop, so everything here is keyed by desktop.
  */
 describe('dockStore keyboard entry', () => {

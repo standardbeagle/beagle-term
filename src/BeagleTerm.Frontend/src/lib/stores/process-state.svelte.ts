@@ -578,7 +578,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   // --- Convenience methods for foreground process ---
 
   /**
-   * Shift+Alt+Down: the active desktop's front process goes to the dock (dockProcess picks what
+   * Ctrl+Shift+D: the active desktop's front process goes to the dock (dockProcess picks what
    * takes the front next). Returns the desktop it acted on, so the caller can hand the keyboard to
    * the new front, or null when there was nothing in front to dock. A process already docked (a
    * tab's only process stays the front while docked) is not docked again.

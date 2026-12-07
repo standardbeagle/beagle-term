@@ -17,7 +17,7 @@
  *    collide with the modifier-driven global tier.
  *  - `git` — a focused git status panel (GitStatusWidget). Bare keys, and never while a text
  *    field inside the panel has focus (the commit message, a branch name), so typing is typing.
- *  - `dock` — a focused dock card (Shift+Alt+Up puts the keyboard there): arrows walk the cards,
+ *  - `dock` — a focused dock card (Ctrl+Shift+F puts the keyboard there): arrows walk the cards,
  *    Enter brings one back, Delete shuts it down, Esc returns. Dispatched by DockSidebar.
  *  - `rail` — the left rail's trees (spec v11 §5.1). Consulted FIRST while focus is on a rail
  *    row: App.svelte's capture listener yields to it, so a destructive global key (Ctrl+W) acts
@@ -133,7 +133,7 @@ export type GitAction =
   | 'git:new-branch';
 
 /**
- * A focused dock card's keys (context: `dock`). Entered with Shift+Alt+Up; acts on the active
+ * A focused dock card's keys (context: `dock`). Entered with Ctrl+Shift+F; acts on the active
  * desktop's dock only (the dock is per desktop).
  */
 export type DockAction =
@@ -183,12 +183,15 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   { keys: 'Ctrl+B', action: 'sidebar:toggle-collapse', description: 'Toggle sidebar collapse', context: 'global', tier: 1 },
   { keys: 'Ctrl+Shift+B', action: 'rail:focus-toggle', description: 'Move focus to the rail and back to where you were', context: 'global', tier: 1 },
   { keys: 'Ctrl+/', action: 'command:focus', description: 'Focus command input', context: 'global', tier: 1 },
+  // The dock pair. Both also act from inside a focused terminal (terminal-focus.ts isDockChord), so
+  // a running program can be sent away without first leaving its terminal. Never an Alt+arrow:
+  // Claude Code and shells use every Alt+arrow combination (Shift+Alt included). Ctrl+Shift+D is a
+  // different key event from Ctrl+D, so a terminal's EOF is untouched. Ctrl+Shift+E was passed
+  // over: IBus (Linux) binds it to emoji input.
+  { keys: 'Ctrl+Shift+D', action: 'dock:send', description: 'Send to dock: the process in front goes to the dock', context: 'global', tier: 1 },
+  { keys: 'Ctrl+Shift+F', action: 'dock:focus', description: 'Into the dock: select the most recently docked process', context: 'global', tier: 1 },
 
   // Tier 2: Shift+Alt
-  // The dock pair. Both also act from inside a focused terminal (terminal-focus.ts isDockChord), so
-  // a running program can be sent away without first leaving its terminal.
-  { keys: 'Shift+Alt+Down', action: 'dock:send', description: 'Send to dock: the process in front goes to the dock', context: 'global', tier: 2 },
-  { keys: 'Shift+Alt+Up', action: 'dock:focus', description: 'Into the dock: select the most recently docked process', context: 'global', tier: 2 },
   { keys: 'Shift+Alt+N', action: 'process:new', description: 'New process', context: 'global', tier: 2 },
   { keys: 'Shift+Alt+K', action: 'process:kill', description: 'Kill foreground process', context: 'global', tier: 2 },
   { keys: 'Shift+Alt+P', action: 'process:picker', description: 'Open process picker', context: 'global', tier: 2 },
@@ -303,7 +306,7 @@ const GIT_BINDINGS: KeyBinding<GitAction>[] = [
 ];
 
 /**
- * The dock's cards, once Shift+Alt+Up put the keyboard there. Bare keys: a card is not a text
+ * The dock's cards, once Ctrl+Shift+F put the keyboard there. Bare keys: a card is not a text
  * field. Alt+Up/Down stays the list's own reorder (SortableList).
  */
 const DOCK_BINDINGS: KeyBinding<DockAction>[] = [
