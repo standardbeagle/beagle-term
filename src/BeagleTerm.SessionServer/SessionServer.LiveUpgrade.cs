@@ -432,9 +432,10 @@ public sealed partial class SessionServer
     /// Gives the socket path to the successor: the listener and the program-question endpoint close,
     /// and the socket, pid and key files go — and this daemon's exit will no longer delete them.
     /// </summary>
-    private async Task ReleaseEndpointAsync()
+    internal async Task ReleaseEndpointAsync()
     {
-        _acceptCts?.Cancel();
+        // The listener only: the clients already connected (the upgrade's requester among them) stay served.
+        _listenCts?.Cancel();
         try { _listener?.Close(); } catch { }
         if (_acceptTask is { } accept)
         {

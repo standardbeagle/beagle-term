@@ -31,6 +31,36 @@ public sealed class LiveUpgradeTests
     private static void SkipUnlessLinux() =>
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
 
+    /// <summary>
+    /// Giving the endpoint to the successor stops the LISTENER, never the clients already connected: the client
+    /// that asked for the upgrade is one of them, and it is waiting for the reply. Releasing it used to cancel the
+    /// server lifetime, which ended every client's loop and every handler; on a real Windows install the requester
+    /// saw "the daemon closed the connection without answering" and the donor never ran its exit.
+    /// </summary>
+    [Fact]
+    public async Task ReleasingTheEndpoint_KeepsServingTheClientsAlreadyConnected()
+    {
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectSocketAsync(donor.SocketPath);
+            var auth = await client.RequestAsync("auth", new { key = donor.AuthKey });
+            Assert.False(auth.TryGetProperty("error", out var authErr), $"auth: {authErr}");
+
+            await donor.ReleaseEndpointAsync();
+
+            Assert.False(File.Exists(donor.SocketPath), "the socket path is the successor's now");
+            var health = await client.RequestAsync("health", new { });
+            Assert.False(health.TryGetProperty("error", out var err), $"health after the release: {err}");
+            Assert.True(health.TryGetProperty("result", out _), "the connected client is still answered");
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+        }
+    }
+
     [SkippableFact]
     public async Task Upgrade_KeepsTheChildItsOutputItsScreenAndItsToken()
     {

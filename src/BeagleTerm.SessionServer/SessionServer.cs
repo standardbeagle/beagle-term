@@ -229,7 +229,16 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly string _authKeyPath;
 
     private Socket? _listener;
+    /// <summary>The SERVER lifetime: every client's read loop and every handler runs under it; cancelled by DisposeAsync only.</summary>
     private CancellationTokenSource? _acceptCts;
+    /// <summary>
+    /// The listener's own lifetime, under the server's. A live upgrade gives the endpoint to its successor by
+    /// cancelling THIS (ReleaseEndpointAsync): the clients already connected — among them the one that asked for the
+    /// upgrade and is waiting for its reply — keep being served. It used to cancel the server lifetime, which ended
+    /// every client's loop and every handler mid-reply; the requester saw the daemon close without answering and the
+    /// donor never ran its exit (found by the install test on a Windows box).
+    /// </summary>
+    private CancellationTokenSource? _listenCts;
     private Task? _acceptTask;
     private int _disposed;
     private readonly bool _localMode;
@@ -616,8 +625,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             WritePidFile();
             WriteAuthKeyFile();
 
-            _acceptCts = new CancellationTokenSource();
-            _acceptTask = AcceptLoopAsync(_acceptCts.Token);
+            StartAccepting();
             StartAbandonedSweep();
             // No runspace prewarm here. The daemon's Program warms a COMPLETE PowerShellHost in
             // the background (WarmPowerShellInBackground, gated by PowerShellWarmup); a bare
@@ -665,13 +673,12 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (_isolatedStateRoot is null) PtyEnvironment.DaemonSocketPath = _socketPath;
         await StartProgramQuestionAsync(cancellationToken);
 
-        _acceptCts = new CancellationTokenSource();
-        _acceptTask = AcceptLoopAsync(_acceptCts.Token);
+        StartAccepting();
         StartAbandonedSweep();
         // The operations a replace cut off that no desktop shows: this daemon runs them again itself.
-        _ = RelaunchCutOperationsAsync(_acceptCts.Token);
+        _ = RelaunchCutOperationsAsync(_acceptCts!.Token);
         // What the daemon before this one recorded and nothing has brought back by now is said, with why.
-        _ = ReportUntakenLedgerAsync(_acceptCts.Token);
+        _ = ReportUntakenLedgerAsync(_acceptCts!.Token);
 
         await Task.CompletedTask;
     }
@@ -1449,19 +1456,31 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
     }
 
-    private async Task AcceptLoopAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Starts the accept loop over the bound listener. The server lifetime is made once and kept across a re-bind
+    /// (ReclaimEndpointAsync), so clients connected before it stay under the token DisposeAsync cancels.
+    /// </summary>
+    private void StartAccepting()
     {
-        while (!cancellationToken.IsCancellationRequested)
+        _acceptCts ??= new CancellationTokenSource();
+        _listenCts?.Dispose();
+        _listenCts = CancellationTokenSource.CreateLinkedTokenSource(_acceptCts.Token);
+        _acceptTask = AcceptLoopAsync(_listenCts.Token, _acceptCts.Token);
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken listening, CancellationToken cancellationToken)
+    {
+        while (!listening.IsCancellationRequested)
         {
             try
             {
-                var clientSocket = await _listener!.AcceptAsync(cancellationToken);
+                var clientSocket = await _listener!.AcceptAsync(listening);
                 var currentCount = _clients.Count;
                 if (currentCount >= MaxClients)
                 {
                     ServerLog.Log($"Rejecting new client: at capacity ({currentCount}/{MaxClients}, " +
                         "set BEAGLE_MAX_CLIENTS to raise it).");
-                    await RejectOverCapacityAsync(clientSocket, cancellationToken);
+                    await RejectOverCapacityAsync(clientSocket, listening);
                     continue;
                 }
                 var client = new ServerClient(clientSocket) { Callers = _callers };
@@ -1485,6 +1504,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
+            catch (Exception) when (listening.IsCancellationRequested) { break; } // the listener was closed under us
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"Accept error: {ex.Message}");
@@ -2275,6 +2295,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
 
         _acceptCts?.Dispose();
+        _listenCts?.Dispose();
 
         // Clean up the socket (both modes now bind a Unix domain socket); pid + auth key files
         // exist only in the primary (remote) mode.
