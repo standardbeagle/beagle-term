@@ -98,6 +98,35 @@ public sealed class ShutdownLedgerTests : IDisposable
         Assert.Equal("cut-off", d.Why);
     }
 
+    /// <summary>
+    /// The 2026-12-07 replace recorded a shell as <c>state=unknown agent=-</c> (agy at its first screen): a terminal that
+    /// is not an agent and whose state nobody could read is restarted all the same — re-running is the rule unless it
+    /// is not re-runnable — and only never continued.
+    /// </summary>
+    [Fact]
+    public void AnUnknownStateShell_IsRestarted_NotContinued()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [new LedgerTerminal("p-1", ActivityClassifier.Unknown, null, "agy")]);
+        var d = Daemon("new").Peek("p-1")!;
+        Assert.True(d.Restart);
+        Assert.False(d.Continue);
+        Assert.Equal("cut-off", d.Why);
+        Assert.True(System.Text.Json.JsonSerializer.SerializeToElement(d.Wire()).GetProperty("restart").GetBoolean());
+    }
+
+    [Fact]
+    public void RecordsNothingTook_AreReportedWithTheirReason_AndKept()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace,
+            [Agent("p-1", ActivityClassifier.Working), Command("p-2", "git push origin main"), Agent("p-3", ActivityClassifier.Idle)]);
+        var next = Daemon("new");
+        next.Take("p-3");
+        Assert.Equal(2, next.ReportUntaken());
+        // Reported, not dropped: a window that opens later may still restart them.
+        Assert.NotNull(next.Peek("p-1"));
+        Assert.NotNull(next.Peek("p-2"));
+    }
+
     [Theory]
     [InlineData("git push origin main")]
     [InlineData("fleet-run --cores 8 -- tman push-win")]

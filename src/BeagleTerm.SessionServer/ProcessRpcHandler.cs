@@ -944,7 +944,23 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             var evidence = request.GetStringParam("evidence");
             if (evidence is { Length: > ManagedProcess.MaxReportedEvidenceChars })
                 evidence = evidence[..ManagedProcess.MaxReportedEvidenceChars];
-            managed.ReportActivity(state, evidence, DateTime.UtcNow);
+            // `lifecycle: "hook:<event>"`: the agent's own hook (beaglectl activity hook), which holds until its next
+            // report (AgentLifecycle). Like background work it decides whether the agent is done, so only the terminal
+            // itself, proven by its token, may say it.
+            if (AgentLifecycle.SourceOf(request.GetStringParam("lifecycle")) is { } lifecycle)
+            {
+                var caller = CallerIdentity.Of(client, request).ProcessId;
+                if (caller != processId)
+                {
+                    var refusal = caller is null ? CallerIdentity.NoIdentity : CallerIdentity.NotYou;
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refusal.Message,
+                        new { reason = refusal.Reason }, cancellationToken);
+                    return;
+                }
+                managed.ReportLifecycle(state, lifecycle, evidence, DateTime.UtcNow);
+            }
+            else managed.ReportActivity(state, evidence, DateTime.UtcNow);
+            ActivityNudge?.Invoke();
         }
 
         if (status is not null || progressState is not null)

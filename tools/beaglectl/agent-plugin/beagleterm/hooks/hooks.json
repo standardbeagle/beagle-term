@@ -3,6 +3,7 @@
     "SessionStart": [
       {
         "hooks": [
+          { "type": "command", "command": "beaglectl activity hook session-start", "timeout": 10 },
           { "type": "command", "command": "beaglectl msg hook session-start", "timeout": 10 },
           { "type": "command", "command": "beaglectl resume claude-hook", "timeout": 10 }
         ]
@@ -11,11 +12,17 @@
     "UserPromptSubmit": [
       {
         "hooks": [
+          { "type": "command", "command": "beaglectl activity hook user-prompt-submit", "timeout": 10 },
           { "type": "command", "command": "beaglectl msg hook user-prompt-submit", "timeout": 10 }
         ]
       }
     ],
     "PreToolUse": [
+      {
+        "hooks": [
+          { "type": "command", "command": "beaglectl activity hook pre-tool-use", "timeout": 10 }
+        ]
+      },
       {
         "matcher": "Agent|Task",
         "hooks": [
@@ -26,7 +33,15 @@
     "PostToolUse": [
       {
         "hooks": [
+          { "type": "command", "command": "beaglectl activity hook post-tool-use", "timeout": 10 },
           { "type": "command", "command": "beaglectl msg hook post-tool-use", "timeout": 10 }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          { "type": "command", "command": "beaglectl activity hook notification", "timeout": 10 }
         ]
       }
     ],

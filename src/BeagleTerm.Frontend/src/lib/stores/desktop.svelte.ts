@@ -725,6 +725,7 @@ function createDesktopStore() {
     },
     getLiveInlinePtySession: (executionId) => runtime.liveSession(executionId),
     hasPendingInlineSpawn: (executionId) => pendingInlineSpawns.has(executionId),
+    spawnInlineNow: (executionId, request) => spawnInlineNow(executionId, request),
     takeLiveInlinePtySession: (executionId) => runtime.takeLiveSession(executionId),
     ownerOf: membership.ownerOf,
     appendOutputToExecution,
@@ -1136,6 +1137,26 @@ function createDesktopStore() {
     if (request) inlineSpawnRequests.set(executionId, { ...request, retried: previous?.retried ?? false });
     inlineSpawnDeadlines.set(executionId, silenceDeadline(correlationId, INLINE_SPAWN_SILENCE_MS, () =>
       failInlineSpawn(executionId, 'The terminal did not start — the backend stopped answering the spawn.')));
+  }
+
+  /**
+   * The size a spawn sent before its terminal has a box gets (spawnInlineNow). The terminal tells the PTY its real
+   * size when it is first shown (its show/resize fit), as for any terminal on a desktop switched to.
+   */
+  const UNMEASURED_SPAWN_COLS = 120;
+  const UNMEASURED_SPAWN_ROWS = 32;
+
+  /** See DesktopContext.spawnInlineNow. A block that already has a spawn pending or a process bound is left alone. */
+  function spawnInlineNow(executionId: string,
+    request: { sessionManagerId: string; command: string; args: string[]; cwd?: string; continueOf: string }) {
+    if (pendingInlineSpawns.has(executionId) || runtime.liveSession(executionId) !== undefined) return;
+    const spawn: InlineSpawnRequest = {
+      command: request.command, args: request.args, cols: UNMEASURED_SPAWN_COLS, rows: UNMEASURED_SPAWN_ROWS,
+      ...(request.cwd ? { cwd: request.cwd } : {}), continueOf: request.continueOf
+    };
+    const correlationId = processStore.spawnProcess(request.sessionManagerId, spawn.command, spawn.cols, spawn.rows,
+      spawn.args, true, spawn.cwd, undefined, inlineSpawnPlacement(executionId), spawn.continueOf);
+    registerInlineSpawn(executionId, correlationId, spawn);
   }
 
   function getPendingInlineSpawn(executionId: string): string | undefined {
