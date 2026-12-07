@@ -677,4 +677,28 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         }
     }
 
+
+    // ── Live upgrade (docs/design/live-upgrade.md) ──────────────────────────────────────────
+
+    /// <summary>The live <c>session.*</c> PTY sessions a handover moves.</summary>
+    internal IReadOnlyList<ManagedSession> HandoverCandidates() =>
+        _sessions.Values.Where(s => s.IsRunning).ToList();
+
+    /// <summary>The donor lets go of a session the adopter now serves: removed, never killed.</summary>
+    internal void ForgetHandedOver(ManagedSession session)
+    {
+        session.Exited -= OnSessionExited;
+        session.ReleaseForHandover();
+        _sessions.TryRemove(session.Id, out _);
+    }
+
+    /// <summary>The adopter's half: registers a handed-over session, detached, and starts reading.</summary>
+    internal bool AdoptHandedOver(ManagedSession session)
+    {
+        if (!_sessions.TryAdd(session.Id, session)) return false;
+        session.Exited += OnSessionExited;
+        session.StartReading();
+        ServerLog.Log($"session.adopt: id={session.Id} pid={session.Pid} (live upgrade)");
+        return true;
+    }
 }

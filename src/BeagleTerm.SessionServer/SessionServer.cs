@@ -13,7 +13,7 @@ namespace BeagleTerm.SessionServer;
 /// Lightweight daemon that holds PTY master fds so sessions survive GUI restarts.
 /// Exposes JSON-RPC 2.0 over a Unix domain socket for GUI communication.
 /// </summary>
-public sealed class SessionServer : IAsyncDisposable
+public sealed partial class SessionServer : IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, ManagedSession> _sessions = new();
     /// <summary>
@@ -85,7 +85,7 @@ public sealed class SessionServer : IAsyncDisposable
     internal int KeptAbandonedLogEmissions { get; private set; }
 
     /// <summary>The daemon's own methods, dispatched in <see cref="DispatchAsync"/> rather than by a handler.</summary>
-    private static readonly string[] OwnMethods = ["health", "auth", "server.shutdown", ClientSupersedeMethod, ServerCapabilities.Method];
+    private static readonly string[] OwnMethods = ["health", "auth", "server.shutdown", UpgradeMethod, ClientSupersedeMethod, ServerCapabilities.Method];
 
     private RpcHandlerBase[] Handlers() =>
     [
@@ -392,6 +392,19 @@ public sealed class SessionServer : IAsyncDisposable
     internal static SessionServer CreateIsolatedForTests() =>
         new(Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
             $"remote-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}"));
+
+    /// <summary>
+    /// A second test daemon over the SAME isolated root as <paramref name="donor"/>: the same socket
+    /// path, data and transcripts, exactly as a successor on a real host — for live-upgrade tests.
+    /// </summary>
+    /// <summary>A test daemon's private state root (its ledger, data, transcripts), or null for a production one.</summary>
+    internal string? IsolatedStateRootForTests => _isolatedStateRoot;
+
+    /// <summary>Test seam: leave the isolated state root on dispose, for a test that reads what the dispose wrote.</summary>
+    internal bool KeepStateRootOnDisposeForTests { get; set; }
+
+    internal static SessionServer CreateSuccessorForTests(SessionServer donor) =>
+        new(donor._isolatedStateRoot ?? throw new InvalidOperationException("only an isolated test daemon has a test successor"));
 
     private SessionServer(string? isolatedStateRoot)
     {
@@ -1106,7 +1119,10 @@ public sealed class SessionServer : IAsyncDisposable
     {
         // From here a child that exits is the daemon taking it down: its resume record is kept.
         if (_transcripts is { } stopping) stopping.DaemonStopping = true;
-        try { _registry.Save(_sessionHandler.GetSessionInfos()); }
+        // A daemon that handed its terminals on must not write its now-empty session list over the
+        // one its successor keeps (docs/design/live-upgrade.md).
+        if (!HandedOver)
+            try { _registry.Save(_sessionHandler.GetSessionInfos()); }
         catch (Exception ex) { ServerLog.Log($"SaveState: registry save failed: {ex.GetType().Name}: {ex.Message}"); }
         // The transcripts are written continuously; this only drains what is still queued, so a
         // signal-driven exit does not lose the last few seconds of every session.
@@ -1319,6 +1335,12 @@ public sealed class SessionServer : IAsyncDisposable
 
         ServerLog.Log($"server.shutdown requested by client={client.Id[..8]}: {reason} " +
             $"(stopping={handler is not null}, immediately={immediately})");
+
+        // Recorded NOW, before the reply, on every path: the caller may kill this process the moment it
+        // has an answer (an installer's stop has a short, fixed patience), and whatever path follows —
+        // a plan that waits, or the final stop — would then never run. Recording is idempotent per
+        // terminal, so the later records add only what started since.
+        if (handler is not null) _shutdown.RecordAtFinalStop();
 
         // Warned first, unless the caller said "immediately" (the force behaviour this method always had), there is
         // nothing running to warn, or the host cannot end its own run loop (an in-process test server).
@@ -1850,6 +1872,9 @@ public sealed class SessionServer : IAsyncDisposable
                 case "server.shutdown":
                     await HandleServerShutdown(client, request, cancellationToken);
                     break;
+                case UpgradeMethod:
+                    await HandleServerUpgrade(client, request, cancellationToken);
+                    break;
                 case ClientSupersedeMethod:
                     await HandleClientSupersede(client, request, cancellationToken);
                     break;
@@ -2098,14 +2123,14 @@ public sealed class SessionServer : IAsyncDisposable
         if (reason is not null)
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
+                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
                     sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }
         else
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, pid = Environment.ProcessId, instanceId = InstanceId, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
+                new { status, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
                     sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }
@@ -2179,6 +2204,9 @@ public sealed class SessionServer : IAsyncDisposable
         _fleetHandler?.Dispose();
         _idleTimer?.Dispose();
         _idleTrim?.Dispose();
+        // Every way a daemon ends (SIGTERM, idle shutdown, the run loop's end) cuts off what still runs in
+        // it: recorded for the next daemon, not only on server.shutdown — unless it was handed over live.
+        if (!HandedOver && _shutdown is not null) RunDisposeStep("shutdown-ledger", _shutdown.RecordAtFinalStop);
         _shutdown?.Dispose();
 
         // Every step below is fault-isolated, the same shape as the per-client cleanup: one
@@ -2276,7 +2304,8 @@ public sealed class SessionServer : IAsyncDisposable
         }
         // After every handler: the desktop handler's last writes go through this connection.
         RunDisposeStep("desktop-store", _desktopStore.Dispose);
-        if (_isolatedStateRoot is not null)
+        // A test daemon that handed over shares its root with its successor (CreateSuccessorForTests).
+        if (_isolatedStateRoot is not null && !HandedOver && !KeepStateRootOnDisposeForTests)
         {
             try { if (Directory.Exists(_isolatedStateRoot)) Directory.Delete(_isolatedStateRoot, recursive: true); }
             catch { /* a test's temp dir; the OS reclaims it */ }

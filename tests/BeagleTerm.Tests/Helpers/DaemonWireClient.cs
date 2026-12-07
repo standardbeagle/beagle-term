@@ -195,7 +195,7 @@ internal sealed class DaemonWireClient : IAsyncDisposable
            && el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var got) && got == id
            && (e.TryGetProperty("result", out _) || e.TryGetProperty("error", out _));
 
-    private static string? MethodOf(JsonElement e)
+    internal static string? MethodOf(JsonElement e)
         => e.TryGetProperty("method", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
 
     public static bool IsProgress(JsonElement e) => MethodOf(e) == "$/progress";

@@ -670,6 +670,43 @@ internal sealed class PtyOutputPump
     }
 
     /// <summary>Keeps the screen at the PTY's geometry, or a snapshot is laid out for the wrong width.</summary>
+    /// <summary>
+    /// The screen and scrollback as an attach paints them, for a live upgrade's manifest
+    /// (docs/design/live-upgrade.md §4). A tail the secret redactor is still holding is released into
+    /// the screen first, so the snapshot is everything read so far. Null for a pipe (no screen).
+    /// </summary>
+    /// <remarks>Base64 of the replayable escape sequences; <see cref="SeedScreenFromHandover"/> decodes it.</remarks>
+    internal string? SnapshotForHandover()
+    {
+        if (!_hasScreen) return null;
+        FlushRedactor();
+        lock (_lock) return _screen.TrySerialize();
+    }
+
+    /// <summary>
+    /// The adopter's half: a fresh screen is fed the donor's snapshot before the first live byte, so
+    /// the next attach paints what the donor would have. Only the screen: the ring is live delivery,
+    /// and replaying the snapshot through it would paint it twice.
+    /// </summary>
+    internal void SeedScreenFromHandover(string snapshot)
+    {
+        if (!_hasScreen || string.IsNullOrEmpty(snapshot)) return;
+        // The manifest carries the snapshot as SnapshotForHandover made it: base64 (PtyScreen.TrySerialize).
+        // Feeding the base64 text itself painted a screen of base64 and never the donor's.
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(snapshot); }
+        catch (FormatException)
+        {
+            ServerLog.Log("live-upgrade: a handed-over screen snapshot was not base64; the screen starts empty");
+            return;
+        }
+        lock (_lock)
+        {
+            _screen.Feed(bytes);
+            ScreenChangedLocked();
+        }
+    }
+
     public void ResizeScreen(int cols, int rows, CellPixelSize? cell = null)
     {
         lock (_lock)

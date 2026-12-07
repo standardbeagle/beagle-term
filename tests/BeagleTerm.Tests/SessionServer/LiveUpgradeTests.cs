@@ -1,0 +1,243 @@
+using System.Diagnostics;
+using System.Runtime.Versioning;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.LiveUpgrade;
+using BeagleTerm.Tests.Helpers;
+using Daemon = BeagleTerm.SessionServer.SessionServer;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+[CollectionDefinition("LiveUpgrade")]
+public sealed class LiveUpgradeCollection { }
+
+/// <summary>
+/// Live upgrade (docs/design/live-upgrade.md): a daemon hands a running terminal to a second daemon
+/// on the same socket path, and nothing about the terminal changes — the child's pid, its output
+/// stream, its screen, its process token. Two isolated daemons in this process over one state root
+/// (<see cref="Daemon.CreateSuccessorForTests"/>), speaking the real handover protocol over a
+/// real SEQPACKET socket with real descriptor passing; the successor runs exactly the steps
+/// <c>Program</c> runs for <c>--adopt</c> (<see cref="LiveUpgradeLaunch"/>).
+///
+/// Serial with itself only: the failure-injection test sets <see cref="LiveUpgradeFaults.Override"/>.
+/// </summary>
+[Trait("Category", "Integration")]
+[Collection("LiveUpgrade")]
+[SupportedOSPlatform("linux")]
+public sealed class LiveUpgradeTests
+{
+    private const string Marker = "LIVE-UPGRADE-BEFORE-7c1e";
+
+    private static void SkipUnlessLinux() =>
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+
+    [SkippableFact]
+    public async Task Upgrade_KeepsTheChildItsOutputItsScreenAndItsToken()
+    {
+        SkipUnlessLinux();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (processId, pid, smId) = await StartTickingTerminalAsync(donor);
+            var token = ProcessTokens.TokenOf(processId);
+            Assert.False(string.IsNullOrEmpty(token), "a spawned terminal has a process token");
+
+            successor = Daemon.CreateSuccessorForTests(donor);
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(path => { adoption = AdoptAsync(successor, path); return 0; }, CancellationToken.None);
+            Assert.True(outcome.Upgraded, $"upgrade refused at {outcome.Stage}: {outcome.Reason}");
+            Assert.Equal(1, outcome.Moved);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            Assert.True(donor.HandedOver);
+
+            // The donor exits, as a real one does after replying. That must end nothing.
+            await donor.DisposeAsync();
+
+            Assert.True(IsAlive(pid), $"child {pid} survived the donor's exit");
+            Assert.Equal(processId, ProcessTokens.ProcessOf(token));
+
+            await using var client = await DaemonWireClient.ConnectAsync(successor);
+            // The session manager that owned it is rebuilt under the same id, and lists it.
+            var list = Result(await client.RequestAsync("process.list", new { sessionManagerId = smId }), "process.list on the successor");
+            Assert.Contains(processId, list.GetRawText());
+            Assert.Contains($"\"pid\":{pid}", list.GetRawText().Replace(" ", ""));
+
+            // The successor's own screen holds what the donor's did, before anyone attaches.
+            var preview = Result(await client.RequestAsync("process.preview", new { processIds = new[] { processId } }), "process.preview").GetRawText();
+            Assert.True(preview.Contains(Marker), $"the successor's screen was seeded with the donor's: {preview}");
+
+            var attach = await client.RequestAsync("process.attach", new { processId, cols = 80, rows = 24 });
+            Assert.False(attach.TryGetProperty("error", out var err), $"process.attach on the successor: {err}");
+
+            // The screen came across: the marker the shell echoed BEFORE the upgrade is painted.
+            await WaitForOutputAsync(client, processId, s => s.Contains(Marker), "the donor's screen, painted by the successor");
+            // And the program never stopped: new ticks arrive, numbered past anything the donor read.
+            var before = await WaitForOutputAsync(client, processId, s => MaxTick(s) >= 0, "a tick");
+            var first = MaxTick(before);
+            await WaitForOutputAsync(client, processId, s => MaxTick(s) > first + 3, "ticks continuing after the upgrade");
+
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A handover killed at any step leaves the donor exactly as it was: the same child, the same
+    /// screen, output still flowing, and the socket served by the donor.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("adopter-after-fds")]
+    [InlineData("donor-after-ready")]
+    [InlineData("adopter-after-released")]
+    public async Task HandoverKilledMidway_LosesNothing(string failAt)
+    {
+        SkipUnlessLinux();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        var successor = Daemon.CreateSuccessorForTests(donor);
+        try
+        {
+            var (processId, pid, _) = await StartTickingTerminalAsync(donor);
+
+            Task? adoption = null;
+            LiveUpgradeFaults.Override = failAt;
+            Daemon.UpgradeOutcome outcome;
+            try
+            {
+                outcome = await donor.UpgradeAsync(path => { adoption = AdoptAsync(successor, path); return 0; }, CancellationToken.None);
+            }
+            finally { LiveUpgradeFaults.Override = null; }
+            Assert.False(outcome.Upgraded, "an upgrade with a failure injected must not report success");
+            if (adoption is not null)
+            {
+                try { await adoption.WaitAsync(TestTimeouts.Hang); } catch (Exception) { /* the injected failure */ }
+            }
+            Assert.False(donor.HandedOver);
+            Assert.True(IsAlive(pid), $"child {pid} survived the failed handover");
+            Assert.True(File.Exists(donor.SocketPath), "the donor serves its socket again");
+
+            // A NEW connection over the socket reaches the donor, which still has the terminal.
+            await using var client = await DaemonWireClient.ConnectSocketAsync(donor.SocketPath);
+            var auth = await client.RequestAsync("auth", new { key = donor.AuthKey });
+            Assert.False(auth.TryGetProperty("error", out var authErr), $"auth: {authErr}");
+            var attach = await client.RequestAsync("process.attach", new { processId, cols = 80, rows = 24, takeover = (string?)null });
+            Assert.False(attach.TryGetProperty("error", out var err), $"process.attach on the donor: {err}");
+            await WaitForOutputAsync(client, processId, s => s.Contains(Marker), "the donor's own screen");
+            var before = await WaitForOutputAsync(client, processId, s => MaxTick(s) >= 0, "a tick");
+            var first = MaxTick(before);
+            await WaitForOutputAsync(client, processId, s => MaxTick(s) > first + 3, "ticks continuing on the donor");
+
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            await successor.DisposeAsync();
+        }
+    }
+
+    // ── helpers ────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>The successor's side, exactly as Program runs it for <c>--adopt</c>.</summary>
+    private static Task AdoptAsync(Daemon successor, string socketPath) => Task.Run(async () =>
+    {
+        var launch = await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", socketPath]);
+        try
+        {
+            await successor.StartAsync();
+            await launch!.CompleteAsync(successor);
+        }
+        catch (Exception ex)
+        {
+            await successor.AbandonEndpointAsync();
+            await launch!.AbortAsync(ex.GetType().Name);
+            launch.Dispose();
+            throw;
+        }
+    });
+
+    /// <summary>An interactive bash that echoes the marker, then prints a numbered tick every 100ms; detached.</summary>
+    private static async Task<(string ProcessId, int Pid, string SessionManagerId)> StartTickingTerminalAsync(Daemon server)
+    {
+        await using var client = await DaemonWireClient.ConnectAsync(server);
+        var sm = Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect");
+        var smId = sm.GetProperty("sessionManagerId").GetString()!;
+        var spawn = Result(await client.RequestAsync("process.spawn",
+            new { sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24 }), "process.spawn");
+        var processId = spawn.GetProperty("processId").GetString()!;
+        var pid = spawn.GetProperty("pid").GetInt32();
+        // The marker is printed once on row 1 and the ticks rewrite row 2 in place, so the marker stays on
+        // the screen however long the test runs (a scrolling loop pushes it off in ~2s). It is printed
+        // in halves so the typed command line, echoed before the clear, never contains it.
+        var half = Marker.Length / 2;
+        var script = $"clear; printf '%s%s\\n' '{Marker[..half]}' '{Marker[half..]}'; i=0; " +
+                     "while :; do printf '\\033[2;1Htick-%d\\033[K' $i; i=$((i+1)); sleep 0.1; done\n";
+        Result(await client.RequestAsync("process.input", new { processId, data = Convert.ToBase64String(Encoding.UTF8.GetBytes(script)) }), "process.input");
+        await WaitForOutputAsync(client, processId, s => MaxTick(s) >= 3, "the loop to start");
+        Result(await client.RequestAsync("process.detach", new { processId }), "process.detach");
+        return (processId, pid, smId);
+    }
+
+    private static JsonElement Result(JsonElement reply, string what)
+    {
+        Assert.False(reply.TryGetProperty("error", out var error), $"{what} failed: {error}");
+        return reply.GetProperty("result");
+    }
+
+    /// <summary>Everything this client has been sent for <paramref name="processId"/>, polled until <paramref name="done"/>.</summary>
+    private static async Task<string> WaitForOutputAsync(DaemonWireClient client, string processId, Func<string, bool> done, string what)
+    {
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            var text = OutputOf(client, processId);
+            if (done(text)) return text;
+            if (sw.Elapsed > TestTimeouts.Hang)
+                throw new TimeoutException($"timed out waiting for {what}; got {text.Length} chars, from: {Head(text)} ... to: {Tail(text)}");
+            await Task.Delay(50);
+        }
+    }
+
+    private static string OutputOf(DaemonWireClient client, string processId)
+    {
+        var sb = new StringBuilder();
+        foreach (var n in client.Notifications())
+        {
+            if (DaemonWireClient.MethodOf(n) != "process.output") continue;
+            if (!n.TryGetProperty("params", out var p)) continue;
+            if (!p.TryGetProperty("processId", out var id) || id.GetString() != processId) continue;
+            if (p.TryGetProperty("data", out var d) && d.GetString() is { } b64)
+                sb.Append(Encoding.UTF8.GetString(Convert.FromBase64String(b64)));
+        }
+        return sb.ToString();
+    }
+
+    private static int MaxTick(string text)
+    {
+        var max = -1;
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, @"tick-(\d+)"))
+            if (int.TryParse(m.Groups[1].Value, out var n) && n > max) max = n;
+        return max;
+    }
+
+    private static string Tail(string s) => s.Length > 400 ? s[^400..] : s;
+    private static string Head(string s) => s.Length > 600 ? s[..600] : s;
+
+    private static bool IsAlive(int pid)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return !p.HasExited;
+        }
+        catch (ArgumentException) { return false; }
+    }
+}

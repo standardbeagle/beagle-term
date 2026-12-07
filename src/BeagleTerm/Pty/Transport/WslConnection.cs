@@ -531,17 +531,25 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             return;
         }
 
-        // Before the swap, in a call of its own (see KillOrphanDaemonsScript).
-        var orphans = RemoteHostLayout.ReportedOrphans(
-            await RunWslAsync(RemoteHostLayout.Current.ReportAndKillOrphanDaemonsScript, ct, DeployTimeoutMs, "deploy"));
-        if (orphans.Length > 0)
-            DiagnosticLog.Log($"Stopped orphan daemon(s) of instance '{RemoteHostLayout.Current.Instance}' on {Host} " +
-                $"with no pid file (pid {orphans}) before the swap");
+        // A live upgrade (docs/design/live-upgrade.md) swaps under the running daemon and asks it to hand
+        // its terminals to the new build; the orphan kill would end that daemon too, so it waits until
+        // the swap says whether the daemon was replaced live.
+        var live = LiveUpgradeEnabled
+            ? StagedDeploy.LiveUpgradeCommand(layout, server.UseFd, PosixShell.Quote(_dotnetPath ?? "dotnet"))
+            : null;
+        if (live is null) await StopOrphansBeforeStartAsync(ct);
 
-        var swapped = StagedDeploy.Parse(await RunWslAsync(BuildSwapScript(token, server.UseFd), ct, DeployTimeoutMs, "deploy"));
+        var swapped = StagedDeploy.Parse(await RunWslAsync(BuildSwapScript(token, server.UseFd, live), ct,
+            live is null ? DeployTimeoutMs : LiveUpgradeSwapTimeoutMs, "deploy"));
         LogReport("swap", swapped);
+        if (swapped.Upgraded)
+        {
+            DiagnosticLog.Log($"WSL deploy on {Host}: the session server was replaced live; no terminal was stopped");
+            return;
+        }
         if (swapped.Installed)
         {
+            if (live is not null) await StopOrphansBeforeStartAsync(ct);
             await StartDaemonAsync(ct);
             return;
         }
@@ -553,6 +561,22 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             detail: $"Staged upgrade on {Host} failed at the swap ({swapped.FailedDetail}; rollback {swapped.Rollback ?? "unknown"})",
             stage: DeployStage, host: Host, hint: swapped.UserPhrase());
     }
+
+    /// <summary>The orphan kill (<see cref="KillOrphanDaemonsScript"/>), in a call of its own.</summary>
+    private async Task StopOrphansBeforeStartAsync(CancellationToken ct)
+    {
+        var orphans = RemoteHostLayout.ReportedOrphans(
+            await RunWslAsync(RemoteHostLayout.Current.ReportAndKillOrphanDaemonsScript, ct, DeployTimeoutMs, "deploy"));
+        if (orphans.Length > 0)
+            DiagnosticLog.Log($"Stopped orphan daemon(s) of instance '{RemoteHostLayout.Current.Instance}' on {Host} " +
+                $"with no pid file (pid {orphans}) before starting the new server");
+    }
+
+    /// <summary>
+    /// The swap with a live upgrade in it: the new daemon's cold start plus the handover. Running out
+    /// ends this call, never a terminal — the daemons finish (or abandon) the handover on their own.
+    /// </summary>
+    internal const int LiveUpgradeSwapTimeoutMs = 120_000;
 
     /// <summary>A failure the GUI observed itself (a call that threw), in the scripts' report shape.</summary>
     private static StagedDeploy.Report Failure(string stage, string detail) =>
@@ -769,11 +793,11 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// (<see cref="KillOrphanDaemonsScript"/>).
     /// </para>
     /// </summary>
-    internal static string BuildSwapScript(string token, bool useFd) =>
+    internal static string BuildSwapScript(string token, bool useFd, string? liveUpgrade = null) =>
         string.Join("; ",
             RemoteSocketPathPrologue,
             RecordDeployerScript,
-            StagedDeploy.SwapScript(RemoteHostLayout.Current, token, useFd, tarWord: null),
+            StagedDeploy.SwapScript(RemoteHostLayout.Current, token, useFd, tarWord: null, liveUpgrade),
             // The writing is done; nothing past here needs ending by a release.
             ClearDeployerScript,
             // Remove any stale PSGallery PsBash install — the version-matched module ships

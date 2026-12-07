@@ -1688,6 +1688,23 @@ internal sealed class SessionManagerInstance : IDisposable
             if (named(child.Model.Id)) await child.DeleteTranscriptAsync(ct);
     }
 
+    /// <summary>A live upgrade moved this process to another daemon: drop it without stopping it.</summary>
+    internal void ForgetHandedOver(string processId) => _processes.TryRemove(processId, out _);
+
+    /// <summary>
+    /// A live upgrade handed this rebuilt manager a process its predecessor owned
+    /// (docs/design/live-upgrade.md): from here it is stopped, listed and disposed like one it spawned.
+    /// False when the manager is stopping — the caller leaves it in the daemon's index, still served.
+    /// </summary>
+    internal bool AdoptHandedOver(ManagedProcess managed)
+    {
+        lock (_processAdmission)
+        {
+            if (_stopping || Volatile.Read(ref _disposed) != 0) return false;
+            return _processes.TryAdd(managed.Id, managed);
+        }
+    }
+
     /// <summary>
     /// Gets a managed process by ID, or null if not found.
     /// </summary>

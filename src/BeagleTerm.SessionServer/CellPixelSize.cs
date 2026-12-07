@@ -70,6 +70,15 @@ internal static class PtyWinsize
             return;
         }
 
+        if (OperatingSystem.IsLinux() && connection is LiveUpgrade.AdoptedPtyConnection adopted)
+        {
+            var (ax, ay) = cell is { } c2 ? c2.PixelsFor(cols, rows) : ((ushort)0, (ushort)0);
+            var aws = new WinSize { Rows = ClampCells(rows), Cols = ClampCells(cols), XPixel = ax, YPixel = ay };
+            if (!adopted.WithMaster(fd => SetWinSize(fd, ref aws) == 0))
+                throw new InvalidOperationException($"Resizing terminal failed with error {Marshal.GetLastPInvokeError()}");
+            return;
+        }
+
         if ((OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) && PortaDescriptor.Of(connection) is { } descriptor)
         {
             var (xpx, ypx) = cell is { } size ? size.PixelsFor(cols, rows) : ((ushort)0, (ushort)0);
