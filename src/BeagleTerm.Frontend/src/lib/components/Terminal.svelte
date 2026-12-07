@@ -35,6 +35,7 @@
   import { composeBlockCopy, copySourcesIn } from '$lib/utils/block-copy';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import PaneControls from './PaneControls.svelte';
+  import { processDrag } from '$lib/stores/process-drag-live';
   import EndedProcessBar from './EndedProcessBar.svelte';
   import AgentHost from './AgentHost.svelte';
   import BrowserHost from './BrowserHost.svelte';
@@ -1921,8 +1922,12 @@ import type { Execution } from '$lib/types';
             style:width="{(box?.w ?? 0) * 100}%" style:height="{(box?.h ?? 0) * 100}%"
             onpointerdown={() => (mode === 'live' ? focusPane(processId) : focusGlance(processId))}>
             {#if paneState}<StateRing state={paneState} announce={false} />{/if}
+            <!-- The title is the pane's handle: dragged onto the dock it docks the pane
+                 (process-drag.svelte.ts). Never the body, where a drag selects text. -->
             <div class="pane-title" class:focused={processId === foregroundId} data-testid="pane-title"
-              title={processById.get(processId)?.name ?? ''}>{processById.get(processId)?.name ?? ''}</div>
+              title={processById.get(processId)?.name ? `${processById.get(processId)?.name} · drag to the dock` : ''}
+              onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
+              >{processById.get(processId)?.name ?? ''}</div>
             {#if mode === 'live'}<SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} />{/if}
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
               foregroundProcessId={foregroundId} scroller={() => paneEls[processId]} {liveSessionOf} {overlay}
@@ -2057,7 +2062,7 @@ import type { Execution } from '$lib/types';
   .pane-col.glance { cursor: pointer; }
   /* Hidden, never unmounted: the pane's terminal stays attached while its glance is shown. */
   .pane.glanced { display: none; }
-  .pane-title { flex: 0 0 auto; font-size: 11px; line-height: 18px; padding: 0 6px; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pane-title { flex: 0 0 auto; font-size: 11px; line-height: 18px; padding: 0 6px; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }
   .pane-title.focused { color: var(--fg-primary, inherit); }
   .split-handle { position: absolute; z-index: 2; width: 6px; margin-left: -3px; cursor: col-resize; background: var(--border-color, #444); border-radius: 3px; opacity: 0; }
   .split-handle.horizontal { width: auto; height: 6px; margin-left: 0; margin-top: -3px; cursor: row-resize; }

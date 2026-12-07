@@ -12,6 +12,10 @@
    * - One `onReorder` per drag, on release, never one per row passed. A cancelled drag changes
    *   nothing.
    * - Alt+Up / Alt+Down on a focused item moves it one place.
+   * - Optionally, a drop OUTSIDE the list (`outside` says where that is) hands the item to
+   *   `onDropOutside` instead of reordering: the dock undocks a card dropped on the desktop.
+   * - Optionally, `insertAt` marks where something dragged in from elsewhere would land (a static
+   *   line, no animation).
    *
    * The press-to-drag gesture is `utils/pointer-drag.ts` (shared with the rail's desktop tree);
    * placement maths is `utils/drag-sort.ts`. The order itself is the caller's: it passes `items`
@@ -44,6 +48,12 @@
     gap?: string;
     /** Accessible name of the list. */
     label?: string;
+    /** A point (client px) where a drop leaves the list rather than reordering it. */
+    outside?: (x: number, y: number) => boolean;
+    /** An item released where `outside` holds. No reorder is sent for that drag. */
+    onDropOutside?: (id: string) => void;
+    /** Mark the gap before item `insertAt` (== items.length: after the last) as a drop place. */
+    insertAt?: number | null;
   }
 
   let {
@@ -57,7 +67,10 @@
     handleTestId = 'sortable-handle',
     class: className = '',
     gap = '6px',
-    label
+    label,
+    outside,
+    onDropOutside,
+    insertAt = null
   }: Props = $props();
 
   let listEl = $state<HTMLElement | null>(null);
@@ -65,6 +78,8 @@
   let dragOrder = $state<string[] | null>(null);
   /** The dragged item's offset from where its slot now lays it out, in px. */
   let dragDy = $state(0);
+  /** The dragged item is over the place `outside` names: a release there leaves the list. */
+  let dragOutside = $state(false);
   /** The item that just dropped: it animates the last few px home instead of jumping. */
   let settlingId = $state<string | null>(null);
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -72,7 +87,8 @@
   let endPending: (() => void) | null = null;
 
   const ids = $derived(items.map((x) => key(x)));
-  const sortable = $derived(!disabled && items.length > 1);
+  /** Sorting needs two items; dragging one out needs only one. */
+  const sortable = $derived(!disabled && (items.length > 1 || (!!outside && items.length > 0)));
   const shown = $derived.by(() => {
     if (!dragOrder) return items;
     const byId = new Map(items.map((x) => [key(x), x] as const));
@@ -97,6 +113,7 @@
         dragId = id;
         dragOrder = ids.slice();
         dragDy = 0;
+        dragOutside = false;
         settlingId = null;
       },
       onMove: (ev) => {
@@ -111,15 +128,19 @@
           flushSync(); // lay the slot out in its new place before measuring the offset below
         }
         dragDy = top - slot.offsetTop;
+        dragOutside = !!outside?.(ev.clientX, ev.clientY);
       },
       onEnd: (commit) => {
         endPending = null;
         const order = dragOrder;
+        const out = dragOutside;
         settlingId = id;
         dragId = null;
         dragOrder = null;
         dragDy = 0;
-        if (commit && order && order.join('\u001f') !== ids.join('\u001f')) onReorder(order);
+        dragOutside = false;
+        if (commit && out && onDropOutside) onDropOutside(id);
+        else if (commit && order && order.join('\u001f') !== ids.join('\u001f')) onReorder(order);
         if (settleTimer) clearTimeout(settleTimer);
         settleTimer = setTimeout(() => { settlingId = null; settleTimer = null; }, SETTLE_MS);
       }
@@ -148,7 +169,7 @@
 
 <div class="sortable-list {className}" class:is-dragging={dragId !== null} style:gap bind:this={listEl}
   role="list" aria-label={label}>
-  {#each shown as it (key(it))}
+  {#each shown as it, i (key(it))}
     {@const id = key(it)}
     <!-- The item listens for the drag press and Alt+arrows; its content is what is interactive. -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -157,6 +178,9 @@
       class:sortable
       class:dragging={dragId === id}
       class:settling={settlingId === id}
+      class:outside={dragId === id && dragOutside}
+      class:insert-before={insertAt === i}
+      class:insert-after={insertAt !== null && insertAt >= shown.length && i === shown.length - 1}
       role="listitem"
       data-sortable-id={id}
       style:transform={dragId === id ? `translateY(${dragDy}px) scale(1.02)` : null}
@@ -220,6 +244,29 @@
   .sortable-item.dragging :global(*) {
     cursor: grabbing;
   }
+
+  /* Over the place a release leaves the list (the desktop, for a dock card): a dashed edge says
+     "this goes out", not "this goes here". Static, like every drop mark. */
+  .sortable-item.dragging.outside {
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+    outline: 1px dashed var(--accent, #4a9eff);
+    opacity: 0.8;
+  }
+
+  /* Where something dragged in from elsewhere lands: a line in the gap, no movement. */
+  .sortable-item.insert-before::before,
+  .sortable-item.insert-after::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--accent, #4a9eff);
+    pointer-events: none;
+  }
+  .sortable-item.insert-before::before { top: -4px; }
+  .sortable-item.insert-after::after { bottom: -4px; }
 
   /* Dropped: the last few px home and the shadow fading, instead of a jump. */
   .sortable-item.settling {

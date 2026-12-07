@@ -25,6 +25,7 @@
   import LinkMenu from '$lib/components/LinkMenu.svelte';
   import { installLinkHandling } from '$lib/stores/link-open.svelte';
   import DockSidebar from '$lib/components/DockSidebar.svelte';
+  import ProcessDragGhost from '$lib/components/ProcessDragGhost.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { entrySelection } from '$lib/utils/dock-nav';
   import { prefixKey, type PrefixOutcome } from '$lib/stores/prefix-key.svelte';
@@ -1011,6 +1012,7 @@
       />
       </IsolatedRegion>
     {/if}
+    <ProcessDragGhost />
     {#if showEnvVars}
       <div class="env-panel-container">
         <EnvVarsPanel onClose={() => (showEnvVars = false)} />

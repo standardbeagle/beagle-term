@@ -54,6 +54,8 @@
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { entrySelection, moveSelection, selectionAfterRemoval } from '$lib/utils/dock-nav';
   import { tick, untrack } from 'svelte';
+  import { processDrag } from '$lib/stores/process-drag-live';
+  import { dropIndex } from '$lib/utils/drag-sort';
 
   // The desktop's chats, for the cards of its agent processes.
   const overlayManager = getOverlayManager();
@@ -329,6 +331,54 @@
     window.addEventListener('mouseup', finish);
   }
 
+  // --- Dropping a full-size process here (process-drag.svelte.ts) ---------------------------
+  // A pane's title, a panel's grip or a rail row carries a process over the dock; a release here
+  // docks it through dockProcess (the Ctrl+Shift+D path) at the place it was dropped. Only this
+  // desktop's process counts: the dock shows the active desktop.
+  let dockedListEl = $state<HTMLElement | null>(null);
+  const drop = $derived(processDrag.current?.desktopId === desktop.id ? processDrag.current : null);
+  /** Put away, the dock comes out as its strip while a process is in hand, so there is a place to drop it. */
+  const dropOnly = $derived(!!drop && !dockStore.visible);
+  /** Drawn as the strip: collapsed by choice, put away with docked processes, or out only for a drop. */
+  const narrow = $derived(dockStore.collapsed || dropOnly);
+  /** The gap the drop lands in, in SortableList's terms (counted among ALL cards). */
+  const insertAt = $derived.by(() => {
+    if (!drop?.overDock || drop.index === null) return null;
+    const others = cardIds.filter((id) => id !== drop.processId);
+    const before = others[drop.index];
+    return before === undefined ? cardIds.length : cardIds.indexOf(before);
+  });
+
+  function within(r: DOMRect | undefined, x: number, y: number): boolean {
+    return !!r && r.width > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  }
+
+  $effect(() => {
+    const desktopId = desktop.id;
+    return processDrag.registerDock({
+      desktopId,
+      contains: (x, y) => within(asideEl?.getBoundingClientRect(), x, y),
+      indexAt: (y, exceptId) => {
+        const mids = [...(dockedListEl?.querySelectorAll<HTMLElement>('[data-sortable-id]') ?? [])]
+          .filter((el) => el.dataset.sortableId !== exceptId)
+          .map((el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; });
+        return dropIndex(mids, y);
+      }
+    });
+  });
+
+  /** A docked card carried out over this desktop's content: a release there undocks it, as a click does. */
+  function overDesktop(x: number, y: number): boolean {
+    if (within(asideEl?.getBoundingClientRect(), x, y)) return false;
+    const content = document.querySelector<HTMLElement>(`.desktop-content[data-desktop-id="${CSS.escape(desktop.id)}"]`);
+    return within(content?.getBoundingClientRect(), x, y);
+  }
+
+  function dropOutside(id: string) {
+    const proc = dockedProcesses.find((p) => p.id === id);
+    if (proc) undockToFront(proc);
+  }
+
   // A drag still in flight when this unmounts would strand two window listeners.
   $effect(() => () => stopDrag?.());
 </script>
@@ -336,14 +386,19 @@
 <aside
   bind:this={asideEl}
   class="dock-sidebar"
-  class:hidden={!dockStore.visible}
-  class:collapsed={dockStore.collapsed}
+  class:hidden={!dockStore.visible && !drop}
+  class:collapsed={narrow}
   class:resizing
-  aria-label="Dock"
-  aria-hidden={!dockStore.visible}
-  style:width="{dockStore.collapsed ? DOCK_COLLAPSED_WIDTH : dockStore.width}px"
+  class:drop-ready={!!drop}
+  class:drop-only={dropOnly}
+  class:drop-target={!!drop?.overDock}
+  data-testid="dock-sidebar"
+  data-drop-target={drop?.overDock || undefined}
+  aria-label={drop ? 'Dock: release to dock this process here' : 'Dock'}
+  aria-hidden={!dockStore.visible && !drop}
+  style:width="{narrow ? DOCK_COLLAPSED_WIDTH : dockStore.width}px"
 >
-    {#if !dockStore.collapsed}
+    {#if !narrow}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="dock-resize-handle"
@@ -354,7 +409,7 @@
     {/if}
 
     <div class="dock-header">
-      {#if !dockStore.collapsed}
+      {#if !narrow}
         <span class="dock-title">Dock</span>
         {#if backgroundCount > 0}
           <button type="button" class="dock-action" onclick={clearAll}
@@ -369,21 +424,21 @@
       <button
         type="button"
         class="dock-collapse"
-        title={dockStore.collapsed ? 'Expand dock' : 'Collapse dock'}
-        aria-label={dockStore.collapsed ? 'Expand dock' : 'Collapse dock'}
+        title={narrow ? 'Expand dock' : 'Collapse dock'}
+        aria-label={narrow ? 'Expand dock' : 'Collapse dock'}
         onclick={() => dockStore.toggleCollapsed()}
-      >{dockStore.collapsed ? '«' : '»'}</button>
+      >{narrow ? '«' : '»'}</button>
     </div>
 
     <div class="dock-cards">
-      <div class="dock-section" class:folded={dockStore.collapsed}>
+      <div class="dock-section" class:folded={narrow}>
         <BackgroundNotifications />
       </div>
-      {#if !dockStore.collapsed}<TaskPanel desktopId={desktop.id} />{/if}
+      {#if !narrow}<TaskPanel desktopId={desktop.id} />{/if}
       <!-- Docked cards sort by dragging (the whole card, or its handle) or Alt+Up/Down. The arrows,
            Home/End, Enter, Delete and Esc are the dock's key context (onDockKey). -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="dock-docked" onkeydown={onDockKey} onfocusin={onDockFocusIn}>
+      <div class="dock-docked" bind:this={dockedListEl} onkeydown={onDockKey} onfocusin={onDockFocusIn}>
       {#if dockedProcesses.length > 0}
         <span class="sr-only" id="dock-keys-{desktop.id}">Arrow keys move between docked processes, Enter brings one back,
           Delete shuts it down, Escape goes back.</span>
@@ -392,9 +447,12 @@
         items={dockedProcesses}
         key={(p) => p.id}
         onReorder={(ids) => dockStore.reorder(desktop.id, ids)}
-        showHandle={!dockStore.collapsed}
+        showHandle={!narrow}
         handleTestId="dock-drag-handle"
         label="Docked processes"
+        outside={overDesktop}
+        onDropOutside={dropOutside}
+        {insertAt}
       >
         {#snippet item(proc, meta)}
           <DockCard
@@ -404,7 +462,7 @@
             isForeground={desktop.foregroundProcessId === proc.id}
             executing={desktopStore.isProcessExecuting(proc.id)}
             hasError={desktopStore.hasProcessError(proc.id)}
-            collapsed={dockStore.collapsed}
+            collapsed={narrow}
             tabIndex={proc.id === tabStop ? 0 : -1}
             describedBy="dock-keys-{desktop.id}"
             onUndock={() => undockToFront(proc)}
@@ -417,7 +475,7 @@
       </div>
 
       {#if unplacedCount > 0}
-        <section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Unplaced terminals"
+        <section class="dock-unplaced" class:folded={narrow} aria-label="Unplaced terminals"
           data-testid="dock-unplaced">
           <div class="unplaced-title" title="Running, but no desktop shows them">Unplaced</div>
           {#each unplacedHosts as host (host.key)}
@@ -462,7 +520,7 @@
 
       <!-- Background work: mounted always (the lists subscribe in onMount), folded away when
            the rail is collapsed to its card column. -->
-      <div class="dock-section" class:folded={dockStore.collapsed}>
+      <div class="dock-section" class:folded={narrow}>
         <BackgroundProcessList
           bind:this={processListRef}
           {expandedSection}
@@ -477,7 +535,9 @@
         />
       </div>
 
-      {#if contentCount === 0 && !dockStore.collapsed}
+      {#if drop && !narrow && dockedProcesses.length === 0}
+        <div class="drop-hint" data-testid="dock-drop-hint">Release to dock it here</div>
+      {:else if contentCount === 0 && !narrow}
         <div class="empty-state">
           <p>Nothing on the dock</p>
           <p class="hint">Ctrl+Shift+D (or Ctrl+B then d) sends the process in front here. You can also dock one from
@@ -510,9 +570,33 @@
     transition: width 0.15s ease;
   }
 
-  /* Suppress the width transition while dragging, or the rail lags the cursor. */
-  .dock-sidebar.resizing {
+  /* Suppress the width transition while dragging, or the rail lags the cursor. A process carried
+     toward the dock does not animate it either (#83): out, highlighted, gone, all at once. */
+  .dock-sidebar.resizing,
+  .dock-sidebar.drop-ready {
     transition: none;
+  }
+
+  /* Out only for a drop: the strip shows no sections, whichever way each one folds itself. */
+  .dock-sidebar.drop-only .dock-unplaced,
+  .dock-sidebar.drop-only .dock-footer {
+    display: none;
+  }
+
+  /* A process carried over the dock: a static accent edge and tint say a release docks it. */
+  .dock-sidebar.drop-target {
+    box-shadow: inset 0 0 0 2px var(--accent, #4a9eff);
+    background-color: color-mix(in srgb, var(--accent, #4a9eff) 10%, var(--bg-secondary));
+  }
+
+  .drop-hint {
+    margin: 8px 4px;
+    padding: 14px 8px;
+    border: 1px dashed var(--accent, #4a9eff);
+    border-radius: 4px;
+    text-align: center;
+    font-size: 11px;
+    opacity: 0.85;
   }
 
   .dock-resize-handle {
