@@ -606,7 +606,8 @@ internal sealed class SessionManagerInstance : IDisposable
         Action<ObjectData> onObject,
         Action<string> onError,
         CancellationToken cancellationToken = default,
-        string? syncCwd = null)
+        string? syncCwd = null,
+        Action<BeagleTerm.PowerShell.Xray.XrayReport>? onXray = null)
     {
         if (ConnectionKind is not (ConnectionKind.Local or ConnectionKind.PsRemote))
         {
@@ -642,19 +643,21 @@ internal sealed class SessionManagerInstance : IDisposable
                 RefreshCwd();
                 if (failure != null) throw new CwdSyncException(syncCwd, failure);
             }
+            // A grid selection made while the runspace was busy becomes $sel now, inside this command's turn.
+            ApplyPendingSelection();
             // Cleared before every run, or a command that ends before the suffix (exit, return,
             // break at the top level) reports the PREVIOUS command's code. See ReadCapturedExitCode.
             if (CapturesExitCode)
             {
                 _host.SetVariable(ExitCaptureVar, null);
-                await _host.ExecuteAsync(command + ExitCaptureSuffix, onOutput, onObject, onError, cancellationToken);
+                await _host.ExecuteAsync(command + ExitCaptureSuffix, onOutput, onObject, onError, cancellationToken, onXray);
                 LastExitCode = ReadCapturedExitCode();
             }
             else
             {
                 // A constrained endpoint (JEA: NoLanguage) refuses the capture suffix's script, and
                 // would refuse the user's command along with it. Success is "it did not throw".
-                await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken);
+                await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray);
                 LastExitCode = 0;
             }
             RefreshCwd();
@@ -696,6 +699,74 @@ internal sealed class SessionManagerInstance : IDisposable
     }
 
     public void Cancel() => _host.Cancel();
+
+    // ---- grids: selection ($sel) and cell edits -------------------------------------------------
+
+    /// <summary>The session variable a grid selection becomes.</summary>
+    public const string SelectionVariable = "sel";
+
+    private readonly object _selectionLock = new();
+    // A selection waiting for the runspace (null: none waiting).
+    private System.Management.Automation.PSObject[]? _pendingSelection;
+
+    /// <summary>
+    /// Makes the live objects behind <paramref name="rowIds"/> this session's <c>$sel</c>, in the order given —
+    /// now when the runspace is free, else at the start of the next command's turn (never by waiting on a running
+    /// command, and never on a runspace another pipeline holds). Answers how many were found and which ids are no
+    /// longer retained (<see cref="ResultObjectIndex"/>), so the caller can say so instead of selecting less.
+    /// </summary>
+    public (int Count, IReadOnlyList<string> Missing) SetSelection(IReadOnlyList<string> rowIds)
+    {
+        var (found, missing) = _host.ResultObjects.Resolve(rowIds);
+        var value = found.ToArray();
+        lock (_selectionLock) _pendingSelection = value;
+        if (!_runspaceAbandoned && !IsStopping && _execGate.Wait(0))
+        {
+            try { ApplyPendingSelection(); }
+            finally { _execGate.Release(); }
+        }
+        return (value.Length, missing);
+    }
+
+    /// <summary>Sets a waiting selection as <c>$sel</c>. The caller holds the exec gate.</summary>
+    private void ApplyPendingSelection()
+    {
+        System.Management.Automation.PSObject[]? value;
+        lock (_selectionLock)
+        {
+            value = _pendingSelection;
+            _pendingSelection = null;
+        }
+        if (value is null) return;
+        try { _host.SetVariable(SelectionVariable, value); }
+        catch (Exception ex) { ServerLog.Log($"$sel not set for {Id}: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>The editable cells of each retained row in <paramref name="rowIds"/> (rows not retained are left out).</summary>
+    public Dictionary<string, IReadOnlyList<EditableProperty>> GetEditableCells(IReadOnlyList<string> rowIds)
+    {
+        var result = new Dictionary<string, IReadOnlyList<EditableProperty>>(StringComparer.Ordinal);
+        foreach (var id in rowIds)
+        {
+            if (!_host.ResultObjects.TryGet(id, out var obj)) continue;
+            try { result[id] = ObjectEditMap.EditableFor(obj); }
+            catch (Exception ex) { ServerLog.Log($"editable cells of a row failed: {ex.GetType().Name}"); }
+        }
+        return result;
+    }
+
+    /// <summary>The command that would set one cell of a retained row (<see cref="ObjectEditMap"/>).</summary>
+    public EditPlan PlanCellEdit(string rowId, string property, string? value)
+    {
+        if (!_host.ResultObjects.TryGet(rowId, out var obj))
+            return EditPlan.No("That row is no longer retained; run the command again to edit it");
+        try { return ObjectEditMap.Plan(obj, property, value); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"edit plan failed: {ex.GetType().Name}");
+            return EditPlan.No("The object could not be read");
+        }
+    }
 
     /// <summary>
     /// Whether a command's exit code is captured with the suffix script: always locally, and on a

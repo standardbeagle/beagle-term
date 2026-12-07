@@ -27,7 +27,7 @@ namespace BeagleTerm.SessionServer;
 /// (<see cref="SessionManagerInstance.RunInternalAsync"/> / <c>WithRunspace</c>).
 /// </para>
 /// </summary>
-internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
+internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
 {
     /// <summary>
     /// How long a module operation waits for a running command to release the runspace. Longer than
@@ -55,12 +55,14 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
         Register("sm.modules.remove", RpcWork.Plumbing, HandleModulesRemove);
         Register("sm.modules.addPath", RpcWork.Plumbing, HandleModulesAddPath);
         Register("sm.modules.install", RpcWork.Plumbing, HandleModulesInstall);
+        RegisterGrid();
     }
 
     /// <summary>Whether <paramref name="method"/> belongs to this handler (routed before the generic <c>sm.</c> case).</summary>
     public static bool Handles(string method) =>
         method.StartsWith("sm.jobs.", StringComparison.Ordinal)
         || method.StartsWith("sm.modules.", StringComparison.Ordinal)
+        || method.StartsWith("sm.grid.", StringComparison.Ordinal)
         || method is "sm.variable.get" or "sm.widget.get" or "sm.status";
 
     // ---- jobs ----------------------------------------------------------------------------

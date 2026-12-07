@@ -1,6 +1,7 @@
 <script lang="ts">
   import OutputBlock from './OutputBlock.svelte';
   import ObjectTable from './ObjectTable.svelte';
+  import PipelineXray from './object-grid/PipelineXray.svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import SlotStartAgain from './SlotStartAgain.svelte';
@@ -302,6 +303,9 @@
   -->
   {#if hasPty || !collapsed}
     <div class="content" class:collapsed={collapsed} class:pty-fullscreen-content={hasPty && filled}>
+      {#if execution.xray && execution.xray.stages.length > 1}
+        <PipelineXray report={execution.xray} sessionManagerId={execution.sessionManagerId} viewKey={execution.id} />
+      {/if}
       {#each groupOutputs(execution.outputs) as group (group.key)}
         {#if group.type === 'text'}
           <OutputBlock block={group.block.block} />
