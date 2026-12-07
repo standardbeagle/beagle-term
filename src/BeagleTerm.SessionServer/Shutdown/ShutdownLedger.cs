@@ -252,6 +252,24 @@ internal sealed class ShutdownLedger
     }
 
     /// <summary>
+    /// A live upgrade moved these terminals to the next daemon still running (docs/design/live-upgrade.md):
+    /// they were not cut off, so this daemon's records of them go — or the next daemon would restart, and
+    /// re-run as an operation, what is still running under it.
+    /// </summary>
+    public void DropHandedOver(IReadOnlyCollection<string> processIds)
+    {
+        if (processIds.Count == 0) return;
+        lock (_gate)
+        {
+            var entries = Load();
+            var moved = entries.Where(e => e.Value.Cut == _instanceId && processIds.Contains(e.Key)).Select(e => e.Key).ToList();
+            if (moved.Count == 0) return;
+            foreach (var id in moved) entries.Remove(id);
+            Save(entries);
+        }
+    }
+
+    /// <summary>
     /// The plan was cancelled: nothing of THIS daemon's is cut off. Returns what each record decided, so an agent
     /// the note made park can be told to carry on (<see cref="ShutdownPlanner"/> does).
     /// </summary>

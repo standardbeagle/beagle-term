@@ -670,6 +670,33 @@ internal sealed class PtyOutputPump
     }
 
     /// <summary>Keeps the screen at the PTY's geometry, or a snapshot is laid out for the wrong width.</summary>
+    /// <summary>
+    /// The screen and scrollback as an attach paints them, for a live upgrade's manifest
+    /// (docs/design/live-upgrade.md §4). A tail the secret redactor is still holding is released into
+    /// the screen first, so the snapshot is everything read so far. Null for a pipe (no screen).
+    /// </summary>
+    internal string? SnapshotForHandover()
+    {
+        if (!_hasScreen) return null;
+        FlushRedactor();
+        lock (_lock) return _screen.TrySerialize();
+    }
+
+    /// <summary>
+    /// The adopter's half: a fresh screen is fed the donor's snapshot before the first live byte, so
+    /// the next attach paints what the donor would have. Only the screen: the ring is live delivery,
+    /// and replaying the snapshot through it would paint it twice.
+    /// </summary>
+    internal void SeedScreenFromHandover(string snapshot)
+    {
+        if (!_hasScreen || string.IsNullOrEmpty(snapshot)) return;
+        lock (_lock)
+        {
+            _screen.Feed(System.Text.Encoding.UTF8.GetBytes(snapshot));
+            ScreenChangedLocked();
+        }
+    }
+
     public void ResizeScreen(int cols, int rows, CellPixelSize? cell = null)
     {
         lock (_lock)

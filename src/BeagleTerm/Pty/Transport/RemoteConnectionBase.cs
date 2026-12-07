@@ -1052,6 +1052,13 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// condition. Nothing signalled, nothing to wait for.
     /// </para>
     /// </summary>
+    /// <summary>
+    /// Whether a redeploy replaces a running daemon live (docs/design/live-upgrade.md) before falling
+    /// back to stop-and-restart. On by default; <c>BEAGLE_LIVE_UPGRADE=off</c> restores the restart.
+    /// </summary>
+    internal static bool LiveUpgradeEnabled =>
+        !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_LIVE_UPGRADE"), "off", StringComparison.OrdinalIgnoreCase);
+
     internal const string KillDaemonByPidFileScript =
         "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
         "[ -n \"$_PID\" ] && kill \"$_PID\" 2>/dev/null; " +

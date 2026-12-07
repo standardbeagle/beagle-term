@@ -41,8 +41,15 @@ public sealed class StagedDeployShellTests : IDisposable
     /// <summary>The temp home as the shell sees it (what the script reports as <c>path=</c>).</summary>
     private string ShellHome(string sh) => Run(sh, "printf '%s' \"$HOME\"");
 
+    private readonly List<Process> _daemons = [];
+
     public void Dispose()
     {
+        foreach (var d in _daemons)
+        {
+            try { if (!d.HasExited) d.Kill(); } catch { /* gone */ }
+            d.Dispose();
+        }
         try { Directory.Delete(_home, recursive: true); } catch { /* best effort */ }
     }
 
@@ -295,6 +302,109 @@ public sealed class StagedDeployShellTests : IDisposable
             Assert.True(File.Exists(other));
         }
         finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    // ---- live upgrade (docs/design/live-upgrade.md) ------------------------------------------
+
+    /// <summary>
+    /// With a live upgrade the swap does NOT stop a running daemon: it swaps the directories under it
+    /// and runs the new build's <c>--upgrade-daemon</c> while the daemon is still alive. Here the "new
+    /// build" is a script that records whether the daemon was alive when it was called, says OK, and ends
+    /// the daemon as a donor does after its reply.
+    /// </summary>
+    [SkippableFact]
+    public async Task LiveSwap_UpgradesTheRunningDaemon_InsteadOfStoppingIt()
+    {
+        var sh = RequireShell();
+        Skip.IfNot(OperatingSystem.IsLinux(), "a live upgrade is Linux-only");
+        await WriteOldFdInstallAsync();
+        WritePayload(Upload, ("BeagleTerm.SessionServer", FakeServer));
+        var daemon = FakeDaemon(out var socket);
+        var upgrade = FakeUpgradeCommand("echo BEAGLE_UPGRADE=OK pid=1 moved=2", endsDaemon: true);
+
+        var output = Run(sh, Prepare(useFd: false, "sc-hash") + "; " + LiveSwap(useFd: false, upgrade));
+
+        var report = StagedDeploy.Parse(output);
+        Assert.True(report.Upgraded, output);
+        Assert.True(report.Installed, output);
+        Assert.Equal("alive", (await File.ReadAllTextAsync(Path.Combine(_home, "upgrade-called"))).Trim());
+        Assert.Equal("sc-hash", (await File.ReadAllTextAsync(Path.Combine(Install, ".version"))).Trim());
+        Assert.Equal("keep me", await File.ReadAllTextAsync(Path.Combine(Install, "server.log")));
+        AssertNoLeftovers();
+        GC.KeepAlive(socket);
+    }
+
+    /// <summary>A daemon that cannot be upgraded live (an older build, a refusal) is stopped as before.</summary>
+    [SkippableFact]
+    public async Task LiveSwap_FallsBackToStoppingTheDaemon_WhenTheUpgradeIsRefused()
+    {
+        var sh = RequireShell();
+        Skip.IfNot(OperatingSystem.IsLinux(), "a live upgrade is Linux-only");
+        await WriteOldFdInstallAsync();
+        WritePayload(Upload, ("BeagleTerm.SessionServer", FakeServer));
+        var daemon = FakeDaemon(out var socket);
+        var upgrade = FakeUpgradeCommand("echo 'BEAGLE_UPGRADE_FAILED=refused Method not found'", endsDaemon: false);
+
+        var output = Run(sh, Prepare(useFd: false, "sc-hash") + "; " + LiveSwap(useFd: false, upgrade));
+
+        var report = StagedDeploy.Parse(output);
+        Assert.False(report.Upgraded, output);
+        Assert.True(report.Installed, output);
+        Assert.Contains("restarting the server instead", output);
+        Assert.True(daemon.WaitForExit(TimeSpan.FromSeconds(10)), "the daemon is stopped when it was not upgraded");
+        Assert.False(File.Exists(Path.Combine(_home, "run", "s.pid")));
+        GC.KeepAlive(socket);
+    }
+
+    /// <summary>With no daemon running there is nothing to upgrade: the plain swap, no upgrade call.</summary>
+    [SkippableFact]
+    public async Task LiveSwap_WithNoDaemon_IsThePlainSwap()
+    {
+        var sh = RequireShell();
+        Skip.IfNot(OperatingSystem.IsLinux(), "a live upgrade is Linux-only");
+        await WriteOldFdInstallAsync();
+        WritePayload(Upload, ("BeagleTerm.SessionServer", FakeServer));
+        var upgrade = FakeUpgradeCommand("echo BEAGLE_UPGRADE=OK", endsDaemon: false);
+
+        var output = Run(sh, Prepare(useFd: false, "sc-hash") + "; " + LiveSwap(useFd: false, upgrade));
+
+        var report = StagedDeploy.Parse(output);
+        Assert.True(report.Installed, output);
+        Assert.False(report.Upgraded, output);
+        Assert.False(File.Exists(Path.Combine(_home, "upgrade-called")));
+    }
+
+    private string LiveSwap(bool useFd, string upgrade) =>
+        "SOCK=\"$HOME/run/s.sock\"; " +
+        StagedDeploy.SwapScript(Layout, Token, useFd, InHome(Upload), upgrade);
+
+    /// <summary>A live "daemon": a sleep with a pid file beside a bound socket, as the swap reads them.</summary>
+    private Process FakeDaemon(out System.Net.Sockets.Socket socket)
+    {
+        var run = Path.Combine(_home, "run");
+        Directory.CreateDirectory(run);
+        socket = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+        socket.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(Path.Combine(run, "s.sock")));
+        socket.Listen(1);
+        var sleep = Process.Start(new ProcessStartInfo("sleep", "120") { UseShellExecute = false })!;
+        _daemons.Add(sleep);
+        File.WriteAllText(Path.Combine(run, "s.pid"), sleep.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return sleep;
+    }
+
+    /// <summary>The "new build's" <c>--upgrade-daemon</c>: records whether the daemon was alive, prints <paramref name="answer"/>, and (as a donor does on success) ends the daemon.</summary>
+    private string FakeUpgradeCommand(string answer, bool endsDaemon)
+    {
+        var path = Path.Combine(_home, "fake-upgrade");
+        File.WriteAllText(path,
+            "#!/bin/sh\n" +
+            "_P=$(cat \"$HOME/run/s.pid\" 2>/dev/null)\n" +
+            "if [ -n \"$_P\" ] && kill -0 \"$_P\" 2>/dev/null; then echo alive > \"$HOME/upgrade-called\"; else echo dead > \"$HOME/upgrade-called\"; fi\n" +
+            answer + "\n" +
+            (endsDaemon ? "[ -n \"$_P\" ] && kill \"$_P\"\n" : "") +
+            "exit 0\n");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return InHome(path);
     }
 
     // ---- fixtures ----------------------------------------------------------------------------

@@ -73,6 +73,17 @@ internal sealed class PaneRegistry
 
     public bool TryGet(string processId, out Pane pane) => _byProcess.TryGetValue(processId, out pane!);
 
+    /// <summary>
+    /// Binds a pane another daemon allocated (docs/design/live-upgrade.md): the same number and window,
+    /// so <c>%N</c> in a program's <c>TMUX_PANE</c> keeps naming it, and the allocator moves past it.
+    /// </summary>
+    public void Restore(string processId, Pane pane)
+    {
+        int seen;
+        while ((seen = Volatile.Read(ref _next)) < pane.Number && Interlocked.CompareExchange(ref _next, pane.Number, seen) != seen) { }
+        Bind(processId, pane.Number, pane.Window, pane.Title, pane.Cwd);
+    }
+
     public void SetTitle(string processId, string title)
     {
         if (_byProcess.TryGetValue(processId, out var pane))

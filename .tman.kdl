@@ -37,6 +37,7 @@
 //   tman security              # current-source security verification
 //   tman unlock                # free Debug DLL locks (running app/daemon)
 //   tman stop-daemon           # stop the persistent local SessionServer
+//   tman upgrade-daemon        # replace it with this build, terminals kept running (Linux)
 
 defaults {
     // Builds + the fast test tier run several minutes; the scaffold's 10m/60s
@@ -477,6 +478,14 @@ alias "stop-daemon" {
     command "dotnet"
     args "src/BeagleTerm.SessionServer/bin/Debug/net10.0/BeagleTerm.SessionServer.dll" "--stop-local" "--all-instances"
     max-time "2m"
+}
+
+// Replace the persistent local SessionServer with the build in bin/Debug WITHOUT ending a terminal
+// (docs/design/live-upgrade.md; Linux). Prints BEAGLE_UPGRADE=OK, or why not — then stop-daemon is the fallback.
+alias "upgrade-daemon" {
+    command "dotnet"
+    args "src/BeagleTerm.SessionServer/bin/Debug/net10.0/BeagleTerm.SessionServer.dll" "--upgrade-daemon" "--local"
+    max-time "6m"
 }
 
 alias "lint" {

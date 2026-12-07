@@ -566,11 +566,17 @@ internal sealed class ShutdownPlanner : IDisposable
 
     private void RecordLedger(string action, IReadOnlyList<ShutdownTerminal> terminals)
     {
-        if (_ledger is null) return;
+        if (_ledger is null)
+        {
+            ServerLog.Log($"shutdownLedger: not recorded ({action}): this daemon keeps no ledger");
+            return;
+        }
         try
         {
             var records = terminals.Select(t => t.ForLedger()).ToList();
             records.AddRange(OtherWork());
+            // Always one line, so a stop that recorded nothing is evidence of that, not a silence.
+            ServerLog.Log($"shutdownLedger: {action}: {terminals.Count} terminal(s), {records.Count - terminals.Count} other work item(s) to record");
             if (records.Count > 0) _ledger.Record(action, records);
         }
         catch (Exception ex) { ServerLog.Log($"shutdown: ledger not recorded: {ex.GetType().Name}"); }
