@@ -39,8 +39,11 @@ internal sealed class WebHostLock : IDisposable
         }
     }
 
-    /// <summary>Publishes where this host listens. Written to a temp file and renamed, so a reader never sees half.</summary>
-    public void PublishInfo(string infoPath, int port)
+    /// <summary>
+    /// Publishes where this host listens, and the arguments it was started with (<c>args</c>) so the app's update
+    /// path can start it again the same way. Written to a temp file and renamed, so a reader never sees half.
+    /// </summary>
+    public void PublishInfo(string infoPath, int port, IReadOnlyList<string>? args = null)
     {
         var info = new
         {
@@ -48,6 +51,7 @@ internal sealed class WebHostLock : IDisposable
             port,
             url = $"http://127.0.0.1:{port}/",
             startedAt = DateTimeOffset.UtcNow.ToString("o"),
+            args = args ?? [],
         };
         var temp = infoPath + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(info));

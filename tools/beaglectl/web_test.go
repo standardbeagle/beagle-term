@@ -14,10 +14,17 @@ func TestWebStartArgsBecomeTheServeCommandLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := webStartCommandArgs(port, hosts)
+	got := webStartCommandArgs(port, hosts, "")
 	want := []string{"--port", "6001", "--allow-host", "box.tail1.ts.net:8443"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+	if got := webStartCommandArgs(port, nil, "default"); !reflect.DeepEqual(got, []string{"--port", "6001"}) {
+		t.Fatalf("the default instance is not said: %v", got)
+	}
+	// A named instance rides on the command line, so a restart from it comes back in the same instance.
+	if got := webStartCommandArgs(port, nil, "Dev"); !reflect.DeepEqual(got, []string{"--port", "6001", "--instance", normalizeInstance("Dev")}) {
+		t.Fatalf("named instance: %v", got)
 	}
 	if p, _, _ := parseWebStartArgs(nil); p != webDefaultPort {
 		t.Fatalf("default port %d", p)

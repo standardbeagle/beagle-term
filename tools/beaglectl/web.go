@@ -157,17 +157,49 @@ func parseWebStartArgs(args []string) (port int, hosts []string, err error) {
 	return port, hosts, nil
 }
 
-func webStartCommandArgs(port int, hosts []string) []string {
+// webStartCommandArgs is the add-on's command line. The instance is said on it (--instance) rather than only
+// inherited, so the command line alone starts the same host again: an install that stops the add-on restarts it
+// from its recorded command line, and a log-in entry has no environment to carry.
+func webStartCommandArgs(port int, hosts []string, instance string) []string {
 	out := []string{"--port", strconv.Itoa(port)}
 	for _, h := range hosts {
 		out = append(out, "--allow-host", h)
 	}
+	if name := normalizeInstance(instance); name != "default" {
+		out = append(out, "--instance", name)
+	}
 	return out
 }
 
+// takeFlag removes every occurrence of flag from args and says whether there was one.
+func takeFlag(args []string, flag string) (bool, []string) {
+	found := false
+	rest := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == flag {
+			found = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	return found, rest
+}
+
+// webExitEventName is the named event a web host listens on to stop (Windows has no SIGTERM), as seen from a
+// process in session self. Mirrors WebHostExitEvent (src/BeagleTerm/App/RemoteAccess) and
+// scripts/windows-appdir-processes.ps1: change the three together.
+func webExitEventName(pid, targetSession, selfSession int) string {
+	if targetSession == selfSession {
+		return fmt.Sprintf(`Local\beagle-web.%d.Exit`, pid)
+	}
+	return fmt.Sprintf(`Session\%d\beagle-web.%d.Exit`, targetSession, pid)
+}
+
+const webUsage = "usage: beaglectl web start [--port N] [--allow-host <name:port>]... [--at-login] | stop | status [--json] | autostart off|status [--json]"
+
 func cmdWeb(args []string) {
 	if len(args) == 0 {
-		fatal("usage: beaglectl web start [--port N] [--allow-host <name:port>]... | stop | status [--json]")
+		fatal(webUsage)
 	}
 	path := webInfoPath(currentPathSettings())
 	switch args[0] {
@@ -191,44 +223,27 @@ func cmdWeb(args []string) {
 			fmt.Println("stopped")
 		}
 	case "start":
-		port, hosts, err := parseWebStartArgs(args[1:])
+		atLogin, rest := takeFlag(args[1:], "--at-login")
+		port, hosts, err := parseWebStartArgs(rest)
 		if err != nil {
 			fatal(err.Error())
 		}
-		if info := readWebInfo(path); webState(info) == "running" {
-			fmt.Printf("already running  pid %d  %s\n", info.Pid, info.URL)
-			return
-		}
 		self, _ := os.Executable()
-		target, ok := locateWeb(os.Getenv, filepath.Dir(self), runtime.GOOS, fileExists)
+		selfDir := filepath.Dir(self)
+		target, ok := locateWeb(os.Getenv, selfDir, runtime.GOOS, fileExists)
 		if !ok {
 			fatal(webAddonMissing)
 		}
-		cmd := exec.Command(target.file, append(target.args, webStartCommandArgs(port, hosts)...)...)
-		cmd.SysProcAttr = webDetachAttr()
-		if err := cmd.Start(); err != nil {
-			fatal("could not start the web host add-on (" + target.file + "): " + err.Error())
+		launch := webStartCommandArgs(port, hosts, os.Getenv("BEAGLETERM_INSTANCE"))
+		if info := readWebInfo(path); webState(info) == "running" {
+			fmt.Printf("already running  pid %d  %s\n", info.Pid, info.URL)
+		} else {
+			startWeb(path, target, launch)
 		}
-		pid := cmd.Process.Pid
-		exited := make(chan int, 1)
-		go func() {
-			_ = cmd.Wait()
-			exited <- cmd.ProcessState.ExitCode()
-		}()
-		deadline := time.Now().Add(20 * time.Second)
-		for time.Now().Before(deadline) {
-			// `dotnet beagle-web.dll` is the add-on's own pid on every OS (dotnet execs in place).
-			if info := readWebInfo(path); info != nil && info.Pid == pid && webAnswers(info.Port) {
-				fmt.Printf("running  pid %d  %s\n", info.Pid, info.URL)
-				return
-			}
-			select {
-			case code := <-exited:
-				fatal(explainWebExit(code))
-			case <-time.After(200 * time.Millisecond):
-			}
+		if atLogin {
+			// Registered after the start, so the entry holds arguments the add-on has just accepted.
+			registerWebAutostart(target, selfDir, launch)
 		}
-		fatal(fmt.Sprintf("the web host (pid %d) did not start serving within 20s", pid))
 	case "stop":
 		info := readWebInfo(path)
 		switch webState(info) {
@@ -241,18 +256,52 @@ func cmdWeb(args []string) {
 			fmt.Printf("not running (stale %s)\n", filepath.Base(path))
 			return
 		}
-		p, err := os.FindProcess(info.Pid)
-		if err != nil {
-			fatal(err.Error())
+		stopWeb(info)
+	case "autostart":
+		cmdWebAutostart(args[1:])
+	default:
+		fatal(fmt.Sprintf("unknown web command %q (start, stop, status, autostart)", strings.TrimSpace(args[0])))
+	}
+}
+
+// startWeb starts the add-on detached and waits until it publishes web.json and serves.
+func startWeb(path string, target webTarget, launch []string) {
+	cmd := exec.Command(target.file, append(append([]string{}, target.args...), launch...)...)
+	cmd.SysProcAttr = webDetachAttr()
+	if err := cmd.Start(); err != nil {
+		fatal("could not start the web host add-on (" + target.file + "): " + err.Error())
+	}
+	pid := cmd.Process.Pid
+	exited := make(chan int, 1)
+	go func() {
+		_ = cmd.Wait()
+		exited <- cmd.ProcessState.ExitCode()
+	}()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		// `dotnet beagle-web.dll` is the add-on's own pid on every OS (dotnet execs in place).
+		if info := readWebInfo(path); info != nil && info.Pid == pid && webAnswers(info.Port) {
+			fmt.Printf("running  pid %d  %s\n", info.Pid, info.URL)
+			return
 		}
-		if runtime.GOOS == "windows" {
-			err = p.Kill()
-		} else {
-			err = p.Signal(syscall.SIGTERM)
+		select {
+		case code := <-exited:
+			fatal(explainWebExit(code))
+		case <-time.After(200 * time.Millisecond):
 		}
-		if err != nil {
-			fatal("could not stop pid " + strconv.Itoa(info.Pid) + ": " + err.Error())
-		}
+	}
+	fatal(fmt.Sprintf("the web host (pid %d) did not start serving within 20s", pid))
+}
+
+// stopWeb asks the host to stop through its own stop (SIGTERM; on Windows its exit event), so it releases its
+// lock, removes web.json and closes the device sockets, and kills it only when it has not gone within 10s.
+func stopWeb(info *webInfo) {
+	p, err := os.FindProcess(info.Pid)
+	if err != nil {
+		fatal(err.Error())
+	}
+	asked := requestWebStop(info.Pid)
+	if asked {
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
 			if !pidAlive(info.Pid) || !webAnswers(info.Port) {
@@ -261,11 +310,14 @@ func cmdWeb(args []string) {
 			}
 			time.Sleep(200 * time.Millisecond)
 		}
-		if runtime.GOOS != "windows" {
-			_ = p.Kill()
-		}
+	}
+	if err := p.Kill(); err != nil && pidAlive(info.Pid) {
+		fatal("could not stop pid " + strconv.Itoa(info.Pid) + ": " + err.Error())
+	}
+	if asked {
 		fmt.Printf("stopped  pid %d (killed after 10s)\n", info.Pid)
-	default:
-		fatal(fmt.Sprintf("unknown web command %q (start, stop, status)", strings.TrimSpace(args[0])))
+	} else {
+		// A build from before the exit event: nothing to ask, so the kill is the stop.
+		fmt.Printf("stopped  pid %d (killed: it has no stop request to answer)\n", info.Pid)
 	}
 }

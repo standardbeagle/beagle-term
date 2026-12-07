@@ -55,6 +55,54 @@ internal sealed class WebHostControl
         }
     }
 
+    /// <summary>The arguments the running host was started with (web.json's <c>args</c>); null when none is running.</summary>
+    public IReadOnlyList<string>? RunningArgs()
+    {
+        if (Running() is null) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(_infoPath));
+            if (!doc.RootElement.TryGetProperty("args", out var a) || a.ValueKind != JsonValueKind.Array) return [];
+            return a.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToList();
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Stops the running host: its own stop first (the exit event on Windows, SIGTERM elsewhere), so it releases
+    /// its lock and removes web.json; a kill after <paramref name="grace"/>. Returns the pid it stopped, or null
+    /// when none was running.
+    /// </summary>
+    public int? Stop(TimeSpan grace)
+    {
+        if (Running() is not { } host) return null;
+        Process p;
+        try { p = Process.GetProcessById(host.Pid); }
+        catch (ArgumentException) { return null; }
+        using (p)
+        {
+            var asked = OperatingSystem.IsWindows() ? WebHostExitEvent.Request(host.Pid) : SigTerm(host.Pid);
+            if (!asked || !p.WaitForExit(grace))
+            {
+                try { p.Kill(); p.WaitForExit(5000); }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            }
+        }
+        return host.Pid;
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "kill", SetLastError = true)]
+    private static extern int Kill(int pid, int signal);
+
+    private static bool SigTerm(int pid)
+    {
+        try { return Kill(pid, 15) == 0; }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { return false; }
+    }
+
     private static bool IsAlive(int pid)
     {
         try
@@ -80,17 +128,42 @@ internal sealed class WebHostControl
             return (null, WebHostLauncher.NotInstalled);
         var port = int.TryParse(Environment.GetEnvironmentVariable(PortEnvVar), out var p) && p is > 0 and <= 65535 ? p : DefaultPort;
 
-        var psi = new ProcessStartInfo(target.FileName) { UseShellExecute = false, CreateNoWindow = true };
-        if (target.Dll is { } dll) psi.ArgumentList.Add(dll);
-        psi.ArgumentList.Add("--port");
-        psi.ArgumentList.Add(port.ToString());
+        var args = new List<string> { "--port", port.ToString() };
         if (allowHost is not null)
         {
-            psi.ArgumentList.Add("--allow-host");
-            psi.ArgumentList.Add(allowHost);
+            args.Add("--allow-host");
+            args.Add(allowHost);
         }
-        psi.ArgumentList.Add("--wwwroot");
-        psi.ArgumentList.Add(Path.Combine(baseDirectory, "wwwroot"));
+        args.Add("--wwwroot");
+        args.Add(Path.Combine(baseDirectory, "wwwroot"));
+        // Said on the command line, not only inherited: a host that an install or update restarts from its
+        // recorded arguments must come back in the same instance.
+        if (!BeagleTermPaths.IsDefaultInstance)
+        {
+            args.Add("--instance");
+            args.Add(BeagleTermPaths.InstanceName);
+        }
+        return await StartWithArgsAsync(target, args, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Starts <c>beagle-web</c> with exactly <paramref name="args"/> — the ones a stopped host published in its
+    /// web.json — and waits for it as <see cref="StartAsync"/> does.
+    /// </summary>
+    public async Task<(WebHostInfo? Host, string? Error)> StartWithArgsAsync(IReadOnlyList<string> args, CancellationToken ct)
+    {
+        if (Running() is { } already) return (already, null);
+        if (WebHostLauncher.Locate(AppContext.BaseDirectory, File.Exists, OperatingSystem.IsWindows()) is not { } target)
+            return (null, WebHostLauncher.NotInstalled);
+        return await StartWithArgsAsync(target, args, ct).ConfigureAwait(false);
+    }
+
+    private async Task<(WebHostInfo? Host, string? Error)> StartWithArgsAsync(WebHostLauncher.Target target,
+        IReadOnlyList<string> args, CancellationToken ct)
+    {
+        var psi = new ProcessStartInfo(target.FileName) { UseShellExecute = false, CreateNoWindow = true };
+        if (target.Dll is { } dll) psi.ArgumentList.Add(dll);
+        foreach (var a in args) psi.ArgumentList.Add(a);
         Process process;
         try
         {
