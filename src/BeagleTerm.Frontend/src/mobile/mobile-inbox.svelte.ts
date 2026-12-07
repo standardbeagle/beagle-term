@@ -26,6 +26,7 @@ import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import type { Approvals } from './approvals';
+import { keysToBase64, refusalText } from './screen-model';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
 import {
   buildMobileInbox,
@@ -555,6 +556,19 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     }
   }
 
+  function settleInput(rowKey: string, error: string | null): string | null {
+    if (stoppedStore) return null;
+    setRow(rowKey, error ? { busy: false, error } : null);
+    flushSync();
+    return error;
+  }
+
+  function refusalOf(error: { message: string; payload?: unknown }): string {
+    const p = error.payload && typeof error.payload === 'object' ? (error.payload as Record<string, unknown>) : null;
+    const code = typeof p?.code === 'string' ? p.code : null;
+    return refusalText(code, error.message);
+  }
+
   /** One write about a post: marks its row busy, settles it with the daemon's answer or its refusal. */
   async function act(p: Post, method: string, payload: Record<string, unknown>): Promise<string | null> {
     const key = `post:${p.id}`;
@@ -822,6 +836,19 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     get pending(): readonly PendingClear[] {
       return pending;
     },
+    /**
+     * The inbox rows about one project on one host (the project screen's Messages): its posts, and its terminals'
+     * waiting questions and ended turns, needs first.
+     */
+    rowsForProject(projectKey: string, hostKey: string): InboxRow[] {
+      const box = this.inbox;
+      const mine = (r: InboxRow): boolean => {
+        if (r.kind === 'post') return r.post.projectKey === projectKey && r.post.hostKey === hostKey;
+        if (r.kind === 'consent') return false;
+        return r.activity.project?.key === projectKey && r.activity.hostKey === hostKey;
+      };
+      return [...box.needs, ...box.done].filter(mine);
+    },
     /** Every terminal on every host, grouped by host and project (the Terminals view). */
     get terminals(): HostGroup[] {
       return buildTerminalGroups({
@@ -859,6 +886,39 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       openedAs = activity[processId] ?? null;
       flushSync();
       return null;
+    },
+    /**
+     * One tap from the inbox card into the terminal that asks: a menu's digit or `y`/`n` read from its prompt
+     * preview (`quickAnswersFromLines`), sent as the phone's keys (`screen:input`, the respond scope). The session
+     * server judges it exactly as from the terminal view: an agent's terminal only, never a secret prompt, never
+     * beside an unsent line at the computer. Resolves to the refusal in words, or null.
+     */
+    async quickKeys(a: TerminalActivity, keys: string, rowKey: string): Promise<string | null> {
+      if (rowStatus[rowKey]?.busy) return null;
+      setRow(rowKey, { busy: true, error: null });
+      const outcome = await transport.request('screen:input', {
+        processId: a.processId,
+        data: keysToBase64(keys),
+        ...(a.via ? { sessionManagerId: a.via } : {})
+      });
+      return settleInput(rowKey, outcome.ok ? null : refusalOf(outcome.error));
+    },
+    /**
+     * A quick reply ("continue", "yes", "stop" — the phone's settings) to an agent, as the user's own words at its
+     * prompt: `msg:send`, held until the agent is ready, exactly as the terminal view's compose box sends it.
+     */
+    async quickReply(a: TerminalActivity, text: string, rowKey: string): Promise<string | null> {
+      const line = text.trim();
+      if (!line || rowStatus[rowKey]?.busy) return null;
+      setRow(rowKey, { busy: true, error: null });
+      const outcome = await transport.request<{ status?: string; reason?: string }>(
+        'msg:send',
+        { processId: a.processId, text: line, ...(a.via ? { sessionManagerId: a.via } : {}) },
+        { timeoutMs: 120_000 }
+      );
+      if (!outcome.ok) return settleInput(rowKey, refusalOf(outcome.error));
+      const r = outcome.value;
+      return settleInput(rowKey, r.status === 'delivered' || r.status === 'queued' ? null : refusalText(r.reason, undefined));
     },
     /** "Clear all": clears these rows (the Done section, `clearAllRows`) on their hosts. Resolves to the first refusal, or null. */
     clearAll(rows: readonly InboxRow[]): Promise<string | null> {

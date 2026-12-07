@@ -174,4 +174,49 @@ describe('MobileApp', () => {
     (web.querySelector('[data-testid="mobile-new-terminal"]') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(sent.find(([m]) => m === 'process:spawnInProject')?.[1]).toEqual({ project: 'repo:web' }));
   });
+
+  it('settings live in a drawer: ☰ opens it, a quick reply added there is kept, the scrim closes it', async () => {
+    localStorage.removeItem('beagle.mobile.quickReplies');
+    const host = await render(transport({ kind: 'ready' }, []));
+    expect(host.querySelector('[data-testid="mobile-drawer"]')).toBeNull();
+    (host.querySelector('[data-testid="mobile-menu"]') as HTMLButtonElement).click();
+    await tick();
+    const drawer = host.querySelector('[data-testid="mobile-drawer"]')!;
+    expect([...drawer.querySelectorAll('[data-testid="mobile-quick-reply-list"] li')].map((li) => li.textContent?.replace('✕', '').trim()))
+      .toEqual(['continue', 'yes', 'stop']);
+    const input = drawer.querySelector('[data-testid="mobile-quick-reply-input"]') as HTMLInputElement;
+    input.value = 'run the tests';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    (drawer.querySelector('[data-testid="mobile-quick-reply-add"]') as HTMLButtonElement).click();
+    await tick();
+    expect(JSON.parse(localStorage.getItem('beagle.mobile.quickReplies')!)).toEqual(['continue', 'yes', 'stop', 'run the tests']);
+    (host.querySelector('[data-testid="mobile-drawer-scrim"]') as HTMLElement).click();
+    await tick();
+    expect(host.querySelector('[data-testid="mobile-drawer"]')).toBeNull();
+  });
+
+  it('the main actions are a bottom bar; a project opens in a sheet whose sections are tabs', async () => {
+    const host = await render(transport({ kind: 'ready' }, []));
+    const dock = host.querySelector('[data-testid="mobile-dock"]')!;
+    expect([...dock.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(
+      expect.arrayContaining([expect.stringContaining('Inbox'), 'Terminals', 'Settings'])
+    );
+    (dock.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="mobile-project-open"]')).not.toBeNull();
+    });
+    (host.querySelector('[data-testid="mobile-project-open"]') as HTMLButtonElement).click();
+    await tick();
+    const sheet = host.querySelector('[data-testid="mobile-project-screen"]')!;
+    expect(sheet.getAttribute('aria-label')).toBe('demo');
+    expect([...sheet.querySelectorAll('[data-testid="mobile-project-tabs-tab"]')].map((t) => t.textContent)).toEqual(['Terminals', 'Messages', 'Summary']);
+    expect(sheet.querySelector('[data-testid="mobile-terminal-card"][data-process-id="p-shell"]')).not.toBeNull();
+    expect(sheet.querySelector('[data-testid="mobile-project-summary-pending"]')).not.toBeNull();
+    (sheet.querySelector('[data-testid="mobile-project-screen-close"]') as HTMLButtonElement).click();
+    await tick();
+    expect(host.querySelector('[data-testid="mobile-project-screen"]')).toBeNull();
+  });
 });
+

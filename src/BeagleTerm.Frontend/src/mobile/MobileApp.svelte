@@ -22,6 +22,11 @@
   import UndoSnackbar from './components/UndoSnackbar.svelte';
   import { browserUpdateEnv, checkForUpdate, takeUpdatedFlag, type UpdateEnv } from './app-update';
   import { pullToRefresh, type PullPhase } from './pull-refresh';
+  import SettingsDrawer from './components/SettingsDrawer.svelte';
+  import ProjectScreen from './components/ProjectScreen.svelte';
+  import { edgeSwipeOpen } from './edge-drawer';
+  import { quickReplies } from './quick-replies.svelte';
+  import type { ProjectGroup } from './terminals-model';
 
   /** A host the inbox cannot reach, as the rest of the app names it; the link itself is "Your computer". */
   const hostName = (h: InboxHost) => (h.hostKey ? hostLabelOf(h.hostKey, h.label) : 'Your computer');
@@ -41,6 +46,10 @@
 
   /** Which list is on screen: what needs the user, or every terminal. */
   let view = $state<'inbox' | 'terminals'>('inbox');
+  /** The settings drawer (☰, the bottom bar, or a swipe from just inside the left edge). */
+  let drawerOpen = $state(false);
+  /** A project's own screen, in a bottom sheet. */
+  let project = $state<ProjectGroup | null>(null);
   let refreshing = $state(false);
   let pull = $state<{ distance: number; phase: PullPhase | 'refreshing' }>({ distance: 0, phase: 'idle' });
   let pullEl = $state<HTMLElement | null>(null);
@@ -155,8 +164,15 @@
   );
 </script>
 
-<div class="mobile" data-testid="mobile-app">
+<div class="mobile" data-testid="mobile-app"
+  use:edgeSwipeOpen={{ enabled: session.kind === 'ready' && !drawerOpen && !project && !opened, onOpen: () => (drawerOpen = true) }}>
   <header class="bar">
+    {#if session.kind === 'ready'}
+      <button type="button" class="menu" data-testid="mobile-menu" aria-label="Settings" aria-expanded={drawerOpen}
+        onclick={() => (drawerOpen = true)}>
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+      </button>
+    {/if}
     <h1>{view === 'inbox' ? 'Inbox' : 'Terminals'}</h1>
     {#if store}
       <span class="link" data-link={store.link} data-testid="mobile-link" role="status">
@@ -169,15 +185,6 @@
         d="M12 4a8 8 0 0 1 7.75 6h-2.1A6 6 0 1 0 18 14h2.05A8 8 0 1 1 12 4zm5 1h3v5h-5V8h1.9A6 6 0 0 0 12 6V4c2 0 3.8.7 5 1.9z"/></svg>
     </button>
   </header>
-  {#if session.kind === 'ready' && store}
-    <nav class="tabs" aria-label="Views">
-      <button type="button" class="tab" aria-pressed={view === 'inbox'} data-testid="mobile-tab-inbox" onclick={() => (view = 'inbox')}>
-        Inbox{#if inbox?.needs.length}<span class="count">{inbox.needs.length}</span>{/if}
-      </button>
-      <button type="button" class="tab" aria-pressed={view === 'terminals'} data-testid="mobile-tab-terminals"
-        onclick={() => (view = 'terminals')}>Terminals</button>
-    </nav>
-  {/if}
   {#if updated}
     <p class="updated" role="status" data-testid="mobile-updated">Updated</p>
   {/if}
@@ -200,7 +207,7 @@
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
         <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
       {/each}
-      <TerminalsView {store} />
+      <TerminalsView {store} onproject={(g) => (project = g)} />
     {:else if store && inbox}
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
         <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
@@ -219,14 +226,45 @@
       {#if inbox.idle.length}
         <InboxSection {store} {focusKey} id="idle" title="Idle" rows={inbox.idle} />
       {/if}
+    {/if}
+  </main>
+
+  {#if session.kind === 'ready' && store}
+    <!-- The main actions, under the thumb: the two lists, and settings. -->
+    <nav class="dock" aria-label="Views" data-testid="mobile-dock">
+      <button type="button" class="dock-btn" aria-pressed={view === 'inbox'} data-testid="mobile-tab-inbox" onclick={() => (view = 'inbox')}>
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor"
+          d="M4 4h16v10h-4l-2 3h-4l-2-3H4zm0 12h4l2 3h4l2-3h4v4H4z"/></svg>
+        <span>Inbox</span>{#if inbox?.needs.length}<span class="count">{inbox.needs.length}</span>{/if}
+      </button>
+      <button type="button" class="dock-btn" aria-pressed={view === 'terminals'} data-testid="mobile-tab-terminals"
+        onclick={() => (view = 'terminals')}>
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor"
+          d="M3 5h18v14H3zm2 2v10h14V7zm2 2 4 3-4 3v-2l1.5-1L7 11zm5 5h5v1.5h-5z"/></svg>
+        <span>Terminals</span>
+      </button>
+      <button type="button" class="dock-btn" aria-pressed={drawerOpen} data-testid="mobile-tab-settings" onclick={() => (drawerOpen = true)}>
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor"
+          d="M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zm8.5 4 2-1.6-2-3.4-2.4.8a7 7 0 0 0-1.7-1L16 4h-4l-.4 2.8a7 7 0 0 0-1.7 1L7.5 7 5.5 10.4 7.5 12l-2 1.6 2 3.4 2.4-.8c.5.4 1.1.8 1.7 1L12 20h4l.4-2.8c.6-.2 1.2-.6 1.7-1l2.4.8 2-3.4z"/></svg>
+        <span>Settings</span>
+      </button>
+    </nav>
+  {/if}
+
+  {#if drawerOpen}
+    <SettingsDrawer onclose={() => (drawerOpen = false)} replies={quickReplies.list} onreplies={(next) => quickReplies.set(next)}>
       {#if pushClient}
         <PushControl client={pushClient} />
       {/if}
       {#if approvals}
         <ApproveControl {approvals} />
       {/if}
-    {/if}
-  </main>
+    </SettingsDrawer>
+  {/if}
+
+  {#if store && project && !opened}
+    <ProjectScreen {store} group={project} onclose={() => (project = null)} />
+  {/if}
 
   {#if store && !opened}
     <UndoSnackbar pending={store.pending} onundo={(key) => store?.undoClear(key)} />
@@ -303,33 +341,55 @@
     }
   }
 
-  .tabs {
-    display: flex;
-    gap: 6px;
-    padding: 6px calc(12px + env(safe-area-inset-right)) 6px calc(12px + env(safe-area-inset-left));
-    background: var(--surface-raised);
-    border-bottom: 1px solid var(--border);
-    flex: none;
-  }
-
-  .tab {
-    flex: 1;
-    min-height: 44px;
+  .menu {
+    width: 44px;
+    height: 44px;
+    margin-left: -10px;
+    display: inline-grid;
+    place-items: center;
     border: none;
     border-radius: 10px;
     background: transparent;
-    color: var(--text-muted);
-    font: inherit;
-    font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
+    color: var(--text-primary);
+    flex: none;
   }
 
-  .tab[aria-pressed='true'] {
-    background: var(--surface-overlay);
+  .dock {
+    display: flex;
+    flex: none;
+    border-top: 1px solid var(--border);
+    background: var(--surface-raised);
+    padding: 4px calc(8px + env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left));
+  }
+
+  .dock-btn {
+    position: relative;
+    flex: 1;
+    min-height: 56px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    border: none;
+    border-radius: 12px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .dock-btn[aria-pressed='true'] {
     color: var(--text-primary);
+    background: var(--surface-overlay);
+  }
+
+  .dock-btn .count {
+    position: absolute;
+    top: 4px;
+    left: calc(50% + 8px);
   }
 
   .count {

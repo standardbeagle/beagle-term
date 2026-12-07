@@ -685,3 +685,52 @@ describe('every terminal, grouped by project', () => {
     store.stop();
   });
 });
+
+describe('answering from the inbox card', () => {
+  const waiting = { processId: 'p-ask', sessionManagerId: 'sm-r', state: 'needs-input', agent: 'claude', project: { key: 'repo:/w/demo', name: 'demo' } };
+
+  it('a one-tap answer is the phone’s keys into that terminal, routed to its host', async () => {
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'screen:input': () => ok({})
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const a = { ...(await import('./inbox-model')).parseActivity(waiting, NOW, undefined, { key: 'build3', via: 'host:build3' })! };
+    expect(await store.quickKeys(a, '1', 'term:p-ask')).toBeNull();
+    expect(t.sent.find((s) => s.method === 'screen:input')?.payload).toEqual({ processId: 'p-ask', data: btoa('1'), sessionManagerId: 'host:build3' });
+    store.stop();
+  });
+
+  it('a quick reply goes as the user’s words at the agent’s prompt, and a refusal is said in words', async () => {
+    let reply: RpcOutcome<unknown> = ok({ status: 'queued' });
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'msg:send': () => reply
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const a = (await import('./inbox-model')).parseActivity(waiting, NOW)!;
+    expect(await store.quickReply(a, ' continue ', 'term:p-ask')).toBeNull();
+    expect(t.sent.find((s) => s.method === 'msg:send')?.payload).toEqual({ processId: 'p-ask', text: 'continue' });
+    reply = { ok: false, error: new RpcError('backend', 'msg:send', 'c', 'refused', { code: 'draft-present' }) };
+    expect(await store.quickReply(a, 'yes', 'term:p-ask')).toMatch(/unsent line/);
+    expect(store.rowStatus('term:p-ask')?.error).toMatch(/unsent line/);
+    store.stop();
+  });
+
+  it('a project’s messages are its posts and its terminals’ questions', async () => {
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost({ projectKey: 'repo:/w/demo' }), askPost({ id: 'n-other', projectKey: 'repo:/w/web' })] }),
+      'process:listActivity': () => ok({ sessionManagerId: 'sm-1', processes: [{ ...waiting, sessionManagerId: 'sm-1' }] })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+    expect(store.rowsForProject('repo:/w/demo', 'local').map((r) => r.key).sort()).toEqual(['post:n-ask', 'term:p-ask']);
+    store.stop();
+  });
+});
