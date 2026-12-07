@@ -71,12 +71,12 @@ func TestOnWindowsTheEntryStartsTheAddonThroughTheAppsHiddenConsole(t *testing.T
 
 func TestWindowsCommandLineQuotesWhatCommandLineToArgvWouldSplit(t *testing.T) {
 	cases := map[string]string{
-		`C:\opt\beagle-term\BeagleTerm.exe`:        `C:\opt\beagle-term\BeagleTerm.exe`,
+		`C:\opt\beagle-term\BeagleTerm.exe`:         `C:\opt\beagle-term\BeagleTerm.exe`,
 		`C:\Users\Jo Doe\.local\opt\BeagleTerm.exe`: `"C:\Users\Jo Doe\.local\opt\BeagleTerm.exe"`,
-		``:                                          `""`,
-		`say "hi"`:                                  `"say \"hi\""`,
-		`C:\dir with space\`:                        `"C:\dir with space\\"`,
-		`a\"b`:                                      `"a\\\"b"`,
+		``:                   `""`,
+		`say "hi"`:           `"say \"hi\""`,
+		`C:\dir with space\`: `"C:\dir with space\\"`,
+		`a\"b`:               `"a\\\"b"`,
 	}
 	for in, want := range cases {
 		if got := windowsQuoteArg(in); got != want {
