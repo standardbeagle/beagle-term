@@ -390,6 +390,7 @@
   class:collapsed={narrow}
   class:resizing
   class:drop-ready={!!drop}
+  class:drop-only={dropOnly}
   class:drop-target={!!drop?.overDock}
   data-testid="dock-sidebar"
   data-drop-target={drop?.overDock || undefined}
@@ -499,7 +500,7 @@
       {/if}
 
       {#if fleetLeases.length > 0}
-        <section class="dock-unplaced" class:folded={narrow} aria-label="Fleet leases"
+        <section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Fleet leases"
           data-testid="dock-fleet">
           <div class="unplaced-title" title="Shared machines agents are holding or waiting for (beaglectl fleet)">Leases</div>
           {#each fleetLeases as l (l.id)}
@@ -549,7 +550,7 @@
          scroll to find is not one. -->
     {#if fleetAllocationStore.available}
       <div class="dock-footer">
-      <section class="dock-unplaced" class:folded={narrow} aria-label="Fleet"
+      <section class="dock-unplaced" class:folded={dockStore.collapsed} aria-label="Fleet"
         data-testid="dock-fleet-summary">
         <FleetDockLines snapshot={fleetAllocationStore.snapshot} onOpen={(host) => fleetPanel.open(host)} />
       </section>
@@ -574,6 +575,12 @@
   .dock-sidebar.resizing,
   .dock-sidebar.drop-ready {
     transition: none;
+  }
+
+  /* Out only for a drop: the strip shows no sections, whichever way each one folds itself. */
+  .dock-sidebar.drop-only .dock-unplaced,
+  .dock-sidebar.drop-only .dock-footer {
+    display: none;
   }
 
   /* A process carried over the dock: a static accent edge and tint say a release docks it. */
