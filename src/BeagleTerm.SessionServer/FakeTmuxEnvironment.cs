@@ -1,3 +1,5 @@
+using BeagleTerm.Utilities;
+
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
@@ -40,7 +42,7 @@ internal static class FakeTmuxEnvironment
     public static void Apply(Dictionary<string, string> env, IReadOnlyDictionary<string, string?>? overlay,
         string paneId, string? directory = null, int? daemonPid = null)
     {
-        directory ??= AppContext.BaseDirectory;
+        directory ??= ServerImage.ToolDirectory;
         if (string.IsNullOrEmpty(directory) || !File.Exists(ShimPath(directory))) return;
         if (overlay is not null && overlay.Keys.Any(k => string.Equals(k, "TMUX", StringComparison.Ordinal))) return;
         if (Lookup(env, OptOutVar) is { } optOut && string.Equals(optOut.Trim(), "off", StringComparison.OrdinalIgnoreCase)) return;

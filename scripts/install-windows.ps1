@@ -420,6 +420,11 @@ function Stop-AppDirProcesses {
     }
 
     $procs = @(Get-AppDirProcesses | Where-Object { (Get-AppDirRole $_) -ne 'gui' })
+    # The daemons the window started from the install's server images (ServerImage.cs) are not under $appDir, and do
+    # not hold it: they are the ones a live upgrade keeps. A daemon still under $appDir (started by an older build)
+    # holds it, so the swap is refused with it running and falls back to stopping it.
+    $ids = @($procs | ForEach-Object { [int]$_.ProcessId })
+    $procs = @($procs) + @(Get-ImageDaemons $appDir | Where-Object { $ids -notcontains [int]$_.ProcessId })
     if ($script:keepDaemons) {
         $script:keptDaemons = @($procs | Where-Object { (Get-AppDirRole $_) -eq 'daemon' })
         $procs = @($procs | Where-Object { (Get-AppDirRole $_) -ne 'daemon' })
@@ -445,7 +450,7 @@ function Stop-AppDirProcesses {
     foreach ($d in $procs) {
         # Identity is re-checked before the kill: the pid may have been reused in the meantime.
         $live = Get-CimInstance Win32_Process -Filter "ProcessId=$($d.ProcessId)" -ErrorAction SilentlyContinue
-        if ($live -and $live.CreationDate -eq $d.CreationDate -and (Test-UnderDir $live $appDir)) {
+        if ($live -and $live.CreationDate -eq $d.CreationDate -and ((Test-UnderDir $live $appDir) -or (Test-ImageDaemonOf $live $appDir))) {
             Write-Host "  killing $($d.Name) (pid $($d.ProcessId))" -ForegroundColor Gray
             Stop-Process -Id $d.ProcessId -Force -ErrorAction SilentlyContinue
         }
@@ -453,11 +458,11 @@ function Stop-AppDirProcesses {
     Start-Sleep -Seconds 2
 }
 
-# After a swap made with the daemons running: they now run from $oldDir. The NEW build asks each to hand its
-# terminals over (--live-first; the successor is the new build, started from the new $appDir, never from $oldDir);
-# one that cannot (it predates live upgrade, or its terminals are not in the PTY host) is stopped gracefully by the
-# same command, its cut-off work recorded in the shutdown ledger. Whatever still runs from $oldDir then is killed,
-# as before, so the retired copy can be deleted.
+# After a swap made with the daemons running (from the install's server images, which the swap does not touch). The
+# NEW build asks each to hand its terminals over (--live-first; the successor is the new build, started from ITS
+# server image, never from $appDir or $oldDir); one that cannot (it predates live upgrade, or its terminals are not
+# in the PTY host) is stopped gracefully by the same command, its cut-off work recorded in the shutdown ledger.
+# Whichever of them still runs after that is killed, as before.
 function Complete-LiveUpgrade {
     $kept = @($script:keptDaemons)
     if (-not $kept) { return }
@@ -468,11 +473,16 @@ function Complete-LiveUpgrade {
         Write-Host "Handing the running sessions to the new version: $(Format-ProcessList $kept)" -ForegroundColor Cyan
         & dotnet $newDll --stop-local --all-instances --live-first --only-pids ($pidList -join ',') 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
     }
-    $deadline = (Get-Date).AddSeconds(15)
-    while ((Get-Date) -lt $deadline -and @(Get-ProcessesUnderDir $oldDir | Where-Object { $pidList -contains $_.ProcessId })) { Start-Sleep -Milliseconds 500 }
-    foreach ($d in $kept) {
+    # The same process, by pid and start time: a pid alone may have been reused by the time it is looked at again.
+    $stillRunning = {
+        param($d)
         $live = Get-CimInstance Win32_Process -Filter "ProcessId=$($d.ProcessId)" -ErrorAction SilentlyContinue
-        if ($live -and $live.CreationDate -eq $d.CreationDate -and (Test-UnderDir $live $oldDir)) {
+        if ($live -and $live.CreationDate -eq $d.CreationDate -and (Get-AppDirRole $live) -eq 'daemon') { $live }
+    }
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline -and @($kept | Where-Object { & $stillRunning $_ })) { Start-Sleep -Milliseconds 500 }
+    foreach ($d in $kept) {
+        if (& $stillRunning $d) {
             Write-Host "  killing $($d.Name) (pid $($d.ProcessId)): it neither handed over nor stopped" -ForegroundColor Gray
             Stop-Process -Id $d.ProcessId -Force -ErrorAction SilentlyContinue
         }

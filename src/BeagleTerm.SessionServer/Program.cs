@@ -548,7 +548,7 @@ static int RunStopLocal(string[] args)
         grace = TimeSpan.FromSeconds(graceSeconds);
 
     // --live-first: each daemon is first asked to hand its terminals to THIS build (a live upgrade,
-    // docs/design/live-upgrade.md) instead of stopping. One that does (Linux) keeps every terminal
+    // docs/design/live-upgrade.md) instead of stopping. One that does (Linux; Windows through the PTY host) keeps every terminal
     // running and is not stopped; one that refuses (an older build, a platform without a handover yet)
     // is stopped as before — gracefully, its cut-off work recorded in the shutdown ledger.
     var upgraded = new List<string>();
