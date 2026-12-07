@@ -84,7 +84,7 @@
 <style>
   .xray {
     margin: 2px 0 var(--spacing-xs);
-    font-size: var(--font-size-sm, 0.85em);
+    font-size: 0.85em;
   }
   .xray-strip {
     display: flex;

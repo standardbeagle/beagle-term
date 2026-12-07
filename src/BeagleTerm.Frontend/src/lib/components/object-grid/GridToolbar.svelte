@@ -76,7 +76,7 @@
     align-items: center;
     gap: var(--spacing-sm);
     padding: 2px var(--spacing-sm);
-    font-size: var(--font-size-sm, 0.85em);
+    font-size: 0.85em;
     color: var(--fg-secondary);
   }
   .grid-filter {

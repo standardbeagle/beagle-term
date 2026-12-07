@@ -36,7 +36,7 @@
     background: var(--bg-secondary);
   }
   .edit-confirm-title {
-    font-size: var(--font-size-sm, 0.85em);
+    font-size: 0.85em;
     color: var(--fg-secondary);
     margin-bottom: 4px;
   }

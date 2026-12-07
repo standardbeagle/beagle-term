@@ -147,7 +147,7 @@ public sealed class XrayRecorder
             else stage.Seen = null; // too many to follow: "dropped" is unknown from here on
         }
 
-        var typeName = item is null ? "$null" : item.TypeNames.Count > 0 ? item.TypeNames[0] : item.BaseObject.GetType().FullName ?? "Object";
+        var typeName = item is null ? "$null" : TypeNameOf(item);
         if (stage.Types.TryGetValue(typeName, out var n)) stage.Types[typeName] = n + 1;
         else if (stage.Types.Count < MaxTypes) stage.Types[typeName] = 1;
 
@@ -288,5 +288,16 @@ public sealed class XrayRecorder
             Seen = null;
             for (var i = 0; i < Samples.Count; i++) Samples[i] = (Samples[i].Row, null);
         }
+    }
+
+    /// <summary>
+    /// The object's first type name, unless that names PSCustomObject for something that is not one: a PSObject
+    /// made around a value outside a pipeline can carry the placeholder name, and the base object knows better.
+    /// </summary>
+    internal static string TypeNameOf(PSObject item)
+    {
+        var first = item.TypeNames.Count > 0 ? item.TypeNames[0] : null;
+        if (first is not null && (item.BaseObject is PSCustomObject || first != typeof(PSCustomObject).FullName)) return first;
+        return item.BaseObject.GetType().FullName ?? "Object";
     }
 }
