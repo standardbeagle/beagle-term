@@ -200,7 +200,7 @@ export interface RestoreDeps {
     createDesktopPtyTerminal(
       processId: string,
       tile: TileCommandSource,
-      opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
+      opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; continueOf?: string }
     ): string | null;
     /** Says why a restart was refused, in the pane the user is looking at. */
     addSystemError(command: string, message: string): void;
