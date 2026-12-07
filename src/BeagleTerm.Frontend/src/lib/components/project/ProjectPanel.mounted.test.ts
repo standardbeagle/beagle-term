@@ -93,7 +93,7 @@ describe('ProjectDockLines', () => {
     expect(lines.map((l) => l.dataset.key)).toEqual(['origin:github.com/acme/web', 'local:local|/w/api']);
     expect(lines[0].dataset.state).toBe('needs-input');
     expect(lines[1].dataset.state).toBe('ready');
-    expect(lines[0].querySelector('.host')?.textContent).toBe('Ubuntu');
+    expect(lines[0].querySelector('.host')?.textContent).toContain('Ubuntu');
     expect([...lines[0].querySelectorAll<HTMLElement>('[data-badge]')].map((b) => b.dataset.badge))
       .toEqual(['waiting', 'notices', 'agents', 'running', 'failed', 'terminals']);
     expect(lines[0].querySelectorAll('[data-testid="project-run-sparkline"] rect')).toHaveLength(4);

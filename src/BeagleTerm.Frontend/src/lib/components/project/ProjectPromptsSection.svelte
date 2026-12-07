@@ -6,6 +6,7 @@
    * agent's terminal forward. A prompt's text reaches only the user's window; elsewhere it reads "not shown".
    */
   import type { ProjectView } from '$lib/types/project-summary';
+  import { hostLabelOf } from '$lib/utils/host-name';
   import { agoText, durationText, promptHeadline, runText, TURN_OUTCOME_WORD } from '$lib/utils/project-summary';
 
   interface Props {
@@ -53,7 +54,7 @@
               {#if t.prompt && t.prompt.includes('\n')}<pre class="full">{t.prompt}</pre>{/if}
               <p class="muted">
                 {t.endedAtMs !== null ? `took ${durationText(t.endedAtMs - t.promptAtMs)}` : `running for ${durationText(now - t.promptAtMs)}`}
-                {#if t.hostKey !== 'local'} · {t.hostLabel}{/if}
+                {#if t.hostKey !== 'local'} · {hostLabelOf(t.hostKey, t.hostLabel)}{/if}
               </p>
               {#if t.filesTotal > 0}
                 <p class="label">Files written ({t.filesTotal})</p>

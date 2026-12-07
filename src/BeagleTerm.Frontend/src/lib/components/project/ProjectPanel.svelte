@@ -11,6 +11,7 @@
   import { onMount } from 'svelte';
   import { projectSummaryStore, PROJECT_DETAIL_POLL_MS } from '$lib/stores/project-summary.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
+  import { hostLabelOf } from '$lib/utils/host-name';
   import { agoText, countBadges, projectActivityState } from '$lib/utils/project-summary';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import StateRing from '../StateRing.svelte';
@@ -91,7 +92,7 @@
     if (listed && !asked) void loadDetail();
   });
 
-  const hosts = $derived(project ? project.parts.map((p) => p.hostLabel).join(', ') : '');
+  const hosts = $derived(project ? project.parts.map((p) => hostLabelOf(p.hostKey, p.hostLabel)).join(', ') : '');
 </script>
 
 <div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>

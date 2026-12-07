@@ -5,6 +5,7 @@
    * the commit with `git log -1` (detail only, cached).
    */
   import type { ProjectView } from '$lib/types/project-summary';
+  import { hostLabelOf } from '$lib/utils/host-name';
   import { agoText } from '$lib/utils/project-summary';
 
   interface Props {
@@ -25,7 +26,7 @@
           <span class="branch mono">{f.branch ?? '(detached)'}</span>
           {#if f.isLinkedWorktree}<span class="tag">worktree</span>{/if}
           <span class="muted">{f.agents} agent{f.agents === 1 ? '' : 's'}, {f.terminals} terminal{f.terminals === 1 ? '' : 's'}</span>
-          {#if f.hostKey !== 'local'}<span class="muted">{f.hostLabel}</span>{/if}
+          {#if f.hostKey !== 'local'}<span class="muted">{hostLabelOf(f.hostKey, f.hostLabel)}</span>{/if}
           <span class="root mono muted" title={f.root}>{f.root}</span>
           {#if f.lastCommit}
             <span class="commit">

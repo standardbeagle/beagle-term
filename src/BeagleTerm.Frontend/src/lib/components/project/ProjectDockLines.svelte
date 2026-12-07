@@ -8,6 +8,7 @@
    * Everything shown is the daemons' (project.summary, merged by host in the store); this only draws it.
    */
   import type { ProjectView } from '$lib/types/project-summary';
+  import { hostLabelOf } from '$lib/utils/host-name';
   import { countBadges, projectActivityState } from '$lib/utils/project-summary';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import StateRing from '../StateRing.svelte';
@@ -28,7 +29,7 @@
   const hidden = $derived(projects.length - shown.length);
 
   function hostsOf(p: ProjectView): string {
-    return p.parts.filter((x) => x.hostKey !== 'local').map((x) => x.hostLabel).join(', ');
+    return p.parts.filter((x) => x.hostKey !== 'local').map((x) => hostLabelOf(x.hostKey, x.hostLabel)).join(', ');
   }
 
   function lineLabel(p: ProjectView): string {

@@ -5,6 +5,7 @@
    * Counts by state head the list. All of it is the daemons'.
    */
   import type { ProjectView } from '$lib/types/project-summary';
+  import { hostLabelOf } from '$lib/utils/host-name';
   import { agoText, durationText, terminalActivityState } from '$lib/utils/project-summary';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import StateRing from '../StateRing.svelte';
@@ -43,7 +44,7 @@
             <span class="name">{t.name}</span>
             {#if t.agent}<span class="agent">{t.agent}</span>{/if}
             {#if t.branch}<span class="muted mono">{t.branch}</span>{/if}
-            {#if t.hostKey !== 'local'}<span class="muted">{t.hostLabel}</span>{/if}
+            {#if t.hostKey !== 'local'}<span class="muted">{hostLabelOf(t.hostKey, t.hostLabel)}</span>{/if}
           </span>
           <span class="state">
             {ACTIVITY_STATE_LABEL[ring]}{t.stateSinceMs !== null ? ` for ${durationText(now - t.stateSinceMs)}` : ''}
