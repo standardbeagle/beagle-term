@@ -110,6 +110,39 @@ Wire to the window: `connection:replaceFlow` (a host's phase and counts), `proce
 finish", Start now on the current server / Replace now); the host row says "draining: N held, M working" and the
 Inbox row names the phase.
 
+## What comes back by itself
+
+A replace (or stop) ends every terminal on the host. What was not already stopped comes back without the user typing
+anything (`Shutdown/ShutdownLedger.cs`, the daemon's decision; the window only carries it out):
+
+- **Recorded at the announcement.** The daemon that is going records every live terminal with its activity state AT THE
+  ANNOUNCEMENT - before the note makes an agent park - in `<data dir>/shutdown-ledger.json` (per instance; bounded, 512
+  records, 24h; temp + rename; deleted once the last record is taken). A terminal that appears while the plan is pending
+  is recorded when first seen. When the plan proceeds, a recorded terminal that is no longer live is dropped: it ended
+  during the wait, and a stopped thing never comes back. A cancelled plan drops its records and tells each agent that was
+  working to carry on. A stop with no plan (`server.shutdown {immediately}`) records at its final step.
+- **Decided by the next daemon.** Restore's `sm.reconcile` / `sm.listProcesses` (with `resumeFor`) answers
+  `continuable: { <old id>: { restart, continue, why, cut, action } }` beside `resumable`, for records stamped with another
+  daemon's instance id. `restart`: on (`BEAGLE_AUTO_RESTART`, default on) and re-runnable. `continue`: an agent that was
+  not idle at the announcement - working, waiting on the user, or unknown (a stray "continue" at an idle prompt costs
+  little; a stranded agent is what this exists to end).
+- **Re-run by default.** Builds, test runs, lints and checks start over. Not re-run: a spawn with `once`
+  (`beaglectl op start --once`), and command lines matching `RerunPolicy` (`git push`, `gh pr merge`, `gh release create`,
+  `tman push-win`, `tman install-win`, `npm`/`pnpm`/`cargo publish`, `dotnet nuget push`, `docker push`, plus
+  `BEAGLE_NO_RERUN`, `;`-separated). Agents always come back (they resume their conversation).
+- **Carried out by the window.** A `daemon-restarted` casualty whose record says `restart` is restarted through the
+  reporter's own restart / resume (the same path as the tombstone's button), with `continueOf: <old id>` on the spawn.
+  The daemon takes the record (once - a second spawn naming it finds nothing) and, for `continue`, arms auto-continue
+  (`AutoContinue.cs`): it types "BeagleTerm's session server was replaced by a newer build and is back. Continue what
+  you were doing." once the agent is idle at its prompt, never over the user's draft, and stands down on anyone's input
+  (`BEAGLE_AUTO_CONTINUE=off` switches the typing off). A restart that is refused keeps the tombstone, which then says an
+  automatic restart was tried.
+- **Logged.** `shutdownLedger:` lines say what was recorded, dropped and taken; `autoContinue:` lines say what was armed,
+  typed or skipped, and why.
+
+Not yet: commands run in a PowerShell runspace (`sm.exec`), `beaglectl op start` operations no desktop shows, and the
+agent chats (`/acp`, `/copilot`, `/claude`) are not restarted by themselves.
+
 ## CLI / MCP
 
 `beaglectl shutdown status|announce|cancel`; MCP `shutdown_status`, `shutdown_announce`, `shutdown_cancel`.

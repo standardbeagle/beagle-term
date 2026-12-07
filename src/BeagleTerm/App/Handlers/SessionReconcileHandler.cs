@@ -124,6 +124,10 @@ internal sealed class SessionReconcileHandler : IMessageHandler
                 if (response?.Result is { ValueKind: JsonValueKind.Object } reconcileResult
                     && reconcileResult.TryGetProperty("resumable", out var resumable) && resumable.ValueKind == JsonValueKind.Object)
                     fields["resumable"] = resumable.Clone();
+                // What the daemon decided comes back by itself (the shutdown ledger of the daemon that went), verbatim.
+                if (response?.Result is { ValueKind: JsonValueKind.Object } withContinuable
+                    && withContinuable.TryGetProperty("continuable", out var continuable) && continuable.ValueKind == JsonValueKind.Object)
+                    fields["continuable"] = continuable.Clone();
                 _sender.Send("process:interrupted", fields);
                 interrupted += restarted.Count;
             }

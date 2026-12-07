@@ -659,7 +659,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function createPtyExecutionForProcess(
     processId: string,
     command: string,
-    ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string }
+    ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string; continueOf?: string }
   ): string | null {
     const foregroundProcessId = processId;
     const ownerState = ctx.getProcessState(foregroundProcessId);
@@ -709,7 +709,8 @@ export function createExecutionActions(ctx: DesktopContext) {
         attachSessionId: ptyInfo.attachSessionId,
         sessionManagerId: ptyInfo.sessionManagerId,
         cwd: ptyInfo.cwd,
-        ...(ptyInfo.respawnOf ? { respawnOf: ptyInfo.respawnOf } : {})
+        ...(ptyInfo.respawnOf ? { respawnOf: ptyInfo.respawnOf } : {}),
+        ...(ptyInfo.continueOf ? { continueOf: ptyInfo.continueOf } : {})
       }]
     };
 
@@ -741,7 +742,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; continueOf?: string }
   ): string | null {
     const argv = tileArgv(tile);
     return createPtyExecutionForProcess(processId, tileLabel(argv), {
@@ -749,6 +750,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       args: argv.args,
       sessionManagerId: opts.sessionManagerId,
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      ...(opts.continueOf ? { continueOf: opts.continueOf } : {}),
       ...(opts.attachSessionId ? { attachSessionId: opts.attachSessionId } : {})
     });
   }

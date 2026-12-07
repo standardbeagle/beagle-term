@@ -32,7 +32,12 @@ internal sealed class DaemonShutdownHost(
             var known = processes.Panes.TryGet(id, out var p);
             var pane = known ? PaneRegistry.PaneId(p!.Number) : null;
             var cwd = LiveCwd(managed.Model.Pid) ?? managed.LaunchCwd ?? (known ? p!.Cwd : null);
-            rows.Add(new ShutdownTerminal(id, pane, processes.NameOf(id) ?? managed.Model.Name, state, Tilde(cwd)));
+            string? agent;
+            try { agent = managed.DetectedAgent; }
+            catch (Exception) { agent = null; }
+            var line = managed.Model.Args.Count > 0 ? managed.Model.Command + " " + string.Join(' ', managed.Model.Args) : managed.Model.Command;
+            rows.Add(new ShutdownTerminal(id, pane, processes.NameOf(id) ?? managed.Model.Name, state, Tilde(cwd),
+                agent, line, managed.RunOnce));
         }
         return rows;
     }
@@ -72,4 +77,9 @@ internal sealed class DaemonShutdownHost(
     }
 
     public Task FinalStopAsync(string reason, CancellationToken ct) => finalStop(reason);
+
+    public void ContinueParked(LedgerDecision decision)
+    {
+        if (processes.TryGetLiveProcess(decision.ProcessId, out var managed)) processes.ArmFromLedger(managed, decision);
+    }
 }

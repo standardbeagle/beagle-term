@@ -33,7 +33,7 @@ export interface InlinePtyRestartDeps {
   spawn(
     ownerProcessId: string,
     label: string,
-    info: { command?: string; args: string[]; sessionManagerId?: string; cwd?: string }
+    info: { command?: string; args: string[]; sessionManagerId?: string; cwd?: string; continueOf?: string }
   ): string | null;
   /**
    * Calls back once when a block's program ends, with its final screen; returns the cancel.
@@ -116,7 +116,9 @@ export function resumeInlinePty(
   deps: Pick<InlinePtyRestartDeps, 'spawn'>,
   ownerProcessId: string,
   cmd: ResumeCommand,
-  sessionManagerId?: string
+  sessionManagerId?: string,
+  /** The lost terminal's id on the daemon that went (its shutdown-ledger record), when this resumes one. */
+  continueOf?: string
 ): RestartResult {
   // The one resume path (resume-records.ts), into a fresh block under the same owner.
   const outcome = resumeFromRecord({ kind: 'argv', ...cmd }, {
@@ -125,7 +127,8 @@ export function resumeInlinePty(
       command: info.command,
       args: info.args,
       sessionManagerId,
-      ...(info.cwd ? { cwd: info.cwd } : {})
+      ...(info.cwd ? { cwd: info.cwd } : {}),
+      ...(continueOf ? { continueOf } : {})
     })
   });
   return outcome.ok ? outcome : { ok: false, message: RESTART_OWNER_GONE };
@@ -143,7 +146,8 @@ export function restartInlinePty(
     command: run.command,
     args: run.args,
     sessionManagerId,
-    ...(run.cwd ? { cwd: run.cwd } : {})
+    ...(run.cwd ? { cwd: run.cwd } : {}),
+    ...(rec.continueOf ? { continueOf: rec.continueOf } : {})
   });
 
   const withCwd = (where: StartCwd): RestartResult | Promise<RestartResult> => {

@@ -158,9 +158,10 @@ Usage:
                                 window (replaced in place on each publish); widget remove <name>, widget list
   beaglectl report                  Open the problem-report form in the running window
   beaglectl send <type> <json>      Send an arbitrary message
-  beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--end-with-parent] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
+  beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--end-with-parent] [--once] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
                                 it keeps running after this process exits ("--wait" mirrors its exit code;
-                                "--end-with-parent" ends it with its parent instead)
+                                "--end-with-parent" ends it with its parent instead; "--once": never re-run
+                                after a server replace cuts it off - deploys, pushes)
   beaglectl op start --template <name> [--name <title>] [--cwd <dir>] [--host <uri>] "<task>"   Start an agent template:
                                 the host's daemon fills in its command and role, the task is one argument
   beaglectl templates [--json] [--host <uri>]   The agent templates on this host: name, description, command

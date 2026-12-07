@@ -21,6 +21,7 @@ type startOptions struct {
 	timeoutSec    float64  // -1 when not given
 	reportTo      string   // parent terminal to tell when this one needs input or finishes; "self" = $BEAGLE_PROCESS_ID
 	endWithParent bool     // the daemon ends this one when its (proven) parent goes; parent = reportTo, else this terminal
+	once          bool     // not safe to run twice: a server replace that cuts it off does not start it again
 	secrets       []string // names the daemon resolves from this host's leases into the command's environment
 	tags          []string // labels for the tag: event selector
 	command       []string
@@ -83,6 +84,8 @@ func parseStartArgs(args []string) (startOptions, error) {
 			opts.wait = true
 		case a == "--end-with-parent":
 			opts.endWithParent = true
+		case a == "--once":
+			opts.once = true
 		case a == "--secret" && i+1 < len(args):
 			i++
 			opts.secrets = append(opts.secrets, args[i])
@@ -119,6 +122,7 @@ type spawnSpec struct {
 	title         string
 	env           map[string]string
 	endWithParent bool
+	once          bool
 	tags          []string
 	secrets       []string
 }
@@ -185,6 +189,11 @@ func startSpawn(client *Client, spec spawnSpec) (opID, processID string, err err
 	if spec.endWithParent {
 		params["endWithParent"] = true
 	}
+	// Re-running is the default after a server replace cuts a command off (a test run or a build gives the same
+	// answer again); --once says this one must not run twice. The daemon decides; an older one ignores it.
+	if spec.once {
+		params["once"] = true
+	}
 	spawned, err := client.Call("process.spawn", params)
 	if err != nil {
 		return "", "", err
@@ -223,7 +232,7 @@ func cmdOpStart(args []string, host string) {
 	defer client.Close()
 
 	opID, processID, err := startSpawn(client, spawnSpec{cwd: cwd, command: opts.command, template: opts.template,
-		task: opts.task, title: opts.title, env: reportEnv(opts.reportTo), endWithParent: opts.endWithParent,
+		task: opts.task, title: opts.title, env: reportEnv(opts.reportTo), endWithParent: opts.endWithParent, once: opts.once,
 		tags: opts.tags, secrets: opts.secrets})
 	if err != nil {
 		fatal(err.Error())

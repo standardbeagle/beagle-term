@@ -286,6 +286,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // "Start again" after an agent-slot wait ended: the daemon runs the request IT kept under this id
         // (docs/features/fleet-allocation.md); command, args and cwd above are the block's labels only.
         if (JsonPayload.String(payload, "respawnOf") is { Length: > 0 and <= 64 } respawnOf) rpcParams["respawnOf"] = respawnOf;
+        // A restart of a terminal a stop or replace cut off: the daemon takes its ledger record and decides whether to
+        // type the continuation once the agent is back at its prompt (ShutdownLedger). This hop only carries it.
+        if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf) rpcParams["continueOf"] = continueOf;
 
         var placement = PlacementOf(payload);
         var continued = new DrainContinuation();

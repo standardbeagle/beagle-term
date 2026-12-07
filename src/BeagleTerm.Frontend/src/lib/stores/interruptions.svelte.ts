@@ -141,6 +141,12 @@ export interface Interruption {
    * the user started — a replace's Continue — hands its records to (`resumeRecords`).
    */
   resumeTarget?: (sessionId: string) => ResumeTarget | undefined;
+  /**
+   * What the daemon decided about bringing this casualty back by itself (its shutdown ledger, `continuable`):
+   * true restart it, false never (not re-runnable, run once, switched off), undefined when the daemon recorded
+   * nothing (an older daemon, a crash). The reporter reads the daemon's answer; this store only acts on it.
+   */
+  autoRestart?: (sessionId: string) => boolean | undefined;
   at: Date;
 }
 
@@ -242,6 +248,8 @@ export interface ReportInput {
   resume?: (sessionId: string) => RestartResult | Promise<RestartResult>;
   /** Where its resume goes (see `Interruption.resumeTarget`). */
   resumeTarget?: (sessionId: string) => ResumeTarget | undefined;
+  /** The daemon's verdict on bringing it back by itself (see `Interruption.autoRestart`). */
+  autoRestart?: (sessionId: string) => boolean | undefined;
   /**
    * Try `retry` quietly before showing anything ({@link QUIET_RETRY_DELAYS_MS}). Honoured only
    * for `unverified` with a retry: every other reason is a verdict, not a blip.
@@ -351,18 +359,25 @@ function createInterruptionStore() {
    * Restarts each lost session of an expected replacement, after the reporter's own flow has drawn
    * its tombstones (the marker's Restart runs later than the report, and so does this).
    */
-  function autoRestart(entry: Interruption, host: string) {
+  function autoRestart(entry: Interruption, host: string, chosen: ReadonlySet<string>, expected: boolean) {
     const run = entry.restart;
     if (!run && !entry.resumeTarget) return;
     setTimeout(() => {
       void (async () => {
         const refused: string[] = [];
+        const refusedIds: string[] = [];
         const settle = (sessionId: string, result: RestartResult) => {
           // The new block says it continued after the server update (the replace flow's Continue).
-          if (result.ok) settleLost(sessionId, result.executionId);
-          else refused.push(result.message);
+          if (result.ok) {
+            console.info(`[interruptions] restarted ${sessionId} by itself after the server ${expected ? 'replace' : 'restart'}`);
+            settleLost(sessionId, result.executionId);
+          } else {
+            console.info(`[interruptions] ${sessionId} not restarted by itself: ${result.message}`);
+            refused.push(result.message);
+            refusedIds.push(sessionId);
+          }
         };
-        const lost = [...entry.sessionIds].filter((id) => lostSessions.get(id) === 'daemon-restarted');
+        const lost = [...entry.sessionIds].filter((id) => chosen.has(id) && lostSessions.get(id) === 'daemon-restarted');
 
         // Continue, the replace flow's last phase. A terminal with a resume record (its program's OSC 7577
         // report, or one the daemon synthesised — claude --resume <id>) is resumed from it through the one
@@ -382,6 +397,7 @@ function createInterruptionStore() {
           resumeRecords(items).forEach((result, i) => settle(byRecord[i], result));
         } catch (err) {
           refused.push(err instanceof Error ? err.message : String(err));
+          refusedIds.push(...byRecord);
         }
 
         // The rest restart the standard way. Never with a choice of directory: nothing unattended picks one.
@@ -393,7 +409,15 @@ function createInterruptionStore() {
             settle(sessionId, await run(sessionId));
           } catch (err) {
             refused.push(err instanceof Error ? err.message : String(err));
+            refusedIds.push(sessionId);
           }
+        }
+        if (refusedIds.length > 0) {
+          // The tombstone stays, with its Restart, and says an automatic one was tried and why it did not happen.
+          const tried = `an automatic restart was tried: ${refused[0]}`;
+          interruptions = interruptions.map((i) => (i.id === entry.id
+            ? { ...i, detail: i.detail ? `${i.detail}; ${tried}` : tried }
+            : i));
         }
         if (refused.length > 0) {
           // One toast for the whole replace, however many hosts it covered; each host is a
@@ -497,6 +521,7 @@ function createInterruptionStore() {
         resumeCommand: input.resumeCommand,
         resume: input.resume,
         resumeTarget: input.resumeTarget,
+        autoRestart: input.autoRestart,
         at: new Date()
       };
 
@@ -531,10 +556,18 @@ function createInterruptionStore() {
       input.onSurface?.();
 
       // A replace the user asked for: its casualties are expected, so they restart instead of
-      // waiting for a click, and nothing is toasted.
-      if (entry.reason === 'daemon-restarted' && expectingReplacement(hostOf(input))) {
-        autoRestart(entry, hostOf(input));
-        return;
+      // waiting for a click, and nothing is toasted — except what the daemon says must not run again.
+      // And whatever a stop or replace cut off that the daemon decided comes back by itself (its shutdown
+      // ledger: it was not already stopped), however the replace started — this window, another, an
+      // upgrade, `tman stop-daemon` — restarts the same way.
+      if (entry.reason === 'daemon-restarted') {
+        const expected = expectingReplacement(hostOf(input));
+        const chosen = new Set(entry.sessionIds.filter((id) => {
+          const verdict = entry.autoRestart?.(id);
+          return expected ? verdict !== false : verdict === true;
+        }));
+        if (chosen.size > 0) autoRestart(entry, hostOf(input), chosen, expected);
+        if (expected || chosen.size === entry.sessionIds.length) return;
       }
 
       // The host's restart was already announced once: this pane is one of its casualties, and

@@ -194,6 +194,9 @@ internal sealed class SmQueryRelay : IMessageHandler
             fields["keptTranscripts"] = keptEl.Clone();
         if (result.TryGetProperty("resumable", out var resumableEl) && resumableEl.ValueKind == JsonValueKind.Object)
             fields["resumable"] = resumableEl.Clone();
+        // What a stop or replace cut off and the daemon decided comes back by itself (its shutdown ledger), verbatim.
+        if (result.TryGetProperty("continuable", out var continuableEl) && continuableEl.ValueKind == JsonValueKind.Object)
+            fields["continuable"] = continuableEl.Clone();
         if (records is { Count: > 0 })
         {
             var lastSeen = sessionManagerId is not null && _registry.TryGet(sessionManagerId, out var config)

@@ -513,6 +513,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // in this host's tman BEFORE it starts; a launcher-started command runs under `tman run`.
         // Auto-continue's evidence (the conversation's turn at the cut), read before the program can write.
         var autoContinue = AutoContinueBeforeSpawn(autoContinueAsk, command, args, cwd);
+        // A restart of a terminal a stop or replace cut off names it: the ledger's record is taken once the program runs.
+        var continueOf = ContinueOf(autoContinueAsk);
 
         var admission = await AdmitThroughFleetAsync(client, request, sessionManagerId, command, args, extraEnv, cancellationToken);
         if (admission.Refused) return;
@@ -532,6 +534,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             if (usePty) _panes.Bind(managed.Id, pane, window: pane,
                 title: Title(request) ?? templated?.TitleFor(pane) ?? (admission.Wrapped ? ActivityClassifier.ProgramName(command) : null), cwd: cwd);
             managed.LaunchCwd = cwd;
+            managed.RunOnce = request.GetParam("once") is { ValueKind: JsonValueKind.True };
 
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);
@@ -616,12 +619,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 _processOwners.TryRemove(managed.Id, out _);
                 ServerLog.Log($"process.spawn: reply to {client.Id} failed; {managed.Id} left unattached");
                 managed.AttachAndStartReading(null);
-                ArmAutoContinue(managed, autoContinue);
+                ArmAutoContinue(managed, autoContinue, continueOf);
                 return;
             }
 
             managed.AttachAndStartReading(client);
-            ArmAutoContinue(managed, autoContinue);
+            ArmAutoContinue(managed, autoContinue, continueOf);
 
             // The spawn can outlast the disconnect drain, so this client's cleanup may already
             // have walked the owners and detached its processes — and this one was claimed for a

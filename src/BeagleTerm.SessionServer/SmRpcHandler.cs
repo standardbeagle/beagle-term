@@ -61,6 +61,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
     private readonly TranscriptStore? _transcripts;
 
+    /// <summary>What the daemon before this one cut off (<see cref="Shutdown.ShutdownLedger"/>); null answers no <c>continuable</c>.</summary>
+    internal Shutdown.ShutdownLedger? Ledger { get; set; }
+
     /// <summary>
     /// How long a detached user-owned shell is kept, and which ones a limit disposed. The sweep
     /// (in <see cref="SessionServer"/>) applies it; <c>sm.connect</c> reports what it recorded.
@@ -500,7 +503,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 lost = Array.Empty<object>(),
                 // OSC 7577: of the casualties the client asks about, the ones whose program left a
                 // resume command on this host. Absent when not asked (resumeFor).
-                resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken)
+                resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
+                // Of those, the ones a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
+                continuable = Ledger?.Wire(request.GetParam("resumeFor")),
             }, cancellationToken);
             return;
         }
@@ -1556,6 +1561,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 processes, daemonInstanceId = SessionServer.InstanceId, keptTranscripts = KeptPipesTranscripts(request),
                 // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
+                // Recorded terminals a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
+                continuable = Ledger?.Wire(request.GetParam("resumeFor")),
             },
             cancellationToken);
     }

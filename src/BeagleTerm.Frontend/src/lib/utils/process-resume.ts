@@ -323,6 +323,8 @@ export interface RestartRecord {
    */
   argv?: readonly string[] | null;
   cwd?: string | null;
+  /** The lost terminal's id on the daemon that went: the restart's spawn names it so the daemon takes its ledger record. */
+  continueOf?: string;
 }
 
 /**
@@ -461,6 +463,31 @@ export function parseResumable(wire: unknown): Record<string, ResumeCommand> {
   for (const [id, rec] of Object.entries(parseResumeRecords(wire))) {
     if (rec.kind !== 'argv') continue;
     out[id] = { argv: rec.argv, ...(rec.cwd ? { cwd: rec.cwd } : {}), ...(rec.synthesized ? { synthesized: true } : {}) };
+  }
+  return out;
+}
+
+/**
+ * What the daemon decided comes back by itself after a stop or replace cut a terminal off (its shutdown ledger):
+ * `restart` it without a click, and — the daemon's part, after the restart names it with `continueOf` — `continue`
+ * an agent that was not idle when the shutdown was announced.
+ */
+export interface Continuable {
+  restart: boolean;
+  continue: boolean;
+  /** The reason in a word (`agent-was-working`, `not-rerunnable`, `auto-restart-off`, …). */
+  why: string;
+}
+
+/** The daemon's `continuable` answer (`sm:processes`, `process:interrupted`): `{ id: decision }`, malformed entries dropped. */
+export function parseContinuable(wire: unknown): Record<string, Continuable> {
+  const out: Record<string, Continuable> = {};
+  if (!wire || typeof wire !== 'object' || Array.isArray(wire)) return out;
+  for (const [id, value] of Object.entries(wire as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object') continue;
+    const v = value as { restart?: unknown; continue?: unknown; why?: unknown };
+    if (typeof v.restart !== 'boolean') continue;
+    out[id] = { restart: v.restart, continue: v.continue === true, why: typeof v.why === 'string' ? v.why : '' };
   }
   return out;
 }

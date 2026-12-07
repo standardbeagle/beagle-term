@@ -669,3 +669,49 @@ describe('a replace the user asked for', () => {
     expect(interruptions.isReplacing('me@buildhost2:22')).toBe(true);
   });
 });
+
+describe('what the daemon says comes back by itself (its shutdown ledger)', () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  it('restarts a casualty the daemon marked restart, with no replace expected in this window', async () => {
+    interruptions.setLostSessionSettler((id) => interruptions.dismissSession(id));
+    const restart = vi.fn(() => ({ ok: true as const }));
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2', 'p-3'], reason: 'daemon-restarted', connectionKey: 'me@buildhost4:22',
+      restart,
+      // p-1 was running when the server went; p-2 must not run twice; p-3 the daemon recorded nothing for.
+      autoRestart: (id: string) => (id === 'p-1' ? true : id === 'p-2' ? false : undefined)
+    });
+    await settle();
+
+    expect(restart.mock.calls.map((c) => (c as unknown[])[0])).toEqual(['p-1']);
+    expect(interruptions.reasonFor('p-1')).toBeUndefined();
+    expect(interruptions.reasonFor('p-2')).toBe('daemon-restarted');
+    expect(interruptions.reasonFor('p-3')).toBe('daemon-restarted');
+  });
+
+  it('never restarts what the daemon says must not run again, even for a replace this window asked for', async () => {
+    interruptions.setLostSessionSettler((id) => interruptions.dismissSession(id));
+    interruptions.expectReplacement(['me@buildhost5:22']);
+    const restart = vi.fn(() => ({ ok: true as const }));
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2'], reason: 'daemon-restarted', connectionKey: 'me@buildhost5:22',
+      restart, autoRestart: (id: string) => (id === 'p-2' ? false : undefined)
+    });
+    await settle();
+    expect(restart.mock.calls.map((c) => (c as unknown[])[0])).toEqual(['p-1']);
+    expect(interruptions.reasonFor('p-2')).toBe('daemon-restarted');
+  });
+
+  it('keeps the tombstone when the automatic restart is refused, and says one was tried', async () => {
+    interruptions.setLostSessionSettler((id) => interruptions.dismissSession(id));
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted', connectionKey: 'me@buildhost6:22',
+      restart: () => ({ ok: false, message: 'no directory recorded' }),
+      autoRestart: () => true
+    });
+    await settle();
+    expect(interruptions.reasonFor('p-1')).toBe('daemon-restarted');
+    expect(interruptions.entryFor('p-1')?.detail).toContain('an automatic restart was tried: no directory recorded');
+  });
+});

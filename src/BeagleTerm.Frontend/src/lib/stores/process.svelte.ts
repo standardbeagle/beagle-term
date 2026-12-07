@@ -313,7 +313,9 @@ function createProcessStore() {
      * Where the block lives (desktop, owning process, block). Carried so a spawn HELD for a server update can be
      * brought back in place by the backend if this page is gone when it continues (a reload).
      */
-    placement?: SpawnPlacement
+    placement?: SpawnPlacement,
+    /** A restart of a terminal a stop or replace cut off: its id on the daemon that went (its shutdown-ledger record). */
+    continueOf?: string
   ): string {
     const correlationId = crypto.randomUUID();
     while (pendingSpawns.size >= MAX_PENDING_SPAWNS) {
@@ -336,7 +338,8 @@ function createProcessStore() {
       pendingSpawns.delete(correlationId);
     }));
     send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd,
-      ...(respawnOf ? { respawnOf } : {}), ...(placement ? { placement } : {}), ...cellPixelFields() });
+      ...(respawnOf ? { respawnOf } : {}), ...(placement ? { placement } : {}), ...(continueOf ? { continueOf } : {}),
+      ...cellPixelFields() });
     return correlationId;
   }
 
