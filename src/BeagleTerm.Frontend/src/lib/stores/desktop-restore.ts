@@ -296,7 +296,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       const command = info.command ?? '';
       if (!command) return false;
       const correlationId = processStore.spawnProcess(sessionManagerId, command, 120, 32, info.args, true, info.cwd,
-        undefined, { desktopId, ownerProcessId }, info.continueOf);
+        undefined, { desktopId, ownerProcessId, executionId: `detached-restart:${info.continueOf ?? command}` }, info.continueOf);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const unsub = on<{ correlationId?: string; processId?: string; daemonInstanceId?: string; command?: string; args?: string[]; cwd?: string }>(
         'process:spawned', (payload) => {

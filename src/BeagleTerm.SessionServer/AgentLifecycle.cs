@@ -25,7 +25,7 @@ internal sealed record LifecycleReport(string State, string Source, string? Evid
 /// The screen still speaks where a hook cannot: a specific question on screen (a trust or permission prompt) is
 /// needs-input whatever was reported; a needs-input report is answered by input (or by the busy marker of the tool it
 /// asked about); input after an idle report, with the busy marker up, is a turn the agent's
-/// own hook may not report (Codex has only a turn-complete hook); and a report that a turn is working or waiting
+/// own hook may not report (Codex has only a turn-complete hook); and a report that a turn is working
 /// gives way to a settled idle prompt with its busy marker gone after <see cref="StaleAfter"/> — an interrupt (Esc)
 /// ends a turn with no Stop. An idle report is never overridden by the busy marker alone: a resumed agent draws
 /// it while it loads, and no turn starts without input.
@@ -33,7 +33,7 @@ internal sealed record LifecycleReport(string State, string Source, string? Evid
 /// </summary>
 internal static class AgentLifecycle
 {
-    /// <summary>How long a working / needs-input report holds against a settled idle prompt before the screen is believed.</summary>
+    /// <summary>How long a working report holds against a settled idle prompt before the screen is believed.</summary>
     internal static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(10);
 
     /// <summary>How long after a needs-input report the busy marker means it was answered (the tool runs).</summary>
@@ -68,8 +68,7 @@ internal static class AgentLifecycle
                 // Answered: someone typed into it (the question's own answer), or the tool it asked about now runs.
                 if (inputSince || (screen.Busy && age >= AnsweredAfter))
                     return (screen with { Source = HeuristicPrefix + "answered" }, HeuristicPrefix + "answered");
-                if (settledIdlePrompt && age >= StaleAfter)
-                    return (screen with { Source = HeuristicPrefix + "prompt-back" }, HeuristicPrefix + "prompt-back");
+                // Never aged out: a question the user has not answered is exactly what must not quietly turn idle.
                 return (new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, report.Evidence,
                     Source: report.Source, ReportedAt: report.At), report.Source);
 

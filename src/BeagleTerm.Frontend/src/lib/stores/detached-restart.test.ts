@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createDetachedRestart, type DetachedDesktopWire, type DetachedRestartDeps, type DetachedSpawned } from './detached-restart';
+import { createDetachedRestart, type DetachedDesktopWire, type DetachedRestartDeps, type DetachedSpawn, type DetachedSpawned } from './detached-restart';
 
 /**
  * A replace cut off terminals on a desktop nobody had open as a tab (detached). Nothing restored that desktop, so
@@ -29,7 +29,7 @@ function harness(reply: Awaited<ReturnType<DetachedRestartDeps['list']>>) {
       return id ? { ok: true as const, executionId: id } : { ok: false as const, message: 'no' };
     }),
     resume: vi.fn(() => ({ ok: false as const, message: 'unused' })),
-    spawn: vi.fn(() => (info, onSpawned) => { spawned.push({ info, done: onSpawned }); return true; }),
+    spawn: vi.fn((): DetachedSpawn => (info, onSpawned) => { spawned.push({ info, done: onSpawned }); return true; }),
     moveRecord: vi.fn(),
     keyOf: () => 'local',
     log: () => {}
