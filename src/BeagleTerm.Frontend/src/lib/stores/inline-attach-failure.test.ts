@@ -8,7 +8,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  */
 
 const { handlers } = vi.hoisted(() => ({ handlers: new Map<string, (p: unknown) => void>() }));
-vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { showToast: vi.fn() } }));
+vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { record: () => ({}), showToast: vi.fn() } }));
 vi.mock('$lib/stores/messages', () => ({
   on: vi.fn((type: string, fn: (p: unknown) => void) => { handlers.set(type, fn); return () => handlers.delete(type); })
 }));
