@@ -144,6 +144,27 @@ export function createDesktopPanes(deps: DesktopPanesDeps) {
     return true;
   }
 
+  /**
+   * Moves `processId` to split `targetId` (tmux join-pane, and a pane dropped on another by drag):
+   * a pane already in the layout leaves its place first — its space to its neighbours — so a move
+   * within the layout never adds a pane. A process not yet a pane is added as `addPane` would.
+   */
+  function movePane(desktopId: string, processId: string, targetId: string, opts: SplitOptions = {}): boolean {
+    const d = find(desktopId);
+    if (!d || processId === targetId || !d.processes.some((p) => p.id === processId)) return false;
+    if (!d.processes.some((p) => p.id === targetId)) return false;
+    const current = layoutOf(d);
+    if (!hasPane(current, processId)) return addPane(desktopId, processId, targetId, opts);
+    const without = removePane(current, processId);
+    if (!without || hasPane(without, targetId)) {
+      setLayout(desktopId, splitPane(without, targetId, processId, opts));
+      return true;
+    }
+    // The target is not one of the panes (shown alone): the layout loses the pane, then gains it.
+    deps.updateDesktop(desktopId, (x) => ({ ...x, paneLayout: without }));
+    return addPane(desktopId, processId, targetId, opts);
+  }
+
   /** A process left the desktop: its pane goes, and its space to its neighbours. */
   function forgetProcess(desktopId: string, processId: string) {
     const d = find(desktopId);
@@ -240,7 +261,7 @@ export function createDesktopPanes(deps: DesktopPanesDeps) {
   }
 
   return {
-    layoutOf, visibleLayout, visiblePanes, setLayout, addPane, forgetProcess, replaceProcess,
+    layoutOf, visibleLayout, visiblePanes, setLayout, addPane, movePane, forgetProcess, replaceProcess,
     selectLayout, swap, zoom, resize, setShare, dragBorder, pinSplitAt, unpinSplitAt, neighborOf, restore,
     splitWith, closeSplit, toggleSplit, splitPairFor, splitRatio, setSplitRatio
   };
