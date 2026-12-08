@@ -286,7 +286,7 @@
           <div class="detail">A page (not shown again here).</div>
         {:else if nativeApp && !nativeFailed}
           {#if Native}
-            <Native {surface} />
+            <Native {surface} {bare} />
           {:else}
             <div class="loading">Loading…</div>
           {/if}

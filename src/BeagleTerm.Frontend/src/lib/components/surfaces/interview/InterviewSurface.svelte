@@ -22,9 +22,14 @@
 
   interface Props {
     surface: Surface;
+    /**
+     * Inside a container whose header already says the interview's title (the popup, a post card in
+     * the notice column): the title is not said twice, only the round.
+     */
+    bare?: boolean;
   }
 
-  let { surface }: Props = $props();
+  let { surface, bare = false }: Props = $props();
 
   let busy = $state(false);
   let uploading = $state(false);
@@ -141,7 +146,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="iv" data-testid="interview" data-status={data.status} data-round={data.round} onkeydown={keydown}>
   <header>
-    <h3>{data.title || 'Questions'}</h3>
+    {#if !bare}<h3>{data.title || 'Questions'}</h3>{/if}
     {#if data.round}
       <span class="round">{data.status === 'summary' ? 'Summary' : data.status === 'done' ? 'Finished' : `Round ${data.round}`}</span>
     {/if}
