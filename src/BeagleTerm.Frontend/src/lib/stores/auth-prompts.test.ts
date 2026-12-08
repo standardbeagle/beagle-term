@@ -116,6 +116,17 @@ describe('iframe routing', () => {
     unsubs.forEach((u) => u());
   });
 
+});
+
+describe('an expired replace question', () => {
+  let unsubs: (() => void)[] = [];
+  beforeEach(() => {
+    unsubs.forEach((u) => u());
+    handlers.clear();
+    authPromptStore.reset();
+    unsubs = authPromptStore.subscribe();
+  });
+
   it('files an expired replace question once per host in the history, with no toast', () => {
     notificationStore.dismissAll();
     const toast = vi.spyOn(notificationStore, 'showToast');
