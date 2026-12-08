@@ -348,6 +348,9 @@ internal sealed class SmConnectHandler : IMessageHandler
             if (connectedSmId is not null)
             {
                 var daemonInstanceId = BridgeRefusals.DaemonInstanceId(result);
+                // Which daemons this one took over by live upgrade, before anything compares instance ids
+                // (RetireSuperseded below): a successor is not a restart.
+                _registry.Lineage.NoteFrom(result);
                 // The key the daemon indexes this manager under: the request's sessionKey, else
                 // (a shared, URI-keyed manager) the URI it was asked for.
                 _registry.Register(connectedSmId, transportConfig ?? new LocalTransportConfig(),

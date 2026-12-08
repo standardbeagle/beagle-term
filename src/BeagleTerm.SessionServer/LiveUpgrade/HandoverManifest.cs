@@ -25,6 +25,12 @@ internal sealed record HandoverManifest
 
     public int FormatVersion { get; init; } = Format;
     public string DonorInstanceId { get; init; } = "";
+    /// <summary>
+    /// The donor's own predecessors, newest first (<see cref="SessionServer.PredecessorInstanceIds"/>), so a
+    /// window that was away across two upgrades (A → B → C) still finds A in C's lineage. Absent from an
+    /// older donor: the lineage then starts at the donor.
+    /// </summary>
+    public List<string>? DonorLineage { get; init; }
     public int DonorPid { get; init; }
     public string? DonorBuild { get; init; }
     public List<HandedProcess> Processes { get; init; } = [];

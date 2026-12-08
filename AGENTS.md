@@ -719,6 +719,15 @@ records it is verifying with its list request (`verify`) and switches on the typ
 reply carries (`verdicts`; `restore-verdict.ts`). The frontend used to keep its own copy
 (`daemonRestartedSince`), which resolved "unknown" the opposite way — it forgot the record.
 
+**A new instance id is not always a new daemon's work.** A live upgrade's successor has its own
+`InstanceId` and runs every terminal its donor had; it names its lineage in `predecessorInstanceIds`
+(`health`, `sm.connect`, the reconcile lists). Never compare two instance ids directly: ask
+`SessionReconciler.ChangeSince` (`Same` / `Upgraded` / `Restarted` / `Unknown`, over `DaemonLineage`).
+Reading every new id as a restart tombstoned every pane after an upgrade, silenced their blocks
+(`sm:retired` refuses the reattach) and raised the restart toast while the programs ran on. The
+unlisted half of `ForRecords` deliberately still says `daemon-restarted` under a successor: what it
+does not list did not move (pipes, agents), and the ledger restarts it (docs/design/live-upgrade.md §7).
+
 Before this, restore resolved every casualty by DELETING the linkage row, so each daemon restart
 silently erased the desktop's contents and they eroded to nothing — the observable symptom being
 panels that return with the right labels and no live pipes. Casualties now land in the frontend

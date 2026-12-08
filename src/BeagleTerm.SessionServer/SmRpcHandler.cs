@@ -240,7 +240,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 reattached = true,
                 // What this computer calls itself (ComputerName): the GUI names the host by it.
                 hostName = ComputerName.Current,
-                daemonInstanceId = SessionServer.InstanceId
+                daemonInstanceId = SessionServer.InstanceId,
+                // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
+                predecessorInstanceIds = SessionServer.PredecessorInstanceIds
             }, cancellationToken);
             return;
         }
@@ -435,7 +437,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 retentionHours = expired.Limit.TotalHours,
             },
             hostName = ComputerName.Current,
-            daemonInstanceId = SessionServer.InstanceId
+            daemonInstanceId = SessionServer.InstanceId,
+            // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
+            predecessorInstanceIds = SessionServer.PredecessorInstanceIds
         }, cancellationToken);
     }
 
@@ -497,7 +501,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             await client.WriteResponseAsync(request.Id, new
             {
                 known = false,
-                daemonInstanceId = SessionServer.InstanceId,
+                daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds,
                 alive = Array.Empty<object>(),
                 exited = Array.Empty<object>(),
                 lost = Array.Empty<object>(),
@@ -515,7 +519,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         await client.WriteResponseAsync(request.Id, new
         {
             known = true,
-            daemonInstanceId = SessionServer.InstanceId,
+            daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds,
             alive = alive.Select(p => new
             {
                 id = p.Id,
@@ -907,7 +911,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             shell = envInfo.PsVersion,
             reattached = true,
             hostName = ComputerName.Current,
-            daemonInstanceId = SessionServer.InstanceId
+            daemonInstanceId = SessionServer.InstanceId,
+            // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
+            predecessorInstanceIds = SessionServer.PredecessorInstanceIds
         }, ct);
     }
 
@@ -1656,7 +1662,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         await client.WriteResponseAsync(request.Id,
             new
             {
-                processes, daemonInstanceId = SessionServer.InstanceId, keptTranscripts = KeptPipesTranscripts(request),
+                processes, daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
                 // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
                 // Recorded terminals a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).

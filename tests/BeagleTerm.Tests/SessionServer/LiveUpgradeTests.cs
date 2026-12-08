@@ -118,6 +118,75 @@ public sealed class LiveUpgradeTests
     }
 
     /// <summary>
+    /// What a reconnecting window sees after an upgrade must be what it sees after a reload: its <c>sm.connect</c>
+    /// under the same session key gets the SAME manager id (not a second manager beside the one being rebuilt,
+    /// whose new id made the window retire the old one and tombstone its terminals), <c>sm.reconcile</c> knows
+    /// that manager and lists the terminal alive, and the daemon names its donor in <c>predecessorInstanceIds</c>
+    /// on <c>health</c> and <c>sm.connect</c> — which is how the window tells this from a restart.
+    /// </summary>
+    [SkippableFact]
+    public async Task Upgrade_AReconnectingWindowFindsTheSameManager_AndTheDonorInTheLineage()
+    {
+        SkipUnlessLinux();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            const string sessionKey = "live-upgrade-window-tab";
+            var (processId, _, smId) = await StartTickingTerminalAsync(donor, sessionKey);
+
+            successor = Daemon.CreateSuccessorForTests(donor);
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(path => { adoption = AdoptAsync(successor, path); return 0; }, CancellationToken.None);
+            Assert.True(outcome.Upgraded, $"upgrade refused at {outcome.Stage}: {outcome.Reason}");
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            // The donor's id as the manifest carried it (in-process both daemons share the static InstanceId;
+            // across real processes it is the old daemon's).
+            var donorInstance = Daemon.InstanceId;
+            await donor.DisposeAsync();
+
+            // At once, as the GUI's reconnect does: no waiting for the rebuild from the test's side.
+            await using var client = await DaemonWireClient.ConnectAsync(successor);
+            var connect = Result(await client.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey }), "sm.connect on the successor");
+            Assert.Equal(smId, connect.GetProperty("sessionManagerId").GetString());
+            Assert.Contains(donorInstance, Lineage(connect));
+
+            var reconcile = Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = smId }), "sm.reconcile");
+            Assert.True(reconcile.GetProperty("known").GetBoolean(), $"the successor holds the handed manager: {reconcile}");
+            Assert.Contains(processId, reconcile.GetProperty("alive").GetRawText());
+            Assert.Contains(donorInstance, Lineage(reconcile));
+
+            var health = Result(await client.RequestAsync("health", new { }), "health");
+            Assert.Equal(donorInstance, health.GetProperty("predecessorInstanceId").GetString());
+            Assert.Contains(donorInstance, Lineage(health));
+
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+
+        static List<string> Lineage(JsonElement reply) =>
+            reply.GetProperty("predecessorInstanceIds").EnumerateArray().Select(e => e.GetString()!).ToList();
+    }
+
+    [Fact]
+    public void Lineage_IsTheDonorThenItsOwnLineage_DistinctAndBounded()
+    {
+        Assert.Equal(["b", "a"], Daemon.LineageOf("b", ["a"]));
+        Assert.Equal(["b", "a"], Daemon.LineageOf("b", ["b", "a", "a", ""]));
+        Assert.Equal(["a"], Daemon.LineageOf("a", null));
+        var long_ = Enumerable.Range(0, 40).Select(i => $"d{i}").ToList();
+        var lineage = Daemon.LineageOf("new", long_);
+        Assert.Equal(Daemon.MaxLineage, lineage.Count);
+        Assert.Equal("new", lineage[0]);
+        Assert.Equal("d0", lineage[1]);
+    }
+
+    /// <summary>
     /// A handover killed at any step leaves the donor exactly as it was: the same child, the same
     /// screen, output still flowing, and the socket served by the donor.
     /// </summary>
@@ -193,10 +262,13 @@ public sealed class LiveUpgradeTests
     });
 
     /// <summary>An interactive bash that echoes the marker, then prints a numbered tick every 100ms; detached.</summary>
-    internal static async Task<(string ProcessId, int Pid, string SessionManagerId)> StartTickingTerminalAsync(Daemon server)
+    internal static async Task<(string ProcessId, int Pid, string SessionManagerId)> StartTickingTerminalAsync(Daemon server,
+        string? sessionKey = null)
     {
         await using var client = await DaemonWireClient.ConnectAsync(server);
-        var sm = Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect");
+        var sm = Result(await client.RequestAsync("sm.connect", sessionKey is null
+            ? new { connectionKind = "local" }
+            : (object)new { connectionKind = "local", sessionKey }), "sm.connect");
         var smId = sm.GetProperty("sessionManagerId").GetString()!;
         var (command, args) = OperatingSystem.IsWindows()
             ? ("powershell.exe", new[] { "-NoLogo", "-NoProfile" })

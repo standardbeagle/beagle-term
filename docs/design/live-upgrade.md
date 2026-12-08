@@ -271,9 +271,31 @@ and reconnects at once instead of backing off.
 What the client then sees is identical to a reload: `sm.connect` with its session key reattaches
 the rebuilt manager (same id), `process.attach` / `session.attach` find the same ids and paint the
 current screen, and restore's verification finds every recorded terminal live in `sm.list-processes`
-— so `SessionReconciler` reports no casualties and no tombstone is drawn. `health` reports
-`predecessorInstanceId`, the donor's instance id, so a client that wants to can tell an upgrade
-from a restart. `InstanceId` itself is new: it names the daemon process whose in-memory state is
+— so `SessionReconciler` reports no casualties and no tombstone is drawn. `health`, `sm.connect`,
+`sm.reconcile`, `sm.listProcesses` and `session.list` report `predecessorInstanceIds` — the daemon's
+lineage, newest first (the donor, then the donor's own lineage, carried in the manifest's
+`donorLineage`), bounded at 16 — and `health` still names the donor alone in `predecessorInstanceId`.
+The GUI backend keeps them in `DaemonLineage` and every place that compared two instance ids asks
+`SessionReconciler.ChangeSince` instead, which answers `Same` / `Upgraded` / `Restarted` / `Unknown`:
+
+- the reconnect's `health` (`EventBridge`) sends `connection:daemonUpgraded` for a successor — a quiet
+  "Session server upgraded" note — and `connection:daemonRestarted` (the warning) only for a daemon
+  that is not one;
+- `SessionTransportRegistry.Supersession` no longer RETIRES a manager recorded under a predecessor (it
+  did, for every manager but the first to reconnect: `sm:retired` tombstoned their panes and refused
+  their reattach, so their blocks went silent while the programs ran on). It asks the successor
+  (`sm.reconcile`) instead: a manager it holds is kept and re-stamped with the successor's id, one it
+  does not hold (a runspace-only tab, which did not move) is retired;
+- `ForRecords` is unchanged on purpose: the successor lists every terminal it was handed (alive), and a
+  record it does NOT list was not handed (a pipes process, an agent) — cut off as by a restart, so it
+  stays `daemon-restarted` for the ledger to restart. Reading the lineage as "the same daemon" there
+  would answer `exited` and forget the record.
+
+The adopter holds every `sm.*` request until the managers it was handed are rebuilt
+(`WaitForHandoverRebuildAsync`; the rebuild starts when the donor exits, which is also when the GUI's
+link drops and reconnects): an `sm.connect` under a handed manager's key could otherwise build a
+second manager beside it, and an `sm.reconcile` for the handed id answer `known: false`.
+`InstanceId` itself is new: it names the daemon process whose in-memory state is
 current, and the runspaces really were rebuilt; the transcript seeding rule ("seed when the file is
 another daemon's") is exactly right for them.
 
@@ -304,6 +326,7 @@ adopter resolves to the same process.
 | GUI redeploy of WSL/SSH hosts upgrades live, stop-and-restart as fallback | phase 1 |
 | Integration test (handover keeps pid, screen, output and token), failure injection at three steps, swap-script shell tests | phase 1 |
 | `replaceWith` in `server.announceShutdown` | later |
+| The GUI tells an upgrade from a restart (`predecessorInstanceIds`, `DaemonLineage`): no tombstones, no restart toast, streams reattached | done |
 | `server.upgrading` handled by the GUI as a fast reconnect (today: the bridge's ordinary reconnect) | later |
 | macOS (kqueue exit watch, `SOCK_STREAM` framing) | later |
 | `--stop-local --live-first`; every graceful `server.shutdown` records the ledger | phase 1 |

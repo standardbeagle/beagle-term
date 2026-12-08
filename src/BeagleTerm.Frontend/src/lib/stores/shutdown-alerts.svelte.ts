@@ -268,6 +268,10 @@ function createShutdownAlertStore() {
         on<{ connectionKey?: string; daemonInstanceId?: string }>('connection:daemonRestarted', (p) => {
           if (p.connectionKey) daemonIs(hostOf(p.connectionKey), p.daemonInstanceId);
         }),
+        // A live upgrade replaced it: a plan the old daemon announced ended with it, as after a restart.
+        on<{ connectionKey?: string; daemonInstanceId?: string }>('connection:daemonUpgraded', (p) => {
+          if (p.connectionKey) daemonIs(hostOf(p.connectionKey), p.daemonInstanceId);
+        }),
         // A manager died with its replaced daemon: a plan that daemon held died with it.
         on<{ sessionManagerId?: string; connectionKey?: string | null; previousDaemonInstanceId?: string }>('sm:retired', (p) => {
           if (!p.sessionManagerId) return;

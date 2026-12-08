@@ -19,7 +19,57 @@ public sealed partial class SessionServer
     internal const string UpgradeMethod = "server.upgrade";
 
     /// <summary>The donor's instance id when this daemon was adopted from one, else null (<c>health</c>).</summary>
-    internal static string? PredecessorInstanceId { get; private set; }
+    internal static string? PredecessorInstanceId => PredecessorInstanceIds.Count > 0 ? PredecessorInstanceIds[0] : null;
+
+    /// <summary>
+    /// This daemon's lineage: every daemon whose terminals it holds by live upgrade, newest first (the donor,
+    /// then the donor's donor, ...), bounded by <see cref="MaxLineage"/>. Empty for a daemon that was started,
+    /// not adopted. A client reads it (<c>health</c>, <c>sm.connect</c>, the reconcile lists) to tell an
+    /// upgrade from a restart: a record stamped with any of these ids was made under a daemon whose live
+    /// terminals THIS one now runs, so its manager ids and process ids still mean the same things here.
+    /// </summary>
+    internal static IReadOnlyList<string> PredecessorInstanceIds { get; private set; } = [];
+
+    /// <summary>How many predecessors a daemon remembers: a window away for longer than that many upgrades sees a restart.</summary>
+    internal const int MaxLineage = 16;
+
+    /// <summary>The adopter's lineage from the donor's id and the donor's own lineage: newest first, distinct, bounded.</summary>
+    internal static IReadOnlyList<string> LineageOf(string donorInstanceId, IEnumerable<string>? donorLineage)
+    {
+        var lineage = new List<string>(MaxLineage);
+        foreach (var id in new[] { donorInstanceId }.Concat(donorLineage ?? []))
+        {
+            if (string.IsNullOrEmpty(id) || lineage.Contains(id, StringComparer.Ordinal)) continue;
+            lineage.Add(id);
+            if (lineage.Count == MaxLineage) break;
+        }
+        return lineage;
+    }
+
+    /// <summary>
+    /// Finished once the managers of a handover are rebuilt (<see cref="RebuildManagersAsync"/>); already
+    /// finished for a daemon that adopted nothing. <c>sm.*</c> waits for it (<see cref="WaitForHandoverRebuildAsync"/>).
+    /// </summary>
+    private volatile Task _handoverRebuild = Task.CompletedTask;
+
+    /// <summary>How long an <c>sm.*</c> request waits for the rebuild: the donor-exit wait (30s) plus building the runspaces.</summary>
+    internal static readonly TimeSpan HandoverRebuildWait = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Holds an <c>sm.*</c> request until the managers a handover carried are rebuilt. The GUI's reconnect lands
+    /// on this daemon as soon as the donor exits, and the rebuild starts only then: an <c>sm.connect</c> under a
+    /// handed manager's key used to be able to build a SECOND manager beside it (a new id, so the window
+    /// retired the old one and tombstoned its terminals), and an <c>sm.reconcile</c> / <c>sm.listProcesses</c>
+    /// for the handed id answered "unknown manager" — which a client must read as a restart.
+    /// </summary>
+    private async Task WaitForHandoverRebuildAsync(string method)
+    {
+        var rebuild = _handoverRebuild;
+        if (rebuild.IsCompleted || !method.StartsWith("sm.", StringComparison.Ordinal)) return;
+        try { await rebuild.WaitAsync(HandoverRebuildWait).ConfigureAwait(false); }
+        catch (TimeoutException) { ServerLog.Log($"live-upgrade: {method} stopped waiting for the session-manager rebuild"); }
+        catch (Exception) { /* the rebuild logs its own failures */ }
+    }
 
     /// <summary>The arguments the daemon was started with (its mode), so an upgrade starts its successor the same way.</summary>
     internal static string[] LaunchArgs { get; set; } = [];
@@ -283,6 +333,7 @@ public sealed partial class SessionServer
             {
                 FormatVersion = format,
                 DonorInstanceId = InstanceId,
+                DonorLineage = [.. PredecessorInstanceIds],
                 DonorPid = Environment.ProcessId,
                 DonorBuild = typeof(SessionServer).Assembly.GetName().Version?.ToString(),
             };
@@ -495,7 +546,7 @@ public sealed partial class SessionServer
     internal void AdoptHandover(AdoptionPackage package)
     {
         var manifest = package.Manifest;
-        PredecessorInstanceId = manifest.DonorInstanceId;
+        PredecessorInstanceIds = LineageOf(manifest.DonorInstanceId, manifest.DonorLineage);
         var byManager = new Dictionary<string, List<ManagedProcess>>(StringComparer.Ordinal);
         for (var index = 0; index < manifest.Processes.Count; index++)
         {
@@ -540,7 +591,7 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
         }
         package.MarkAdopted();
-        _ = RebuildManagersAsync(manifest, byManager);
+        _handoverRebuild = manifest.Managers.Count == 0 ? Task.CompletedTask : RebuildManagersAsync(manifest, byManager);
     }
 
     /// <summary>

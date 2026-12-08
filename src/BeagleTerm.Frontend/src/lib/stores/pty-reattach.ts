@@ -16,7 +16,16 @@
  *   ordinary restore never repaints a terminal whose first attach is still in flight.
  */
 
-type Listener = () => void;
+/**
+ * `soft`: asked before restore has a verdict (a live upgrade: the successor already holds the terminals that moved,
+ * so their streams are reattached at once rather than after the manager rebuild a reconnect waits on). A soft
+ * attach that is refused is ignored by the terminal — restore's verdict decides what a refusal means.
+ */
+export interface ReattachOptions {
+  soft: boolean;
+}
+
+type Listener = (options: ReattachOptions) => void;
 
 const expected = new Set<string>();
 const listeners = new Map<string, Set<Listener>>();
@@ -31,11 +40,11 @@ export const ptyReattach = {
    * Restore re-verified this process on the new link. Its terminal re-attaches if a reconnect cut
    * its stream. Returns whether a reattach was asked for.
    */
-  request(daemonProcessId: string): boolean {
+  request(daemonProcessId: string, options: ReattachOptions = { soft: false }): boolean {
     if (!expected.delete(daemonProcessId)) return false;
     const set = listeners.get(daemonProcessId);
     if (!set || set.size === 0) return false;
-    for (const fn of [...set]) fn();
+    for (const fn of [...set]) fn(options);
     return true;
   },
 

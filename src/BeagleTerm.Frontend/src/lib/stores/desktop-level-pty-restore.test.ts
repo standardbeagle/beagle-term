@@ -783,6 +783,29 @@ describe('recording a desktop-level PTY', () => {
     stop();
   });
 
+  it('a live upgrade re-attaches the mounted terminal at once, softly — before its session reconnects', async () => {
+    desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile', 'tile');
+    mountSpawns(tileBlock().first.id);
+    emit('process:spawned', { correlationId: 'corr-spawn', processId: 'p-htop', sessionManagerId: 'sm-tile' });
+    const reattach = vi.fn();
+    const stop = ptyReattach.on('p-htop', reattach);
+
+    reconnectLink('local');
+    emit('connection:daemonUpgraded', { connectionKey: 'local', daemonInstanceId: 'daemon-B', previousDaemonInstanceId: 'daemon-A' });
+    await settle();
+
+    // The successor already holds the terminal; its session's connect waits on the manager rebuild.
+    expect(reattach).toHaveBeenCalledTimes(1);
+    expect(reattach).toHaveBeenCalledWith({ soft: true });
+    // Restore's own verify later finds it alive and does not attach it a second time.
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B',
+      processes: [{ id: 'p-htop', kind: 'pty', state: 'running' }]
+    });
+    expect(reattach).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
   it('a restore re-verify with no link lost does not re-attach a mounted terminal', () => {
     desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile', 'tile');
     mountSpawns(tileBlock().first.id);
