@@ -67,8 +67,18 @@ async function terminalTexts(page: Page): Promise<string[]> {
   });
 }
 
-async function terminalWith(page: Page, marker: string): Promise<string> {
-  return (await terminalTexts(page)).find((t) => t.includes(marker)) ?? '';
+/**
+ * Every terminal's text, joined. Not "the terminal holding a marker": a reattach repaints a terminal from the
+ * daemon's screen, and a line that scrolled off it (or a resync's reset) is no longer there to find it by.
+ */
+async function allText(page: Page): Promise<string> {
+  return (await terminalTexts(page)).join('\n----\n');
+}
+
+/** What the window showed, for a failure message. */
+async function shown(page: Page): Promise<string> {
+  const blocks = await page.locator('.xterm').count();
+  return `${blocks} terminal(s):\n${(await allText(page)).split('\n').filter((l) => l.trim()).slice(-60).join('\n')}`;
 }
 
 function maxTick(text: string, token: string): number {
@@ -84,7 +94,7 @@ test.describe('live daemon upgrade', () => {
   );
   test.setTimeout(300_000);
 
-  test('terminals keep running and updating, with no restart marker and no restart toast', async ({ browser }) => {
+  test('terminals keep running and updating, with no restart marker and no restart toast', async ({ browser }, testInfo) => {
     const token = randomUUID().slice(0, 8);
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -99,7 +109,7 @@ test.describe('live daemon upgrade', () => {
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${encode(ticker)}`);
       await textarea(page).press('Enter');
       await expect(processTabs(page), 'the tile did not become a desktop process').toHaveCount(2, { timeout: 30_000 });
-      await expect.poll(async () => maxTick(await terminalWith(page, `lu-tile-ready-${token}`), token),
+      await expect.poll(async () => maxTick(await allText(page), token),
         { timeout: 45_000, message: 'the tile never started ticking' }).toBeGreaterThanOrEqual(3);
 
       // ---- the PowerShell tab runs the upgrade in an inline block ---------------------------
@@ -115,27 +125,31 @@ test.describe('live daemon upgrade', () => {
         `foreach ($n in 1..8) { Start-Sleep -Milliseconds 250; Write-Output ('lu-after-${token}-' + $n) }`;
       await textarea(page).fill(`/x pwsh -NoLogo -NoProfile -EncodedCommand ${encode(upgrade)}`);
       await textarea(page).press('Enter');
-      await expect.poll(() => terminalWith(page, `lu-upgrade-start-${token}`), { timeout: 45_000 })
+      await expect.poll(() => allText(page), { timeout: 45_000 })
         .toContain(`lu-upgrade-start-${token}`);
 
       // The upgrade's result is printed AFTER the handover, so it is read from the PTY by the NEW daemon:
       // it reaches this block only if the block's stream was reattached on the successor.
-      await expect.poll(() => terminalWith(page, `lu-upgrade-start-${token}`), {
-        timeout: 120_000,
-        message: 'the block that ran the upgrade never showed its result line (its stream was not reattached)',
-      }).toMatch(/BEAGLE_UPGRADE(=OK|_FAILED=|_NONE=)/);
-      const block = await terminalWith(page, `lu-upgrade-start-${token}`);
-      expect(block, `the upgrade did not complete: ${block.slice(-600)}`).toContain('BEAGLE_UPGRADE=OK');
-      await expect.poll(() => terminalWith(page, `lu-upgrade-start-${token}`), { timeout: 30_000 })
+      try {
+        await expect.poll(() => allText(page), {
+          timeout: 120_000,
+          message: 'the block that ran the upgrade never showed its result line (its stream was not reattached)',
+        }).toMatch(/BEAGLE_UPGRADE(=OK|_FAILED=|_NONE=)/);
+      } catch (e) {
+        await page.screenshot({ path: testInfo.outputPath('window-after-upgrade.png') }).catch(() => {});
+        throw new Error(`${(e as Error).message}\n--- the window showed ${await shown(page)}`);
+      }
+      expect(await allText(page), `the upgrade did not complete: ${await shown(page)}`).toContain('BEAGLE_UPGRADE=OK');
+      await expect.poll(() => allText(page), { timeout: 30_000 })
         .toContain(`lu-upgrade-exit-${token}-0`);
-      await expect.poll(() => terminalWith(page, `lu-upgrade-start-${token}`), {
+      await expect.poll(() => allText(page), {
         timeout: 30_000,
         message: 'the shell block stopped printing after the upgrade',
       }).toContain(`lu-after-${token}-8`);
 
       // ---- the tile's stream is live on the successor ----------------------------------------
-      const before = maxTick(await terminalWith(page, `lu-tile-ready-${token}`), token);
-      await expect.poll(async () => maxTick(await terminalWith(page, `lu-tile-ready-${token}`), token), {
+      const before = maxTick(await allText(page), token);
+      await expect.poll(async () => maxTick(await allText(page), token), {
         timeout: 60_000,
         message: 'the tile stopped updating in the window after the upgrade',
       }).toBeGreaterThan(before + 8);
