@@ -544,6 +544,20 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       handOvers.set(desktopId, { key, at: deps.now(), state });
     },
 
+    /**
+     * The user asked to see a running terminal that is about to mount on `desktopId` as a block
+     * attached to process `key` (a docked terminal put back into the main panel): it takes the
+     * keyboard when it mounts, as a terminal the user just started does. An attached block takes
+     * none on its own (claimSpawn), and this one was asked for.
+     */
+    giveToAttach(desktopId: string | null, key: string): void {
+      if (!desktopId) return;
+      handOvers.set(desktopId, {
+        key, at: deps.now(),
+        state: { claim: { granted: true, typeahead: '', takeTypeahead: () => '' }, pending: '', hadFocus: true }
+      });
+    },
+
     /** The hand-over for a block mounting on `desktopId` for process `key`, once. */
     adoptSpawn(desktopId: string | null, key: string | null): SpawnHandOver | null {
       if (!desktopId) return null;

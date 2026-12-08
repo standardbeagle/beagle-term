@@ -765,6 +765,7 @@ function createDesktopStore() {
     dock: (desktopId, processId) => dockStore.dock(desktopId, processId),
     createPtyExecution: (ownerProcessId, command, opts) => exec.createPtyExecutionForProcess(ownerProcessId, command, opts),
     foreground: (desktopId, processId) => proc.foregroundProcess(desktopId, processId),
+    resume: (daemonProcessId, sessionManagerId) => { void processSuspension.resume(daemonProcessId, sessionManagerId); },
     move: (processId, toDesktopId) => moveProcessToDesktop(processId, toDesktopId),
     retireInlineRecord: (sessionId) => {
       restore.dropInlinePty(sessionId);

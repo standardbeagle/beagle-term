@@ -1536,7 +1536,8 @@ import type { Execution } from '$lib/types';
   function mergeTile(processId: string) {
     if (!desktopId) return;
     const outcome = desktopStore.mergeTerminal(desktopId, processId);
-    if (!outcome.ok) desktopStore.addSystemError('merge', outcome.reason);
+    if (outcome.ok) centerFocus.giveToAttach(desktopId, outcome.daemonProcessId);
+    else desktopStore.addSystemError('merge', outcome.reason);
   }
 
   function toggleFullscreen(executionId: string) {

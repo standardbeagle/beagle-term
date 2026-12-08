@@ -339,6 +339,14 @@ describe('rule b: a terminal the user started', () => {
     expect(store.adoptSpawn('d1', 'proc-1')).toBeNull();
   });
 
+  it('a terminal the user asked to see back in the main panel takes the keyboard when its block mounts, once', () => {
+    const store = createCenterFocus();
+    store.giveToAttach('d1', 'proc-1');
+    expect(store.adoptSpawn('d1', 'proc-2')).toBeNull();
+    expect(store.adoptSpawn('d1', 'proc-1')).toMatchObject({ pending: '', hadFocus: true, claim: { granted: true } });
+    expect(store.adoptSpawn('d1', 'proc-1')).toBeNull();
+  });
+
   it('is refused when the user moved on since the submit, or the desktop is not on screen', () => {
     const store = createCenterFocus();
     const d1 = desktop('d1');

@@ -24,6 +24,7 @@
    */
   import type { Desktop, DesktopProcess } from '$lib/types/desktop';
   import { ptyFillRequest } from '$lib/stores/pty-fill-request.svelte';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import {
     dockStore,
@@ -86,11 +87,12 @@
     // The keyboard follows the process to the front; Esc has nothing to go back to any more.
     dockStore.rememberReturn(null);
     if (proc.type === 'pty' && desktopStore.canMergeTerminal(desktop.id, proc.id)) {
-      // The card goes with the tile (the reconcile below drops ids no process has). Asking to see
-      // it still means the terminal: its block, now the shell's newest, fills as the tile did.
+      // The card goes with the tile (the reconcile below drops ids no process has). It comes back
+      // as an ordinary block in the transcript, not filling the view, and takes the keyboard: the
+      // user asked to see it.
       const merged = desktopStore.mergeTerminal(desktop.id, proc.id);
       if (merged.ok) {
-        ptyFillRequest.request(desktop.id, merged.processId);
+        centerFocus.giveToAttach(desktop.id, merged.daemonProcessId);
         return;
       }
     }

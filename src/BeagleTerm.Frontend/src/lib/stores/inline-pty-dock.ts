@@ -48,6 +48,8 @@ export interface InlinePtyDockDeps {
   ): string | null;
   /** Brings a process to the front (process-state foregroundProcess). */
   foreground(desktopId: string, processId: string): void;
+  /** `fg` for a Ctrl+Z-suspended terminal; a no-op for one that is not (process-suspension). */
+  resume?(daemonProcessId: string, sessionManagerId: string): void;
   /** Moves a process to another open desktop, still running (desktopStore.moveProcess). */
   move(processId: string, toDesktopId: string): boolean;
   /** Retires the inline record — the layout row AND the page's reconnect re-verify entry. */
@@ -55,6 +57,9 @@ export interface InlinePtyDockDeps {
 }
 
 export type DockOutcome = { ok: true; processId: string } | { ok: false; reason: string };
+
+/** The shell a tile went back into, and the daemon process its new block attaches to. */
+export type MergeOutcome = { ok: true; processId: string; daemonProcessId: string } | { ok: false; reason: string };
 
 /** A terminal promoted to (or already) a tile: the tile and the desktop it is on. */
 type Promoted = { ok: true; processId: string; desktopId: string; promoted: boolean } | { ok: false; reason: string };
@@ -124,7 +129,7 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
    * front. The block records its own inline attachment when it attaches, as every inline terminal
    * does, so a reload restores it where it now is.
    */
-  function mergeTile(desktopId: string, tileId: string): DockOutcome {
+  function mergeTile(desktopId: string, tileId: string): MergeOutcome {
     const shellId = mainPanelFor(desktopId, tileId);
     const tile = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((p) => p.id === tileId);
     const terminal = tile ? tileTerminal(tileId, tile.daemonProcessId) : null;
@@ -149,7 +154,10 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
     for (const e of ctx.getProcessState(tileId)?.executions ?? []) ctx.takeLiveInlinePtySession(e.id);
     ctx.removeProcess(desktopId, tileId);
     deps.foreground(desktopId, shellId);
-    return { ok: true, processId: shellId };
+    // Back on screen is `fg`, as bringing the tile to the front was: a program left stopped in the
+    // main panel would be a terminal that ignores every key.
+    deps.resume?.(daemonProcessId, tile.sessionManagerId);
+    return { ok: true, processId: shellId, daemonProcessId };
   }
 
   /**
