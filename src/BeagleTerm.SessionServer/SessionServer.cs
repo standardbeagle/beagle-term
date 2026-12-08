@@ -1878,6 +1878,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         // the window's backend holds it for the replacement. Checked after auth — an unauthenticated caller learns nothing.
         if (await RefuseIfDrainingAsync(client, request, cancellationToken)) return;
 
+        // Just adopted by live upgrade: the session managers the terminals belong to are still being rebuilt.
+        await WaitForHandoverRebuildAsync(request.Method);
+
         try
         {
             if (DispatchFaultHookForTest is { } faultHook) await faultHook(request);
@@ -2143,14 +2146,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (reason is not null)
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
+                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
                     sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }
         else
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
+                new { status, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
                     sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }

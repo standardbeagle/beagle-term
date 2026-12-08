@@ -47,7 +47,12 @@ internal static class SessionManagerRetirement
             budget.CancelAfter(ProbeBudget);
             var response = await bridge.SendRequestAsync("sm.reconcile",
                 new { sessionManagerId }, budget.Token).ConfigureAwait(false);
-            if (!ProvesAbsent(response)) return false;
+            if (!ProvesAbsent(response))
+            {
+                // Held: by the daemon that answers now, which after a live upgrade is not the one it was connected under.
+                if (HeldBy(response) is { } daemon) registry.Restamp(sessionManagerId, daemon);
+                return false;
+            }
             DiagnosticLog.Log($"[SessionManagerRetirement] retiring {Short(sessionManagerId)}: the daemon does not hold it");
             registry.Unregister(sessionManagerId);
             return true;
@@ -95,6 +100,16 @@ internal static class SessionManagerRetirement
            && response.Result is { ValueKind: JsonValueKind.Object } result
            && result.TryGetProperty("known", out var known)
            && known.ValueKind == JsonValueKind.False;
+
+    /// <summary>The daemon instance of a successful <c>sm.reconcile</c> reply that says <c>known: true</c>, else null.</summary>
+    internal static string? HeldBy(JsonRpcResponse response)
+    {
+        if (response.IsError || response.Result is not { ValueKind: JsonValueKind.Object } result
+            || !result.TryGetProperty("known", out var known) || known.ValueKind != JsonValueKind.True)
+            return null;
+        DaemonLineage.Shared.NoteFrom(result);
+        return result.TryGetProperty("daemonInstanceId", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
+    }
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];
 }

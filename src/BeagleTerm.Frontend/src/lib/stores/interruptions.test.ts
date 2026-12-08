@@ -581,6 +581,38 @@ describe('a host whose daemon restarted', () => {
   });
 });
 
+describe('a host whose daemon was upgraded live', () => {
+  it('says so once, quietly — never the "Session daemon restarted" warning', () => {
+    const toast = vi.mocked(notificationStore.showToast);
+    toast.mockClear();
+
+    emit('connection:daemonUpgraded', { connectionKey: 'me@upgradehost:22', daemonInstanceId: 'u-2' });
+    emit('connection:daemonUpgraded', { connectionKey: 'me@upgradehost:22', daemonInstanceId: 'u-2' });
+
+    expect(toast).toHaveBeenCalledTimes(1);
+    const [title, message, type, options] = toast.mock.calls[0] as unknown[];
+    expect(title).toBe('Session server upgraded');
+    expect(String(message)).toContain('upgradehost');
+    expect(type).toBe('info');
+    // Nothing for the user to decide: it asks for no attention.
+    expect((options as { demand?: string } | undefined)?.demand).toBeUndefined();
+    expect(toast.mock.calls.some((c) => c[0] === 'Session daemon restarted')).toBe(false);
+  });
+
+  it('marks no pane: an upgrade reports no casualty of its own', () => {
+    const before = interruptions.interruptions.length;
+    emit('connection:daemonUpgraded', { connectionKey: 'me@upgradehost:22', daemonInstanceId: 'u-3' });
+    expect(interruptions.interruptions.length).toBe(before);
+  });
+
+  it('a second upgrade of the same host is said again', () => {
+    const toast = vi.mocked(notificationStore.showToast);
+    toast.mockClear();
+    emit('connection:daemonUpgraded', { connectionKey: 'me@upgradehost2:22', daemonInstanceId: 'u-a' });
+    emit('connection:daemonUpgraded', { connectionKey: 'me@upgradehost2:22', daemonInstanceId: 'u-b' });
+    expect(toast).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('a replace the user asked for', () => {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 5));

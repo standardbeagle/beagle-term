@@ -29,6 +29,9 @@ internal sealed class SessionTransportRegistry
     /// <summary>Which daemon instance last answered per connection key (see <see cref="DaemonInstanceLedger"/>).</summary>
     public DaemonInstanceLedger Daemons { get; } = new();
 
+    /// <summary>Which daemons took over which by live upgrade (<see cref="DaemonLineage"/>).</summary>
+    public DaemonLineage Lineage { get; init; } = DaemonLineage.Shared;
+
     /// <summary>
     /// This backend's own client id on each host's daemon (the <c>clientId</c> a <c>health</c> reply
     /// names), per connection key. After the link to a host comes back, the id recorded here is this
@@ -258,12 +261,38 @@ internal sealed class SessionTransportRegistry
         {
             if (otherId == sessionManagerId || otherConfig.ConnectionKey != key) continue;
             if (!_identities.TryGetValue(otherId, out var other) || other.DaemonInstanceId is null) continue;
-            if (other.DaemonInstanceId != mine.DaemonInstanceId)
-                retired.Add(otherId);
-            else if (mine.SessionKey is not null && other.SessionKey == mine.SessionKey)
-                suspects.Add(otherId);
+            switch (SessionReconciler.ChangeSince(other.DaemonInstanceId, mine.DaemonInstanceId, Lineage))
+            {
+                case DaemonChange.Restarted:
+                    retired.Add(otherId);
+                    break;
+                case DaemonChange.Upgraded:
+                    // A live upgrade rebuilt every manager that owned a terminal under its old id, so this one is
+                    // most likely alive on the successor — but one that owned no terminal (a PowerShell tab's
+                    // runspace) did not move. Not proof either way: ask (sm.reconcile), and re-stamp it if it is held.
+                    suspects.Add(otherId);
+                    break;
+                case DaemonChange.Same when mine.SessionKey is not null && other.SessionKey == mine.SessionKey:
+                    suspects.Add(otherId);
+                    break;
+            }
         }
         return (retired, suspects);
+    }
+
+    /// <summary>
+    /// Records that <paramref name="daemonInstanceId"/> holds <paramref name="sessionManagerId"/> now — a manager a
+    /// live upgrade carried to a successor, confirmed by the successor's own <c>sm.reconcile</c>. Later comparisons
+    /// then read the current daemon, not the one it was first connected under.
+    /// </summary>
+    public void Restamp(string sessionManagerId, string? daemonInstanceId)
+    {
+        if (string.IsNullOrEmpty(daemonInstanceId)) return;
+        lock (_defaultGate)
+        {
+            if (_identities.TryGetValue(sessionManagerId, out var identity) && _configs.ContainsKey(sessionManagerId))
+                _identities[sessionManagerId] = identity with { DaemonInstanceId = daemonInstanceId };
+        }
     }
 
     private sealed record Identity(string? SessionKey, string? DaemonInstanceId);

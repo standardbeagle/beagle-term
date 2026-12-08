@@ -497,7 +497,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
 
         // See ProcessRpcHandler.HandleProcessList for why the instance id rides on the LIST.
         await client.WriteResponseAsync(request.Id,
-            new { sessions, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
+            new { sessions, daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds }, cancellationToken);
     }
 
     private async Task HandleSessionRename(ServerClient client, JsonRpcRequest request,

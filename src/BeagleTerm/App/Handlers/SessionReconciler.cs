@@ -72,6 +72,21 @@ internal static class SessionReconciler
     }
 
     /// <summary>
+    /// What became of the daemon <paramref name="recorded"/> named, now that <paramref name="current"/> answers:
+    /// the same process, its successor by live upgrade (<paramref name="lineage"/> says <paramref name="current"/>
+    /// holds <paramref name="recorded"/>'s terminals), a different daemon (a restart), or unknown when either side
+    /// is. An upgrade is not a restart: the managers it carried keep their ids, and every terminal it carried is
+    /// listed by the successor — only what did not move (runspaces, pipes, agents) is gone, and the successor's
+    /// own lists say which.
+    /// </summary>
+    public static DaemonChange ChangeSince(string? recorded, string? current, DaemonLineage? lineage)
+    {
+        if (string.IsNullOrEmpty(recorded) || string.IsNullOrEmpty(current)) return DaemonChange.Unknown;
+        if (string.Equals(recorded, current, StringComparison.Ordinal)) return DaemonChange.Same;
+        return lineage?.Descends(current, recorded) == true ? DaemonChange.Upgraded : DaemonChange.Restarted;
+    }
+
+    /// <summary>
     /// Verdicts for <paramref name="processIds"/> (<see cref="ReconcileIdSpace.Process"/>) from one
     /// <c>sm.reconcile</c> reply. <paramref name="failure"/> is set when the RPC itself threw.
     /// </summary>
@@ -84,6 +99,7 @@ internal static class SessionReconciler
             return All(processIds, new ReconcileVerdict.Unverified(
                 response.Error?.Message ?? "no result"));
 
+        DaemonLineage.Shared.NoteFrom(result);
         var daemonInstanceId = ReadString(result, "daemonInstanceId");
         bool? known = result.TryGetProperty("known", out var knownEl)
             ? knownEl.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null }
@@ -130,6 +146,7 @@ internal static class SessionReconciler
         else if (result.ValueKind == JsonValueKind.Object)
         {
             daemonInstanceId = ReadString(result, "daemonInstanceId");
+            DaemonLineage.Shared.NoteFrom(result);
             if (result.TryGetProperty("sessions", out var s) && s.ValueKind == JsonValueKind.Array) array = s;
         }
 
@@ -157,6 +174,14 @@ internal static class SessionReconciler
     /// another, and unverified when either side is unknown. Every reconcile and every restore
     /// verification goes through here — the frontend used to keep its own copy of the unlisted
     /// half (<c>daemonRestartedSince</c>) and resolved "unknown" the opposite way.
+    ///
+    /// <para>
+    /// A live upgrade's successor (<see cref="DaemonLineage"/>) LISTS every terminal it was handed, so those
+    /// are alive by the first rule. One it does not list under a successor stays a restart casualty, never an
+    /// exit: what a live upgrade does not move — a <c>/claude</c> pipes process, an agent, a runspace — is cut
+    /// off exactly as by a restart, and the daemon's ledger restarts it. Reading the lineage as "the same
+    /// daemon" here would answer <c>exited</c> for those and forget their records.
+    /// </para>
     /// </summary>
     public static IReadOnlyDictionary<string, ReconcileVerdict> ForRecords(
         IEnumerable<RecordedSession> records, IReadOnlyDictionary<string, ListedState> listed,
@@ -280,7 +305,11 @@ internal static class SessionReconciler
         => verdicts.ToDictionary(kv => kv.Key, kv => (object?)ToWire(kv.Value), StringComparer.Ordinal);
 
     private static string? ListDaemon(JsonElement result)
-        => result.ValueKind == JsonValueKind.Object ? ReadString(result, "daemonInstanceId") : null;
+    {
+        if (result.ValueKind != JsonValueKind.Object) return null;
+        DaemonLineage.Shared.NoteFrom(result);
+        return ReadString(result, "daemonInstanceId");
+    }
 
     private static int? ReadInt(JsonElement obj, string name)
         => obj.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var v)
@@ -354,4 +383,107 @@ internal sealed class DaemonInstanceLedger
 
     public string? For(string? connectionKey)
         => connectionKey is not null && _byConnectionKey.TryGetValue(connectionKey, out var id) ? id : null;
+}
+
+/// <summary>What became of a recorded daemon (<see cref="SessionReconciler.ChangeSince"/>).</summary>
+internal enum DaemonChange
+{
+    /// <summary>Either side is unknown: proves nothing.</summary>
+    Unknown,
+    /// <summary>The same daemon process answers.</summary>
+    Same,
+    /// <summary>A different daemon answers that holds the recorded one's terminals by live upgrade.</summary>
+    Upgraded,
+    /// <summary>A different daemon answers that is not its successor: everything the recorded one held is gone.</summary>
+    Restarted,
+}
+
+/// <summary>
+/// Which daemon instances took over which by live upgrade, as the daemons themselves report it
+/// (<c>predecessorInstanceIds</c> on <c>health</c>, <c>sm.connect</c> and the reconcile lists; newest first,
+/// bounded daemon-side). A new <c>InstanceId</c> used to be read, everywhere in the GUI, as "the daemon that
+/// owned these is gone": after an upgrade every pane was tombstoned "lost · daemon restarted" and a
+/// "Session daemon restarted" toast went up while every terminal was still running in the successor.
+///
+/// <para>
+/// One table for the process: instance ids are GUIDs, so the hosts never collide, and a successor is a fact
+/// about the daemon, not about whichever handler happened to read it. Bounded: the oldest daemons are
+/// forgotten first, and a forgotten predecessor reads as a restart — the safe side.
+/// </para>
+/// </summary>
+internal sealed class DaemonLineage
+{
+    /// <summary>The process's table, fed by every reply that carries a lineage.</summary>
+    public static DaemonLineage Shared { get; } = new();
+
+    internal const int MaxDaemons = 256;
+
+    private readonly object _gate = new();
+    private readonly Dictionary<string, string[]> _predecessors = new(StringComparer.Ordinal);
+    private readonly Queue<string> _order = new();
+
+    /// <summary>Records that <paramref name="instanceId"/> holds the terminals of <paramref name="predecessors"/> (newest first).</summary>
+    public void Note(string? instanceId, IEnumerable<string>? predecessors)
+    {
+        if (string.IsNullOrEmpty(instanceId) || predecessors is null) return;
+        var ids = predecessors.Where(p => !string.IsNullOrEmpty(p) && p != instanceId).Distinct(StringComparer.Ordinal).ToArray();
+        if (ids.Length == 0) return;
+        lock (_gate)
+        {
+            if (!_predecessors.ContainsKey(instanceId))
+            {
+                _order.Enqueue(instanceId);
+                while (_order.Count > MaxDaemons) _predecessors.Remove(_order.Dequeue());
+            }
+            _predecessors[instanceId] = ids;
+        }
+    }
+
+    /// <summary>
+    /// Notes the lineage a daemon's reply carries: <c>predecessorInstanceIds</c> (else an older successor's single
+    /// <c>predecessorInstanceId</c>) against its <c>instanceId</c> / <c>daemonInstanceId</c>.
+    /// </summary>
+    public void NoteFrom(JsonElement result)
+    {
+        if (result.ValueKind != JsonValueKind.Object) return;
+        var self = Str(result, "instanceId") ?? Str(result, "daemonInstanceId");
+        if (self is null) return;
+        var ids = new List<string>();
+        if (result.TryGetProperty("predecessorInstanceIds", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in arr.EnumerateArray())
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } id) ids.Add(id);
+        }
+        else if (Str(result, "predecessorInstanceId") is { } one) ids.Add(one);
+        Note(self, ids);
+    }
+
+    /// <summary>
+    /// True when <paramref name="current"/> took over <paramref name="earlier"/>'s terminals by live upgrade,
+    /// directly or through a chain (A → B → C), as far as this table knows. False for the same id.
+    /// </summary>
+    public bool Descends(string? current, string? earlier)
+    {
+        if (string.IsNullOrEmpty(current) || string.IsNullOrEmpty(earlier) || current == earlier) return false;
+        lock (_gate)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal) { current };
+            var frontier = new Queue<string>();
+            frontier.Enqueue(current);
+            while (frontier.Count > 0)
+            {
+                if (!_predecessors.TryGetValue(frontier.Dequeue(), out var ids)) continue;
+                foreach (var id in ids)
+                {
+                    if (id == earlier) return true;
+                    if (seen.Add(id)) frontier.Enqueue(id);
+                }
+            }
+            return false;
+        }
+    }
+
+    private static string? Str(JsonElement obj, string name)
+        => obj.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
+            && el.GetString() is { Length: > 0 } s ? s : null;
 }

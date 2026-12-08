@@ -392,12 +392,27 @@ internal sealed class EventBridge : IDisposable
             if (!result.TryGetProperty("instanceId", out var idEl)
                 || idEl.ValueKind != System.Text.Json.JsonValueKind.String) return;
             var instanceId = idEl.GetString();
+            _registry.Lineage.NoteFrom(result);
             _registry.Daemons.Note(connectionKey, instanceId);
             // Unknown on either side proves nothing (the reconcile rule): only two known, different
-            // daemons are a restart.
-            if (string.IsNullOrEmpty(before) || string.IsNullOrEmpty(instanceId)
-                || string.Equals(before, instanceId, StringComparison.Ordinal) || _disposed) return;
+            // daemons are a restart — and not even then when the new one took the old one's terminals
+            // over by live upgrade (DaemonLineage).
+            var change = SessionReconciler.ChangeSince(before, instanceId, _registry.Lineage);
+            if (change is DaemonChange.Unknown or DaemonChange.Same || _disposed) return;
             var previous = before;
+            if (change == DaemonChange.Upgraded)
+            {
+                // Every terminal it carried is still running; the reconnect's rebind reattaches each one. A quiet
+                // note, never the restart warning: nothing was lost that the panes' own verdicts do not report.
+                DiagnosticLog.Log($"[EventBridge] Daemon on {connectionKey} upgraded live ({previous} -> {instanceId})");
+                _sender.Send("connection:daemonUpgraded", new
+                {
+                    connectionKey,
+                    daemonInstanceId = instanceId,
+                    previousDaemonInstanceId = previous,
+                });
+                return;
+            }
             DiagnosticLog.Log($"[EventBridge] Daemon on {connectionKey} restarted ({previous} -> {instanceId})");
             _sender.Send("connection:daemonRestarted", new
             {

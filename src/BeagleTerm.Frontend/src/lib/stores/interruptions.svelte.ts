@@ -331,6 +331,8 @@ function createInterruptionStore() {
    */
   const hostRestarts = new Map<string, number>();
   const hostRestartDaemons = new Map<string, string>();
+  /** Hosts whose daemon was seen upgraded live, with the successor's id: the note is said once per upgrade. */
+  const hostUpgradeDaemons = new Map<string, string>();
   const HOST_RESTART_WINDOW_MS = 120_000;
   const hostOf = (i: { connectionKey?: string; sessionManagerId: string }) =>
     i.connectionKey ?? hostKeyOfSessionManager(i.sessionManagerId) ?? i.sessionManagerId;
@@ -691,6 +693,27 @@ function createInterruptionStore() {
     },
 
     /**
+     * The daemon on one host was replaced by LIVE UPGRADE (the backend saw the new daemon name the old
+     * one among its predecessors — EventBridge, `connection:daemonUpgraded`). Not a restart: every
+     * terminal it carried still runs, and the reconnect reattaches each pane to it. A quiet, passing
+     * note, never the "Session daemon restarted" warning — that one tells the user their work is gone,
+     * and here it is not. What did not move (an agent chat, a runspace's running command) is still
+     * reported by its own pane's verdict. Once per host and daemon.
+     */
+    noticeDaemonUpgraded(input: { connectionKey: string; daemonInstanceId?: string; what?: string }) {
+      if (!input.connectionKey) return;
+      const seen = hostUpgradeDaemons.get(input.connectionKey);
+      if (seen !== undefined && seen === (input.daemonInstanceId ?? '')) return;
+      hostUpgradeDaemons.set(input.connectionKey, input.daemonInstanceId ?? '');
+      const host = input.what ?? input.connectionKey;
+      notificationStore.showToast(
+        'Session server upgraded',
+        `The session server on ${host} was upgraded. Your terminals kept running.`,
+        'info'
+      );
+    },
+
+    /**
      * The user chose to replace these hosts' servers: what that ends is expected, so it is
      * restarted rather than reported (see {@link expectedReplacements}).
      */
@@ -785,6 +808,7 @@ function createInterruptionStore() {
       interruptions = [];
       lostSessions = new Map();
       hostRestarts.clear();
+      hostUpgradeDaemons.clear();
       hostRestartDaemons.clear();
       expectedReplacements.clear();
     }
@@ -858,6 +882,25 @@ try {
 } catch (err) {
   // eslint-disable-next-line no-console
   console.warn('[interruptions] could not subscribe to connection:daemonRestarted', err);
+}
+
+/**
+ * `connection:daemonUpgraded` — the reconnected host answers from the successor of the daemon that
+ * answered before (a live upgrade): a quiet note, not a restart (see noticeDaemonUpgraded).
+ */
+try {
+  on<{ connectionKey?: string; daemonInstanceId?: string }>('connection:daemonUpgraded', (payload) => {
+    if (!payload?.connectionKey) return;
+    interruptions.noticeDaemonUpgraded({
+      connectionKey: payload.connectionKey,
+      daemonInstanceId: payload.daemonInstanceId,
+      what: hostLabelOf(payload.connectionKey)
+    });
+    flushSync();
+  });
+} catch (err) {
+  // eslint-disable-next-line no-console
+  console.warn('[interruptions] could not subscribe to connection:daemonUpgraded', err);
 }
 
 /**

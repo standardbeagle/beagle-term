@@ -583,6 +583,10 @@ function createConnectionStore() {
       on<{ connectionKey?: string }>('connection:daemonRestarted', (payload) => {
         if (payload?.connectionKey) endWaitingReplace(payload.connectionKey);
       }),
+      // ...and so does a live upgrade: the old daemon is gone either way, its terminals now the successor's.
+      on<{ connectionKey?: string }>('connection:daemonUpgraded', (payload) => {
+        if (payload?.connectionKey) endWaitingReplace(payload.connectionKey);
+      }),
       // A waiting replace got the daemon's go-ahead: it is in flight now, with the answer cap.
       on<{ connectionKey?: string }>('connection:replaceStarted', (payload) => {
         const key = payload?.connectionKey;
