@@ -254,7 +254,10 @@ export async function allPtyText(page) {
     const b = t.buffer.active; const out = [];
     for (let i = 0; i < b.length; i++) out.push(b.getLine(i)?.translateToString(true) ?? '');
     return out.join('\n');
-  }).join('\n'));
+  }).concat(
+    // A pane too small to draw live shows its daemon screen as text (PaneGlance) instead.
+    [...document.querySelectorAll('[data-testid="pane-glance"]')].map((e) => e.textContent),
+  ).join('\n'));
 }
 
 /** Wait until any terminal on the page matches `re`; resolves to the match. */

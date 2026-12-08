@@ -22,8 +22,8 @@ export default async (d) => {
   await d.sleep(800);
   await typeSlow(page, 'tmux split-window -v count\n', {delay: 0});
   await waitAll(page, /counter pid (\d+)/);
-  // Shell on the left half, htop and the counter stacked on the right.
-  await typeSlow(page, 'tmux select-layout main-vertical; clear\n', {delay: 0});
+  // Big enough that every pane draws live (a narrow column shows panes as one-line glances).
+  await typeSlow(page, 'tmux select-layout tiled; clear\n', {delay: 0});
   await d.sleep(500);
   d.mark('ready');
   await d.sleep(3500);

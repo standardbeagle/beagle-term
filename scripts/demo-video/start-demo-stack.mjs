@@ -272,7 +272,8 @@ seedWorkspace(home, env);
 // env.sh: this stack's environment, for anything that must act inside it (lib/stack.mjs).
 const envFile = path.join(root, 'env.sh');
 const q = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
-fs.writeFileSync(envFile, Object.entries(env).map(([k, v]) => `export ${k}=${q(v)}`).join('\n') + `\ncd ${q(home)}\n`);
+// UID is readonly in bash: the daemon reads it from the environment it is started with, a shell never needs it.
+fs.writeFileSync(envFile, Object.entries(env).filter(([k]) => k !== 'UID').map(([k, v]) => `export ${k}=${q(v)}`).join('\n') + `\ncd ${q(home)}\n`);
 // Native runs say where it is; in the container the root is always /tmp/beagleterm-demo.
 const pointer = path.join(os.tmpdir(), `beagleterm-demo-${frontendPort}.env`);
 if (!inContainer) fs.writeFileSync(pointer, envFile + '\n');

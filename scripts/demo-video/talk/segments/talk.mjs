@@ -1,7 +1,7 @@
 // An agent that talks to the user through the window: a question answered in place, an interview
 // page, a plan to approve, a live table and chart, and a teammate pane it messages and reads.
 // The agent is lib/talker.sh (`release-agent`): every step is a real beaglectl call from a terminal.
-import {installCursor, openApp, runCommand, waitForPty, clickOn, waitAnyPty} from '../../lib/beagle.mjs';
+import {installCursor, openApp, runCommand, waitForPty, clickOn, glide, waitAnyPty} from '../../lib/beagle.mjs';
 
 /** Open the question column for the agent's newest question (its marker on the terminal). */
 async function openQuestion(page, inside, timeout = 60_000) {
@@ -28,7 +28,10 @@ export default async (d) => {
   let col = await openQuestion(page, '[data-testid="post-option"]');
   d.mark('notice');
   await d.sleep(2600);
-  await clickOn(page, col.locator('[data-testid="post-option"][data-option="eu"]'));
+  // The agent's recommendation arrives already picked; pick it only if it is not.
+  const eu = col.locator('[data-testid="post-option"][data-option="eu"]');
+  if ((await eu.getAttribute('aria-checked')) !== 'true') await clickOn(page, eu);
+  else { const b = await eu.boundingBox(); await glide(page, b.x + b.width / 2, b.y + b.height / 2); }
   await d.sleep(700);
   await clickOn(page, col.getByTestId('post-send'));
   await waitAnyPty(page, /You chose: eu/);

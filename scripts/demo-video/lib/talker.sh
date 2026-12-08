@@ -5,6 +5,9 @@
 # BeagleTerm terminal (its identity is the terminal's BEAGLE_PROCESS_TOKEN); only the "thinking" is
 # canned. Installed in the demo stack as `release-agent`.
 set -u
+# A tile opens in the home directory; the demo's work happens in its project (one repository, one
+# project in the dock and the project view). A terminal already inside a repository stays there.
+git rev-parse --git-dir >/dev/null 2>&1 || cd "$HOME/beagle-demo" 2>/dev/null || true
 dim=$'\e[2m'; bold=$'\e[1m'; orange=$'\e[38;5;208m'; green=$'\e[32m'; cyan=$'\e[36m'; off=$'\e[0m'
 say() { printf '%s⏺%s %s\n' "$cyan" "$off" "$1"; }
 run() { printf '  %s$ %s%s\n' "$dim" "$*" "$off"; }

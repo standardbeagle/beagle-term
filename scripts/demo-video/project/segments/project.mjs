@@ -13,7 +13,7 @@ junit() { # junit <passed> [failing]
   [ -n "\${2:-}" ] && echo "<testcase classname=\\"checkout\\" name=\\"$2\\" time=\\"0.4\\"><failure message=\\"timeout\\"/></testcase>"
   echo '</testsuite></testsuites>'; } > "$f"; echo "$f"; }
 run() { # run <kind> <tool> <secs> <state> [file]
-  id=$(beaglectl check report --kind $1 --tool $2 --state running --command "$2" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("id",""))')
+  id=$(beaglectl check report --json --kind $1 --tool $2 --state running --command "$2" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("id",""))')
   sleep $3
   if [ -n "\${5:-}" ]; then beaglectl check report --id "$id" --state $4 --file "$5" >/dev/null
   else beaglectl check report --id "$id" --state $4 >/dev/null; fi

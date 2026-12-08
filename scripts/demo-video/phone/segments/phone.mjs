@@ -34,7 +34,9 @@ export default async (d) => {
   // A question the release agent posted, answered in place.
   await phoneCaption(page, 'Questions, answered in place', 'An agent asked which region goes first.');
   const post = phone.locator('[data-testid="mobile-row"][data-kind="post"]').first();
-  await tap(page, post.locator('.option').filter({hasText: 'EU West'}).first());
+  // The recommendation arrives picked; tap it only if it is not.
+  const eu = post.locator('.option').filter({hasText: 'EU West'}).first();
+  if ((await eu.getAttribute('aria-checked')) !== 'true') await tap(page, eu);
   await d.sleep(600);
   await tap(page, post.getByRole('button', {name: /^Send$/}));
   d.mark('answered');

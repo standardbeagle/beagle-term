@@ -21,11 +21,13 @@ export default async (d) => {
   }
   // Dock every agent into the main desktop's drawer, so their cards sit side by side.
   for (const role of ['api', 'docs', 'migrate', 'lint']) {
-    const t = await findTerminal(['claude', role]).catch(() => null);
-    if (t) await beaglectl('desktop', 'dock', t.processId).catch((e) => console.log('  dock:', e.message));
+    const t = await findTerminal(['claude', role]).catch((e) => console.log('  find:', e.message));
+    if (t) await beaglectl('desktop', 'dock', t.processId).then((o) => console.log(`  dock ${role}: ${o.trim().slice(0, 160)}`))
+      .catch((e) => console.log('  dock:', e.message));
   }
   const toggle = page.locator('.status-btn.dock-toggle');
   if (await page.locator('aside.dock-sidebar.hidden').count()) await clickOn(page, toggle);
+  d.mark('tiles');
   await page.locator('[data-testid="dock-card"]').first().waitFor({timeout: 30_000});
   d.mark('ready');
   await d.sleep(4000);

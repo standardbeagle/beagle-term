@@ -29,8 +29,19 @@ const {chromium} = await import(pathToFileURL(pwPath).href);
 const port = process.env.BEAGLE_DEMO_FRONTEND_PORT || '5373';
 const base = `http://127.0.0.1:${port}/`;
 
+// One fresh stack per demo directory, as a recording gets: segments of one demo share it (they run in
+// one take), segments of different demos never see each other's terminals, notices or desktops.
+const groups = new Map();
+for (const seg of segs) {
+  const dir = path.dirname(path.dirname(seg));
+  if (!groups.has(dir)) groups.set(dir, []);
+  groups.get(dir).push(seg);
+}
+for (const group of groups.values()) await rehearseGroup(group);
+
+async function rehearseGroup(group) {
 const stack = spawn('node', [path.join(here, 'start-demo-stack.mjs')], {stdio: ['ignore', 'inherit', 'inherit']});
-const stop = () => new Promise((r) => { stack.once('exit', r); stack.kill('SIGTERM'); });
+const stop = () => new Promise((r) => { if (stack.exitCode !== null) return r(); stack.once('exit', r); stack.kill('SIGTERM'); });
 try {
   const deadline = Date.now() + 180_000;
   for (;;) {
@@ -40,7 +51,7 @@ try {
     await new Promise((r) => setTimeout(r, 300));
   }
   const browser = await chromium.launch({ignoreDefaultArgs: ['--enable-unsafe-swiftshader'], args: ['--disable-gpu']});
-  for (const seg of segs) {
+  for (const seg of group) {
     const name = path.basename(seg, '.mjs');
     // The take's size: the demo's viewport less its caption band, as the engine records it.
     const specFile = path.join(path.dirname(path.dirname(seg)), 'demo.json');
@@ -78,5 +89,6 @@ try {
   await browser.close();
 } finally {
   await stop();
+}
 }
 console.log(`REHEARSAL host=${os.hostname()} dir=${outDir}`);

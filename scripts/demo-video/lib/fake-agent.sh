@@ -10,6 +10,9 @@
 # numbered menu, runs "tests" that it reports as checks, and then waits at a `>` prompt for more.
 # Run again after a restart (same role), it says so and waits for the prompt BeagleTerm types.
 set -u
+# A tile opens in the home directory; the demo's work happens in its project (one repository, one
+# project in the dock and the project view). A terminal already inside a repository stays there.
+git rev-parse --git-dir >/dev/null 2>&1 || cd "$HOME/beagle-demo" 2>/dev/null || true
 role=api
 [ "${1:-}" = --role ] && { role=$2; shift 2; }
 task="${*:-}"
@@ -30,7 +33,7 @@ wrote() { t post-tool-use "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\
 # A test run the daemon records as a check: running now, finished with a JUnit report.
 check_run() {  # check_run <tool> <seconds> <passed> [failing-test]
   local tool=$1 secs=$2 passed=$3 fail=${4:-} id xml
-  id=$(beaglectl check report --kind test --tool "$tool" --state running --command "$tool run" 2>/dev/null \
+  id=$(beaglectl check report --json --kind test --tool "$tool" --state running --command "$tool run" 2>/dev/null \
        | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null)
   local i; for ((i = 0; i < secs * 2; i++)); do busy "Running $tool"; sleep 0.5; done
   xml="$state_dir/$role-junit.xml"
