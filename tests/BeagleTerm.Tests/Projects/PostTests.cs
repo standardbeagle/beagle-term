@@ -142,7 +142,6 @@ public sealed class PostTests : IDisposable
     }
 
     [Fact]
-<<<<<<< HEAD
     public async Task A_host_notice_is_filed_under_the_host_with_its_demand_and_bad_ones_are_refused()
     {
         var rig = NewRig();
@@ -164,7 +163,9 @@ public sealed class PostTests : IDisposable
         Assert.True((await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), title = "x", scope = "galaxy" })).TryGetProperty("error", out _));
         Assert.True((await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), title = "x", demand = "urgent" })).TryGetProperty("error", out _));
         Assert.True((await CallAsync(rig, rig.Agent, "notice.post", new { title = "x", scope = "host", project = "app" })).TryGetProperty("error", out _));
-=======
+    }
+
+    [Fact]
     public async Task An_option_preview_is_kept_and_sent_to_the_window_and_an_oversized_one_is_refused()
     {
         var rig = NewRig();
@@ -203,7 +204,6 @@ public sealed class PostTests : IDisposable
             },
         });
         Assert.True(refused.TryGetProperty("error", out _));
->>>>>>> origin/main
     }
 
     [Fact]
