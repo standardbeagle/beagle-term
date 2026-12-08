@@ -744,10 +744,13 @@ fact in a process of its own:
 | hosted `sm.connect`, a cold host each time (no pool yet) | 800-1090 ms |
 | hosted, first command after connect (`Get-Location`, `sm.exec` to `sm.complete`) | 180-260 ms |
 | installing the copy (118 MB, page cache warm) / finding it installed | 49 ms / 11 ms |
-| host completion warm-up, on its own runspace while idle | 146-401 ms |
+| host completion warm-up, before the host is ready (part of the cold connect) | 146-401 ms |
 | idle host: RSS / anonymous | 151 MB / 40 MB |
 | host after `Get-ChildItem -Recurse` of `src/` (7760 rows): RSS / anonymous | 201 MB / 84 MB |
 
 So a cold host is inside the ~2 s budget on Linux, and costs about 0.8 s more than a warm in-daemon
-connect; the spare pool of phase B is what takes that back. Windows numbers (where the in-daemon first
+connect; the spare pool of phase B is what takes that back. The host warms completions before it says
+`welcome`, as the daemon warms a host before any session is given it: on the Windows CI box the warm-up
+took 4.2-5.6 s, and when it ran after `welcome`, on the session's runspace, a Tab in that window was
+answered "busy" (`Stop` cannot interrupt the module analysis it is doing). Windows numbers (where the in-daemon first
 host is ~6.5 s) come with phase B.

@@ -90,6 +90,7 @@ internal sealed class RunspaceHostServer
             var sm = new SessionManagerInstance(_sessionId, ClientId, ConnectionKind.Local, null, _defaultPsBashRc) { RecordsHistory = false };
             WireJobs(sm);
             ServerLog.Log($"ps-host {_sessionId[..8]}: runspace built in {sw.ElapsedMilliseconds}ms", "ps-host");
+            WarmCompletions(sm);
             _ready.TrySetResult(sm);
         }
         catch (Exception ex)
@@ -100,20 +101,21 @@ internal sealed class RunspaceHostServer
             _stop.Cancel();
             return;
         }
-        WarmCompletions(_ready.Task.Result);
     }
 
     /// <summary>
-    /// The first Tab's cost is per process (module analysis), paid ahead at the lowest priority. Unlike
-    /// the daemon's throwaway prewarm host, this runspace is the session's own, so the warm-up is a
-    /// pipeline like any read: it runs only if nothing holds the runspace, under its gate (a command
-    /// arriving meanwhile waits for it), and a failure costs the warm-up alone, never the session.
+    /// The first Tab's cost is per process (module analysis), paid BEFORE the host is ready: welcome
+    /// waits for it, so no session ever meets it. It used to run after, on the session's own runspace under
+    /// its gate, and a read in that window (CI: 4.2-5.6s) waited its 2s budget and was told "busy" by a
+    /// session nobody had typed into. Stopping it does not help: <c>Stop</c> on a TabExpansion2 in module
+    /// analysis returns only when the analysis does. This is the in-daemon rule too: the daemon warms a
+    /// host before any session is given it (<see cref="PowerShellHost.WarmCompletions"/>). A failure costs
+    /// the warm-up alone, never the session.
     /// </summary>
     private void WarmCompletions(SessionManagerInstance sm)
     {
         try
         {
-            Thread.CurrentThread.Priority = ThreadPriority.Lowest;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var warmed = sm.WarmCompletionsIfIdle(PowerShellWarmup.MaxWait);
             ServerLog.Log($"ps-host {_sessionId[..8]}: completion warm-up {(warmed is null ? "skipped (busy)" : $"done in {sw.ElapsedMilliseconds}ms ({warmed})")}", "ps-host");
