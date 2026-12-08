@@ -190,9 +190,9 @@
     color: var(--text-muted);
   }
 
-  .entry[data-severity='error'] .glyph { color: var(--st-failed, var(--error)); }
+  .entry[data-severity='error'] .glyph { color: var(--st-error); }
   .entry[data-severity='warning'] .glyph { color: var(--st-needs); }
-  .entry[data-severity='success'] .glyph { color: var(--st-done, var(--success)); }
+  .entry[data-severity='success'] .glyph { color: var(--st-done); }
 
   .tx {
     flex: 1;
