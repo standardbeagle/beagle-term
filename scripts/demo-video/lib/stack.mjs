@@ -109,3 +109,27 @@ export async function findTerminal(needles, {timeout = 30_000} = {}) {
     await new Promise((r) => setTimeout(r, 500));
   }
 }
+
+/**
+ * Evidence for a suspected app bug, taken while it is happening: a screenshot of the page, its last
+ * console lines, and every log the stack's backend and daemon have written (GUI debug log, daemon
+ * server log), copied out of the stack to scripts/demo-video/out/diag/<name>-<time>/ on the machine
+ * that ran the take. Never throws: a failed collection must not end the take it is documenting.
+ */
+export async function collectDiag(page, name, {note = '', consoleLines = []} = {}) {
+  const here = path.dirname(new URL(import.meta.url).pathname);
+  const rel = `out/diag/${name}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+  const local = path.resolve(here, '..', rel);
+  fs.mkdirSync(local, {recursive: true});
+  fs.writeFileSync(path.join(local, 'note.txt'), `${note}\n`);
+  if (consoleLines.length) fs.writeFileSync(path.join(local, 'console.txt'), consoleLines.join('\n') + '\n');
+  await page.screenshot({path: path.join(local, 'page.png')}).catch(() => {});
+  // Inside the stack the same directory is reachable through the repo mount (or is the same path).
+  const inStack = stackTarget().container ? `/opt/beagleterm/scripts/demo-video/${rel}` : local;
+  await stackSh(`root=$(dirname "$BEAGLE_LOG_DIR"); mkdir -p '${inStack}/logs' && ` +
+    `find "$root" "$HOME"/.beagle-term* -name '*.log' -size -20M 2>/dev/null | while read -r f; do ` +
+    `cp "$f" '${inStack}/logs/'"$(echo "$f" | tr / _)"; done; ps -eo pid,etime,pcpu,rss,args > '${inStack}/ps.txt'`,
+  {timeout: 30_000}).catch((e) => fs.writeFileSync(path.join(local, 'collect-error.txt'), String(e)));
+  console.log(`  diag: ${name} -> ${local}`);
+  return local;
+}

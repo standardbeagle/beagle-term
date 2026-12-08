@@ -192,9 +192,23 @@ export async function newDesktop(page, {timeout = 60_000} = {}) {
   await waitReady(page, timeout);
 }
 
-export async function selectDesktop(page, index) {
-  await clickOn(page, page.locator(sel.tabs).nth(index));
-  await waitReady(page);
+/**
+ * Click desktop tab `index` and wait for it to show. `{ready: true}` (default) also waits for an idle
+ * command bar ("Enter command"), which a desktop mid-command never shows: pass `ready: false` there,
+ * or this waits out its whole timeout. Resolves to the milliseconds from the click until the desktop
+ * was showing.
+ */
+export async function selectDesktop(page, index, {ready = true, timeout = 90_000} = {}) {
+  const tab = page.locator(sel.tabs).nth(index);
+  await clickOn(page, tab);
+  const t0 = Date.now();
+  if (ready) await waitReady(page, timeout);
+  else {
+    await page.waitForFunction(([s, i]) => /\bactive\b/.test(document.querySelectorAll(s)[i]?.className || ''),
+      [sel.tabs, index], {timeout});
+    await page.locator('.desktop-content:not(.hidden)').first().waitFor({state: 'visible', timeout});
+  }
+  return Date.now() - t0;
 }
 
 /** Click the visible button whose label is exactly `label` (an overlay's Close, Save). */
