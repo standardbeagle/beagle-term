@@ -302,9 +302,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (utcNow - _agentLookedUpAt < AgentLookupInterval) return _foundAgent ?? Model.Command;
             _agentLookedUpAt = utcNow; // claimed: a concurrent poll uses the previous answer
         }
-        var found = AgentProcessDetector.Find(pid, ProcessTable());
-        lock (_activityLock) _foundAgent = found;
-        return found ?? Model.Command;
+        var table = ProcessTable();
+        // A table that could not be read (AgentProcessDetector.Snapshot answers empty) is no evidence: the pane's own
+        // shell would be in any real one. Keep the last answer, or every window drops the agent's name and project
+        // until the next lookup and shows the bare program instead.
+        var readable = table.Count > 0;
+        var found = readable ? AgentProcessDetector.Find(pid, table) : null;
+        lock (_activityLock)
+        {
+            if (readable) _foundAgent = found;
+            return _foundAgent ?? Model.Command;
+        }
     }
 
     // A program blocked on its own surface (an interview round, a plan to approve) is waiting for the
@@ -312,27 +320,53 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // reported needs-input within a second. The daemon sees the wait itself (surface.waitEvent), so it
     // states it. The grace covers the gap between a caller's long-poll chunks; an answer ends it at once.
     internal static readonly TimeSpan UserWaitGrace = TimeSpan.FromSeconds(3);
-    private int _userWaits;
-    private string? _userWaitEvidence;
-    private DateTime _userWaitEndedAt = DateTime.MinValue;
 
-    /// <summary>This process began waiting for the user's answer on one of its surfaces.</summary>
-    internal void BeginUserWait(string evidence)
+    /// <summary>
+    /// One wait on the user's answer to the question <paramref name="Thread"/> names (a surface id, a notice's answer
+    /// thread). The handle <see cref="BeginUserWait"/> returns and <see cref="EndUserWait"/> takes back.
+    /// </summary>
+    internal sealed record UserWait(string Thread, string Evidence);
+
+    // The waits in flight, newest last. A wait leaves when its long-poll returns OR when its question is settled
+    // (SettleUserWait) — whichever comes first: a long-poll can outlive the answer it waited for (a second wait
+    // on the same surface, a caller that went away mid-poll), and it is no longer a question once answered.
+    private readonly List<UserWait> _userWaits = [];
+    // The last wait that ran out unanswered: the grace before the caller's next poll.
+    private (UserWait Wait, DateTime At)? _userWaitLapsed;
+
+    /// <summary>This process began waiting for the user's answer to the question in <paramref name="thread"/>.</summary>
+    internal UserWait BeginUserWait(string thread, string evidence)
+    {
+        var wait = new UserWait(thread, evidence);
+        lock (_activityLock) _userWaits.Add(wait);
+        return wait;
+    }
+
+    /// <summary>
+    /// The wait returned: with the answer (<paramref name="answered"/>), or empty to be asked again. A wait whose
+    /// question was settled meanwhile is already gone, and leaves no grace behind.
+    /// </summary>
+    internal void EndUserWait(UserWait wait, bool answered, DateTime now)
     {
         lock (_activityLock)
         {
-            _userWaits++;
-            _userWaitEvidence = evidence;
+            if (!_userWaits.Remove(wait)) return;
+            if (answered) { if (_userWaitLapsed?.Wait.Thread == wait.Thread) _userWaitLapsed = null; }
+            else _userWaitLapsed = (wait, now);
         }
     }
 
-    /// <summary>The wait returned: with the answer (<paramref name="answered"/>), or empty to be asked again.</summary>
-    internal void EndUserWait(bool answered, DateTime now)
+    /// <summary>
+    /// The question in <paramref name="thread"/> is no longer the user's to answer — answered or submitted, pressed,
+    /// dismissed, withdrawn or closed (<see cref="Posts.AnswerDelivery"/>, at the moment it records that): every wait
+    /// on it stops counting now, whether or not its long-poll has returned yet.
+    /// </summary>
+    internal void SettleUserWait(string thread)
     {
         lock (_activityLock)
         {
-            if (_userWaits > 0) _userWaits--;
-            _userWaitEndedAt = answered ? DateTime.MinValue : now;
+            _userWaits.RemoveAll(w => w.Thread == thread);
+            if (_userWaitLapsed?.Wait.Thread == thread) _userWaitLapsed = null;
         }
     }
 
@@ -472,10 +506,26 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (Feed is { IsEnded: true }) return Handed(new ActivityClassifier.Verdict(ActivityClassifier.Idle, FeedEndedEvidence));
         var last = _pump.LastOutputAt;
         LifecycleReport? lifecycle;
+        // A question the daemon itself holds open on the terminal (a surface or notice wait, still unanswered) is laid
+        // over the rest of the verdict, last (ActivityClassifier.OverUserWait): needs-input, with any background work
+        // the agent has running named beside it. A wait whose question has been answered, withdrawn or closed is not
+        // here at all (SettleUserWait), however long its long-poll lingers.
+        var userWait = false;
+        string? userWaitEvidence = null;
+        ActivityClassifier.Verdict OverUserWait(ActivityClassifier.Verdict v) =>
+            userWait ? ActivityClassifier.OverUserWait(v, userWaitEvidence) : v;
         lock (_activityLock)
         {
-            if (_userWaits > 0 || utcNow - _userWaitEndedAt < UserWaitGrace)
-                return Handed(new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, _userWaitEvidence));
+            if (_userWaits.Count > 0)
+            {
+                userWait = true;
+                userWaitEvidence = _userWaits[^1].Evidence;
+            }
+            else if (_userWaitLapsed is { } lapsed && utcNow - lapsed.At < UserWaitGrace)
+            {
+                userWait = true;
+                userWaitEvidence = lapsed.Wait.Evidence;
+            }
             // The program's own word: its program-status records (OSC 7501 and the aliases) and an RPC report,
             // the newest statement winning — the precedence is written once, in ProgramStatusActivity.
             if (last is { } l0) ExpireLegacyStateLocked(l0);
@@ -490,7 +540,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             lifecycle = _lifecycle is { } lc && (spoken is null || lc.At >= spoken.Value.At) ? lc : null;
             if (lifecycle is null && spoken is { } said)
             {
-                var v = WithBackground(said.Verdict, utcNow);
+                var v = OverUserWait(WithBackground(said.Verdict, utcNow));
                 LogTransitionLocked(v, source);
                 return Handed(v);
             }
@@ -498,12 +548,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
         if (!_pump.HasScreen)
         {
-            if (lifecycle is null) return Handed(ActivityClassifier.Verdict.UnknownVerdict);
+            if (lifecycle is null) return Handed(OverUserWait(ActivityClassifier.Verdict.UnknownVerdict));
             lock (_activityLock)
             {
                 var (v, src) = AgentLifecycle.Decide(lifecycle, ActivityClassifier.Verdict.UnknownVerdict,
                     last is null ? null : utcNow - last.Value, InputCount != lifecycle.InputMark, utcNow);
-                v = WithBackground(v, utcNow);
+                v = OverUserWait(WithBackground(v, utcNow));
                 LogTransitionLocked(v, src);
                 return Handed(v);
             }
@@ -546,7 +596,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             var source = "screen";
             if (lifecycle is not null)
                 (verdict, source) = AgentLifecycle.Decide(lifecycle, verdict, sinceOutput, InputCount != lifecycle.InputMark, utcNow);
-            verdict = WithBackground(verdict, utcNow);
+            verdict = OverUserWait(WithBackground(verdict, utcNow));
             LogTransitionLocked(verdict, source);
             return Handed(verdict);
         }
@@ -1648,6 +1698,55 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal void SeedScreen(string? snapshot)
     {
         if (snapshot is not null) _pump.SeedScreenFromHandover(snapshot);
+    }
+
+    /// <summary>
+    /// The donor's half: what the program said about itself (<see cref="HandedProgramState"/>), or null when it said
+    /// nothing. The title is not here: it is on the screen, which the snapshot carries.
+    /// </summary>
+    internal LiveUpgrade.HandedProgramState? DescribeProgramState()
+    {
+        lock (_activityLock)
+        {
+            var vars = _userVars.Snapshot;
+            var records = _programStatus.Count == 0 ? null : _programStatus.RecordsOldestFirst();
+            if (_status is null && _progress is null && vars is null && _badges.IsEmpty && records is null && !_programStatus.AliasesMuted)
+                return null;
+            return new LiveUpgrade.HandedProgramState
+            {
+                Status = _status,
+                ProgressState = _progress?.State,
+                Progress = _progress?.Percent,
+                UserVars = vars is null ? null : new Dictionary<string, string>(vars, StringComparer.Ordinal),
+                Badges = _badges.IsEmpty ? null : _badges.ToList(),
+                StatusRecords = records,
+                AliasesMuted = _programStatus.AliasesMuted,
+            };
+        }
+    }
+
+    /// <summary>
+    /// The adopter's half, after the screen is seeded (a snapshot can carry a reset, which clears the records) and
+    /// before the first live byte. The donor's limits are re-applied: it is another build.
+    /// </summary>
+    internal void RestoreProgramState(LiveUpgrade.HandedProgramState? state)
+    {
+        if (state is null) return;
+        lock (_activityLock)
+        {
+            _status = string.IsNullOrEmpty(state.Status) ? null : OscSignals.Clean(state.Status, OscSignals.MaxTextChars);
+            _progress = string.IsNullOrEmpty(state.ProgressState) ? null
+                : (state.ProgressState, state.Progress is { } p ? Math.Clamp(p, 0, 100) : null);
+            _userVars.Clear();
+            foreach (var (name, value) in state.UserVars ?? [])
+                if (!string.IsNullOrEmpty(name) && value is not null) _userVars.Apply(new OscSignals.UserVar(name, value));
+            var badges = (state.Badges ?? [])
+                .Where(b => b is not null && ProcessBadges.IsName(b.Key, ProcessBadges.MaxKeyChars))
+                .Take(ProcessBadges.MaxBadges)
+                .Select(b => b with { Value = ProcessBadges.CleanValue(b.Value) });
+            _badges = System.Collections.Immutable.ImmutableList.CreateRange(badges);
+            _programStatus.Restore(state.StatusRecords ?? [], state.AliasesMuted);
+        }
     }
 
     /// <summary>The cell size the donor's window last reported, without a resize (the PTY already has it).</summary>

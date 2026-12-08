@@ -236,3 +236,76 @@ describe('going to a notification\'s source', () => {
     expect(notificationStore.focusSource(notificationStore.notifications[0].id)).toBe(false);
   });
 });
+
+describe('one fact, one entry (dedupeKey)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    notificationStore.initialize();
+    notificationStore.dismissAll();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('replaces the entry raised under the same key, counting the repeat, however far apart', () => {
+    // The reported case: five "Session server left running" rows for one condition.
+    const first = notificationStore.record('Session server left running', 'host-a kept its server', {
+      dedupeKey: 'server-replace-expired:host-a', scope: 'host'
+    });
+    notificationStore.markAllRead();
+    for (let i = 0; i < 4; i++) {
+      vi.advanceTimersByTime(60_000);
+      notificationStore.record('Session server left running', `again ${i}`, { dedupeKey: 'server-replace-expired:host-a' });
+    }
+
+    const rows = notificationStore.notifications.filter((n) => n.dedupeKey === 'server-replace-expired:host-a');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].id).toBe(first.id);
+    expect(rows[0].repeatCount).toBe(5);
+    expect(rows[0].message).toBe('again 3');
+    expect(rows[0].read).toBe(false);
+    expect(first.scope).toBe('host');
+  });
+
+  it('keeps different keys apart and moves the repeated one to the top', () => {
+    notificationStore.record('A', 'a', { dedupeKey: 'k:a' });
+    notificationStore.record('B', 'b', { dedupeKey: 'k:b' });
+    notificationStore.record('A', 'a2', { dedupeKey: 'k:a' });
+
+    expect(notificationStore.notifications.map((n) => n.title)).toEqual(['A', 'B']);
+  });
+
+  it('updates the toast already showing the fact instead of adding one, even past the group window', () => {
+    notificationStore.showToast('Left running', 'one', 'warning', { demand: 'Decide', dedupeKey: 'k' });
+    vi.advanceTimersByTime(60_000);
+    notificationStore.showToast('Left running', 'two', 'warning', { demand: 'Decide', dedupeKey: 'k' });
+
+    expect(notificationStore.toasts).toHaveLength(1);
+    expect(notificationStore.toasts[0].notification.message).toBe('two');
+  });
+
+  it('starts a fresh entry once the earlier one was dismissed', () => {
+    const first = notificationStore.record('A', 'a', { dedupeKey: 'k' });
+    notificationStore.dismiss(first.id);
+    const again = notificationStore.record('A', 'a', { dedupeKey: 'k' });
+
+    expect(again.id).not.toBe(first.id);
+    expect(again.repeatCount).toBeUndefined();
+    expect(notificationStore.notifications).toHaveLength(1);
+  });
+
+  it('dedupes a backend notification that carries a key', () => {
+    for (let i = 0; i < 3; i++) {
+      handlers.get('notification:new')?.({
+        id: `b${i}`, sourceId: 'src', source: 'watchRule', severity: 'info', title: 'Server ready',
+        message: `:${3000 + i}`, timestamp: new Date().toISOString(), demand: 'Outcome', dedupeKey: 'ready:web'
+      });
+    }
+
+    expect(notificationStore.notifications).toHaveLength(1);
+    expect(notificationStore.notifications[0].id).toBe('b0');
+    expect(notificationStore.notifications[0].repeatCount).toBe(3);
+    expect(notificationStore.toasts).toHaveLength(1);
+  });
+});

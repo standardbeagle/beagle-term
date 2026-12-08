@@ -61,8 +61,10 @@ internal static class AgentLifecycle
             case ActivityClassifier.Idle:
                 if (screen.Busy && inputSince)
                     return (screen with { Source = HeuristicPrefix + "busy-after-input" }, HeuristicPrefix + "busy-after-input");
+                // The footer's reading of background work rides along: it is what holds the turn working when the
+                // agent's Stop said nothing about its background (a Claude Code too old for background_tasks).
                 return (new ActivityClassifier.Verdict(ActivityClassifier.Idle, report.Evidence ?? (screen.State == ActivityClassifier.Idle ? screen.Evidence : null),
-                    Marked: true, Source: report.Source, ReportedAt: report.At), report.Source);
+                    Marked: true, Background: screen.Background, Source: report.Source, ReportedAt: report.At), report.Source);
 
             case ActivityClassifier.NeedsInput:
                 // Answered: someone typed into it (the question's own answer), or the tool it asked about now runs.

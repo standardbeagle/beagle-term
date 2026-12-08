@@ -30,7 +30,6 @@
 import { send } from '$lib/stores/messages';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { playAttentionChime } from '$lib/utils/attention-sound';
-import { notificationStore } from '$lib/stores/notifications.svelte';
 import { attentionTitle, type AttentionKind } from '$lib/utils/attention-message';
 import type { NotificationOrigin } from '$lib/types/notification-types';
 
@@ -69,12 +68,9 @@ export interface AttentionOptions {
   durable?: boolean;
   /** Default: `needs-input` when durable, `finished` when not. */
   kind?: AttentionKind;
-  /** The caller already put this in the notification drawer (a backend notification), so don't add it twice. */
+  /** @deprecated Attention no longer records history rows; accepted and ignored. */
   logged?: boolean;
-  /**
-   * What on the desktop is waiting — a daemon process, a desktop process — so the drawer entry
-   * this records can go to the pane, not only the tab. The desktop is always added.
-   */
+  /** @deprecated Attention no longer records history rows; accepted and ignored. */
   origin?: Omit<NotificationOrigin, 'desktopId'>;
 }
 
@@ -193,16 +189,11 @@ function createAttentionStore() {
     }
 
     putPending(desktopId, source, entry);
-    // The drawer keeps what the user was told while not looking, so a missed OS notification can
-    // still be found. Only a fresh light: a relight is the same news again, and a request made
-    // while the user looks was delivered by the screen itself.
-    if (light(desktopId, source, entry) && !opts.logged) {
-      notificationStore.record(attentionTitle(entry.kind, entry.desktopName), reason, {
-        severity: entry.kind === 'needs-input' ? 'warning' : 'info',
-        demand: entry.kind === 'needs-input' ? 'Blocked' : 'Outcome',
-        origin: { ...opts.origin, desktopId }
-      });
-    }
+    // Attention is a signal (the tab, the OS), never a row. What it signals already has its own
+    // place: a terminal waiting on input is in the Inbox's "Needs you" until it is answered, an
+    // ended turn in "To review", a notice in its project's queue. It used to add a history row
+    // per light as well, and that row outlived the thing it pointed at.
+    light(desktopId, source, entry);
   }
 
   function putPending(desktopId: string, source: string, entry: PendingSource) {

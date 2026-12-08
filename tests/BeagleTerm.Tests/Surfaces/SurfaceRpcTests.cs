@@ -453,6 +453,29 @@ public partial class SurfaceRpcTests
     }
 
     [Fact]
+    public async Task AnAnswer_EndsTheUserWait_EvenForALongPollThatOutlivesIt()
+    {
+        // Two long-polls on one surface (a retry beside a wait still in flight): the answer wakes one, the other
+        // keeps polling. The question is answered when the answer is recorded, not when every poll returns.
+        var rig = NewRig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        var first = CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan", waitMs = 10_000 });
+        var second = CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan", waitMs = 10_000 });
+        var deadline = DateTime.UtcNow + Bound;
+        while (rig.Agent.CurrentActivity(DateTime.UtcNow)?.State != ActivityClassifier.NeedsInput)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the wait never showed as needs-input");
+            await Task.Delay(10);
+        }
+
+        await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" });
+        var woke = await Task.WhenAny(first, second).WaitAsync(Bound);
+        var lingering = woke == first ? second : first;
+        Assert.False(lingering.IsCompleted, "both polls returned: nothing lingers to test");
+        Assert.NotEqual(ActivityClassifier.NeedsInput, rig.Agent.CurrentActivity(DateTime.UtcNow)?.State);
+    }
+
+    [Fact]
     public async Task WaitEvent_ThatRunsOut_KeepsNeedsInputThroughTheNextPoll_ThenLetsGo()
     {
         var rig = NewRig();

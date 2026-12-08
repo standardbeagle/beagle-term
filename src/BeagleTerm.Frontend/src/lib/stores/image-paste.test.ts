@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('$lib/stores/rpc', () => ({ request: vi.fn() }));
-vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { showToast: vi.fn() } }));
+vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { record: () => ({}), showToast: vi.fn() } }));
 
 import { imagePasteText, type ImagePasteDeps } from './image-paste';
 

@@ -4,7 +4,7 @@ import {
   strongerDemand, worseSeverity
 } from './notification-coalesce';
 import {
-  summarizeDaemonRestarted, summarizeInterrupted, summarizeLost, summarizeReconnected, summarizeReplaceRestart
+  summarizeLost, summarizeReconnected, summarizeReplaceRestart
 } from './restart-messages';
 
 describe('the coalescing window', () => {
@@ -77,11 +77,6 @@ describe('wording', () => {
       message: 'Reconnected to buildhost2, buildhost3 and WSL Ubuntu — 6 sessions restored'
     });
     expect(summarizeReconnected([hosts[0]]).title).toBe('Reconnected');
-    expect(summarizeDaemonRestarted(hosts).message).toContain('buildhost2, buildhost3 and WSL Ubuntu');
-    expect(summarizeDaemonRestarted([hosts[0]]).title).toBe('Session daemon restarted');
-    expect(summarizeInterrupted(hosts).message).toMatch(/^6 panes on buildhost2, buildhost3 and WSL Ubuntu/);
-    expect(summarizeInterrupted([{ id: 'k', label: 'x', detail: '1 terminal could not be reattached' }]).message)
-      .toBe('1 terminal could not be reattached');
     expect(summarizeLost(hosts).message).toBe('6 sessions lost on buildhost2, buildhost3 and WSL Ubuntu');
     expect(summarizeReplaceRestart([{ id: 'k', label: 'buildhost2', detail: 'no command', count: 1 }]).message)
       .toBe('A pane on buildhost2 could not be restarted: no command');

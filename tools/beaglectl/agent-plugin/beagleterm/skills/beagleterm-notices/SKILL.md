@@ -141,6 +141,17 @@ With MCP, pass `question` and wait in the same call, or later with `notice_wait`
                  {id: "sqlite", label: "SQLite"}], recommended: "pg", free_text: true}, wait_seconds: 600}
     notice_wait {id: "n-3f2a...", wait_seconds: 600}
 
+An option can carry a preview drawn inside its card, side by side with the others - `preview`
+(static HTML: a mockup, a diagram) or `previewMarkdown` (code, a sample), up to 16384 characters each.
+Use it whenever the choice is between things the user would rather see than read about:
+
+    notice_post {title: "Where should questions show?", question: {options: [
+                   {id: "bar", label: "Top bar", preview: "<div style='...'>? 3 questions</div>"},
+                   {id: "inbox", label: "Inbox only", preview: "<div style='...'>Inbox (3)</div>"}],
+                 recommended: "bar"}, wait_seconds: 600}
+
+A question with previews is always posted as a notice (the protocol round has no previews).
+
 The answer is `{choices, labels, text, via}`. A wait that runs out returns `timedOut`: wait again;
 the answer is kept for you. If the user dismisses the question, the wait says `dismissed`.
 `notice_post` asks a plain question (a title, an optional body and key, and `question`, with no

@@ -111,6 +111,7 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | Identity | process id, session-manager id, command, args, name, start time, launch cwd |
 | `BEAGLE_PROCESS_TOKEN`, `PROGRAM_QUESTION_TOKEN` | the token strings, re-registered under the same process id (`ProcessTokens.Restore`), so a `beaglectl` already running in the terminal still proves who it is |
 | tmux pane | number, window, title, cwd (`PaneRegistry.Restore`, which also moves the allocator past them) |
+| What the program said about itself | status line, progress, OSC 1337 user variables, badges, OSC 7501 status records (oldest first) and whether a real report muted the aliases (`HandedProgramState`; restored after the screen, since a reset in the snapshot clears records). The window title rides the screen snapshot (OSC 0) |
 | Tags, report-to link, end-with-parent | as recorded (`ProcessRpcHandler` maps) |
 | Ledger and operation fields | `runOnce`, `relaunchSpec`, `relaunchAttempt`, `priorOperationIds`, `endsWithParent`; the operation record is begun again under the same id |
 | Job-control parent | `underJobParent` |
@@ -134,8 +135,10 @@ What does **not** move, and why — each of these takes the existing fallback pa
 - **Read-only (fed) terminals** have no child; their feeder reconnects and feeds again.
 - **Client connections.** Each client reconnects (§7). Protocol state per connection (pending
   requests, subscriptions) is cheaper to rebuild than to serialize.
-- **In-flight activity heuristics** (prompt classification caches, draft tracking, badges, program
-  status records). They are re-derived from the screen and from new output within a tick.
+- **In-flight activity heuristics** (prompt classification caches, draft tracking). They are
+  re-derived from the screen and from new output within a tick. Badges and program status records
+  used to be listed here; nothing re-derives them — a program says each once — so an agent's dock
+  task lines vanished on every deploy until it happened to repeat them. They move now (above).
 
 ## 5. The handover protocol
 
@@ -237,7 +240,11 @@ donor            forgets the terminals WITHOUT killing them, replies to server.u
 ```
 
 The donor's answer to `server.upgrade` is `{upgraded: true, pid, instanceId, moved, casualties}` or
-`{upgraded: false, reason, stage}`.
+`{upgraded: false, reason, stage}`. After a handover the donor stops whether or not the answer could be
+written (a requester whose SSH session dropped is not there to read it), and its teardown is bounded
+(`HandedOverDisposeBound`, 15 s) before the process ends regardless: the successor holds its own copy of
+every master, so the donor's exit hangs nothing up, and a donor that stays is a second daemon still parent
+of every shell and still holding its fleet holds.
 
 ### 5.3 Freezing a terminal
 
@@ -321,6 +328,11 @@ The adopter holds every `sm.*` request until the managers it was handed are rebu
 (`WaitForHandoverRebuildAsync`; the rebuild starts when the donor exits, which is also when the GUI's
 link drops and reconnects): an `sm.connect` under a handed manager's key could otherwise build a
 second manager beside it, and an `sm.reconcile` for the handed id answer `known: false`.
+A manager stays pending until it is rebuilt, and a pending one is handed on as it was received: a second
+upgrade inside the donor-exit wait used to find none of them built, hand on a manifest with no managers, and
+drop the rebuild for good. A daemon that has handed its terminals on rebuilds nothing more. And a manager id
+an adopted terminal names that the manifest did not carry (an older donor) is rebuilt without a session key
+under that id, so `sm.reconcile` knows it and `sm.attach` can name it.
 `InstanceId` itself is new: it names the daemon process whose in-memory state is
 current, and the runspaces really were rebuilt; the transcript seeding rule ("seed when the file is
 another daemon's") is exactly right for them.

@@ -14,13 +14,14 @@
    * goes to the agent that asked. A post that asked and was closed (answered, dismissed, withdrawn) stays
    * on screen as the record of how it ended.
    */
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { notices, inQueue, type NoticeGoneReason } from '$lib/stores/posts.svelte';
   import PostCard from '$lib/components/posts/PostCard.svelte';
   import { noticeColumn, NOTICE_COLUMN_MIN_WIDTH, NOTICE_COLUMN_MAX_WIDTH, NOTICE_COLUMN_DEFAULT_WIDTH } from '$lib/stores/notice-column.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { KIND_WORD, noticeHeadline } from '$lib/utils/notice-acts';
+  import { questionKeys, questionTakingOver } from '$lib/utils/post-placement';
 
   interface Props {
     desktopId: string;
@@ -55,6 +56,28 @@
       : held ? (held.state === 'withdrawn' ? 'withdrawn' : 'dismissed')
       : gone ? gone.reason : ref && notices.listed(ref.hostKey) ? 'missing' : 'waiting'
   );
+
+  // A new question takes over a column left on a finished one (a finished interview stayed on screen
+  // while the next one waited only in the Inbox). Only one that arrives after the column last changed:
+  // `known` is the questions there were then. Plain, not reactive: read by the effect that writes it.
+  let known = new Set<string>();
+  let knownFor: string | null = null;
+  $effect(() => {
+    const at = ref ? `${ref.hostKey}\u0000${ref.noticeId}` : null;
+    const questions = notices.questions;
+    const current = shown;
+    untrack(() => {
+      if (at !== knownFor) {
+        knownFor = at;
+        known = questionKeys(questions);
+        return;
+      }
+      // A question that arrived while the shown one was still live is new to it too: it takes over
+      // once the shown one finishes.
+      const next = questionTakingOver(current, questions, known);
+      if (next) noticeColumn.open(desktopId, next);
+    });
+  });
 
   let error = $state<string | null>(null);
 

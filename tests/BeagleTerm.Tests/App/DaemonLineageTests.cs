@@ -229,8 +229,39 @@ public sealed class DaemonLineageTests
         registry.Register("sm-runspace", Local, "ps-tab", donor);
         var bridge = new FakeBridge();
         bridge.ResponseQueue.Enqueue(Ok($$"""{ "known": false, "daemonInstanceId": "{{successor}}" }"""));
+        bridge.ResponseQueue.Enqueue(Ok($$"""{ "processes": [], "daemonInstanceId": "{{successor}}" }"""));
 
         Assert.True(await SessionManagerRetirement.RetireIfGoneAsync(registry, bridge, "sm-runspace").WaitAsync(TestTimeouts.Hang));
         Assert.False(registry.TryGet("sm-runspace", out _));
+    }
+
+    /// <summary>
+    /// A manager the successor does not hold but whose terminals it runs — handed over without their manager
+    /// (an older donor, or a second upgrade before the first one's rebuild) — is kept: retiring it refused every
+    /// keystroke into live terminals. Re-stamped with the successor, as a held one is.
+    /// </summary>
+    [Fact]
+    public async Task ASuspectTheSuccessorDoesNotHold_ButRunsTerminalsUnder_IsKept()
+    {
+        var lineage = new DaemonLineage();
+        string donor = Id(), successor = Id();
+        lineage.Note(successor, [donor]);
+        var registry = new SessionTransportRegistry { Lineage = lineage };
+        registry.Register("sm-orphan", Local, "ws-tab", donor);
+        registry.Register("sm-shell", Local, "shell-tab", successor);
+        var bridge = new FakeBridge();
+        bridge.ResponseQueue.Enqueue(Ok($$"""{ "known": false, "daemonInstanceId": "{{successor}}" }"""));
+        bridge.ResponseQueue.Enqueue(Ok($$"""
+            { "processes": [
+                { "processId": "p-claude", "sessionManagerId": "sm-orphan" },
+                { "processId": "p-other", "sessionManagerId": "sm-shell" } ],
+              "daemonInstanceId": "{{successor}}" }
+            """));
+
+        Assert.False(await SessionManagerRetirement.RetireIfGoneAsync(registry, bridge, "sm-orphan").WaitAsync(TestTimeouts.Hang));
+
+        Assert.True(registry.TryGet("sm-orphan", out _));
+        Assert.Equal(["sm.reconcile", "process.listActivity"], bridge.SentRequests.Select(r => r.Method));
+        Assert.Empty(registry.Supersession("sm-shell").Suspects);
     }
 }

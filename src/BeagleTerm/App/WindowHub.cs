@@ -276,6 +276,8 @@ internal sealed class WindowHub : IDisposable
                 Severity = NotificationSeverity.Info,
                 Demand = NotificationDemand.Outcome,
                 GroupKey = "window-screenshot",
+                // One entry per caller, however many it takes: a capture loop was 17 drawer rows.
+                DedupeKey = $"window-screenshot:{callerProcessId ?? "window"}",
                 Title = "Screenshot taken",
                 Message = who is null ? $"Screenshot taken from {where}" : $"Screenshot taken by {who} on {where}",
             });
