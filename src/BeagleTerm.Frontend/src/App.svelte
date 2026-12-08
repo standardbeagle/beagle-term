@@ -69,6 +69,9 @@
   import SettingsOverlay from '$lib/components/SettingsOverlay.svelte';
   import CommandFormOverlay from '$lib/components/forms/CommandFormOverlay.svelte';
   import InterviewPopup from '$lib/components/surfaces/interview/InterviewPopup.svelte';
+  import QuestionsPill from '$lib/components/QuestionsPill.svelte';
+  import QuestionQueueDialog from '$lib/components/QuestionQueueDialog.svelte';
+  import { questionsStore } from '$lib/stores/questions.svelte';
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import ProjectPanel from '$lib/components/project/ProjectPanel.svelte';
@@ -152,6 +155,8 @@
   // --- Overlay manager (provides context to OverlayStack and descendants) ---
   // A chat sent to the background lands on the dock, so bring the dock out of hiding.
   const overlayManager = createOverlayManager(() => { dockStore.reveal(); });
+  /** Every question waiting on the user, from every source: the pill and the queue read it. */
+  const questions = questionsStore();
 
   // Reveal the dock when background commands APPEAR — the edge, not the state, so putting the
   // dock away is not undone for as long as anything is backgrounded.
@@ -938,6 +943,8 @@
     />
     </IsolatedRegion>
     <main class="main">
+      <!-- Questions waiting on the user, from every terminal and host: the highest-priority line, first. -->
+      <IsolatedRegion name="questions pill"><QuestionsPill /></IsolatedRegion>
       <!-- The one Action bar: what waits on the user's decision about a host or the window (a held local server,
            a shutdown countdown, older servers, a restore that did not finish), most urgent first. -->
       <ActionBar />
@@ -1269,6 +1276,9 @@
   {/if}
   <!-- An interview's questions, over the window (opened from its pane's button, its dock card or the Inbox). -->
   <InterviewPopup />
+  {#if questions.open}
+    <IsolatedRegion name="questions queue"><QuestionQueueDialog onFocusWork={focusWork} /></IsolatedRegion>
+  {/if}
   <!-- A command as a form (Ctrl+Shift+F, a block's Form action, the help popup, an agent's command surface). -->
   <CommandFormOverlay />
   <!-- The first-run tour (Settings → Help & assist). -->
