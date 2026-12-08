@@ -19,10 +19,19 @@ namespace BeagleTerm.SessionServer;
 /// <c>CLAUDE_CODE_NO_FLICKER</c> is Claude Code's documented per-session switch: <c>1</c> is
 /// fullscreen, <c>0</c> classic, and either outranks the saved <c>tui</c> setting and the automatic
 /// choices for that process only (https://code.claude.com/docs/en/fullscreen). Nothing is written to
-/// <c>~/.claude</c>. <c>BEAGLE_CLAUDE_TUI</c> (inherited by the daemon or set on the session) picks:
-/// <c>fullscreen</c> (the default), <c>classic</c>, or <c>off</c> to leave Claude Code to its own
-/// settings. A renderer variable already in the terminal's environment, or one the session set or
-/// unset, is the user's choice and is left alone.
+/// <c>~/.claude</c>. The choice is <c>fullscreen</c> (the default), <c>classic</c>, or <c>off</c> to
+/// leave Claude Code to its own settings, and it is read, first match wins:
+/// a renderer variable already in the terminal's environment, or one the session set or unset (the
+/// user's own choice, left alone); <c>BEAGLE_CLAUDE_TUI</c> inherited by the daemon or set on the
+/// session; the window's setting (Settings &gt; Shell, sent on <c>sm.connect</c> as
+/// <c>claudeTui</c>); then the default.
+/// </para>
+/// <para>
+/// Claude Code's "Try the new fullscreen renderer?" dialog is offered only to a session that STARTED
+/// on the classic renderer with no saved <c>tui</c> setting, so a terminal started fullscreen never
+/// sees it. There is no variable that suppresses it (no <c>CLAUDE_CODE_TUI_ASKED</c>; the count lives
+/// in <c>~/.claude.json</c> as <c>fullscreenUpsellSeenCount</c> and stops after three launches or a
+/// "Not now"), and this writes no one's config, so a user who picks classic may still be offered it.
 /// </para>
 /// </summary>
 internal static class ClaudeRendererEnvironment
@@ -31,7 +40,9 @@ internal static class ClaudeRendererEnvironment
     public const string NoFlickerVar = "CLAUDE_CODE_NO_FLICKER";
     public const string DisableAltScreenVar = "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN";
 
-    public static void Apply(Dictionary<string, string> env, IReadOnlyDictionary<string, string?>? overlay)
+    /// <param name="windowSetting">The window's setting for this session (<c>claudeTui</c>), or null.</param>
+    public static void Apply(Dictionary<string, string> env, IReadOnlyDictionary<string, string?>? overlay,
+        string? windowSetting = null)
     {
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         bool Named(string key, string var) => string.Equals(key, var, comparison);
@@ -41,7 +52,7 @@ internal static class ClaudeRendererEnvironment
         if (overlay is not null && overlay.Keys.Any(k => Named(k, NoFlickerVar) || Named(k, DisableAltScreenVar))) return;
 
         var settingKey = env.Keys.FirstOrDefault(k => Named(k, SettingVar));
-        var setting = settingKey is null ? "" : env[settingKey].Trim().ToLowerInvariant();
+        var setting = (settingKey is not null ? env[settingKey] : windowSetting ?? "").Trim().ToLowerInvariant();
         var value = setting switch
         {
             "" or "fullscreen" => "1",

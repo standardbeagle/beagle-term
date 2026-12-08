@@ -5,8 +5,8 @@ namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>
 /// Every terminal starts Claude Code on its fullscreen renderer (CLAUDE_CODE_NO_FLICKER=1) unless
-/// BEAGLE_CLAUDE_TUI says classic or off, and never over a renderer variable the user's environment
-/// or session already holds.
+/// BEAGLE_CLAUDE_TUI or the window's setting says classic or off, and never over a renderer variable
+/// the user's environment or session already holds.
 /// </summary>
 public sealed class ClaudeRendererEnvironmentTests
 {
@@ -82,5 +82,47 @@ public sealed class ClaudeRendererEnvironmentTests
         var inherited = PtyEnvironment.Build(80, 24, overlay: null,
             parent: new System.Collections.Hashtable { ["PATH"] = "/usr/bin", [NoFlicker] = "0" });
         Assert.Equal("0", inherited[NoFlicker]);
+    }
+
+    [Theory]
+    [InlineData("fullscreen", "1")]
+    [InlineData("classic", "0")]
+    public void TheWindowsSetting_PicksTheRenderer(string windowSetting, string expected)
+    {
+        var env = new Dictionary<string, string>();
+        ClaudeRendererEnvironment.Apply(env, null, windowSetting);
+        Assert.Equal(expected, env[NoFlicker]);
+    }
+
+    [Fact]
+    public void TheWindowsSettingOff_SetsNothing()
+    {
+        var env = new Dictionary<string, string>();
+        ClaudeRendererEnvironment.Apply(env, null, "off");
+        Assert.False(env.ContainsKey(NoFlicker));
+    }
+
+    [Fact]
+    public void BeagleClaudeTuiInTheEnvironment_OutranksTheWindowsSetting()
+    {
+        var env = new Dictionary<string, string> { [Setting] = "fullscreen" };
+        ClaudeRendererEnvironment.Apply(env, null, windowSetting: "classic");
+        Assert.Equal("1", env[NoFlicker]);
+    }
+
+    [Fact]
+    public void TheUsersOwnRendererVariable_OutranksTheWindowsSetting()
+    {
+        var env = new Dictionary<string, string> { [ClaudeRendererEnvironment.DisableAltScreenVar] = "1" };
+        ClaudeRendererEnvironment.Apply(env, null, windowSetting: "fullscreen");
+        Assert.False(env.ContainsKey(NoFlicker));
+    }
+
+    [Fact]
+    public void TheSharedBuilder_CarriesTheWindowsSetting()
+    {
+        var env = PtyEnvironment.Build(80, 24, overlay: null,
+            parent: new System.Collections.Hashtable { ["PATH"] = "/usr/bin" }, claudeTui: "classic");
+        Assert.Equal("0", env[NoFlicker]);
     }
 }
