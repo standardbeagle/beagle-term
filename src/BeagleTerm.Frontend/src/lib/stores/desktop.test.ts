@@ -974,10 +974,11 @@ describe('a failed connect removes only a fresh stub', () => {
   });
 
   /**
-   * One event, one toast. The kept tab's interruption carries the retry and the pane marker; the
-   * handler's own "connection failed" toast beside it said the same thing a second time.
+   * One event, one entry. The kept tab's interruption carries the retry and the pane marker; the
+   * handler's own "connection failed" toast beside it said the same thing a second time. The
+   * interruption itself is the pane marker and the Inbox, so nothing is toasted at all.
    */
-  it('raises only the interruption toast for a kept tab', async () => {
+  it('records only the interruption for a kept tab, and toasts nothing', async () => {
     seedDesktop();
     setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
     desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-wsl', 'p-live');
@@ -988,9 +989,10 @@ describe('a failed connect removes only a fresh stub', () => {
     interruptions.endQuietRecovery();
 
     expect(notificationStore.notifications.map((n) => n.title)).toEqual(['Sessions interrupted']);
+    expect(notificationStore.toasts).toHaveLength(0);
   });
 
-  it('raises only the interruption toast for a kept local tab on session:error', async () => {
+  it('records only the interruption for a kept local tab on session:error', async () => {
     seedDesktop();
     desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-local-x', 'p-live');
     await answerOpen({ sessionId: 'sess-live', name: 'PowerShell' }, 'p-live');

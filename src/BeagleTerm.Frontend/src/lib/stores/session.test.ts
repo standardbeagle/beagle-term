@@ -36,7 +36,7 @@ vi.mock('$lib/stores/desktop.svelte', () => ({
 }));
 
 vi.mock('$lib/stores/notifications.svelte', () => ({
-  notificationStore: { showToast: (...args: unknown[]) => mockShowToast(...args) }
+  notificationStore: { record: () => ({}), showToast: (...args: unknown[]) => mockShowToast(...args) }
 }));
 
 import { sessionStore } from './session.svelte';

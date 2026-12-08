@@ -377,6 +377,29 @@ internal sealed class ProgramStatusSet
     public bool DropTransient() => RemoveWhere(r => r.State is ProgramStatusProtocol.Working or ProgramStatusProtocol.Blocked
         or ProgramStatusProtocol.Idle);
 
+    /// <summary>Every record, oldest first: what a live upgrade hands to the next daemon (<see cref="Restore"/>).</summary>
+    public List<ProgramStatusRecord> RecordsOldestFirst() =>
+        _records.Values.OrderBy(v => v.Seq).Select(v => v.Record).ToList();
+
+    /// <summary>
+    /// The adopter's half of a live upgrade: the donor's records, oldest first, replacing whatever is held. Bounded by
+    /// this set's capacity (the newest are kept), as if they had been applied in order.
+    /// </summary>
+    public void Restore(IEnumerable<ProgramStatusRecord> oldestFirst, bool aliasesMuted)
+    {
+        _records.Clear();
+        foreach (var record in oldestFirst)
+        {
+            if (record is null || string.IsNullOrEmpty(record.State) || string.IsNullOrEmpty(record.Source)) continue;
+            var key = KeyOf(record.Id);
+            if (!_records.ContainsKey(key) && _records.Count >= _capacity)
+                _records.Remove(_records.MinBy(kv => kv.Value.Seq).Key);
+            _records[key] = (record, ++_seq);
+        }
+        AliasesMuted = aliasesMuted;
+        _snapshot = null;
+    }
+
     /// <summary>A full reset (RIS): every record goes, and the aliases map again.</summary>
     public bool Reset()
     {

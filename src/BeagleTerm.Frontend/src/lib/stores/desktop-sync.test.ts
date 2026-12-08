@@ -13,7 +13,7 @@ vi.mock('./messages', () => ({ on: vi.fn(() => () => {}), send: vi.fn(), discard
 vi.mock('./rpc', () => ({ tryRequest: vi.fn(() => Promise.resolve({ ok: true, value: {} })) }));
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: vi.fn() } }));
 vi.mock('./unplaced.svelte', () => ({ unplacedStore: { forget: vi.fn() } }));
-vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast: vi.fn() } }));
+vi.mock('./notifications.svelte', () => ({ notificationStore: { record: () => ({}), showToast: vi.fn() } }));
 vi.mock('svelte', async () => {
   const actual = await vi.importActual<typeof import('svelte')>('svelte');
   return { ...actual, flushSync: (fn?: () => void) => fn?.() };
