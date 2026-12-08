@@ -182,7 +182,8 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         var envSm = psSessionId != null && _sessionManagers.TryGetValue(psSessionId, out var envBySession)
             ? envBySession
             : null;
-        var ptyEnv = PtyEnvironment.Build(cols.Value, rows.Value, envSm?.SnapshotEnvironmentOverlay());
+        var ptyEnv = PtyEnvironment.Build(cols.Value, rows.Value, envSm?.SnapshotEnvironmentOverlay(),
+            claudeTui: envSm?.ClaudeTuiSetting);
         var (program, programArgs) = SpawnCommandResolver.ApplyEnvPrefix(command, args, ptyEnv);
         var (app, commandLine) = AiCliOverride.Resolve(program, programArgs);
         // Found the way the user's shell would find it, as process.spawn does (SpawnCommandResolver);

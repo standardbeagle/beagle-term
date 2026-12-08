@@ -437,6 +437,25 @@ install`, `agents setup` for claude/codex/opencode/gemini/copilot), the repo-roo
 (`AgentPluginEnvironment`; session-only, writes no config, `BEAGLE_AGENT_PLUGIN=off`). Edit the
 SKILL.md files, never a Go string; `agent_plugin_test.go` fails on drift or a verb main.go lacks.
 
+**Claude Code runs on its fullscreen renderer in every terminal** (`ClaudeRendererEnvironment`,
+beside `AgentPluginEnvironment` in `PtyEnvironment.Build`; session-only, writes no config). Claude
+Code has two renderers: classic writes the conversation into the normal screen and its scrollback,
+fullscreen (`tui: "fullscreen"`) draws on the alternate screen with its own virtualized history and
+takes the mouse wheel. Fullscreen is the one this terminal holds exactly — a reattach paints the
+daemon's screen, which is all an alternate-screen program has, while classic history is scrollback
+the daemon keeps only `BEAGLE_SCREEN_SCROLLBACK` lines of. Claude Code also turns fullscreen off by
+itself on some hosts (Windows over SSH, its boot canary). The daemon sets Claude Code's documented
+per-session switch `CLAUDE_CODE_NO_FLICKER` (`1` fullscreen, `0` classic; it outranks the saved
+`tui` setting for that process only). The choice is `fullscreen` (default) `| classic | off`, first
+match wins: a `CLAUDE_CODE_NO_FLICKER` or `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` already in the
+terminal's environment, or set or unset on the session (the user's, left alone); `BEAGLE_CLAUDE_TUI`
+on the daemon or the session; the window's setting (Settings > Shell, `settings.claude.tui`, sent on
+`sm.connect` as `claudeTui` and kept on the session manager). Claude Code's "Try the new fullscreen
+renderer?" dialog is offered only to a session that started classic with no saved `tui`, so the
+default never sees it; nothing suppresses it by variable (its count is `fullscreenUpsellSeenCount` in
+`~/.claude.json`, three launches or "Not now"), and we write no config, so `classic` may still see it. So a claude block has no xterm scrollbar by design: its
+history is Claude's own (wheel, PgUp/PgDn, Ctrl+O transcript; `[` there writes it to scrollback).
+
 ## Architecture
 
 **Session server is the source of truth** (tmux model). It owns PTY sessions, AI chat,

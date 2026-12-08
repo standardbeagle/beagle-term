@@ -1935,7 +1935,21 @@ internal sealed class SessionManagerInstance : IDisposable
         // From the session's store, never the runspace: a spawn must not fail because a command
         // is running, and the store is exactly what that command's $env: sees. A pipes process (an
         // agent) gets no `auto` secrets; one named in process.spawn {secrets} still reaches it.
-        PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay(), autoSecrets: autoSecrets);
+        PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay(), autoSecrets: autoSecrets,
+            claudeTui: ClaudeTuiSetting);
+
+    /// <summary>
+    /// The window's choice of Claude Code renderer for this session's terminals (Settings &gt; Shell,
+    /// <c>sm.connect {claudeTui}</c>): <c>fullscreen</c>, <c>classic</c> or <c>off</c>, or null when
+    /// the connecting client sent none. Updated on every connect that sends it, so a reload carries a
+    /// changed setting to the terminals opened after it (ClaudeRendererEnvironment).
+    /// </summary>
+    internal string? ClaudeTuiSetting
+    {
+        get => Volatile.Read(ref _claudeTuiSetting);
+        set => Volatile.Write(ref _claudeTuiSetting, value);
+    }
+    private string? _claudeTuiSetting;
 
     /// <summary>
     /// A copy of this session's own variables, deletion tombstones (null) included — what

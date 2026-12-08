@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { settingsStore, type PsbashrcMode } from '$lib/stores/settings.svelte';
+  import { settingsStore, type ClaudeTui, type PsbashrcMode } from '$lib/stores/settings.svelte';
   import SettingGroup from './kit/SettingGroup.svelte';
   import SettingRow from './kit/SettingRow.svelte';
   import RadioList from './kit/RadioList.svelte';
@@ -63,6 +63,38 @@
           {/if}
         </div>
       {/if}
+    {/snippet}
+  </SettingRow>
+</SettingGroup>
+
+{#snippet claudeDesc()}
+  Which renderer Claude Code starts on in a terminal. Fullscreen draws on the alternate screen with its own
+  scrolling (wheel, PgUp/PgDn), and a reattached terminal shows it exactly. Applies to terminals opened after the
+  session next connects (a new desktop or a reload). A <code>CLAUDE_CODE_NO_FLICKER</code>,
+  <code>CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN</code> or <code>BEAGLE_CLAUDE_TUI</code> in the environment wins.
+{/snippet}
+
+<SettingGroup title="Claude Code">
+  <SettingRow
+    label="Renderer"
+    description={claudeDesc}
+    stacked
+    modified={settingsStore.claudeTui !== 'fullscreen'}
+    onReset={() => settingsStore.setClaudeTui('fullscreen')}
+    defaultText="Fullscreen"
+  >
+    {#snippet control({ labelId, describedBy })}
+      <RadioList
+        labelledBy={labelId}
+        {describedBy}
+        value={settingsStore.claudeTui}
+        onChange={(v: ClaudeTui) => settingsStore.setClaudeTui(v)}
+        options={[
+          { value: 'fullscreen', label: 'Fullscreen', hint: 'Flicker-free, mouse support, history inside Claude Code' },
+          { value: 'classic', label: 'Classic', hint: "History in the terminal's scrollback" },
+          { value: 'off', label: "Claude Code's own setting", hint: 'Set nothing; Claude Code decides (/tui)' },
+        ]}
+      />
     {/snippet}
   </SettingRow>
 </SettingGroup>

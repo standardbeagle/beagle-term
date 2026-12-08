@@ -201,6 +201,16 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
+    /// Records the window's Claude Code renderer setting (<c>claudeTui</c>) on the manager. A connect
+    /// that sends none (an older window, a CLI) leaves what an earlier connect recorded.
+    /// </summary>
+    private static void ApplyClaudeTui(SessionManagerInstance sm, JsonRpcRequest request)
+    {
+        if (request.GetStringParam("claudeTui") is { } claudeTui)
+            sm.ClaudeTuiSetting = claudeTui;
+    }
+
+    /// <summary>
     /// The check-build-publish half of <c>sm.connect</c>, run under this index key's gate. Split
     /// out only so the gate can wrap it without re-indenting the body.
     /// </summary>
@@ -227,6 +237,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
             // Hand the manager over from whoever held it.
             HandOver(client, existing);
+            ApplyClaudeTui(existing, request);
 
             var envInfo = existing.GetEnvironmentInfo();
             await client.WriteResponseAsync(request.Id, new
@@ -414,6 +425,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             });
         }
 
+        ApplyClaudeTui(sm, request);
         ReleaseIfClientIsGone(client, sm);
 
         var info = sm.GetEnvironmentInfo();
