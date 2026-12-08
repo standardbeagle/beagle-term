@@ -22,6 +22,7 @@ import { turnOutcomes } from './turn-outcomes.svelte';
 import { processActivity } from './process-activity.svelte';
 import { reviews } from './reviews.svelte';
 import { notices } from './posts.svelte';
+import { postSection } from './post-model';
 import { reviewPlaceName } from '$lib/utils/review-list';
 import { titleWorthShowing } from '$lib/utils/terminal-context';
 import {
@@ -137,6 +138,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       windowKey: n.windowKey,
       projectName: n.projectName,
       kind: n.kind,
+      section: postSection(n),
       title: n.title ?? n.body?.replace(/\s+/g, ' ').trim().slice(0, 80) ?? (n.hasHtml ? 'Page' : 'Notice'),
       from: n.from.name ?? n.from.agent,
       since: Date.parse(n.updatedAt) || railClock.now

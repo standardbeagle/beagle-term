@@ -43,6 +43,8 @@ func noticeMCPTools() []mcpTool {
 				"category":  str("<tool>.<kind>, lowercase, e.g. kw.verify or ci.build."),
 				"key":       str("A stable key (up to 128): posting it again replaces that notice instead of adding one."),
 				"project":   str("A project key, name or path. Default: the project of your working directory."),
+				"scope":     {"type": "string", "enum": []string{"project", "host"}, "description": "project (default) | host: about this machine as a whole (its server, its disk), filed in the host's own queue. A host notice names no project."},
+				"demand":    {"type": "string", "enum": []string{"ambient", "outcome", "decide", "blocked"}, "description": "What it asks of the user, which decides where the window shows it: ambient (only in its queue and history), outcome (To review), decide or blocked (Needs you). Default: from kind."},
 				"question": map[string]any{
 					"type": "object",
 					"description": "Makes it a question (kind action). {options: [{id, label, detail?}] (up to 8; id like an " +
@@ -62,8 +64,8 @@ func noticeMCPTools() []mcpTool {
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				p := noticePost{Project: strArg(a, "project"), Kind: strArg(a, "kind"), Severity: strArg(a, "severity"),
 					Category: strArg(a, "category"), Key: strArg(a, "key"), Title: strArg(a, "title"),
-					Summary: strArg(a, "summary"),
-					Body:    strArg(a, "body"), HTML: strArg(a, "html")}
+					Summary: strArg(a, "summary"), Scope: strArg(a, "scope"), Demand: strArg(a, "demand"),
+					Body: strArg(a, "body"), HTML: strArg(a, "html")}
 				if f := strArg(a, "html_file"); f != "" {
 					if p.HTML != "" {
 						return "", errors.New("pass html or html_file, not both")

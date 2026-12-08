@@ -1,3 +1,4 @@
+import { parsePost, postSection } from '$lib/stores/post-model';
 import { describe, expect, it } from 'vitest';
 import { backgroundPhrase, buildInbox, eligibleOf, isEligible, MIN_TURN_MS, nextEligible, type InboxProjectNotice, type InboxReview, type InboxSources } from './inbox-items';
 import { LEAF_ORB, type LeafStatus, type RailNode } from './rail-nodes';
@@ -328,6 +329,34 @@ describe('project notices', () => {
     expect(row).toMatchObject({ section: 'needs', orb: 'needs', phrases: ['needs you', 'claude · app'] });
     expect(isEligible(row)).toBe(true);
     expect(nextEligible(lists, null)?.key).toBe('project-notice:n1');
+  });
+
+  it("follows the poster's demand over its kind: ambient stays out, blocked asks, outcome is reviewed", () => {
+    const lists = buildInbox(sources({ projectNotices: [
+      notice({ id: 'quiet', kind: 'action', section: null, title: 'Disk 80% full' }),
+      notice({ id: 'stop', kind: 'update', section: 'needs', title: 'Disk full: builds are failing' }),
+      notice({ id: 'done', kind: 'action', section: 'review', title: 'Cleaned 4 GB' })
+    ] }));
+    expect(lists.needs.map((r) => r.key)).toEqual(['project-notice:stop']);
+    expect(lists.needs[0]).toMatchObject({ orb: 'needs', phrases: ['needs you', 'claude · app'] });
+    expect(lists.review.map((r) => r.key)).toEqual(['project-notice:done']);
+  });
+});
+
+describe('postSection', () => {
+  it('places a post by its demand, else by its kind', () => {
+    expect(postSection({ kind: 'action', demand: 'ambient' })).toBeNull();
+    expect(postSection({ kind: 'action', demand: 'outcome' })).toBe('review');
+    expect(postSection({ kind: 'update', demand: 'decide' })).toBe('needs');
+    expect(postSection({ kind: 'update', demand: 'blocked' })).toBe('needs');
+    expect(postSection({ kind: 'action', demand: null })).toBe('needs');
+    expect(postSection({ kind: 'answer', demand: null })).toBe('review');
+  });
+
+  it('reads scope and demand off the wire, and nothing it does not know', () => {
+    const base = { id: 'n-1', projectKey: 'host:', projectName: 'buildhost', kind: 'update' };
+    expect(parsePost({ ...base, scope: 'host', demand: 'ambient' }, 'h', 'sm')).toMatchObject({ scope: 'host', demand: 'ambient' });
+    expect(parsePost({ ...base, scope: 'galaxy', demand: 'urgent' }, 'h', 'sm')).toMatchObject({ scope: 'project', demand: null });
   });
 });
 

@@ -57,8 +57,15 @@ export interface PostSurface {
 /** `open` until it is answered, dismissed by the user, or withdrawn by its poster. */
 export type PostState = 'open' | 'answered' | 'dismissed' | 'withdrawn';
 
+/** What a post asks of the user (daemon `Post.Demand`); null: from its kind. */
+export type PostDemand = 'ambient' | 'outcome' | 'decide' | 'blocked';
+
 export interface Post {
   id: string;
+  /** `host`: about the machine as a whole (its server, its disk), filed in the host's own queue. */
+  scope: 'project' | 'host';
+  /** What it asks of the user, which places it: see {@link postSection}. Null: from {@link Post.kind}. */
+  demand: PostDemand | null;
   /** The daemon's project key; `projectKey` qualified by host is `windowKey`. */
   projectKey: string;
   windowKey: string;
@@ -173,6 +180,8 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
   const resolved = r.resolved && typeof r.resolved === 'object' ? (r.resolved as Record<string, unknown>) : null;
   return {
     id: r.id,
+    scope: r.scope === 'host' ? 'host' : 'project',
+    demand: r.demand === 'ambient' || r.demand === 'outcome' || r.demand === 'decide' || r.demand === 'blocked' ? r.demand : null,
     projectKey: r.projectKey,
     windowKey: windowKeyOf(r.projectKey, hostKey),
     projectName: str(r.projectName) ?? r.projectKey,
@@ -234,3 +243,18 @@ export const inQueue = (p: Post): boolean => p.dismissedAt === null;
 
 /** Whether a post asks the user something: a question, a reply box, or a surface waiting on an answer. */
 export const asks = (p: Post): boolean => p.question !== null || p.surface !== null || p.round !== null || p.replyable;
+
+/**
+ * Where the Inbox lists an unread post, from what it asks of the user: `ambient` nowhere (its queue and the
+ * history only), `outcome` To review, `decide` / `blocked` Needs you. With no demand, its kind decides, as before:
+ * `action` is Needs you, anything else To review.
+ */
+export function postSection(p: { kind: NoticeKind; demand: PostDemand | null }): 'needs' | 'review' | null {
+  switch (p.demand) {
+    case 'ambient': return null;
+    case 'outcome': return 'review';
+    case 'decide':
+    case 'blocked': return 'needs';
+    default: return p.kind === 'action' ? 'needs' : 'review';
+  }
+}

@@ -142,6 +142,30 @@ public sealed class PostTests : IDisposable
     }
 
     [Fact]
+    public async Task A_host_notice_is_filed_under_the_host_with_its_demand_and_bad_ones_are_refused()
+    {
+        var rig = NewRig();
+        var posted = Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Repo("app"), title = "Disk 95% full", scope = "host", demand = "ambient",
+        })).GetProperty("notice");
+        Assert.Equal(Post.HostProjectKey, posted.GetProperty("projectKey").GetString());
+        Assert.Equal("host", posted.GetProperty("scope").GetString());
+        Assert.Equal("ambient", posted.GetProperty("demand").GetString());
+        var stored = rig.Handler.Store.Get(posted.GetProperty("id").GetString()!)!;
+        Assert.Equal(Post.HostScope, stored.Scope);
+
+        // A project notice says so on the wire, and carries no demand unless it was given one.
+        var plain = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), title = "Built" })).GetProperty("notice");
+        Assert.Equal("project", plain.GetProperty("scope").GetString());
+        Assert.False(plain.TryGetProperty("demand", out var d) && d.ValueKind != JsonValueKind.Null);
+
+        Assert.True((await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), title = "x", scope = "galaxy" })).TryGetProperty("error", out _));
+        Assert.True((await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), title = "x", demand = "urgent" })).TryGetProperty("error", out _));
+        Assert.True((await CallAsync(rig, rig.Agent, "notice.post", new { title = "x", scope = "host", project = "app" })).TryGetProperty("error", out _));
+    }
+
+    [Fact]
     public async Task Only_a_window_answers_and_only_with_what_the_question_offers()
     {
         var rig = NewRig();
