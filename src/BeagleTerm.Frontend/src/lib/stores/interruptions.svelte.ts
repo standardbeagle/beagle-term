@@ -20,7 +20,7 @@ import { on } from '$lib/stores/messages';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { hostRecovery, hostKeyOfSessionManager, hostLabelOfSessionManager } from '$lib/stores/host-recovery.svelte';
 import {
-  summarizeDaemonRestarted, summarizeDaemonStopped, summarizeInterrupted, summarizeReplaceRestart
+  summarizeReplaceRestart
 } from '$lib/utils/restart-messages';
 
 /**
@@ -578,29 +578,18 @@ function createInterruptionStore() {
       if (entry.reason === 'daemon-restarted' && restartedAt !== undefined
         && Date.now() - restartedAt < HOST_RESTART_WINDOW_MS) return;
 
-      // The banner rides the app's existing notification surface rather than a parallel one, so
-      // it lands where the user already looks for things that went wrong. `warning`, not `error`:
-      // nothing failed, state was interrupted, and the scrollback is still there.
-      notificationStore.showToast(
-        'Sessions interrupted',
-        describeInterruption(entry),
-        'warning',
-        // Decide: the panes are dead and only the user can say whether that work should be
-        // restarted. A five-second toast for it was how an interruption went unnoticed until
-        // someone typed into a terminal that no longer existed.
-        // Coalesced across hosts: an upgrade interrupts every host at once, and that is one event
-        // to the user. Each host (and reason) stays its own named line, so a second host's losses
-        // are listed beside the first's rather than folded into a count.
-        { demand: 'Decide', groupKey: 'sessions:interrupted', summarize: summarizeInterrupted,
-          member: {
-            id: `${hostOf(input)}|${entry.reason}`,
-            label: input.connectionKey ? hostLabelOf(input.connectionKey) : (hostLabelOfSessionManager(input.sessionManagerId) ?? hostOf(input)),
-            detail: describeInterruption(entry),
-            // The pane that holds the casualties, when the reporter named it: "Go to" lands on
-            // the tombstones, where Restart and Dismiss are.
-            ...(entry.ownerProcessId ? { origin: { processId: entry.ownerProcessId } } : {})
-          } }
-      );
+      // Pane marker + Inbox, never a toast. The pane that held the work shows a tombstone with Restart and
+      // Dismiss, its dock card says so, and the Inbox lists it under "To review" and pulses until it is dealt
+      // with. A toast repeated that, and the drawer added a row each time it fired. The history keeps one entry
+      // per host and reason, counted, so "what happened while I was away" still has an answer. `warning`, not
+      // `error`: nothing failed, state was interrupted, and the scrollback is still there.
+      const host = hostOf(input);
+      notificationStore.record('Sessions interrupted', describeInterruption(entry), {
+        severity: 'warning',
+        scope: 'host',
+        dedupeKey: `sessions-interrupted:${host}|${entry.reason}`,
+        ...(entry.ownerProcessId ? { origin: { processId: entry.ownerProcessId } } : {})
+      });
     },
 
     /**
@@ -656,17 +645,13 @@ function createInterruptionStore() {
       // Stopped because the user replaced it: they already know.
       if (expectingReplacement(host)) return;
 
-      // Its own groupKey: collapsing it into the casualty toast would replace "somebody stopped
-      // this daemon" with "N sessions could not be reattached", which is the symptom, not the
-      // cause — and the cause is the only half the user can act on.
-      notificationStore.showToast(
-        'Session daemon stopped',
-        describeInterruption(entry),
-        'warning',
-        { demand: 'Decide', groupKey: 'sessions:daemon-stopped', summarize: summarizeDaemonStopped,
-          member: { id: host, label: input.what ?? hostLabelOfSessionManager(input.sessionManagerId) ?? host,
-            detail: describeInterruption(entry) } }
-      );
+      // The Inbox lists the stopped daemon under its host (inbox.svelte.ts daemonStops); the history keeps one
+      // entry per host. No toast: see report() above.
+      notificationStore.record('Session daemon stopped', describeInterruption(entry), {
+        severity: 'warning',
+        scope: 'host',
+        dedupeKey: `daemon-stopped:${host}`
+      });
     },
 
     /**
@@ -683,12 +668,11 @@ function createInterruptionStore() {
       hostRestarts.set(input.connectionKey, Date.now());
       if (expectingReplacement(input.connectionKey)) return;
       const host = input.what ?? input.connectionKey;
-      notificationStore.showToast(
+      // Each pane that held a session marks it, with Restart, and the Inbox lists them: no toast (see report()).
+      notificationStore.record(
         'Session daemon restarted',
         `The session daemon on ${host} restarted, so the sessions it was running are gone. Each pane that held one says so, with Restart.`,
-        'warning',
-        { demand: 'Decide', groupKey: 'sessions:daemon-restarted', summarize: summarizeDaemonRestarted,
-          member: { id: input.connectionKey, label: host } }
+        { severity: 'warning', scope: 'host', dedupeKey: `daemon-restarted:${input.connectionKey}` }
       );
     },
 
@@ -709,7 +693,9 @@ function createInterruptionStore() {
       notificationStore.showToast(
         'Session server upgraded',
         `The session server on ${host} was upgraded. Your terminals kept running.`,
-        'info'
+        'info',
+        // One history entry per host, counted, however many upgrades it has seen.
+        { scope: 'host', dedupeKey: `daemon-upgraded:${input.connectionKey}` }
       );
     },
 
@@ -914,7 +900,9 @@ try {
     notificationStore.showToast(
       'Server busy',
       `The daemon dropped a ${payload?.method ?? 'notification'} for lack of room — repeat what it carried (e.g. answer the prompt again).`,
-      'warning'
+      'warning',
+      // A busy daemon drops many in a row: one entry per method, counted.
+      { scope: 'host', dedupeKey: `server-busy:${payload?.method ?? 'notification'}` }
     );
     flushSync();
   });

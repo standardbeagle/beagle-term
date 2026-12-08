@@ -18,7 +18,7 @@ vi.mock('$lib/stores/messages', () => ({
   onConnectionChange: vi.fn(() => () => {})
 }));
 vi.mock('$lib/stores/notifications.svelte', () => ({
-  notificationStore: { showToast: (...a: unknown[]) => mockToast(...a) }
+  notificationStore: { record: () => ({}), showToast: (...a: unknown[]) => mockToast(...a) }
 }));
 vi.mock('$lib/theme/theme.svelte', () => ({ themeStore: { setMode: vi.fn() } }));
 vi.mock('$lib/theme/typography.svelte', () => ({

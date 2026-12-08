@@ -302,9 +302,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (utcNow - _agentLookedUpAt < AgentLookupInterval) return _foundAgent ?? Model.Command;
             _agentLookedUpAt = utcNow; // claimed: a concurrent poll uses the previous answer
         }
-        var found = AgentProcessDetector.Find(pid, ProcessTable());
-        lock (_activityLock) _foundAgent = found;
-        return found ?? Model.Command;
+        var table = ProcessTable();
+        // A table that could not be read (AgentProcessDetector.Snapshot answers empty) is no evidence: the pane's own
+        // shell would be in any real one. Keep the last answer, or every window drops the agent's name and project
+        // until the next lookup and shows the bare program instead.
+        var readable = table.Count > 0;
+        var found = readable ? AgentProcessDetector.Find(pid, table) : null;
+        lock (_activityLock)
+        {
+            if (readable) _foundAgent = found;
+            return _foundAgent ?? Model.Command;
+        }
     }
 
     // A program blocked on its own surface (an interview round, a plan to approve) is waiting for the
@@ -1659,6 +1667,55 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal void SeedScreen(string? snapshot)
     {
         if (snapshot is not null) _pump.SeedScreenFromHandover(snapshot);
+    }
+
+    /// <summary>
+    /// The donor's half: what the program said about itself (<see cref="HandedProgramState"/>), or null when it said
+    /// nothing. The title is not here: it is on the screen, which the snapshot carries.
+    /// </summary>
+    internal LiveUpgrade.HandedProgramState? DescribeProgramState()
+    {
+        lock (_activityLock)
+        {
+            var vars = _userVars.Snapshot;
+            var records = _programStatus.Count == 0 ? null : _programStatus.RecordsOldestFirst();
+            if (_status is null && _progress is null && vars is null && _badges.IsEmpty && records is null && !_programStatus.AliasesMuted)
+                return null;
+            return new LiveUpgrade.HandedProgramState
+            {
+                Status = _status,
+                ProgressState = _progress?.State,
+                Progress = _progress?.Percent,
+                UserVars = vars is null ? null : new Dictionary<string, string>(vars, StringComparer.Ordinal),
+                Badges = _badges.IsEmpty ? null : _badges.ToList(),
+                StatusRecords = records,
+                AliasesMuted = _programStatus.AliasesMuted,
+            };
+        }
+    }
+
+    /// <summary>
+    /// The adopter's half, after the screen is seeded (a snapshot can carry a reset, which clears the records) and
+    /// before the first live byte. The donor's limits are re-applied: it is another build.
+    /// </summary>
+    internal void RestoreProgramState(LiveUpgrade.HandedProgramState? state)
+    {
+        if (state is null) return;
+        lock (_activityLock)
+        {
+            _status = string.IsNullOrEmpty(state.Status) ? null : OscSignals.Clean(state.Status, OscSignals.MaxTextChars);
+            _progress = string.IsNullOrEmpty(state.ProgressState) ? null
+                : (state.ProgressState, state.Progress is { } p ? Math.Clamp(p, 0, 100) : null);
+            _userVars.Clear();
+            foreach (var (name, value) in state.UserVars ?? [])
+                if (!string.IsNullOrEmpty(name) && value is not null) _userVars.Apply(new OscSignals.UserVar(name, value));
+            var badges = (state.Badges ?? [])
+                .Where(b => b is not null && ProcessBadges.IsName(b.Key, ProcessBadges.MaxKeyChars))
+                .Take(ProcessBadges.MaxBadges)
+                .Select(b => b with { Value = ProcessBadges.CleanValue(b.Value) });
+            _badges = System.Collections.Immutable.ImmutableList.CreateRange(badges);
+            _programStatus.Restore(state.StatusRecords ?? [], state.AliasesMuted);
+        }
     }
 
     /// <summary>The cell size the donor's window last reported, without a resize (the PTY already has it).</summary>

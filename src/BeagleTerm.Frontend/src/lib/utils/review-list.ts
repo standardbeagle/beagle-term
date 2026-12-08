@@ -79,10 +79,22 @@ export interface PendingReview {
   repo: RepoIdentity | null;
 }
 
-/** Every surface the daemon marked pending, oldest ask first. An ended terminal's are not waiting. */
+/**
+ * An interview its agent has finished (`interview_done`): nothing in it waits on the user any more,
+ * whatever review mark it still carries — the daemon keeps a pending mark across the emitter's
+ * redraws, and the closing redraw is one of them.
+ */
+function finishedInterview(s: Surface): boolean {
+  return s.kind === 'frame' && s.data?.app === 'beagle-interview/1' && s.data?.status === 'done';
+}
+
+/**
+ * Every surface the daemon marked pending, oldest ask first. An ended terminal's are not waiting, and
+ * neither is a finished interview.
+ */
 export function pendingOf(all: readonly Surface[]): PendingReview[] {
   return all
-    .filter((s) => s.review?.state === 'pending' && s.state !== 'closed')
+    .filter((s) => s.review?.state === 'pending' && s.state !== 'closed' && !finishedInterview(s))
     .map((s) => ({ surface: s, since: s.review!.since, cwd: s.review!.cwd ?? null, repo: s.review!.repo ?? null }))
     .sort((a, b) => a.since.localeCompare(b.since));
 }

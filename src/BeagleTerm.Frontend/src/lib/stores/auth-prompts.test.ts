@@ -17,6 +17,8 @@ vi.mock('$lib/stores/messages', () => ({
 }));
 
 import { authPromptStore } from './auth-prompts.svelte';
+import { notificationStore } from './notifications.svelte';
+import { serverReplacePromptStore } from './server-replace-prompt.svelte';
 import { overlayForIframeRequest, subscribeIframeRouting, type IframeOverlay } from './iframe-routing';
 import type { Desktop } from '$lib/types/desktop';
 
@@ -112,5 +114,33 @@ describe('iframe routing', () => {
     emit('pty:iframe:release', { sessionId: 'pty-1' });
     expect(o.d1.iframeState).toBeNull();
     unsubs.forEach((u) => u());
+  });
+
+});
+
+describe('an expired replace question', () => {
+  let unsubs: (() => void)[] = [];
+  beforeEach(() => {
+    unsubs.forEach((u) => u());
+    handlers.clear();
+    authPromptStore.reset();
+    unsubs = authPromptStore.subscribe();
+  });
+
+  it('files an expired replace question once per host in the history, with no toast', () => {
+    notificationStore.dismissAll();
+    const toast = vi.spyOn(notificationStore, 'showToast');
+    for (const id of ['x1', 'x2', 'x3']) {
+      emit('auth:confirm-required', { requestId: id, connectionKey: 'wsl://Ubuntu', localVersion: 'b', remoteVersion: 'a' });
+      emit('auth:confirm-expired', { requestId: id, connectionKey: 'wsl://Ubuntu' });
+    }
+    expect(toast).not.toHaveBeenCalled();
+    const rows = notificationStore.notifications.filter((n) => n.title === 'Session server left running');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].dedupeKey).toBe('server-replace-expired:wsl://Ubuntu');
+    expect(rows[0].scope).toBe('host');
+    expect(rows[0].repeatCount ?? 1).toBeGreaterThan(1);
+    expect(serverReplacePromptStore.expiredNotice).toBeNull();
+    toast.mockRestore();
   });
 });
