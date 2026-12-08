@@ -63,7 +63,10 @@ const run = (cmd, args, opts = {}) => {
 if (process.argv.includes('--prepare')) {
   const dotnetFlags = ['-c', 'Debug', '-p:SkipFrontend=true', '-p:SkipSessionServer=true', '--nologo', '-v:q'];
   run('dotnet', ['build', 'src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj', ...dotnetFlags]);
-  run('dotnet', ['build', 'src/BeagleTerm/BeagleTerm.csproj', ...dotnetFlags]);
+  // BEAGLE_DEMO_REMOTE=1: also publish the linux session-server payloads an SSH/WSL host is
+  // deployed from (incremental; skipped by default because no demo but a remote one needs them).
+  const appFlags = process.env.BEAGLE_DEMO_REMOTE === '1' ? dotnetFlags.filter((f) => f !== '-p:SkipSessionServer=true') : dotnetFlags;
+  run('dotnet', ['build', 'src/BeagleTerm/BeagleTerm.csproj', ...appFlags]);
   run('pnpm', ['install', '--frozen-lockfile'], {cwd: frontendDir});
   fs.mkdirSync(binDir, {recursive: true});
   // Static: the same binary runs on the host and in the stack container.
@@ -117,12 +120,14 @@ if (!process.argv.includes('--prepare') && containerWanted()) {
   const image = ensureImage();
   const mount = '/opt/beagleterm';
   spawnSync('docker', ['rm', '-f', containerName], {stdio: 'ignore'});
-  const pass = ['BEAGLE_DEMO_BACKEND_PORT', 'BEAGLE_DEMO_FRONTEND_PORT', 'BEAGLE_DEMO_KEEP']
+  const pass = ['BEAGLE_DEMO_BACKEND_PORT', 'BEAGLE_DEMO_FRONTEND_PORT', 'BEAGLE_DEMO_KEEP', 'BEAGLE_DEMO_SSH_DIR']
     .filter((k) => process.env[k]).flatMap((k) => ['-e', `${k}=${process.env[k]}`]);
   // Docker runs the container outside the caller's cgroup (a fleet-run booking), so cap it here.
   const args = ['run', '--rm', '--init', '--name', containerName, '--hostname', 'devbox',
     '--cpus', process.env.BEAGLE_DEMO_STACK_CPUS || '3', '--memory', process.env.BEAGLE_DEMO_STACK_MEM || '4g',
     '-p', `127.0.0.1:${frontendPort}:${frontendPort}`, '-v', `${repo}:${mount}`,
+    // BEAGLE_DEMO_DOCKER_NETWORK: join a network a demo's own upstream made (an SSH host to connect to).
+    ...(process.env.BEAGLE_DEMO_DOCKER_NETWORK ? ['--network', process.env.BEAGLE_DEMO_DOCKER_NETWORK] : []),
     '-e', 'BEAGLE_DEMO_IN_CONTAINER=1', ...pass, image,
     'node', `${mount}/scripts/demo-video/start-demo-stack.mjs`];
   log(`container ${containerName} (${image})`);
@@ -173,6 +178,20 @@ const sshConfig = path.join(root, 'ssh_config');
 const knownHosts = path.join(root, 'known_hosts');
 fs.writeFileSync(sshConfig, '');
 fs.writeFileSync(knownHosts, '');
+// BEAGLE_DEMO_SSH_DIR (repo-relative): a demo's own SSH world — `config`, `known_hosts` and the keys
+// they name — copied into the root (keys 0600). `%SSH_DIR%` in config is replaced by the copy's path.
+if (process.env.BEAGLE_DEMO_SSH_DIR) {
+  const src = path.resolve(repo, process.env.BEAGLE_DEMO_SSH_DIR);
+  const dst = d('ssh');
+  for (const f of fs.readdirSync(src)) {
+    fs.copyFileSync(path.join(src, f), path.join(dst, f));
+    fs.chmodSync(path.join(dst, f), 0o600);
+  }
+  const cfg = path.join(dst, 'config');
+  if (fs.existsSync(cfg)) fs.writeFileSync(sshConfig, fs.readFileSync(cfg, 'utf8').replaceAll('%SSH_DIR%', dst));
+  const kh = path.join(dst, 'known_hosts');
+  if (fs.existsSync(kh)) fs.copyFileSync(kh, knownHosts);
+}
 if (process.env.BEAGLE_DEMO_ROOT_FILE) fs.writeFileSync(process.env.BEAGLE_DEMO_ROOT_FILE, root + '\n');
 
 // The terminals' PATH gets the beaglectl built from this tree and a `show-images` helper.

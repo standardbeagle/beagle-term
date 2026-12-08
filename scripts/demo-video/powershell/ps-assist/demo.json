@@ -1,0 +1,80 @@
+{
+  "name": "ps-assist",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "fps": 25,
+  "captionBand": 100,
+  "brand": {
+    "image": "../../assets/sb-logo-light.png",
+    "position": "band"
+  },
+  "cardBrand": {
+    "name": "BeagleTerm",
+    "sub": "standard beagle"
+  },
+  "setup": {
+    "upstream": "../../start-demo-stack.mjs",
+    "waitFor": "http://127.0.0.1:5373/"
+  },
+  "poster": 8,
+  "segments": [
+    {
+      "id": "card-intro",
+      "type": "card",
+      "dur": 3.4,
+      "kicker": "BeagleTerm · PowerShell",
+      "title": "Help where you type",
+      "sub": "Parameter hints, a help card on every command, Explain for any line, and a short tour."
+    },
+    {
+      "id": "assist",
+      "type": "browser",
+      "raw": true,
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/assist.mjs",
+      "keep": [
+        [
+          "mark:ready-0.3",
+          "end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "type": "card",
+      "dur": 3.2,
+      "kicker": "BeagleTerm",
+      "title": "PowerShell, explained in place",
+      "sub": "Every hint has its own switch · standardbeagle.com"
+    }
+  ],
+  "narration": {
+    "voice": "en-US-AndrewNeural",
+    "rate": "+4%",
+    "optional": true,
+    "segments": [
+      {
+        "id": "n1",
+        "text": "As you type a command, its parameters show up as hints. Click one to add it."
+      },
+      {
+        "id": "n2",
+        "text": "Hover a command for its synopsis and examples."
+      },
+      {
+        "id": "n3",
+        "text": "Explain breaks the line into its commands, and shows which parameter every argument bound to."
+      },
+      {
+        "id": "n4",
+        "text": "Go to knows PowerShell too: open any command as a form, or take the tour."
+      },
+      {
+        "id": "n5",
+        "text": "Six short steps through everything you just saw."
+      }
+    ]
+  }
+}

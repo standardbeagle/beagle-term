@@ -1,0 +1,80 @@
+{
+  "name": "ps-grids",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "fps": 25,
+  "captionBand": 100,
+  "brand": {
+    "image": "../../assets/sb-logo-light.png",
+    "position": "band"
+  },
+  "cardBrand": {
+    "name": "BeagleTerm",
+    "sub": "standard beagle"
+  },
+  "setup": {
+    "upstream": "../../start-demo-stack.mjs",
+    "waitFor": "http://127.0.0.1:5373/"
+  },
+  "poster": 8,
+  "segments": [
+    {
+      "id": "card-intro",
+      "type": "card",
+      "dur": 3.4,
+      "kicker": "BeagleTerm · PowerShell",
+      "title": "Two-way grids",
+      "sub": "Edit a cell and BeagleTerm shows the command that makes the change. Tick rows and they become $sel."
+    },
+    {
+      "id": "grids",
+      "type": "browser",
+      "raw": true,
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/grids.mjs",
+      "keep": [
+        [
+          "mark:ready-0.3",
+          "end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "type": "card",
+      "dur": 3.2,
+      "kicker": "BeagleTerm",
+      "title": "A grid that writes back, on your say-so",
+      "sub": "Services, files, variables, aliases, environment, registry · standardbeagle.com"
+    }
+  ],
+  "narration": {
+    "voice": "en-US-AndrewNeural",
+    "rate": "+4%",
+    "optional": true,
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Results are grids, and some of them write back."
+      },
+      {
+        "id": "n2",
+        "text": "Double-click a value and change it. Nothing happens behind your back: you see the exact Set command first."
+      },
+      {
+        "id": "n3",
+        "text": "Run it, and the session has the new value."
+      },
+      {
+        "id": "n4",
+        "text": "Filter the grid, tick the rows you want, and they become dollar-sel in the session."
+      },
+      {
+        "id": "n5",
+        "text": "Pipe to starts your next command with them."
+      }
+    ]
+  }
+}

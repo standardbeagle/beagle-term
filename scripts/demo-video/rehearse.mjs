@@ -40,7 +40,12 @@ for (const seg of segs) {
 for (const group of groups.values()) await rehearseGroup(group);
 
 async function rehearseGroup(group) {
-const stack = spawn('node', [path.join(here, 'start-demo-stack.mjs')], {stdio: ['ignore', 'inherit', 'inherit']});
+// A demo may bring its own upstream (setup.upstream, e.g. one that adds an SSH host around
+// start-demo-stack.mjs); rehearse with it so the segments see what they will record against.
+const specFile = path.join(path.dirname(path.dirname(group[0])), 'demo.json');
+const upstreamRel = fs.existsSync(specFile) ? JSON.parse(fs.readFileSync(specFile, 'utf8')).setup?.upstream : null;
+const upstream = upstreamRel ? path.resolve(path.dirname(specFile), upstreamRel) : path.join(here, 'start-demo-stack.mjs');
+const stack = spawn('node', [upstream], {stdio: ['ignore', 'inherit', 'inherit']});
 const stop = () => new Promise((r) => { if (stack.exitCode !== null) return r(); stack.once('exit', r); stack.kill('SIGTERM'); });
 try {
   const deadline = Date.now() + 180_000;

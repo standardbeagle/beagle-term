@@ -42,6 +42,11 @@ run_dir=$(node "$here/lib/run-spec.mjs" "$demo" "$BEAGLE_DEMO_FRONTEND_PORT")
 
 assemble_only=0
 for a in "$@"; do [ "$a" = "--assemble-only" ] && assemble_only=1; done
+# A demo that connects to an SSH/WSL host says so ("remotePayloads": true): the prepare step then
+# also publishes the session-server payloads that host is deployed from.
+if [ "$(node -e "console.log(require(process.argv[1]).remotePayloads === true)" "$demo/demo.json")" = true ]; then
+  export BEAGLE_DEMO_REMOTE=1
+fi
 if [ "$assemble_only" = 0 ] && [ "${BEAGLE_DEMO_SKIP_PREPARE:-}" != 1 ]; then
   node "$here/start-demo-stack.mjs" --prepare
 fi

@@ -1,0 +1,76 @@
+{
+  "name": "ps-strata",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "fps": 25,
+  "captionBand": 100,
+  "brand": {
+    "image": "../../assets/sb-logo-light.png",
+    "position": "band"
+  },
+  "cardBrand": {
+    "name": "BeagleTerm",
+    "sub": "standard beagle"
+  },
+  "setup": {
+    "upstream": "../../start-demo-stack.mjs",
+    "waitFor": "http://127.0.0.1:5373/"
+  },
+  "poster": 8,
+  "segments": [
+    {
+      "id": "card-intro",
+      "type": "card",
+      "dur": 3.4,
+      "kicker": "BeagleTerm · PowerShell",
+      "title": "Style objects with CSS",
+      "sub": "Grid, Styled or Text, per result. Styled draws objects through your own stylesheet."
+    },
+    {
+      "id": "strata",
+      "type": "browser",
+      "raw": true,
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/strata.mjs",
+      "keep": [
+        [
+          "mark:ready-0.3",
+          "end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "type": "card",
+      "dur": 3.2,
+      "kicker": "BeagleTerm",
+      "title": "Selectors on types and properties",
+      "sub": "Strata CSS, checked as you type · standardbeagle.com"
+    }
+  ],
+  "narration": {
+    "voice": "en-US-AndrewNeural",
+    "rate": "+4%",
+    "optional": true,
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Here's a list of build jobs, as a grid."
+      },
+      {
+        "id": "n2",
+        "text": "In settings, a stylesheet. Each object is an element named by its type, and its properties are attributes you can select on."
+      },
+      {
+        "id": "n3",
+        "text": "Every result has a switch: the grid, the styled view, or plain text."
+      },
+      {
+        "id": "n4",
+        "text": "Tell it a type should always open styled, and from then on, it does."
+      }
+    ]
+  }
+}
