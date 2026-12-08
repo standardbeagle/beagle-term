@@ -1909,7 +1909,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (await RefuseIfDrainingAsync(client, request, cancellationToken)) return;
 
         // Just adopted by live upgrade: the session managers the terminals belong to are still being rebuilt.
-        await WaitForHandoverRebuildAsync(request.Method);
+        await WaitForHandoverRebuildAsync(request);
 
         try
         {
