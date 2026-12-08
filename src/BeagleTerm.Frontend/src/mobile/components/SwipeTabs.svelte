@@ -9,7 +9,8 @@
 
   interface Props {
     tabs: readonly { id: string; label: string }[];
-    panel: Snippet<[string]>;
+    /** A panel's content, given its tab id and whether it is the one showing (all panels stay mounted). */
+    panel: Snippet<[string, boolean]>;
     /** The tab shown first. */
     initial?: string;
     testid?: string;
@@ -51,7 +52,7 @@
 <div class="track" bind:this={track} onscroll={onScroll} data-testid="{testid}-track">
   {#each tabs as t (t.id)}
     <div class="panel" role="tabpanel" aria-label={t.label} data-panel={t.id} inert={active !== t.id || undefined}>
-      {@render panel(t.id)}
+      {@render panel(t.id, active === t.id)}
     </div>
   {/each}
 </div>

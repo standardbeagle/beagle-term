@@ -28,6 +28,7 @@ import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import type { Approvals } from './approvals';
 import { keysToBase64, refusalText } from './screen-model';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
+import { summaryOf, SUMMARY_TIMEOUT_MS, type MobileSummary } from './project-summary-model';
 import {
   buildMobileInbox,
   consentKey,
@@ -722,11 +723,13 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       return opened ? (activity[opened] ?? openedAs) : null;
     },
     /** Opens a terminal's view (W5): a read-only watch of its screen, with typing where the server allows it. */
-    open(processId: string): void {
+    /** Opens a terminal this phone lists. False when it lists no such terminal (it ended, or its host is not attached). */
+    open(processId: string): boolean {
       openedAs = activity[processId] ?? null;
-      if (!openedAs) return;
+      if (!openedAs) return false;
       opened = processId;
       flushSync();
+      return true;
     },
     close(): void {
       opened = null;
@@ -858,6 +861,16 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         unreachable: unreachableKeys(),
         placeName: (id) => places[id]?.name
       });
+    },
+    /**
+     * One project's summary in detail (`project:summary {hostKey, key}`, the observe scope): asked of that project's
+     * host only, through the web host, which reaches each attached host itself — no routing id needed.
+     */
+    async projectSummary(project: { hostKey: string; key: string }): Promise<MobileSummary> {
+      const outcome = await transport.request<unknown>('project:summary', { hostKey: project.hostKey, key: project.key },
+        { timeoutMs: SUMMARY_TIMEOUT_MS });
+      if (!outcome.ok) return { view: null, error: outcome.error.message };
+      return summaryOf(outcome.value, project.hostKey, project.key);
     },
     /**
      * "New terminal here": the user's shell in the project's folder on its host, started by that host's daemon
