@@ -205,6 +205,27 @@ internal static class ActivityClassifier
     }
 
     /// <summary>
+    /// The ONE rule for a question the daemon holds open on a terminal (its program waits on a surface or a notice
+    /// the user is to answer, <c>ManagedProcess.BeginUserWait</c>), laid over what everything else decided. It is
+    /// needs-input — unless the agent has work of its own still running behind it (background agents, shells,
+    /// monitors), which is <see cref="Working"/> <see cref="Verdict.InBackground"/>: the terminal is not stopped
+    /// waiting on the user while that work runs, and the question is not lost — the surface is a review panel the
+    /// Inbox lists on its own, and the evidence still names it. A needs-input decided by anything else (a permission
+    /// prompt, a question on screen, the agent's own blocked report) is the agent stopped on the user, and stands.
+    /// </summary>
+    internal static Verdict OverUserWait(Verdict decided, string? waitEvidence)
+    {
+        if (decided.State == NeedsInput) return decided;
+        if (decided.Background is { Any: true } work)
+        {
+            var evidence = $"waiting on {work.Phrase()}";
+            if (!string.IsNullOrEmpty(waitEvidence)) evidence += $" · {waitEvidence}";
+            return decided with { State = Working, Evidence = evidence, InBackground = true };
+        }
+        return new Verdict(NeedsInput, waitEvidence);
+    }
+
+    /// <summary>
     /// One background agent as Claude Code's panel draws it: "◯ general-purpose  waiting on 2 shells ·
     /// Core correctness leftovers · since 11:09 AM". <paramref name="WaitingOn"/> is the wait ("2 shells"),
     /// <paramref name="Doing"/> what it is about; either may be absent.

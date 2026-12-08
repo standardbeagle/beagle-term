@@ -472,10 +472,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (Feed is { IsEnded: true }) return Handed(new ActivityClassifier.Verdict(ActivityClassifier.Idle, FeedEndedEvidence));
         var last = _pump.LastOutputAt;
         LifecycleReport? lifecycle;
+        // A question the daemon itself holds open on the terminal (a surface or notice wait) is laid over the rest of
+        // the verdict, last (ActivityClassifier.OverUserWait): needs-input, unless work the agent started is still
+        // running behind it. It used to return needs-input here before anything else was read, so an agent with a
+        // dozen background tasks going read "waiting for you" for as long as anything of it waited on a review.
+        var userWait = false;
+        string? userWaitEvidence = null;
+        ActivityClassifier.Verdict OverUserWait(ActivityClassifier.Verdict v) =>
+            userWait ? ActivityClassifier.OverUserWait(v, userWaitEvidence) : v;
         lock (_activityLock)
         {
             if (_userWaits > 0 || utcNow - _userWaitEndedAt < UserWaitGrace)
-                return Handed(new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, _userWaitEvidence));
+            {
+                userWait = true;
+                userWaitEvidence = _userWaitEvidence;
+            }
             // The program's own word: its program-status records (OSC 7501 and the aliases) and an RPC report,
             // the newest statement winning — the precedence is written once, in ProgramStatusActivity.
             if (last is { } l0) ExpireLegacyStateLocked(l0);
@@ -490,7 +501,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             lifecycle = _lifecycle is { } lc && (spoken is null || lc.At >= spoken.Value.At) ? lc : null;
             if (lifecycle is null && spoken is { } said)
             {
-                var v = WithBackground(said.Verdict, utcNow);
+                var v = OverUserWait(WithBackground(said.Verdict, utcNow));
                 LogTransitionLocked(v, source);
                 return Handed(v);
             }
@@ -498,12 +509,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
         if (!_pump.HasScreen)
         {
-            if (lifecycle is null) return Handed(ActivityClassifier.Verdict.UnknownVerdict);
+            if (lifecycle is null) return Handed(OverUserWait(ActivityClassifier.Verdict.UnknownVerdict));
             lock (_activityLock)
             {
                 var (v, src) = AgentLifecycle.Decide(lifecycle, ActivityClassifier.Verdict.UnknownVerdict,
                     last is null ? null : utcNow - last.Value, InputCount != lifecycle.InputMark, utcNow);
-                v = WithBackground(v, utcNow);
+                v = OverUserWait(WithBackground(v, utcNow));
                 LogTransitionLocked(v, src);
                 return Handed(v);
             }
@@ -546,7 +557,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             var source = "screen";
             if (lifecycle is not null)
                 (verdict, source) = AgentLifecycle.Decide(lifecycle, verdict, sinceOutput, InputCount != lifecycle.InputMark, utcNow);
-            verdict = WithBackground(verdict, utcNow);
+            verdict = OverUserWait(WithBackground(verdict, utcNow));
             LogTransitionLocked(verdict, source);
             return Handed(verdict);
         }

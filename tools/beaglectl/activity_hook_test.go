@@ -157,3 +157,23 @@ func TestActivityHook_StopCarriesTheBackgroundWithItsState_SubagentStopOnlyTheBa
 		t.Fatalf("an unrelated notification was reported: %v", f.params)
 	}
 }
+
+func TestActivityHook_ASubagentsToolCalls_AreNotTheTerminalsTurn_ItsPermissionPromptIs(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
+	t.Setenv(ProcessTokenEnv, "tok")
+	for _, event := range []string{"pre-tool-use", "post-tool-use"} {
+		f := &fakeHookCaller{}
+		activityHook([]string{event}, strings.NewReader(`{"tool_name":"Bash","agent_id":"agent-abc123","agent_type":"general-purpose"}`),
+			io.Discard, func() (hookCaller, error) { return f, nil })
+		if f.method != "" {
+			t.Errorf("%s inside a subagent was reported as the terminal's: %v", event, f.params)
+		}
+	}
+	f := &fakeHookCaller{}
+	activityHook([]string{"notification"}, strings.NewReader(
+		`{"agent_id":"agent-abc123","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}`),
+		io.Discard, func() (hookCaller, error) { return f, nil })
+	if p, _ := f.params.(map[string]any); p == nil || p["state"] != "needs-input" {
+		t.Fatalf("a subagent's permission prompt must still stop the terminal: %v", f.params)
+	}
+}
