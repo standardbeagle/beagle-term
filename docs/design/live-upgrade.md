@@ -237,7 +237,11 @@ donor            forgets the terminals WITHOUT killing them, replies to server.u
 ```
 
 The donor's answer to `server.upgrade` is `{upgraded: true, pid, instanceId, moved, casualties}` or
-`{upgraded: false, reason, stage}`.
+`{upgraded: false, reason, stage}`. After a handover the donor stops whether or not the answer could be
+written (a requester whose SSH session dropped is not there to read it), and its teardown is bounded
+(`HandedOverDisposeBound`, 15 s) before the process ends regardless: the successor holds its own copy of
+every master, so the donor's exit hangs nothing up, and a donor that stays is a second daemon still parent
+of every shell and still holding its fleet holds.
 
 ### 5.3 Freezing a terminal
 
