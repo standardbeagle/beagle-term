@@ -2,27 +2,10 @@
 // shell runs `upgrade-session-server`, the daemon hands every terminal to its successor and exits,
 // and none of the three notices. Panes come from the built-in tmux (`tmux split-window`), which
 // opens each as a tile in the window.
-import {installCursor, openApp, runCommand, waitForPty, focusPty, typeSlow, sel} from '../../lib/beagle.mjs';
+import {installCursor, openApp, runCommand, waitForPty, focusPty, typeSlow, allPtyText, waitAnyPty} from '../../lib/beagle.mjs';
 
-/** Every terminal's text on the active desktop, joined. */
-const allText = (page) => page.evaluate((s) => [...document.querySelectorAll(s)].map((e) => {
-  const t = e.__beagleXterm;
-  if (!t) return e.textContent;
-  const b = t.buffer.active; const out = [];
-  for (let i = 0; i < b.length; i++) out.push(b.getLine(i)?.translateToString(true) ?? '');
-  return out.join('\n');
-}).join('\n'), 'body .xterm');
-
-const waitAll = async (page, re, timeout = 30_000) => {
-  const end = Date.now() + timeout;
-  for (;;) {
-    const t = await allText(page);
-    const m = t.match(re);
-    if (m) return m;
-    if (Date.now() > end) throw new Error(`never saw ${re}`);
-    await page.waitForTimeout(200);
-  }
-};
+const waitAll = waitAnyPty;
+const allText = allPtyText;
 const lastTick = async (page) => Math.max(0, ...[...(await allText(page)).matchAll(/tick\s+(\d+)/g)].map((m) => +m[1]));
 
 export default async (d) => {

@@ -92,3 +92,20 @@ export async function upgradeDaemon() {
   const out = await stackSh(`dotnet exec '${serverDll()}' --upgrade-daemon --local`, {timeout: 120_000});
   return out.trim().split('\n').filter((l) => l.startsWith('BEAGLE_UPGRADE')).pop() || out.trim();
 }
+
+/** The daemon's terminals (`beaglectl term list`), as an array of objects with at least processId. */
+export async function terminals() {
+  const j = JSON.parse(await beaglectl('term', 'list'));
+  return Array.isArray(j) ? j : (j.processes || j.items || j.terminals || []);
+}
+
+/** The first terminal whose JSON mentions every string in `needles` (e.g. ['claude', 'api']). */
+export async function findTerminal(needles, {timeout = 30_000} = {}) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const hit = (await terminals()).find((t) => needles.every((n) => JSON.stringify(t).includes(n)));
+    if (hit) return hit;
+    if (Date.now() > end) throw new Error(`no terminal matching ${needles.join(' + ')}`);
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}

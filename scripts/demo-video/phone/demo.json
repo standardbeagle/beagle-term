@@ -1,0 +1,31 @@
+{
+  "name": "phone-control",
+  "viewport": {"width": 1440, "height": 900},
+  "fps": 25,
+  "captionBand": 90,
+  "poster": 8,
+  "brand": {"image": "../assets/sb-logo-light.png", "position": "band"},
+  "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
+  "setup": {"upstream": "../start-demo-stack.mjs", "waitFor": "http://127.0.0.1:5373/", "upstreamReadyMs": 180000},
+  "segments": [
+    {"id": "card-intro", "type": "card", "dur": 3.2, "kicker": "BeagleTerm · on your phone",
+     "title": "Your agents, in your pocket",
+     "sub": "What needs you, answered with a tap. Every terminal, by project."},
+    {"id": "phone", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/m/",
+     "script": "./segments/phone.mjs", "keep": [["mark:ready-0.2", "end"]]},
+    {"id": "card-outro", "type": "card", "dur": 3, "kicker": "BeagleTerm",
+     "title": "Step away from the desk", "sub": "Pair a phone from Settings · Remote access"}
+  ],
+  "narration": {
+    "voice": "en-US-AndrewNeural", "rate": "+4%", "optional": true,
+    "segments": [
+      {"id": "n1", "at": "phone+0.4", "text": "The phone shows what needs you first, from every terminal."},
+      {"id": "n2", "at": "phone+mark:one-tap-1.4", "text": "An agent's permission menu becomes buttons. One tap."},
+      {"id": "n3", "at": "phone+mark:answered-1.6", "text": "A question an agent posted is answered right here."},
+      {"id": "n4", "at": "phone+mark:swiped-0.4", "text": "Swipe away what's done. Undo if you didn't mean it."},
+      {"id": "n5", "at": "phone+mark:summary-0.6", "text": "Terminals are grouped by project, with a summary of each."},
+      {"id": "n6", "at": "phone+mark:zoom-1.2", "text": "Open any terminal and zoom to read it."},
+      {"id": "n7", "at": "phone+mark:drawer-0.3", "text": "Quick replies live in the settings drawer."}
+    ]
+  }
+}

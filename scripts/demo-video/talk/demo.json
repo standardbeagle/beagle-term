@@ -1,0 +1,30 @@
+{
+  "name": "agents-talk",
+  "viewport": {"width": 1440, "height": 900},
+  "fps": 25,
+  "captionBand": 90,
+  "poster": 10,
+  "brand": {"image": "../assets/sb-logo-light.png", "position": "band"},
+  "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
+  "setup": {"upstream": "../start-demo-stack.mjs", "waitFor": "http://127.0.0.1:5373/", "upstreamReadyMs": 180000},
+  "segments": [
+    {"id": "card-intro", "type": "card", "dur": 3.2, "kicker": "BeagleTerm · agents talk to you",
+     "title": "Agents ask. You answer in place.",
+     "sub": "Questions, interviews, plans to approve, live tables and charts, and teammates they message."},
+    {"id": "talk", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
+     "script": "./segments/talk.mjs", "keep": [["mark:ready-0.2", "end"]]},
+    {"id": "card-outro", "type": "card", "dur": 3, "kicker": "BeagleTerm",
+     "title": "More than a terminal's scrollback", "sub": "beaglectl and the MCP tools give any agent a voice in the window"}
+  ],
+  "narration": {
+    "voice": "en-US-AndrewNeural", "rate": "+4%", "optional": true,
+    "segments": [
+      {"id": "n1", "at": "talk+0.4", "text": "This agent is a script, but every call it makes is real beaglectl, the same tools any agent gets over MCP."},
+      {"id": "n2", "at": "talk+mark:notice+0.2", "text": "It needs a decision, so it asks in the window, with its recommendation. Answer in place."},
+      {"id": "n3", "at": "talk+mark:interview+0.2", "text": "Several choices at once become an interview page."},
+      {"id": "n4", "at": "talk+mark:plan+0.2", "text": "Then a plan, waiting for your approval."},
+      {"id": "n5", "at": "talk+mark:surfaces+0.2", "text": "Results arrive as a live table and a chart beside its terminal."},
+      {"id": "n6", "at": "talk+mark:teammate+0.2", "text": "And it opens a teammate in a pane, hands it work by message, and reads back its answer."}
+    ]
+  }
+}

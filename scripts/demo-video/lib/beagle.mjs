@@ -245,3 +245,25 @@ export async function waitScreen(page, re, timeout = 30_000) {
     await page.waitForTimeout(150);
   }
 }
+
+/** Every terminal's whole buffer on the page (all desktops' visible ones, panes, docked minis), joined. */
+export async function allPtyText(page) {
+  return page.evaluate(() => [...document.querySelectorAll('.xterm')].map((e) => {
+    const t = e.__beagleXterm;
+    if (!t) return e.textContent;
+    const b = t.buffer.active; const out = [];
+    for (let i = 0; i < b.length; i++) out.push(b.getLine(i)?.translateToString(true) ?? '');
+    return out.join('\n');
+  }).join('\n'));
+}
+
+/** Wait until any terminal on the page matches `re`; resolves to the match. */
+export async function waitAnyPty(page, re, timeout = 30_000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const m = (await allPtyText(page)).match(re);
+    if (m) return m;
+    if (Date.now() > end) throw new Error(`no terminal showed ${re}`);
+    await page.waitForTimeout(200);
+  }
+}
