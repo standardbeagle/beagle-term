@@ -35,7 +35,7 @@ export default async (d) => {
   await typeSlow(page, 'tmux resize-pane -Z -t $H; sleep 1; tmux resize-pane -Z -t $H; sleep 1; tmux send-keys -t $H C-l; clear\n', {delay: 0});
   await d.sleep(2500);
   await d.sleep(500);
-  d.mark('ready');
+  d.mark('go');
   await d.sleep(3500);
 
   // The shell says who it is, then upgrades the server it runs under.

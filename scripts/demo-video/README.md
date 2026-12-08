@@ -122,11 +122,15 @@ streamed command repeats a few lines across a reload).
    export default async (d) => {
      await installCursor(d.page);
      await openApp(d.page, d.env.UPSTREAM_URL);   // + '?auto-session' in a video's first segment
-     d.mark('ready');            // keep: [["mark:ready", "end"]] cuts the load
+     d.mark('go');               // keep: [["mark:go-0.2", "end"]] cuts the setup
      await runCommand(d.page, 'Get-ChildItem');
      await d.sleep(2500);
    };
    ```
+
+   Never name a mark `ready`: the engine marks `ready` itself when the page has loaded, before the
+   segment runs, and a keep endpoint resolves to the FIRST mark of its name, so `mark:ready` kept the
+   whole setup and every narration line landed seconds after what it describes.
 
    `runCommand` types at ~55 ms a key and waits for the command to finish (`wait: 'started'` for a
    program you drive next, such as `htop`). `clickOn` glides the cursor dot to an element and

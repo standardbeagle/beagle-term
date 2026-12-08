@@ -30,7 +30,7 @@ export default async (d) => {
   if (await page.locator('aside.dock-sidebar.hidden').count()) await clickOn(page, toggle);
   d.mark('tiles');
   await page.locator('[data-testid="dock-card"]').first().waitFor({timeout: 30_000});
-  d.mark('ready');
+  d.mark('go');
   await say(d, 'n1');
   d.mark('states');
   await say(d, 'n2');

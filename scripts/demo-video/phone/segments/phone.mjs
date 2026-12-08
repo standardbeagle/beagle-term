@@ -21,7 +21,7 @@ export default async (d) => {
   // Wait for the api agent's permission menu and the release agent's question to reach the inbox.
   await phone.getByTestId('mobile-one-tap-answer').first().waitFor({timeout: 90_000});
   await phone.locator('[data-testid="mobile-row"][data-kind="post"]').first().waitFor({timeout: 60_000});
-  d.mark('ready');
+  d.mark('go');
   await d.sleep(3500);
 
   // One tap answers the agent's permission prompt.

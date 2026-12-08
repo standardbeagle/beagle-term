@@ -45,7 +45,7 @@ export default async (d) => {
   await line.waitFor({timeout: 60_000});
   // Let the api agent get into its turn (prompt, writes, a test run) before opening the panel.
   await page.waitForTimeout(12_000);
-  d.mark('ready');
+  d.mark('go');
   await line.scrollIntoViewIfNeeded();
   await d.sleep(3500);
   d.mark('mini');

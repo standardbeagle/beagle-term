@@ -7,7 +7,7 @@ export default async (d) => {
   await installCursor(page);
   await openApp(page, d.env.UPSTREAM_URL, {ready: false});   // desktop 1 is mid-build
   await waitForPty(page);
-  d.mark('ready');
+  d.mark('go');
   const n6 = say(d, 'n6', {wait: false});
   await d.sleep(1200);
   const row = page.locator(sel.tabs).first();

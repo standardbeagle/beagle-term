@@ -8,7 +8,7 @@ export default async (d) => {
   await installCursor(page);
   await openApp(page, d.env.UPSTREAM_URL);
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
-  await d.mark('ready');
+  await d.mark('go');
   await d.sleep(500);
   await runCommand(page, 'show-images', {wait: 'started'});
   await waitForPty(page);

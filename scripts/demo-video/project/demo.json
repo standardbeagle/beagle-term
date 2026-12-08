@@ -12,7 +12,7 @@
      "title": "What happened in this project today?",
      "sub": "Time, agents, test and build history, and every prompt linked to what it did."},
     {"id": "project", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
-     "script": "./segments/project.mjs", "keep": [["mark:ready-0.2", "end"]]},
+     "script": "./segments/project.mjs", "keep": [["mark:go-0.2", "end"]]},
     {"id": "card-outro", "type": "card", "dur": 3, "kicker": "BeagleTerm",
      "title": "Every project at a glance", "sub": "Built from the terminals you already run"}
   ],

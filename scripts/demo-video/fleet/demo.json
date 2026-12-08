@@ -12,7 +12,7 @@
      "title": "Run a team of agents. Answer the one that needs you.",
      "sub": "One set of states for every agent: working, needs input, ready, stalled, disconnected."},
     {"id": "fleet", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
-     "script": "./segments/fleet.mjs", "keep": [["mark:ready-0.2", "end"]]},
+     "script": "./segments/fleet.mjs", "keep": [["mark:go-0.2", "end"]]},
     {"id": "card-outro", "type": "card", "dur": 3, "kicker": "BeagleTerm",
      "title": "Agents you can leave running", "sub": "Their state on every card, their questions brought to you"}
   ],

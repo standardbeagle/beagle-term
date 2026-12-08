@@ -12,7 +12,7 @@
      "title": "Agents ask. You answer in place.",
      "sub": "Questions, interviews, plans to approve, live tables and charts, and teammates they message."},
     {"id": "talk", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
-     "script": "./segments/talk.mjs", "keep": [["mark:ready-0.2", "end"]]},
+     "script": "./segments/talk.mjs", "keep": [["mark:go-0.2", "end"]]},
     {"id": "card-outro", "type": "card", "dur": 3, "kicker": "BeagleTerm",
      "title": "More than a terminal's scrollback", "sub": "beaglectl and the MCP tools give any agent a voice in the window"}
   ],

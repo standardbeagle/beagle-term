@@ -19,7 +19,7 @@ export default async (d) => {
   await installCursor(page);
   await openApp(page, d.env.UPSTREAM_URL + '?auto-session');
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
-  d.mark('ready');
+  d.mark('go');
   const n1 = say(d, 'n1', {wait: false});
   await runCommand(page, 'release-agent', {wait: 'started'});
   await waitForPty(page);
