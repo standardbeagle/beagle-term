@@ -1,4 +1,3 @@
-using BeagleTerm.SessionServer.Fleet;
 using BeagleTerm.SessionServer.LiveUpgrade;
 
 namespace BeagleTerm.SessionServer;
@@ -106,17 +105,5 @@ internal sealed partial class ProcessRpcHandler
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
         managed.AttachAndStartReading(null);
         ServerLog.Log($"process.adopt: id={id} pid={handed.Pid} sm={managed.Model.SessionManagerId} (live upgrade)");
-    }
-
-    /// <summary>
-    /// The adopter books the agent slots of the terminals it was handed, once the donor (which gave them back) has
-    /// gone: <see cref="FleetAllocations.BookAdoptedSlotsAsync"/>. Null when fleet allocation is off here.
-    /// </summary>
-    internal Task? BookAdoptedSlots(IEnumerable<HandedProcess> handed, int donorPid)
-    {
-        if (Allocations is not { } fleet) return null;
-        var slots = handed.Where(h => h.AgentSlot is not null).Select(h => (h.Id, h.AgentSlot!)).ToList();
-        return fleet.BookAdoptedSlotsAsync(slots, donorPid,
-            id => TryGetLiveProcess(id, out _));
     }
 }
