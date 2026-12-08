@@ -49,7 +49,7 @@ describe('pendingOf', () => {
   it('never lists a finished interview, whatever review mark it still carries', () => {
     // interview_done redraws the surface, and a redraw keeps a pending mark: three finished samples
     // sat under To review as "waiting for your answer" with an Answer button.
-    const pending = { state: 'pending', since: '2026-12-01T10:00:00Z' };
+    const pending = { state: 'pending' as const, since: '2026-12-01T10:00:00Z' };
     const all = [
       surface('done', { kind: 'frame', data: { app: 'beagle-interview/1', status: 'done' }, review: pending }),
       surface('asking', { kind: 'frame', data: { app: 'beagle-interview/1', status: 'asking' }, review: pending })
