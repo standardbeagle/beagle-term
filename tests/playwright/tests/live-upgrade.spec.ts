@@ -36,11 +36,16 @@ const encode = (script: string) => Buffer.from(script, 'utf16le').toString('base
 
 /** The dev build's session server: what the E2E backend's local daemon runs (LocalSessionBridge.FindServerBinary). */
 function sessionServerDll(): string {
+  const candidates: string[] = [];
+  // A CI-style run (playwright starts its own stack) builds into BEAGLE_PLAYWRIGHT_BUILD_ROOT (fixtures/start-backend.mjs).
+  const buildRoot = process.env.BEAGLE_PLAYWRIGHT_BUILD_ROOT;
+  if (buildRoot) candidates.push(resolve(buildRoot, 'BeagleTerm.SessionServer/bin/Debug/net10.0/BeagleTerm.SessionServer.dll'));
   for (const config of ['Debug', 'Release']) {
-    const dll = resolve(__dirname, `../../../src/BeagleTerm.SessionServer/bin/${config}/net10.0/BeagleTerm.SessionServer.dll`);
-    if (existsSync(dll)) return dll;
+    candidates.push(resolve(__dirname, `../../../src/BeagleTerm.SessionServer/bin/${config}/net10.0/BeagleTerm.SessionServer.dll`));
   }
-  throw new Error('BeagleTerm.SessionServer.dll is not built (src/BeagleTerm.SessionServer/bin/{Debug,Release}/net10.0)');
+  const found = candidates.find((dll) => existsSync(dll));
+  if (found) return found;
+  throw new Error(`BeagleTerm.SessionServer.dll is not built (looked in ${candidates.join(', ')})`);
 }
 
 /**
@@ -105,7 +110,9 @@ test.describe('live daemon upgrade', () => {
       // The instance is named explicitly: the E2E backend's daemon is `e2e` (or a lane's), and an upgrade
       // client that read another instance would address another daemon.
       const upgrade = `Write-Output 'lu-upgrade-start-${token}'; $env:BEAGLETERM_INSTANCE = ${psQuote(E2E_INSTANCE)}; ` +
-        `dotnet ${psQuote(sessionServerDll())} --upgrade-daemon --local; Write-Output ('lu-upgrade-exit-${token}-' + $LASTEXITCODE)`;
+        `dotnet ${psQuote(sessionServerDll())} --upgrade-daemon --local; Write-Output ('lu-upgrade-exit-${token}-' + $LASTEXITCODE); ` +
+        // The shell block keeps printing on the successor: each line is read from the PTY by the NEW daemon.
+        `foreach ($n in 1..8) { Start-Sleep -Milliseconds 250; Write-Output ('lu-after-${token}-' + $n) }`;
       await textarea(page).fill(`/x pwsh -NoLogo -NoProfile -EncodedCommand ${encode(upgrade)}`);
       await textarea(page).press('Enter');
       await expect.poll(() => terminalWith(page, `lu-upgrade-start-${token}`), { timeout: 45_000 })
@@ -121,6 +128,10 @@ test.describe('live daemon upgrade', () => {
       expect(block, `the upgrade did not complete: ${block.slice(-600)}`).toContain('BEAGLE_UPGRADE=OK');
       await expect.poll(() => terminalWith(page, `lu-upgrade-start-${token}`), { timeout: 30_000 })
         .toContain(`lu-upgrade-exit-${token}-0`);
+      await expect.poll(() => terminalWith(page, `lu-upgrade-start-${token}`), {
+        timeout: 30_000,
+        message: 'the shell block stopped printing after the upgrade',
+      }).toContain(`lu-after-${token}-8`);
 
       // ---- the tile's stream is live on the successor ----------------------------------------
       const before = maxTick(await terminalWith(page, `lu-tile-ready-${token}`), token);
