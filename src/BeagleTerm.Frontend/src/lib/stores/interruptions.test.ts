@@ -403,6 +403,7 @@ describe('quiet recovery of an unverified casualty', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.mocked(notificationStore.showToast).mockClear();
+    vi.mocked(notificationStore.record).mockClear();
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -444,7 +445,9 @@ describe('quiet recovery of an unverified casualty', () => {
     expect(retry).toHaveBeenCalledTimes(QUIET_RETRY_DELAYS_MS.length);
     expect(interruptions.reasonFor('s1')).toBe('unverified');
     expect(interruptions.forOwner('p1')).toBe('unverified');
-    expect(notificationStore.showToast).toHaveBeenCalledTimes(1);
+    // Its pane marker and the Inbox say it; the history files it once; nothing is toasted.
+    expect(notificationStore.record).toHaveBeenCalledTimes(1);
+    expect(notificationStore.showToast).not.toHaveBeenCalled();
     expect(onSurface).toHaveBeenCalledTimes(1);
     // The marker's Retry is the reporter's, as before.
     expect(interruptions.entryFor('s1')?.retry).toBe(retry);
