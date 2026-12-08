@@ -16,16 +16,18 @@ export default async (d) => {
   await waitForPty(page);
   await focusPty(page);
   await waitAll(page, /demo@devbox/);
-  await typeSlow(page, 'tmux split-window -h htop\n', {delay: 0});
+  await typeSlow(page, 'H=$(tmux split-window -h -P -F "#{pane_id}" htop)\n', {delay: 0});
   await page.waitForFunction((s) => document.querySelectorAll(s).length >= 2, 'body .xterm', {timeout: 30_000});
   await focusPty(page).catch(() => {});
   await d.sleep(800);
-  await typeSlow(page, 'tmux split-window -v count\n', {delay: 0});
+  await typeSlow(page, 'C=$(tmux split-window -v -P -F "#{pane_id}" count)\n', {delay: 0});
   await waitAll(page, /counter pid (\d+)/);
   // Big enough that every pane draws live. The window sizes panes by activity and shrinks a pane it
   // reads as idle to a one-line strip — htop and the counter included — so pin the splits with
-  // resize-pane (a program-sized split keeps its sizes): half the width each, the counter a band below.
-  await typeSlow(page, 'tmux select-layout tiled; tmux resize-pane -x 50%; tmux resize-pane -y 62%; clear\n', {delay: 0});
+  // resize-pane (a program-sized split keeps its sizes). Target each pane by id: after split-window
+  // the current pane is the newest one, not this shell. 48%, not 50%: a resize to the size the
+  // tree already has changes nothing and so pins nothing.
+  await typeSlow(page, 'tmux select-layout tiled; tmux resize-pane -t $H -x 48%; tmux resize-pane -t $C -y 34%; clear\n', {delay: 0});
   await d.sleep(500);
   d.mark('ready');
   await d.sleep(3500);

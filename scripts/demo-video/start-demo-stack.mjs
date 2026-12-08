@@ -205,11 +205,12 @@ fs.chmodSync(path.join(demoBin, 'write-notes'), 0o755);
 fs.writeFileSync(path.join(demoBin, 'release-assistant'),
   `#!/bin/sh\nexec python3 ${JSON.stringify(path.join(here, 'lib', 'agent-console.py'))} "$@"\n`);
 fs.chmodSync(path.join(demoBin, 'release-assistant'), 0o755);
-// `count`: a counter that names its own pid, for "nothing restarted" beats. A program, not a
+// `count`: a counter that names its own pid, for "nothing restarted" beats. One line per tick: a
+// carriage-return counter garbles once a narrow pane has wrapped it. A program, not a
 // compound line, so it runs in a PTY the daemon owns (and a live upgrade hands over).
 fs.writeFileSync(path.join(demoBin, 'count'), `#!/bin/bash
 i=0
-while :; do i=$((i+1)); printf '\\r  counter pid %s  tick %6d' $$ $i; sleep 0.25; done
+while :; do i=$((i+1)); printf '  counter pid %s  tick %d\\n' $$ $i; sleep 0.5; done
 `);
 fs.chmodSync(path.join(demoBin, 'count'), 0o755);
 // `upgrade-session-server`: live-upgrade this stack's local daemon (Linux): it hands every

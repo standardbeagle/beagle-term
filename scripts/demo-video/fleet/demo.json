@@ -19,13 +19,11 @@
   "narration": {
     "voice": "en-US-AndrewNeural", "rate": "+4%", "optional": true,
     "segments": [
-      {"id": "n1", "at": "fleet+0.4", "text": "Four coding agents, each on its own desktop, docked here as cards. These are scripted stand-ins, not a real model."},
-      {"id": "n2", "at": "fleet+mark:states+0.2", "text": "Every card shows the same states: working, ready for the next prompt, gone quiet, or gone."},
-      {"id": "n3", "at": "fleet+mark:needs-input+0.2", "text": "This one needs permission to run its tests. Its card turns orange."},
-      {"id": "n4", "at": "fleet+mark:attention+0.2", "text": "Look away, and the request follows you to its desktop tab."},
-      {"id": "n5", "at": "fleet+mark:answered-0.6", "text": "Open it, answer, and it carries on."},
-      {"id": "n6", "at": "fleet+mark:restart+0.2", "text": "Now restart the session server in the middle of its work."},
-      {"id": "n7", "at": "fleet+mark:continued+0.2", "text": "The agent comes back by itself, and BeagleTerm tells it to continue where it stopped."}
+      {"id": "n1", "text": "Four coding agents in BeagleTerm, docked here as cards. These are scripted stand-ins, not a real model."},
+      {"id": "n2", "text": "Every card shows the same states: working, ready for the next prompt, gone quiet, or gone."},
+      {"id": "n3", "text": "This one needs permission to run its tests. Its card turns orange."},
+      {"id": "n4", "text": "Look away, and the request follows you to its desktop tab."},
+      {"id": "n5", "text": "Open it, answer, and it carries on."}
     ]
   }
 }
