@@ -1,5 +1,6 @@
 // Pipeline X-ray: every multi-stage pipeline gets a strip of its stages, with how many objects
-// each passed on; click a stage to see its objects' shape and which rows the next stage dropped.
+// each passed on; click a stage to see its objects' shape. The detail says rows the next stage
+// dropped are struck through, but this build strikes none, so the narration speaks to the counts.
 import {start, lastBlock, clickOn, runCommand, frame} from '../../lib/ps.mjs';
 
 export default async (d) => {
@@ -39,7 +40,7 @@ export default async (d) => {
   await frame(lastBlock(page));
   await clickOn(page, x2.locator('[data-testid="xray-stage"]').nth(1));
   await d.mark('custom');
-  await d.sleep(1200);
+  await d.sleep(2500);
   await vo;
   await d.sleep(1000);
 };

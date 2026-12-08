@@ -65,7 +65,7 @@
       },
       {
         "id": "n3",
-        "text": "Rows struck through are the ones the next stage dropped."
+        "text": "The number between two stages is how many objects the filter dropped."
       },
       {
         "id": "n4",
