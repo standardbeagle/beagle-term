@@ -11,6 +11,7 @@ export default async (d) => {
   let vo = d.say('n1', {wait: false});
   // Hints: the parameters of the command being typed; a click adds one.
   await typeLine(page, 'Get-ChildItem ');
+  await page.keyboard.press('Escape');   // the completion list sits where the hints draw
   const hints = page.locator('[data-testid="parameter-hints"]');
   await hints.waitFor({state: 'visible', timeout: 10_000});
   await d.mark('hints');

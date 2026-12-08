@@ -23,14 +23,14 @@ export default async (d) => {
   await vo;
   vo = d.say('n2', {wait: false});
   // 2. Processes are objects too: a grid with typed, sortable columns.
-  await runCommand(page, 'Get-Process | Select-Object -First 8 Name, Id, CPU, WorkingSet64');
+  await runCommand(page, 'Get-Process');
   const grid = lastBlock(page).locator('.object-grid');
   await frame(grid);
   await d.mark('gps');
   await d.sleep(1200);
-  await clickOn(page, grid.locator('button.sort-btn[title="Sort by WorkingSet64"]'));
+  await clickOn(page, grid.locator('button.sort-btn[title="Sort by CPU"]'));
   await d.sleep(700);
-  await clickOn(page, grid.locator('button.sort-btn[title="Sort by WorkingSet64"]'));
+  await clickOn(page, grid.locator('button.sort-btn[title="Sort by CPU"]'));
   await d.sleep(1800);
 
   await vo;

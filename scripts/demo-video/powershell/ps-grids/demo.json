@@ -26,7 +26,7 @@
       "dur": 3.4,
       "kicker": "BeagleTerm · PowerShell",
       "title": "Two-way grids",
-      "sub": "Edit a cell and BeagleTerm shows the command that makes the change. Tick rows and they become $sel."
+      "sub": "Sort, filter and pick rows right in the result. What you tick becomes $sel in the session."
     },
     {
       "id": "grids",
@@ -46,8 +46,8 @@
       "type": "card",
       "dur": 3.2,
       "kicker": "BeagleTerm",
-      "title": "A grid that writes back, on your say-so",
-      "sub": "Services, files, variables, aliases, environment, registry · standardbeagle.com"
+      "title": "Pick rows, keep working",
+      "sub": "Filter, sort, group, $sel and Pipe to · standardbeagle.com"
     }
   ],
   "narration": {
@@ -57,23 +57,19 @@
     "segments": [
       {
         "id": "n1",
-        "text": "Results are grids, and some of them write back."
+        "text": "Every result grid filters in place. Type text, or a column and a value."
       },
       {
         "id": "n2",
-        "text": "Double-click a value and change it. Nothing happens behind your back: you see the exact Set command first."
+        "text": "Tick the rows you want, and they become dollar-sel in the session."
       },
       {
         "id": "n3",
-        "text": "Run it, and the session has the new value."
+        "text": "Pipe to starts your next command with them."
       },
       {
         "id": "n4",
-        "text": "Filter the grid, tick the rows you want, and they become dollar-sel in the session."
-      },
-      {
-        "id": "n5",
-        "text": "Pipe to starts your next command with them."
+        "text": "They are real objects, so anything that takes processes takes them."
       }
     ]
   }

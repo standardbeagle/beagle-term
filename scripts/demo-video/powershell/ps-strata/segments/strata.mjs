@@ -1,28 +1,25 @@
 // Strata styling: each object result has a Grid / Styled / Text switch; Styled draws it through a
-// user stylesheet (Settings > Object styles) where an object is an element named by its type and
-// its properties are attributes. A type can be set to open Styled by default.
+// user stylesheet (Settings > Object styles) where an object is an element named by its type
+// (Process) and its properties are attributes ([CPU > 1]). A type can be set to open Styled.
 import {start, lastBlock, clickOn, runCommand, frame} from '../../lib/ps.mjs';
 
-const SETUP = "$jobs = 1..7 | ForEach-Object { [pscustomobject]@{ PSTypeName = 'BuildJob'; Name = \"build-$_\"; "
-  + "Status = @('Passed','Failed','Running')[$_ % 3]; Minutes = $_ * 4 } }";
-
 const SHEET = [
-  'BuildJob[Status="Failed"]  { color: red; font-weight: bold; }',
-  'BuildJob[Status="Running"] Cell.Status { color: yellow; }',
-  'BuildJob[Status="Passed"]  Cell.Status { color: green; }',
-  'BuildJob[Minutes > 20] Cell.Minutes { color: magenta; }',
+  'Process[CPU > 1]              { color: red; font-weight: bold; }',
+  'Process[ProcessName="dotnet"] Cell.ProcessName { color: cyan; }',
+  'Process[ProcessName="bash"]   { color: brightblack; }',
+  'Cell.Id                       { color: yellow; }',
 ];
 
 const view = (block, label) => block.locator('[data-testid="view-switch"] button[role="radio"]', {hasText: label});
 
 export default async (d) => {
   const {page} = d;
-  await start(d, {setup: [SETUP]});
+  await start(d);
   await d.mark('ready');
   await d.sleep(500);
 
   let vo = d.say('n1', {wait: false});
-  await runCommand(page, '$jobs');
+  await runCommand(page, 'Get-Process');
   let block = lastBlock(page);
   await frame(block);
   await d.mark('grid');
@@ -61,13 +58,13 @@ export default async (d) => {
 
   await vo;
   vo = d.say('n4', {wait: false});
-  // Remember Styled for this type: every BuildJob result now opens styled.
+  // Remember Styled for this type: every process result now opens styled.
   await clickOn(page, page.locator('button.settings-btn'));
   await clickOn(page, page.locator('nav.nav .nav-item', {hasText: 'Object styles'}));
   const typeName = page.locator('[data-testid="type-view-name"]');
   await typeName.scrollIntoViewIfNeeded();
   await clickOn(page, typeName);
-  await page.keyboard.type('BuildJob', {delay: 60});
+  await page.keyboard.type('System.Diagnostics.Process', {delay: 45});
   await d.sleep(500);
   await clickOn(page, page.getByRole('button', {name: 'Add', exact: true}));
   await d.mark('pertype');
@@ -75,7 +72,7 @@ export default async (d) => {
   await clickOn(page, page.locator('button[aria-label="Close settings"]'));
   await d.sleep(500);
 
-  await runCommand(page, '$jobs | Where-Object Status -ne Passed');
+  await runCommand(page, 'Get-Process | Sort-Object CPU -Descending');
   block = lastBlock(page);
   await block.locator('[data-testid="styled-result"] table').waitFor({state: 'visible', timeout: 15_000});
   await frame(block);

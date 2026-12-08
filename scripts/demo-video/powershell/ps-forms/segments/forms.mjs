@@ -28,6 +28,8 @@ export default async (d) => {
   let vo = d.say('n1', {wait: false});
   await typeLine(page, 'Get-ChildItem');
   await d.sleep(600);
+  await page.keyboard.press('Escape');   // the completion list would take the chord
+  await d.sleep(200);
   await chord(page, 'Control+Shift+F', 'Ctrl + Shift + F');
   const form = page.locator('[data-testid="command-form"]');
   await form.waitFor({state: 'visible', timeout: 20_000});
