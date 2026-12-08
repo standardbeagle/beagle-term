@@ -270,3 +270,14 @@ export async function waitAnyPty(page, re, timeout = 30_000) {
     await page.waitForTimeout(200);
   }
 }
+
+/**
+ * Speak narration line `id` here and hold the take for it (the engine's `d.say`, which anchors a
+ * line with no `at` to this moment). `{wait: false}` returns the hold so the take acts while the
+ * line plays. With no voice for the line (narration is optional), a plain pause of `fallbackMs`.
+ */
+export function say(d, id, {wait = true, fallbackMs = 2500} = {}) {
+  let hold;
+  try { hold = d.say(id, {wait: false}); } catch { hold = d.sleep(fallbackMs); }
+  return wait ? hold : Promise.resolve(hold).then(() => {});
+}
