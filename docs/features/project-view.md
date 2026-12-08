@@ -2,7 +2,8 @@
 
 What every project is doing, across every host the window is connected to: a mini view in the dock
 sidebar (one line per project) and a detail panel opened from it, the way the Fleet lines open the
-Fleet panel.
+Fleet panel. The sidebar's Projects lens opens the same panel: click a project's name, or choose
+**Project summary** from its row's menu (the rest of the row still folds it).
 
 ## Where the data comes from
 
@@ -22,6 +23,20 @@ Each host's session server answers `project.summary` (capability `projectsummary
 
 Counts also include unread notices (`PostStore`) and operations started with `beaglectl op start` /
 `run_command` (`OperationStore`, only those launched as operations).
+
+**What a project is has one owner.** `RepoIdentity.ProjectKey` (`BeagleTerm.Capabilities`) is the key:
+`origin:<url, lowercased>` for a repository with an origin, else `repo:<mainRoot>`. The daemon's registry
+(`ProjectRegistry.KeyOf`) and `project.summary` take it from there, and the identity carries it to the window as
+`projectKey`, which the Projects lens groups by (`projectKeyOf`); both sides qualify a host-local key with the host
+the same way (`windowKeyOf`). So a lens row and the project view's entry for it are one key, and the row opens its
+panel. The lens only rebuilds the key itself for an identity from a daemon older than the field.
+
+**Routing.** The daemon dispatches every method by the handler that registered it (`SessionServer.HandlerFor`),
+never by a method-name prefix. `project.summary` and `turn.report` shipped registered, advertised by
+`server.capabilities` and tested at the handler, but dispatch went by prefix: `project.` belonged to the
+project registry's handler and `turn.` to none, so every daemon answered "method not found". The window read
+that as "too old to summarize" and the dock showed no Projects section at all, and every prompt the agent
+plugin's hooks reported was dropped. `DaemonRoutingTests` holds the daemon to "registered means routed".
 
 A project is listed while it has a terminal, a running check or operation, or one that finished in the
 last 6 hours. A listing carries no turns and reads no commits; `project.summary {key}` (detail) does.

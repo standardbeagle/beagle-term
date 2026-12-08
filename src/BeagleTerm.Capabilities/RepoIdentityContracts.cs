@@ -45,6 +45,19 @@ public sealed record RepoIdentity(
     [property: JsonPropertyName("originUrl")] string? OriginUrl = null,
     [property: JsonPropertyName("detached")] bool Detached = false)
 {
+    /// <summary>
+    /// The repository's project key, the one rule for what a project IS: <c>origin:&lt;originUrl lowercased&gt;</c> for a
+    /// repository with an origin (one project on every host), else <c>repo:&lt;mainRoot&gt;</c> (this host's). Null unless
+    /// <c>repo</c>. The daemon's <c>ProjectRegistry</c>, its <c>project.summary</c> and the window's Projects lens all
+    /// take it from here — the lens used to rebuild it from these fields itself, a second copy that would drift.
+    /// (A folder in no repository is a project only where the registry keeps it; that key is the registry's.)
+    /// </summary>
+    [JsonPropertyName("projectKey")]
+    public string? ProjectKey => State != RepoIdentityStates.Repo ? null
+        : !string.IsNullOrEmpty(OriginUrl) ? "origin:" + OriginUrl.ToLowerInvariant()
+        : (MainRoot ?? Root) is { Length: > 0 } main ? "repo:" + main
+        : null;
+
     public static RepoIdentity NoRepo { get; } = new(RepoIdentityStates.None);
     public static RepoIdentity Failed { get; } = new(RepoIdentityStates.Error);
 }

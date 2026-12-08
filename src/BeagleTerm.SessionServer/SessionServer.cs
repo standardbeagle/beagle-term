@@ -108,6 +108,34 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal IEnumerable<string> RegisteredMethods() =>
         OwnMethods.Concat(Handlers().SelectMany(h => h.RegisteredMethods));
 
+    private Dictionary<string, RpcHandlerBase>? _routeByMethod;
+
+    /// <summary>
+    /// The handler that registered <paramref name="method"/>, or null. <see cref="DispatchAsync"/> routes by this and
+    /// nothing else, so a registered method is a routed method: the table <c>server.capabilities</c> advertises is the
+    /// table requests are dispatched by. Built once, like <see cref="WorkOf"/>; a method two handlers register is
+    /// refused here (<c>DaemonRoutingTests</c> holds the daemon to none).
+    /// </summary>
+    internal RpcHandlerBase? HandlerFor(string method)
+    {
+        var map = _routeByMethod ??= BuildRoutes();
+        return map.TryGetValue(method, out var h) ? h : null;
+    }
+
+    private Dictionary<string, RpcHandlerBase> BuildRoutes()
+    {
+        var map = new Dictionary<string, RpcHandlerBase>(StringComparer.Ordinal);
+        foreach (var handler in Handlers())
+            foreach (var method in handler.RegisteredMethods)
+                if (!map.TryAdd(method, handler))
+                    ServerLog.Log($"!! {method} is registered by {map[method].GetType().Name} and {handler.GetType().Name}; the first serves it");
+        return map;
+    }
+
+    /// <summary>Methods more than one handler registers. Test seam: the daemon must have none.</summary>
+    internal IEnumerable<string> AmbiguousMethods() =>
+        Handlers().SelectMany(h => h.RegisteredMethods).GroupBy(m => m, StringComparer.Ordinal).Where(g => g.Count() > 1).Select(g => g.Key);
+
     private Dictionary<string, RpcWork>? _workByMethod;
 
     /// <summary>
@@ -1898,110 +1926,18 @@ public sealed partial class SessionServer : IAsyncDisposable
                 case ClientSupersedeMethod:
                     await HandleClientSupersede(client, request, cancellationToken);
                     break;
-                case var m when Shutdown.ShutdownRpcHandler.Handles(m):
-                    await _shutdownHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
                 case ServerCapabilities.Method:
                     if (!request.IsNotification)
                         await client.WriteResponseAsync(request.Id,
                             ServerCapabilities.Build(RegisteredMethods(), RegisteredFeatures(),
                                 _desktopHandler.Feed.HasWindow, InstanceId), cancellationToken);
                     break;
-                case var m when m.StartsWith("session."):
-                    await _sessionHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("ps."):
-                    await _psHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when SmRuntimeRpcHandler.Handles(m):
-                    await _smRuntimeHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("sm."):
-                    await _smHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("capabilities."):
-                    await _capabilities.Capabilities.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("file."):
-                    await _fileHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("filetree."):
-                    await _capabilities.FileTree.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("git."):
-                    await _capabilities.Git.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("db."):
-                    await _capabilities.Db.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("procinfo."):
-                    await _capabilities.ProcessInfo.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("paste."):
-                    await _capabilities.Paste.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("http."):
-                    await _capabilities.Http.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("code."):
-                    await _capabilities.CodeIntel.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("process."):
-                    await _processHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("pane."):
-                    await _processHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("desktop."):
-                    await _desktopHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("window."):
-                    await _desktopHandler.Window.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("browser."):
-                    await _browserWatchHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("msg."):
-                    await _messageHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("surface."):
-                    await _surfaceHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("project."):
-                    await _projectHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("notice.") || m.StartsWith("post."):
-                    await _noticeHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("operation."):
-                    await _operationHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("check."):
-                    await _checkHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("events."):
-                    await _eventHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("fleet."):
-                    await _fleetHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("ai."):
-                    await _aiHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("copilot."):
-                    await _copilotHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("acp."):
-                    await _acpHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("net."):
-                    await _netHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("secret."):
-                    await _secretHandler.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                case var m when m.StartsWith("webdevice."):
-                    await _webDeviceHandler.HandleAsync(m, client, request, cancellationToken);
+                case var m when HandlerFor(m) is { } owner:
+                    // Every handler method is routed by the table it registered into (RouteByMethod), never by a
+                    // prefix: project.summary sat behind the "project." prefix's handler and turn.report behind no
+                    // prefix at all, so both answered "method not found" on every daemon while their handler was
+                    // registered, advertised by server.capabilities and green in its own tests.
+                    await owner.HandleAsync(m, client, request, cancellationToken);
                     break;
                 default:
                     if (!request.IsNotification)

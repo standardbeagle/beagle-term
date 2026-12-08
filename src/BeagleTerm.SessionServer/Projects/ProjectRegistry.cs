@@ -186,12 +186,7 @@ internal sealed class ProjectRegistry
     /// </summary>
     internal static string? KeyOf(RepoIdentity identity, string? path)
     {
-        if (identity.State == RepoIdentityStates.Repo)
-        {
-            if (!string.IsNullOrEmpty(identity.OriginUrl)) return "origin:" + identity.OriginUrl.ToLowerInvariant();
-            var main = identity.MainRoot ?? identity.Root;
-            return string.IsNullOrEmpty(main) ? null : "repo:" + main;
-        }
+        if (identity.State == RepoIdentityStates.Repo) return identity.ProjectKey;
         if (identity.State == RepoIdentityStates.None && NormalizeFolder(path) is { } folder) return "folder:" + folder;
         return null;
     }

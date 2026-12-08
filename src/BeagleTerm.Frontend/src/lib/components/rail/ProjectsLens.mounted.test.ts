@@ -58,10 +58,12 @@ import { projectRegistry } from '$lib/stores/project-registry.svelte';
 import { notices } from '$lib/stores/posts.svelte';
 import { checksStore } from '$lib/stores/checks.svelte';
 import { PREF_KEY_OTHER_TERMINALS_OPEN } from '$lib/stores/projects.svelte';
+import { projectPanel } from '$lib/stores/project-summary.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
 let onFocusWork: ReturnType<typeof vi.fn>;
+let onMenu: ReturnType<typeof vi.fn>;
 
 function emit(type: string, payload: unknown) {
   for (const h of [...(handlers.get(type) ?? [])]) h(payload);
@@ -79,7 +81,8 @@ async function render() {
   host = document.createElement('div');
   document.body.appendChild(host);
   onFocusWork = vi.fn();
-  mounted = mount(ProjectsLens, { target: host, props: { onFocusWork, onMenu: vi.fn() } } as never) as Record<string, unknown>;
+  onMenu = vi.fn();
+  mounted = mount(ProjectsLens, { target: host, props: { onFocusWork, onMenu } } as never) as Record<string, unknown>;
   await settle();
   return mounted as unknown as { focusFirst(): boolean };
 }
@@ -172,6 +175,31 @@ describe('the Projects lens (spec v11 §6)', () => {
     await settle();
     expect(tree!.querySelector('[data-row-key="process:p1"]')).toBeNull();
     expect(onFocusWork).not.toHaveBeenCalled();
+    sessionManagerStore.cleanup();
+  });
+
+  it("a project's name opens its detail panel (the dock's mini view's), keyed as the project view keys it", async () => {
+    restore([{ id: 'p1', name: 'build', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' }]);
+    sessionManagerStore.adoptSessionManager({
+      id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w/app/src', env: {}, shellPath: 'pwsh', state: 'connected',
+      repo: { state: 'repo', root: '/w/app', mainRoot: '/w/app', branch: 'main', originUrl: 'github.com/Acme/App', projectKey: 'origin:github.com/acme/app' }
+    });
+    desktopStore.desktops[0].processes[0].sessionManagerId = 'sm1';
+    flushSync();
+    await render();
+    projectPanel.close();
+    const tree = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Projects"]')!;
+    tree.querySelector<HTMLElement>('[data-testid="project-open-summary"]')!.click();
+    await settle();
+    expect(projectPanel.key).toBe('origin:github.com/acme/app');
+    // The name opened the panel and did not fold the project.
+    expect(tree.querySelector('[data-row-key="process:p1"]')).not.toBeNull();
+    const project = tree.querySelector<HTMLElement>('[data-kind="project"]')!;
+    project.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+    await settle();
+    const items = onMenu.mock.calls.at(-1)?.[2] as Array<{ label: string; action: () => void }> | undefined;
+    expect(items?.map((i) => i.label)).toContain('Project summary');
+    projectPanel.close();
     sessionManagerStore.cleanup();
   });
 

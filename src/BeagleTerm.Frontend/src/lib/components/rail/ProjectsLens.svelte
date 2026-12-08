@@ -100,6 +100,7 @@
   import ProjectNotices from './ProjectNotices.svelte';
   import { notices } from '$lib/stores/posts.svelte';
   import { runLineSources } from '$lib/stores/run-line-sources.svelte';
+  import { projectPanel } from '$lib/stores/project-summary.svelte';
 
   interface Props {
     onFocusWork?: () => void;
@@ -292,6 +293,8 @@
     if (ni) items.push(ni);
     if (row.kind === 'project') {
       const g = row.group;
+      // The detail panel the dock's mini view opens, for the same project (its row key is the window's project key).
+      if (!isEmptyPinned(g)) items.push({ label: 'Project summary', action: () => projectPanel.open(g.key) });
       if (isEmptyPinned(g)) items.push({ label: 'New session here', action: () => void newSessionHere(g) });
       if (g.pinned) items.push({ label: 'Unpin', action: () => projects.unpin(g.key) });
       else {
@@ -635,7 +638,22 @@
               <span class="tx">
                 {#if row.kind === 'project'}
                   <span class="l1">
-                    <span class="t">{row.group.name}</span>
+                    {#if emptyPin}
+                      <span class="t">{row.group.name}</span>
+                    {:else}
+                      {@const key = row.group.key}
+                      <!-- The project's name opens its detail panel (the mini view's); the rest of the row folds it.
+                           The keyboard's way is the row's menu ("Project summary"). -->
+                      <button
+                        type="button"
+                        class="t open-summary"
+                        tabindex={-1}
+                        aria-hidden="true"
+                        title="Project summary"
+                        data-testid="project-open-summary"
+                        onclick={(e) => { e.stopPropagation(); projectPanel.open(key); }}
+                      >{row.group.name}</button>
+                    {/if}
                     {#if row.group.pinned}<span class="pinned" title="Pinned"><RailIcon name="pin" size={10} /></span>{/if}
                     {@render unreadBadge(row.group.key)}
                   </span>
@@ -705,6 +723,15 @@
 </div>
 
 <style>
+  .open-summary {
+    all: unset;
+    cursor: pointer;
+  }
+
+  .open-summary:hover {
+    text-decoration: underline;
+  }
+
   .projects {
     display: flex;
     flex-direction: column;
