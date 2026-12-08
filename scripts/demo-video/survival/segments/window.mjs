@@ -43,6 +43,8 @@ export default async (d) => {
   d.mark('htop');
   await say(d, 'n5');
   await d.sleep(800);
+  d.mark('end');
+  // Back to desktop 1 for the next segment, off the kept range (this select has taken over a minute).
   await selectDesktop(page, 0).catch(() => {});
   await d.sleep(800);
 };

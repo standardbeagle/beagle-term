@@ -53,7 +53,7 @@ while read -r line; do
   host=$(sed -E 's/.*host=([^ ]+).*/\1/' <<<"$line")
   dir=$(sed -E 's/.*dir=([^ ]+).*/\1/' <<<"$line")
   scp -q -r "${ssh_opts[@]}" "$host:$dir" "$pull_to/"
-  ssh "${ssh_opts[@]}" "$host" "rm -rf '$dir'"
+  ssh -n "${ssh_opts[@]}" "$host" "rm -rf '$dir'"
   echo "[fleet] $(basename "$dir") -> $pull_to/$(basename "$dir")"
 done <<<"$lines"
 grep -a '^\[fleet\] .* FAILED' "$log" >&2 && exit 1 || exit 0
