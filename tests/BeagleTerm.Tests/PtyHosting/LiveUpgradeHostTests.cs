@@ -1,0 +1,184 @@
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.LiveUpgrade;
+using BeagleTerm.SessionServer.PtyHost;
+using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Tests.Sessions;
+using Daemon = BeagleTerm.SessionServer.SessionServer;
+using Xunit;
+
+namespace BeagleTerm.Tests.PtyHosting;
+
+/// <summary>
+/// A live upgrade whose terminals live in the PTY host (docs/design/live-upgrade.md §10) — the way it
+/// works on Windows, and on any OS with <c>BEAGLE_PTY_HOST=on</c>. No descriptor crosses: the donor sends
+/// each terminal's host session and the offset its screen ends at over a named pipe, and the successor
+/// attaches from there. Same assertions as <see cref="LiveUpgradeTests"/>: the child's pid, its screen,
+/// its output and its token are untouched, and a handover killed at any step loses nothing.
+/// </summary>
+[Trait("Category", "Integration")]
+[Collection("PtyHost")]
+public sealed class LiveUpgradeHostTests : IAsyncLifetime
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-luhost-" + Guid.NewGuid().ToString("N")[..8]);
+    private PtyHostRouting.Options _options = null!;
+
+    public Task InitializeAsync()
+    {
+        _options = PtyHostTests.NewOptions(_root);
+        PtyHostRouting.Configure(_options);
+        return Task.CompletedTask;
+    }
+
+    public async Task DisposeAsync()
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TestTimeouts.Hang);
+            var c = await PtyHostClient.ConnectAsync(_options.PipeName, TimeSpan.FromMilliseconds(500), cts.Token);
+            if (c is not null)
+                await using (c)
+                {
+                    foreach (var s in await c.ListAsync(cts.Token))
+                        c.SendControl(new System.Text.Json.Nodes.JsonObject { ["op"] = "close", ["session"] = s.Session });
+                    await Task.Delay(200);
+                }
+        }
+        catch (Exception) { /* the host is gone */ }
+        await PtyHostRouting.ResetForTestsAsync();
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    private static void SkipUnlessShell() =>
+        Skip.IfNot(OperatingSystem.IsWindows() || File.Exists("/bin/bash"), "needs bash (Linux) or Windows PowerShell");
+
+    private async Task<HostSessionInfo?> HostSessionOfAsync(int pid)
+    {
+        var client = await PtyHostRouting.ClientForAsync(_options.PipeName, CancellationToken.None);
+        return (await client.ListAsync(CancellationToken.None)).FirstOrDefault(s => s.Pid == pid);
+    }
+
+    [SkippableFact]
+    public async Task Upgrade_ThroughTheHost_KeepsTheChildItsScreenItsOutputAndItsToken()
+    {
+        SkipUnlessShell();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (processId, pid, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            Assert.NotNull(await HostSessionOfAsync(pid));
+            var token = ProcessTokens.TokenOf(processId);
+
+            successor = Daemon.CreateSuccessorForTests(donor);
+            Task? adoption = null;
+            string? adoptArg = null;
+            var outcome = await donor.UpgradeAsync(arg => { adoptArg = arg; adoption = LiveUpgradeTests.AdoptAsync(successor, arg); return 0; }, CancellationToken.None);
+            Assert.True(outcome.Upgraded, $"upgrade refused at {outcome.Stage}: {outcome.Reason}");
+            Assert.StartsWith(HandoverWire.PipePrefix, adoptArg);
+            Assert.Equal(1, outcome.Moved);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            await donor.DisposeAsync();
+
+            Assert.True(LiveUpgradeTests.IsAlive(pid), $"child {pid} survived the donor's exit");
+            Assert.Equal(processId, ProcessTokens.ProcessOf(token));
+            Assert.True((await HostSessionOfAsync(pid))?.Attached, "the successor holds the host session");
+
+            await using var client = await DaemonWireClient.ConnectAsync(successor);
+            var list = LiveUpgradeTests.Result(await client.RequestAsync("process.list", new { sessionManagerId = smId }), "process.list");
+            Assert.Contains(processId, list.GetRawText());
+            var preview = LiveUpgradeTests.Result(await client.RequestAsync("process.preview", new { processIds = new[] { processId } }), "process.preview").GetRawText();
+            Assert.True(preview.Contains(LiveUpgradeTests.Marker), $"the successor's screen was seeded with the donor's: {preview}");
+
+            var attach = await client.RequestAsync("process.attach", new { processId, cols = 80, rows = 24 });
+            Assert.False(attach.TryGetProperty("error", out var err), $"process.attach: {err}");
+            await LiveUpgradeTests.WaitForOutputAsync(client, processId, s => s.Contains(LiveUpgradeTests.Marker), "the donor's screen, painted by the successor");
+            var before = await LiveUpgradeTests.WaitForOutputAsync(client, processId, s => LiveUpgradeTests.MaxTick(s) >= 0, "a tick");
+            var first = LiveUpgradeTests.MaxTick(before);
+            await LiveUpgradeTests.WaitForOutputAsync(client, processId, s => LiveUpgradeTests.MaxTick(s) > first + 3, "ticks continuing after the upgrade");
+
+            // The successor controls the child it adopted: its kill goes through the host session it now holds.
+            await client.RequestAsync("process.kill", new { processId });
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (LiveUpgradeTests.IsAlive(pid) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(100);
+            Assert.False(LiveUpgradeTests.IsAlive(pid), "process.kill on the successor ended the child in the host");
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData("adopter-after-fds")]
+    [InlineData("donor-after-ready")]
+    [InlineData("adopter-after-released")]
+    public async Task HandoverThroughTheHost_KilledMidway_LosesNothing(string failAt)
+    {
+        SkipUnlessShell();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        var successor = Daemon.CreateSuccessorForTests(donor);
+        try
+        {
+            var (processId, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+
+            Task? adoption = null;
+            LiveUpgradeFaults.Override = failAt;
+            Daemon.UpgradeOutcome outcome;
+            try
+            {
+                outcome = await donor.UpgradeAsync(arg => { adoption = LiveUpgradeTests.AdoptAsync(successor, arg); return 0; }, CancellationToken.None);
+            }
+            finally { LiveUpgradeFaults.Override = null; }
+            Assert.False(outcome.Upgraded, "an upgrade with a failure injected must not report success");
+            if (adoption is not null)
+            {
+                try { await adoption.WaitAsync(TestTimeouts.Hang); } catch (Exception) { /* the injected failure */ }
+            }
+            Assert.False(donor.HandedOver);
+            Assert.True(LiveUpgradeTests.IsAlive(pid), $"child {pid} survived the failed handover");
+
+            // The donor still serves the terminal: a new client attaches and sees its screen and fresh ticks
+            // (the donor's read found the session taken by the failed successor and attached again).
+            await using var client = await DaemonWireClient.ConnectAsync(donor);
+            var attach = await client.RequestAsync("process.attach", new { processId, cols = 80, rows = 24 });
+            Assert.False(attach.TryGetProperty("error", out var err), $"process.attach on the donor: {err}");
+            await LiveUpgradeTests.WaitForOutputAsync(client, processId, s => s.Contains(LiveUpgradeTests.Marker), "the donor's own screen");
+            var before = await LiveUpgradeTests.WaitForOutputAsync(client, processId, s => LiveUpgradeTests.MaxTick(s) >= 0, "a tick");
+            var first = LiveUpgradeTests.MaxTick(before);
+            await LiveUpgradeTests.WaitForOutputAsync(client, processId, s => LiveUpgradeTests.MaxTick(s) > first + 3, "ticks continuing on the donor");
+
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            await successor.DisposeAsync();
+        }
+    }
+
+    [SkippableFact]
+    public async Task ADaemonStoppedWithoutAHandover_EndsItsTerminals_AsBefore()
+    {
+        // The host must not turn an ordinary stop into leaked terminals: a daemon that is disposed (not
+        // handed over) closes what it spawned, in the host as it did directly.
+        SkipUnlessShell();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        int pid;
+        try
+        {
+            (_, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            Assert.NotNull(await HostSessionOfAsync(pid));
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+        }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (LiveUpgradeTests.IsAlive(pid) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(100);
+        Assert.False(LiveUpgradeTests.IsAlive(pid), "disposing the daemon ended its terminal in the host");
+    }
+}

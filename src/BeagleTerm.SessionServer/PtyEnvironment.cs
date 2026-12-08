@@ -110,10 +110,10 @@ internal static class PtyEnvironment
         if (!env.ContainsKey("LANG"))
             env["LANG"] = "en_US.UTF-8";
 
-        AppendToolDirectory(env, toolDir ?? AppContext.BaseDirectory);
-        SetBrowser(env, overlay, toolDir ?? AppContext.BaseDirectory, posix: !OperatingSystem.IsWindows());
+        AppendToolDirectory(env, toolDir ?? ServerImage.ToolDirectory);
+        SetBrowser(env, overlay, toolDir ?? ServerImage.ToolDirectory, posix: !OperatingSystem.IsWindows());
         SetDaemonSocket(env, DaemonSocketPath);
-        AgentPluginEnvironment.Apply(env, overlay, toolDir ?? AppContext.BaseDirectory);
+        AgentPluginEnvironment.Apply(env, overlay, toolDir ?? ServerImage.ToolDirectory);
 
         return env;
     }
@@ -198,7 +198,7 @@ internal static class PtyEnvironment
         if (ProgramQuestionEndpoint is not { Length: > 0 } endpoint) return;
         env[ProgramQuestionSocketEnvVar] = endpoint;
         env[ProcessTokens.QuestionEnvVar] = ProcessTokens.IssueQuestion(processId);
-        var dir = toolDir ?? AppContext.BaseDirectory;
+        var dir = toolDir ?? ServerImage.ToolDirectory;
         foreach (var name in OperatingSystem.IsWindows() ? new[] { ProgramAskName + ".exe" } : [ProgramAskName])
             if (File.Exists(Path.Combine(dir, name))) env[ProgramQuestionAskEnvVar] = Path.Combine(dir, name);
     }

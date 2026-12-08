@@ -1,0 +1,274 @@
+using System.Diagnostics;
+using System.Text;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.PtyHost;
+using BeagleTerm.Tests.Helpers;
+using Porta.Pty;
+using Xunit;
+
+namespace BeagleTerm.Tests.PtyHosting;
+
+/// <summary>
+/// Runs alone: <see cref="PtyHostRouting"/> is process-wide, and while a test has it configured every PTY
+/// any other test spawns through <see cref="PortaPtySpawn"/> would land in that test's host.
+/// </summary>
+[CollectionDefinition("PtyHost", DisableParallelization = true)]
+public sealed class PtyHostCollection { }
+
+/// <summary>
+/// The PTY host (docs/design/live-upgrade.md §10), the real binary started as the daemon starts it: a
+/// terminal it holds outlives the client that spawned it, a later client resumes it from an offset
+/// without losing or repeating a byte, a host advertising fewer features (an older build) still serves,
+/// and a host of a protocol this build cannot speak is refused so terminals are spawned directly.
+/// Linux runs it under the gate's Integration pass; on Windows (CI) it drives ConPTY.
+/// </summary>
+[Trait("Category", "Integration")]
+[Collection("PtyHost")]
+public sealed class PtyHostTests : IAsyncLifetime
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-ptyhost-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly List<PtyHostClient> _clients = [];
+    private readonly List<string> _pipes = [];
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        await PtyHostRouting.ResetForTestsAsync();
+        // Every host this test started ends its sessions and exits when told to stop: closing what it
+        // holds through a client, then letting its idle timer (2s here) take it.
+        foreach (var pipe in _pipes)
+        {
+            try
+            {
+                var c = await PtyHostClient.ConnectAsync(pipe, TimeSpan.FromMilliseconds(500), CancellationToken.None);
+                if (c is null) continue;
+                await using (c)
+                {
+                    foreach (var s in await c.ListAsync(CancellationToken.None))
+                        c.SendControl(new System.Text.Json.Nodes.JsonObject { ["op"] = "close", ["session"] = s.Session });
+                    await Task.Delay(200);
+                }
+            }
+            catch (Exception) { /* already gone */ }
+        }
+        foreach (var c in _clients) await c.DisposeAsync();
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>The hosts' logs, kept after the test (they are what explains a failure here): small, one per host.</summary>
+    internal static readonly string LogDir = Path.Combine(Path.GetTempPath(), "bt-ptyhost-test-logs");
+
+    internal static PtyHostRouting.Options NewOptions(string root, params string[] extra)
+    {
+        var pipe = "bt-test-ptyhost-" + Guid.NewGuid().ToString("N")[..12];
+        return new PtyHostRouting.Options(pipe, Path.Combine(AppContext.BaseDirectory, PtyHostRouting.HostDirName),
+            Path.Combine(root, "install"), Path.Combine(LogDir, pipe + ".log"), ["--idle-seconds", "2", .. extra]);
+    }
+
+    private async Task<(PtyHostRouting.Options Options, PtyHostClient Client)> StartHostAsync(params string[] extra)
+    {
+        var options = NewOptions(_root, extra);
+        _pipes.Add(options.PipeName);
+        PtyHostRouting.Start(options);
+        return (options, await ConnectAsync(options.PipeName));
+    }
+
+    private async Task<PtyHostClient> ConnectAsync(string pipe)
+    {
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            var client = await PtyHostClient.ConnectAsync(pipe, TimeSpan.FromMilliseconds(500), CancellationToken.None);
+            if (client is not null)
+            {
+                _clients.Add(client);
+                return client;
+            }
+            if (sw.Elapsed > TestTimeouts.Hang) throw new TimeoutException($"the PTY host at {pipe} never answered");
+            await Task.Delay(100);
+        }
+    }
+
+    private static PtyOptions Shell(string script) => OperatingSystem.IsWindows()
+        ? new PtyOptions
+        {
+            Name = "ptyhost-test", Cols = 80, Rows = 24, Cwd = Path.GetTempPath(),
+            App = "powershell.exe", CommandLine = ["-NoLogo", "-NoProfile", "-Command", script],
+            Environment = new Dictionary<string, string>(),
+        }
+        : new PtyOptions
+        {
+            Name = "ptyhost-test", Cols = 80, Rows = 24, Cwd = Path.GetTempPath(),
+            App = "/bin/sh", CommandLine = ["-c", script],
+            Environment = new Dictionary<string, string>(),
+        };
+
+    private static PtyOptions Ticker() => OperatingSystem.IsWindows()
+        ? Shell("$i=0; while ($true) { Write-Host \"tick-$i\"; $i++; Start-Sleep -Milliseconds 50 }")
+        : Shell("i=0; while :; do echo tick-$i; i=$((i+1)); sleep 0.05; done");
+
+    private static PtyOptions EchoThenExit(string text, int code) => OperatingSystem.IsWindows()
+        ? Shell($"Write-Host '{text}'; exit {code}")
+        : Shell($"echo {text}; exit {code}");
+
+    /// <summary>Reads until <paramref name="done"/> holds for everything read so far.</summary>
+    private static async Task<string> ReadUntilAsync(IPtyConnection connection, StringBuilder sofar, Func<string, bool> done, string what)
+    {
+        var buffer = new byte[8192];
+        using var cts = new CancellationTokenSource(TestTimeouts.Hang);
+        while (!done(sofar.ToString()))
+        {
+            int n;
+            try { n = await connection.ReaderStream.ReadAsync(buffer, cts.Token); }
+            catch (OperationCanceledException) { throw new TimeoutException($"timed out waiting for {what}; read: {sofar}"); }
+            if (n == 0) throw new EndOfStreamException($"the terminal ended before {what}; read: {sofar}");
+            sofar.Append(Encoding.UTF8.GetString(buffer, 0, n));
+        }
+        return sofar.ToString();
+    }
+
+    private static int MaxTick(string text)
+    {
+        var max = -1;
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, @"tick-(\d+)"))
+            if (int.TryParse(m.Groups[1].Value, out var n) && n > max) max = n;
+        return max;
+    }
+
+    private static bool IsAlive(int pid)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return !p.HasExited;
+        }
+        catch (ArgumentException) { return false; }
+    }
+
+    [Fact]
+    public async Task Spawn_DeliversOutputAndTheExitCode()
+    {
+        var (_, client) = await StartHostAsync();
+        using var connection = await client.SpawnAsync(EchoThenExit("hello-from-the-host", 7), CancellationToken.None);
+        Assert.IsType<HostPtyConnection>(connection);
+        Assert.True(connection.Pid > 0);
+
+        await ReadUntilAsync(connection, new StringBuilder(), s => s.Contains("hello-from-the-host"), "the child's output");
+        Assert.True(connection.WaitForExit((int)TestTimeouts.Hang.TotalMilliseconds), "the child's exit was reported");
+        Assert.Equal(7, connection.ExitCode);
+    }
+
+    [Fact]
+    public async Task AClientThatGoes_EndsNothing_AndTheNextResumesWhereItStopped()
+    {
+        var (options, first) = await StartHostAsync();
+        var connection = (HostPtyConnection)await first.SpawnAsync(Ticker(), CancellationToken.None);
+        var pid = connection.Pid;
+        var read = await ReadUntilAsync(connection, new StringBuilder(), s => MaxTick(s) >= 5, "ticks");
+        var consumed = connection.Consumed;
+        var lastSeen = MaxTick(read);
+
+        // The spawning client vanishes without closing anything — a daemon that exited (or was killed).
+        await first.DisposeAsync();
+        await Task.Delay(300);
+        Assert.True(IsAlive(pid), $"child {pid} outlived the client that spawned it");
+
+        var second = await ConnectAsync(options.PipeName);
+        var listed = await second.ListAsync(CancellationToken.None);
+        Assert.Contains(listed, s => s.Session == connection.Session && !s.Attached && !s.Exited);
+
+        using var resumed = await second.AttachAsync(connection.Session, consumed, pid, CancellationToken.None);
+        Assert.Equal(pid, resumed.Pid);
+        var after = await ReadUntilAsync(resumed, new StringBuilder(), s => MaxTick(s) > lastSeen + 3, "ticks after resuming");
+        // Resumed from exactly the offset the first stopped at: what the first read and what the second
+        // read, joined, are one stream — every tick once, in order, none skipped and none repeated (a tick
+        // cut in half by the hand-over is whole again only if not one byte was lost or sent twice).
+        var ticks = System.Text.RegularExpressions.Regex.Matches(read + after, @"tick-(\d+)")
+            .Select(m => int.Parse(m.Groups[1].Value)).ToList();
+        for (var i = 1; i < ticks.Count; i++)
+            Assert.True(ticks[i] == ticks[i - 1] + 1, $"tick {ticks[i - 1]} was followed by {ticks[i]}: {read}|{after}");
+    }
+
+    [Fact]
+    public async Task ASecondAttach_TakesTheSession_AndTheFirstHolderCanTakeItBack()
+    {
+        var (options, first) = await StartHostAsync();
+        var original = (HostPtyConnection)await first.SpawnAsync(Ticker(), CancellationToken.None);
+        await ReadUntilAsync(original, new StringBuilder(), s => MaxTick(s) >= 2, "ticks");
+
+        var second = await ConnectAsync(options.PipeName);
+        using var taker = await second.AttachAsync(original.Session, original.Consumed, original.Pid, CancellationToken.None);
+        await ReadUntilAsync(taker, new StringBuilder(), s => MaxTick(s) >= 0, "ticks for the taker");
+
+        // The original's next read finds it was taken and attaches again from what it had consumed —
+        // what a donor does when a handover fails after the successor attached.
+        var back = await ReadUntilAsync(original, new StringBuilder(), s => MaxTick(s) >= 0, "ticks after taking it back");
+        Assert.Contains("tick-", back);
+        await original.KillAsync();
+        original.Dispose();
+    }
+
+    [Fact]
+    public async Task AnOlderHost_WithoutTheOptionalFeatures_StillServesThisDaemon()
+    {
+        var (_, client) = await StartHostAsync("--advertise-features", "");
+        Assert.Empty(client.Features);
+        Assert.Empty(await client.ListAsync(CancellationToken.None));
+        using var connection = await client.SpawnAsync(EchoThenExit("old-host-ok", 3), CancellationToken.None);
+        await ReadUntilAsync(connection, new StringBuilder(), s => s.Contains("old-host-ok"), "the child's output");
+        Assert.True(connection.WaitForExit((int)TestTimeouts.Hang.TotalMilliseconds));
+        Assert.Equal(3, connection.ExitCode);
+    }
+
+    [Fact]
+    public async Task AHostOfAProtocolThisBuildCannotSpeak_IsRefused_AndTerminalsAreSpawnedDirectly()
+    {
+        var options = NewOptions(_root, "--advertise-protocol", "99");
+        _pipes.Add(options.PipeName);
+        PtyHostRouting.Start(options);
+        var sw = Stopwatch.StartNew();
+        PtyHostIncompatibleException? refused = null;
+        while (refused is null && sw.Elapsed < TestTimeouts.Hang)
+        {
+            try
+            {
+                var c = await PtyHostClient.ConnectAsync(options.PipeName, TimeSpan.FromMilliseconds(500), CancellationToken.None);
+                if (c is not null) { await c.DisposeAsync(); Assert.Fail("a protocol-99 host was accepted"); }
+            }
+            catch (PtyHostIncompatibleException ex) { refused = ex; }
+            await Task.Delay(100);
+        }
+        Assert.NotNull(refused);
+        Assert.Equal(99, refused!.Protocol);
+
+        PtyHostRouting.Configure(options);
+        using var connection = await PortaPtySpawn.SpawnAsync(EchoThenExit("direct-ok", 0), CancellationToken.None);
+        Assert.IsNotType<HostPtyConnection>(connection);
+        await ReadUntilAsync(connection, new StringBuilder(), s => s.Contains("direct-ok"), "the directly spawned child's output");
+    }
+
+    [Fact]
+    public async Task Routing_PutsTheDaemonsTerminalsInTheHost_AndTheOrphanSweepEndsUnheldOnes()
+    {
+        var options = NewOptions(_root);
+        _pipes.Add(options.PipeName);
+        PtyHostRouting.Configure(options);
+
+        var connection = await PortaPtySpawn.SpawnAsync(Ticker(), CancellationToken.None);
+        var hosted = Assert.IsType<HostPtyConnection>(connection);
+        await ReadUntilAsync(hosted, new StringBuilder(), s => MaxTick(s) >= 1, "ticks through routing");
+
+        // The daemon dies without a word (the routing connection goes, the terminal stays unheld) and a
+        // fresh daemon starts: what nobody holds is a crash's leftover, and the sweep ends it.
+        hosted.Release();
+        await PtyHostRouting.ResetForTestsAsync();
+        Assert.True(IsAlive(hosted.Pid), "the terminal outlived its daemon's connection");
+        PtyHostRouting.Configure(options);
+        await PtyHostRouting.SweepOrphansAsync(CancellationToken.None);
+
+        var sw = Stopwatch.StartNew();
+        while (IsAlive(hosted.Pid) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(100);
+        Assert.False(IsAlive(hosted.Pid), "the sweep ended the orphaned terminal");
+    }
+}

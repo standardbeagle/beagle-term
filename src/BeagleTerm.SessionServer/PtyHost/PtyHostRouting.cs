@@ -1,0 +1,279 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using BeagleTerm.PtyHost.Protocol;
+using BeagleTerm.Utilities;
+
+namespace BeagleTerm.SessionServer.PtyHost;
+
+/// <summary>
+/// Whether this daemon's terminals live in the PTY host, and the one connection to it
+/// (docs/design/live-upgrade.md §10). On by default on Windows for the real daemon (the only way its
+/// terminals can outlive it); off elsewhere, where descriptor passing does the same job, unless
+/// <c>BEAGLE_PTY_HOST=on</c>. <c>BEAGLE_PTY_HOST=off</c> turns it off. A daemon that cannot reach or
+/// start a host, or finds one it cannot drive, spawns its terminals itself exactly as before.
+/// </summary>
+internal static class PtyHostRouting
+{
+    internal const string EnvVar = "BEAGLE_PTY_HOST";
+    internal const string PipeEnvVar = "BEAGLE_PTY_HOST_PIPE";
+    internal const string HostDirName = "ptyhost";
+    internal const string HostDll = "BeagleTerm.PtyHost.dll";
+
+    internal sealed record Options(string PipeName, string SourceDir, string InstallRoot, string? LogPath, string[] ExtraArgs)
+    {
+        public string LockPath => Path.Combine(InstallRoot, PipeName + ".lock");
+    }
+
+    private static readonly SemaphoreSlim Gate = new(1, 1);
+    private static Options? _options;
+    private static PtyHostClient? _client;
+    private static DateTime _retryAfter;
+
+    public static bool Enabled => Volatile.Read(ref _options) is not null;
+    public static Options? Current => Volatile.Read(ref _options);
+
+    /// <summary>The options the real daemon runs with, or null when the host is off for it.</summary>
+    public static Options? FromEnvironment()
+    {
+        var setting = Environment.GetEnvironmentVariable(EnvVar)?.Trim().ToLowerInvariant();
+        var on = setting switch
+        {
+            "off" or "0" or "false" => false,
+            "on" or "1" or "true" => true,
+            _ => OperatingSystem.IsWindows(),
+        };
+        if (!on) return null;
+        var installRoot = Path.Combine(BeagleTermPaths.DataDirectory, HostDirName);
+        var pipe = Environment.GetEnvironmentVariable(PipeEnvVar) is { Length: > 0 } p
+            ? p
+            : PtyHostProtocol.PipeName(BeagleTermPaths.InstanceName, Environment.UserName);
+        return new Options(pipe, Path.Combine(AppContext.BaseDirectory, HostDirName), installRoot,
+            Path.Combine(installRoot, "ptyhost.log"), []);
+    }
+
+    /// <summary>Turns routing on (or off, with null). Drops a connection to a different host.</summary>
+    public static void Configure(Options? options)
+    {
+        Volatile.Write(ref _options, options);
+        _retryAfter = DateTime.MinValue;
+        if (_client is { } c && (options is null || c.PipeName != options.PipeName))
+        {
+            _client = null;
+            _ = c.DisposeAsync().AsTask();
+        }
+        if (options is not null) ServerLog.Log($"ptyhost: terminals go to the PTY host at {options.PipeName}");
+    }
+
+    /// <summary>The connected host, starting it when none runs. Null when routing is off or the host cannot be had.</summary>
+    public static async Task<PtyHostClient?> GetAsync(CancellationToken ct)
+    {
+        var options = Current;
+        if (options is null) return null;
+        if (_client is { IsClosed: false } live) return live;
+        if (DateTime.UtcNow < _retryAfter) return null;
+        await Gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_client is { IsClosed: false } again) return again;
+            try
+            {
+                var client = await PtyHostClient.ConnectAsync(options.PipeName, TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false);
+                if (client is null)
+                {
+                    Start(options);
+                    client = await ConnectWithRetryAsync(options.PipeName, TimeSpan.FromSeconds(20), ct).ConfigureAwait(false);
+                }
+                if (client is null) throw new TimeoutException("the PTY host did not come up");
+                ServerLog.Log($"ptyhost: connected to pid {client.HostPid} (protocol {client.Protocol}; features {string.Join(",", client.Features)})");
+                _client = client;
+                return client;
+            }
+            catch (PtyHostIncompatibleException ex)
+            {
+                // Not retried: this process will never speak that protocol. The host keeps the terminals
+                // it has; this daemon spawns its own, which a stop then hands to the ledger.
+                ServerLog.Log($"ptyhost: {ex.Message}; spawning terminals directly");
+                _retryAfter = DateTime.MaxValue;
+                return null;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                ServerLog.Log($"ptyhost: unavailable ({ex.GetType().Name}: {ex.Message}); spawning terminals directly for 30s");
+                _retryAfter = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+                return null;
+            }
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// The connection to the host at <paramref name="pipeName"/> (an adopter's: the donor names it).
+    /// Never starts a host — a handed-over session lives in one that runs. Becomes this daemon's
+    /// routing connection too when it is the configured host.
+    /// </summary>
+    public static async Task<PtyHostClient> ClientForAsync(string pipeName, CancellationToken ct)
+    {
+        await Gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_client is { IsClosed: false } live && live.PipeName == pipeName) return live;
+            var client = await ConnectWithRetryAsync(pipeName, TimeSpan.FromSeconds(10), ct).ConfigureAwait(false)
+                ?? throw new IOException("the PTY host holding the handed-over terminals did not answer");
+            if (Current?.PipeName == pipeName) _client = client;
+            return client;
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// A fresh daemon's start (not an adoption): sessions in the host that no session server holds
+    /// belonged to a daemon that is gone without handing them on (a crash). Nothing can show them,
+    /// and nothing can stop them from a window, so they are ended — what a crash did before the host.
+    /// </summary>
+    public static async Task SweepOrphansAsync(CancellationToken ct)
+    {
+        if (Current is null) return;
+        PtyHostClient? client;
+        try { client = await PtyHostClient.ConnectAsync(Current.PipeName, TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false); }
+        catch (PtyHostIncompatibleException) { return; }
+        if (client is null) return;
+        await using (client.ConfigureAwait(false))
+        {
+            foreach (var orphan in (await client.ListAsync(ct).ConfigureAwait(false)).Where(s => !s.Attached))
+            {
+                ServerLog.Log($"ptyhost: ending orphaned session {orphan.Session} (pid {orphan.Pid}): no session server holds it");
+                client.SendControl(new System.Text.Json.Nodes.JsonObject { ["op"] = "close", ["session"] = orphan.Session });
+            }
+            await Task.Delay(100, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<PtyHostClient?> ConnectWithRetryAsync(string pipe, TimeSpan budget, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.Elapsed < budget)
+        {
+            var client = await PtyHostClient.ConnectAsync(pipe, TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false);
+            if (client is not null) return client;
+            await Task.Delay(100, ct).ConfigureAwait(false);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Starts a host from a copy of this build's host binaries OUTSIDE the install directory
+    /// (<c>&lt;data&gt;/ptyhost/&lt;content hash&gt;/</c>): an installer renames the app directory under a
+    /// running host, and a host must never run from the directory the next install deletes.
+    /// </summary>
+    internal static void Start(Options options)
+    {
+        var dir = Install(options);
+        var dll = Path.Combine(dir, HostDll);
+        var exe = Path.Combine(dir, "BeagleTerm.PtyHost.exe");
+        var psi = new ProcessStartInfo
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = dir,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        var argv = new List<string> { "--pipe", options.PipeName, "--lock", options.LockPath };
+        if (options.LogPath is { } log) argv.AddRange(["--log", log]);
+        argv.AddRange(options.ExtraArgs);
+        if (OperatingSystem.IsWindows() && File.Exists(exe))
+        {
+            psi.FileName = exe;
+        }
+        else if (OperatingSystem.IsLinux() && CommandTerminal.SetsidPath is { } setsid)
+        {
+            // Its own session: a signal to the daemon's process group must not reach the terminals' owner.
+            psi.FileName = setsid;
+            psi.ArgumentList.Add(Muxer());
+            psi.ArgumentList.Add(dll);
+        }
+        else
+        {
+            psi.FileName = Muxer();
+            psi.ArgumentList.Add(dll);
+        }
+        foreach (var a in argv) psi.ArgumentList.Add(a);
+        using var process = Process.Start(psi) ?? throw new InvalidOperationException("the PTY host did not start");
+        // The host writes to no console; closing our ends keeps it from holding the daemon's.
+        try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }
+        ServerLog.Log($"ptyhost: started pid {process.Id} from {dir}");
+    }
+
+    /// <summary>Copies the host binaries to their content-addressed directory (once per distinct build of the host).</summary>
+    internal static string Install(Options options)
+    {
+        var source = options.SourceDir;
+        if (!File.Exists(Path.Combine(source, HostDll)))
+            throw new FileNotFoundException($"the PTY host binaries are not in {source}");
+        var files = Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories)
+            .Where(f => !f.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase))
+            .Select(f => Path.GetRelativePath(source, f).Replace('\\', '/'))
+            .OrderBy(f => f, StringComparer.Ordinal)
+            .ToList();
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var rel in files)
+        {
+            sha.AppendData(Encoding.UTF8.GetBytes(rel + "\n"));
+            sha.AppendData(File.ReadAllBytes(Path.Combine(source, rel)));
+        }
+        var hash = Convert.ToHexString(sha.GetHashAndReset())[..16].ToLowerInvariant();
+        var target = Path.Combine(options.InstallRoot, hash);
+        if (File.Exists(Path.Combine(target, HostDll))) return target;
+
+        Directory.CreateDirectory(options.InstallRoot);
+        var staging = Path.Combine(options.InstallRoot, ".staging-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            foreach (var rel in files)
+            {
+                var to = Path.Combine(staging, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                File.Copy(Path.Combine(source, rel), to);
+            }
+            try { Directory.Move(staging, target); }
+            catch (IOException) when (File.Exists(Path.Combine(target, HostDll))) { /* another start won the race */ }
+        }
+        finally
+        {
+            try { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); } catch { }
+        }
+        ServerLog.Log($"ptyhost: installed host binaries to {target}");
+        return target;
+    }
+
+    private static string Muxer()
+    {
+        var self = Environment.ProcessPath;
+        if (self is not null && Path.GetFileNameWithoutExtension(self).Equals("dotnet", StringComparison.OrdinalIgnoreCase)) return self;
+        if (Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { Length: > 0 } host && File.Exists(host)) return host;
+        if (Environment.GetEnvironmentVariable("DOTNET_ROOT") is { Length: > 0 } root)
+        {
+            var candidate = Path.Combine(root, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
+            if (File.Exists(candidate)) return candidate;
+        }
+        return "dotnet";
+    }
+
+    /// <summary>Test seam: forget the connection and the configuration.</summary>
+    internal static async Task ResetForTestsAsync()
+    {
+        var c = _client;
+        _client = null;
+        Volatile.Write(ref _options, null);
+        _retryAfter = DateTime.MinValue;
+        if (c is not null) await c.DisposeAsync().ConfigureAwait(false);
+    }
+}

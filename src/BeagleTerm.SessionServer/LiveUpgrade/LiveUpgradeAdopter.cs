@@ -22,77 +22,83 @@ internal static class LiveUpgradeFaults
 }
 
 /// <summary>
-/// What an adopter received: the manifest, and one connection per handed terminal built over the
-/// passed descriptors. Until <see cref="MarkAdopted"/>, disposing it RELEASES every descriptor without
-/// signalling anything — the donor still owns the terminals, and a failed adopter must not end them.
+/// What an adopter received: the manifest, and one connection per handed terminal — over the passed
+/// descriptors (Linux) or attached in the PTY host (§10). Until <see cref="MarkAdopted"/>, disposing it
+/// RELEASES every connection without signalling anything — the donor still owns the terminals, and a
+/// failed adopter must not end them.
 /// </summary>
-[SupportedOSPlatform("linux")]
 internal sealed class AdoptionPackage : IDisposable
 {
-    private readonly Dictionary<int, AdoptedPtyConnection> _byMaster;
+    private readonly Porta.Pty.IPtyConnection[] _processes;
+    private readonly Porta.Pty.IPtyConnection[] _sessions;
     private readonly int[] _extra;
     private bool _adopted;
 
-    internal AdoptionPackage(HandoverManifest manifest, Dictionary<int, AdoptedPtyConnection> byMaster, int[] extra)
+    internal AdoptionPackage(HandoverManifest manifest, Porta.Pty.IPtyConnection[] processes, Porta.Pty.IPtyConnection[] sessions, int[] extra)
     {
         Manifest = manifest;
-        _byMaster = byMaster;
+        _processes = processes;
+        _sessions = sessions;
         _extra = extra;
     }
 
     public HandoverManifest Manifest { get; }
 
-    public IReadOnlyCollection<AdoptedPtyConnection> Connections => _byMaster.Values;
+    public IEnumerable<Porta.Pty.IPtyConnection> Connections => _processes.Concat(_sessions);
 
-    public AdoptedPtyConnection Connection(int masterIndex) => _byMaster[masterIndex];
+    /// <summary>The connection of <c>Manifest.Processes[index]</c>.</summary>
+    public Porta.Pty.IPtyConnection ProcessConnection(int index) => _processes[index];
+
+    /// <summary>The connection of <c>Manifest.Sessions[index]</c>.</summary>
+    public Porta.Pty.IPtyConnection SessionConnection(int index) => _sessions[index];
 
     public void MarkAdopted() => _adopted = true;
 
     public void Dispose()
     {
-        foreach (var fd in _extra) UnixHandles.close(fd);
+        if (OperatingSystem.IsLinux()) foreach (var fd in _extra) UnixHandles.close(fd);
         if (_adopted) return;
-        foreach (var c in _byMaster.Values) c.Release();
+        foreach (var c in Connections) Release(c);
+    }
+
+    internal static void Release(Porta.Pty.IPtyConnection connection)
+    {
+        if (connection is PtyHost.HostPtyConnection host) host.Release();
+        else if (OperatingSystem.IsLinux() && connection is AdoptedPtyConnection adopted) adopted.Release();
     }
 }
 
 /// <summary>
 /// The adopter's side of docs/design/live-upgrade.md §5.2, up to the point where the daemon binds
 /// the socket: <see cref="ReceiveAsync"/> connects, offers the formats it reads, takes the manifest
-/// and the descriptors, answers <c>ready</c> and waits for <c>released</c>. The caller then starts
-/// its <see cref="SessionServer"/>, calls <see cref="SessionServer.AdoptHandover"/> and finishes with
-/// <see cref="ServingAsync"/> — or <see cref="FailAsync"/>, which leaves the donor carrying on.
+/// (and the descriptors, or attaches the host sessions it names), answers <c>ready</c> and waits for
+/// <c>released</c>. The caller then starts its <see cref="SessionServer"/>, calls
+/// <see cref="SessionServer.AdoptHandover"/> and finishes with <see cref="ServingAsync"/> — or
+/// <see cref="FailAsync"/>, which leaves the donor carrying on.
 /// </summary>
-[SupportedOSPlatform("linux")]
 internal sealed class LiveUpgradeAdopter : IDisposable
 {
-    private readonly HandoverChannel _channel;
+    private readonly IHandoverWire _channel;
 
-    private LiveUpgradeAdopter(HandoverChannel channel) => _channel = channel;
+    private LiveUpgradeAdopter(IHandoverWire channel) => _channel = channel;
 
     public static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(60);
 
-    public static async Task<(LiveUpgradeAdopter Adopter, AdoptionPackage Package)> ReceiveAsync(string socketPath, CancellationToken ct)
+    /// <summary><paramref name="adopt"/> is the <c>--adopt</c> argument: a socket path (descriptors) or <c>pipe:&lt;name&gt;</c> (PTY host).</summary>
+    public static async Task<(LiveUpgradeAdopter Adopter, AdoptionPackage Package)> ReceiveAsync(string adopt, CancellationToken ct)
     {
-        var socket = HandoverChannel.NewSocket();
-        try
-        {
-            await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), ct).ConfigureAwait(false);
-        }
-        catch
-        {
-            socket.Dispose();
-            throw;
-        }
-        var channel = new HandoverChannel(socket);
+        IHandoverWire channel;
+        if (adopt.StartsWith(HandoverWire.PipePrefix, StringComparison.Ordinal))
+            channel = await PipeHandoverWire.ConnectAsync(adopt[HandoverWire.PipePrefix.Length..], ct).ConfigureAwait(false);
+        else if (OperatingSystem.IsLinux())
+            channel = await ConnectSocketAsync(adopt, ct).ConfigureAwait(false);
+        else
+            throw new HandoverRefusedException("this platform takes a handover only through the PTY host");
+
         var adopter = new LiveUpgradeAdopter(channel);
         AdoptionPackage? package = null;
         try
         {
-            var cred = UnixHandles.PeerCredentials(channel.Fd);
-            if (cred is not { } c || c.Uid != UnixHandles.getuid())
-                throw new HandoverRefusedException("the handover socket belongs to another user");
-
             using var step = CancellationTokenSource.CreateLinkedTokenSource(ct);
             step.CancelAfter(StepTimeout);
             await channel.SendAsync("hello", new { format = HandoverManifest.ReadableFormats, pid = Environment.ProcessId }, step.Token).ConfigureAwait(false);
@@ -102,8 +108,14 @@ internal sealed class LiveUpgradeAdopter : IDisposable
             if (!HandoverManifest.ReadableFormats.Contains(manifest.FormatVersion))
                 throw new HandoverRefusedException($"manifest format {manifest.FormatVersion} is not one this build reads");
 
-            var fds = manifest.FdCount > 0 ? channel.ReceiveFds(manifest.FdCount) : [];
-            package = Build(manifest, fds);
+            int[] fds = [];
+            if (manifest.FdCount > 0)
+            {
+                if (!OperatingSystem.IsLinux() || channel is not HandoverChannel withFds)
+                    throw new HandoverRefusedException("the manifest carries descriptors this wire cannot");
+                fds = withFds.ReceiveFds(manifest.FdCount);
+            }
+            package = await BuildAsync(manifest, fds, step.Token).ConfigureAwait(false);
             if (LiveUpgradeFaults.Is("adopter-after-fds")) throw new IOException("injected: adopter failure after the descriptors");
 
             await channel.SendAsync("ready", null, step.Token).ConfigureAwait(false);
@@ -122,33 +134,81 @@ internal sealed class LiveUpgradeAdopter : IDisposable
         }
     }
 
-    /// <summary>Builds the connections. Every descriptor ends up owned by exactly one of them, or closed.</summary>
-    private static AdoptionPackage Build(HandoverManifest manifest, int[] fds)
+    [SupportedOSPlatform("linux")]
+    private static async Task<IHandoverWire> ConnectSocketAsync(string socketPath, CancellationToken ct)
     {
-        var claimed = new HashSet<int>();
-        var owned = new HashSet<int>();
-        var byMaster = new Dictionary<int, AdoptedPtyConnection>();
+        var socket = HandoverChannel.NewSocket();
         try
         {
-            void Add(int master, int pidfd, int pid, int? exitCode)
-            {
-                if (master < 0 || master >= fds.Length || !claimed.Add(master)) throw new InvalidDataException("bad master index in the manifest");
-                if (pidfd >= fds.Length || pidfd >= 0 && !claimed.Add(pidfd)) throw new InvalidDataException("bad pidfd index in the manifest");
-                byMaster[master] = new AdoptedPtyConnection(fds[master], pidfd >= 0 ? fds[pidfd] : -1, pid, exitCode);
-                owned.Add(master);
-                if (pidfd >= 0) owned.Add(pidfd);
-            }
-            foreach (var p in manifest.Processes) Add(p.MasterFd, p.Pidfd, p.Pid, p.ExitCode);
-            foreach (var s in manifest.Sessions) Add(s.MasterFd, s.Pidfd, s.Pid, s.ExitCode);
+            await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), ct).ConfigureAwait(false);
         }
         catch
         {
-            foreach (var c in byMaster.Values) c.Release();
-            for (var i = 0; i < fds.Length; i++) if (!owned.Contains(i)) UnixHandles.close(fds[i]);
+            socket.Dispose();
             throw;
         }
-        var extra = Enumerable.Range(0, fds.Length).Where(i => !owned.Contains(i)).Select(i => fds[i]).ToArray();
-        return new AdoptionPackage(manifest, byMaster, extra);
+        var channel = new HandoverChannel(socket);
+        var cred = UnixHandles.PeerCredentials(channel.Fd);
+        if (cred is not { } c || c.Uid != UnixHandles.getuid())
+        {
+            channel.Dispose();
+            throw new HandoverRefusedException("the handover socket belongs to another user");
+        }
+        return channel;
+    }
+
+    /// <summary>
+    /// Builds the connections. Every descriptor ends up owned by exactly one of them, or closed; every
+    /// host session attached is released again if anything after it fails.
+    /// </summary>
+    private static async Task<AdoptionPackage> BuildAsync(HandoverManifest manifest, int[] fds, CancellationToken ct)
+    {
+        var claimed = new HashSet<int>();
+        var owned = new HashSet<int>();
+        var built = new List<Porta.Pty.IPtyConnection>();
+        try
+        {
+            async Task<Porta.Pty.IPtyConnection> Make(int master, int pidfd, int pid, int? exitCode, HostTerminal? host)
+            {
+                Porta.Pty.IPtyConnection made;
+                if (host is not null)
+                {
+                    var client = await PtyHost.PtyHostRouting.ClientForAsync(host.Pipe, ct).ConfigureAwait(false);
+                    made = await client.AttachAsync(host.Session, host.Offset, pid, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    if (!OperatingSystem.IsLinux()) throw new HandoverRefusedException("a terminal by descriptor cannot be adopted here");
+                    if (master < 0 || master >= fds.Length || !claimed.Add(master)) throw new InvalidDataException("bad master index in the manifest");
+                    if (pidfd >= fds.Length || pidfd >= 0 && !claimed.Add(pidfd)) throw new InvalidDataException("bad pidfd index in the manifest");
+                    made = new AdoptedPtyConnection(fds[master], pidfd >= 0 ? fds[pidfd] : -1, pid, exitCode);
+                    owned.Add(master);
+                    if (pidfd >= 0) owned.Add(pidfd);
+                }
+                built.Add(made);
+                return made;
+            }
+            var processes = new Porta.Pty.IPtyConnection[manifest.Processes.Count];
+            for (var i = 0; i < processes.Length; i++)
+            {
+                var p = manifest.Processes[i];
+                processes[i] = await Make(p.MasterFd, p.Pidfd, p.Pid, p.ExitCode, p.Host).ConfigureAwait(false);
+            }
+            var sessions = new Porta.Pty.IPtyConnection[manifest.Sessions.Count];
+            for (var i = 0; i < sessions.Length; i++)
+            {
+                var s = manifest.Sessions[i];
+                sessions[i] = await Make(s.MasterFd, s.Pidfd, s.Pid, s.ExitCode, s.Host).ConfigureAwait(false);
+            }
+            var extra = Enumerable.Range(0, fds.Length).Where(i => !owned.Contains(i)).Select(i => fds[i]).ToArray();
+            return new AdoptionPackage(manifest, processes, sessions, extra);
+        }
+        catch
+        {
+            foreach (var c in built) AdoptionPackage.Release(c);
+            if (OperatingSystem.IsLinux()) for (var i = 0; i < fds.Length; i++) if (!owned.Contains(i)) UnixHandles.close(fds[i]);
+            throw;
+        }
     }
 
     /// <summary>The successor is bound and has adopted every terminal: the donor may let go.</summary>

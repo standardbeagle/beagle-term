@@ -149,8 +149,8 @@ if ($webLaunches) {
         Write-Host "Waiting up to ${DaemonWaitSec}s for BeagleTerm's session server before starting the web host add-on"
         $deadline = (Get-Date).AddSeconds($DaemonWaitSec)
         while (-not $daemon -and (Get-Date) -lt $deadline) {
-            $daemon = Get-ProcessesUnderDir $appDir |
-                Where-Object { (Get-AppDirRole $_) -eq 'daemon' -and [int]$_.SessionId -eq [int]$gui.SessionId } |
+            $daemon = Get-AppDaemons $appDir |
+                Where-Object { [int]$_.SessionId -eq [int]$gui.SessionId } |
                 Select-Object -First 1
             if (-not $daemon) { Start-Sleep -Seconds 1 }
         }

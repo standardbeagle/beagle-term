@@ -13,12 +13,11 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// is sent in parts (<c>{"part": "...", "more": true}</c>); the last part has <c>more: false</c>.
 /// </summary>
 [SupportedOSPlatform("linux")]
-internal sealed class HandoverChannel : IDisposable
+internal sealed class HandoverChannel : IHandoverWire
 {
     private const int PartChars = 48 * 1024;
     private const int MaxMessageBytes = 256 * 1024;
-    /// <summary>Bounds what a peer can make this process buffer: a manifest is screens of a few dozen KB each.</summary>
-    internal const int MaxDocumentChars = 256 * 1024 * 1024;
+    internal const int MaxDocumentChars = HandoverManifestLimits.MaxDocumentChars;
 
     private readonly Socket _socket;
     private readonly byte[] _receive = new byte[MaxMessageBytes];
@@ -68,16 +67,6 @@ internal sealed class HandoverChannel : IDisposable
             if (part["more"]?.GetValue<bool>() != true) break;
         }
         return JsonNode.Parse(text.ToString())?.AsObject() ?? throw new InvalidDataException("empty handover document");
-    }
-
-    /// <summary>The next document, which must be of <paramref name="type"/>; a <c>fail</c> from the peer throws with its reason.</summary>
-    public async Task<JsonObject> ExpectAsync(string type, CancellationToken ct)
-    {
-        var doc = await ReceiveAsync(ct).ConfigureAwait(false);
-        var got = doc["type"]?.GetValue<string>();
-        if (got == "fail") throw new HandoverRefusedException(doc["reason"]?.GetValue<string>() ?? "the peer gave up");
-        if (got != type) throw new InvalidDataException($"expected '{type}', the peer sent '{got}'");
-        return doc;
     }
 
     /// <summary>Sends descriptors in batches of <see cref="UnixHandles.MaxFdsPerMessage"/>.</summary>

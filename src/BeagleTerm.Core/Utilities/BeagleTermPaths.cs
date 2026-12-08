@@ -120,6 +120,14 @@ public static class BeagleTermPaths
             ? file
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "fleet", "machines.kdl");
 
+    /// <summary>
+    /// Where the local session daemon runs from on Windows (<see cref="ServerImage"/>): a copy of the installed
+    /// daemon per build, so the install directory itself is never held by a running daemon and an install can swap
+    /// it while the daemon keeps every terminal (docs/design/live-upgrade.md §10.5). Build artifacts, not data, so it
+    /// is shared by every instance: the default instance's data root, never a named instance's.
+    /// </summary>
+    public static string ServerImageDirectory => Path.Combine(DataDirectoryFor(null), "server-images");
+
     public static string DataDirectoryFor(string? instance, PathSettings settings)
         => InstanceDirectory(settings.Get(PathSetting.Data)?.Value ?? ConfigRoot, instance);
 

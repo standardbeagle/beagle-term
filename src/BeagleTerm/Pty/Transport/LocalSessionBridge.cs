@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text.Json;
+using BeagleTerm.Utilities;
 using BeagleTerm.App;
 using BeagleTerm.Services.Diagnostics;
 using BeagleTerm.Terminal;
@@ -529,10 +530,12 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
             }
         }
 
-        // Production: DLL alongside the main binary
+        // Production: DLL alongside the main binary — on Windows, started from the install's server image
+        // (ServerImage): a daemon run from the install directory pins it, and an install could then never swap
+        // it with the daemon running, which is what a live upgrade needs.
         var dll = Path.Combine(baseDir, "BeagleTerm.SessionServer.dll");
         if (File.Exists(dll))
-            return dll;
+            return ServerImage.DaemonPathFor(baseDir, m => DiagnosticLog.Log($"[LocalSessionBridge] {m}"));
 
         // Self-contained apphost (Linux)
         var apphost = Path.Combine(baseDir, "BeagleTerm.SessionServer");
@@ -596,7 +599,8 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
         };
 
         // Set PSHOME for the child process (PS SDK needs it to find assemblies)
-        psi.Environment["PSHOME"] = AppContext.BaseDirectory;
+        // — the daemon's own directory, which is the server image's rather than this install's on Windows.
+        psi.Environment["PSHOME"] = Path.GetDirectoryName(Path.GetFullPath(serverPath)) ?? AppContext.BaseDirectory;
 
         if (serverPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
         {

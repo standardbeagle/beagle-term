@@ -32,6 +32,35 @@
   </ItemGroup>
 
   <!--
+    The PTY host (docs/design/live-upgrade.md §10) is a separate, rarely-changing process. The daemon
+    compiles the protocol's source (it must speak every host's protocol it supports) and carries the
+    host's binaries in ptyhost/ beside itself, from where PtyHostRouting copies them to a stable
+    directory before starting one. Build order only: nothing of the host is loaded into the daemon.
+    SelfContained is not passed on, so a self-contained server payload never drags in a second
+    runtime; the host is copied only into framework-dependent outputs, the only ones that run it.
+  -->
+  <ItemGroup>
+    <Compile Include="..\BeagleTerm.PtyHost\Protocol\PtyHostProtocol.cs" Link="PtyHost\PtyHostProtocol.cs" />
+    <ProjectReference Include="..\BeagleTerm.PtyHost\BeagleTerm.PtyHost.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="PtyHostAssembly"
+                      GlobalPropertiesToRemove="SelfContained" />
+  </ItemGroup>
+  <Target Name="CopyPtyHost" AfterTargets="Build" Condition="'$(SelfContained)' != 'true' and '@(PtyHostAssembly)' != ''">
+    <ItemGroup>
+      <_PtyHostDir Include="@(PtyHostAssembly->'%(RootDir)%(Directory)')" />
+      <_PtyHostFile Include="%(_PtyHostDir.Identity)**\*" Exclude="%(_PtyHostDir.Identity)**\*.pdb" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_PtyHostFile)" DestinationFiles="@(_PtyHostFile->'$(OutDir)ptyhost\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishPtyHost" AfterTargets="Publish" Condition="'$(SelfContained)' != 'true' and '@(PtyHostAssembly)' != ''">
+    <ItemGroup>
+      <_PtyHostPublishDir Include="@(PtyHostAssembly->'%(RootDir)%(Directory)')" />
+      <_PtyHostPublishFile Include="%(_PtyHostPublishDir.Identity)**\*" Exclude="%(_PtyHostPublishDir.Identity)**\*.pdb" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_PtyHostPublishFile)" DestinationFiles="@(_PtyHostPublishFile->'$(PublishDir)ptyhost\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!--
     The dev daemon's tmux shim. In a package the shim is beaglectl copied to tmux-shim/tmux[.exe]
     (scripts/publish-windows.ps1, scripts/build.sh); the local daemon of a dev tree runs from this
     project's bin directory, which had no copy, so its terminals were never tmux panes

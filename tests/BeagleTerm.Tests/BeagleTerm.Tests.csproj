@@ -36,7 +36,17 @@
     <ProjectReference Include="..\..\src\BeagleTerm\BeagleTerm.csproj" />
     <ProjectReference Include="..\..\src\BeagleTerm.SessionServer\BeagleTerm.SessionServer.csproj" />
     <ProjectReference Include="..\..\src\BeagleTerm.Web\BeagleTerm.Web.csproj" />
+    <!-- The PTY host's binaries in ptyhost/ beside the tests, as beside the daemon (PtyHostTests). -->
+    <ProjectReference Include="..\..\src\BeagleTerm.PtyHost\BeagleTerm.PtyHost.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="PtyHostAssembly" />
   </ItemGroup>
+  <Target Name="CopyPtyHostForTests" AfterTargets="Build" Condition="'@(PtyHostAssembly)' != ''">
+    <ItemGroup>
+      <_PtyHostDir Include="@(PtyHostAssembly->'%(RootDir)%(Directory)')" />
+      <_PtyHostFile Include="%(_PtyHostDir.Identity)**\*" Exclude="%(_PtyHostDir.Identity)**\*.pdb" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_PtyHostFile)" DestinationFiles="@(_PtyHostFile->'$(OutDir)ptyhost\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 
   <ItemGroup>
     <None Include="Fixtures\**\*" CopyToOutputDirectory="PreserveNewest" />

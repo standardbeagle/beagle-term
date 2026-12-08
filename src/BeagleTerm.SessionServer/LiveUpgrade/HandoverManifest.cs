@@ -10,11 +10,18 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// </summary>
 internal sealed record HandoverManifest
 {
-    /// <summary>The format this build writes. A newer build that still reads 1 keeps accepting it.</summary>
+    /// <summary>The format of a handover by descriptors (Linux). A newer build that still reads 1 keeps accepting it.</summary>
     internal const int Format = 1;
 
+    /// <summary>
+    /// The format of a handover whose terminals live in the PTY host (§10): entries name a host session
+    /// and the offset to resume from (<see cref="HostTerminal"/>) instead of descriptor indexes. A new
+    /// number because a format-1 reader would take the absent descriptors for real ones.
+    /// </summary>
+    internal const int HostFormat = 2;
+
     /// <summary>Every format this build can read, offered in its <c>hello</c>.</summary>
-    internal static readonly int[] ReadableFormats = [1];
+    internal static readonly int[] ReadableFormats = [Format, HostFormat];
 
     public int FormatVersion { get; init; } = Format;
     public string DonorInstanceId { get; init; } = "";
@@ -76,6 +83,8 @@ internal sealed record HandedProcess
     public bool UnderJobParent { get; init; }
     /// <summary>The exit status, when the donor had already collected it.</summary>
     public int? ExitCode { get; init; }
+    /// <summary>Format 2: where the terminal lives in the PTY host, and the offset its successor resumes from.</summary>
+    public HostTerminal? Host { get; init; }
 }
 
 /// <summary>A <c>session.*</c> PTY session.</summary>
@@ -92,4 +101,12 @@ internal sealed record HandedSession
     public int Rows { get; init; }
     public string? Screen { get; init; }
     public int? ExitCode { get; init; }
+    /// <summary>Format 2: where the terminal lives in the PTY host, and the offset its successor resumes from.</summary>
+    public HostTerminal? Host { get; init; }
 }
+
+/// <summary>
+/// A terminal held by the PTY host: its pipe, its session there, and the absolute output offset of the
+/// first byte the donor's screen does not include — the successor attaches from exactly there.
+/// </summary>
+internal sealed record HostTerminal(string Pipe, uint Session, long Offset);

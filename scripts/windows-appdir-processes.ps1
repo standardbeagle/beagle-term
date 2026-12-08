@@ -48,6 +48,32 @@ function Get-AppDirRole($Process) {
     else { 'other' }
 }
 
+# The install's session daemons that run from its server images (ServerImage.cs): on Windows the window starts the
+# daemon from a copy of its part of the install, so the install directory is never held by it and can be swapped
+# while it runs. Those daemons are not under $AppDir; each image names its install in .image-source.
+function Get-ImageDaemons([string]$AppDir) {
+    $want = [IO.Path]::GetFullPath($AppDir).TrimEnd('\')
+    @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { Test-ImageDaemonOf $_ $want })
+}
+
+# True when $Process is a session daemon running from a server image of $AppDir.
+function Test-ImageDaemonOf($Process, [string]$AppDir) {
+    if ((Get-AppDirRole $Process) -ne 'daemon') { return $false }
+    $m = [regex]::Match("$($Process.CommandLine) $($Process.ExecutablePath)", '(?i)([A-Za-z]:\\[^"<>|]*?)\\BeagleTerm\.SessionServer\.(dll|exe)')
+    if (-not $m.Success) { return $false }
+    $marker = Join-Path $m.Groups[1].Value '.image-source'
+    if (-not (Test-Path -LiteralPath $marker)) { return $false }
+    $source = (Get-Content -LiteralPath $marker -Raw -ErrorAction SilentlyContinue)
+    $source -and [string]::Equals($source.Trim().TrimEnd('\'), $AppDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
+}
+
+# Every session daemon of the install: under $AppDir (an older build started there) or from one of its images.
+function Get-AppDaemons([string]$AppDir) {
+    $under = @(Get-ProcessesUnderDir $AppDir | Where-Object { (Get-AppDirRole $_) -eq 'daemon' })
+    $ids = @($under | ForEach-Object { [int]$_.ProcessId })
+    @($under) + @(Get-ImageDaemons $AppDir | Where-Object { $ids -notcontains [int]$_.ProcessId })
+}
+
 function Format-ProcessList($Processes) {
     (@($Processes) | ForEach-Object { "$($_.Name) (pid $($_.ProcessId))" }) -join ', '
 }

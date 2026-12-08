@@ -38,6 +38,15 @@ foreach ($required in @($appBin, 'wwwroot/index.html', 'wwwroot/mobile.html', 'S
     if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required" }
 }
 
+# The PTY host (docs/design/live-upgrade.md §10): on Windows the daemon's terminals live in it, which is the only
+# way they outlive a daemon upgrade. Absent, every terminal is spawned directly and an upgrade ends them all
+# (recorded in the shutdown ledger) — a quiet regression nothing else would catch.
+if ($Rid -like 'win-*') {
+    foreach ($required in @('ptyhost/BeagleTerm.PtyHost.dll', 'ptyhost/BeagleTerm.PtyHost.runtimeconfig.json', 'ptyhost/BeagleTerm.PtyHost.deps.json')) {
+        if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required (the PTY host: terminals would not survive a session server upgrade)" }
+    }
+}
+
 # The web host add-on (beagle-web) is OPTIONAL: a package without it is a complete BeagleTerm. What is
 # never optional is that the app launches without ASP.NET Core — a framework-dependent app needs every
 # framework its runtimeconfig names, so one there would stop the terminal opening on a machine with only

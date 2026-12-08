@@ -84,7 +84,7 @@ public sealed class WebRestartOrderTests : IDisposable
     {
         var code = Code(Script("push-windows-apply.ps1"));
         var relaunch = code.IndexOf("-TaskName 'BeagleTermRelaunch'", StringComparison.Ordinal);
-        var daemonWait = code.IndexOf("(Get-AppDirRole $_) -eq 'daemon'", StringComparison.Ordinal);
+        var daemonWait = code.IndexOf("Get-AppDaemons $appDir", StringComparison.Ordinal);
         var webStart = code.IndexOf("-TaskName 'BeagleTermWebRestart'", StringComparison.Ordinal);
         Assert.True(relaunch > 0, "the window is relaunched through Start-InteractiveTask");
         Assert.True(daemonWait > relaunch, "the daemon wait follows the relaunch");
