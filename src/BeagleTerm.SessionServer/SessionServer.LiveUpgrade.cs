@@ -386,6 +386,9 @@ public sealed partial class SessionServer
             step.CancelAfter(AdopterReadyTimeout);
             var hello = await channel!.ExpectAsync("hello", step.Token).ConfigureAwait(false);
             var formats = hello["format"]?.AsArray().Select(n => n?.GetValue<int>() ?? 0).ToHashSet() ?? [];
+            // An adopter that claims agent slots handed in place says so; an older one books them again itself.
+            var adopterClaimsSlots = hello["slots"] is System.Text.Json.Nodes.JsonValue slotsNode
+                && slotsNode.TryGetValue<string>(out var slotsMode) && slotsMode == HandoverManifest.SlotTransfer;
             if (!formats.Contains(format))
             {
                 await channel.SendAsync("fail", new { reason = $"the donor writes format {format}" }, step.Token).ConfigureAwait(false);
@@ -459,8 +462,11 @@ public sealed partial class SessionServer
             _shutdown.RecordAtFinalStop();
             _processHandler.Ledger?.DropHandedOver(moved);
 
-            UpgradeOutcome LetGo(int? pid, string? instance)
+            async Task<UpgradeOutcome> LetGoAsync(int? pid, string? instance)
             {
+                // Their agent slots move to the successor first, so the booking never leaves the queue; what does not
+                // move is given back as each terminal is let go.
+                if (adopterClaimsSlots && pid is { } successor) await _processHandler.HandSlotsToAsync(processes, successor).ConfigureAwait(false);
                 // The successor holds every terminal now. Let go of them without a signal.
                 HandedOver = true;
                 foreach (var p in processes) _processHandler.ForgetHandedOver(p);
@@ -476,7 +482,7 @@ public sealed partial class SessionServer
                 using var serve = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 serve.CancelAfter(AdopterServingTimeout);
                 var serving = await channel.ExpectAsync("serving", serve.Token).ConfigureAwait(false);
-                return LetGo(serving["pid"]?.GetValue<int>(), serving["instanceId"]?.GetValue<string>());
+                return await LetGoAsync(serving["pid"]?.GetValue<int>(), serving["instanceId"]?.GetValue<string>()).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -492,7 +498,7 @@ public sealed partial class SessionServer
                     // The socket is held by a live daemon: the successor IS serving, and only its last
                     // message was lost. Thawing now would read every terminal twice; it has them.
                     ServerLog.Log("live-upgrade: the successor holds the endpoint; treating the handover as complete");
-                    return LetGo(adopterPid > 0 ? adopterPid : null, null);
+                    return await LetGoAsync(adopterPid > 0 ? adopterPid : null, null).ConfigureAwait(false);
                 }
                 return new UpgradeOutcome(false, "serving", "the new session server did not start serving; this one carries on");
             }
