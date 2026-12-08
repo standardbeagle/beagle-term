@@ -24,7 +24,6 @@
    * `inline` — Dock and Move, done to the block (inline-pty-dock.ts) — and it never splits: splitting
    * belongs to the desktop's panes, not to blocks inside a transcript.
    */
-  import { tick } from 'svelte';
   import { paneActions } from '$lib/stores/pane-actions-live';
   import { processDrag } from '$lib/stores/process-drag-live';
   import { portal } from '$lib/actions/portal';
@@ -119,10 +118,10 @@
     menu = { x: r.left, y: r.bottom + 2 };
   }
 
-  async function closeMenu() {
-    menu = null;
-    await tick();
+  function closeMenu() {
+    // Back to ⋯ before the menu goes, so the focus never falls to the page in between.
     moreButton?.focus({ preventScroll: true });
+    menu = null;
   }
 </script>
 

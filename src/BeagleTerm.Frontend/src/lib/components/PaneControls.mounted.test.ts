@@ -20,7 +20,7 @@ const actions = vi.hoisted(() => ({
 vi.mock('$lib/stores/pane-actions-live', () => ({ paneActions: actions }));
 vi.mock('$lib/stores/process-drag-live', () => ({ processDrag: { press: vi.fn() } }));
 
-import { flushSync, mount, tick, unmount } from 'svelte';
+import { flushSync, mount, unmount } from 'svelte';
 import PaneControls from './PaneControls.svelte';
 
 /**
@@ -94,15 +94,16 @@ describe('PaneControls header', () => {
     expect(item('pane-move-to')).toBeNull();
   });
 
-  it('the menu opens on its first item and Escape closes it, back to ⋯', async () => {
+  it('Escape closes the menu and puts the focus back on ⋯', () => {
     render({ processId: 'page' });
     openMenu();
-    expect(document.activeElement).toBe(items('pane-move-to')[0]);
-    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    // ContextMenu owns the keys inside the menu (first item focused, arrows, Home / End).
+    const menu = document.querySelector('[data-testid="pane-menu"] [role="menu"]') as HTMLElement;
+    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     flushSync();
-    await tick();
     expect(document.querySelector('[data-testid="pane-menu"]')).toBeNull();
     expect(document.activeElement).toBe(q('[data-testid="pane-more"]'));
+    expect(q('[data-testid="pane-more"]')!.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('a panel that is not a terminal has Show beside and Modal under ⋯', () => {
