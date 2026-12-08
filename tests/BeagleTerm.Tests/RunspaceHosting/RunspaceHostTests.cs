@@ -435,3 +435,73 @@ public sealed class RunspaceHostDaemonTests : IAsyncLifetime
         Assert.Contains("from the host", history.Result!.Value.GetRawText());
     }
 }
+
+/// <summary>
+/// A live upgrade with hosts on, in phase A (docs/design/live-upgrade.md §11.6 is phase B): the manifest
+/// carries a hosted manager as it carries any other, and the successor rebuilds it in the daemon. What must
+/// hold already: the reconnect that the adopter's <c>sm.*</c> hold releases finds that rebuilt manager under
+/// the same id and launches no second host beside it; the terminal the hosted manager owned moves; the
+/// rebuilt session runs commands; and the donor's host does not outlive the donor (its exit stops it,
+/// rather than leaving it to the orphan timeout).
+/// </summary>
+[Trait("Category", "Integration")]
+[Collection("RunspaceHost")]
+public sealed class RunspaceHostLiveUpgradeTests
+{
+    [SkippableFact]
+    public async Task Upgrade_AHostedManagersReconnect_FindsTheRebuiltManager_AndTheDonorsHostEnds()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        RunspaceHostLauncher.Configure(new RunspaceHostLauncher(RunspaceHostTestSetup.Options()));
+        var donor = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        BeagleTerm.SessionServer.SessionServer? successor = null;
+        try
+        {
+            await donor.StartAsync();
+            const string sessionKey = "pshost-live-upgrade-tab";
+            var (processId, pid, smId) = await Sessions.LiveUpgradeTests.StartTickingTerminalAsync(donor, sessionKey);
+            Assert.True(donor.ManagerRegistryForTest.TryGet(smId, out var donorSm), "the donor holds the manager");
+            Assert.True(donorSm!.IsHosted, "with hosts on, the donor's manager runs in a host process");
+            var hostPid = donorSm.Hosted!.HostPid;
+            Assert.True(Sessions.LiveUpgradeTests.IsAlive(hostPid), "the donor's host is running");
+
+            successor = BeagleTerm.SessionServer.SessionServer.CreateSuccessorForTests(donor);
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(path => { adoption = Sessions.LiveUpgradeTests.AdoptAsync(successor, path); return 0; }, CancellationToken.None);
+            Assert.True(outcome.Upgraded, $"upgrade refused at {outcome.Stage}: {outcome.Reason}");
+            Assert.Equal(1, outcome.Moved);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            await donor.DisposeAsync();
+
+            Assert.True(Sessions.LiveUpgradeTests.IsAlive(pid), "the terminal survived the donor's exit");
+            Assert.False(Sessions.LiveUpgradeTests.IsAlive(hostPid), "the donor's exit stopped its runspace host");
+
+            // At once, as the GUI's reconnect does: the adopter holds sm.* until the rebuild is done.
+            await using var client = await DaemonWireClient.ConnectAsync(successor);
+            var connect = Sessions.LiveUpgradeTests.Result(
+                await client.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey }), "sm.connect on the successor");
+            Assert.Equal(smId, connect.GetProperty("sessionManagerId").GetString());
+            Assert.True(connect.GetProperty("reattached").GetBoolean(), $"the reconnect reattached: {connect}");
+            Assert.True(successor.ManagerRegistryForTest.TryGet(smId, out var rebuilt), "the successor holds the manager");
+            Assert.False(rebuilt!.IsHosted, "phase A rebuilds a handed manager in the daemon");
+            Assert.Equal(0, RunspaceHostLauncher.Current!.LiveCount);
+
+            var list = Sessions.LiveUpgradeTests.Result(
+                await client.RequestAsync("process.list", new { sessionManagerId = smId }), "process.list");
+            Assert.Contains(processId, list.GetRawText());
+
+            Sessions.LiveUpgradeTests.Result(await client.RequestAsync("sm.exec",
+                new { sessionManagerId = smId, sessionId = smId, command = "'after-the-upgrade'", bashMode = false }), "sm.exec");
+            var complete = await client.WaitForNotificationAsync("sm.complete");
+            Assert.Equal(0, complete.GetProperty("params").GetProperty("exitCode").GetInt32());
+
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+            RunspaceHostLauncher.Configure(null);
+        }
+    }
+}
