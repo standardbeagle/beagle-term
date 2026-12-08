@@ -84,6 +84,9 @@ prompt_loop() {
   done
 }
 
+# Its title names the role, as Claude Code titles its terminal with its task: the dock card reads
+# "claude · api", and a segment finds this terminal by it (`findTerminal(['claude', 'api'])`).
+printf '\e]0;claude · %s\a' "$role"
 printf '%s✻%s %sDemo agent%s %s· %s · a scripted stand-in, no model%s\n\n' "$orange" "$off" "$bold" "$off" "$dim" "$role" "$off"
 
 resumed=

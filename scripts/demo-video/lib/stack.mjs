@@ -105,7 +105,10 @@ export async function findTerminal(needles, {timeout = 30_000} = {}) {
   for (;;) {
     const hit = (await terminals()).find((t) => needles.every((n) => JSON.stringify(t).includes(n)));
     if (hit) return hit;
-    if (Date.now() > end) throw new Error(`no terminal matching ${needles.join(' + ')}`);
+    if (Date.now() > end) {
+      const seen = (await terminals().catch(() => [])).map((t) => `${t.processId?.slice(0, 8)} ${t.command ?? ''} | ${t.title ?? ''} | ${t.name ?? ''}`);
+      throw new Error(`no terminal matching ${needles.join(' + ')}; terminals: ${seen.join('; ')}`);
+    }
     await new Promise((r) => setTimeout(r, 500));
   }
 }

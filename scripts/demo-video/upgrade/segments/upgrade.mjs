@@ -22,8 +22,10 @@ export default async (d) => {
   await d.sleep(800);
   await typeSlow(page, 'tmux split-window -v count\n', {delay: 0});
   await waitAll(page, /counter pid (\d+)/);
-  // Big enough that every pane draws live (a narrow column shows panes as one-line glances).
-  await typeSlow(page, 'tmux select-layout tiled; clear\n', {delay: 0});
+  // Big enough that every pane draws live. The window sizes panes by activity and shrinks a pane it
+  // reads as idle to a one-line strip — htop and the counter included — so pin the splits with
+  // resize-pane (a program-sized split keeps its sizes): half the width each, the counter a band below.
+  await typeSlow(page, 'tmux select-layout tiled; tmux resize-pane -x 50%; tmux resize-pane -y 62%; clear\n', {delay: 0});
   await d.sleep(500);
   d.mark('ready');
   await d.sleep(3500);
