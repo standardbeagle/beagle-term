@@ -926,11 +926,17 @@ export async function closeDockedProcesses(page: Page): Promise<void> {
       await page.locator(".status-btn.dock-toggle").click();
       await expect(rail).toBeVisible({ timeout: 5_000 });
     }
-    await cards.first().locator(".dock-restore").click();
-    const tab = page.locator('.children[data-active] [data-testid="process-row"][data-foreground]');
-    await tab.click({ button: "right" });
-    await page.locator(".context-menu .context-menu-item", { hasText: /^Close$/ }).click();
-    await expect(cards).toHaveCount(count - 1, { timeout: 10_000 });
+    // Ended from its own card (Shut down, or Clear for one that has exited). It used to be restored
+    // and then the tab in front closed — but a docked terminal is restored INTO its shell's
+    // transcript now (inline-pty-dock mergeTile), so the tab in front was the shell itself.
+    const accept = (d: { accept: () => Promise<void> }) => { void d.accept().catch(() => {}); };
+    page.on("dialog", accept);
+    try {
+      await cards.first().locator(".dock-clear").click();
+      await expect(cards).toHaveCount(count - 1, { timeout: 10_000 });
+    } finally {
+      page.off("dialog", accept);
+    }
   }
 }
 

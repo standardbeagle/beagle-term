@@ -957,7 +957,7 @@ describe('docking an inline terminal', () => {
 
     const outcome = desktopStore.mergeTerminal('d1', tileId);
 
-    expect(outcome).toEqual({ ok: true, processId: 'd1-p0' });
+    expect(outcome).toEqual({ ok: true, processId: 'd1-p0', daemonProcessId: 'process:htop' });
     const desktop = desktopStore.desktops[0];
     expect(desktop.processes.map((p) => p.id)).toEqual(['d1-p0']);
     expect(desktop.foregroundProcessId).toBe('d1-p0');
