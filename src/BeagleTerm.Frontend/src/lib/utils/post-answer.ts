@@ -65,6 +65,8 @@ export function interviewQuestionOf(p: Post, title: string): InterviewQuestion |
       ...(o.previewMarkdown ? { previewMarkdown: o.previewMarkdown } : {})
     })),
     buckets: [],
+    states: [],
+    arrows: [],
     recommended: q.multiple ? known : known[0],
     allowOther: false
   };
