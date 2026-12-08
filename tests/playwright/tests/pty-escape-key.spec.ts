@@ -95,6 +95,16 @@ async function openInlineKeyEcho(page: Page, token: string): Promise<Locator> {
  * PowerShell process. Close every process but the first and bring that one forward.
  */
 async function closeExtraProcesses(page: Page): Promise<void> {
+  // A desktop with several processes comes back folded in the rail (the unfolded set is not kept
+  // across a reload), and a folded desktop has no rows to close: unfold it first (ArrowRight on its
+  // row), as dock.spec's addSecondProcess does. Left folded, a tile an earlier test made stayed in
+  // front and the next reset found "A terminal is in front".
+  const folded = page.locator('[role="treeitem"][aria-selected="true"][aria-expanded="false"]');
+  if (await folded.count()) {
+    await folded.first().focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('[role="treeitem"][aria-selected="true"][aria-expanded="true"]')).toHaveCount(1, { timeout: 5_000 }).catch(() => {});
+  }
   const processTabs = page.locator('.children[data-active] [data-testid="process-row"]');
   const accept = (d: { accept: () => Promise<void> }) => { void d.accept().catch(() => {}); };
   page.on('dialog', accept);
