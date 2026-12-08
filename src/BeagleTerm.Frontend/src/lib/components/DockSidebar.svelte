@@ -24,6 +24,7 @@
    */
   import type { Desktop, DesktopProcess } from '$lib/types/desktop';
   import { ptyFillRequest } from '$lib/stores/pty-fill-request.svelte';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import {
     dockStore,
@@ -78,10 +79,23 @@
    * end). A suspended one is resumed (`fg`) on the way. A terminal takes the whole content area:
    * the card was a glance at it, and asking to see it means the terminal, not one block among a
    * transcript.
+   *
+   * A terminal tile goes back INTO the main panel instead when a shell there can hold it
+   * (inline-pty-dock.ts mergeTile): undocking returns it to where it was, not to a tab of its own.
    */
   function undockToFront(proc: DesktopProcess) {
     // The keyboard follows the process to the front; Esc has nothing to go back to any more.
     dockStore.rememberReturn(null);
+    if (proc.type === 'pty' && desktopStore.canMergeTerminal(desktop.id, proc.id)) {
+      // The card goes with the tile (the reconcile below drops ids no process has). It comes back
+      // as an ordinary block in the transcript, not filling the view, and takes the keyboard: the
+      // user asked to see it.
+      const merged = desktopStore.mergeTerminal(desktop.id, proc.id);
+      if (merged.ok) {
+        centerFocus.giveToAttach(desktop.id, merged.daemonProcessId);
+        return;
+      }
+    }
     if (proc.type === 'pty') ptyFillRequest.request(desktop.id, proc.id);
     onForeground(proc.id);
     // Undocked even when the foreground could not take it (it was already in front, docked as a
@@ -172,6 +186,13 @@
     // On its own host, the way a session's own terminals are (process-state.svelte.ts).
     const source: DesktopProcess['source'] = sm?.connectionKind && sm.connectionKind !== 'local' && sm.connectionUri
       ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
+    // Into this desktop's main panel when a shell there runs in its session; a tile otherwise.
+    if (!p.readonly && desktopStore.showTerminalInline(desktop.id, {
+      processId: p.processId, sessionManagerId: p.sessionManagerId, command: p.command, args: p.args ?? []
+    })) {
+      unplacedStore.forget(p.processId);
+      return;
+    }
     const shown = desktopStore.adoptTerminal(desktop.id, {
       processId: p.processId, sessionManagerId: p.sessionManagerId, command: p.command,
       args: p.args ?? [], title: p.title ?? null, ...(p.readonly ? { readonly: true } : {})

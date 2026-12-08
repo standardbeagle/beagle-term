@@ -49,8 +49,8 @@ test('a block run before a dock still shows its output after docking, scrolling 
   await expect(terminals).toHaveCount(2, { timeout: 20_000 });
 
   const ptyBlock = blocks.last();
-  await expect(ptyBlock.locator('[data-testid="execution-dock"]')).toBeVisible({ timeout: 20_000 });
-  await ptyBlock.locator('[data-testid="execution-dock"]').click();
+  await expect(ptyBlock.locator('[data-testid="pane-dock"]')).toBeVisible({ timeout: 20_000 });
+  await ptyBlock.locator('[data-testid="pane-dock"]').click();
   await expect(page.locator('aside.dock-sidebar .dock-card')).toHaveCount(1, { timeout: 10_000 });
   await expect(blocks).toHaveCount(1);
 

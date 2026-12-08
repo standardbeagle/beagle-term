@@ -60,8 +60,9 @@
      */
     hiddenAttention?: number;
     /**
-     * The placement controls of the desktop process this block is the terminal of (a PTY tile):
-     * Split / Move / Dock, drawn in the header in place of the block's own Dock button.
+     * The terminal's placement controls (PaneControls): Move / Dock — and, for a tile, back into the
+     * main panel — for a PTY tile's block and for an inline terminal in a shell's transcript alike,
+     * drawn in the header in place of the block's own Dock button.
      */
     placementControls?: Snippet;
     /**

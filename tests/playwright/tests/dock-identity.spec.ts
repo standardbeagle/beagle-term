@@ -70,8 +70,8 @@ async function startAndDock(page: Page, base: string, agent: 'claude' | 'codex',
   const exe = (isWindows ? join(base, `${agent}.cmd`) : join(base, agent)).replace(/\\/g, '/');
   await runCommand(page, `/x ${exe}`);
   const block = page.locator(ACTIVE).filter({ hasText: `${agent}` }).filter({ hasText: '/x' }).last();
-  await expect(block.locator('[data-testid="execution-dock"]')).toBeVisible({ timeout: 30_000 });
-  await block.locator('[data-testid="execution-dock"]').click();
+  await expect(block.locator('[data-testid="pane-dock"]')).toBeVisible({ timeout: 30_000 });
+  await block.locator('[data-testid="pane-dock"]').click();
 }
 
 test('two agents on different projects read differently in the dock, and hovering one shows its details', async ({ localPage: page }) => {

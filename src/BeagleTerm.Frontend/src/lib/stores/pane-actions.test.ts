@@ -54,6 +54,15 @@ describe('pane actions', () => {
     expect(deps.foreground).toHaveBeenCalledWith('d1', 'page');
   });
 
+  it('a docked terminal that can go back into the main panel does, instead of coming out on its own', () => {
+    const merge = vi.fn(() => true);
+    const { deps, actions } = setup({ isDocked: () => true, merge });
+    actions.toggleDock('d1', 'term');
+    expect(merge).toHaveBeenCalledWith('d1', 'term');
+    expect(deps.undock).not.toHaveBeenCalled();
+    expect(deps.foreground).not.toHaveBeenCalled();
+  });
+
   it('move goes through the layout move, and says whether it happened', () => {
     const { deps, actions } = setup({ move: vi.fn(() => false) });
     expect(actions.moveTo('page', 'd2')).toBe(false);

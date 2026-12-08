@@ -477,16 +477,29 @@ test.describe('Docking an inline terminal on a WSL tab', () => {
     await expect(xtermContainer(page)).toContainText('dock-wsl-marker', { timeout: 15_000 });
 
     const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
-    await block.locator('[data-testid="execution-dock"]').click();
+    // An inline terminal carries the container controls every desktop process does, done to the
+    // block — no Split: a terminal's place is the main panel.
+    await expect(block.locator('[data-testid="pane-controls"]')).toBeVisible({ timeout: 10_000 });
+    await expect(block.locator('[data-testid="pane-split"]')).toHaveCount(0);
+    const processIds = () => page.evaluate(async () => {
+      const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+        desktopStore: { activeDesktop?: { processes: { id: string }[] } };
+      };
+      return (m.desktopStore.activeDesktop?.processes ?? []).map((p) => p.id);
+    });
+    const before = await processIds();
+    await block.locator('[data-testid="pane-dock"]').click();
 
     await expect(dockSidebar(page)).toBeVisible({ timeout: 5_000 });
     await expect(dockCards(page)).toHaveCount(1);
     // The prompt stays in front, and the terminal left the transcript without being ended.
     await expect(textarea(page)).toBeEnabled({ timeout: 5_000 });
 
-    // Restore: the tile's terminal re-attaches to the SAME bash — its screen still has the marker.
+    // Restore: back INTO the main panel — a block in the shell's transcript again, no tile left —
+    // re-attached to the SAME bash, so its screen still has the marker.
     await dockCards(page).first().locator('.dock-restore').click();
     await expect(dockCards(page)).toHaveCount(0, { timeout: 5_000 });
+    await expect.poll(processIds, { timeout: 10_000 }).toEqual(before);
     await expect(xtermContainer(page)).toContainText('dock-wsl-marker', { timeout: 20_000 });
     // Back from the dock, the keyboard is the terminal's: no click needed before typing
     // (center-focus.svelte.ts — the command bar is hidden while a terminal is in front).

@@ -926,11 +926,17 @@ export async function closeDockedProcesses(page: Page): Promise<void> {
       await page.locator(".status-btn.dock-toggle").click();
       await expect(rail).toBeVisible({ timeout: 5_000 });
     }
-    await cards.first().locator(".dock-restore").click();
-    const tab = page.locator('.children[data-active] [data-testid="process-row"][data-foreground]');
-    await tab.click({ button: "right" });
-    await page.locator(".context-menu .context-menu-item", { hasText: /^Close$/ }).click();
-    await expect(cards).toHaveCount(count - 1, { timeout: 10_000 });
+    // Ended from its own card (Shut down, or Clear for one that has exited). It used to be restored
+    // and then the tab in front closed — but a docked terminal is restored INTO its shell's
+    // transcript now (inline-pty-dock mergeTile), so the tab in front was the shell itself.
+    const accept = (d: { accept: () => Promise<void> }) => { void d.accept().catch(() => {}); };
+    page.on("dialog", accept);
+    try {
+      await cards.first().locator(".dock-clear").click();
+      await expect(cards).toHaveCount(count - 1, { timeout: 10_000 });
+    } finally {
+      page.off("dialog", accept);
+    }
   }
 }
 
@@ -1132,6 +1138,33 @@ export async function resetAppState(page: Page): Promise<void> {
       .then(() => true, () => false);
     if (cleared) break;
     console.log(`[resetAppState] Ctrl+L left ${await blocks.count()} execution block(s) (attempt ${attempt})`);
+  }
+  // A running terminal survives Ctrl+L (clearing never ends a program). A docked terminal comes
+  // back INTO its shell's transcript now (inline-pty-dock mergeTile), so a spec that docked and
+  // restored one left it running there for every later spec on this page — and through a backend
+  // restart, since its inline record restores it. Reset means reset: end what is still running in
+  // the transcript, then clear again.
+  if ((await blocks.count()) > 0) {
+    const stopped = await page.evaluate(async () => {
+      const m = (await import("/src/lib/stores/desktop.svelte.ts" as string)) as {
+        desktopStore: {
+          activeDesktopId: string | null;
+          executionsForDesktop(id: string): { id: string; endTime?: unknown; outputs: { type: string }[] }[];
+          stopExecution(id: string): void;
+        };
+      };
+      const s = m.desktopStore;
+      if (!s.activeDesktopId) return 0;
+      const live = s.executionsForDesktop(s.activeDesktopId)
+        .filter((e) => !e.endTime && e.outputs.some((o) => o.type === "pty"));
+      for (const e of live) s.stopExecution(e.id);
+      return live.length;
+    }).catch(() => 0);
+    if (stopped > 0) {
+      console.log(`[resetAppState] stopped ${stopped} terminal(s) still running in the transcript`);
+      await expect.poll(async () => { await sendClear(); return blocks.count(); }, { timeout: 10_000 })
+        .toBe(0).catch(() => {});
+    }
   }
   const leftTerminals = await page.locator(`${active}.inline-pty .xterm`).count();
   if (leftTerminals > 0) {

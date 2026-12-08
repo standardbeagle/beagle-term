@@ -334,6 +334,11 @@
       {
         rename: () => { renamingKey = node.key; },
         toggleDock: () => {
+          // A docked terminal goes back into the main panel when it can (inline-pty-dock.ts).
+          if (docked && desktopStore.canMergeTerminal(desktopId, processId)) {
+            const outcome = desktopStore.mergeTerminal(desktopId, processId);
+            if (outcome.ok) { openNode({ to: 'process', desktopId, processId: outcome.processId }); return; }
+          }
           dockStore.toggle(desktopId, processId);
           // Restoring brings it forward too: back on the desktop but out of sight reads as nothing.
           if (docked) openNode({ to: 'process', desktopId, processId });

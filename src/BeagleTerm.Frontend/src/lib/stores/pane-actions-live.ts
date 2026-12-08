@@ -13,5 +13,7 @@ export const paneActions = createPaneActions({
   foreground: (desktopId, processId) => desktopStore.foregroundProcess(desktopId, processId),
   dock: (desktopId, processId) => desktopStore.dockProcess(desktopId, processId),
   undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
-  move: (processId, toDesktopId) => desktopStore.moveProcess(processId, toDesktopId)
+  move: (processId, toDesktopId) => desktopStore.moveProcess(processId, toDesktopId),
+  merge: (desktopId, processId) =>
+    desktopStore.canMergeTerminal(desktopId, processId) && desktopStore.mergeTerminal(desktopId, processId).ok
 });
