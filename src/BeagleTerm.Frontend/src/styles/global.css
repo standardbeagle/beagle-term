@@ -262,3 +262,21 @@ body {
 .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
   background: var(--scrollbar-thumb-hover) !important;
 }
+
+/* A pane header's buttons show while the header is hovered or holds the keyboard focus, as herdr
+   desktop's pane header does (PaneSplitButtons.svelte). Hidden by opacity, never removed: they stay
+   in the tab order. A touch screen has no hover, so there they always show. */
+.pane-reveal-host .pane-reveal {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.pane-reveal-host:hover .pane-reveal,
+.pane-reveal-host:focus-within .pane-reveal {
+  opacity: 1;
+}
+@media (hover: none) {
+  .pane-reveal-host .pane-reveal { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pane-reveal-host .pane-reveal { transition: none; }
+}

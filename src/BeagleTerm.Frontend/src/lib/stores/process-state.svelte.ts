@@ -22,6 +22,7 @@ import { endingOf, processPresence, successorForegroundProcessId } from './deskt
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import type { OpenSessionRequest } from './process-session';
+import type { SplitOptions } from '$lib/utils/pane-layout';
 
 export interface ProcessStateDeps {
   /**
@@ -40,7 +41,7 @@ export interface ProcessStateDeps {
    * Show `processId` as a pane beside `targetId` (desktop-panes `addPane`); false past the pane
    * limit, when it stays a tab.
    */
-  addPane?(desktopId: string, processId: string, targetId: string | null): boolean;
+  addPane?(desktopId: string, processId: string, targetId: string | null, opts?: SplitOptions): boolean;
   /** Opens a PowerShell process's session as a correlated request (process-session.ts). */
   openSession(processId: string, request: OpenSessionRequest): void;
   /**
@@ -266,6 +267,12 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
        * foreground (and the keyboard) and the tile takes the split — "Terminal here" from a chat.
        */
       beside?: string;
+      /**
+       * With `beside`: split THAT pane this way (desktop-panes `addPane`, tmux split-window's path)
+       * and give the new terminal the focus, as split-window does — a pane header's Split right /
+       * Split down. Without it, `beside` keeps the old two-way split and the keyboard where it was.
+       */
+      split?: SplitOptions;
     },
     processId?: string,
     /** The key `sessionManagerId` was connected under, when this module chose it. */
@@ -330,7 +337,13 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     const beside = options?.beside;
     if (beside && ctx.getDesktops().find((d) => d.id === desktopId)?.processes.some((p) => p.id === beside)) {
       ctx.setForeground(desktopId, beside);
-      deps.splitWith?.(desktopId, resolvedProcessId);
+      if (options?.split) {
+        // Past the pane limit the layout refuses, and the tile is a tab of its own, in front.
+        deps.addPane?.(desktopId, resolvedProcessId, beside, options.split);
+        ctx.setForeground(desktopId, resolvedProcessId);
+      } else {
+        deps.splitWith?.(desktopId, resolvedProcessId);
+      }
     }
     deps.createDesktopPtyTerminal(resolvedProcessId, { command: process.command, args: process.args }, {
       sessionManagerId,

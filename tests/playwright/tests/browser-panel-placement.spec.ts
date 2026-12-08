@@ -25,6 +25,12 @@ const slot = (page: Page, id: string) => page.locator(`${active} [data-testid="b
 const pane = (page: Page, id: string) => page.locator(`${active} [data-testid="layout-pane"][data-process-id="${id}"]`);
 const card = (page: Page, id: string) => dock(page).locator(`[data-testid="dock-card"][data-process-id="${id}"]`);
 
+/** A placement under the panel header's ⋯ menu (PaneControls): the first item with `testId`. */
+async function paneMenu(page: Page, id: string, testId: string): Promise<void> {
+  await slot(page, id).getByTestId('pane-more').click();
+  await page.locator(`[data-testid="pane-menu"] [data-testid="${testId}"]`).first().click();
+}
+
 async function openDock(page: Page): Promise<void> {
   if (!(await dock(page).isVisible())) await page.locator('.status-btn.dock-toggle').click();
   await expect(dock(page)).toBeVisible({ timeout: 5_000 });
@@ -121,7 +127,7 @@ test.describe('a browser panel is placed like a terminal tile', () => {
       await mark(page, id);
 
       // ---- a modal over the desktop: the pane holds its place; Escape takes it back -----------
-      await slot(page, id).getByTestId('pane-modal').click();
+      await paneMenu(page, id, 'pane-modal');
       await expect(page.locator(`${active} [data-testid="browser-modal"]`)).toBeVisible();
       await expect(slot(page, id)).toHaveAttribute('data-placement', 'modal');
       await expect(page.locator(`${active} [data-testid="browser-modal-placeholder"]`)).toBeVisible();
@@ -130,14 +136,14 @@ test.describe('a browser panel is placed like a terminal tile', () => {
       expect(await markOf(page, id)).toBe(1);
 
       // ---- split off: a tab of its own, in front --------------------------------------------
-      await slot(page, id).getByTestId('pane-split').click();
+      await paneMenu(page, id, 'pane-split');
       await expect(page.locator(`${active} [data-testid="split-panes"]`)).toHaveCount(0);
       await expect(slot(page, id)).toHaveAttribute('data-placement', 'pane');
-      await slot(page, id).getByTestId('pane-split').click();
+      await paneMenu(page, id, 'pane-split');
       await expect(pane(page, id)).toBeVisible({ timeout: 10_000 });
 
       // ---- moves to the other desktop, and stays there across a reload -------------------------
-      await slot(page, id).getByTestId('pane-move').selectOption({ index: 1 });
+      await paneMenu(page, id, 'pane-move-to');
       await expect(slot(page, id)).toHaveCount(0, { timeout: 10_000 });
       await tabs(page).nth(otherTab).click();
       await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });

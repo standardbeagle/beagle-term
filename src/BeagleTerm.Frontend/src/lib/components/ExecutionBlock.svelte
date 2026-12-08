@@ -183,6 +183,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
     class="command-header"
+    class:pane-reveal-host={!!placementControls}
     class:has-content={hasContent}
     tabindex="0"
     role="group"
