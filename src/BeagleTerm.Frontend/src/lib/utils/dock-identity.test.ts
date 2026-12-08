@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { agentFace, cleanTitle, dockIdentity, programOf, type DockIdentityInput } from './dock-identity';
+import { agentFace, cleanTitle, dockIdentity, givenName, programOf, type DockIdentityInput } from './dock-identity';
 import type { RepoIdentity } from '$lib/types/terminal';
 
 const repo = (root: string, branch?: string, extra: Partial<RepoIdentity> = {}): RepoIdentity =>
@@ -109,5 +109,44 @@ describe('title and program helpers', () => {
     expect(programOf('"C:\\a b\\claude.cmd" -p hi')).toBe('claude');
     expect(programOf('/usr/local/bin/gemini')).toBe('gemini');
     expect(programOf('')).toBe('');
+  });
+});
+
+describe('a name the user gave leads; the bare program name never does', () => {
+  it('a rename outranks the program\'s title, the project and the folder, and keeps them as details', () => {
+    const id = dockIdentity(pty({
+      command: 'claude', displayName: 'label fix', daemonAgent: 'claude', givenName: 'label fix',
+      repo: repo('/home/u/work/beagle-term', 'fix/labels'), cwd: '/home/u/work/beagle-term', title: '✳ Fix the labels'
+    }));
+    expect(id).toMatchObject({ agent: 'claude', lead: 'label fix', leadKind: 'name', branch: 'fix/labels', task: 'Fix the labels' });
+  });
+
+  it('without a rename, an agent leads with what is known before ever falling back to "claude"', () => {
+    const base = { command: 'claude', displayName: 'claude', daemonAgent: 'claude' };
+    expect(dockIdentity(pty({ ...base, repo: repo('/w/BifrostQL'), cwd: '/w/BifrostQL' })).lead).toBe('BifrostQL');
+    expect(dockIdentity(pty({ ...base, title: '✳ beagle-term-private' })).lead).toBe('beagle-term-private');
+    expect(dockIdentity(pty({ ...base, cwd: '/w/track' })).lead).toBe('track');
+    expect(dockIdentity(pty({ ...base, title: 'claude' })).lead).toBe('claude');
+  });
+
+  it('a spawn name is not a choice: the program, its path, its argv or a fallback', () => {
+    expect(givenName('claude', 'claude')).toBeNull();
+    expect(givenName('Claude', '/usr/local/bin/claude')).toBeNull();
+    expect(givenName('claude --resume 1234', 'claude')).toBeNull();
+    expect(givenName('terminal', '')).toBeNull();
+    expect(givenName('shell', '')).toBeNull();
+    expect(givenName('  ', 'claude')).toBeNull();
+    expect(givenName('pwsh -NoLogo', 'pwsh -NoLogo')).toBeNull();
+  });
+
+  it('a tile named after the agent it runs is not a choice either', () => {
+    const id = dockIdentity(pty({ command: 'pwsh', displayName: 'claude', daemonAgent: 'claude', givenName: 'claude', cwd: '/w/alpha' }));
+    expect(id).toMatchObject({ lead: 'alpha', leadKind: 'folder' });
+  });
+
+  it('anything else the tile is called is a choice', () => {
+    expect(givenName('beagle-term-private', 'claude')).toBe('beagle-term-private');
+    expect(givenName(' researcher ', 'claude')).toBe('researcher');
+    expect(givenName('build watch', '')).toBe('build watch');
   });
 });

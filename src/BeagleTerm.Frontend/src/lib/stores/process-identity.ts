@@ -30,7 +30,7 @@ import { pendingOf } from '$lib/utils/review-list';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { formatUserVars } from '$lib/terminal/user-vars';
 import { processActivityState } from '$lib/utils/process-activity-state';
-import { dockIdentity, type DockIdentity } from '$lib/utils/dock-identity';
+import { dockIdentity, givenName, type DockIdentity } from '$lib/utils/dock-identity';
 import { dockHoverRows, lastNonBlank, type HoverRow } from '$lib/utils/dock-hover';
 
 /** The id the daemon reports this process's activity and screen under. */
@@ -70,7 +70,9 @@ export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot): 
     displayName: processTitle(process),
     repo: where.repo,
     cwd: where.cwd,
-    title: daemon?.title
+    title: daemon?.title,
+    // A terminal's own name only: a PowerShell tab's or a chat's name is its kind's default or its host.
+    givenName: process.type === 'pty' ? givenName(process.name, process.command) ?? undefined : undefined
   });
 }
 
