@@ -14,7 +14,8 @@ vi.mock('$lib/stores/messages', () => ({
   send: () => {},
   on: () => () => {},
   onConnectionChange: () => () => {},
-  discardQueued: () => {}
+  discardQueued: () => {},
+  getConnectionStatus: () => 'connected'
 }));
 
 import { mount, unmount, flushSync } from 'svelte';
