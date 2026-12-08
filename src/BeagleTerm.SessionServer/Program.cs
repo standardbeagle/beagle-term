@@ -28,6 +28,7 @@ return mode switch
     Mode.Attach => await RunAttachAsync(),
     Mode.TcpRelay => await RunTcpRelayAsync(args),
     Mode.Run => await RunScriptAsync(args),
+    Mode.PsHost => await RunPsHostAsync(args),
     Mode.Version => RunVersion(),
     Mode.HashDir => RunHashDir(args),
     Mode.Paths => RunPaths(),
@@ -49,6 +50,7 @@ static Mode ParseMode(string[] args)
         "--attach" => Mode.Attach,
         BeagleTerm.Utilities.TcpRelayHandshake.Mode => Mode.TcpRelay,
         "--run" => Mode.Run,
+        BeagleTerm.SessionServer.RunspaceHost.RunspaceHostProtocol.Mode => Mode.PsHost,
         "--version" or "-v" => Mode.Version,
         "--hash-dir" => Mode.HashDir,
         "--paths" => Mode.Paths,
@@ -167,6 +169,17 @@ static void ConfigurePowerShellSdk()
     PowerShellHost.StageLogger = m => ServerLog.Log(m, "PowerShellHost");
 }
 
+/// <summary>
+/// <c>--ps-host</c>: one PowerShell session's runspace host (docs/design/live-upgrade.md §11), started by a
+/// daemon from a content-addressed copy of this build. PowerShell is configured first, as in every mode
+/// that hosts it; the rest is <see cref="BeagleTerm.SessionServer.RunspaceHost.RunspaceHostMain"/>.
+/// </summary>
+static Task<int> RunPsHostAsync(string[] args)
+{
+    ConfigurePowerShellSdk();
+    return BeagleTerm.SessionServer.RunspaceHost.RunspaceHostMain.RunAsync(args);
+}
+
 // The PTY host (docs/design/live-upgrade.md §10): where this daemon's terminals live, so they outlive
 // it. A fresh daemon (not an adopter) first ends what a crashed predecessor left there unheld.
 static async Task ConfigurePtyHostAsync(string[] args, bool production)
@@ -229,7 +242,8 @@ static async Task<int> RunDaemonAsync(string[] args)
     }
 
     var server = new SessionServer();
-    if (SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
+    var runspaceHosts = ConfigureRunspaceHosts();
+    if (!runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     server.EnableIdleMemoryTrim();
 
     try
@@ -263,7 +277,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     // is paid here, overlapped with the GUI's bridge bring-up, rather than on the user's first
     // WSL/SSH session. This path used to skip it, so every remote daemon's first sm.connect was
     // the cold ~6.5s one.
-    WarmPowerShellInBackground();
+    WarmPowerShellInBackground(runspaceHosts);
 
     // Housekeeping for the host: the runtime endpoints killed .NET processes left in the temp
     // directory (ours above all — daemons here are killed routinely). Once, after a delay that
@@ -385,7 +399,8 @@ static async Task<int> RunLocalAsync(string[] args)
     var server = new SessionServer(port);
     // Production only: a nonzero seed is an isolated test daemon (see SessionServer(int)), which
     // should not hold a runspace nobody asked for.
-    if (port == 0 && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
+    var runspaceHosts = port == 0 && ConfigureRunspaceHosts();
+    if (port == 0 && !runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     if (port == 0) server.EnableIdleMemoryTrim();
     try
     {
@@ -444,7 +459,7 @@ static async Task<int> RunLocalAsync(string[] args)
     //
     // Best-effort and fully swallowed. A failure here must never affect serving — the health
     // probe and the first real session both still work, they are just cold again.
-    WarmPowerShellInBackground();
+    WarmPowerShellInBackground(runspaceHosts);
 
     // A local daemon on Linux is as good a caretaker of this home's stale named-instance
     // directories as a remote one (Linux only; returns at once elsewhere).
@@ -682,7 +697,19 @@ static async Task<int> RunScriptAsync(string[] args)
 /// waited on a Lowest-priority build (measured: 6.2s, the prewarm itself 8.7s, 21.7s under load).
 /// </para>
 /// </summary>
-static void WarmPowerShellInBackground()
+/// <summary>
+/// Turns runspace hosts on for this daemon when <c>BEAGLE_PS_HOST</c> asks (docs/design/live-upgrade.md §11).
+/// The in-daemon spare pool is then not built: a session's runspace is in its own process.
+/// </summary>
+static bool ConfigureRunspaceHosts()
+{
+    var options = BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.FromEnvironment(defaultOn: false);
+    BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.Configure(
+        options is null ? null : new BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher(options));
+    return options is not null;
+}
+
+static void WarmPowerShellInBackground(bool runspaceHosts = false)
 {
     // The user's shell environment first, and alone. Every child this daemon starts is built from
     // the process environment, so the rc files' PATH has to be in it: applied here once, for the
@@ -704,6 +731,15 @@ static void WarmPowerShellInBackground()
             // Bounded: a shell that never answers must not leave the daemon cold for good. The
             // probe keeps running past this and applies its answer whenever it lands.
             shellEnvironment.Wait(TimeSpan.FromSeconds(15));
+
+            if (runspaceHosts && BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.Current is { } launcher)
+            {
+                // Sessions run in host processes: what is worth paying ahead here is the copy they
+                // start from, not a runspace in this process that no session will use.
+                var copy = launcher.EnsureInstalled();
+                BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.PruneCopies(launcher.Settings, keep: copy);
+                return;
+            }
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
             using (var jobs = new BeagleJobManager(() => Environment.CurrentDirectory))
@@ -750,6 +786,7 @@ static void WarmPowerShellInBackground()
 
 enum Mode
 {
+    PsHost,
     Upgrade,
     Paths,
     TcpRelay,

@@ -61,6 +61,58 @@ public sealed class LiveUpgradeTests
         }
     }
 
+    /// <summary>
+    /// What the adopter holds while it rebuilds the handed managers: every <c>sm.*</c>, and any request that names a
+    /// handed manager (<c>process.spawn</c>, <c>process.list</c>, a pane spawn). Those look the manager up, and a
+    /// "Session manager not found" for an id that is only being rebuilt reads as a restart. <c>beaglectl op start</c>
+    /// sends <c>process.spawn</c> with no <c>sm.*</c> before it. A request keyed by process id is not held: the handed
+    /// terminals are registered at adoption, and a window reattaches them at once.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"jsonrpc":"2.0","id":1,"method":"sm.reconcile","params":{"sessionManagerId":"x"}}""", true)]
+    [InlineData("""{"jsonrpc":"2.0","id":1,"method":"process.spawn","params":{"sessionManagerId":"handed"}}""", true)]
+    [InlineData("""{"jsonrpc":"2.0","id":1,"method":"process.list","params":{"sessionManagerId":"handed"}}""", true)]
+    [InlineData("""{"jsonrpc":"2.0","id":1,"method":"process.spawn","params":{"sessionManagerId":"other"}}""", false)]
+    [InlineData("""{"jsonrpc":"2.0","id":1,"method":"process.attach","params":{"processId":"p1"}}""", false)]
+    [InlineData("""{"jsonrpc":"2.0","id":1,"method":"health"}""", false)]
+    public void TheRebuildHolds_SmAndRequestsNamingAHandedManager(string line, bool held)
+    {
+        var request = BeagleTerm.Terminal.JsonRpcProtocol.TryParseRequest(line)!;
+        Assert.Equal(held, Daemon.HeldForHandoverRebuild(request, new HashSet<string>(["handed"], StringComparer.Ordinal)));
+    }
+
+    /// <summary>
+    /// Through the dispatcher: a <c>process.list</c> naming a handed manager is answered only once the rebuild ends,
+    /// and a request that names none is answered meanwhile. Before the hold covered it, this read answered "Session
+    /// manager not found" whenever it beat the rebuild (CI, Windows: LiveUpgradeHostTests, 3s into the test).
+    /// </summary>
+    [Fact]
+    public async Task DuringTheRebuild_ARequestNamingAHandedManager_WaitsForIt()
+    {
+        var server = Daemon.CreateIsolatedForTests();
+        await server.StartAsync();
+        try
+        {
+            var rebuild = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.HoldForHandoverRebuildForTests(rebuild.Task, "handed-sm");
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+
+            var held = client.Send("process.list", new { sessionManagerId = "handed-sm" });
+            Result(await client.RequestAsync("health", new { }), "health during the rebuild");
+            // Unheld, the lookup answers in milliseconds; give it far longer than that before calling it held.
+            await Task.Delay(500);
+            Assert.Null(client.TryFindReply(held));
+
+            rebuild.SetResult();
+            var reply = await client.AwaitReplyAsync(held);
+            Assert.True(reply.TryGetProperty("result", out _) || reply.TryGetProperty("error", out _), $"answered after the rebuild: {reply}");
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
     [SkippableFact]
     public async Task Upgrade_KeepsTheChildItsOutputItsScreenAndItsToken()
     {

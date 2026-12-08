@@ -255,6 +255,7 @@ public class SmReattachTests
 
             // Age the SM past the abandonment TTL so the sweep reaps it.
             SetDisconnectedAt(sm, DateTime.UtcNow - TimeSpan.FromMinutes(30));
+            await WaitForConnectToLeaveKeyAsync(server, sm);
 
             // Model the concurrent connect that already rebound this key to a NEW live SM.
             const string freshSmId = "fresh-sm-b-id";
@@ -297,6 +298,7 @@ public class SmReattachTests
             var indexKey = sm.IndexKey!;
 
             SetDisconnectedAt(sm, DateTime.UtcNow - TimeSpan.FromMinutes(30));
+            await WaitForConnectToLeaveKeyAsync(server, sm);
             server.SweepAbandonedSessionManagers();
 
             Assert.False(sessionManagers.ContainsKey(smId));
@@ -351,6 +353,7 @@ public class SmReattachTests
             Assert.True(sm.HasLiveProcesses);
 
             SetDisconnectedAt(sm, DateTime.UtcNow - TimeSpan.FromMinutes(30));
+            await WaitForConnectToLeaveKeyAsync(server, sm);
             server.SweepAbandonedSessionManagers();
 
             Assert.True(sessionManagers.ContainsKey(smId),
@@ -407,6 +410,7 @@ public class SmReattachTests
             };
             processes["p-live-once"] = new ManagedProcess(model, pty, onExited: null);
             SetDisconnectedAt(sm, DateTime.UtcNow - TimeSpan.FromMinutes(30));
+            await WaitForConnectToLeaveKeyAsync(server, sm);
 
             var before = server.KeptAbandonedLogEmissions;
             server.SweepAbandonedSessionManagers();
@@ -637,6 +641,20 @@ public class SmReattachTests
         var f = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException($"field {name} not found");
         return (T)f.GetValue(target)!;
+    }
+
+    /// <summary>
+    /// sm.connect answers before its handler leaves the key's lock, and a sweep that finds the lock held
+    /// leaves the manager for its next pass (correctly: a connect may be claiming it). A test that sweeps
+    /// right after a connect's reply waits for that lock first, or it reads "not reaped" for a reason that
+    /// has nothing to do with what it asserts (CI: Sweep_RemovesIndexEntry_WhenStillPointingAtSweptSm).
+    /// </summary>
+    private static async Task WaitForConnectToLeaveKeyAsync(BeagleTerm.SessionServer.SessionServer server, SessionManagerInstance sm)
+    {
+        if (!server.ManagerRegistryForTest.KeyLocksForTest.TryGetValue(SessionManagerRegistry.LockKeyOf(sm), out var gate))
+            return; // retired: nothing holds it
+        Assert.True(await gate.WaitAsync(TestTimeouts.Hang), "the connect never released the key's lock");
+        gate.Release();
     }
 
     private static void SetDisconnectedAt(SessionManagerInstance sm, DateTime value)

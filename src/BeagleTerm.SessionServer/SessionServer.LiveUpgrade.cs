@@ -48,7 +48,8 @@ public sealed partial class SessionServer
 
     /// <summary>
     /// Finished once the managers of a handover are rebuilt (<see cref="RebuildManagersAsync"/>); already
-    /// finished for a daemon that adopted nothing. <c>sm.*</c> waits for it (<see cref="WaitForHandoverRebuildAsync"/>).
+    /// finished for a daemon that adopted nothing. <c>sm.*</c>, and any request naming a handed manager, waits for it
+    /// (<see cref="WaitForHandoverRebuildAsync"/>).
     /// </summary>
     private volatile Task _handoverRebuild = Task.CompletedTask;
 
@@ -62,13 +63,40 @@ public sealed partial class SessionServer
     /// retired the old one and tombstoned its terminals), and an <c>sm.reconcile</c> / <c>sm.listProcesses</c>
     /// for the handed id answered "unknown manager" — which a client must read as a restart.
     /// </summary>
-    private async Task WaitForHandoverRebuildAsync(string method)
+    private async Task WaitForHandoverRebuildAsync(JsonRpcRequest request)
     {
         var rebuild = _handoverRebuild;
-        if (rebuild.IsCompleted || !method.StartsWith("sm.", StringComparison.Ordinal)) return;
+        if (rebuild.IsCompleted || !HeldForHandoverRebuild(request, _handedManagerIds)) return;
+        var method = request.Method;
         try { await rebuild.WaitAsync(HandoverRebuildWait).ConfigureAwait(false); }
         catch (TimeoutException) { ServerLog.Log($"live-upgrade: {method} stopped waiting for the session-manager rebuild"); }
         catch (Exception) { /* the rebuild logs its own failures */ }
+    }
+
+    /// <summary>Test seam: as if a handover carrying <paramref name="managerIds"/> were still being rebuilt until <paramref name="rebuild"/> ends.</summary>
+    internal void HoldForHandoverRebuildForTests(Task rebuild, params string[] managerIds)
+    {
+        _handedManagerIds = new HashSet<string>(managerIds, StringComparer.Ordinal);
+        _handoverRebuild = rebuild;
+    }
+
+    /// <summary>The ids of the session managers a handover carried, which the rebuild brings back under the same ids.</summary>
+    private volatile IReadOnlySet<string> _handedManagerIds = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether a request waits for the rebuild: every <c>sm.*</c>, and any other request that names a handed
+    /// manager. Those are <c>process.spawn</c>, a pane spawn and <c>process.list</c>, which look the manager up
+    /// and would answer "Session manager not found" for an id that is only being rebuilt. A client reads that
+    /// answer as a restart. <c>beaglectl op start</c> sends <c>process.spawn</c> with no <c>sm.*</c> before it,
+    /// and so does a window that spawns before its reconnect's <c>sm.connect</c>. Requests keyed by process id
+    /// (<c>process.attach</c> and the rest) are not held: the handed terminals are registered at adoption, and a
+    /// window reattaches them at once, ahead of the rebuild, on purpose.
+    /// </summary>
+    internal static bool HeldForHandoverRebuild(JsonRpcRequest request, IReadOnlySet<string> handedManagerIds)
+    {
+        if (request.Method.StartsWith("sm.", StringComparison.Ordinal)) return true;
+        if (handedManagerIds.Count == 0) return false;
+        return request.GetStringParam("sessionManagerId") is { } smId && handedManagerIds.Contains(smId);
     }
 
     /// <summary>The arguments the daemon was started with (its mode), so an upgrade starts its successor the same way.</summary>
@@ -607,6 +635,7 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
         }
         package.MarkAdopted();
+        _handedManagerIds = new HashSet<string>(manifest.Managers.Select(m => m.Id), StringComparer.Ordinal);
         _handoverRebuild = manifest.Managers.Count == 0 ? Task.CompletedTask : RebuildManagersAsync(manifest, byManager);
     }
 

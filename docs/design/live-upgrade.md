@@ -358,7 +358,7 @@ adopter resolves to the same process.
 | `--stop-local --live-first`; every graceful `server.shutdown` records the ledger | phase 1 |
 | Windows: PTY host (§10), versioned host protocol, host-mode handover over a named pipe (manifest format 2), `server.upgrade` enabled off Linux | phase 3 (stacked PR) |
 | Installer swaps first, then runs the NEW build's `--stop-local --live-first` (§10.5) | phase 3 |
-| PowerShell runspaces surviving an upgrade (§10.6) | designed, not built |
+| PowerShell runspaces surviving an upgrade: one runspace host per session (§11) | phases A-B (stacked PRs) |
 | Adopting a crashed daemon's host sessions (today a fresh daemon ends them) | later |
 | Windows `DuplicateHandle` handover | dropped (§3, revised) |
 
@@ -470,42 +470,287 @@ daemon ever runs from `<appDir>` or `<appDir>.old`.
 - `BEAGLE_SERVER_IMAGE=off` runs the daemon from the install as before. A dev tree or a test output
   (no `BeagleTerm.exe` beside the daemon) always runs in place.
 
-### 10.6 PowerShell sessions: design and size, not built
+### 10.6 PowerShell sessions
 
-A PowerShell tab's runspace lives in the daemon (`SessionManagerInstance` over `PowerShellHost`), so
-an upgrade rebuilds it: the transcript and history come back (§4), variables, loaded modules, jobs
-and a running pipeline do not. For a runspace to survive, it must live in a process the upgrade
-does not replace. The options:
+Designed and built in §11: each PowerShell session's runspace lives in a runspace host process of
+its own, which an upgrade does not replace. The options that were rejected, and why, are in §11.1.
 
-1. **In the PTY host.** Rejected: the runspace carries the PowerShell SDK, PsBash and our object
-   shaping, which change every build. The host would stop being the rarely upgraded thing.
+## 11. PowerShell sessions: the runspace host
+
+Status: phase A is built and off by default (`BEAGLE_PS_HOST=on` turns it on): the host, the
+protocol, exec and streaming, every read, grids, forms, jobs, the bounds, and host death failing
+executions with `sm.runspaceLost`. Phase B builds the warm pool (§11.5), the upgrade handover
+(§11.6), the Restart interruption (§11.7) and turns it on by default; until then a daemon with
+hosts on prewarms only the copy, so every `sm.connect` starts a host cold. `BEAGLE_PS_HOST=off` keeps
+runspaces in the daemon.
+
+### 11.1 The problem, and the options
+
+A PowerShell tab's runspace is managed objects inside the daemon (`SessionManagerInstance` over
+`PowerShellHost`). Before this section, an upgrade rebuilt it: the transcript and history came back
+(§4), but variables, loaded modules, jobs and a running pipeline did not. For a runspace to survive,
+it has to live in a process the upgrade does not replace.
+
+1. **In the PTY host.** Rejected. The runspace carries the PowerShell SDK, PsBash and our object
+   shaping, which change in every build. The PTY host would stop being the thing that is rarely
+   upgraded.
 2. **PowerShell's own remoting** (`RunspaceFactory.CreateOutOfProcessRunspace`, or
-   `NamedPipeConnectionInfo` to a pwsh process). Rejected: the stdio transport dies with its parent,
-   and a named-pipe connection makes a NEW runspace in the target process on each connect (only
-   WSMan supports disconnect/reconnect of the same runspace).
-3. **A per-session runspace host (chosen design).** A small `BeagleTerm.RunspaceHost` process per
-   PowerShell session owns the runspace and keeps `PowerShellHost`; the daemon's
-   `SessionManagerInstance` becomes a client of it over a named pipe, using the same frame format
-   and versioning rules as the PTY host. On upgrade the successor attaches to each runspace host
-   like it attaches to PTY sessions (manifest entry: pipe + session generation + last delivered
-   execution seq). A runspace host is upgraded only when its session is restarted, as a pwsh window
-   is; the daemon must keep speaking every protocol version a live runspace host may speak.
+   `NamedPipeConnectionInfo` to a pwsh process). Rejected. The stdio transport dies with its parent,
+   and a named-pipe connection makes a NEW runspace in the target process on each connect. Only
+   WSMan can disconnect from a runspace and reconnect to the same one.
+3. **One runspace host process per session (chosen).**
 
-What moving the runspace out of process touches, which is why it is not in this PR:
+### 11.2 Shape
 
-- `sm.exec` and its streams (output, object, error, progress, complete): object shaping must move
-  into the runspace host and stream the same DTOs.
-- Every `WithRunspace` read (completions, cwd, `Env:`, `Get-ChildItem` for the file tree,
-  `ResolveCommandForPty`, `powershell_var`), and cancellation (`sm.completions` cancel, `sm.stop`).
-- The host UI: `Read-Host`, credential prompts and confirmation become round trips to the daemon,
-  which owns the clients.
-- Command terminals (a PTY a running command opens) and PsBash transpilation.
-- Start-up cost: today one process pays the ~6.5 s cold PowerShell start once and later hosts take
-  ~1.7 s, or a few ms from the spare-host pool. Per-session processes pay a process start each, so
-  the spare pool must become a pool of warm runspace-host processes. Memory goes from ~20-40 MB per
-  runspace to ~80-150 MB per session process.
+- **The binary is the session server itself**, in a mode of its own:
+  `BeagleTerm.SessionServer --ps-host --pipe <name> …`. A separate project would have to carry
+  everything the runspace needs: the SDK, PsBash, the converters and services, and the runspace
+  logic in `SessionManagerInstance` (the exec gate, the exit-code capture, `syncCwd`, the forms
+  cache, the X-ray, grid selection). Moving that out would mean two copies or a large move, and
+  it all changes together anyway.
+- **The host holds one in-process `SessionManagerInstance`.** It is the exact code that runs
+  in-process today, so every runspace rule (`RunspaceBusyException` after 2 s, the 30 s wait of
+  `ResolveCommandForPty`, `syncCwd` applied inside the command's turn, `$sel` applied at the next
+  turn) is unchanged, because it is the same code.
+- **The daemon's manager becomes a client.** It keeps everything that is the daemon's: identity,
+  index key, the console timeline and transcript, `ExecQueue`, `SmExecutionRecord`, PTY children,
+  notifications and redaction. Each runspace method forwards to the host
+  (`SessionManagerInstance` with `HostedRunspace` set). The daemon still serializes its own
+  `ExecuteAsync` calls with its exec gate, so `IsExecuting`, `HasLiveWork` and the abandonment
+  sweep read the same facts as before.
+- **It never runs from the install directory.** As with the PTY host (§10.1), the session server's
+  files are copied to `<data dir>/pshost/<content hash>/` and the host starts from there. An
+  installer renaming the app directory, or a WSL/SSH redeploy swapping it, never touches a running
+  host. That matters more here than for the PTY host: a runspace loads assemblies lazily (a
+  module's DLL on first use, days later), and loading them from a directory that now holds the
+  next build is a version mismatch. The copy excludes what the daemon carries for other machines
+  (`session-server/`, `linux-x64*/`), `ptyhost/`, `wwwroot/`, `agent-plugin/`, and `*.pdb`. The
+  hash covers each file's relative path and size plus the full bytes of every `BeagleTerm*.dll`,
+  `*.deps.json` and `*.runtimeconfig.json`, so a new build gets a new copy. A copy is removed at
+  daemon start once no running host is using it: each host writes `<copy>/.inuse-<pid>` and
+  removes it on exit, and a marker counts only while its pid is alive and started before the
+  marker was written (a reused pid does not keep a copy).
+- **Endpoint:** a named pipe, `PipeOptions.CurrentUserOnly` (a Unix domain socket under
+  `$TMPDIR` on Linux), named `bpsh-v<major>-<10 hex of user+instance>-<12 hex host id>`. That is
+  short enough for `sun_path`, unique per user, instance and host, and versioned like the PTY
+  host's.
+- **Opt-out:** `BEAGLE_PS_HOST=off` (or `0`/`false`) builds runspaces in the daemon, as before.
+  `psremote://` sessions always stay in the daemon: their runspace is on another machine already,
+  and WSMan reconnects it (§11.8). The per-client default manager that `ps.*` uses with no session
+  also stays in the daemon.
 
-Estimate: 3-5 kLoC across the daemon, a new host project and tests, plus a protocol test matrix
-like the PTY host's. Several weeks of work, best as its own PR on top of this one. Until then a
-PowerShell tab survives an upgrade the way it survives a restart: its timeline and history come back,
-its live state does not.
+### 11.3 Protocol
+
+The PTY host's framing (`PtyHostFrames`: `u32 length | u8 kind | payload`). Only kind 1 (a JSON
+control object with an `op`) is used. Field names are camelCase.
+
+```
+daemon → host  hello    {minProtocol, maxProtocol, client, pid, from?}
+host → daemon  welcome  {protocol, features[], pid, hostId, sessionId, state, nextSeq,
+                         running?: {executionId, command}, info: {psVersion, cwd, hostName,
+                         psBashLoaded, psBashError, psBashRcSource}}
+daemon → host  call     {id, method, args}                 any read or write (table below)
+host → daemon  reply    {id, result} | {id, error: {code, message, data?}}
+daemon → host  cancel   {id}                               cancel the call's token (completions)
+host → daemon  event    {seq, executionId?, kind, data}    the execution stream (below)
+host → daemon  gap      {from, to}                         events [from, to) aged out of the ring
+host → daemon  taken    {}                                 another client said hello; this one is closed
+```
+
+**One client at a time.** A `hello` from a second connection takes the session: the first gets
+`taken` and its pipe is closed. This is how an adopter takes over from a donor, and how a donor
+whose handover failed takes back (§11.6). A client that goes away only detaches. A host with no
+client for `--orphan-seconds` (600 by default) ends its session and exits. That is the case of a
+crashed daemon, whose hosts nothing can reach.
+
+**The execution stream is sequenced.** Every event has a `seq` that only goes up. The host keeps the
+recent events in a ring of at most 8 MB of serialized JSON (`RunspaceEventRing`). `hello {from}`
+replays everything from `from` on, so a client that resumes from the last `seq` it applied loses
+nothing and sees nothing twice. That is the PTY host's offset rule applied to events. Events older
+than the ring are reported as one `gap`, which the daemon writes into the timeline as a System
+entry. A client's writer sends from the ring by cursor, so a slow client costs the ring and never
+an unbounded queue.
+
+| `kind` | `data` |
+|---|---|
+| `output` | `OutputBlock` |
+| `object` | `ObjectData` |
+| `error` | the error text |
+| `xray` | `XrayReport` (only for an `exec` with `xray: true`) |
+| `complete` | `{exitCode, cwd, fault?: {kind, message, path?, reason?}}`: `kind` is `cwd-sync`, `cancelled`, `stopping`, `abandoned`, `user` (a PowerShell error, whose text is the user's own) or `internal` (logged in the host; the daemon answers its allowlisted text) |
+| `job` | `{event: created\|stateChanged\|removed\|outputAvailable, job: JobSnapshot}` |
+
+**Calls** are `SessionManagerInstance`'s runspace methods, one each. `exec` answers at once with
+`{accepted: true}`; its results arrive as events. The others answer with their result:
+
+| method | what it is |
+|---|---|
+| `exec {executionId, command, syncCwd?, xray?}` / `exec.cancel {executionId}` / `cancel` | `ExecuteAsync`; stop one execution; `Cancel()` |
+| `internal {script, waitMs}` | `RunInternalAsync`: outputs and errors collected into the reply |
+| `completions`, `children`, `help`, `explain` | the command bar's reads |
+| `form.read`, `form.forLine`, `form.build` | parameter forms; the schema cache stays in the host, beside the runspace that read it |
+| `var.get`, `screen.objects` | `bt var` and widgets |
+| `pty.resolve`, `launch.resolve`, `transpile`, `cwd.sync` | routing, transpile, cwd |
+| `env.snapshot`, `env.overlay`, `env.set`, `env.delete`, `env.get` | the session environment. It lives in the host, beside the `Env:` drive that writes it, and the daemon asks for the overlay when it spawns one of the session's PTYs |
+| `grid.select`, `grid.editable`, `grid.render`, `grid.plan` | X-ray grids and Strata. The live objects never leave the host |
+| `jobs.list`, `jobs.output`, `jobs.stop`, `jobs.remove` | background jobs (`BeagleJobManager` lives in the host) |
+| `stop` | end the session: the reply comes before the host exits |
+
+**Versioning: the PTY host's rules (§10.2).** A host speaks `protocol`. A daemon accepts any host in
+`[MinVersion, Version]` and uses an optional method or field only when the host lists the feature in
+`welcome`. A call the host does not know is answered `{error: {code: "unknown-method"}}`, and the
+daemon degrades: a read answers "busy", which every caller already handles, and anything else fails
+that one request. Both sides ignore fields they do not know. An incompatible change is a new major,
+which is a new pipe-name prefix. A daemon that finds a handed-over host whose protocol it cannot
+speak does not adopt it: it asks it to `stop` and rebuilds that session as before (§4). A runspace
+host is upgraded only when its session restarts, the way a pwsh window is. So a daemon must keep
+speaking every protocol a live host may speak, and `MinVersion` only rises after a release in which
+no host could still be on it.
+
+### 11.4 Object fidelity: shaped DTOs, never PSObjects
+
+The shaping already happens in the runspace's process: `PowerShellExecutionEngine` turns each
+pipeline object into `ObjectData` through the converters, and the X-ray turns samples into
+`ObjectData` too. The host sends those DTOs, serialized with the daemon's client options
+(`JsonRpcProtocol`: camelCase, nulls omitted, enums by name). That is byte for byte what a client
+receives today, so nothing a client sees changes.
+
+**CliXml was rejected.** It is PowerShell's own serialization, but what it reproduces is a
+*deserialized* property bag (`Deserialized.System.IO.FileInfo`) without methods or live references.
+The converters do not recognize those type names, so the daemon would have to shape a lesser copy
+of every object. The features that need the live object (grid selection into `$sel`, cell edits,
+Strata selectors over script properties) would stop working. So the live objects stay in the host,
+in its `ResultObjectIndex`, and every operation on them is a call that runs there by row id.
+
+`ObjectData.Properties` is `Dictionary<string, object?>`. The daemon reads each value back as plain
+.NET values (string, long, double, bool, null, `Dictionary<string, object?>`, `List<object?>`), not
+as `JsonElement`. That re-serializes identically, and `SecretText.Redact` walks dictionaries and
+lists, so redaction reaches nested values exactly as it does in-process.
+
+**Redaction stays in the daemon.** It holds the secret leases and the live process tokens, and every
+host event passes `SecretText` where it enters the timeline, exactly as today. Job events cross as
+structured `JobSnapshot`s, and the daemon builds the notifications (redacting the command). Strata
+HTML, the one result already rendered to text, is redacted with `SecretText.RedactHtml`, which also
+matches each held value in its HTML-encoded form. No secret crosses to the host. One difference
+from the in-process render, stated: there, a stylesheet's selectors were matched against redacted
+cell text; in a host they see the text unredacted, so a user's own selector could style a cell by
+part of a secret's value. The value itself never reaches the HTML.
+
+### 11.5 Warm-up: a pool of host processes
+
+Session construction is the daemon's slowest operation. Most of its cost is per process, not per
+runspace (AGENTS.md: ~6.5 s for the first `PowerShellHost` in a process, then ~1.7 s, and a few ms
+from the in-process spare). One process per session therefore pays the per-process cost every time,
+and the warm-up has to move with it:
+
+- **The spare is a process.** `SpareHostPool<SpareRunspaceHost>` (the same generic pool and the
+  same rules: built only when no connect is getting a host, at most one, handed only to an equal
+  `SpareHostSpec` with an unchanged `~/.psbashrc` fingerprint, claimed and waited for when it is
+  still building) holds a started host that has already built its runspace and warmed completions.
+  Adopting it is one `hello` on a pipe.
+- **The daemon's boot prewarm** (`Program.WarmPowerShellInBackground`) installs the content-hash copy
+  and starts the first spare, instead of building a throwaway in-process host. The first `sm.connect`
+  after boot adopts it.
+- **Every connect after the first** adopts the spare that the previous connect's demand started.
+- **A restore burst** (several tabs reconnecting at once) builds hosts in parallel, one process
+  each, instead of one after another behind `PowerShellWarmup`'s gate. Within one process the gate
+  is still what it was. Across processes there is nothing to serialize: each pays its own per-process
+  cost, and the cores pay it together.
+- **Inputs a spare must match:** `SpareHostSpec` as before, plus the user-shell snapshot. The daemon
+  waits for its shell probe (`UserShellEnvironment.WaitFor`, the same 10 s bound a session uses)
+  before it starts a host, and passes the result in the host's environment. So a host never runs the
+  probe itself, and every host sees the PATH and `~/.bashrc` aliases its daemon has.
+
+Measured numbers for cold and warm `sm.connect` are in §11.10.
+
+### 11.6 The upgrade
+
+The manifest gains one entry per hosted manager (format 2's `managers`, field `runspace`, added
+within the format. An adopter that does not know it rebuilds the manager as before, and the old host
+ends at its orphan timeout):
+
+```
+runspace: {pipe, hostPid, sessionId, nextSeq, running?: {executionId, command, cwd?, bashMode}}
+```
+
+- **Every hosted manager moves**, not only those that own a terminal. A manager with nothing else
+  but a runspace is now worth moving.
+- **Freeze** (donor): stop applying host events and record `nextSeq`, the first event the timeline
+  does not yet hold. The running pipeline keeps running. Its output waits in the host's ring.
+- **Adopt** (successor): once the donor has exited (its transcripts flushed), the successor says
+  `hello {from: nextSeq}` to each host and rebuilds the manager around it, under the same id and
+  index key, without building a runspace. The console is seeded from the donor's transcript, but
+  an execution that the host reports as still running is NOT closed as interrupted (the cut a
+  restart writes). It gets a fresh `SmExecutionRecord` under its old `executionId`, so `sm.cancel`
+  finds it. Its remaining events, replayed from `nextSeq`, go to the timeline and to whichever client
+  binds, as `sm.output` / `sm.object` / `sm.error` / `sm.xray` / `sm.complete` under the same id.
+  No event is lost or doubled, because the donor's timeline ends exactly at `nextSeq`.
+- **Rollback.** The donor never stopped a host. When the handover fails, its client finds itself
+  `taken` (or not) and says `hello {from: nextSeq}` again. Events the adopter may have applied in
+  between go nowhere: the adopter's timeline dies with it, and the donor's resumes from where it
+  froze.
+- **What still does not move:** a command that has a program on a *command terminal* at that moment
+  (`SessionHostTerminal`, Linux), whose terminal is the daemon's, refuses the preflight like a
+  terminal without cancellable reads. Commands still *queued* behind the running one are carried in
+  the manifest (`queued`) and enqueued again by the successor under their ids.
+
+### 11.7 Bounds, and host death
+
+- **How many:** at most `BEAGLE_PS_HOST_MAX` hosts per daemon (default 32). Past that, a connect
+  builds its runspace in the daemon, logs why, and says so in the reply
+  (`runspaceHost: "in-daemon"`, `runspaceHostReason`).
+- **How much memory:** each host starts with `DOTNET_GCHeapHardLimit` set from
+  `BEAGLE_PS_HOST_MEMORY_MB` (default 2048). A session that exceeds it fails with
+  `OutOfMemoryException` in its own process, and the daemon and the other sessions are untouched.
+  Measured footprints are in §11.10.
+- **Never hang.** Every call has a deadline: `ReadWait` plus 5 s for reads, 35 s for
+  `pty.resolve`, 30 s for `stop`. A host that misses one is treated as dead.
+  `exec` has no deadline (a command may run for days), but it ends when the pipe does.
+- **Host death** (the pipe closes and the process has exited, or a deadline passes):
+  - the running execution, if any, is settled with an error that names the host's end (its exit
+    code, or "stopped answering");
+  - queued commands fail the same way, and a System entry `runspace-lost` marks the cut in the
+    timeline;
+  - the client is told with `sm.runspaceLost {sessionId, reason}`. The tab draws it as an
+    interruption (`disconnected`) whose **Restart** starts a fresh host for the same manager (same
+    id, index key, timeline and cwd) through `sm.restartRunspace`. The next command does the same
+    on its own, so typing again also works.
+  - No state is deleted: the manager, its timeline and its PTY children stay.
+
+### 11.8 What stays in the daemon
+
+- `psremote://` sessions. The runspace is on the far machine, and `PsRemoteChannel` already
+  reconnects it across link drops. Across an upgrade they take the ledger path as before.
+- The per-client default manager (`ps.*` with no session id).
+- With `BEAGLE_PS_HOST=off`, everything, as before this section.
+- Read-Host and credential prompts. The daemon's runspace has no host UI today, and neither does a
+  host's. When one is added, it will be a host→daemon request on the same pipe.
+
+### 11.9 Linux, WSL and SSH
+
+The same code on every OS. A WSL or SSH host's daemon starts its runspace hosts on that machine,
+from `<data dir>/pshost/` in the instance's own data directory, so a redeploy's live upgrade
+(§5.1) moves them the same way. `setsid` puts each host in its own session (as for the PTY host),
+so a signal to the daemon's process group does not reach it.
+
+### 11.10 Measured
+
+Phase A, Linux (build3, 8 cores, Debug), `tests/BeagleTerm.Tests/Perf/RunspaceHostProbe.cs`, each
+fact in a process of its own:
+
+| | |
+|---|---|
+| in-daemon `sm.connect`, first in the process / later (no spare) | 944 ms / 105-145 ms |
+| hosted `sm.connect`, a cold host each time (no pool yet) | 800-1090 ms |
+| hosted, first command after connect (`Get-Location`, `sm.exec` to `sm.complete`) | 180-260 ms |
+| installing the copy (118 MB, page cache warm) / finding it installed | 49 ms / 11 ms |
+| host completion warm-up, before the host is ready (part of the cold connect) | 146-401 ms |
+| idle host: RSS / anonymous | 151 MB / 40 MB |
+| host after `Get-ChildItem -Recurse` of `src/` (7760 rows): RSS / anonymous | 201 MB / 84 MB |
+
+So a cold host is inside the ~2 s budget on Linux, and costs about 0.8 s more than a warm in-daemon
+connect; the spare pool of phase B is what takes that back. The host warms completions before it says
+`welcome`, as the daemon warms a host before any session is given it: on the Windows CI box the warm-up
+took 4.2-5.6 s, and when it ran after `welcome`, on the session's runspace, a Tab in that window was
+answered "busy" (`Stop` cannot interrupt the module analysis it is doing). Windows numbers (where the in-daemon first
+host is ~6.5 s) come with phase B.
