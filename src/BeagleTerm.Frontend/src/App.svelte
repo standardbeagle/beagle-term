@@ -1062,20 +1062,6 @@
     {#snippet rightSlot()}
       <AgentSummary desktops={desktopStore.desktops} activeDesktopId={desktopStore.activeDesktopId} onOpen={openGoto} />
       <UpdateButton />
-      {#if notificationStore.unreadCount > 0}
-        <button
-          type="button"
-          class="status-btn notification-btn"
-          class:has-errors={notificationStore.errorCount > 0}
-          class:has-input={notificationStore.hasInputRequests}
-          onclick={() => { notificationStore.markAllRead(); dockStore.open(); }}
-          title="{notificationStore.unreadCount} unread notification{notificationStore.unreadCount !== 1 ? 's' : ''}"
-        >
-          <span class="bell-icon">&#x1F514;</span>
-          <span class="notification-badge">{notificationStore.unreadCount}</span>
-        </button>
-        <span class="status-separator">|</span>
-      {/if}
       <button
         type="button"
         class="status-btn filetree-btn"
@@ -1537,41 +1523,5 @@
   .mod-btn.active {
     border-color: var(--accent-purple);
     color: var(--accent-purple);
-  }
-
-  .notification-btn {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    color: var(--intent-warning);
-    border-color: var(--intent-warning);
-  }
-
-  .notification-btn.has-errors {
-    color: var(--intent-error);
-    border-color: var(--intent-error);
-  }
-
-  .notification-btn.has-input {
-    color: var(--obj-process);
-    border-color: var(--obj-process);
-    animation: pulse-notification 1.5s ease-in-out infinite;
-  }
-
-  @keyframes pulse-notification {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.5; }
-  }
-
-  .bell-icon {
-    font-size: 0.9em;
-    line-height: 1;
-  }
-
-  .notification-badge {
-    font-size: 0.75em;
-    font-weight: bold;
-    min-width: 14px;
-    text-align: center;
   }
 </style>
