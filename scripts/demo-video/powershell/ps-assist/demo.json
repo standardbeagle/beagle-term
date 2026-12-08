@@ -61,7 +61,7 @@
       },
       {
         "id": "n2",
-        "text": "Hover a command for its synopsis and examples."
+        "text": "Hover a command for its help card: the module it comes from, and its synopsis once help is installed."
       },
       {
         "id": "n3",

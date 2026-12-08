@@ -33,7 +33,8 @@ export default async (d) => {
 
   await vo;
   vo = d.say('n2', {wait: false});
-  // The help card: hover a command for its synopsis and examples.
+  // The help card: hover a command for its module (and synopsis + examples when help is installed;
+  // the demo image has none, so the card says how to get it).
   await hoverOn(page, block.locator('.command'));
   await block.locator('[data-testid="help-card"]').waitFor({state: 'visible', timeout: 10_000});
   await d.mark('helpcard');
