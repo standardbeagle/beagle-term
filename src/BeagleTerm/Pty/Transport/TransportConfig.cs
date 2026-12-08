@@ -41,7 +41,15 @@ public static class TransportConfigProfileFactory
                     // The profile's policy, carried to the connect: a profile saved as key-file
                     // or password-only must not reach the host as an agent connect, which is what
                     // a reparse of its URI made of every saved profile.
-                    AuthMethod = ParseAuthMethod(profile.AuthMethod),
+                    // An IMPORTED profile connects through its Host block, so its policy is the
+                    // block's (SshHostConfig.ImpliedAuthMethod) — the one a parse of its alias
+                    // gets — not the stored column, which an earlier import filled with its own
+                    // verdict ("keyfile" for any block naming an IdentityFile) and which nothing
+                    // rewrites until the user imports again. A manual profile's policy is the
+                    // user's choice, and is carried as saved.
+                    AuthMethod = string.IsNullOrEmpty(profile.SshConfigHost)
+                        ? ParseAuthMethod(profile.AuthMethod)
+                        : SshHostConfig.ImpliedAuthMethod,
                     IdentityFiles = ParseIdentityFiles(profile.IdentityFiles),
                     // An imported profile's alias, beside the HostName it resolved to: the config
                     // is evaluated against the alias (`Match originalhost`), as `ssh <alias>` does.
