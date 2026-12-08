@@ -7,7 +7,7 @@
    */
   import ObjectTable from '../ObjectTable.svelte';
   import type { XrayReport } from '$lib/types/xray';
-  import { edgeLabel, samplesNote, shapeSummary, stageCount } from './xray-strip';
+  import { edgeLabel, samplesNote, shapeSummary, stageCount, stoppedNote } from './xray-strip';
 
   interface Props {
     report: XrayReport;
@@ -43,7 +43,8 @@
         <span class="xray-count">{stageCount(stage)}</span>
       </button>
       {#if edge}
-        <span class="xray-edge" class:filtered={stage.nextStage === 'filtered'} title={edge.title}>{edge.text}</span>
+        <span class="xray-edge" class:filtered={stage.nextStage === 'filtered'} class:stopped={stage.nextStage === 'stopped'}
+          title={edge.title} data-testid="xray-edge">{edge.text}</span>
       {/if}
     {/each}
   </div>
@@ -63,6 +64,7 @@
           </span>
         {/if}
         {#if samplesNote(selected)}<span class="xray-note">{samplesNote(selected)}</span>{/if}
+        {#if stoppedNote(selected, report.stages)}<span class="xray-note" data-testid="xray-stopped">{stoppedNote(selected, report.stages)}</span>{/if}
         {#if selected.nextStage === 'filtered'}
           <span class="xray-note dropped-note">Struck through: dropped by the next stage</span>
         {/if}
@@ -135,6 +137,10 @@
   }
   .xray-edge {
     color: var(--fg-secondary);
+  }
+  .xray-edge.stopped {
+    color: var(--accent-blue);
+    font-weight: 600;
   }
   .xray-edge.filtered {
     color: var(--intent-warning, var(--accent-orange, var(--fg-secondary)));
