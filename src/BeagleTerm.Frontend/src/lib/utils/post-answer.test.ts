@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerSummary, closedWord, initialChoices, surfaceAnswerActions } from './post-answer';
+import { answerSummary, choicesOfDraft, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions } from './post-answer';
 import { parsePost, type Post } from '$lib/stores/posts.svelte';
 
 const base = (extra: Record<string, unknown> = {}): Post =>
@@ -54,5 +54,31 @@ describe('post answers', () => {
       }
     });
     expect(surfaceAnswerActions(p)).toEqual([{ id: 'approve', label: 'Approve', style: 'primary' }]);
+  });
+});
+
+describe('a post question drawn by the interview\'s option cards', () => {
+  it('maps the options, the recommendation and a preview, and offers no second free-text box', () => {
+    const withPreview = { ...question, options: [{ ...question.options[0], preview: '<b>mock</b>' }, question.options[1]] };
+    const q = interviewQuestionOf(base({ question: withPreview }), 'Which database?')!;
+    expect(q).toMatchObject({ kind: 'choice', title: 'Which database?', recommended: 'pg', allowOther: false });
+    expect(q.options).toEqual([
+      { id: 'pg', label: 'Postgres', detail: 'what prod runs', preview: '<b>mock</b>' },
+      { id: 'sqlite', label: 'SQLite' }
+    ]);
+  });
+
+  it('a multiple-choice question is multi with every recommendation; no options is no cards', () => {
+    const q = interviewQuestionOf(base({ question: { ...question, multiple: true, recommended: ['pg', 'sqlite', 'gone'] } }), 't')!;
+    expect(q).toMatchObject({ kind: 'multi', recommended: ['pg', 'sqlite'] });
+    expect(interviewQuestionOf(base({ question: { ...question, options: [] } }), 't')).toBeNull();
+    expect(interviewQuestionOf(base(), 't')).toBeNull();
+  });
+
+  it('carries choices to a draft and back', () => {
+    expect(choicesOfDraft(draftOfChoices(['pg'], false), false)).toEqual(['pg']);
+    expect(choicesOfDraft(draftOfChoices(['pg', 'sqlite'], true), true)).toEqual(['pg', 'sqlite']);
+    expect(choicesOfDraft(draftOfChoices([], false), false)).toEqual([]);
+    expect(choicesOfDraft({ choice: 'other' }, false)).toEqual([]);
   });
 });

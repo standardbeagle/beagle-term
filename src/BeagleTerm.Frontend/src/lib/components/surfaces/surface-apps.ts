@@ -14,7 +14,8 @@ import type { Component } from 'svelte';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 import { INTERVIEW_APP, renderableNatively } from './interview/interview-model';
 
-export type SurfaceAppComponent = Component<{ surface: Surface }>;
+/** `bare`: drawn inside a container that already says the surface's title (a popup, a post card). */
+export type SurfaceAppComponent = Component<{ surface: Surface; bare?: boolean }>;
 
 export interface SurfaceApp {
   /** True when the native renderer can draw this data in full. */
