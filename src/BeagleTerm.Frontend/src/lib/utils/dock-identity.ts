@@ -121,6 +121,28 @@ export interface DockIdentityInput {
   cwd?: string;
   /** The window title the program set (OSC 0/2). */
   title?: string;
+  /**
+   * A name the user gave the process (Rename, or a pane title set on purpose), as opposed to the one
+   * it was spawned under; see `givenName`. It leads over everything the program or its folder says.
+   */
+  givenName?: string;
+}
+
+/** Names a terminal gets when nobody named it: what the page falls back to when spawning one. */
+const FALLBACK_NAMES = new Set(['', 'shell', 'terminal']);
+
+/**
+ * The process's name when someone CHOSE it, else null: a name that is only the program it runs
+ * (`claude`, `claude --resume …`, `/usr/bin/claude`) or a spawn fallback is the default, not a choice.
+ * A choice is the strongest label there is — the user's word outranks the program's title, the
+ * project and the folder — while a default must never displace a richer label once one is known.
+ */
+export function givenName(name: string | undefined, command: string | undefined): string | null {
+  const n = (name ?? '').trim();
+  if (FALLBACK_NAMES.has(n.toLowerCase())) return null;
+  const program = programOf(command);
+  if (n === (command ?? '').trim() || (program && programOf(n) === program)) return null;
+  return n;
 }
 
 export type DockLeadKind = 'project' | 'task' | 'folder' | 'name';
@@ -175,6 +197,18 @@ export function dockIdentity(input: DockIdentityInput): DockIdentity {
   const title = cleanTitle(input.title, program);
   const repo = input.repo?.state === 'repo' ? input.repo : undefined;
   const project = repo ? projectNameOf(repo) : '';
+  // A tile named after the agent it runs ("claude" on a shell the user typed claude into) names nothing the mark
+  // does not: not a choice either.
+  const given = input.givenName?.trim();
+  if (given && !(agent && programOf(given) === agent)) {
+    return {
+      agent, who, mark, color,
+      lead: given,
+      leadKind: 'name',
+      branch: repo && project ? repo.branch ?? (repo.detached ? 'detached' : null) : null,
+      task: title
+    };
+  }
   if (repo && project) {
     return {
       agent, who, mark, color,

@@ -9,7 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
  */
 
 vi.mock('$lib/stores/notifications.svelte', () => ({
-  notificationStore: { showToast: vi.fn() }
+  notificationStore: { showToast: vi.fn(), record: vi.fn() }
 }));
 
 // The store subscribes to `sm:daemon-stopped` at module load, so the bus has to be stubbed
@@ -380,14 +380,15 @@ describe('a refused daemon notification', () => {
     expect(notificationStore.showToast).toHaveBeenCalledWith(
       'Server busy',
       expect.stringContaining('acp.permission_response'),
-      'warning'
+      'warning',
+      { scope: 'host', dedupeKey: 'server-busy:acp.permission_response' }
     );
   });
 
   it('still toasts when the daemon did not name the method', () => {
     emit('sm:server-busy', {});
     expect(notificationStore.showToast).toHaveBeenCalledWith(
-      'Server busy', expect.any(String), 'warning'
+      'Server busy', expect.any(String), 'warning', expect.objectContaining({ dedupeKey: 'server-busy:notification' })
     );
   });
 });
@@ -403,6 +404,7 @@ describe('quiet recovery of an unverified casualty', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.mocked(notificationStore.showToast).mockClear();
+    vi.mocked(notificationStore.record).mockClear();
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -444,7 +446,9 @@ describe('quiet recovery of an unverified casualty', () => {
     expect(retry).toHaveBeenCalledTimes(QUIET_RETRY_DELAYS_MS.length);
     expect(interruptions.reasonFor('s1')).toBe('unverified');
     expect(interruptions.forOwner('p1')).toBe('unverified');
-    expect(notificationStore.showToast).toHaveBeenCalledTimes(1);
+    // Its pane marker and the Inbox say it; the history files it once; nothing is toasted.
+    expect(notificationStore.record).toHaveBeenCalledTimes(1);
+    expect(notificationStore.showToast).not.toHaveBeenCalled();
     expect(onSurface).toHaveBeenCalledTimes(1);
     // The marker's Retry is the reporter's, as before.
     expect(interruptions.entryFor('s1')?.retry).toBe(retry);
@@ -521,14 +525,16 @@ describe('quiet recovery of an unverified casualty', () => {
     expect(hostRecovery.recoveringOn('me@buildhost2:22')).toBe(0);
   });
 
-  it("coalesces the casualty toasts across hosts, each host its own named member", async () => {
+  it('marks the pane and files one history entry per host, with no toast', async () => {
     vi.mocked(notificationStore.showToast).mockClear();
+    vi.mocked(notificationStore.record).mockClear();
     interruptions.report({ sessionManagerId: 'a', connectionKey: 'h1', sessionIds: ['s1'], reason: 'daemon-restarted' });
     interruptions.report({ sessionManagerId: 'b', connectionKey: 'h2', sessionIds: ['s2'], reason: 'daemon-restarted' });
-    const opts = vi.mocked(notificationStore.showToast).mock.calls
-      .map((c) => c[3] as { groupKey?: string; member?: { id: string; label: string } });
-    expect(opts.map((o) => o.groupKey)).toEqual(['sessions:interrupted', 'sessions:interrupted']);
-    expect(opts.map((o) => o.member?.id)).toEqual(['h1|daemon-restarted', 'h2|daemon-restarted']);
+    expect(notificationStore.showToast).not.toHaveBeenCalled();
+    expect(interruptions.reasonFor('s1')).toBe('daemon-restarted');
+    const opts = vi.mocked(notificationStore.record).mock.calls.map((c) => c[2] as { dedupeKey?: string; scope?: string });
+    expect(opts.map((o) => o.dedupeKey)).toEqual(['sessions-interrupted:h1|daemon-restarted', 'sessions-interrupted:h2|daemon-restarted']);
+    expect(opts.every((o) => o.scope === 'host')).toBe(true);
   });
 
   it('stays hidden once dismissed during the window', async () => {
@@ -552,14 +558,17 @@ describe('quiet recovery of an unverified casualty', () => {
 });
 
 describe('a host whose daemon restarted', () => {
-  it('is announced once for the host, and its casualties mark their panes without a toast each', () => {
+  it('is filed once for the host, never toasted, and its casualties mark their panes', () => {
     const toast = vi.mocked(notificationStore.showToast);
+    const record = vi.mocked(notificationStore.record);
     toast.mockClear();
+    record.mockClear();
 
     emit('connection:daemonRestarted', { connectionKey: 'me@buildhost2:22', daemonInstanceId: 'd-2' });
     emit('connection:daemonRestarted', { connectionKey: 'me@buildhost2:22', daemonInstanceId: 'd-2' });
-    expect(toast).toHaveBeenCalledTimes(1);
-    expect(toast.mock.calls[0][1]).toContain('buildhost2');
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record.mock.calls[0][0]).toBe('Session daemon restarted');
+    expect(record.mock.calls[0][1]).toContain('buildhost2');
 
     for (const id of ['p-1', 'p-2', 'p-3']) {
       interruptions.report({
@@ -567,17 +576,18 @@ describe('a host whose daemon restarted', () => {
       });
     }
     expect(interruptions.reasonFor('p-3')).toBe('daemon-restarted');
-    expect(toast).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it('does not quiet the casualties of a different host', () => {
-    const toast = vi.mocked(notificationStore.showToast);
-    toast.mockClear();
+    const record = vi.mocked(notificationStore.record);
+    record.mockClear();
     emit('connection:daemonRestarted', { connectionKey: 'me@buildhost2:22', daemonInstanceId: 'd-2' });
     interruptions.report({
       sessionManagerId: 'sm-9', sessionIds: ['q-1'], reason: 'daemon-restarted', connectionKey: 'me@buildhost3:22'
     });
-    expect(toast.mock.calls.length).toBeGreaterThan(1);
+    expect(record.mock.calls.length).toBeGreaterThan(1);
   });
 });
 
@@ -597,6 +607,8 @@ describe('a host whose daemon was upgraded live', () => {
     // Nothing for the user to decide: it asks for no attention.
     expect((options as { demand?: string } | undefined)?.demand).toBeUndefined();
     expect(toast.mock.calls.some((c) => c[0] === 'Session daemon restarted')).toBe(false);
+    // One history entry per host, counted when the host is upgraded again.
+    expect((options as { dedupeKey?: string }).dedupeKey).toBe('daemon-upgraded:me@upgradehost:22');
   });
 
   it('marks no pane: an upgrade reports no casualty of its own', () => {
@@ -686,7 +698,7 @@ describe('a replace the user asked for', () => {
   });
 
   it('is only that host: another host losing sessions is still news', async () => {
-    const toast = vi.mocked(notificationStore.showToast);
+    const toast = vi.mocked(notificationStore.record);
     toast.mockClear();
     interruptions.expectReplacement(['me@buildhost2:22']);
     const restart = vi.fn(() => ({ ok: true as const }));

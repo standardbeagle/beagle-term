@@ -321,6 +321,11 @@ The adopter holds every `sm.*` request until the managers it was handed are rebu
 (`WaitForHandoverRebuildAsync`; the rebuild starts when the donor exits, which is also when the GUI's
 link drops and reconnects): an `sm.connect` under a handed manager's key could otherwise build a
 second manager beside it, and an `sm.reconcile` for the handed id answer `known: false`.
+A manager stays pending until it is rebuilt, and a pending one is handed on as it was received: a second
+upgrade inside the donor-exit wait used to find none of them built, hand on a manifest with no managers, and
+drop the rebuild for good. A daemon that has handed its terminals on rebuilds nothing more. And a manager id
+an adopted terminal names that the manifest did not carry (an older donor) is rebuilt without a session key
+under that id, so `sm.reconcile` knows it and `sm.attach` can name it.
 `InstanceId` itself is new: it names the daemon process whose in-memory state is
 current, and the runspaces really were rebuilt; the transcript seeding rule ("seed when the file is
 another daemon's") is exactly right for them.

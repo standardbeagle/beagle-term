@@ -16,7 +16,7 @@ import (
 
 // questionOnly: the post asks a question and uses nothing the protocol lacks.
 func (p noticePost) questionOnly() bool {
-	return p.Question != nil && p.Title != "" && p.Project == "" && p.Severity == "" && p.Category == "" &&
+	return p.Question != nil && !p.Question.hasPreviews() && p.Title != "" && p.Project == "" && p.Severity == "" && p.Category == "" &&
 		p.Summary == "" && p.HTML == "" && p.Scope == "" && p.Demand == "" && len(p.Actions) == 0 && (p.Kind == "" || p.Kind == "action")
 }
 

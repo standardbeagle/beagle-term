@@ -21,8 +21,17 @@ internal sealed record PostPressed(string ActionId, DateTime At);
 /// </summary>
 internal sealed record PostResolved(string Reason, DateTime At);
 
-/// <summary>One choice a question offers: its id (what the poster hears), its label, an optional detail line.</summary>
-internal sealed record PostOption(string Id, string Label, string? Detail);
+/// <summary>
+/// One choice a question offers: its id (what the poster hears), its label, an optional detail line, and an optional
+/// preview drawn inside the option's card — static HTML (a mockup, a diagram; the window sanitizes and frames it) or
+/// markdown (code, a sample). Bounded by <see cref="PostAsks.MaxPreviewChars"/> each.
+/// </summary>
+internal sealed record PostOption(string Id, string Label, string? Detail, string? Preview = null, string? PreviewMarkdown = null)
+{
+    /// <summary>What it costs the store's byte bound.</summary>
+    internal int Bytes => Encoding.UTF8.GetByteCount(Label) + Encoding.UTF8.GetByteCount(Detail ?? "")
+        + Encoding.UTF8.GetByteCount(Preview ?? "") + Encoding.UTF8.GetByteCount(PreviewMarkdown ?? "") + 64;
+}
 
 /// <summary>
 /// A simple question a post asks (<c>notice.post {question}</c>): options, the poster's recommendation (option
@@ -131,7 +140,7 @@ internal sealed record Post(
     [JsonIgnore]
     public int Bytes => Encoding.UTF8.GetByteCount(Body ?? "") + Encoding.UTF8.GetByteCount(Html ?? "")
         + Encoding.UTF8.GetByteCount(Title ?? "") + Encoding.UTF8.GetByteCount(Summary ?? "")
-        + (Ask?.Options.Sum(o => Encoding.UTF8.GetByteCount(o.Label) + Encoding.UTF8.GetByteCount(o.Detail ?? "") + 64) ?? 0)
+        + (Ask?.Options.Sum(o => o.Bytes) ?? 0)
         + (Surface is { } s ? Encoding.UTF8.GetByteCount(s.Data.GetRawText()) + Encoding.UTF8.GetByteCount(s.Actions.GetRawText()) : 0)
         + (Round?.Questions?.Sum(q => Encoding.UTF8.GetByteCount(q.Prompt ?? "") + 128
             + q.Options.Sum(o => Encoding.UTF8.GetByteCount(o.Label) + Encoding.UTF8.GetByteCount(o.Detail ?? "") + 64)) ?? 0)

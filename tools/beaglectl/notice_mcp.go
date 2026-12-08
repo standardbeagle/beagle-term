@@ -47,8 +47,9 @@ func noticeMCPTools() []mcpTool {
 				"demand":    {"type": "string", "enum": []string{"ambient", "outcome", "decide", "blocked"}, "description": "What it asks of the user, which decides where the window shows it: ambient (only in its queue and history), outcome (To review), decide or blocked (Needs you). Default: from kind."},
 				"question": map[string]any{
 					"type": "object",
-					"description": "Makes it a question (kind action). {options: [{id, label, detail?}] (up to 8; id like an " +
-						"action id, label up to 80, detail up to 300), recommended: id or [ids], multiple: true to let " +
+					"description": "Makes it a question (kind action). {options: [{id, label, detail?, preview?, previewMarkdown?}] (up to 8; id like an " +
+						"action id, label up to 80, detail up to 300; preview: static HTML drawn inside the option's card - a " +
+						"mockup, a diagram - and previewMarkdown: code or a sample, each up to 16384 characters), recommended: id or [ids], multiple: true to let " +
 						"them pick several, free_text: true to add a box for their own words (the default when there are " +
 						"no options)}.",
 				},
@@ -262,7 +263,7 @@ func questionArg(raw any) (*noticeQuestion, error) {
 		FreeText2   *bool           `json:"freeText"`
 	}
 	if err := json.Unmarshal(b, &in); err != nil {
-		return nil, fmt.Errorf("question must be {options: [{id, label, detail}], recommended, multiple, free_text}: %v", err)
+		return nil, fmt.Errorf("question must be {options: [{id, label, detail, preview, previewMarkdown}], recommended, multiple, free_text}: %v", err)
 	}
 	q := &noticeQuestion{Options: in.Options, Multiple: in.Multiple, FreeText: in.FreeText}
 	if q.FreeText == nil {

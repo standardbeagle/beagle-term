@@ -142,6 +142,7 @@ public sealed class PostTests : IDisposable
     }
 
     [Fact]
+<<<<<<< HEAD
     public async Task A_host_notice_is_filed_under_the_host_with_its_demand_and_bad_ones_are_refused()
     {
         var rig = NewRig();
@@ -163,6 +164,46 @@ public sealed class PostTests : IDisposable
         Assert.True((await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), title = "x", scope = "galaxy" })).TryGetProperty("error", out _));
         Assert.True((await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), title = "x", demand = "urgent" })).TryGetProperty("error", out _));
         Assert.True((await CallAsync(rig, rig.Agent, "notice.post", new { title = "x", scope = "host", project = "app" })).TryGetProperty("error", out _));
+=======
+    public async Task An_option_preview_is_kept_and_sent_to_the_window_and_an_oversized_one_is_refused()
+    {
+        var rig = NewRig();
+        var posted = Result(await CallAsync(rig, rig.Agent, "post.post", new
+        {
+            cwd = Repo("app"),
+            title = "Where should questions show?",
+            question = new
+            {
+                options = new object[]
+                {
+                    new { id = "bar", label = "Top bar", preview = "<div>? 3 questions</div>" },
+                    new { id = "inbox", label = "Inbox only", previewMarkdown = "`Inbox (3)`" },
+                },
+                recommended = "bar",
+            },
+        }));
+        var options = posted.GetProperty("post").GetProperty("question").GetProperty("options");
+        Assert.Equal("<div>? 3 questions</div>", options[0].GetProperty("preview").GetString());
+        Assert.Equal("`Inbox (3)`", options[1].GetProperty("previewMarkdown").GetString());
+        var stored = rig.Handler.Store.Get(posted.GetProperty("post").GetProperty("id").GetString()!)!;
+        Assert.Equal("<div>? 3 questions</div>", stored.Ask!.Options[0].Preview);
+        Assert.True(stored.Bytes > Encoding.UTF8.GetByteCount("<div>? 3 questions</div>"));
+
+        var refused = await CallAsync(rig, rig.Agent, "post.post", new
+        {
+            cwd = Repo("app"),
+            title = "Too big",
+            question = new
+            {
+                options = new object[]
+                {
+                    new { id = "a", label = "A", preview = new string('x', PostAsks.MaxPreviewChars + 1) },
+                    new { id = "b", label = "B" },
+                },
+            },
+        });
+        Assert.True(refused.TryGetProperty("error", out _));
+>>>>>>> origin/main
     }
 
     [Fact]
