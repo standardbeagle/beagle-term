@@ -295,6 +295,10 @@
 <style>
   .command-form { display: flex; flex-direction: column; gap: 8px; min-width: 420px; max-width: 720px; max-height: 80vh; overflow: auto;
     background: var(--surface-overlay, #1e1e1e); color: var(--text-primary, #ddd); border: 1px solid var(--border-color, #444); border-radius: 6px; padding: 12px; font-size: 13px; }
+  /* The form scrolls as a whole (max-height + overflow above), so no part of it may shrink to make
+     room: a child that is itself a scroll container (.cf-line, overflow-x: auto) has a zero automatic
+     minimum height, and in a form taller than 80vh it was squeezed to half a line under the buttons. */
+  .command-form > * { flex-shrink: 0; }
   .cf-head { display: flex; justify-content: space-between; align-items: center; }
   .cf-name { font-family: var(--font-mono, monospace); font-weight: 600; font-size: 14px; }
   .cf-module { margin-left: 8px; opacity: 0.6; font-size: 11px; }
