@@ -96,6 +96,27 @@ internal sealed record HandedProcess
     /// again once the donor has gone. Absent for a terminal with no slot, and from an older donor.
     /// </summary>
     public HandedAgentSlot? AgentSlot { get; init; }
+    /// <summary>What the program said about itself (<see cref="HandedProgramState"/>); absent when it said nothing, and from an older donor.</summary>
+    public HandedProgramState? Program { get; init; }
+}
+
+/// <summary>
+/// What a terminal's program said about itself in-band and the daemon holds for it: its status line and progress,
+/// its OSC 1337 user variables, its badges, and its OSC 7501 status records. None of it is on the screen, so a
+/// handover that carried only the screen came back with none of it: an agent's task lines and badges vanished from
+/// its dock card on every deploy, until the program happened to say each one again.
+/// </summary>
+internal sealed record HandedProgramState
+{
+    public string? Status { get; init; }
+    public string? ProgressState { get; init; }
+    public int? Progress { get; init; }
+    public Dictionary<string, string>? UserVars { get; init; }
+    public List<ProcessBadge>? Badges { get; init; }
+    /// <summary>The OSC 7501 records, oldest first (the order the set evicts in).</summary>
+    public List<ProgramStatusRecord>? StatusRecords { get; init; }
+    /// <summary>A real OSC 7501 report had muted the alias sequences.</summary>
+    public bool AliasesMuted { get; init; }
 }
 
 /// <summary>What an agent terminal's slot was booked for: what the adopter books it again with.</summary>

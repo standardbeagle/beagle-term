@@ -750,7 +750,7 @@ function createDesktopStore() {
   const proc = createProcessState(ctx, {
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
     splitWith,
-    addPane: (desktopId, processId, targetId) => panes.addPane(desktopId, processId, targetId, { dir: 'h' }),
+    addPane: (desktopId, processId, targetId, opts) => panes.addPane(desktopId, processId, targetId, opts ?? { dir: 'h' }),
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
     dock: (desktopId, processId) => dockStore.dock(desktopId, processId),

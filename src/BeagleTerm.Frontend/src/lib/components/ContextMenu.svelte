@@ -7,6 +7,8 @@
     title?: string;
     /** The action opens the next menu itself, so choosing it must not close the menu stack. */
     keepOpen?: boolean;
+    /** The item's `data-testid`, for a menu whose items tests address. */
+    testId?: string;
   }
 
   interface Props {
@@ -110,6 +112,7 @@
       <button
         class="context-menu-item"
         role="menuitem"
+        data-testid={item.testId}
         title={item.title}
         class:disabled={item.disabled}
         onclick={() => handleClick(item)}

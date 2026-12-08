@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
-// Mounts the REAL toast and drawer; force Svelte's client build (see file-editor.test.ts).
+// Mounts the REAL toast and Inbox › History; force Svelte's client build (see file-editor.test.ts).
 vi.mock('svelte', async () => {
   const { default: pkg } = await import('svelte/package.json');
   const { createRequire } = await import('node:module');
@@ -14,12 +14,13 @@ vi.mock('$lib/stores/messages', () => ({
   send: () => {},
   on: () => () => {},
   onConnectionChange: () => () => {},
-  discardQueued: () => {}
+  discardQueued: () => {},
+  getConnectionStatus: () => 'connected'
 }));
 
 import { mount, unmount, flushSync } from 'svelte';
 import NotificationToast from './NotificationToast.svelte';
-import BackgroundNotifications from './BackgroundNotifications.svelte';
+import InboxHistory from './rail/InboxHistory.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { NotificationTarget } from '$lib/stores/notification-target';
 
@@ -101,14 +102,16 @@ describe('toast: go to source', () => {
   });
 });
 
-describe('drawer: go to source', () => {
-  it('focuses the source and marks the entry read', () => {
+describe('Inbox › History: go to source', () => {
+  it('focuses the source and keeps the entry listed', () => {
     where.set('p1', { kind: 'focus', desktopId: 'd1', desktopName: 'Main', processId: 'p1' });
     notificationStore.record('Something needs your input', 'Claude is asking', {
       severity: 'warning', demand: 'Blocked', origin: { processId: 'p1' }
     });
-    const root = render(BackgroundNotifications);
+    const root = render(InboxHistory);
     expect(notificationStore.unreadCount).toBe(1);
+    (root.querySelector('#inbox-sec-history') as HTMLButtonElement).click();
+    flushSync();
 
     buttonNamed(root, 'Go to source')!.click();
     flushSync();

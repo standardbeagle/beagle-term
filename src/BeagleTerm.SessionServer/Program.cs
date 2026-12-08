@@ -337,7 +337,7 @@ static async Task<int> RunDaemonAsync(string[] args)
 
     Console.Error.WriteLine("Shutting down...");
 
-    await server.DisposeAsync();
+    await DisposeDaemonAsync(server);
     handover?.Dispose();
 
     sigterm?.Dispose();
@@ -345,6 +345,26 @@ static async Task<int> RunDaemonAsync(string[] args)
 
     Console.Error.WriteLine("Session server stopped.");
     return 0;
+}
+
+// A daemon that handed its terminals to a successor must end: still running, it is parent of every shell, holds
+// every master and its fleet holds, and a host showed four of five such donors still alive hours later. Its
+// teardown is bounded, then the process ends anyway (every thread the daemon starts is a background thread): the
+// successor holds its own copy of every master, so this exit hangs nothing up, and nothing of the terminals is
+// this daemon's to save.
+static async Task DisposeDaemonAsync(BeagleTerm.SessionServer.SessionServer server)
+{
+    if (!server.HandedOver)
+    {
+        await server.DisposeAsync();
+        return;
+    }
+    try { await server.DisposeAsync().AsTask().WaitAsync(BeagleTerm.SessionServer.SessionServer.HandedOverDisposeBound); }
+    catch (TimeoutException)
+    {
+        Console.Error.WriteLine("Handed over: teardown did not finish in time; exiting anyway.");
+        BeagleTerm.SessionServer.ServerLog.Log("live-upgrade: the handed-over daemon's teardown overran its bound; exiting anyway");
+    }
 }
 
 static async Task<int> RunLocalAsync(string[] args)
@@ -514,7 +534,7 @@ static async Task<int> RunLocalAsync(string[] args)
     // now-dead port (a stale entry is also guarded by the GUI's connect+health probe).
     // Not after a live upgrade: the entry is the successor's now.
     if (!server.HandedOver) BeagleTerm.Utilities.LocalServerDiscovery.Clear();
-    await server.DisposeAsync();
+    await DisposeDaemonAsync(server);
     handover?.Dispose();
 
     sigterm?.Dispose();

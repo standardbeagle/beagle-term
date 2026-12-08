@@ -8,7 +8,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  */
 
 vi.mock('$lib/stores/notifications.svelte', () => ({
-  notificationStore: { showToast: vi.fn() }
+  notificationStore: { record: () => ({}), showToast: vi.fn() }
 }));
 vi.mock('$lib/stores/messages', () => ({ on: vi.fn(() => () => {}) }));
 

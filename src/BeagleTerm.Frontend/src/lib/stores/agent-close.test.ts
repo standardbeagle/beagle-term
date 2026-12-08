@@ -13,7 +13,7 @@ vi.mock('$lib/stores/rpc', () => ({
 }));
 
 vi.mock('$lib/stores/notifications.svelte', () => ({
-  notificationStore: { showToast: (...args: string[]) => toasts.push(args) }
+  notificationStore: { record: () => ({}), showToast: (...args: string[]) => toasts.push(args) }
 }));
 
 let killOutcome: { ok: true } | { ok: false; reason: string; message: string };

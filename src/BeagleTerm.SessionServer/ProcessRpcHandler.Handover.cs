@@ -60,6 +60,7 @@ internal sealed partial class ProcessRpcHandler
             ExitCode = managed.CollectedExitCode,
             Host = host,
             AgentSlot = Allocations?.AgentSlotFor(id),
+            Program = managed.DescribeProgramState(),
         };
     }
 

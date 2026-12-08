@@ -336,7 +336,7 @@ describe('attention store', () => {
   });
 });
 
-describe('attention: one wording, one history', () => {
+describe('attention: one wording, no rows of its own', () => {
   const titles = () => requests().map((m) => (m.payload as { title: string }).title);
   let notificationStore: typeof import('./notifications.svelte').notificationStore;
 
@@ -355,26 +355,12 @@ describe('attention: one wording, one history', () => {
     expect(titles()).toEqual(['Desktop 2 needs input', 'Finished on Desktop 2', 'Notification from Desktop 2']);
   });
 
-  it('records what it told the user in the drawer, once, without a toast', () => {
+  it('writes no history row and no toast: the signal is the tab and the OS, the row is the Inbox\'s', () => {
     attentionStore.request('d2', 'a', 'claude finished', { desktopName: 'Desktop 2', durable: false });
-    attentionStore.request('d2', 'a', 'claude finished', { desktopName: 'Desktop 2', durable: false });
-    expect(notificationStore.notifications).toHaveLength(1);
-    expect(notificationStore.notifications[0]).toMatchObject({ title: 'Finished on Desktop 2', message: 'claude finished' });
-    expect(notificationStore.toasts).toHaveLength(0);
-  });
-
-  it('records nothing the user watched happen, and nothing already in the drawer', () => {
-    attentionStore.request('d1', 'a', 'claude finished', { durable: false });
-    attentionStore.request('d2', 'b', 'Process waiting', { logged: true });
-    expect(notificationStore.notifications).toHaveLength(0);
-  });
-
-  it('does not re-record a relight', () => {
-    attentionStore.request('d2', 'a', 'Allow?');
-    attentionStore.noteActiveDesktop('d2');
-    attentionStore.noteActiveDesktop('d1');
+    attentionStore.request('d2', 'b', 'Allow?', { desktopName: 'Desktop 2' });
     expect(requests()).toHaveLength(2);
-    expect(notificationStore.notifications).toHaveLength(1);
+    expect(notificationStore.notifications).toHaveLength(0);
+    expect(notificationStore.toasts).toHaveLength(0);
   });
 
   it('lights a desktop quietly for news and loudly for a question', () => {
