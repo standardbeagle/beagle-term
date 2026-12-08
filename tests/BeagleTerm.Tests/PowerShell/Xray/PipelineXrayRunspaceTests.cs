@@ -68,6 +68,23 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
     }
 
     [Fact]
+    public async Task A_filter_over_custom_objects_reports_which_samples_it_dropped()
+    {
+        var (objects, _, errors, report) = await Run(
+            "1..12 | ForEach-Object { [pscustomobject]@{ Job = \"build-$_\"; Minutes = $_ * 3 } } | Where-Object Minutes -ge 24");
+
+        Assert.Empty(errors);
+        Assert.Equal(5, objects.Count);
+        Assert.NotNull(report);
+        var made = report!.Stages[1];
+        Assert.Equal(12, made.Count);
+        Assert.Equal("filtered", made.NextStage);
+        Assert.Equal(7, made.Dropped);
+        // The struck-through rows are the first seven samples (Minutes 3..21), named by the samples' own ids.
+        Assert.Equal(made.Samples.Take(7).Select(s => s.Id), made.DroppedSampleIds);
+    }
+
+    [Fact]
     public async Task The_tapped_pipeline_emits_exactly_what_the_untapped_one_does()
     {
         var line = $"Get-ChildItem -LiteralPath {Quoted} | Sort-Object Length -Descending | Select-Object -First 2 Name, Length";

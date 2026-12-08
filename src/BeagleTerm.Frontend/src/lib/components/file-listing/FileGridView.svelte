@@ -102,6 +102,8 @@
       type="button"
       class="gitem"
       class:focused={ls.focusedId === e.id}
+      class:fl-marked={ls.isMarked(e.id)}
+      title={ls.markedTitle(e.id)}
       data-file-id={e.id}
       tabindex={tabStop === e.id ? 0 : -1}
       aria-pressed={ls.focusedId === e.id}
