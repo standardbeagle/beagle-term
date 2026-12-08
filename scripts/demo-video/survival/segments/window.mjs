@@ -28,7 +28,7 @@ export default async (d) => {
   await killWindow();
   await d.sleep(2200);            // the page loses its connection: that is what a dead window looks like
   d.mark('dead');
-  await slate(page, 'The window is gone', `build.sh was at step ${before} of 600`);
+  await slate(page, 'The window is gone', `build.sh was at step ${before}. Nothing is showing it now.`);
   d.mark('closed');
   await d.sleep(4500);
   await openApp(page, d.env.UPSTREAM_URL, {ready: false});

@@ -208,9 +208,8 @@ fs.chmodSync(path.join(demoBin, 'release-assistant'), 0o755);
 // `count`: a counter that names its own pid, for "nothing restarted" beats. A program, not a
 // compound line, so it runs in a PTY the daemon owns (and a live upgrade hands over).
 fs.writeFileSync(path.join(demoBin, 'count'), `#!/bin/bash
-printf 'counter running as pid %s\\n' $$
 i=0
-while :; do i=$((i+1)); printf '\\r  tick %6d' $i; sleep 0.25; done
+while :; do i=$((i+1)); printf '\\r  counter pid %s  tick %6d' $$ $i; sleep 0.25; done
 `);
 fs.chmodSync(path.join(demoBin, 'count'), 0o755);
 // `upgrade-session-server`: live-upgrade this stack's local daemon (Linux): it hands every
@@ -412,7 +411,7 @@ function seedWorkspace(homeDir, e) {
   w('notes.md', '# Release notes\n\n- \n');
   // A long-running build for the reload beat. A program (not `bash -c`) gets a PTY, and a PTY is
   // repainted from the daemon's screen on reattach.
-  w('build.sh', '#!/bin/sh\nn=600\ni=1\nwhile [ $i -le $n ]; do\n'
+  w('build.sh', '#!/bin/sh\nn=1500\ni=1\nwhile [ $i -le $n ]; do\n'
     + '  printf "[%3d/%d] compiling src/module-%03d.ts\\n" $i $n $i\n  i=$((i + 1))\n  sleep 0.2\ndone\necho "build done"\n');
   fs.chmodSync(path.join(proj, 'build.sh'), 0o755);
   fs.copyFileSync(path.join(repo, 'assets/icon/beagle-term-256.png'), path.join(proj, 'logo.png'));
