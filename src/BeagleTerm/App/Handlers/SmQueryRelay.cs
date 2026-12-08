@@ -164,7 +164,9 @@ internal sealed class SmQueryRelay : IMessageHandler
             listParams["transcriptsFor"] = recordedIds;
             listParams["resumeFor"] = recordedIds;
         }
-        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.listProcesses", listParams, scope);
+        var bridge = await _pipeline.AcquireAsync(sessionManagerId, scope);
+        if (bridge is null) return;
+        var reply = await _pipeline.CallAsync(bridge, "sm.listProcesses", listParams, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
@@ -178,6 +180,12 @@ internal sealed class SmQueryRelay : IMessageHandler
             scope.Error(BridgeRefusals.NoResult("sm.listProcesses"));
             return;
         }
+
+        // A recorded terminal this manager does not list may still run on the host under a manager the
+        // daemon never rebuilt (a live upgrade that handed terminals without their manager). Only asked of
+        // a host this backend knows the manager on, so the answer is the recorded host's own.
+        if (records is { Count: > 0 } && _pipeline.RouteFor(sessionManagerId).IsKnown)
+            result = await WithOrphanedTerminalsAsync(bridge, result, records).ConfigureAwait(false);
 
         // Stamp the session manager onto the reply. sm.listProcesses returns only { processes },
         // so two managers listing concurrently produce replies the frontend cannot tell apart —
@@ -214,6 +222,35 @@ internal sealed class SmQueryRelay : IMessageHandler
         // The request's ids, as sm:history does. Without them two concurrent lists of one manager
         // both took the first reply.
         scope.ResultAs("sm:processes", fields);
+    }
+
+    /// <summary>
+    /// <paramref name="result"/> with the recorded terminals it does not list but the host runs as
+    /// orphans (<see cref="SessionManagerRetirement.FindOrphanedAsync"/>) appended as running
+    /// (<c>orphaned: true</c>), so restore reattaches them under the owner's current manager — on the
+    /// same host, and the daemon types into and attaches a terminal by process id — instead of
+    /// reporting live terminals as casualties of a restart.
+    /// </summary>
+    internal static async Task<JsonElement> WithOrphanedTerminalsAsync(BeagleTerm.Pty.Transport.ISessionBridge bridge,
+        JsonElement result, IReadOnlyCollection<RecordedSession> records)
+    {
+        var listed = new HashSet<string>(StringComparer.Ordinal);
+        if (result.TryGetProperty("processes", out var procs) && procs.ValueKind == JsonValueKind.Array)
+            foreach (var p in procs.EnumerateArray())
+                if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("id", out var idEl)
+                    && idEl.ValueKind == JsonValueKind.String && idEl.GetString() is { } id)
+                    listed.Add(id);
+        var missing = records.Select(r => r.Id).Where(id => !listed.Contains(id)).Distinct(StringComparer.Ordinal).ToList();
+        if (missing.Count == 0) return result;
+        var orphaned = await SessionManagerRetirement.FindOrphanedAsync(bridge, missing).ConfigureAwait(false);
+        if (orphaned.Count == 0) return result;
+
+        var node = System.Text.Json.Nodes.JsonNode.Parse(result.GetRawText())!.AsObject();
+        if (node["processes"] is not System.Text.Json.Nodes.JsonArray array)
+            node["processes"] = array = new System.Text.Json.Nodes.JsonArray();
+        foreach (var id in orphaned)
+            array.Add(new System.Text.Json.Nodes.JsonObject { ["id"] = id, ["state"] = "running", ["orphaned"] = true });
+        return JsonDocument.Parse(node.ToJsonString()).RootElement.Clone();
     }
 
     private async Task HandleSmCompletionsAsync(JsonElement payload)
