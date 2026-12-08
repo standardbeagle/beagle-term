@@ -61,7 +61,7 @@ try {
     const ctx = await browser.newContext({viewport, colorScheme: 'dark'});
     const page = await ctx.newPage();
     page.on('pageerror', (e) => console.log('  pageerror:', e.message));
-    await page.goto(base);
+    await page.goto(base, {timeout: 180_000});   // a cold Vite pre-bundles on the first load
     let n = 0;
     const t0 = Date.now();
     const d = {

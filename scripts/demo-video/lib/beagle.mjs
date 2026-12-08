@@ -98,7 +98,9 @@ export async function waitReady(page, timeout = 90_000) {
 export async function openApp(page, url, {timeout = 90_000, ready = true, colorScheme = 'dark'} = {}) {
   // The app follows the OS appearance, and the recording browser reports light unless told.
   await page.emulateMedia({colorScheme});
-  await page.goto(url, {waitUntil: 'load'});
+  // A cold Vite (fresh node_modules) pre-bundles every dependency on the first load: minutes on a
+  // busy runner, not the default 30 s.
+  await page.goto(url, {waitUntil: 'load', timeout: 180_000});
   if (!ready) {
     // The restored desktop is mid-command (its bar says "Running..."): the app is up when the bar is.
     await page.locator(sel.textarea).waitFor({state: 'visible', timeout});

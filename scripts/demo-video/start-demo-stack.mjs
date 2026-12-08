@@ -324,6 +324,17 @@ start('vite', path.join(frontendDir, 'node_modules/.bin/vite'),
   ['--host', inContainer ? '0.0.0.0' : '127.0.0.1', '--port', frontendPort, '--strictPort'],
   {cwd: frontendDir, env: {...env, BACKEND_PORT: backendPort}});
 
+// Warm Vite in the background: the first request for the entry module starts its dependency
+// crawl and pre-bundle, which on fresh node_modules takes long enough to time out a first page load.
+(async () => {
+  const get = (p) => new Promise((res) => http.get(`http://127.0.0.1:${frontendPort}${p}`, (r) => { r.resume(); r.on('end', () => res(r.statusCode)); })
+    .on('error', () => res(0)));
+  const deadline = Date.now() + 60_000;
+  while (!stopping && Date.now() < deadline && !(await get('/'))) await new Promise((r) => setTimeout(r, 300));
+  const t0 = Date.now();
+  if (!stopping) log(`frontend warmed: /src/main.ts ${await get('/src/main.ts')} in ${Date.now() - t0} ms`);
+})();
+
 // Warm the local daemon in the background: the first /health/session-capacity spawns it and
 // answers 200 once its bridge is up. The engine's waitFor is the frontend URL (it has a 20s cap);
 // the segments wait for a ready session themselves.
