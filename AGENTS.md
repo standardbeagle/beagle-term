@@ -437,6 +437,21 @@ install`, `agents setup` for claude/codex/opencode/gemini/copilot), the repo-roo
 (`AgentPluginEnvironment`; session-only, writes no config, `BEAGLE_AGENT_PLUGIN=off`). Edit the
 SKILL.md files, never a Go string; `agent_plugin_test.go` fails on drift or a verb main.go lacks.
 
+**Claude Code runs on its fullscreen renderer in every terminal** (`ClaudeRendererEnvironment`,
+beside `AgentPluginEnvironment` in `PtyEnvironment.Build`; session-only, writes no config). Claude
+Code has two renderers: classic writes the conversation into the normal screen and its scrollback,
+fullscreen (`tui: "fullscreen"`) draws on the alternate screen with its own virtualized history and
+takes the mouse wheel. Fullscreen is the one this terminal holds exactly — a reattach paints the
+daemon's screen, which is all an alternate-screen program has, while classic history is scrollback
+the daemon keeps only `BEAGLE_SCREEN_SCROLLBACK` lines of. Claude Code also turns fullscreen off by
+itself on some hosts (Windows over SSH, its boot canary). The daemon sets Claude Code's documented
+per-session switch `CLAUDE_CODE_NO_FLICKER` (`1` fullscreen, `0` classic; it outranks the saved
+`tui` setting for that process only). `BEAGLE_CLAUDE_TUI=fullscreen` (default) `| classic | off`
+on the daemon or the session picks; a `CLAUDE_CODE_NO_FLICKER` or
+`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` already in the terminal's environment, or set or unset on the
+session, is the user's and is left alone. So a claude block has no xterm scrollbar by design: its
+history is Claude's own (wheel, PgUp/PgDn, Ctrl+O transcript; `[` there writes it to scrollback).
+
 ## Architecture
 
 **Session server is the source of truth** (tmux model). It owns PTY sessions, AI chat,

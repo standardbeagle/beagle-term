@@ -114,6 +114,7 @@ internal static class PtyEnvironment
         SetBrowser(env, overlay, toolDir ?? ServerImage.ToolDirectory, posix: !OperatingSystem.IsWindows());
         SetDaemonSocket(env, DaemonSocketPath);
         AgentPluginEnvironment.Apply(env, overlay, toolDir ?? ServerImage.ToolDirectory);
+        ClaudeRendererEnvironment.Apply(env, overlay);
 
         return env;
     }
