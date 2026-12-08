@@ -58,7 +58,10 @@ export default async (d) => {
   await phoneCaption(page, 'Every terminal, by project', 'And a project at a glance.');
   await tap(page, phone.getByTestId('mobile-tab-terminals'));
   await d.sleep(2000);
-  await tap(page, phone.getByTestId('mobile-project-open').first());
+  // The demo repository's sheet: a tile opens in the home directory, so its terminals also list
+  // under a "demo" group that has no history to summarize.
+  const proj = phone.getByTestId('mobile-project-open').filter({hasText: 'beagle-demo'});
+  await tap(page, (await proj.count()) ? proj.first() : phone.getByTestId('mobile-project-open').first());
   await tap(page, phone.locator('[data-testid="mobile-project-tabs-tab"][data-tab="summary"]'));
   await phone.getByTestId('mobile-project-summary').waitFor({timeout: 15_000});
   await d.sleep(900);   // the tab strip slides; mark the settled page
