@@ -581,6 +581,10 @@ else {
         Stop-Install "Could not replace ${appDir}: moving it aside failed ($moveWhy), and replacing its files in place failed: $($_.Exception.Message)."
     }
     Remove-Quietly $stageDir
+    # The kept daemons run from the install's server images, not from $appDir, so an in-place replace leaves them
+    # exactly as a swap does, and they are handed over the same way. Without this, every install that fell back to
+    # replacing in place (every tablet deploy) left the old daemon serving and the new window attached to it.
+    Complete-LiveUpgrade
     Write-Host "Installed by replacing files in place: the directory itself is held by a process this account cannot see ($moveWhy)" -ForegroundColor Green
 }
 }
