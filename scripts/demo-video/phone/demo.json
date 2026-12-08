@@ -19,7 +19,7 @@
   "narration": {
     "voice": "en-US-AndrewNeural", "rate": "+4%", "optional": true,
     "segments": [
-      {"id": "n1", "at": "phone+0.4", "text": "The phone shows what needs you first, from every terminal."},
+      {"id": "n1", "at": "phone+0.4", "text": "BeagleTerm on your phone shows what needs you first, from every terminal."},
       {"id": "n2", "at": "phone+mark:one-tap-1.4", "text": "An agent's permission menu becomes buttons. One tap."},
       {"id": "n3", "at": "phone+mark:answered-1.6", "text": "A question an agent posted is answered right here."},
       {"id": "n4", "at": "phone+mark:swiped-0.4", "text": "Swipe away what's done. Undo if you didn't mean it."},

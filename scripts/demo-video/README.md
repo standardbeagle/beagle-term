@@ -63,6 +63,12 @@ your own `FLEET_NAME` when another agent is recording, and `fleet-run done --nam
 Branding: every demo declares `"brand": {"image": "../assets/sb-logo-light.png", "position": "band"}`
 with a `captionBand`, so the logo sits in the caption strip for the whole video and never over the
 app. Without a band the engine shows it on cards only, which is not enough for a delivered video.
+Say "BeagleTerm" in at least one narration line: the band's wordmark lights up when the name is
+spoken, and with no line saying it the engine's final mux hangs at full CPU instead of finishing
+(`record.sh` refuses such a spec, and bounds every take at `BEAGLE_DEMO_TAKE_TIMEOUT`, 35m).
+
+Pace a take on its narration: leave `at` off a line and call `say(d, 'n3')` (lib/beagle.mjs) where
+it should be spoken. The take holds for the line, so lines never talk over each other.
 
 ## The stack under demo
 

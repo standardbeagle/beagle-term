@@ -43,7 +43,7 @@
     "rate": "+4%",
     "optional": true,
     "segments": [
-      {"id": "n1", "text": "This is a full-screen assistant, the kind an agent shows. It draws its screen once, then waits."},
+      {"id": "n1", "text": "In BeagleTerm, this is a full-screen assistant, the kind an agent shows. It draws its screen once, then waits."},
       {"id": "n2", "text": "From inside it, open a shell on a screen of its own."},
       {"id": "n3", "text": "And vim inside that shell. Three layers deep."},
       {"id": "n4", "text": "Reload the page: vim comes back exactly as it was."},

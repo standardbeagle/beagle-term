@@ -43,7 +43,7 @@
     "rate": "+4%",
     "optional": true,
     "segments": [
-      {"id": "n1", "at": "upgrade+0.4", "text": "Three terminals on one desktop: a shell, htop, and a counter that never resets."},
+      {"id": "n1", "at": "upgrade+0.4", "text": "Three BeagleTerm terminals on one desktop: a shell, htop, and a counter that never resets."},
       {"id": "n2", "at": "upgrade+mark:upgrade-1.2", "text": "From the shell, upgrade the session server they all run under."},
       {"id": "n3", "at": "upgrade+mark:upgraded+0.2", "text": "The old server hands every terminal to the new one, and exits."},
       {"id": "n4", "at": "upgrade+mark:same-pid+0.2", "text": "Same shell, same process id. htop and the counter never stopped."}

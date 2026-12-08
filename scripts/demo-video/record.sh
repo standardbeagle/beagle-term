@@ -46,8 +46,21 @@ if [ "$assemble_only" = 0 ] && [ "${BEAGLE_DEMO_SKIP_PREPARE:-}" != 1 ]; then
   node "$here/start-demo-stack.mjs" --prepare
 fi
 
+# The engine's final mux hangs (ffmpeg spinning at full CPU, forever) when a demo has a caption band
+# but no narration line says the product name: the band's wordmark then feeds a looped image into a
+# nullsink that never ends. Refuse that up front rather than holding a runner for hours.
+node -e '
+  const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  const name = (s.cardBrand && s.cardBrand.name) || "";
+  const lines = ((s.narration || {}).segments || []).map((l) => l.text || "");
+  if (s.captionBand && s.wordmark !== false && name && lines.length && !lines.some((t) => t.includes(name))) {
+    console.error(`[record] no narration line says "${name}": the engine would hang on the band wordmark; say it once, or set "wordmark": false`);
+    process.exit(1);
+  }' "$run_dir/demo.json"
+
 echo "[record] $name: engine $engine" >&2
-(cd "$engine" && node engine/demo.mjs "$run_dir" "$@")
+# A bound on the whole take: a good one is minutes; anything near this is a hang, not a slow encode.
+(cd "$engine" && timeout --kill-after=30s "${BEAGLE_DEMO_TAKE_TIMEOUT:-35m}" node engine/demo.mjs "$run_dir" "$@")
 
 out="$run_dir/out"
 src="$out/$name.webm"

@@ -19,7 +19,7 @@
   "narration": {
     "voice": "en-US-AndrewNeural", "rate": "+4%", "optional": true,
     "segments": [
-      {"id": "n1", "at": "talk+0.4", "text": "This agent is a script, but every call it makes is real beaglectl, the same tools any agent gets over MCP."},
+      {"id": "n1", "at": "talk+0.4", "text": "This agent is a script, but every call it makes to BeagleTerm is real beaglectl, the same tools any agent gets over MCP."},
       {"id": "n2", "at": "talk+mark:notice+0.2", "text": "It needs a decision, so it asks in the window, its recommendation already picked. One click answers it."},
       {"id": "n3", "at": "talk+mark:interview+0.2", "text": "Several choices at once become an interview page."},
       {"id": "n4", "at": "talk+mark:plan+0.2", "text": "Then a plan, waiting for your approval."},

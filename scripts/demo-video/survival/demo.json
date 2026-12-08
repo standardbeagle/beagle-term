@@ -52,7 +52,7 @@
     "rate": "+4%",
     "optional": true,
     "segments": [
-      {"id": "n1", "text": "A build is running here, and htop on a second desktop."},
+      {"id": "n1", "text": "A build is running in BeagleTerm, and htop on a second desktop."},
       {"id": "n2", "text": "Now kill the window. Not a reload: the app process is gone."},
       {"id": "n3", "text": "The terminals never lived in the window. A session server owns them."},
       {"id": "n4", "text": "Open it again. The build kept going the whole time, and its screen comes back as it was."},
