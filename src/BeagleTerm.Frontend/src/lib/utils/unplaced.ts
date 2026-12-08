@@ -4,6 +4,7 @@
  * unplaced is the daemon's decision (`process.unplaced`).
  */
 import type { Desktop } from '$lib/types/desktop';
+import { cleanTitle, programOf } from './dock-identity';
 
 /** One terminal a host's daemon reports as shown nowhere. */
 export interface UnplacedProcess {
@@ -22,6 +23,12 @@ export interface UnplacedProcess {
   title?: string | null;
   /** A read-only terminal (process.createReadonly): its feeder streams into it; nobody types. */
   readonly?: boolean;
+  /** The agent CLI the daemon found running in it (its process tree: an alias or a wrapper counts); null for none. */
+  agent?: string | null;
+  /** The window title its program set (OSC 0/2): Claude Code's session title. */
+  programTitle?: string | null;
+  /** The project it was started in, as its daemon names it. */
+  project?: { key?: string; name?: string } | null;
 }
 
 /**
@@ -44,11 +51,27 @@ export function collectPlaced(desktops: readonly Desktop[], listingRecords: read
   return [...ids];
 }
 
-/** What an unplaced terminal is called in the dock: its pane title, else its command line. */
-export function unplacedLabel(p: Pick<UnplacedProcess, 'title' | 'name' | 'command' | 'args'>): string {
+/**
+ * What an unplaced terminal is called in the dock: its pane title (a name someone chose); else, for an agent, what the
+ * Sessions rail and the dock card lead with (dock-identity.ts) — the project it was started in, else the session title
+ * its program set; else its command line. A bare command line ("claude --dangerously-skip-permissions -c") is the last
+ * resort, never ahead of a richer label the daemon knows.
+ */
+export function unplacedLabel(
+  p: Pick<UnplacedProcess, 'title' | 'name' | 'command' | 'args' | 'agent' | 'programTitle' | 'project'>
+): string {
   const title = p.title?.trim();
   if (title) return title;
-  const line = [p.name || p.command, ...(p.args ?? [])].join(' ').trim();
+  const agent = p.agent?.trim().toLowerCase();
+  if (agent) {
+    const project = p.project?.name?.trim();
+    if (project) return project;
+    const said = cleanTitle(p.programTitle ?? undefined, programOf(p.command) || agent);
+    if (said && said.toLowerCase() !== agent) return said.length > 80 ? said.slice(0, 79) + '…' : said;
+  }
+  // A name that is already a command line (the daemon names a spawn by its whole line) is not given its args twice.
+  const base = (p.name || p.command).trim();
+  const line = (base.includes(' ') ? base : [base, ...(p.args ?? [])].join(' ')).trim();
   return line.length > 80 ? line.slice(0, 79) + '…' : line || 'terminal';
 }
 

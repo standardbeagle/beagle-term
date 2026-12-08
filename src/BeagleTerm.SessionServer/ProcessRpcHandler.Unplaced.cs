@@ -71,6 +71,7 @@ internal sealed partial class ProcessRpcHandler
 
         var now = DateTime.UtcNow;
         var rows = new List<object>();
+        var projects = new Dictionary<string, (string Key, string Name)?>(StringComparer.Ordinal);
         foreach (var managed in UnplacedRule.Select(LiveProcesses(), recorded, placed, _commandTerminals.ContainsKey, now, UnplacedGrace))
         {
             var m = managed.Model;
@@ -90,6 +91,12 @@ internal sealed partial class ProcessRpcHandler
                 lastOutputAt = managed.LastOutputAt?.ToString("O"),
                 title = _panes.TryGet(m.Id, out var pane) ? pane.Title : null,
                 @readonly = ReadonlyFlag(managed),
+                // What the window names a terminal by everywhere else (dock-identity.ts): the agent it runs (found in
+                // its process tree, so an alias or a wrapper counts), the title its program set, and the project it
+                // was started in. Read after CurrentActivity, which refreshes the agent lookup.
+                agent = managed.DetectedAgent,
+                programTitle = managed.CurrentSurface().Title,
+                project = ProjectOfRow(managed, projects) is { } project ? new { key = project.Key, name = project.Name } : null,
             });
         }
         await client.WriteResponseAsync(request.Id,
