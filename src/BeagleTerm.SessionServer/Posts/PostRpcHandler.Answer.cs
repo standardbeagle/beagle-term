@@ -28,10 +28,11 @@ internal sealed partial class PostRpcHandler
     internal Func<string, string, string, CancellationToken, Task<bool>>? MailReply { get; set; }
 
     /// <summary>
-    /// The terminal begins waiting on the user (needs-input): (process id, what it waits for) → the call that ends the
-    /// wait, with whether it was answered. Null when the process is not live.
+    /// The terminal begins waiting on the user (needs-input): (process id, the question's answer thread, what it waits
+    /// for) → the call that ends the wait, with whether it was answered. Null when the process is not live. An answer,
+    /// press, dismissal or withdrawal settles the thread's waits first (<see cref="AnswerDelivery.QuestionSettled"/>).
     /// </summary>
-    internal Func<string, string, Action<bool>?>? WaitOnUser { get; set; }
+    internal Func<string, string, string, Action<bool>?>? WaitOnUser { get; set; }
 
     /// <summary>One answer at a time: two windows answering the same post must deliver it once.</summary>
     private readonly SemaphoreSlim _answering = new(1, 1);
