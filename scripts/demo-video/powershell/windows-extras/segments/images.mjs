@@ -1,10 +1,11 @@
 // Inline images: sixel and iTerm2 images draw in the terminal block, and come back after a
 // reload — the session server holds the screen, images included.
-import {installCursor, openApp, clickOn, runCommand, waitReady, sel} from '../../lib/ps.mjs';
+import {guardSay, installCursor, openApp, clickOn, runCommand, waitReady, sel} from '../../lib/ps.mjs';
 import {reload, waitForPty} from '../../../lib/beagle.mjs';
 
 export default async (d) => {
   const {page} = d;
+  guardSay(d);
   await installCursor(page);
   await openApp(page, d.env.UPSTREAM_URL);
   await clickOn(page, page.locator(sel.tabs).first());

@@ -22,7 +22,7 @@ export default async (d) => {
 
   let vo = d.say('n1', {wait: false});
   await runCommand(page, 'Get-ChildItem');
-  const listing = lastBlock(page).locator('[data-testid="file-listing"]');
+  const listing = lastBlock(page).locator('[data-testid="file-listing"]').first();
   await frame(listing);
   await d.sleep(1200);
   await dropPaths(page, listing, [{name: 'site-assets', path: `${home}/Desktop/site-assets`, dir: true}]);

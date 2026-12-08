@@ -1,11 +1,12 @@
 // Local and SSH side by side: a second desktop on an SSH host (its session server deployed on
 // first connect), PowerShell objects from the remote machine, and a folder dropped on a REMOTE
 // listing — streamed to the host over the session's own SSH connection.
-import {installCursor, openApp, clickOn, waitReady, sel, lastBlock, runCommand, frame, dropPaths} from '../../lib/ps.mjs';
+import {guardSay, installCursor, openApp, clickOn, waitReady, sel, lastBlock, runCommand, frame, dropPaths} from '../../lib/ps.mjs';
 import {stackSh} from '../../../lib/stack.mjs';
 
 export default async (d) => {
   const {page} = d;
+  guardSay(d);
   const home = (await stackSh('printf %s "$HOME"')).trim();
   await installCursor(page);
   await openApp(page, d.env.UPSTREAM_URL);
@@ -40,7 +41,7 @@ export default async (d) => {
   await vo;
   vo = d.say('n4', {wait: false});
   await runCommand(page, 'Get-ChildItem');
-  const listing = lastBlock(page).locator('[data-testid="file-listing"]');
+  const listing = lastBlock(page).locator('[data-testid="file-listing"]').first();
   await frame(listing);
   await dropPaths(page, listing, [{name: 'site-assets', path: `${home}/Desktop/site-assets`, dir: true}]);
   await d.mark('remote-drop');
