@@ -48,6 +48,7 @@
   import StateOrb from './StateOrb.svelte';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
+  import InboxHistory from './InboxHistory.svelte';
 
   interface Props {
     onFocusWork?: () => void;
@@ -341,6 +342,8 @@
       {/if}
     </section>
   {/if}
+
+  <InboxHistory />
 </div>
 
 {#snippet lead(entry: InboxEntry, halo: boolean)}
