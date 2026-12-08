@@ -7,7 +7,7 @@
 //
 // Needs `--prepare` to have run, and playwright resolvable from the engine checkout
 // (PLAYWRIGHT_MODULE=/path/to/node_modules/playwright/index.mjs, else the agnt docs-site copy).
-import {spawn} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -21,8 +21,10 @@ const outDir = path.resolve(outIdx >= 0 ? args.splice(outIdx, 2)[1] : path.join(
 const segs = args.map((a) => path.resolve(here, a));
 fs.mkdirSync(outDir, {recursive: true});
 
-const pwPath = process.env.PLAYWRIGHT_MODULE
-  || path.join(os.homedir(), 'work/core/agnt/docs-site/node_modules/playwright/index.mjs');
+// Playwright from the engine checkout fetch-engine.sh provides (or AGNT_ENGINE_DIR / PLAYWRIGHT_MODULE).
+const engineDir = process.env.AGNT_ENGINE_DIR
+  || execFileSync(path.join(here, 'fetch-engine.sh'), {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']}).trim();
+const pwPath = process.env.PLAYWRIGHT_MODULE || path.join(engineDir, 'node_modules/playwright/index.mjs');
 const {chromium} = await import(pathToFileURL(pwPath).href);
 const port = process.env.BEAGLE_DEMO_FRONTEND_PORT || '5373';
 const base = `http://127.0.0.1:${port}/`;
@@ -30,7 +32,7 @@ const base = `http://127.0.0.1:${port}/`;
 const stack = spawn('node', [path.join(here, 'start-demo-stack.mjs')], {stdio: ['ignore', 'inherit', 'inherit']});
 const stop = () => new Promise((r) => { stack.once('exit', r); stack.kill('SIGTERM'); });
 try {
-  const deadline = Date.now() + 60_000;
+  const deadline = Date.now() + 180_000;
   for (;;) {
     const ok = await new Promise((res) => http.get(base, (r) => { r.resume(); res(true); }).on('error', () => res(false)));
     if (ok) break;
@@ -38,9 +40,13 @@ try {
     await new Promise((r) => setTimeout(r, 300));
   }
   const browser = await chromium.launch({ignoreDefaultArgs: ['--enable-unsafe-swiftshader'], args: ['--disable-gpu']});
-  const viewport = {width: 1440, height: 900};
   for (const seg of segs) {
     const name = path.basename(seg, '.mjs');
+    // The take's size: the demo's viewport less its caption band, as the engine records it.
+    const specFile = path.join(path.dirname(path.dirname(seg)), 'demo.json');
+    const spec = fs.existsSync(specFile) ? JSON.parse(fs.readFileSync(specFile, 'utf8')) : {};
+    const vp = spec.viewport || {width: 1440, height: 900};
+    const viewport = {width: vp.width, height: vp.height - (spec.captionBand || 0)};
     const ctx = await browser.newContext({viewport, colorScheme: 'dark'});
     const page = await ctx.newPage();
     page.on('pageerror', (e) => console.log('  pageerror:', e.message));
@@ -50,6 +56,10 @@ try {
     const d = {
       page, env: {UPSTREAM_URL: base}, viewport,
       sleep: (ms) => page.waitForTimeout(ms),
+      // Engine pacing calls, as no-ops or plain waits (no voice here).
+      say: (_id, {wait = true} = {}) => (wait ? page.waitForTimeout(1500) : Promise.resolve(page.waitForTimeout(1500))),
+      hold: (_why, ms) => page.waitForTimeout(ms),
+      beat: () => {}, sfx: () => {},
       mark: async (m) => {
         const f = path.join(outDir, `${name}-${String(++n).padStart(2, '0')}-${m.replace(/[^\w-]/g, '_')}.png`);
         await page.screenshot({path: f}).catch((e) => console.log('  screenshot failed', e.message));
@@ -69,3 +79,4 @@ try {
 } finally {
   await stop();
 }
+console.log(`REHEARSAL host=${os.hostname()} dir=${outDir}`);

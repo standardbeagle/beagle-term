@@ -18,8 +18,21 @@
 // BEAGLE_DEMO_RUN marker in its environment — the daemon, its PTYs and their children — by reading
 // /proc/<pid>/environ. No pkill pattern is involved, so nothing outside this run can match.
 //
+// Where it runs. By default (BEAGLE_DEMO_CONTAINER unset or 1, and docker answering) this script
+// re-runs ITSELF inside the `stack/Dockerfile` image — hostname `devbox`, user `demo`, HOME
+// /home/demo, the checkout mounted at /opt/beagleterm, only the frontend port published — and
+// forwards SIGTERM to it. The app reads the machine and user name from the OS and the terminals'
+// prompts and htop print them; in a container a recording shows the demo's, never the recording
+// host's. BEAGLE_DEMO_CONTAINER=0 runs natively (USER is still `demo` and bash's prompt is
+// `demo@devbox`, but .NET still reports the real machine and user to the UI).
+//
 // Env knobs: BEAGLE_DEMO_BACKEND_PORT (5380), BEAGLE_DEMO_FRONTEND_PORT (5373),
-// BEAGLE_DEMO_KEEP=1 (leave the temp root for inspection), BEAGLE_DEMO_ROOT_FILE (write the root path here).
+// BEAGLE_DEMO_KEEP=1 (leave the temp root for inspection), BEAGLE_DEMO_ROOT_FILE (write the root path here),
+// BEAGLE_DEMO_CONTAINER (see above), BEAGLE_DEMO_IMAGE (the stack image; default built from stack/).
+//
+// Segments reach the running stack through lib/stack.mjs (`stackSh`): every run writes an env.sh
+// that sets exactly this stack's environment, so a `beaglectl` call from a segment talks to the
+// demo daemon and nothing else.
 import {spawn, spawnSync} from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -37,6 +50,8 @@ const appDll = path.join(repo, 'src/BeagleTerm/bin/Debug/net10.0/BeagleTerm.dll'
 const serverDll = path.join(repo, 'src/BeagleTerm.SessionServer/bin/Debug/net10.0/BeagleTerm.SessionServer.dll');
 const frontendDir = path.join(repo, 'src/BeagleTerm.Frontend');
 const log = (...a) => console.log('[demo-stack]', ...a);
+const inContainer = process.env.BEAGLE_DEMO_IN_CONTAINER === '1';
+const containerName = `bt-demo-${frontendPort}`;   // lib/stack.mjs derives the same name
 
 const run = (cmd, args, opts = {}) => {
   log('$', cmd, args.join(' '));
@@ -51,7 +66,10 @@ if (process.argv.includes('--prepare')) {
   run('dotnet', ['build', 'src/BeagleTerm/BeagleTerm.csproj', ...dotnetFlags]);
   run('pnpm', ['install', '--frozen-lockfile'], {cwd: frontendDir});
   fs.mkdirSync(binDir, {recursive: true});
-  run('go', ['build', '-o', path.join(binDir, 'beaglectl'), '.'], {cwd: path.join(repo, 'tools/beaglectl')});
+  // Static: the same binary runs on the host and in the stack container.
+  run('go', ['build', '-o', path.join(binDir, 'beaglectl'), '.'],
+    {cwd: path.join(repo, 'tools/beaglectl'), env: {...process.env, CGO_ENABLED: '0'}});
+  if (containerWanted()) ensureImage();
   const py = findPillowPython();
   log(py ? `inline images: ${py} has Pillow` : 'inline images: no python3 with Pillow — the pure-python fallback card will be drawn');
   log('prepared');
@@ -64,6 +82,57 @@ function findPillowPython() {
     if (r.status === 0) return r.stdout.trim();
   }
   return null;
+}
+
+// --- the container wrapper -----------------------------------------------------------------
+
+function containerWanted() {
+  if (inContainer || process.env.BEAGLE_DEMO_CONTAINER === '0') return false;
+  const ok = spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], {encoding: 'utf8'}).status === 0;
+  if (!ok && process.env.BEAGLE_DEMO_CONTAINER === '1') throw new Error('BEAGLE_DEMO_CONTAINER=1 but docker does not answer');
+  if (!ok) log('docker does not answer: running natively (the UI will show this machine\'s name and user)');
+  return ok;
+}
+
+/** The stack image, tagged by its Dockerfile and the uid it maps; built when missing. */
+function ensureImage() {
+  if (process.env.BEAGLE_DEMO_IMAGE) return process.env.BEAGLE_DEMO_IMAGE;
+  const dockerfile = path.join(here, 'stack', 'Dockerfile');
+  const {uid, gid} = os.userInfo();
+  const tag = crypto.createHash('sha256').update(fs.readFileSync(dockerfile)).update(`${uid}:${gid}`).digest('hex').slice(0, 12);
+  const image = `bt-demo-stack:${tag}`;
+  if (spawnSync('docker', ['image', 'inspect', image], {stdio: 'ignore'}).status !== 0) {
+    run('docker', ['build', '-t', image, '--build-arg', `UID=${uid}`, '--build-arg', `GID=${gid}`, path.join(here, 'stack')]);
+  }
+  return image;
+}
+
+if (!process.argv.includes('--prepare') && containerWanted()) {
+  const image = ensureImage();
+  const mount = '/opt/beagleterm';
+  spawnSync('docker', ['rm', '-f', containerName], {stdio: 'ignore'});
+  const pass = ['BEAGLE_DEMO_BACKEND_PORT', 'BEAGLE_DEMO_FRONTEND_PORT', 'BEAGLE_DEMO_KEEP']
+    .filter((k) => process.env[k]).flatMap((k) => ['-e', `${k}=${process.env[k]}`]);
+  // Docker runs the container outside the caller's cgroup (a fleet-run booking), so cap it here.
+  const args = ['run', '--rm', '--init', '--name', containerName, '--hostname', 'devbox',
+    '--cpus', process.env.BEAGLE_DEMO_STACK_CPUS || '3', '--memory', process.env.BEAGLE_DEMO_STACK_MEM || '4g',
+    '-p', `127.0.0.1:${frontendPort}:${frontendPort}`, '-v', `${repo}:${mount}`,
+    '-e', 'BEAGLE_DEMO_IN_CONTAINER=1', ...pass, image,
+    'node', `${mount}/scripts/demo-video/start-demo-stack.mjs`];
+  log(`container ${containerName} (${image})`);
+  const child = spawn('docker', args, {stdio: 'inherit'});
+  let stoppingContainer = false;
+  const stop = () => {
+    if (stoppingContainer) return;
+    stoppingContainer = true;
+    // docker stop sends SIGTERM to the container's init, which hands it to the stack script.
+    spawn('docker', ['stop', '-t', '30', containerName], {stdio: 'ignore'});
+  };
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, stop);
+  const parent = process.ppid;
+  setInterval(() => { if (process.ppid !== parent) stop(); }, 2000).unref();
+  child.on('exit', (code) => process.exit(code ?? 0));
+  await new Promise(() => {});   // the container's exit ends this process
 }
 
 for (const f of [appDll, serverDll, path.join(binDir, 'beaglectl'), path.join(frontendDir, 'node_modules/.bin/vite')]) {
@@ -80,8 +149,10 @@ const root = (() => {
   const fixed = path.join(os.tmpdir(), 'beagleterm-demo');
   try { fs.mkdirSync(fixed); return fixed; } catch { return fs.mkdtempSync(path.join(os.tmpdir(), 'beagleterm-demo-')); }
 })();
-const d = (...p) => { const x = path.join(root, ...p); fs.mkdirSync(x, {recursive: true}); return x; };
-const home = d('home');
+const mk = (...p) => { const x = path.join(...p); fs.mkdirSync(x, {recursive: true}); return x; };
+const d = (...p) => mk(root, ...p);
+// In the container the demo user's real home is used, so paths on screen read /home/demo.
+const home = inContainer ? os.homedir() : d('home');
 const runtime = d('run');
 fs.chmodSync(runtime, 0o700);
 const dirs = {
@@ -128,14 +199,16 @@ const env = {
   PATH: `${demoBin}:${process.env.PATH}`,
   LANG: process.env.LANG || 'C.UTF-8',
   TERM: 'xterm-256color',
-  USER: process.env.USER || 'demo',
-  LOGNAME: process.env.USER || 'demo',
+  // Never the recording host's account: prompts, `whoami`-style output and git all read these.
+  USER: 'demo',
+  LOGNAME: 'demo',
+  HOSTNAME: 'devbox',
   SHELL: '/bin/bash',
   HOME: home,
-  XDG_CONFIG_HOME: d('home', '.config'),
-  XDG_DATA_HOME: d('home', '.local', 'share'),
-  XDG_STATE_HOME: d('home', '.local', 'state'),
-  XDG_CACHE_HOME: d('home', '.cache'),
+  XDG_CONFIG_HOME: mk(home, '.config'),
+  XDG_DATA_HOME: mk(home, '.local', 'share'),
+  XDG_STATE_HOME: mk(home, '.local', 'state'),
+  XDG_CACHE_HOME: mk(home, '.cache'),
   XDG_RUNTIME_DIR: runtime,
   TMPDIR: d('tmp'), TMP: path.join(root, 'tmp'), TEMP: path.join(root, 'tmp'),
   BEAGLETERM_INSTANCE: 'demo',
@@ -165,6 +238,14 @@ if (process.env.DOTNET_ROOT) env.DOTNET_ROOT = process.env.DOTNET_ROOT;
 
 seedWorkspace(home, env);
 
+// env.sh: this stack's environment, for anything that must act inside it (lib/stack.mjs).
+const envFile = path.join(root, 'env.sh');
+const q = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
+fs.writeFileSync(envFile, Object.entries(env).map(([k, v]) => `export ${k}=${q(v)}`).join('\n') + `\ncd ${q(home)}\n`);
+// Native runs say where it is; in the container the root is always /tmp/beagleterm-demo.
+const pointer = path.join(os.tmpdir(), `beagleterm-demo-${frontendPort}.env`);
+if (!inContainer) fs.writeFileSync(pointer, envFile + '\n');
+
 let stopping = false;
 
 // --- start --------------------------------------------------------------------------------
@@ -184,8 +265,9 @@ const start = (tag, cmd, args, opts) => {
 
 log(`root ${root} (instance demo, run ${runId})`);
 start('backend', 'dotnet', ['exec', appDll, '--dev-server', '--port', backendPort], {cwd: repo});
+// In the container Vite must answer on the published port; outside it stays on loopback.
 start('vite', path.join(frontendDir, 'node_modules/.bin/vite'),
-  ['--host', '127.0.0.1', '--port', frontendPort, '--strictPort'],
+  ['--host', inContainer ? '0.0.0.0' : '127.0.0.1', '--port', frontendPort, '--strictPort'],
   {cwd: frontendDir, env: {...env, BACKEND_PORT: backendPort}});
 
 // Warm the local daemon in the background: the first /health/session-capacity spawns it and
@@ -224,6 +306,7 @@ async function shutdown(code = 0) {
   }
   const survivors = marked();
   if (survivors.length) log('WARNING: could not stop', survivors.join(' '));
+  if (!inContainer) fs.rmSync(pointer, {force: true});
   if (process.env.BEAGLE_DEMO_KEEP === '1') log('kept', root);
   else fs.rmSync(root, {recursive: true, force: true});
   log('stopped');
@@ -278,6 +361,9 @@ function seedWorkspace(homeDir, e) {
     + '  printf "[%3d/%d] compiling src/module-%03d.ts\\n" $i $n $i\n  i=$((i + 1))\n  sleep 0.2\ndone\necho "build done"\n');
   fs.chmodSync(path.join(proj, 'build.sh'), 0o755);
   fs.copyFileSync(path.join(repo, 'assets/icon/beagle-term-256.png'), path.join(proj, 'logo.png'));
+  // bash: a neutral prompt whatever box records it, and no history file in the demo's home.
+  fs.appendFileSync(path.join(homeDir, '.bashrc'),
+    "\nPS1='\\[\\e[32m\\]demo@devbox\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ '\nunset HISTFILE\n");
   // htop shows process NAMES only: the recording host's command lines are nobody's business.
   fs.mkdirSync(path.join(homeDir, '.config', 'htop'), {recursive: true});
   fs.writeFileSync(path.join(homeDir, '.config', 'htop', 'htoprc'),
