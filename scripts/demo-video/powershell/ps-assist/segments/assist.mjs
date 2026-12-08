@@ -11,9 +11,12 @@ export default async (d) => {
   let vo = d.say('n1', {wait: false});
   // Hints: the parameters of the command being typed; a click adds one.
   await typeLine(page, 'Get-ChildItem ');
-  await page.keyboard.press('Escape');   // the completion list sits where the hints draw
+  // The completion list (files, history) opens after a debounce and hides the hints: let it
+  // arrive, then dismiss it.
+  await d.sleep(1300);
+  await page.keyboard.press('Escape');
   const hints = page.locator('[data-testid="parameter-hints"]');
-  await hints.waitFor({state: 'visible', timeout: 10_000});
+  await hints.waitFor({state: 'visible', timeout: 15_000});
   await d.mark('hints');
   await d.sleep(1600);
   await clickOn(page, hints.getByRole('button', {name: /-Filter/}).first());

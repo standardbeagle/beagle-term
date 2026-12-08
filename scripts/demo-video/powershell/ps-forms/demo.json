@@ -26,7 +26,7 @@
       "dur": 3.4,
       "kicker": "BeagleTerm · PowerShell",
       "title": "Any command as a form",
-      "sub": "Ctrl+Shift+F: a field for every parameter, read from the command itself."
+      "sub": "A field for every parameter, read from the command itself."
     },
     {
       "id": "forms",
@@ -57,7 +57,7 @@
     "segments": [
       {
         "id": "n1",
-        "text": "Type a command, press Control Shift F, and it becomes a form."
+        "text": "Type a command, and its help pops up. Press Form, and it becomes a form."
       },
       {
         "id": "n2",

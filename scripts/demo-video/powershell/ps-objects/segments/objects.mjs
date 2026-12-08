@@ -28,9 +28,9 @@ export default async (d) => {
   await frame(grid);
   await d.mark('gps');
   await d.sleep(1200);
-  await clickOn(page, grid.locator('button.sort-btn[title="Sort by CPU"]'));
+  await clickOn(page, grid.locator('button.sort-btn[title^="Sort by CPU"]'));
   await d.sleep(700);
-  await clickOn(page, grid.locator('button.sort-btn[title="Sort by CPU"]'));
+  await clickOn(page, grid.locator('button.sort-btn[title^="Sort by CPU"]'));
   await d.sleep(1800);
 
   await vo;

@@ -1,4 +1,4 @@
-// Any command as a form: Ctrl+Shift+F turns the command on the line into a field per parameter,
+// Any command as a form: the help popup's Form button turns the command on the line into a field per parameter,
 // shows the exact line as you fill it in, and runs it like anything typed. A block's Form button
 // reopens the line it ran, prefilled, to change and run again.
 import {start, lastBlock, clickOn, chord, typeLine, frame, sel} from '../../lib/ps.mjs';
@@ -28,9 +28,12 @@ export default async (d) => {
   let vo = d.say('n1', {wait: false});
   await typeLine(page, 'Get-ChildItem');
   await d.sleep(600);
-  await page.keyboard.press('Escape');   // the completion list would take the chord
-  await d.sleep(200);
-  await chord(page, 'Control+Shift+F', 'Ctrl + Shift + F');
+  // Ctrl+Shift+F is meant to do this, but on this build the global dock binding (dock:focus) takes
+  // the chord first ("Nothing docked"); the help popup's Form button is the same openForm().
+  const help = page.locator('[data-testid="command-help"]');
+  await help.waitFor({state: 'visible', timeout: 15_000});
+  await d.sleep(900);
+  await clickOn(page, help.locator('[data-testid="help-form"]'));
   const form = page.locator('[data-testid="command-form"]');
   await form.waitFor({state: 'visible', timeout: 20_000});
   await field(form, 'Path').waitFor({state: 'visible', timeout: 20_000});

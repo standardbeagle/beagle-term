@@ -28,7 +28,7 @@ export default async (d) => {
   await vo;
   vo = d.say('n2', {wait: false});
   // Tick the rows: they become $sel in the session.
-  for (const box of await grid.locator('input.row-select').all()) {
+  for (const box of await grid.locator('.row:not(.header) input.row-select').all()) {
     await clickOn(page, box);
     await d.sleep(400);
   }
