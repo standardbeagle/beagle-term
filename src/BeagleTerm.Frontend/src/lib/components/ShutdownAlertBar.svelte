@@ -27,7 +27,7 @@
 </script>
 
 {#each alerts as alert (alert.hostKey)}
-  {@const labels = labelsFor(alert.action, alert.terminals.length)}
+  {@const labels = labelsFor(alert.action, alert.terminals.length, alert.live)}
   {@const host = hostLabelOf(alert.hostKey)}
   {@const phase = alertPhase(alert)}
   {@const reason = shownReason(alert)}
@@ -47,7 +47,9 @@
         class="primary"
         data-testid="shutdown-now"
         disabled={alert.busy !== null}
-        title="Do not wait for the terminals: {labels.verb.toLowerCase()} the session server now, ending every terminal on it"
+        title={alert.live
+          ? 'Do not wait: upgrade the session server now. Its terminals keep running; only what is listed restarts'
+          : `Do not wait for the terminals: ${labels.verb.toLowerCase()} the session server now, ending every terminal on it`}
         onclick={() => shutdownAlerts.choose(alert.hostKey, 'now')}
       >{labels.now}</button>
       <button

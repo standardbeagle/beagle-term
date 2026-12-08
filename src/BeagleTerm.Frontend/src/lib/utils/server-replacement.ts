@@ -122,8 +122,9 @@ export interface HeaderReplaceModel {
 
 function consequence(hosts: readonly string[]): string {
   const where = hosts.length === 1 ? hosts[0] : nameList(hosts);
-  return `Restarts the session server on ${where} with this app's build, which stops every terminal running there. ` +
-    `You choose when: once its terminals are idle, or now.`;
+  // Not "stops every terminal": a server that can upgrade live keeps them running, and only its daemon can say which.
+  return `Brings the session server on ${where} to this app's build. ` +
+    `First it shows what keeps running and what would stop, and you choose when.`;
 }
 
 /**
@@ -187,6 +188,10 @@ export function headerReplaceModel(
 
 /** `server.shutdownPreview` as the window holds it: the daemon's terminals and counts, never recomputed here. */
 export interface ReplacePreview {
+  /**
+   * What the replace STOPS. For a live upgrade (`live`) that is only what cannot move — every other terminal keeps
+   * running (`moving`); otherwise it is every terminal. The daemon decides which; nothing here re-derives it.
+   */
   total: number;
   working: number;
   needsInput: number;
@@ -194,6 +199,18 @@ export interface ReplacePreview {
   terminals: ShutdownTerminal[];
   /** Built from an older daemon's activity list, which predates the preview (and cannot wait for idle itself). */
   legacy: boolean;
+  /** The daemon will be upgraded live: its terminals are handed to the new server, still running. */
+  live: boolean;
+  /** Why it cannot be upgraded live, when it was asked and cannot (a person reads it). */
+  liveUnavailable?: string;
+  /** Terminals that keep running through a live upgrade. */
+  moving: number;
+  /** PowerShell commands running now, which a live upgrade cuts off. */
+  commands: number;
+  /** Agent chats, which a live upgrade restarts (resuming the conversation). */
+  chats: number;
+  /** PowerShell sessions whose state a live upgrade restarts (the tab stays). */
+  shells: number;
 }
 
 function count(v: unknown): number {
@@ -211,7 +228,14 @@ export function parseReplacePreview(raw: unknown): ReplacePreview | null {
     needsInput: count(r.needsInput),
     idle: count(r.idle),
     terminals: parseTerminals(r.terminals),
-    legacy: r.legacy === true
+    legacy: r.legacy === true,
+    live: r.liveUpgrade === true,
+    ...(typeof r.liveUpgradeUnavailable === 'string' && r.liveUpgradeUnavailable
+      ? { liveUnavailable: r.liveUpgradeUnavailable } : {}),
+    moving: count(r.moving),
+    commands: count(r.commands),
+    chats: count(r.chats),
+    shells: count(r.shells)
   };
 }
 
@@ -234,9 +258,28 @@ export interface ReplaceHostWords {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** What a live upgrade cuts off besides terminals, as the daemon counted it: "1 running PowerShell command stops". */
+function liveCuts(p: ReplacePreview): string[] {
+  const cuts: string[] = [];
+  if (p.total > 0) cuts.push(`${plural(p.total, 'terminal')} that cannot move ${p.total === 1 ? 'restarts' : 'restart'}`);
+  if (p.commands > 0) cuts.push(`${plural(p.commands, 'running PowerShell command')} ${p.commands === 1 ? 'stops' : 'stop'}`);
+  if (p.chats > 0) cuts.push(`${plural(p.chats, 'agent chat')} ${p.chats === 1 ? 'restarts' : 'restart'}`);
+  if (p.shells > 0) cuts.push(`${plural(p.shells, 'PowerShell tab')} ${p.shells === 1 ? 'restarts its' : 'restart their'} session`);
+  return cuts;
+}
+
 export function hostWords(h: ReplaceChoiceHost, max = 6): ReplaceHostWords {
   const p = h.preview;
   if (!p) return { summary: h.error ?? 'Could not ask what is running there', lines: [], more: 0 };
+  if (p.live) {
+    // The daemon hands its terminals over: say what keeps running, then only what is actually cut.
+    const keeps = p.moving > 0 ? `${plural(p.moving, 'terminal')} ${p.moving === 1 ? 'keeps' : 'keep'} running` : 'Upgraded live';
+    const cuts = liveCuts(p);
+    const busy = busyPhrase(p.working, p.needsInput);
+    const summary = cuts.length === 0 ? `${keeps}; nothing stops` : `${keeps}; ${cuts.join(', ')}${busy ? ` (${busy})` : ''}`;
+    const lines = p.terminals.slice(0, max).map(terminalLine);
+    return { summary, lines, more: Math.max(0, p.total - lines.length) };
+  }
   if (p.total === 0) return { summary: 'Nothing running — replaced right away', lines: [], more: 0 };
   const busy = busyPhrase(p.working, p.needsInput);
   const summary = `${plural(p.total, 'terminal')}${busy ? ` — ${busy}` : ', all idle'}`;
@@ -248,8 +291,19 @@ export function hostWords(h: ReplaceChoiceHost, max = 6): ReplaceHostWords {
  * Whether the user must be asked before replacing. A host with no live terminal can be replaced at once (nothing to
  * warn); a host that could not be asked is never assumed empty.
  */
+/** Nothing on the host would be cut off: no terminal stops, and (live) no running command. */
+function nothingCut(p: ReplacePreview): boolean {
+  return p.total === 0 && !(p.live && p.commands > 0);
+}
+
 export function needsChoice(hosts: readonly ReplaceChoiceHost[]): boolean {
-  return hosts.some((h) => !h.preview || h.preview.total > 0);
+  // A live upgrade that cuts nothing needs no choice either: everything that runs keeps running.
+  return hosts.some((h) => !h.preview || !nothingCut(h.preview));
+}
+
+/** Every host will be upgraded live (each daemon said so): the choice is about the little a live upgrade cuts. */
+export function allLive(hosts: readonly ReplaceChoiceHost[]): boolean {
+  return hosts.length > 0 && hosts.every((h) => h.preview?.live === true);
 }
 
 /** How many terminals Replace now stops across the hosts (known ones; a host that could not be asked adds none). */
@@ -259,6 +313,7 @@ export function terminalsStopped(hosts: readonly ReplaceChoiceHost[]): number {
 
 /** The explicit button: "Replace now — stops 4 terminals" (or every terminal, when a host could not be asked). */
 export function replaceNowLabel(hosts: readonly ReplaceChoiceHost[]): string {
+  if (allLive(hosts)) return 'Upgrade now — terminals keep running';
   const n = terminalsStopped(hosts);
   if (hosts.some((h) => !h.preview)) return n > 0 ? `Replace now — stops ${plural(n, 'terminal')} or more` : 'Replace now — stops every terminal';
   return n > 0 ? `Replace now — stops ${plural(n, 'terminal')}` : 'Replace now';
@@ -269,5 +324,41 @@ export function replaceNowLabel(hosts: readonly ReplaceChoiceHost[]): string {
  * to wait for, and the daemon would proceed at once anyway.
  */
 export function plannedReplaces(hosts: readonly ReplaceChoiceHost[], when: ReplaceWhen): { key: string; when: ReplaceWhen }[] {
-  return hosts.map((h) => ({ key: h.key, when: when === 'idle' && h.preview?.total === 0 ? 'now' : when }));
+  return hosts.map((h) => ({ key: h.key, when: when === 'idle' && h.preview && nothingCut(h.preview) ? 'now' : when }));
+}
+
+/** The choice dialog's words, from the daemons' answers: a live upgrade is never worded as a stop. */
+export interface ReplaceChoiceWords {
+  title: string;
+  lead: string;
+  /** The default (focused) choice's label. */
+  waitLabel: string;
+  /** What the default choice does. */
+  note: string;
+}
+
+export function replaceChoiceWords(hosts: readonly ReplaceChoiceHost[]): ReplaceChoiceWords {
+  const many = hosts.length > 1;
+  const where = many ? `on ${hosts.length} hosts` : `on ${hosts[0]?.label ?? 'this host'}`;
+  if (allLive(hosts)) {
+    return {
+      title: `Upgrade the session server${many ? 's' : ''} ${where}?`,
+      lead: 'This app has a newer build. The session server is upgraded live: its terminals keep running on the new ' +
+        'server, agents included. Only what cannot move is restarted — listed below.',
+      waitLabel: 'Upgrade when idle',
+      note: 'Upgrade when idle waits — with no deadline — until nothing that would restart is working or waiting for ' +
+        'you; terminals that keep running are not waited for. Upgrade now restarts what is listed at once.'
+    };
+  }
+  const unavailable = hosts.map((h) => h.preview?.liveUnavailable).find((w) => !!w);
+  return {
+    title: many ? `Replace the session servers ${where}?` : `Replace the session server ${where}?`,
+    lead: 'This app has a newer build. Replacing a session server stops every terminal running on it, agents included.' +
+      (unavailable ? ` It cannot be upgraded live: ${unavailable}.` : ''),
+    waitLabel: 'Drain, then replace',
+    note: 'Drain, then replace: new terminals wait for the update while running ones continue — with no deadline — ' +
+      'until no terminal is working or waiting for you. Then the server is replaced and work continues on the new one: ' +
+      'the terminals that waited start there. The Inbox and the host show each phase (Drain, Replace, Continue), and you ' +
+      'can cancel it there.'
+  };
 }

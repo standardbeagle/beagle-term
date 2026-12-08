@@ -14,9 +14,13 @@ internal sealed class DaemonShutdownHost(
     EventBus bus,
     Func<IReadOnlyCollection<ServerClient>> clients,
     Func<string, Task> finalStop,
-    Func<IReadOnlyList<LedgerTerminal>>? otherWork = null) : IShutdownHost
+    Func<IReadOnlyList<LedgerTerminal>>? otherWork = null,
+    Func<LiveUpgradeReadiness>? liveUpgrade = null) : IShutdownHost
 {
     public IReadOnlyList<LedgerTerminal> OtherWork() => otherWork?.Invoke() ?? [];
+
+    public LiveUpgradeReadiness LiveUpgrade()
+        => liveUpgrade?.Invoke() ?? LiveUpgradeReadiness.Unavailable("this session server cannot upgrade live");
 
     // The plan's notices in the order the planner raised them (pending before proceeding): see OrderedNotifier.
     private readonly OrderedNotifier _notices = new();

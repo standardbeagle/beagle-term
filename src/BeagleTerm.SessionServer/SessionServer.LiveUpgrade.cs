@@ -200,6 +200,22 @@ public sealed partial class SessionServer
         }
     }
 
+    /// <summary>
+    /// Whether a replace of this daemon can be a live upgrade now, and which terminals would move
+    /// (<see cref="Shutdown.LiveUpgradeReadiness"/>): the handover preflight over the terminals it would hand over.
+    /// What it does not list keeps the full stop: pipes processes, a command's terminal, agent chats, runspaces.
+    /// </summary>
+    internal Shutdown.LiveUpgradeReadiness ReadinessForLiveUpgrade()
+    {
+        if (Volatile.Read(ref _upgrading) == 1) return Shutdown.LiveUpgradeReadiness.Unavailable("an upgrade is already in progress");
+        var processes = _processHandler.HandoverCandidates();
+        var sessions = _sessionHandler.HandoverCandidates();
+        if (HandoverPreflight(processes, sessions) is { } why) return Shutdown.LiveUpgradeReadiness.Unavailable(why);
+        var moving = new HashSet<string>(processes.Select(p => p.Id), StringComparer.Ordinal);
+        var shells = _sessionManagers.Values.Count(sm => sm.ConnectionKind != BeagleTerm.Sessions.ConnectionKind.PsRemote);
+        return new Shutdown.LiveUpgradeReadiness(true, null, moving, shells);
+    }
+
     /// <summary>Why the terminals cannot be handed over, or null when they can.</summary>
     internal string? HandoverPreflight(IReadOnlyList<ManagedProcess> processes, IReadOnlyList<ManagedSession> sessions)
     {
