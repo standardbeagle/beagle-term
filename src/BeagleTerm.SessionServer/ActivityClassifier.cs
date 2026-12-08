@@ -407,7 +407,8 @@ internal static class ActivityClassifier
     /// rules above are agents too.
     /// </summary>
     private static readonly HashSet<string> RulelessAgents = new(StringComparer.OrdinalIgnoreCase)
-        { "opencode", "copilot", "kimi", "goose", "aider", "amp", "crush", "cursor-agent", "qwen" };
+        // agy: Google Antigravity's CLI. It reports its own state over OSC 7501, which outranks any screen reading.
+        { "opencode", "copilot", "kimi", "goose", "aider", "amp", "crush", "cursor-agent", "qwen", "agy" };
 
     /// <summary>Is this executable name an agent CLI this daemon can follow?</summary>
     internal static bool IsAgentProgram(string? name) =>
