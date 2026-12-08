@@ -763,6 +763,9 @@ function createDesktopStore() {
     ctx,
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
     dock: (desktopId, processId) => dockStore.dock(desktopId, processId),
+    createPtyExecution: (ownerProcessId, command, opts) => exec.createPtyExecutionForProcess(ownerProcessId, command, opts),
+    foreground: (desktopId, processId) => proc.foregroundProcess(desktopId, processId),
+    move: (processId, toDesktopId) => moveProcessToDesktop(processId, toDesktopId),
     retireInlineRecord: (sessionId) => {
       restore.dropInlinePty(sessionId);
       send('desktop:forgetAttachment', { id: sessionId });
@@ -2151,8 +2154,39 @@ function createDesktopStore() {
     focusSplitPane,
     closeSplit,
     splitPairFor,
-    /** Shows a running terminal no desktop shows as a pane on `desktopId` (the dock's Unplaced section). */
-    adoptTerminal: tmuxPanes.adopt,
+    /**
+     * Shows a running terminal no desktop shows as a tile on `desktopId` (tmux, `beaglectl desktop
+     * place`). One a block already holds — a terminal put back into a main panel — is brought to the
+     * front where it is: a tile for it as well would attach twice and take the block's stream.
+     */
+    adoptTerminal: (desktopId: string, pane: Parameters<typeof tmuxPanes.adopt>[1], source?: DesktopProcess['source']) => {
+      const held = pane?.processId ? openBlocksHolding(pane.processId)[0] : undefined;
+      const owner = held ? membership.ownerOf(held.ownerId) : undefined;
+      if (owner) {
+        proc.foregroundProcess(owner.desktopId, held!.ownerId);
+        return true;
+      }
+      return tmuxPanes.adopt(desktopId, pane, source);
+    },
+    /**
+     * Shows a running terminal no desktop shows in `desktopId`'s main panel — an inline block in the
+     * transcript of a shell on the terminal's own session manager (the dock's Unplaced "Show"). False
+     * when the desktop has no such shell; the caller then shows it as a tile.
+     */
+    showTerminalInline(desktopId: string, t: { processId: string; sessionManagerId: string; command: string; args: string[] }): boolean {
+      const desktop = desktops.find((d) => d.id === desktopId);
+      const shells = desktop?.processes.filter((p) => p.type === 'powershell' && p.sessionManagerId === t.sessionManagerId) ?? [];
+      const shell = shells.find((p) => p.id === desktop?.foregroundProcessId) ?? shells[0];
+      if (!desktop || !shell) return false;
+      if (openBlocksHolding(t.processId).length > 0) return false;
+      const executionId = exec.createPtyExecutionForProcess(shell.id, [t.command, ...t.args].join(' ').trim() || 'terminal', {
+        command: t.command, args: t.args, attachSessionId: t.processId, sessionManagerId: t.sessionManagerId
+      });
+      if (!executionId) return false;
+      proc.foregroundProcess(desktopId, shell.id);
+      flushSync();
+      return true;
+    },
     /**
      * Moves a process to another open desktop, still running (the rail's drag; tmux join-pane
      * uses the same path). False when it cannot: unknown, detached, or already there.
@@ -2375,6 +2409,9 @@ function createDesktopStore() {
      * the same process, or docking a tile's own terminal. See inline-pty-dock.ts.
      */
     dockTerminal: ptyDock.dockTerminal,
+    moveTerminal: ptyDock.moveTerminal,
+    mergeTerminal: ptyDock.mergeTile,
+    canMergeTerminal: ptyDock.canMerge,
     /** A PowerShell session this window attached (AttachSessionDialog's own reply) becomes a tab. */
     adoptAttachedSession: sessions.adoptAttachedSession,
     adoptAttachedPty: adoptCreatedPty,

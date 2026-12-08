@@ -11,6 +11,11 @@
    * The grip (⋮⋮) carries the process to the dock by dragging (process-drag.svelte.ts): the Dock
    * button's act by pointer, touch or pen. It starts on the press, being a handle, and is absent for
    * a process already docked.
+   *
+   * A terminal block is drawn with these too (Terminal.svelte), without Split: a terminal lives in
+   * the desktop's main panel, and a tile goes back into it (`merge`) rather than splitting. A
+   * terminal that runs inline in a shell's transcript is not a desktop process of its own, so its
+   * acts come in `inline` — the same buttons, done to the block (inline-pty-dock.ts).
    */
   import { paneActions } from '$lib/stores/pane-actions-live';
   import { processDrag } from '$lib/stores/process-drag-live';
@@ -20,11 +25,22 @@
     processId: string;
     /** The panel's modal presentation, when it has one. */
     modal?: { active: boolean; set(on: boolean): void };
+    /** No Split button: a terminal's placements are the main panel, the dock and another desktop. */
+    noSplit?: boolean;
+    /** Puts a terminal tile back into the desktop's main panel; absent when nothing there can hold it. */
+    merge?: () => void;
+    /**
+     * The acts of a terminal that is a block in `processId`'s transcript rather than a process of
+     * its own: Dock and Move act on the block, never on the shell that holds it.
+     */
+    inline?: { dock(): void; move(toDesktopId: string): void };
   }
 
-  let { desktopId, processId, modal }: Props = $props();
+  let { desktopId, processId, modal, noSplit = false, merge, inline }: Props = $props();
 
-  const pane = $derived(paneActions.state(desktopId, processId));
+  const own = $derived(paneActions.state(desktopId, processId));
+  // A block is never split or docked itself; it shares only where the shell could move to.
+  const pane = $derived(inline ? { split: false, docked: false, targets: own.targets } : own);
 
   function leaveModal() {
     if (modal?.active) modal.set(false);
@@ -37,7 +53,8 @@
 
   function dock() {
     leaveModal();
-    paneActions.toggleDock(desktopId, processId);
+    if (inline) inline.dock();
+    else paneActions.toggleDock(desktopId, processId);
   }
 
   function move(e: Event) {
@@ -46,12 +63,13 @@
     select.value = '';
     if (!target) return;
     leaveModal();
-    paneActions.moveTo(processId, target);
+    if (inline) inline.move(target);
+    else paneActions.moveTo(processId, target);
   }
 </script>
 
 <div class="pane-controls" role="group" aria-label="Placement" data-testid="pane-controls">
-  {#if !pane.docked}
+  {#if !pane.docked && !inline}
     <!-- The keyboard's way to the dock is the Dock button beside it (and Ctrl+Shift+D). -->
     <span
       class="grip"
@@ -65,6 +83,7 @@
         });
       }}>⋮⋮</span>
   {/if}
+  {#if !noSplit && !inline}
   <button
     type="button"
     data-testid="pane-split"
@@ -78,6 +97,21 @@
       <path d="M8 2.5v11" stroke="currentColor" stroke-width="1.3" />
     </svg>
   </button>
+  {/if}
+  {#if merge}
+    <button
+      type="button"
+      data-testid="pane-merge"
+      title="Back into the main panel, as a block in the shell's transcript"
+      aria-label="Into the main panel"
+      onclick={() => { leaveModal(); merge(); }}
+    >
+      <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
+        <rect x="1.5" y="2.5" width="13" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.3" />
+        <rect x="4" y="7" width="8" height="4" fill="currentColor" />
+      </svg>
+    </button>
+  {/if}
   {#if pane.targets.length > 0}
     <select
       class="move"

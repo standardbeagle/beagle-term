@@ -44,8 +44,8 @@ test('a docked program\'s status, progress and last lines show on its card', asy
   // an inline terminal that stays live (and dockable) for the ~2s ConPTY drain after it exits —
   // and the git block was what got docked.
   const ptyBlock = blocks.filter({ hasText: '/x pwsh' });
-  await expect(ptyBlock.locator('[data-testid="execution-dock"]')).toBeVisible({ timeout: 30_000 });
-  await ptyBlock.locator('[data-testid="execution-dock"]').click();
+  await expect(ptyBlock.locator('[data-testid="pane-dock"]')).toBeVisible({ timeout: 30_000 });
+  await ptyBlock.locator('[data-testid="pane-dock"]').click();
 
   const card = page.locator('aside.dock-sidebar .dock-card');
   await expect(card).toHaveCount(1, { timeout: 10_000 });

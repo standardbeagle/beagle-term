@@ -20,6 +20,11 @@ export interface PaneActionDeps {
   dock(desktopId: string, processId: string): void;
   undock(desktopId: string, processId: string): void;
   move(processId: string, toDesktopId: string): boolean;
+  /**
+   * Puts a terminal tile back into the desktop's main panel (inline-pty-dock `mergeTile`). True when
+   * it did; false for anything that is not a terminal the main panel can hold.
+   */
+  merge?(desktopId: string, processId: string): boolean;
 }
 
 /** What a process's header shows: its placement now, and where it could move. */
@@ -51,9 +56,13 @@ export function createPaneActions(deps: PaneActionDeps) {
     }
   }
 
-  /** Into the dock drawer; or, docked, back out and in front at the end of the list (a dock card's click). */
+  /**
+   * Into the dock drawer; or, docked, back out: a terminal into the main panel it came from, anything
+   * else (or a terminal nothing there can hold) in front at the end of the list (a dock card's click).
+   */
   function toggleDock(desktopId: string, processId: string): void {
     if (deps.isDocked(desktopId, processId)) {
+      if (deps.merge?.(desktopId, processId)) return;
       deps.undock(desktopId, processId);
       deps.foreground(desktopId, processId);
     } else {

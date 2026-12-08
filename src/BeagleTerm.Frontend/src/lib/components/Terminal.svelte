@@ -1524,6 +1524,21 @@ import type { Execution } from '$lib/types';
     return false;
   }
 
+  // A terminal block's placement acts (inline-pty-dock.ts); a refusal says why rather than nothing.
+  function dockBlock(executionId: string) {
+    const outcome = desktopStore.dockTerminal(executionId);
+    if (!outcome.ok) desktopStore.addSystemError('dock', outcome.reason);
+  }
+  function moveBlock(executionId: string, toDesktopId: string) {
+    const outcome = desktopStore.moveTerminal(executionId, toDesktopId);
+    if (!outcome.ok) desktopStore.addSystemError('move', outcome.reason);
+  }
+  function mergeTile(processId: string) {
+    if (!desktopId) return;
+    const outcome = desktopStore.mergeTerminal(desktopId, processId);
+    if (!outcome.ok) desktopStore.addSystemError('merge', outcome.reason);
+  }
+
   function toggleFullscreen(executionId: string) {
     if (fullscreenExecutionId === executionId) {
       fullscreenExecutionId = null;
@@ -1876,6 +1891,10 @@ import type { Execution } from '$lib/types';
     {/if}
     {#snippet execSlot(execution: Execution, parked: boolean, fillsPane = false, ownerId = '')}
       {@const tile = desktopId && processById.get(ownerId)?.type === 'pty' ? ownerId : null}
+      <!-- An inline terminal (started at a shell's prompt) gets the same controls, done to the block:
+           it is the terminal the user is looking at, whatever process's transcript holds it. -->
+      {@const inline = !tile && desktopId && ownerId && execution.outputs.some((o) => o.type === 'pty')
+        && desktopStore.getLiveInlinePtySession(execution.id) ? ownerId : null}
       <div class="exec-slot" class:parked use:observeVisibility={{ id: execution.id, parked }}>
       <ExecutionBlock
         {execution}
@@ -1890,17 +1909,23 @@ import type { Execution } from '$lib/types';
         onPtySessionExited={handlePtySessionExited}
         liveSessionId={desktopStore.getLiveInlinePtySession(execution.id)}
         onStop={() => desktopStore.stopExecution(execution.id)}
-        onDock={() => {
-          const outcome = desktopStore.dockTerminal(execution.id);
-          if (!outcome.ok) desktopStore.addSystemError('dock', outcome.reason);
-        }}
-        placementControls={tile ? tileControls : undefined}
+        onDock={() => dockBlock(execution.id)}
+        placementControls={tile ? tileControls : inline ? inlineControls : undefined}
       />
       {#snippet tileControls()}
-        <!-- A terminal tile is a desktop process like a chat or a browser panel: the same Split /
-             Move / Dock controls (pane-actions.ts), docked or not — a docked terminal's view had
-             none, so it could neither be split nor put back beside the others from where it was. -->
-        <PaneControls desktopId={desktopId!} processId={tile!} />
+        <!-- A terminal tile is a desktop process like a chat or a browser panel: the same Move /
+             Dock controls (pane-actions.ts), docked or not — a docked terminal's view had none, so
+             it could neither be moved nor put back from where it was. No Split: a terminal's place
+             is the main panel, and "Into the main panel" is the way back there when a shell on its
+             session can hold it (inline-pty-dock.ts mergeTile). -->
+        <PaneControls desktopId={desktopId!} processId={tile!} noSplit
+          merge={desktopStore.canMergeTerminal(desktopId!, tile!) ? () => mergeTile(tile!) : undefined} />
+      {/snippet}
+      {#snippet inlineControls()}
+        <PaneControls desktopId={desktopId!} processId={inline!} inline={{
+          dock: () => dockBlock(execution.id),
+          move: (to) => moveBlock(execution.id, to)
+        }} />
       {/snippet}
       </div>
     {/snippet}

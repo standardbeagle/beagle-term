@@ -140,7 +140,7 @@ test('inline terminal: Escape reaches the program inline, full screen, and after
 
     // Docked to the rail and brought back: the block becomes a desktop process of its own, and the
     // terminal remounts and re-attaches to the same program, which still has its key loop running.
-    await block.locator('[data-testid="execution-dock"]').click();
+    await block.locator('[data-testid="pane-dock"]').click();
     const card = page.locator('aside.dock-sidebar .dock-card');
     await expect(card).toHaveCount(1, { timeout: 10_000 });
     await card.first().locator('.dock-restore').click();

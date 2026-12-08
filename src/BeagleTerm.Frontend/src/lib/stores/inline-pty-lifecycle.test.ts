@@ -943,6 +943,91 @@ describe('docking an inline terminal', () => {
     expect(tabBlocks).toEqual([]);
   });
 
+  // A docked terminal had no way back into the transcript it came from: undocking showed the tile
+  // as a tab of its own (or a pane), and nothing turned a tile back into a block. Putting it back
+  // is the dock's inverse — same process, nothing killed or respawned, the tile gone.
+  it('a docked terminal goes back into the main panel: a block in its shell, on the same process', async () => {
+    restoreWslTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    const executionId = startInlinePty('process:htop');
+    const { processId: tileId } = desktopStore.dockTerminal(executionId) as { ok: true; processId: string };
+    expect(desktopStore.canMergeTerminal('d1', tileId)).toBe(true);
+    mockSend.mockClear();
+
+    const outcome = desktopStore.mergeTerminal('d1', tileId);
+
+    expect(outcome).toEqual({ ok: true, processId: 'd1-p0' });
+    const desktop = desktopStore.desktops[0];
+    expect(desktop.processes.map((p) => p.id)).toEqual(['d1-p0']);
+    expect(desktop.foregroundProcessId).toBe('d1-p0');
+    expect(sent('process:kill')).toEqual([]);
+    expect(sent('process:spawn')).toEqual([]);
+    expect(sent('desktop:removeProcess')).toEqual([expect.objectContaining({ processId: tileId })]);
+    const blocks = desktopStore.executionsForDesktop('d1')
+      .filter((e) => e.outputs.some((o) => o.type === 'pty' && (o as { attachSessionId?: string }).attachSessionId === 'process:htop'));
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].command).toBe('htop');
+    expect(blocks[0].outputs.find((o) => o.type === 'pty')).toMatchObject({ sessionManagerId: 'sm-1' });
+  });
+
+  it('a tile with no shell on its session cannot go into the main panel, and stays', async () => {
+    restoreWslTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    const executionId = startInlinePty('process:htop');
+    const { processId: tileId } = desktopStore.dockTerminal(executionId) as { ok: true; processId: string };
+    // Moved to a desktop whose shell runs in another session: no block there could be verified.
+    mockCreateSessionManager.mockResolvedValueOnce({ sessionManagerId: 'sm-2' });
+    desktopStore.createDesktop('Two', undefined, { id: 'd2', activate: false });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(desktopStore.moveProcess(tileId, 'd2')).toBe(true);
+
+    expect(desktopStore.canMergeTerminal('d2', tileId)).toBe(false);
+    expect(desktopStore.mergeTerminal('d2', tileId).ok).toBe(false);
+    expect(desktopStore.desktops.find((d) => d.id === 'd2')!.processes.some((p) => p.id === tileId)).toBe(true);
+  });
+
+  it('a terminal shown in a main panel is not given a second, tile, terminal by an adopt', async () => {
+    restoreWslTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    startInlinePty('process:htop');
+    const before = desktopStore.desktops[0].processes.length;
+
+    expect(desktopStore.adoptTerminal('d1', { processId: 'process:htop', sessionManagerId: 'sm-1', command: 'htop' })).toBe(true);
+    expect(desktopStore.desktops[0].processes).toHaveLength(before);
+  });
+
+  it('an unplaced terminal is shown in the main panel of a shell on its session', async () => {
+    restoreWslTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    mockSend.mockClear();
+
+    expect(desktopStore.showTerminalInline('d1', { processId: 'process:agy', sessionManagerId: 'sm-1', command: 'agy', args: [] })).toBe(true);
+    expect(desktopStore.desktops[0].processes.map((p) => p.id)).toEqual(['d1-p0']);
+    expect(sent('process:spawn')).toEqual([]);
+    expect(desktopStore.showTerminalInline('d1', { processId: 'process:x', sessionManagerId: 'sm-elsewhere', command: 'x', args: [] })).toBe(false);
+  });
+
+  it('moves an inline terminal to another desktop without ending it', async () => {
+    restoreWslTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    desktopStore.createDesktop('Two', undefined, { id: 'd2', activate: false });
+    const executionId = startInlinePty('process:htop');
+
+    const outcome = desktopStore.moveTerminal(executionId, 'd2');
+
+    expect(outcome.ok).toBe(true);
+    expect(sent('process:kill')).toEqual([]);
+    const moved = desktopStore.desktops.find((d) => d.id === 'd2')!.processes
+      .find((p) => p.id === (outcome as { processId: string }).processId);
+    expect(moved).toMatchObject({ type: 'pty', daemonProcessId: 'process:htop' });
+    expect(desktopStore.executionsForDesktop('d1').some((e) => e.id === executionId)).toBe(false);
+  });
+
   it('a terminal whose spawn has not answered yet says so instead of docking nothing', () => {
     restoreTwoDesktops();
     const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;

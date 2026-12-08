@@ -375,6 +375,9 @@ describe('a dock whose tile cannot be made', () => {
     const dock = createInlinePtyDock({
       ctx,
       createDesktopPtyTerminal: () => null,
+      createPtyExecution: () => null,
+      foreground: () => {},
+      move: () => false,
       dock: (_d, id) => docked.push(id),
       retireInlineRecord: (id) => retired.push(id)
     });
