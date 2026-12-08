@@ -12,7 +12,7 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// machines polled, merged into one <c>FleetSnapshot</c> with leases, holds and agent terminals, and
 /// pushed to subscribers as <c>fleet.allocationChanged</c> at most once a second.
 /// </summary>
-internal sealed class FleetAllocations : IDisposable
+internal sealed partial class FleetAllocations : IDisposable
 {
     internal static readonly TimeSpan LocalInterval = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan RemoteInterval = TimeSpan.FromSeconds(15);
@@ -275,6 +275,7 @@ internal sealed class FleetAllocations : IDisposable
     public void OnProcessGone(string processId)
     {
         _sessions.TryRemove(processId, out _);
+        ForgetSlotToBook(processId);
         foreach (var (k, v) in _wrapped) if (v == processId) _wrapped.TryRemove(k, out _);
         Holds.OnProcessGone(processId);
         MarkDirty();

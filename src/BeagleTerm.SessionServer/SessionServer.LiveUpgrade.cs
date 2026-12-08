@@ -635,6 +635,7 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
         }
         package.MarkAdopted();
+        _processHandler.BookAdoptedSlots(manifest.Processes, manifest.DonorPid);
         _handedManagerIds = new HashSet<string>(manifest.Managers.Select(m => m.Id), StringComparer.Ordinal);
         _handoverRebuild = manifest.Managers.Count == 0 ? Task.CompletedTask : RebuildManagersAsync(manifest, byManager);
     }

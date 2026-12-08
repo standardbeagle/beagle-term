@@ -19,7 +19,8 @@ internal sealed record ReserveSpec(
     string? Program = null,
     string? AgentLabel = null,
     string? Parent = null,
-    TimeSpan? Ttl = null);
+    TimeSpan? Ttl = null,
+    bool Running = false);
 
 /// <summary>A tman hold this daemon started and supervises. Mutable only under <see cref="FleetHolds"/>' lock.</summary>
 internal sealed class FleetHold
@@ -548,6 +549,8 @@ internal sealed class FleetHolds : IDisposable
         if (cores is { } c) { args.Add("--cores"); args.Add(Math.Clamp(c, 0.1, 1024).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)); }
         if (mem is { } m) { args.Add("--mem"); args.Add(Math.Clamp(m, 16, 16L * 1024 * 1024).ToString(System.Globalization.CultureInfo.InvariantCulture) + "m"); }
         if (ownerPid is { } pid) { args.Add("--pid"); args.Add(pid.ToString(System.Globalization.CultureInfo.InvariantCulture)); }
+        // Work that is already running (an agent a live upgrade handed over): admitted past the cores and memory budget.
+        if (spec.Running && caps.HoldRunning) args.Add("--running");
         void Label(string k, string? v)
         {
             if (Word(v) is { } w) { args.Add("--label"); args.Add(k + "=" + w); }
@@ -608,16 +611,17 @@ internal sealed record TmanCaps(
     IReadOnlySet<string> SlotQueues,
     bool HoldJson,
     bool Watch,
-    bool HoldWait = false)
+    bool HoldWait = false,
+    bool HoldRunning = false)
 {
     public bool HasTman => State == "ok";
     public static readonly TmanCaps Unknown = new("unknown", new HashSet<string>(), new HashSet<string>(), false, false);
     public static readonly TmanCaps NoTman = new("no-tman", new HashSet<string>(), new HashSet<string>(), false, false);
 
-    public static TmanCaps From(TmanQueueReport report, bool holdJson, bool watch, bool holdWait = false) => new("ok",
+    public static TmanCaps From(TmanQueueReport report, bool holdJson, bool watch, bool holdWait = false, bool holdRunning = false) => new("ok",
         report.Queues.Select(q => q.Name).ToHashSet(StringComparer.Ordinal),
         report.Queues.Where(q => q.Budget.Slots is not null).Select(q => q.Name).ToHashSet(StringComparer.Ordinal),
-        holdJson, watch, holdWait);
+        holdJson, watch, holdWait, holdRunning);
 }
 
 /// <summary>Starts <c>tman hold</c> as a real child process, reading both of its streams line by line.</summary>
