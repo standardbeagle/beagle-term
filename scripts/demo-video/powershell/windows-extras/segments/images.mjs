@@ -13,17 +13,25 @@ export default async (d) => {
   await d.mark('ready');
   await d.sleep(400);
 
+  const pty = () => page.locator(sel.activePty).last();
   let vo = d.say('n5', {wait: false});
   await runCommand(page, 'show-images', {wait: 'started'});
   await waitForPty(page);
-  await d.sleep(3600);
+  await d.sleep(1200);
+  await pty().scrollIntoViewIfNeeded().catch(() => {});
+  await d.sleep(2400);
   await d.mark('images');
   await vo;
-  vo = d.say('n6', {wait: false});
+  // The reload itself is a blank page while the dev server serves every module again (~20s on a
+  // busy runner); demo.json cuts from just after 'reloading' to just before 'restored'.
+  await d.mark('reloading');
   await reload(page, {ready: false});
   await waitForPty(page);
-  await d.sleep(3600);
+  await d.sleep(1500);
+  await pty().scrollIntoViewIfNeeded().catch(() => {});
   await d.mark('restored');
+  vo = d.say('n6', {wait: false});
+  await d.sleep(3600);
   await vo;
   await d.sleep(800);
 };
