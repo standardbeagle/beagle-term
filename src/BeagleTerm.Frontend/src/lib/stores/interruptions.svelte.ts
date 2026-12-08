@@ -693,7 +693,9 @@ function createInterruptionStore() {
       notificationStore.showToast(
         'Session server upgraded',
         `The session server on ${host} was upgraded. Your terminals kept running.`,
-        'info'
+        'info',
+        // One history entry per host, counted, however many upgrades it has seen.
+        { scope: 'host', dedupeKey: `daemon-upgraded:${input.connectionKey}` }
       );
     },
 
@@ -898,7 +900,9 @@ try {
     notificationStore.showToast(
       'Server busy',
       `The daemon dropped a ${payload?.method ?? 'notification'} for lack of room — repeat what it carried (e.g. answer the prompt again).`,
-      'warning'
+      'warning',
+      // A busy daemon drops many in a row: one entry per method, counted.
+      { scope: 'host', dedupeKey: `server-busy:${payload?.method ?? 'notification'}` }
     );
     flushSync();
   });

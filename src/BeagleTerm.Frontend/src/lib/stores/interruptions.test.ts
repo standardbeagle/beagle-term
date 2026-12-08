@@ -380,14 +380,15 @@ describe('a refused daemon notification', () => {
     expect(notificationStore.showToast).toHaveBeenCalledWith(
       'Server busy',
       expect.stringContaining('acp.permission_response'),
-      'warning'
+      'warning',
+      { scope: 'host', dedupeKey: 'server-busy:acp.permission_response' }
     );
   });
 
   it('still toasts when the daemon did not name the method', () => {
     emit('sm:server-busy', {});
     expect(notificationStore.showToast).toHaveBeenCalledWith(
-      'Server busy', expect.any(String), 'warning'
+      'Server busy', expect.any(String), 'warning', expect.objectContaining({ dedupeKey: 'server-busy:notification' })
     );
   });
 });
@@ -606,6 +607,8 @@ describe('a host whose daemon was upgraded live', () => {
     // Nothing for the user to decide: it asks for no attention.
     expect((options as { demand?: string } | undefined)?.demand).toBeUndefined();
     expect(toast.mock.calls.some((c) => c[0] === 'Session daemon restarted')).toBe(false);
+    // One history entry per host, counted when the host is upgraded again.
+    expect((options as { dedupeKey?: string }).dedupeKey).toBe('daemon-upgraded:me@upgradehost:22');
   });
 
   it('marks no pane: an upgrade reports no casualty of its own', () => {
