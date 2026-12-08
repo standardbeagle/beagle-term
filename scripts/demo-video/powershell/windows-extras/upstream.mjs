@@ -32,8 +32,12 @@ const gen = path.join(here, '.ssh-gen');
 fs.rmSync(gen, {recursive: true, force: true});
 fs.mkdirSync(gen, {recursive: true});
 fs.copyFileSync(path.join(fixture, 'test_key'), path.join(gen, 'id_demo'));
+// No IdentityFile: an imported host that names one becomes a key-file profile, while the
+// desktop's own connect resolves the same host as agent + that file, and the connection manager
+// refuses the second ("already open using a key file"). The key goes in as the account's default
+// identity instead (remote.mjs installs ~/.ssh/id_ed25519), which both paths read alike.
 fs.writeFileSync(path.join(gen, 'config'),
-  'Host build-server\n  HostName build-server\n  Port 22\n  User testuser\n  IdentityFile %SSH_DIR%/id_demo\n');
+  'Host build-server\n  HostName build-server\n  Port 22\n  User testuser\n');
 const hostKey = fs.readFileSync(path.join(fixture, 'ssh_host_ed25519_key.pub'), 'utf8').trim().split(/\s+/).slice(0, 2).join(' ');
 fs.writeFileSync(path.join(gen, 'known_hosts'), `build-server ${hostKey}\n`);
 

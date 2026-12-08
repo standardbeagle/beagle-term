@@ -23,6 +23,9 @@ export default async (d) => {
   const {page} = d;
   guardSay(d);
   const home = (await stackSh('printf %s "$HOME"')).trim();
+  // The fixture key as the stack account's default identity (see upstream.mjs for why not IdentityFile).
+  await stackSh('mkdir -p ~/.ssh && chmod 700 ~/.ssh && k=$(find / -path "*/ssh/id_demo" 2>/dev/null | head -1)'
+    + ' && [ -n "$k" ] && cp "$k" ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519');
   const frames = [];
   page.on('websocket', (ws) => ws.on('framereceived', ({payload}) => {
     const t = String(payload);
