@@ -200,7 +200,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             $"now {newInstance ?? "unknown"}" +
             (_lostDaemonInstanceId is not null && newInstance is not null
                 && !string.Equals(_lostDaemonInstanceId, newInstance, StringComparison.Ordinal)
-                ? " — the daemon RESTARTED; its previous sessions are gone)"
+                ? " — a different daemon: a live upgrade or a restart, which the reconnect report decides from its lineage)"
                 : ")"));
 
         RaiseState(ConnectionStateKind.Connected);

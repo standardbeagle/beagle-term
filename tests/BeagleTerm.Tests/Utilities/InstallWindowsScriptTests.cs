@@ -321,6 +321,34 @@ public class InstallWindowsScriptTests : IDisposable
         Assert.Empty(RollbackDirs(app));
     }
 
+    /// <summary>
+    /// The daemons a live upgrade keeps are handed to the new build after EITHER way of installing. The in-place
+    /// path used to skip it, so on the tablet (whose directory is always held) every deploy left the old daemon
+    /// serving and the new window attached to it. A real kept daemon is too heavy for this suite; the order is the
+    /// contract: the handover comes after the files are in place and before the install reports success.
+    /// </summary>
+    [Fact]
+    public void BothInstallPathsHandTheKeptDaemonsToTheNewBuild()
+    {
+        var script = File.ReadAllText(FindScript("install-windows.ps1"));
+        static int After(string text, string what, int from)
+        {
+            var i = text.IndexOf(what, from, StringComparison.Ordinal);
+            Assert.True(i >= 0, $"'{what}' not found after offset {from}");
+            return i;
+        }
+
+        var swap = After(script, "[System.IO.Directory]::Move($stageDir, $appDir)", 0);
+        var swapDone = After(script, "Installed by swapping the directory", swap);
+        var swapHandover = After(script, "Complete-LiveUpgrade", swap);
+        Assert.True(swapHandover < swapDone, "the swap path reports success before handing the daemons over");
+
+        var inPlace = After(script, "Install-InPlace $stageDir $appDir", 0);
+        var inPlaceDone = After(script, "Installed by replacing files in place", inPlace);
+        var inPlaceHandover = After(script, "Complete-LiveUpgrade", inPlace);
+        Assert.True(inPlaceHandover < inPlaceDone, "the in-place path never hands the kept daemons over");
+    }
+
     [SkippableFact]
     public void AnUnheldDirectoryIsStillSwapped()
     {
