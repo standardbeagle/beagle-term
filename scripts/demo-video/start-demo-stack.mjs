@@ -218,7 +218,7 @@ fs.writeFileSync(path.join(demoBin, 'upgrade-session-server'),
   `#!/bin/sh\nexec dotnet exec ${JSON.stringify(serverDll)} --upgrade-daemon --local "$@"\n`);
 fs.chmodSync(path.join(demoBin, 'upgrade-session-server'), 0o755);
 // `claude`: the scripted stand-in agent (lib/fake-agent.sh). Agent detection is by program name, so
-// it is installed under that name; `/claude` chats still use the mock in BEAGLE_CLAUDE_PATH.
+// it is installed under that name, and BEAGLE_CLAUDE_PATH points the daemon's claude override at it too.
 fs.copyFileSync(path.join(here, 'lib', 'fake-agent.sh'), path.join(demoBin, 'claude'));
 fs.chmodSync(path.join(demoBin, 'claude'), 0o755);
 // `release-agent`: the stand-in that talks to the user through notices, an interview, a plan to
@@ -259,8 +259,9 @@ const env = {
   BEAGLETERM_SSH_KNOWN_HOSTS: knownHosts,
   UID: `demo-${runId}`,
   BEAGLE_DEMO_RUN: runId,
-  // A /claude typed during a take talks to the deterministic mock, never the real CLI.
-  BEAGLE_CLAUDE_PATH: `node ${path.join(repo, 'tests/playwright/fixtures/mock-claude.js')}`,
+  // The daemon redirects every `claude` it spawns here (AiCliOverride): the scripted stand-in agent,
+  // never the real CLI. (Pointing it at the E2E mock-claude.js made every agent tile exit at once.)
+  BEAGLE_CLAUDE_PATH: path.join(demoBin, 'claude'),
   DOTNET_CLI_TELEMETRY_OPTOUT: '1',
   DOTNET_NOLOGO: '1',
   GIT_CONFIG_NOSYSTEM: '1',

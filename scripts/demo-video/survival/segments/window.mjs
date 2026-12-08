@@ -1,7 +1,7 @@
 // Kill the window mid-build, reopen it: the build never stopped and its screen comes back.
 // "The window" is the backend process (the GUI); killWindow() SIGKILLs it and starts a new one,
 // exactly what a force-quit and relaunch does. The daemon and its terminals are untouched.
-import {installCursor, openApp, runCommand, waitForPty, newDesktop, selectDesktop} from '../../lib/beagle.mjs';
+import {installCursor, openApp, runCommand, waitForPty, newDesktop, selectDesktop, say} from '../../lib/beagle.mjs';
 import {lastStep, waitStepAbove} from '../../lib/build-steps.mjs';
 import {killWindow} from '../../lib/stack.mjs';
 import {slate} from '../../lib/slate.mjs';
@@ -17,29 +17,32 @@ export default async (d) => {
   await waitForPty(page);
   await selectDesktop(page, 0);
   d.mark('ready');
-  await d.sleep(400);
+  const n1 = say(d, 'n1', {wait: false});
   await runCommand(page, './build.sh', {wait: 'started'});
   await waitForPty(page);
   await waitStepAbove(page, 20, 20_000);
   d.mark('running');
-  await d.sleep(2500);
+  await n1;
   const before = await lastStep(page);
   d.mark('kill');
+  const n2 = say(d, 'n2', {wait: false});
   await killWindow();
   await d.sleep(2200);            // the page loses its connection: that is what a dead window looks like
   d.mark('dead');
+  await n2;
   await slate(page, 'The window is gone', `build.sh was at step ${before}. Nothing is showing it now.`);
   d.mark('closed');
-  await d.sleep(4500);
+  await say(d, 'n3');
   await openApp(page, d.env.UPSTREAM_URL, {ready: false});
   await waitForPty(page);
   await waitStepAbove(page, before + 10);
   d.mark('reopened');
   console.log(`  window: step ${before} before the kill, ${await lastStep(page)} after reopening`);
-  await d.sleep(4000);
+  await say(d, 'n4');
   await selectDesktop(page, 1).catch(() => {});
   d.mark('htop');
-  await d.sleep(3000);
+  await say(d, 'n5');
+  await d.sleep(800);
   await selectDesktop(page, 0).catch(() => {});
   await d.sleep(800);
 };

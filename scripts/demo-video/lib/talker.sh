@@ -35,12 +35,12 @@ say "A few more choices, as one page."
 run "beaglectl interview ask rollout --questions -"
 answers=$(beaglectl interview ask rollout --title "Rollout details" --wait 600 --questions - <<'JSON'
 [
-  {"id": "pace", "title": "How fast should the rollout go?", "options": [
-    {"id": "slow", "label": "10% → 50% → 100% over a day", "recommended": true},
+  {"id": "pace", "title": "How fast should the rollout go?", "recommended": "slow", "options": [
+    {"id": "slow", "label": "10% → 50% → 100% over a day"},
     {"id": "fast", "label": "All at once"}]},
-  {"id": "flag", "title": "Ship the new retry policy behind a flag?", "kind": "confirm", "recommended": true},
-  {"id": "notify", "title": "Who hears about it?", "kind": "multi", "options": [
-    {"id": "oncall", "label": "On-call", "recommended": true}, {"id": "support", "label": "Support"}, {"id": "all", "label": "Everyone"}]}
+  {"id": "flag", "title": "Ship the new retry policy behind a flag?", "kind": "confirm", "recommended": "yes"},
+  {"id": "notify", "title": "Who hears about it?", "kind": "multi", "recommended": ["oncall"], "options": [
+    {"id": "oncall", "label": "On-call"}, {"id": "support", "label": "Support"}, {"id": "all", "label": "Everyone"}]}
 ]
 JSON
 )
