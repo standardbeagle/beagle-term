@@ -141,6 +141,17 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         return Posts.Add(draft).Post;
     }
 
+    /// <summary>
+    /// The emitter finished a surface that asked (an interview's closing redraw) while its post was still open — a round
+    /// nobody answered. The post shows the finished surface, then closes as withdrawn: the terminal took the question back.
+    /// </summary>
+    internal void Finished(SurfaceRecord r)
+    {
+        if (UserConsent.IsConsent(r) || Posts.OpenIn(r.OwnerProcessId, r.Id) is null) return;
+        Refreshed(r);
+        Withdrawn(r.OwnerProcessId, r.Id);
+    }
+
     /// <summary>The emitter redrew a surface whose post is open: the post shows what the surface shows now.</summary>
     internal Post? Refreshed(SurfaceRecord r)
     {

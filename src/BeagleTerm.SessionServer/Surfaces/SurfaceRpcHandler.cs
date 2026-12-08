@@ -132,6 +132,8 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             Broadcast("surface.changed", new { surface = Wire(r) });
             // A question redrawn while it waits on the user: its post shows what it shows now.
             if (r.Review is { State: SurfaceReview.Pending }) Delivery?.Refreshed(r);
+            // A question its emitter finished without an answer: its open post shows the end and closes, as withdrawn.
+            else if (r.Finished) Delivery?.Finished(r);
         };
         Store.Removed = (owner, id, reason) => Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
         Register("surface.post", RpcWork.Plumbing, HandlePost);
