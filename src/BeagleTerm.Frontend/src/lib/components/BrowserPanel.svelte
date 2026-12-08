@@ -97,7 +97,7 @@
 </script>
 
 <section class="browser-panel" class:modal={panel.modal} data-testid="browser-panel" data-panel-id={panel.id} aria-label={`Browser: ${panel.title || panel.url}`}>
-  <header class="bar">
+  <header class="bar pane-reveal-host">
     <button type="button" title="Back" aria-label="Back" onclick={() => step('back')}>◀</button>
     <button type="button" title="Forward" aria-label="Forward" onclick={() => step('forward')}>▶</button>
     <button type="button" title="Reload" aria-label="Reload" onclick={() => step('reload')}>⟳</button>

@@ -65,6 +65,10 @@ export interface PaneActionDeps {
    * layout tmux split-window and `beaglectl desktop split` change) and focuses it.
    */
   openTerminalSplit?(desktopId: string, processId: string, split: SplitOptions): void;
+  /** The pane the desktop's layout is zoomed to, or null (desktop-panes, tmux resize-pane -Z). */
+  zoomedPane?(desktopId: string): string | null;
+  /** Zooms the layout to `processId`, or back to every pane. */
+  zoom?(desktopId: string, processId: string): void;
 }
 
 /** What a process's header shows: its placement now, and where it could move. */
@@ -72,6 +76,8 @@ export interface PaneState {
   /** It is one of the panes drawn beside another. */
   split: boolean;
   docked: boolean;
+  /** The layout is zoomed to this pane. */
+  zoomed: boolean;
   /** The other open desktops, in tab order. */
   targets: { id: string; name: string }[];
 }
@@ -82,6 +88,7 @@ export function createPaneActions(deps: PaneActionDeps) {
     return {
       split: panes.length >= 2 && panes.includes(processId),
       docked: deps.isDocked(desktopId, processId),
+      zoomed: deps.zoomedPane?.(desktopId) === processId,
       targets: deps.desktops().filter((d) => d.id !== desktopId).map((d) => ({ id: d.id, name: d.name }))
     };
   }
@@ -124,7 +131,12 @@ export function createPaneActions(deps: PaneActionDeps) {
     deps.openTerminalSplit?.(desktopId, processId, splitOptionsFor(side));
   }
 
-  return { state, toggleSplit, toggleDock, moveTo, splitNew };
+  /** The header's Zoom: this pane alone, the layout kept; again, every pane. */
+  function toggleZoom(desktopId: string, processId: string): void {
+    deps.zoom?.(desktopId, processId);
+  }
+
+  return { state, toggleSplit, toggleDock, moveTo, splitNew, toggleZoom };
 }
 
 export type PaneActions = ReturnType<typeof createPaneActions>;

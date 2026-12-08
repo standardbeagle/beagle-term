@@ -6,7 +6,9 @@
    *
    * What is used often stays on the header: Split right / Split down (a new terminal in the new
    * half — tmux split-window's path through the desktop's pane layout, as `beaglectl desktop split`
-   * and the fake tmux use) and Dock. What is used rarely is under ⋯: Move to another desktop, Show
+   * and the fake tmux use), Zoom while it is one of a layout's panes — herdr desktop's pane-header
+   * buttons, in its order and with its glyphs (PaneSplitButtons), shown while the header is hovered
+   * or focused — and Dock. What is used rarely is under ⋯: Move to another desktop, Show
    * beside what is in front / Show alone, Into the main panel, Modal. The menu is ContextMenu —
    * role="menu", the first item focused on open, arrows / Home / End between items, Escape or Tab
    * closes it and the focus goes back to ⋯.
@@ -28,7 +30,7 @@
   import { processDrag } from '$lib/stores/process-drag-live';
   import { portal } from '$lib/actions/portal';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
-  import type { PaneSplitSide } from '$lib/stores/pane-actions';
+  import PaneSplitButtons from './PaneSplitButtons.svelte';
 
   interface Props {
     desktopId: string;
@@ -50,7 +52,7 @@
 
   const own = $derived(paneActions.state(desktopId, processId));
   // A block is never split or docked itself; it shares only where the shell could move to.
-  const pane = $derived(inline ? { split: false, docked: false, targets: own.targets } : own);
+  const pane = $derived(inline ? { split: false, docked: false, zoomed: false, targets: own.targets } : own);
   // A docked process is drawn from its card, not in a pane: there is no half to split.
   const canSplitNew = $derived(!inline && !pane.docked);
 
@@ -59,11 +61,6 @@
 
   function leaveModal() {
     if (modal?.active) modal.set(false);
-  }
-
-  function splitNew(side: PaneSplitSide) {
-    leaveModal();
-    paneActions.splitNew(desktopId, processId, side);
   }
 
   function dock() {
@@ -141,32 +138,8 @@
       }}>⋮⋮</span>
   {/if}
   {#if canSplitNew}
-    <button
-      type="button"
-      data-testid="pane-split-right"
-      title="Split right: a new terminal beside this one"
-      aria-label="Split right"
-      onclick={() => splitNew('right')}
-    >
-      <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
-        <rect x="1.5" y="2.5" width="13" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.3" />
-        <path d="M8 2.5v11" stroke="currentColor" stroke-width="1.3" />
-        <path d="M11.25 6.5v3M9.75 8h3" stroke="currentColor" stroke-width="1.1" />
-      </svg>
-    </button>
-    <button
-      type="button"
-      data-testid="pane-split-down"
-      title="Split down: a new terminal below this one"
-      aria-label="Split down"
-      onclick={() => splitNew('down')}
-    >
-      <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
-        <rect x="1.5" y="2.5" width="13" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.3" />
-        <path d="M1.5 8h13" stroke="currentColor" stroke-width="1.3" />
-        <path d="M8 9.4v2.8M6.6 10.8h2.8" stroke="currentColor" stroke-width="1.1" />
-      </svg>
-    </button>
+    <PaneSplitButtons {desktopId} {processId} beforeSplit={leaveModal}
+      zoom={pane.split ? { zoomed: pane.zoomed, toggle: () => paneActions.toggleZoom(desktopId, processId) } : undefined} />
   {/if}
   <button
     type="button"

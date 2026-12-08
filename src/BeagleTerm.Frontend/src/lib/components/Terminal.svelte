@@ -38,7 +38,7 @@
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import PaneControls from './PaneControls.svelte';
   import { processDrag } from '$lib/stores/process-drag-live';
-  import { paneActions } from '$lib/stores/pane-actions-live';
+  import PaneSplitButtons from './PaneSplitButtons.svelte';
   import EndedProcessBar from './EndedProcessBar.svelte';
   import AgentHost from './AgentHost.svelte';
   import BrowserHost from './BrowserHost.svelte';
@@ -1859,6 +1859,23 @@ import type { Execution } from '$lib/types';
   // groupOutputs moved to ExecutionBlock.svelte
 </script>
 
+    <!-- A pane's header, herdr desktop's way: its name, and on hover or focus its layout buttons.
+         It is the pane's handle: dragged onto the dock it docks the pane
+         (process-drag.svelte.ts) — never the body, where a drag selects text. A shell pane's blocks
+         carry no placement controls of their own (a tile's, a chat's and a page's headers do), so
+         its splits are here; `lone` is the header of a shell shown alone, which has no zoom. -->
+    {#snippet paneHeader(processId: string, focused: boolean, lone: boolean)}
+      <div class="pane-title pane-reveal-host" class:focused class:lone data-testid={lone ? 'lone-pane-title' : 'pane-title'}
+        data-process-id={processId}
+        title={processById.get(processId)?.name ? `${processById.get(processId)?.name} · drag to the dock` : ''}
+        onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
+        ><span class="pane-name">{processById.get(processId)?.name ?? ''}</span>
+        {#if desktopId && splitsFromTitle(processId)}
+          <PaneSplitButtons {desktopId} {processId} testIdPrefix="pane-title"
+            zoom={lone ? undefined : { zoomed: paneLayout?.zoomed === processId, toggle: () => desktopStore.togglePaneZoom(desktopId!, processId) }} />
+        {/if}</div>
+    {/snippet}
+
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
@@ -1872,6 +1889,9 @@ import type { Execution } from '$lib/types';
   ondragleave={handleDragLeave}
   ondrop={handleDrop}
 >
+  {#if !splitActive && desktopId && foregroundId && splitsFromTitle(foregroundId) && !agentInFront && !browserInFront}
+    {@render paneHeader(foregroundId, true, true)}
+  {/if}
   {#if !splitActive}
     <SurfaceStrip processId={foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')} />
     <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={foregroundId}
@@ -1962,34 +1982,7 @@ import type { Execution } from '$lib/types';
             {#if paneState}<StateRing state={paneState} announce={false} />{/if}
             <!-- The title is the pane's handle: dragged onto the dock it docks the pane
                  (process-drag.svelte.ts). Never the body, where a drag selects text. -->
-            <div class="pane-title" class:focused={processId === foregroundId} data-testid="pane-title"
-              title={processById.get(processId)?.name ? `${processById.get(processId)?.name} · drag to the dock` : ''}
-              onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
-              ><span class="pane-name">{processById.get(processId)?.name ?? ''}</span>
-              {#if desktopId && splitsFromTitle(processId)}
-                <!-- A shell pane's header: its blocks carry no placement controls of their own
-                     (a tile's, a chat's and a page's headers do), so its splits are here. -->
-                <span class="pane-title-actions">
-                  <button type="button" class="pane-title-btn" data-testid="pane-title-split-right"
-                    title="Split right: a new terminal beside this one" aria-label="Split right"
-                    onpointerdown={(e) => e.stopPropagation()}
-                    onclick={() => paneActions.splitNew(desktopId!, processId, 'right')}>
-                    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
-                      <rect x="1.5" y="2.5" width="13" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.3" />
-                      <path d="M8 2.5v11" stroke="currentColor" stroke-width="1.3" />
-                    </svg>
-                  </button>
-                  <button type="button" class="pane-title-btn" data-testid="pane-title-split-down"
-                    title="Split down: a new terminal below this one" aria-label="Split down"
-                    onpointerdown={(e) => e.stopPropagation()}
-                    onclick={() => paneActions.splitNew(desktopId!, processId, 'down')}>
-                    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
-                      <rect x="1.5" y="2.5" width="13" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.3" />
-                      <path d="M1.5 8h13" stroke="currentColor" stroke-width="1.3" />
-                    </svg>
-                  </button>
-                </span>
-              {/if}</div>
+            {@render paneHeader(processId, processId === foregroundId, false)}
             {#if mode === 'live'}<SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} />{/if}
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
               foregroundProcessId={foregroundId} scroller={() => paneEls[processId]} {liveSessionOf} {overlay}
@@ -2129,10 +2122,8 @@ import type { Execution } from '$lib/types';
   .pane-title.focused { color: var(--fg-primary, inherit); }
   .pane-title { display: flex; align-items: center; gap: 4px; }
   .pane-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .pane-title-actions { display: inline-flex; gap: 1px; flex: 0 0 auto; opacity: 0.55; }
-  .pane-title:hover .pane-title-actions, .pane-title-actions:focus-within, .pane-title.focused .pane-title-actions { opacity: 1; }
-  .pane-title-btn { display: inline-flex; align-items: center; background: none; border: 1px solid transparent; border-radius: 3px; color: inherit; cursor: pointer; padding: 0 3px; line-height: 1; }
-  .pane-title-btn:hover, .pane-title-btn:focus-visible { border-color: var(--border-color); }
+  /* A shell shown alone keeps a header too (herdr's lone pane), a line above its transcript. */
+  .pane-title.lone { flex: 0 0 auto; line-height: 22px; padding: 0 8px; border-bottom: 1px solid var(--border-color); }
   .split-handle { position: absolute; z-index: 2; width: 6px; margin-left: -3px; cursor: col-resize; background: var(--border-color, #444); border-radius: 3px; opacity: 0; }
   .split-handle.horizontal { width: auto; height: 6px; margin-left: 0; margin-top: -3px; cursor: row-resize; }
   .split-handle:hover, .split-handle:focus-visible { opacity: 0.8; }

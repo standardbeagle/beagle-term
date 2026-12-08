@@ -11,11 +11,12 @@ vi.mock('svelte', async () => {
 });
 
 const actions = vi.hoisted(() => ({
-  state: vi.fn(() => ({ split: false, docked: false, targets: [{ id: 'd2', name: 'Two' }] })),
+  state: vi.fn(() => ({ split: false, docked: false, zoomed: false, targets: [{ id: 'd2', name: 'Two' }] })),
   toggleSplit: vi.fn(),
   toggleDock: vi.fn(),
   moveTo: vi.fn(() => true),
-  splitNew: vi.fn()
+  splitNew: vi.fn(),
+  toggleZoom: vi.fn()
 }));
 vi.mock('$lib/stores/pane-actions-live', () => ({ paneActions: actions }));
 vi.mock('$lib/stores/process-drag-live', () => ({ processDrag: { press: vi.fn() } }));
@@ -64,6 +65,25 @@ describe('PaneControls header', () => {
     expect(actions.splitNew).toHaveBeenLastCalledWith('d1', 'tile', 'right');
     q('[data-testid="pane-split-down"]')!.click();
     expect(actions.splitNew).toHaveBeenLastCalledWith('d1', 'tile', 'down');
+  });
+
+  it('herdr\'s order: Split right, Split down, then Zoom only while it is one of a layout\'s panes', () => {
+    render({ processId: 'page' });
+    expect(q('[data-testid="pane-zoom"]')).toBeNull();
+    unmount(mounted!);
+    host?.remove();
+    const usual = actions.state.getMockImplementation()!;
+    actions.state.mockImplementation(() => ({ split: true, docked: false, zoomed: false, targets: [] }));
+    try {
+      render({ processId: 'page' });
+      const order = Array.from(host!.querySelectorAll('[data-testid^="pane-split-"], [data-testid="pane-zoom"]'))
+        .map((b) => b.getAttribute('data-testid'));
+      expect(order).toEqual(['pane-split-right', 'pane-split-down', 'pane-zoom']);
+      q('[data-testid="pane-zoom"]')!.click();
+      expect(actions.toggleZoom).toHaveBeenCalledWith('d1', 'page');
+    } finally {
+      actions.state.mockImplementation(usual);
+    }
   });
 
   it('a split from a modal leaves the modal first', () => {
@@ -156,7 +176,7 @@ describe('PaneControls on a terminal', () => {
 
   it('a docked process has no split: it is not drawn in a pane', () => {
     const usual = actions.state.getMockImplementation()!;
-    actions.state.mockImplementation(() => ({ split: false, docked: true, targets: [] }));
+    actions.state.mockImplementation(() => ({ split: false, docked: true, zoomed: false, targets: [] }));
     try {
       render({ processId: 'tile', noSplit: true });
       expect(q('[data-testid="pane-split-right"]')).toBeNull();

@@ -17,6 +17,8 @@ export const paneActions = createPaneActions({
   move: (processId, toDesktopId) => desktopStore.moveProcess(processId, toDesktopId),
   merge: (desktopId, processId) =>
     desktopStore.canMergeTerminal(desktopId, processId) && desktopStore.mergeTerminal(desktopId, processId).ok,
+  zoomedPane: (desktopId) => desktopStore.visiblePaneLayout(desktopId)?.zoomed ?? null,
+  zoom: (desktopId, processId) => { desktopStore.togglePaneZoom(desktopId, processId); },
   openTerminalSplit: (desktopId, processId, split) => {
     const process = desktopStore.desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
     const sm = process?.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined;

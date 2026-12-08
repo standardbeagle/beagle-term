@@ -80,6 +80,21 @@ test('a split shows both terminals, and a click moves the input between them', a
   await expect(panes).toHaveCount(0, { timeout: 5_000 });
 });
 
+test('a shell shown alone has a header, and its Split right opens a terminal beside it', async ({ localPage: page }) => {
+  await runCommand(page, 'echo ALONE_MARK');
+  await expect(page.getByTestId('split-panes')).toHaveCount(0);
+  const header = page.locator('.desktop-content:not(.hidden) [data-testid="lone-pane-title"]');
+  await expect(header).toBeVisible({ timeout: 10_000 });
+  const shell = await header.getAttribute('data-process-id');
+  await header.hover();
+  await header.getByTestId('pane-title-split-right').click();
+  await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '2', { timeout: 30_000 });
+  await expect(page.getByTestId('pane-main')).toContainText('ALONE_MARK');
+  // The shell is on the left; the new terminal, focused, on the right.
+  expect(await page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-main') }).getAttribute('data-process-id')).toBe(shell);
+  await expect(page.getByTestId('pane-split')).toHaveClass(/focused/);
+});
+
 test('a pane header splits THAT pane: Split down opens a new terminal below it, focused', async ({ localPage: page }) => {
   await runCommand(page, 'echo LEFT_MARK');
   await addSecondProcess(page);

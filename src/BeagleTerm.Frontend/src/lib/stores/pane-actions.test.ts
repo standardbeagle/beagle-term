@@ -26,7 +26,7 @@ describe('pane actions', () => {
   it('says whether the process is split or docked, and lists the other desktops to move to', () => {
     const { actions } = setup({ visiblePanes: () => ['shell', 'page'], isDocked: (_d, p) => p === 'docked' });
     expect(actions.state('d1', 'page')).toEqual({
-      split: true, docked: false, targets: [{ id: 'd2', name: 'Two' }, { id: 'd3', name: 'Three' }]
+      split: true, docked: false, zoomed: false, targets: [{ id: 'd2', name: 'Two' }, { id: 'd3', name: 'Three' }]
     });
     expect(actions.state('d1', 'other').split).toBe(false);
     expect(actions.state('d1', 'docked').docked).toBe(true);
@@ -91,5 +91,16 @@ describe('split from a pane header', () => {
     // A page has no session: a local shell in the default directory.
     expect(newTerminalPlaceFor({}, undefined, cwdOf)).toEqual({});
     expect(newTerminalPlaceFor(undefined, undefined, cwdOf)).toEqual({});
+  });
+});
+
+describe('zoom from a pane header', () => {
+  it('says which pane the layout is zoomed to, and toggles it there', () => {
+    const zoom = vi.fn();
+    const { actions } = setup({ visiblePanes: () => ['a', 'b'], zoomedPane: () => 'b', zoom });
+    expect(actions.state('d1', 'b').zoomed).toBe(true);
+    expect(actions.state('d1', 'a').zoomed).toBe(false);
+    actions.toggleZoom('d1', 'a');
+    expect(zoom).toHaveBeenCalledWith('d1', 'a');
   });
 });
