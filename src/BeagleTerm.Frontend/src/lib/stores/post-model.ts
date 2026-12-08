@@ -20,6 +20,10 @@ export interface PostOption {
   id: string;
   label: string;
   detail: string | null;
+  /** A static HTML mockup drawn inside the option's card (sanitized and framed by OptionPreview), when the poster sent one. */
+  preview?: string;
+  /** The same, as markdown (code, a sample). */
+  previewMarkdown?: string;
 }
 
 /** A post's question: options to choose from (one, or several when `multiple`), and/or free text. */
@@ -130,7 +134,13 @@ function parseQuestion(v: unknown): PostQuestion | null {
   const options = Array.isArray(q.options)
     ? (q.options as unknown[]).flatMap((o): PostOption[] => {
         const x = objOf(o);
-        return x && typeof x.id === 'string' && typeof x.label === 'string' ? [{ id: x.id, label: x.label, detail: str(x.detail) }] : [];
+        if (!x || typeof x.id !== 'string' || typeof x.label !== 'string') return [];
+        const preview = str(x.preview);
+        const previewMarkdown = str(x.previewMarkdown);
+        return [{
+          id: x.id, label: x.label, detail: str(x.detail),
+          ...(preview ? { preview } : {}), ...(previewMarkdown ? { previewMarkdown } : {})
+        }];
       })
     : [];
   return { options, recommended: strings(q.recommended), multiple: q.multiple === true, freeText: q.freeText === true };

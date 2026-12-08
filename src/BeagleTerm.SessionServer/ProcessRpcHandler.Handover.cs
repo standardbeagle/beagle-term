@@ -59,6 +59,7 @@ internal sealed partial class ProcessRpcHandler
             UnderJobParent = managed.UnderJobParent,
             ExitCode = managed.CollectedExitCode,
             Host = host,
+            Program = managed.DescribeProgramState(),
         };
     }
 

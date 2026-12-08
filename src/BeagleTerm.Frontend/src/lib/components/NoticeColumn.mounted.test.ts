@@ -377,8 +377,10 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     await settle();
 
     const col = column()!;
-    const options = [...col.querySelectorAll<HTMLButtonElement>('[data-testid="post-option"]')];
-    expect(options.map((o) => o.getAttribute('aria-checked'))).toEqual(['true', 'false']);
+    // Drawn by the interview's option cards (ChoiceKind), the recommendation picked.
+    const options = [...col.querySelectorAll<HTMLButtonElement>('[data-testid="post-question"] button[data-option]')];
+    expect(options.map((o) => o.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
+    expect(options[0].textContent).toContain('recommended');
     options[1].click();
     await settle();
     col.querySelector<HTMLTextAreaElement>('[data-testid="post-reply"]')!.value = 'small data set';
@@ -393,6 +395,28 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q1', choices: ['sqlite'], text: 'small data set' });
     expect(col.querySelector('[data-testid="post-answered"]')?.textContent).toContain('SQLite');
     expect(col.querySelector('[data-testid="post-send"]')).toBeNull();
+    // The answered post still shows the cards, locked, with what was chosen.
+    const after = [...col.querySelectorAll<HTMLButtonElement>('[data-testid="post-question"] button[data-option]')];
+    expect(after.map((o) => [o.getAttribute('aria-pressed'), o.disabled])).toEqual([['false', true], ['true', true]]);
+  });
+
+  it('draws an option\'s preview inside its card, as an interview does', async () => {
+    const question = {
+      options: [
+        { id: 'a', label: 'Top bar', previewMarkdown: '`[? 3 questions]`' },
+        { id: 'b', label: 'Inbox only' }
+      ],
+      recommended: ['a'], multiple: false, freeText: false
+    };
+    await listed([wire('q2', { kind: 'action', title: 'Where do questions go?', body: null, question, answerable: true })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'q2')!);
+    await settle();
+
+    const cards = [...column()!.querySelectorAll<HTMLElement>('[data-testid="post-question"] .opt')];
+    expect(cards).toHaveLength(2);
+    expect(cards[0].querySelector('button[data-option="a"] ~ *')).not.toBeNull();
+    expect(cards[1].children).toHaveLength(1);
   });
 });
 

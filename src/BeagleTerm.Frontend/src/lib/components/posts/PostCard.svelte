@@ -30,7 +30,9 @@
   import { ago } from '$lib/utils/review-list';
   import { frameDocument } from '$lib/components/surfaces/SurfaceFrame.svelte';
   import { noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction, type NoticeViewerHost } from '$lib/utils/notice-acts';
-  import { answerSummary, closedWord, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
+  import { answerSummary, choicesOfDraft, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions } from '$lib/utils/post-answer';
+  import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
+  import type { Draft } from '$lib/components/surfaces/interview/interview-model';
   import RoundCard from './RoundCard.svelte';
   import type { EditRoundHost } from '$lib/stores/edit-rounds.svelte';
 
@@ -68,7 +70,10 @@
   const pageHtml = $derived(page && page.key === pageKey ? page.html : null);
 
   // The answer being written: a fresh post (or a re-post under its key) starts from its recommendation.
-  let choices = $state<string[]>([]);
+  // The choice is drawn by the interview's option cards, so it is held as their draft.
+  let draft = $state<Draft>({});
+  const multiple = $derived(post.question?.multiple === true);
+  const choices = $derived(choicesOfDraft(draft, multiple));
   let text = $state('');
   let sending = $state(false);
   let draftFor = '';
@@ -76,7 +81,7 @@
     const key = `${post.hostKey}\u0000${post.id}\u0000${post.createdAt}`;
     if (key === draftFor) return;
     draftFor = key;
-    choices = initialChoices(post.question);
+    draft = draftOfChoices(initialChoices(post.question), post.question?.multiple === true);
     text = '';
   });
 
@@ -90,11 +95,9 @@
       : text.trim().length > 0)
   );
 
-  function toggle(id: string) {
-    if (!post.question) return;
-    if (post.question.multiple) choices = choices.includes(id) ? choices.filter((c) => c !== id) : [...choices, id];
-    else choices = choices[0] === id ? [] : [id];
-  }
+  const question = $derived(interviewQuestionOf(post, noticeHeadline(post)));
+  /** How it was answered, for the cards of a post that no longer takes an answer. */
+  const answeredDraft = $derived(post.answer ? draftOfChoices(post.answer.choices, multiple) : null);
 
   async function send(input: Parameters<typeof posts.answer>[1]) {
     sending = true;
@@ -157,22 +160,13 @@
     {#if post.question}
       <fieldset class="question" data-testid="post-question" disabled={!takesAnswer || sending}>
         <legend class="sr-only">{post.question.multiple ? 'Choose any' : 'Choose one'}</legend>
-        {#each post.question.options as o (o.id)}
-          {@const picked = choices.includes(o.id) || post.answer?.choices.includes(o.id)}
-          <button
-            type="button"
-            class="option"
-            class:picked
-            role={post.question.multiple ? 'checkbox' : 'radio'}
-            aria-checked={picked ? 'true' : 'false'}
-            data-testid="post-option"
-            data-option={o.id}
-            onclick={() => toggle(o.id)}
-          >
-            <span class="label">{o.label}{#if post.question.recommended.includes(o.id)}<span class="rec" title="The agent's recommendation"> · recommended</span>{/if}</span>
-            {#if o.detail}<span class="detail">{o.detail}</span>{/if}
-          </button>
-        {/each}
+        {#if question}
+          {#if answeredDraft && !takesAnswer}
+            <ChoiceKind {question} draft={answeredDraft} locked />
+          {:else}
+            <ChoiceKind {question} bind:draft locked={!takesAnswer || sending} />
+          {/if}
+        {/if}
       </fieldset>
     {/if}
 
@@ -331,42 +325,11 @@
     font-size: var(--fs-meta);
   }
   .question {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+    display: block;
     margin: 0;
     padding: 0;
     border: none;
-    max-width: 72ch;
-  }
-  .option {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-    padding: 6px 10px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    background: var(--bg-primary);
-    color: var(--text-primary);
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-  .option.picked {
-    border-color: var(--accent-blue);
-    background: var(--bg-hover);
-  }
-  .option:disabled {
-    cursor: default;
-  }
-  .rec {
-    color: var(--accent-blue);
-    font-size: var(--fs-meta);
-  }
-  .detail {
-    color: var(--text-muted);
-    font-size: var(--fs-meta);
+    min-width: 0;
   }
   .reply textarea {
     width: 100%;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { askingPostsOf, markerText, postOfSurface, routeSurface, surfaceAsks } from './post-placement';
+import { askingPostsOf, markerText, postFinished, postOfSurface, questionKeys, questionTakingOver, routeSurface, surfaceAsks } from './post-placement';
 import { parsePost, type Post } from '$lib/stores/posts.svelte';
 
 const post = (id: string, owner: string, extra: Record<string, unknown> = {}): Post =>
@@ -45,5 +45,41 @@ describe('post placement', () => {
     expect(postOfSurface([answered, open, other], 'local', 'p-a', 'iv')?.id).toBe('r2');
     expect(postOfSurface([answered, other], 'local', 'p-a', 'iv')?.id).toBe('r1');
     expect(postOfSurface([answered], 'u@h:22', 'p-a', 'iv')).toBeUndefined();
+  });
+});
+
+describe('a new question takes over a column left on a finished one', () => {
+  const at = (id: string, minute: number, extra: Record<string, unknown> = {}) =>
+    post(id, 'agent', { createdAt: `2026-12-01T09:${String(minute).padStart(2, '0')}:00Z`, ...extra });
+  const finished = at('done', 0, { answerable: false });
+  const interviewDone = at('iv', 0, { surface: { id: 's', kind: 'frame', placement: 'panel', data: { app: 'beagle-interview/1', status: 'done' }, hasPage: false, actions: [] } });
+
+  it('knows a finished post: not answerable, or an interview its agent finished', () => {
+    expect(postFinished(finished)).toBe(true);
+    expect(postFinished(interviewDone)).toBe(true);
+    expect(postFinished(at('q', 1))).toBe(false);
+  });
+
+  it('switches to a question that arrived after the column last changed', () => {
+    const waiting = at('old', 1);
+    const known = questionKeys([waiting]);
+    const arrived = at('new', 2);
+    expect(questionTakingOver(interviewDone, [waiting, arrived], known)?.id).toBe('new');
+  });
+
+  it('never yanks a column the user pointed at an old finished post to a question already waiting', () => {
+    const waiting = at('old', 1);
+    expect(questionTakingOver(finished, [waiting], questionKeys([waiting]))).toBeUndefined();
+  });
+
+  it('never switches a column showing a live question', () => {
+    const live = at('live', 1);
+    expect(questionTakingOver(live, [live, at('new', 2)], questionKeys([live]))).toBeUndefined();
+  });
+
+  it('prefers a question from the shown post\'s own project', () => {
+    const other = at('other', 1, { projectKey: 'folder:/w/other' });
+    const mine = at('mine', 3);
+    expect(questionTakingOver(finished, [other, mine], new Set())?.id).toBe('mine');
   });
 });
