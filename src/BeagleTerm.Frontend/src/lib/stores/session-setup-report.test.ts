@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const { showToast } = vi.hoisted(() => ({ showToast: vi.fn() }));
 
-vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { showToast } }));
+vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { record: () => ({}), showToast } }));
 vi.mock('$lib/stores/messages', () => ({
   send: vi.fn(),
   on: vi.fn(() => () => {}),

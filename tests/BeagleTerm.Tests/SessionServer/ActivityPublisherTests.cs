@@ -537,6 +537,30 @@ public class ActivityPublisherTests
     }
 
     [Fact]
+    public async Task AnUnreadableProcessTable_KeepsTheAgentLastFound_AQuitAgentIsStillDropped()
+    {
+        // An empty snapshot is what AgentProcessDetector.Snapshot answers when it cannot read the table. It used to
+        // clear the agent, and every window showed the bare program instead of the agent's project until the next
+        // lookup found it again.
+        var (_, pty, _, proc, _, _) = Rig("pwsh");
+        IReadOnlyList<AgentProcessDetector.ProcInfo> table = [new(1, 0, "pwsh.exe", []), new(2, 1, "claude.exe", [])];
+        proc.ProcessTable = () => table;
+        pty.Feed("x\r\n");
+        var at = await WaitForOutputAsync(proc);
+        proc.CurrentActivity(at + TimeSpan.FromSeconds(3));
+        Assert.Equal("claude", proc.DetectedAgent);
+
+        table = [];
+        proc.CurrentActivity(at + TimeSpan.FromSeconds(6));
+        Assert.Equal("claude", proc.DetectedAgent);
+
+        // A table that can be read and no longer has it: the user quit the agent.
+        table = [new(1, 0, "pwsh.exe", [])];
+        proc.CurrentActivity(at + TimeSpan.FromSeconds(9));
+        Assert.Null(proc.DetectedAgent);
+    }
+
+    [Fact]
     public async Task APlainProgram_NamesNoAgent()
     {
         var (_, pty, _, proc, _, _) = Rig("pwsh");

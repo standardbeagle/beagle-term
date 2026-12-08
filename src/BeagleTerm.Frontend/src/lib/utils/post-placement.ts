@@ -68,3 +68,32 @@ export function askingPostsOf(list: readonly Post[], owners: readonly (string | 
 export function markerText(count: number): string {
   return count === 1 ? 'Asks you something' : `Asks you ${count} things`;
 }
+
+/** Whether a post no longer asks anything: answered, closed, or an interview its agent finished. */
+export function postFinished(p: Post): boolean {
+  if (!p.answerable) return true;
+  const data = p.surface?.data;
+  return !!data && data.app === INTERVIEW_APP && data.status === 'done';
+}
+
+const postKey = (p: Pick<Post, 'hostKey' | 'id'>): string => `${p.hostKey}\u0000${p.id}`;
+
+/**
+ * The question that takes over a column showing a finished post: one that ARRIVED while it was shown
+ * (not in `known`, the questions there were when the column last changed), oldest first, its own project
+ * before another's. A finished interview left on screen while a new one waited only in the Inbox is what
+ * this fixes; a column the user pointed at an old finished post is not yanked to a question that was
+ * already waiting, and a column showing a live question is never switched.
+ */
+export function questionTakingOver(shown: Post | undefined, questions: readonly Post[], known: ReadonlySet<string>): Post | undefined {
+  if (!shown || !postFinished(shown)) return undefined;
+  const fresh = questions
+    .filter((q) => q.answerable && !postFinished(q) && !known.has(postKey(q)) && postKey(q) !== postKey(shown))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return fresh.find((q) => q.windowKey === shown.windowKey) ?? fresh[0];
+}
+
+/** The keys of `questions`, for `questionTakingOver`'s `known`. */
+export function questionKeys(questions: readonly Post[]): Set<string> {
+  return new Set(questions.map(postKey));
+}

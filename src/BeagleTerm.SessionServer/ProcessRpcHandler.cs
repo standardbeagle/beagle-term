@@ -768,6 +768,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var m = managed.Model;
         var outcome = OutcomeOf?.Invoke(m.Id);
         var project = projects is null ? null : ProjectOfRow(managed, projects);
+        var surface = managed.CurrentSurface();
         return new
         {
             processId = m.Id,
@@ -794,7 +795,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // would describe it: the agent CLI it runs, its title, and its unread ended turn. Without them a client
             // knew only working and waiting terminals until each next changed (an idle agent looked like a shell).
             agent = managed.DetectedAgent,
-            title = managed.CurrentSurface().Title,
+            title = surface.Title,
+            // The rest of what the push carries about the program's own words (status line, progress, OSC 1337
+            // user variables): a page that reloaded, or missed the one push, fills its row from this listing and
+            // would otherwise show them only after the terminal next changed state.
+            status = surface.Status,
+            progress = surface.Progress,
+            progressState = surface.ProgressState,
+            userVars = surface.UserVars,
             outcome = outcome is null ? null : new
             {
                 at = new DateTimeOffset(DateTime.SpecifyKind(outcome.At, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),

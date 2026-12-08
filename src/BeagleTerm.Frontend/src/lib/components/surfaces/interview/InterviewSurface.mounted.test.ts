@@ -40,10 +40,10 @@ function surfaceWith(data: Record<string, unknown>): Surface {
   };
 }
 
-async function render(data: Record<string, unknown>) {
+async function render(data: Record<string, unknown>, bare = false) {
   host = document.createElement('div');
   document.body.appendChild(host);
-  mounted = mount(InterviewSurface, { target: host, props: { surface: surfaceWith(data) } });
+  mounted = mount(InterviewSurface, { target: host, props: { surface: surfaceWith(data), bare } });
   await tick();
   flushSync();
 }
@@ -98,6 +98,17 @@ const round1 = {
 };
 
 describe('InterviewSurface', () => {
+  it('says its title once: not again inside a container whose header already says it', async () => {
+    await render({ ...round1, title: 'Billing service: open decisions' });
+    expect($('[data-testid="interview"] header h3')?.textContent).toBe('Billing service: open decisions');
+    unmount(mounted!);
+    host!.remove();
+
+    await render({ ...round1, title: 'Billing service: open decisions' }, true);
+    expect($('[data-testid="interview"] header h3')).toBeNull();
+    expect($('[data-testid="interview"] header .round')?.textContent).toBe('Round 1');
+  });
+
   it('draws the questions in the window, not the page', async () => {
     await render(round1);
     expect($('iframe')).toBeNull();
