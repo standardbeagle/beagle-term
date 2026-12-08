@@ -6,7 +6,7 @@ vi.mock('./messages', () => ({
   send: (...a: unknown[]) => h.send(...a),
   onConnectionChange: () => () => {}
 }));
-vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast: (...a: unknown[]) => h.toast(...a) } }));
+vi.mock('./notifications.svelte', () => ({ notificationStore: { record: () => ({}), showToast: (...a: unknown[]) => h.toast(...a) } }));
 
 import { updateStore } from './update.svelte';
 
