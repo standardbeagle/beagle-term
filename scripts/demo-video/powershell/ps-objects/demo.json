@@ -57,7 +57,7 @@
     "segments": [
       {
         "id": "n1",
-        "text": "Get-ChildItem returns file objects, so the listing sorts by real sizes, not by text."
+        "text": "In BeagleTerm, Get-ChildItem returns file objects, so the listing sorts by real sizes, not by text."
       },
       {
         "id": "n2",

@@ -57,7 +57,7 @@
     "segments": [
       {
         "id": "n1",
-        "text": "As you type a command, its parameters show up as hints. Click one to add it."
+        "text": "As you type a command, BeagleTerm shows its parameters as hints. Click one to add it."
       },
       {
         "id": "n2",

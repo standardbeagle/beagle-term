@@ -1,41 +1,131 @@
 {
   "name": "windows-extras",
-  "viewport": {"width": 1440, "height": 900},
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
   "fps": 25,
   "captionBand": 100,
-  "brand": {"image": "../../assets/sb-logo-light.png", "position": "band"},
-  "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
+  "brand": {
+    "image": "../../assets/sb-logo-light.png",
+    "position": "band"
+  },
+  "cardBrand": {
+    "name": "BeagleTerm",
+    "sub": "standard beagle"
+  },
   "remotePayloads": true,
-  "setup": {"upstream": "./upstream.mjs", "waitFor": "http://127.0.0.1:5373/"},
+  "setup": {
+    "upstream": "./upstream.mjs",
+    "waitFor": "http://127.0.0.1:5373/"
+  },
   "poster": 8,
   "segments": [
-    {"id": "card-intro", "type": "card", "dur": 3.4, "kicker": "BeagleTerm",
-     "title": "Files, hosts and images",
-     "sub": "Drop files onto a listing or a terminal, work on SSH hosts beside local ones, and keep inline images across a reload."},
-    {"id": "drop", "type": "browser", "raw": true, "url": "http://127.0.0.1:5373/",
-     "script": "./segments/drop.mjs", "keep": [["mark:ready-0.3", "end"]]},
-    {"id": "card-remote", "type": "card", "dur": 2.2, "kicker": "Local + SSH",
-     "title": "Another machine, the same objects", "sub": ""},
-    {"id": "remote", "type": "browser", "raw": true, "url": "http://127.0.0.1:5373/",
-     "script": "./segments/remote.mjs",
-     "keep": [["mark:ready-0.3", "mark:connecting+1.2"], ["mark:connected-0.6", "end"]]},
-    {"id": "card-images", "type": "card", "dur": 2.2, "kicker": "Inline images",
-     "title": "Sixel and iTerm2, kept by the server", "sub": ""},
-    {"id": "images", "type": "browser", "raw": true, "url": "http://127.0.0.1:5373/",
-     "script": "./segments/images.mjs", "keep": [["mark:ready-0.3", "end"]]},
-    {"id": "card-outro", "type": "card", "dur": 3.2, "kicker": "BeagleTerm",
-     "title": "Every host, one window",
-     "sub": "Local, WSL and SSH · standardbeagle.com"}
+    {
+      "id": "card-intro",
+      "type": "card",
+      "dur": 3.4,
+      "kicker": "BeagleTerm",
+      "title": "Files, hosts and images",
+      "sub": "Drop files onto a listing or a terminal, work on SSH hosts beside local ones, and keep inline images across a reload."
+    },
+    {
+      "id": "drop",
+      "type": "browser",
+      "raw": true,
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/drop.mjs",
+      "keep": [
+        [
+          "mark:ready-0.3",
+          "end"
+        ]
+      ]
+    },
+    {
+      "id": "card-remote",
+      "type": "card",
+      "dur": 2.2,
+      "kicker": "Local + SSH",
+      "title": "Another machine, the same objects",
+      "sub": ""
+    },
+    {
+      "id": "remote",
+      "type": "browser",
+      "raw": true,
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/remote.mjs",
+      "keep": [
+        [
+          "mark:ready-0.3",
+          "mark:connecting+1.2"
+        ],
+        [
+          "mark:connected-0.6",
+          "end"
+        ]
+      ]
+    },
+    {
+      "id": "card-images",
+      "type": "card",
+      "dur": 2.2,
+      "kicker": "Inline images",
+      "title": "Sixel and iTerm2, kept by the server",
+      "sub": ""
+    },
+    {
+      "id": "images",
+      "type": "browser",
+      "raw": true,
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/images.mjs",
+      "keep": [
+        [
+          "mark:ready-0.3",
+          "end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "type": "card",
+      "dur": 3.2,
+      "kicker": "BeagleTerm",
+      "title": "Every host, one window",
+      "sub": "Local, WSL and SSH · standardbeagle.com"
+    }
   ],
   "narration": {
-    "voice": "en-US-AndrewNeural", "rate": "+4%", "optional": true,
+    "voice": "en-US-AndrewNeural",
+    "rate": "+4%",
+    "optional": true,
     "segments": [
-      {"id": "n1", "text": "Drop a folder on a directory listing, and it lands in that directory, nested folders and all."},
-      {"id": "n2", "text": "Drop a file on the terminal, and it goes to where the session is."},
-      {"id": "n3", "text": "Open an SSH host from the new-desktop menu. It sits beside your local one, and gives back the same objects."},
-      {"id": "n4", "text": "Drop on a remote listing, and the folder streams over the session's own SSH connection."},
-      {"id": "n5", "text": "Sixel and iTerm2 images draw right in the terminal."},
-      {"id": "n6", "text": "Reload, and they're still there. The server keeps the screen."}
+      {
+        "id": "n1",
+        "text": "Drop a folder on a BeagleTerm directory listing, and it lands in that directory, nested folders and all."
+      },
+      {
+        "id": "n2",
+        "text": "Drop a file on the terminal, and it goes to where the session is."
+      },
+      {
+        "id": "n3",
+        "text": "Open an SSH host from the new-desktop menu. It sits beside your local one, and gives back the same objects."
+      },
+      {
+        "id": "n4",
+        "text": "Drop on a remote listing, and the folder streams over the session's own SSH connection."
+      },
+      {
+        "id": "n5",
+        "text": "Sixel and iTerm2 images draw right in the terminal."
+      },
+      {
+        "id": "n6",
+        "text": "Reload, and they're still there. The server keeps the screen."
+      }
     ]
   }
 }
