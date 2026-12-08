@@ -369,27 +369,16 @@ describe('Dismiss clears the Inbox row and the dock card', () => {
 });
 
 /**
- * The daemon refuses a NOTIFICATION with no id to answer — a keystroke, a permission answer —
- * and used to drop it silently. It now sends `server.busy` (relayed as `sm:server-busy`), and
- * the refusal is a toast that names the dropped method rather than a lost keystroke.
+ * A notification the daemon had no room for (`server.busy`) is the daemon's own host notice now (HostNotices.Busy,
+ * a post in the host's queue): the window keeps no handler of its own, so it neither toasts nor records it.
  */
 describe('a refused daemon notification', () => {
-  it('surfaces as a warning naming the dropped method', () => {
+  it('is not the window\'s to say: no toast, no history entry', () => {
+    vi.mocked(notificationStore.showToast).mockClear();
+    vi.mocked(notificationStore.record).mockClear();
     emit('sm:server-busy', { method: 'acp.permission_response' });
-
-    expect(notificationStore.showToast).toHaveBeenCalledWith(
-      'Server busy',
-      expect.stringContaining('acp.permission_response'),
-      'warning',
-      { scope: 'host', dedupeKey: 'server-busy:acp.permission_response' }
-    );
-  });
-
-  it('still toasts when the daemon did not name the method', () => {
-    emit('sm:server-busy', {});
-    expect(notificationStore.showToast).toHaveBeenCalledWith(
-      'Server busy', expect.any(String), 'warning', expect.objectContaining({ dedupeKey: 'server-busy:notification' })
-    );
+    expect(notificationStore.showToast).not.toHaveBeenCalled();
+    expect(notificationStore.record).not.toHaveBeenCalled();
   });
 });
 
@@ -592,37 +581,20 @@ describe('a host whose daemon restarted', () => {
 });
 
 describe('a host whose daemon was upgraded live', () => {
-  it('says so once, quietly — never the "Session daemon restarted" warning', () => {
+  // The successor daemon posts the note to its host's queue (HostNotices.Upgraded): the window says nothing itself.
+  it('says nothing itself — the daemon posts it — and never the "Session daemon restarted" warning', () => {
     const toast = vi.mocked(notificationStore.showToast);
     toast.mockClear();
-
+    vi.mocked(notificationStore.record).mockClear();
     emit('connection:daemonUpgraded', { connectionKey: 'me@upgradehost:22', daemonInstanceId: 'u-2' });
-    emit('connection:daemonUpgraded', { connectionKey: 'me@upgradehost:22', daemonInstanceId: 'u-2' });
-
-    expect(toast).toHaveBeenCalledTimes(1);
-    const [title, message, type, options] = toast.mock.calls[0] as unknown[];
-    expect(title).toBe('Session server upgraded');
-    expect(String(message)).toContain('upgradehost');
-    expect(type).toBe('info');
-    // Nothing for the user to decide: it asks for no attention.
-    expect((options as { demand?: string } | undefined)?.demand).toBeUndefined();
-    expect(toast.mock.calls.some((c) => c[0] === 'Session daemon restarted')).toBe(false);
-    // One history entry per host, counted when the host is upgraded again.
-    expect((options as { dedupeKey?: string }).dedupeKey).toBe('daemon-upgraded:me@upgradehost:22');
+    expect(toast).not.toHaveBeenCalled();
+    expect(notificationStore.record).not.toHaveBeenCalled();
   });
 
   it('marks no pane: an upgrade reports no casualty of its own', () => {
     const before = interruptions.interruptions.length;
     emit('connection:daemonUpgraded', { connectionKey: 'me@upgradehost:22', daemonInstanceId: 'u-3' });
     expect(interruptions.interruptions.length).toBe(before);
-  });
-
-  it('a second upgrade of the same host is said again', () => {
-    const toast = vi.mocked(notificationStore.showToast);
-    toast.mockClear();
-    emit('connection:daemonUpgraded', { connectionKey: 'me@upgradehost2:22', daemonInstanceId: 'u-a' });
-    emit('connection:daemonUpgraded', { connectionKey: 'me@upgradehost2:22', daemonInstanceId: 'u-b' });
-    expect(toast).toHaveBeenCalledTimes(2);
   });
 });
 

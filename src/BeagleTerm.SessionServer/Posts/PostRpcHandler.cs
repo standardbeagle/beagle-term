@@ -245,7 +245,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         return new(key, name, null, null);
     }
 
-    private static string HostName()
+    internal static string HostName()
     {
         try { return string.IsNullOrWhiteSpace(Environment.MachineName) ? "this host" : Environment.MachineName; }
         catch (InvalidOperationException) { return "this host"; }

@@ -634,6 +634,8 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
         }
         package.MarkAdopted();
+        // The user is told by the daemon that now runs their terminals, from every window and whenever they look.
+        _hostNotices.Upgraded(manifest.Processes.Count + manifest.Sessions.Count);
         var managers = ManagersToRebuild(manifest.Managers, byManager.ToDictionary(
             e => e.Key, e => (IReadOnlyList<string?>)e.Value.Select(p => p.LaunchCwd).ToList(), StringComparer.Ordinal));
         foreach (var m in managers)
