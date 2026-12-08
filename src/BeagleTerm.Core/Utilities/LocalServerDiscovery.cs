@@ -435,12 +435,12 @@ public static class LocalServerDiscovery
     }
 
     /// <summary>The daemon's answer to <c>server.shutdown</c>: whether it will end itself, and whether it first waits on its terminals.</summary>
-    private readonly record struct ShutdownAck(bool Stopping, bool Pending, TimeSpan Remaining, int Working)
+    internal readonly record struct ShutdownAck(bool Stopping, bool Pending, TimeSpan Remaining, int Working)
     {
         public static readonly ShutdownAck None = new(false, false, TimeSpan.Zero, 0);
     }
 
-    private static async Task<ShutdownAck> RequestShutdownAsync(string socketPath, string reason, bool immediately, TimeSpan? grace)
+    internal static async Task<ShutdownAck> RequestShutdownAsync(string socketPath, string reason, bool immediately, TimeSpan? grace)
     {
         using var cts = new CancellationTokenSource(ShutdownRpcTimeout);
         using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -464,10 +464,13 @@ public static class LocalServerDiscovery
         });
         await writer.WriteLineAsync(request.AsMemory(), cts.Token);
 
-        var line = await reader.ReadLineAsync(cts.Token);
-        if (string.IsNullOrWhiteSpace(line)) return ShutdownAck.None;
-
-        using var doc = JsonDocument.Parse(line);
+        // The reply is the line that carries our id. A daemon with terminals starts a shutdown plan before it answers,
+        // and the plan's server.shutdownPending / server.shutdownProceeding notices go to every client, this one
+        // included, and can be written first. Reading the first line as the reply took a notice for "no answer", and
+        // the stop fell straight through to the kill: the daemon died mid-shutdown (state unsaved), and on Windows its
+        // terminals were left running in the PTY host until another daemon swept them.
+        using var doc = await ReadReplyAsync(reader, cts.Token);
+        if (doc is null) return ShutdownAck.None;
         if (!doc.RootElement.TryGetProperty("result", out var result)
             || !result.TryGetProperty("stopping", out var stopping)
             || stopping.ValueKind != JsonValueKind.True)
@@ -476,6 +479,21 @@ public static class LocalServerDiscovery
         var remainingMs = pending && result.TryGetProperty("remainingMs", out var r) && r.TryGetInt64(out var ms) ? ms : 0;
         var working = result.TryGetProperty("working", out var w) && w.TryGetInt32(out var n) ? n : 0;
         return new ShutdownAck(true, pending, TimeSpan.FromMilliseconds(Math.Max(0, remainingMs)), working);
+    }
+
+    /// <summary>The response to request id 1, skipping the notifications written before it; null if the stream ends first.</summary>
+    private static async Task<JsonDocument?> ReadReplyAsync(StreamReader reader, CancellationToken ct)
+    {
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            var doc = JsonDocument.Parse(line);
+            if (doc.RootElement.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number
+                && id.TryGetInt32(out var n) && n == 1)
+                return doc;
+            doc.Dispose();
+        }
+        return null;
     }
 
     /// <summary>
