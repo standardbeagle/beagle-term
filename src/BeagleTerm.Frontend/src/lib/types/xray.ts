@@ -10,7 +10,11 @@ export interface XrayTypeCount {
 }
 
 /** What the NEXT stage did with a stage's objects. */
-export type XrayNextStage = 'passed' | 'filtered' | 'transformed' | 'unknown' | 'final';
+/**
+ * `stopped`: the pipeline was stopped early (`Select-Object -First`) before the next stage had handed on everything
+ * — what is missing was cut off, not dropped (`dropped` is 0, or null when nothing can be told apart).
+ */
+export type XrayNextStage = 'passed' | 'filtered' | 'stopped' | 'transformed' | 'unknown' | 'final';
 
 export interface XrayStage {
   index: number;
@@ -31,6 +35,11 @@ export interface XrayStage {
   dropped: number | null;
   /** The sample row ids the next stage dropped. */
   droppedSampleIds: string[];
+  /**
+   * The index of the stage that stopped the pipeline early, on each stage that was still emitting when it did (its
+   * count is what it emitted before the stop). Null/absent when it ran to its end.
+   */
+  stoppedBy?: number | null;
 }
 
 export interface XrayLimits {

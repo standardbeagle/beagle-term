@@ -108,6 +108,64 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
     }
 
     [Fact]
+    public async Task Select_First_stopping_the_pipeline_is_reported_as_a_stop_not_a_drop_by_the_stage_before()
+    {
+        var (objects, _, errors, report) = await Run($"Get-ChildItem -LiteralPath {Quoted} | Sort-Object Length | Select-Object -First 2");
+
+        Assert.Empty(errors);
+        Assert.Equal(2, objects.Count);
+        Assert.NotNull(report);
+        var (source, sort, select) = (report!.Stages[0], report.Stages[1], report.Stages[2]);
+        // Sort read everything; the stop cut off the one it had not emitted yet. Never "Sort dropped one".
+        Assert.Equal("stopped", source.NextStage);
+        Assert.Null(source.Dropped);
+        Assert.Empty(source.DroppedSampleIds);
+        Assert.Null(source.StoppedBy);
+        Assert.Equal("stopped", sort.NextStage);
+        Assert.Equal(0, sort.Dropped);
+        Assert.Empty(sort.DroppedSampleIds);
+        Assert.Equal(2, sort.StoppedBy);
+        Assert.Equal(2, select.Count);
+    }
+
+    [Fact]
+    public async Task A_stop_names_the_stopper_on_every_stage_it_cut_short()
+    {
+        var (_, _, errors, report) = await Run("1..10000000 | ForEach-Object { [pscustomobject]@{ N = $_ } } | Select-Object -First 2 | Out-String");
+
+        Assert.Empty(errors);
+        Assert.NotNull(report);
+        Assert.Equal(2, report!.Stages[0].StoppedBy);
+        Assert.Equal(2, report.Stages[1].StoppedBy);
+        Assert.Equal("stopped", report.Stages[1].NextStage);
+        Assert.Null(report.Stages[2].StoppedBy); // the stopper itself runs to its end
+    }
+
+    [Fact]
+    public async Task A_filter_before_a_stop_still_reports_what_it_really_dropped()
+    {
+        var (_, _, errors, report) = await Run("1..100 | Where-Object { $_ % 2 } | Select-Object -First 2");
+
+        Assert.Empty(errors);
+        Assert.Equal(2, report!.Stages[2].Count); // numbers render as text, so count the stage, not the rows
+        var (source, where) = (report!.Stages[0], report.Stages[1]);
+        Assert.Equal("filtered", source.NextStage);
+        Assert.Equal(1, source.Dropped); // the 2, dropped by Where before Select stopped on the 3
+        Assert.Equal(2, source.StoppedBy);
+        Assert.Equal("stopped", where.NextStage);
+        Assert.Equal(0, where.Dropped);
+    }
+
+    [Fact]
+    public async Task A_pipeline_that_ran_to_its_end_names_no_stopper()
+    {
+        var (_, _, errors, report) = await Run($"Get-ChildItem -LiteralPath {Quoted} | Where-Object Length -gt 5 | Sort-Object Name");
+
+        Assert.Empty(errors);
+        Assert.All(report!.Stages, s => Assert.Null(s.StoppedBy));
+    }
+
+    [Fact]
     public async Task A_single_command_has_no_xray_and_the_recorder_is_cleared()
     {
         var (_, _, _, report) = await Run("Get-Date");
