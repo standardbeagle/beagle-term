@@ -34,14 +34,26 @@ if [ "${1:-}" = --rehearse ]; then
   echo "[fleet] screenshots -> $dest"; exit 0
 fi
 
-demo="${1:?usage: fleet.sh <demo-dir> [engine flags] | --rehearse <segment.mjs...>}"; shift
 pull_to="${BEAGLE_DEMO_PULL_TO:-$here/out/deliver}"
-run "BEAGLE_DEMO_DELIVER=\$HOME/bt-demos-out KEEP_TAKES=${KEEP_TAKES:-} POSTER_AT=${POSTER_AT:-} scripts/demo-video/record.sh $demo$(printf ' %q' "$@")"
-line=$(grep -a '^DELIVERED ' "$log" | tail -1)
-[ -n "$line" ] || { echo "[fleet] no DELIVERED line; nothing to copy" >&2; exit 1; }
-host=$(sed -E 's/.*host=([^ ]+).*/\1/' <<<"$line")
-dir=$(sed -E 's/.*dir=([^ ]+).*/\1/' <<<"$line")
+rec="BEAGLE_DEMO_DELIVER=\$HOME/bt-demos-out KEEP_TAKES=${KEEP_TAKES:-} POSTER_AT=${POSTER_AT:-} scripts/demo-video/record.sh"
+if [ "${1:-}" = --each ]; then
+  # Several demos, one after another in ONE fleet run (one booking, one build): a shared runner is
+  # not asked for a slot per video. A demo that fails does not stop the ones after it.
+  shift
+  [ $# -gt 0 ] || { echo "usage: fleet.sh --each <demo-dir...>" >&2; exit 2; }
+  run "$(for d in "$@"; do printf '%s %q || echo "[fleet] %s FAILED"; BEAGLE_DEMO_SKIP_PREPARE=1 ' "$rec" "$d" "$d"; done) true"
+else
+  demo="${1:?usage: fleet.sh <demo-dir> [engine flags] | --each <demo-dir...> | --rehearse <segment.mjs...>}"; shift
+  run "$rec $demo$(printf ' %q' "$@")"
+fi
+lines=$(grep -a '^DELIVERED ' "$log")
+[ -n "$lines" ] || { echo "[fleet] no DELIVERED line; nothing to copy" >&2; exit 1; }
 mkdir -p "$pull_to"
-scp -q -r "${ssh_opts[@]}" "$host:$dir" "$pull_to/"
-ssh "${ssh_opts[@]}" "$host" "rm -rf '$dir'"
-echo "[fleet] $(basename "$dir") -> $pull_to/$(basename "$dir")"
+while read -r line; do
+  host=$(sed -E 's/.*host=([^ ]+).*/\1/' <<<"$line")
+  dir=$(sed -E 's/.*dir=([^ ]+).*/\1/' <<<"$line")
+  scp -q -r "${ssh_opts[@]}" "$host:$dir" "$pull_to/"
+  ssh "${ssh_opts[@]}" "$host" "rm -rf '$dir'"
+  echo "[fleet] $(basename "$dir") -> $pull_to/$(basename "$dir")"
+done <<<"$lines"
+grep -a '^\[fleet\] .* FAILED' "$log" >&2 && exit 1 || exit 0
