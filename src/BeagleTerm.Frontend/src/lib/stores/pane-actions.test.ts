@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createPaneActions, type PaneActionDeps } from './pane-actions';
+import { createPaneActions, newTerminalPlaceFor, type PaneActionDeps } from './pane-actions';
 import type { Desktop } from '$lib/types/desktop';
 
 function desktop(id: string, name: string): Desktop {
@@ -67,5 +67,29 @@ describe('pane actions', () => {
     const { deps, actions } = setup({ move: vi.fn(() => false) });
     expect(actions.moveTo('page', 'd2')).toBe(false);
     expect(deps.move).toHaveBeenCalledWith('page', 'd2');
+  });
+});
+
+describe('split from a pane header', () => {
+  it('Split right / Split down open a terminal by splitting THAT pane, beside or below', () => {
+    const openTerminalSplit = vi.fn();
+    const { actions } = setup({ openTerminalSplit });
+    actions.splitNew('d1', 'shell', 'right');
+    expect(openTerminalSplit).toHaveBeenLastCalledWith('d1', 'shell', { dir: 'h' });
+    actions.splitNew('d1', 'shell', 'down');
+    expect(openTerminalSplit).toHaveBeenLastCalledWith('d1', 'shell', { dir: 'v' });
+  });
+
+  it('the new terminal opens on the pane\'s host, in its directory', () => {
+    const cwdOf = (id: string) => (id === 'sm-wsl' ? '/home/me/src' : undefined);
+    expect(newTerminalPlaceFor({ sessionManagerId: 'sm-wsl' },
+      { connectionKind: 'wsl', connectionUri: 'wsl://Ubuntu' }, cwdOf))
+      .toEqual({ source: { kind: 'wsl', uri: 'wsl://Ubuntu' }, cwd: '/home/me/src' });
+    // A local pane names no host; a tile with no live directory uses the one it started in.
+    expect(newTerminalPlaceFor({ sessionManagerId: 'sm-local', startCwd: 'C:\\work' },
+      { connectionKind: 'local', connectionUri: null }, cwdOf)).toEqual({ cwd: 'C:\\work' });
+    // A page has no session: a local shell in the default directory.
+    expect(newTerminalPlaceFor({}, undefined, cwdOf)).toEqual({});
+    expect(newTerminalPlaceFor(undefined, undefined, cwdOf)).toEqual({});
   });
 });

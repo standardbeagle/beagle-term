@@ -38,6 +38,7 @@
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import PaneControls from './PaneControls.svelte';
   import { processDrag } from '$lib/stores/process-drag-live';
+  import { paneActions } from '$lib/stores/pane-actions-live';
   import EndedProcessBar from './EndedProcessBar.svelte';
   import AgentHost from './AgentHost.svelte';
   import BrowserHost from './BrowserHost.svelte';
@@ -959,6 +960,14 @@ import type { Execution } from '$lib/types';
     (desktopForSplit?.processes ?? []).filter((p) => p.type === 'browser').map((p) => p.id)));
   const isBrowser = (processId: string | null) => !!processId && browserIds.has(processId);
   const browserInFront = $derived(!splitActive && isBrowser(foregroundId));
+  /**
+   * A shell (console) pane splits from the layout's pane title; a terminal tile, a chat and a page
+   * split from their own header's PaneControls, so the title does not repeat them.
+   */
+  const splitsFromTitle = (processId: string) => {
+    const p = processById.get(processId);
+    return !!p && p.type !== 'pty' && !isViewProcess(p);
+  };
   /** A pane whose process is a terminal tile: its live terminal fills the pane to every edge. */
   const fillsPane = (processId: string, execution: Execution) =>
     processById.get(processId)?.type === 'pty' && hasLivePty(execution);
@@ -1916,9 +1925,10 @@ import type { Execution } from '$lib/types';
       {#snippet tileControls()}
         <!-- A terminal tile is a desktop process like a chat or a browser panel: the same Move /
              Dock controls (pane-actions.ts), docked or not — a docked terminal's view had none, so
-             it could neither be moved nor put back from where it was. No Split: a terminal's place
-             is the main panel, and "Into the main panel" is the way back there when a shell on its
-             session can hold it (inline-pty-dock.ts mergeTile). -->
+             it could neither be moved nor put back from where it was. Split right / down open a new
+             terminal in the new half; there is no "Show beside what is in front" (noSplit): a
+             terminal's place is the main panel, and "Into the main panel" is the way back there when
+             a shell on its session can hold it (inline-pty-dock.ts mergeTile). -->
         <PaneControls desktopId={desktopId!} processId={tile!} noSplit
           merge={desktopStore.canMergeTerminal(desktopId!, tile!) ? () => mergeTile(tile!) : undefined} />
       {/snippet}
@@ -1955,7 +1965,31 @@ import type { Execution } from '$lib/types';
             <div class="pane-title" class:focused={processId === foregroundId} data-testid="pane-title"
               title={processById.get(processId)?.name ? `${processById.get(processId)?.name} · drag to the dock` : ''}
               onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
-              >{processById.get(processId)?.name ?? ''}</div>
+              ><span class="pane-name">{processById.get(processId)?.name ?? ''}</span>
+              {#if desktopId && splitsFromTitle(processId)}
+                <!-- A shell pane's header: its blocks carry no placement controls of their own
+                     (a tile's, a chat's and a page's headers do), so its splits are here. -->
+                <span class="pane-title-actions">
+                  <button type="button" class="pane-title-btn" data-testid="pane-title-split-right"
+                    title="Split right: a new terminal beside this one" aria-label="Split right"
+                    onpointerdown={(e) => e.stopPropagation()}
+                    onclick={() => paneActions.splitNew(desktopId!, processId, 'right')}>
+                    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+                      <rect x="1.5" y="2.5" width="13" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.3" />
+                      <path d="M8 2.5v11" stroke="currentColor" stroke-width="1.3" />
+                    </svg>
+                  </button>
+                  <button type="button" class="pane-title-btn" data-testid="pane-title-split-down"
+                    title="Split down: a new terminal below this one" aria-label="Split down"
+                    onpointerdown={(e) => e.stopPropagation()}
+                    onclick={() => paneActions.splitNew(desktopId!, processId, 'down')}>
+                    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+                      <rect x="1.5" y="2.5" width="13" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.3" />
+                      <path d="M1.5 8h13" stroke="currentColor" stroke-width="1.3" />
+                    </svg>
+                  </button>
+                </span>
+              {/if}</div>
             {#if mode === 'live'}<SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} />{/if}
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
               foregroundProcessId={foregroundId} scroller={() => paneEls[processId]} {liveSessionOf} {overlay}
@@ -2093,6 +2127,12 @@ import type { Execution } from '$lib/types';
   .pane.glanced { display: none; }
   .pane-title { flex: 0 0 auto; font-size: 11px; line-height: 18px; padding: 0 6px; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }
   .pane-title.focused { color: var(--fg-primary, inherit); }
+  .pane-title { display: flex; align-items: center; gap: 4px; }
+  .pane-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .pane-title-actions { display: inline-flex; gap: 1px; flex: 0 0 auto; opacity: 0.55; }
+  .pane-title:hover .pane-title-actions, .pane-title-actions:focus-within, .pane-title.focused .pane-title-actions { opacity: 1; }
+  .pane-title-btn { display: inline-flex; align-items: center; background: none; border: 1px solid transparent; border-radius: 3px; color: inherit; cursor: pointer; padding: 0 3px; line-height: 1; }
+  .pane-title-btn:hover, .pane-title-btn:focus-visible { border-color: var(--border-color); }
   .split-handle { position: absolute; z-index: 2; width: 6px; margin-left: -3px; cursor: col-resize; background: var(--border-color, #444); border-radius: 3px; opacity: 0; }
   .split-handle.horizontal { width: auto; height: 6px; margin-left: 0; margin-top: -3px; cursor: row-resize; }
   .split-handle:hover, .split-handle:focus-visible { opacity: 0.8; }
