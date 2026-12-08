@@ -46,6 +46,20 @@ export default async (d) => {
   await typeSlow(page, 'echo "still pid $$"; ps -o pid,ppid,comm -p $$\n');
   await waitAll(page, new RegExp(`still pid ${pidBefore}`));
   d.mark('same-pid');
-  console.log(`  upgrade: counter at ${await lastTick(page)} ticks after`);
+  const ticksAfter = await lastTick(page);
+  console.log(`  upgrade: counter at ${ticksAfter} ticks after`);
+  if (ticksAfter <= ticksBefore) throw new Error(`counter did not advance across the upgrade (${ticksBefore} -> ${ticksAfter})`);
   await d.sleep(5000);
+  // A live upgrade is not a crash: no pane marker, no ended bar, no "daemon restarted" anywhere
+  // (#111/#112). A take that shows one is a product bug on camera, never a deliverable.
+  const crash = await page.evaluate(() => {
+    const found = [];
+    for (const s of ['[data-testid="pane-interruption"]', '[data-testid="ended-process-bar"]', '[data-testid="restart-interruption"]'])
+      if (document.querySelector(s)) found.push(s);
+    const m = document.body.innerText.match(/daemon restarted|lost its session|Session daemon restarted/i);
+    if (m) found.push(`text "${m[0]}"`);
+    return found;
+  });
+  if (crash.length) throw new Error(`upgrade showed crash markers: ${crash.join(', ')}`);
+  console.log('  upgrade: no restart markers or toast');
 };
