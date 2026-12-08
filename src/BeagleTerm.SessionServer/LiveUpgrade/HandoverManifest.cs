@@ -91,7 +91,16 @@ internal sealed record HandedProcess
     public int? ExitCode { get; init; }
     /// <summary>Format 2: where the terminal lives in the PTY host, and the offset its successor resumes from.</summary>
     public HostTerminal? Host { get; init; }
+    /// <summary>
+    /// The tman bookings this host's daemon holds for the terminal (its agent slot, its own reservations): the
+    /// adopter books each again under its own pid, once. Absent from an older donor (nothing is re-booked).
+    /// </summary>
+    public List<HandedSlot>? Slots { get; init; }
 }
+
+/// <summary>One of a handed terminal's tman bookings: what to book again, and whether it is bound to the terminal or held by it.</summary>
+internal sealed record HandedSlot(string Kind, string? Queue, double? Cores, long? MemMb, int? Slots,
+    string? Program, string? AgentLabel, string? Parent, string? AgentSession, bool Bound, string? HolderName);
 
 /// <summary>A <c>session.*</c> PTY session.</summary>
 internal sealed record HandedSession

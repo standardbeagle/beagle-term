@@ -59,6 +59,7 @@ internal sealed partial class ProcessRpcHandler
             UnderJobParent = managed.UnderJobParent,
             ExitCode = managed.CollectedExitCode,
             Host = host,
+            Slots = Allocations?.HandoverSlotsOf(id),
         };
     }
 
@@ -102,5 +103,8 @@ internal sealed partial class ProcessRpcHandler
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
         managed.AttachAndStartReading(null);
         ServerLog.Log($"process.adopt: id={id} pid={handed.Pid} sm={managed.Model.SessionManagerId} (live upgrade)");
+        // The donor's bookings for it end with the donor (they are owned by its pid): booked again here, once.
+        if (handed.Slots is { Count: > 0 } slots && Allocations is { } fleet)
+            _ = fleet.RebookHandedAsync(id, slots, CancellationToken.None);
     }
 }

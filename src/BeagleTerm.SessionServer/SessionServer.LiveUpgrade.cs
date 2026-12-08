@@ -159,11 +159,28 @@ public sealed partial class SessionServer
 
         var outcome = await UpgradeAsync(path => StartAdopterProcess(command, path), CancellationToken.None);
 
-        if (!request.IsNotification) await client.ReplyAsync(request, outcome.Wire(InstanceId), ct);
-        if (outcome.Upgraded)
+        await ReplyThenStopAsync(() => client.ReplyAsync(request, outcome.Wire(InstanceId), ct), outcome.Upgraded,
+            () => _onShutdownRequested?.Invoke("live upgrade"));
+    }
+
+    /// <summary>
+    /// Answers the upgrade's requester, then — when the terminals were handed on — stops this daemon, WHETHER OR NOT
+    /// the answer could be written. The requester is told <c>server.upgrading</c> before the reply and a window then
+    /// drops this connection, which cancels the request's token: the reply threw, the stop after it never ran, and
+    /// the donor lingered for good — an empty daemon still booking every agent slot its terminals had taken
+    /// (its holds are owned by its pid), so the host's <c>agents</c> queue starved.
+    /// </summary>
+    internal static async Task ReplyThenStopAsync(Func<Task> reply, bool upgraded, Action stop)
+    {
+        try { await reply().ConfigureAwait(false); }
+        catch (Exception ex) when (upgraded)
+        {
+            ServerLog.Log($"live-upgrade: the requester was not answered ({ex.GetType().Name}); stopping anyway");
+        }
+        finally
         {
             // After the reply: ending the run loop disposes this daemon, whose terminals are no longer its own.
-            _onShutdownRequested?.Invoke("live upgrade");
+            if (upgraded) stop();
         }
     }
 
@@ -409,8 +426,13 @@ public sealed partial class SessionServer
             }
             foreach (var id in managerIds)
             {
-                if (!_sessionManagers.TryGetValue(id, out var sm)) continue;
-                manifest.Managers.Add(new HandedManager(sm.Id, sm.IndexKey, sm.ConnectionKind.ToString(), sm.ConnectionUri, sm.Cwd));
+                if (_sessionManagers.TryGetValue(id, out var sm))
+                    manifest.Managers.Add(new HandedManager(sm.Id, sm.IndexKey, sm.ConnectionKind.ToString(), sm.ConnectionUri, sm.Cwd));
+                // Handed to THIS daemon and not rebuilt yet (the rebuild waits for the previous donor to exit): carried
+                // on as it came. Dropping it here left the next daemon with terminals naming a manager nobody would
+                // ever rebuild — sm.reconcile then said "unknown" and the window refused every keystroke.
+                else if (_pendingRebuild.TryGetValue(id, out var pending))
+                    manifest.Managers.Add(pending);
             }
             manifest = manifest with { FdCount = fds.Count };
 
@@ -635,23 +657,64 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
         }
         package.MarkAdopted();
-        _handedManagerIds = new HashSet<string>(manifest.Managers.Select(m => m.Id), StringComparer.Ordinal);
-        _handoverRebuild = manifest.Managers.Count == 0 ? Task.CompletedTask : RebuildManagersAsync(manifest, byManager);
+        var managers = ManagersToRebuild(manifest);
+        _pendingRebuild = managers.ToDictionary(m => m.Id, StringComparer.Ordinal);
+        _handedManagerIds = new HashSet<string>(managers.Select(m => m.Id), StringComparer.Ordinal);
+        _handoverRebuild = managers.Count == 0 ? Task.CompletedTask : RebuildManagersAsync(manifest, managers, byManager);
+    }
+
+    /// <summary>The managers of a handover not rebuilt yet, by id: what a second upgrade before the rebuild carries on.</summary>
+    private volatile IReadOnlyDictionary<string, HandedManager> _pendingRebuild = new Dictionary<string, HandedManager>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Every manager a handover's terminals name, to be rebuilt under its id: the ones the donor handed, and one
+    /// for each id a terminal names that the donor did not hand (an older donor, or a donor that no longer held
+    /// it). The second has no index key — nothing in the handover says which key a window reconnects it under —
+    /// so it is published unindexed: it exists so the id means what it meant (<c>sm.reconcile</c> says held,
+    /// <c>sm.stop</c> finds its terminals), never as a shell a window reattaches by key.
+    /// </summary>
+    internal static List<HandedManager> ManagersToRebuild(HandoverManifest manifest)
+    {
+        var managers = manifest.Managers.Where(m => !string.IsNullOrEmpty(m.Id))
+            .DistinctBy(m => m.Id, StringComparer.Ordinal).ToList();
+        var handed = new HashSet<string>(managers.Select(m => m.Id), StringComparer.Ordinal);
+        foreach (var group in manifest.Processes.Where(p => !string.IsNullOrEmpty(p.SessionManagerId))
+                     .GroupBy(p => p.SessionManagerId, StringComparer.Ordinal))
+        {
+            if (!handed.Add(group.Key)) continue;
+            ServerLog.Log($"live-upgrade: {group.Count()} terminal(s) name session manager {group.Key[..Math.Min(8, group.Key.Length)]}, " +
+                "which the donor did not hand over; rebuilding it under the same id");
+            var cwd = group.Select(p => p.LaunchCwd).FirstOrDefault(c => !string.IsNullOrEmpty(c));
+            managers.Add(new HandedManager(group.Key, null, nameof(ConnectionKind.Local), null, cwd));
+        }
+        return managers;
     }
 
     /// <summary>
     /// Rebuilds the session managers that owned the handed terminals — once the donor has exited (its
     /// transcripts are flushed and its managers' timelines no longer written), or after 30s.
     /// </summary>
-    private async Task RebuildManagersAsync(HandoverManifest manifest, Dictionary<string, List<ManagedProcess>> byManager)
+    private async Task RebuildManagersAsync(HandoverManifest manifest, IReadOnlyList<HandedManager> managers,
+        Dictionary<string, List<ManagedProcess>> byManager)
     {
         await LiveUpgradeAdopter.WaitForExitAsync(manifest.DonorPid, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-        foreach (var handed in manifest.Managers)
+        if (RebuildGateForTests is { } gate) await gate.ConfigureAwait(false);
+        foreach (var handed in managers)
         {
-            if (Volatile.Read(ref _disposed) == 1) return;
+            // Handed on again before this ran: the next daemon carries the record (_pendingRebuild) and rebuilds it.
+            if (Volatile.Read(ref _disposed) == 1 || HandedOver) return;
             var processes = byManager.TryGetValue(handed.Id, out var list) ? list : [];
             try { await _smHandler.RebuildForHandoverAsync(handed, processes, CancellationToken.None).ConfigureAwait(false); }
             catch (Exception ex) { ServerLog.Log($"live-upgrade: rebuild of {handed.Id[..Math.Min(8, handed.Id.Length)]} failed: {ex.GetType().Name}"); }
         }
+        // Rebuilt managers are this daemon's own now; one whose rebuild failed stays a record a next handover carries.
+        _pendingRebuild = _pendingRebuild.Where(kv => !_sessionManagers.ContainsKey(kv.Key))
+            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
     }
+
+    /// <summary>Test seam: the rebuild waits for this as for a donor that has not exited (in-process the donor never "exits").</summary>
+    internal Task? RebuildGateForTests { get; set; }
+
+    /// <summary>Test seam: the pending-rebuild records a handover to the next daemon would carry.</summary>
+    internal IReadOnlyDictionary<string, HandedManager> PendingRebuildForTests => _pendingRebuild;
 }

@@ -115,7 +115,8 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | Ledger and operation fields | `runOnce`, `relaunchSpec`, `relaunchAttempt`, `priorOperationIds`, `endsWithParent`; the operation record is begun again under the same id |
 | Job-control parent | `underJobParent` |
 | An exit the old daemon already collected | its code |
-| Session managers that own a terminal | id, index key, connection kind/URI, cwd — the new daemon rebuilds each (a fresh runspace) under the **same id and index key**, so a reconnecting GUI's `sm.connect` reattaches it and `sm.stop` still finds its terminals |
+| Session managers that own a terminal | id, index key, connection kind/URI, cwd — the new daemon rebuilds each (a fresh runspace) under the **same id and index key**, so a reconnecting GUI's `sm.connect` reattaches it and `sm.stop` still finds its terminals. A manager handed to a daemon that is upgraded again before its rebuild ran is carried on as it came (`_pendingRebuild`); an id a terminal names that no donor handed (an older donor, or one that no longer held it) is rebuilt under that id with no index key (`ManagersToRebuild`), so `sm.reconcile` never calls a live terminal's manager unknown |
+| tman bookings | the terminal's agent slot and the reservations it holds (`HandedSlot`): booked again by the adopter under its own pid, once each (`FleetAllocations.RebookHandedAsync`); the donor's end with the donor, which stops after the handover even when its requester cannot be answered (`ReplyThenStopAsync`) |
 
 The environment, the cwd and the open files of a child are the child's own and never move.
 

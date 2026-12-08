@@ -225,6 +225,63 @@ public sealed class LiveUpgradeTests
             reply.GetProperty("predecessorInstanceIds").EnumerateArray().Select(e => e.GetString()!).ToList();
     }
 
+    /// <summary>
+    /// A second upgrade that lands before the first one's rebuild (the rebuild waits for the previous donor to exit,
+    /// up to 30s) still carries the manager: the middle daemon does not hold it yet, and its manifest used to carry
+    /// no manager at all — the third daemon then ran the terminals under an id it never rebuilt, <c>sm.reconcile</c>
+    /// said "unknown", and the window refused every keystroke into them (2026-12-08, five hosts).
+    /// </summary>
+    [SkippableFact]
+    public async Task TwoUpgradesBeforeTheFirstRebuild_TheLastDaemonStillHoldsTheManager()
+    {
+        SkipUnlessLinux();
+        var first = Daemon.CreateIsolatedForTests();
+        await first.StartAsync();
+        Daemon? middle = null, last = null;
+        var rebuildHeld = new TaskCompletionSource();
+        try
+        {
+            const string sessionKey = "two-hop-tab";
+            var (processId, pid, smId) = await StartTickingTerminalAsync(first, sessionKey);
+
+            middle = Daemon.CreateSuccessorForTests(first);
+            middle.RebuildGateForTests = rebuildHeld.Task;
+            Task? adoption = null;
+            var outcome = await first.UpgradeAsync(path => { adoption = AdoptAsync(middle, path); return 0; }, CancellationToken.None);
+            Assert.True(outcome.Upgraded, $"first upgrade refused at {outcome.Stage}: {outcome.Reason}");
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            await first.DisposeAsync();
+            Assert.Contains(smId, middle.PendingRebuildForTests.Keys);
+
+            // The middle daemon is upgraded again while its rebuild has not run.
+            last = Daemon.CreateSuccessorForTests(middle);
+            Task? second = null;
+            outcome = await middle.UpgradeAsync(path => { second = AdoptAsync(last, path); return 0; }, CancellationToken.None);
+            Assert.True(outcome.Upgraded, $"second upgrade refused at {outcome.Stage}: {outcome.Reason}");
+            await second!.WaitAsync(TestTimeouts.Hang);
+            rebuildHeld.TrySetResult();
+            await middle.DisposeAsync();
+            Assert.True(IsAlive(pid), $"child {pid} survived two upgrades");
+
+            await using var client = await DaemonWireClient.ConnectAsync(last);
+            var reconcile = Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = smId }), "sm.reconcile on the last daemon");
+            Assert.True(reconcile.GetProperty("known").GetBoolean(), $"the last daemon holds the twice-handed manager: {reconcile}");
+            Assert.Contains(processId, reconcile.GetProperty("alive").GetRawText());
+            // And the window's reconnect under its key reattaches that same manager.
+            var connect = Result(await client.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey }), "sm.connect");
+            Assert.Equal(smId, connect.GetProperty("sessionManagerId").GetString());
+
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            rebuildHeld.TrySetResult();
+            await first.DisposeAsync();
+            if (middle is not null) await middle.DisposeAsync();
+            if (last is not null) await last.DisposeAsync();
+        }
+    }
+
     [Fact]
     public void Lineage_IsTheDonorThenItsOwnLineage_DistinctAndBounded()
     {
