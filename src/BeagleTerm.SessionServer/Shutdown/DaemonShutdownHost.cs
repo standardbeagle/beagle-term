@@ -15,8 +15,11 @@ internal sealed class DaemonShutdownHost(
     Func<IReadOnlyCollection<ServerClient>> clients,
     Func<string, Task> finalStop,
     Func<IReadOnlyList<LedgerTerminal>>? otherWork = null,
-    Func<LiveUpgradeReadiness>? liveUpgrade = null) : IShutdownHost
+    Func<LiveUpgradeReadiness>? liveUpgrade = null,
+    Action<ShutdownNotice>? planNotice = null) : IShutdownHost
 {
+    public void PlanNotice(ShutdownNotice notice) => planNotice?.Invoke(notice);
+
     public IReadOnlyList<LedgerTerminal> OtherWork() => otherWork?.Invoke() ?? [];
 
     public LiveUpgradeReadiness LiveUpgrade()
