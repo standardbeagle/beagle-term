@@ -380,14 +380,15 @@ describe('a refused daemon notification', () => {
     expect(notificationStore.showToast).toHaveBeenCalledWith(
       'Server busy',
       expect.stringContaining('acp.permission_response'),
-      'warning'
+      'warning',
+      { scope: 'host', dedupeKey: 'server-busy:acp.permission_response' }
     );
   });
 
   it('still toasts when the daemon did not name the method', () => {
     emit('sm:server-busy', {});
     expect(notificationStore.showToast).toHaveBeenCalledWith(
-      'Server busy', expect.any(String), 'warning'
+      'Server busy', expect.any(String), 'warning', expect.objectContaining({ dedupeKey: 'server-busy:notification' })
     );
   });
 });
