@@ -1,7 +1,7 @@
 // The project view: the dock's mini view of every project, then one project's detail panel —
 // timing, counts, resources, test/build history with trends and a flaky suspect, features, and
 // each prompt linked to the files it wrote and the test runs it started.
-import {installCursor, openApp, runCommand, clickOn, selectDesktop} from '../../lib/beagle.mjs';
+import {installCursor, openApp, runCommand, clickOn, frontConsole} from '../../lib/beagle.mjs';
 import {stackSh} from '../../lib/stack.mjs';
 
 // Earlier runs, so the history has a trend: a failing test run, then passing ones; two builds.
@@ -37,7 +37,7 @@ export default async (d) => {
   ]) {
     await runCommand(page, `/tile claude --role ${role} "${task}"`, {delay: 0, jitter: 0, wait: false});
     await page.waitForTimeout(1500);
-    await selectDesktop(page, 0).catch(() => {});
+    await frontConsole(page);
   }
   await seeding;
   if (await page.locator('aside.dock-sidebar.hidden').count()) await clickOn(page, '.status-btn.dock-toggle');

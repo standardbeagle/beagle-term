@@ -295,3 +295,14 @@ export function say(d, id, {wait = true, fallbackMs = 2500} = {}) {
   try { hold = d.say(id, {wait: false}); } catch { hold = d.sleep(fallbackMs); }
   return wait ? hold : Promise.resolve(hold).then(() => {});
 }
+
+/**
+ * Bring the active desktop's PowerShell tab back to the front (its row in the sidebar). A `/tile`
+ * puts its new terminal in front, which disables the command bar ("A terminal is in front").
+ */
+export async function frontConsole(page, {timeout = 15_000} = {}) {
+  const row = page.locator('[data-testid="process-row"]').filter({hasText: /^\s*PowerShell/}).first();
+  await row.waitFor({state: 'visible', timeout});
+  await row.click();
+  await page.locator(sel.textarea).and(page.locator(':enabled')).first().waitFor({timeout});
+}

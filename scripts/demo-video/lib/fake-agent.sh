@@ -67,19 +67,28 @@ prompt_loop() {
     IFS= read -r line || exit 0
     [ -z "$line" ] && continue
     turn_start "$line"
-    step "Reading the last change" "Thinking" 1.4
-    step "Picking up where it stopped" "Working" 1.8
-    case $role in
-      api) wrote src/payments/retry.ts; check_run vitest 3 41 ;;
-      *) step "Done with the rest" "Working" 1.6 ;;
-    esac
-    turn_end "Back on track. Nothing was lost."
+    if [ -n "$resumed" ]; then
+      step "Reading the last change" "Thinking" 1.4
+      step "Picking up where it stopped" "Working" 1.8
+      case $role in
+        api) wrote src/payments/retry.ts; check_run vitest 3 41 ;;
+        *) step "Done with the rest" "Working" 1.6 ;;
+      esac
+      turn_end "Back on track. Nothing was lost."
+    else
+      # A fresh agent given work at its prompt (a teammate handed a task by message).
+      step "Reading README.md" "Thinking" 1.4
+      wrote README.md
+      turn_end "Done: README covers the rollout and the retry flag."
+    fi
   done
 }
 
 printf '%s✻%s %sDemo agent%s %s· %s · a scripted stand-in, no model%s\n\n' "$orange" "$off" "$bold" "$off" "$dim" "$role" "$off"
 
+resumed=
 if [ -e "$marker" ]; then
+  resumed=1
   # A restart brought this terminal back: wait at the prompt for whatever is typed.
   h session-start '{"source":"resume"}'
   say "Session resumed in ${PWD/#$HOME/\~}."

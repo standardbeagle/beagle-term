@@ -1,7 +1,7 @@
 // Several agents at once: each on its own desktop, docked as cards with the shared activity
 // states; the one that needs you lights its tab; answer it; restart the session server and watch
 // the interrupted agent come back and continue by itself. Agents are lib/fake-agent.sh (`claude`).
-import {installCursor, openApp, runCommand, clickOn, selectDesktop, sel, waitAnyPty} from '../../lib/beagle.mjs';
+import {installCursor, openApp, runCommand, clickOn, frontConsole, sel, waitAnyPty} from '../../lib/beagle.mjs';
 import {beaglectl, findTerminal, stackSh} from '../../lib/stack.mjs';
 
 export default async (d) => {
@@ -17,7 +17,7 @@ export default async (d) => {
   ]) {
     await runCommand(page, `/tile claude --role ${role} "${task}"`, {delay: 0, jitter: 0, wait: false});
     await page.waitForTimeout(1200);
-    await selectDesktop(page, 0).catch(() => {});
+    await frontConsole(page);
   }
   // Dock every agent into the main desktop's drawer, so their cards sit side by side.
   for (const role of ['api', 'docs', 'migrate', 'lint']) {

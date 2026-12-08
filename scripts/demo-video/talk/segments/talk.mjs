@@ -1,7 +1,7 @@
 // An agent that talks to the user through the window: a question answered in place, an interview
 // page, a plan to approve, a live table and chart, and a teammate pane it messages and reads.
 // The agent is lib/talker.sh (`release-agent`): every step is a real beaglectl call from a terminal.
-import {installCursor, openApp, runCommand, waitForPty, clickOn, glide, waitAnyPty} from '../../lib/beagle.mjs';
+import {installCursor, openApp, runCommand, waitForPty, clickOn, glide, waitAnyPty, say} from '../../lib/beagle.mjs';
 
 /** Open the question column for the agent's newest question (its marker on the terminal). */
 async function openQuestion(page, inside, timeout = 60_000) {
@@ -20,14 +20,15 @@ export default async (d) => {
   await openApp(page, d.env.UPSTREAM_URL + '?auto-session');
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
   d.mark('ready');
-  await d.sleep(500);
+  const n1 = say(d, 'n1', {wait: false});
   await runCommand(page, 'release-agent', {wait: 'started'});
   await waitForPty(page);
+  await n1;
 
   // 1. A question with options, answered in place.
   let col = await openQuestion(page, '[data-testid="post-option"]');
   d.mark('notice');
-  await d.sleep(2600);
+  await say(d, 'n2');
   // The agent's recommendation arrives already picked; pick it only if it is not.
   const eu = col.locator('[data-testid="post-option"][data-option="eu"]');
   if ((await eu.getAttribute('aria-checked')) !== 'true') await clickOn(page, eu);
@@ -41,7 +42,7 @@ export default async (d) => {
   // 2. An interview page: take the recommendations, send.
   col = await openQuestion(page, '[data-testid="interview"]');
   d.mark('interview');
-  await d.sleep(3200);
+  await say(d, 'n3');
   await clickOn(page, col.getByRole('button', {name: /Accept all recommendations/}));
   await d.sleep(1200);
   await clickOn(page, col.getByRole('button', {name: /Send answers/}));
@@ -51,7 +52,7 @@ export default async (d) => {
   // 3. A plan to approve.
   col = await openQuestion(page, '[data-testid="surface-plan"]');
   d.mark('plan');
-  await d.sleep(3500);
+  await say(d, 'n4');
   await clickOn(page, col.getByRole('button', {name: /^Approve$/}));
   await waitAnyPty(page, /Plan:/);
   d.mark('approved');
@@ -62,12 +63,14 @@ export default async (d) => {
   await page.locator('[data-testid="surface-latency"]').waitFor({timeout: 30_000});
   await page.locator('[data-testid="surface-results"]').scrollIntoViewIfNeeded().catch(() => {});
   d.mark('surfaces');
-  await d.sleep(4500);
+  await say(d, 'n5');
 
   // 5. A teammate pane, given work by message; the agent reads its answer back.
   await page.waitForFunction(() => document.querySelectorAll('body .xterm').length >= 2, null, {timeout: 30_000});
   d.mark('teammate');
-  await waitAnyPty(page, /teammate: /, 90_000).catch(() => {});
+  const n6 = say(d, 'n6', {wait: false});
+  await waitAnyPty(page, /teammate: Done/, 90_000);
   d.mark('replied');
-  await d.sleep(4000);
+  await n6;
+  await d.sleep(2500);
 };

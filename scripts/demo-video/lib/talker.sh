@@ -44,7 +44,8 @@ answers=$(beaglectl interview ask rollout --title "Rollout details" --wait 600 -
 ]
 JSON
 )
-got "$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(", ".join(f"{a.get("id")}: {a.get("text") or a.get("answer")}" for a in d.get("answers", d if isinstance(d, list) else [])))' "$answers" 2>/dev/null || echo answered)"
+# The reply carries the answers with their labels resolved, one line each in `text`.
+while IFS= read -r line; do [ -n "$line" ] && got "$line"; done < <(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("text") or "answered")' "$answers" 2>/dev/null || echo answered)
 beaglectl interview done --id rollout "Got it — writing the plan." >/dev/null 2>&1
 pause
 
@@ -76,12 +77,16 @@ say "I'll have a teammate update the docs while I watch the canary."
 run "tmux split-window -h claude --role docs"
 pane=$(tmux split-window -h -P -F '#{pane_id}' "claude --role docs" 2>/dev/null)
 got "teammate in pane ${pane:-?}"
+tmux select-layout even-horizontal >/dev/null 2>&1 || true
 sleep 4
-run "beaglectl msg send $pane --typed 'Update the README for the ${region:-eu} rollout'"
-beaglectl msg send "$pane" --typed "Update the README for the ${region:-eu} rollout" >/dev/null 2>&1 || true
-run "beaglectl term wait $pane --until idle --after-change"
-beaglectl term wait "$pane" --until idle --after-change --timeout 60 >/dev/null 2>&1
-last=$(beaglectl term read "$pane" 2>/dev/null | grep -E '⏺' | tail -1 | sed 's/^[^A-Za-z]*//')
+run "tmux send-keys -t $pane 'Update the README for the ${region:-eu} rollout' Enter"
+tmux send-keys -t "$pane" "Update the README for the ${region:-eu} rollout" Enter >/dev/null 2>&1 || true
+run "tmux capture-pane -p -t $pane   # until it answers"
+last=
+for _ in $(seq 1 60); do
+  last=$(tmux capture-pane -p -t "$pane" 2>/dev/null | grep -E 'Done: ' | tail -1 | sed 's/^[^A-Za-z]*//')
+  [ -n "$last" ] && break; sleep 1
+done
 got "teammate: ${last:-done}"
 h stop
 say "Canary is healthy. I'll check back in 30 minutes."
