@@ -9,6 +9,7 @@
 import { flushSync } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { on } from './messages';
+import { tryRequest } from './rpc';
 import { readUserVars, sameUserVars } from '$lib/terminal/user-vars';
 import { readBadges, sameBadges, type ActivityBadge } from '$lib/terminal/activity-badges';
 import { readProgramStatus, sameProgramStatus, type ProgramStatusRecord } from '$lib/terminal/program-status';
@@ -157,6 +158,11 @@ interface NotifyPayload {
 
 const KNOWN = new Set<string>(['needs-input', 'working', 'idle']);
 
+/** `process:listActivity`'s reply: one row per live process, in `process:activity`'s shape. */
+interface ListActivityResult {
+  processes?: ActivityPayload[];
+}
+
 /**
  * Per-process cells (SPEC 2.5). `apply` replaces the whole `byProcess` record, so a reader of it
  * wakes on every process's update; a reader of a cell wakes only when that cell changes.
@@ -217,10 +223,52 @@ function createProcessActivityStore() {
   }
   let unsubs: Array<() => void> = [];
   const listeners = new Set<ProcessActivityListener>();
+  // When each process was last told anything (a push, or forgotten), on a counter: a listing answered
+  // after that is older than what the page already holds, and must not replace it.
+  let clock = 0;
+  const touched = new Map<string, number>();
+  const seeding = new Set<string>();
+  const MAX_TOUCHED = 4096;
+
+  function touch(id: string) {
+    touched.delete(id);
+    touched.set(id, ++clock);
+    // Bounded: only a listing in flight reads it, and that is about the newest processes.
+    if (touched.size > MAX_TOUCHED) touched.delete(touched.keys().next().value!);
+  }
+
+  /**
+   * Asks a host for every process's current activity (`process:listActivity`) and fills in the ones this
+   * page has heard nothing about. The daemon pushes `process:activity` once per state to each of its
+   * clients, and the client is the GUI backend's bridge, which outlives the page: a reloaded page was
+   * never told again about a terminal whose state had not changed since, and neither was a page that
+   * missed the one push. Its row then lost the agent's mark, the project and the title the daemon
+   * reports, and fell back to the bare command ("claude") until the terminal next changed state, which
+   * for an agent idling at its prompt can be hours. A listing on every connect closes that, whatever
+   * dropped the push. What a push said after the request was sent wins over the listing.
+   */
+  async function seed(sessionManagerId: string): Promise<void> {
+    if (!sessionManagerId || seeding.has(sessionManagerId)) return;
+    seeding.add(sessionManagerId);
+    const asked = clock;
+    try {
+      const outcome = await tryRequest<ListActivityResult>('process:listActivity', { sessionManagerId });
+      // A host whose daemon predates the listing has nothing to add; the pushes still come.
+      if (!outcome.ok) return;
+      for (const row of outcome.value.processes ?? []) {
+        const id = row?.processId;
+        if (!id || id in byProcess || (touched.get(id) ?? 0) > asked) continue;
+        apply(row);
+      }
+    } finally {
+      seeding.delete(sessionManagerId);
+    }
+  }
 
   function apply(payload: ActivityPayload) {
     const id = payload.processId;
     if (!id) return;
+    touch(id);
     // A state this build does not know is treated as no information, not as a guess. The exception is a
     // program that has told us something itself (a status line, progress): the daemon cannot classify a
     // plain shell, but what that shell SAID is still worth keeping, under an honest 'unknown'.
@@ -293,6 +341,7 @@ function createProcessActivityStore() {
   }
 
   function forget(id: string) {
+    touch(id);
     if (!(id in byProcess)) return;
     const { [id]: _gone, ...rest } = byProcess;
     byProcess = rest;
@@ -364,9 +413,14 @@ function createProcessActivityStore() {
       unsubs = [
         on<ActivityPayload>('process:activity', apply),
         on<NotifyPayload>('process:notify', applyNotify),
-        on<{ processId?: string }>('process:exited', (p) => p.processId && retire(p.processId))
+        on<{ processId?: string }>('process:exited', (p) => p.processId && retire(p.processId)),
+        on<{ sessionManagerId?: string }>('sm:connected', (p) => {
+          if (p?.sessionManagerId) void seed(p.sessionManagerId);
+        })
       ];
     },
+    /** Fills in what a host says about processes this page has not heard of (see `seed`). */
+    seed,
     stop() {
       for (const u of unsubs) u();
       unsubs = [];
@@ -378,6 +432,9 @@ function createProcessActivityStore() {
       notifications = {};
       statusCells.clear();
       telemetryCells.clear();
+      touched.clear();
+      seeding.clear();
+      clock = 0;
     }
   };
 }

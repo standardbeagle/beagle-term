@@ -302,9 +302,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (utcNow - _agentLookedUpAt < AgentLookupInterval) return _foundAgent ?? Model.Command;
             _agentLookedUpAt = utcNow; // claimed: a concurrent poll uses the previous answer
         }
-        var found = AgentProcessDetector.Find(pid, ProcessTable());
-        lock (_activityLock) _foundAgent = found;
-        return found ?? Model.Command;
+        var table = ProcessTable();
+        // A table that could not be read (AgentProcessDetector.Snapshot answers empty) is no evidence: the pane's own
+        // shell would be in any real one. Keep the last answer, or every window drops the agent's name and project
+        // until the next lookup and shows the bare program instead.
+        var readable = table.Count > 0;
+        var found = readable ? AgentProcessDetector.Find(pid, table) : null;
+        lock (_activityLock)
+        {
+            if (readable) _foundAgent = found;
+            return _foundAgent ?? Model.Command;
+        }
     }
 
     // A program blocked on its own surface (an interview round, a plan to approve) is waiting for the
