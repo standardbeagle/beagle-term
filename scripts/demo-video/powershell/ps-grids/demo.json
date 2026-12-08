@@ -65,11 +65,11 @@
       },
       {
         "id": "n3",
-        "text": "Pipe to starts your next command with them."
+        "text": "Pipe to starts your next command with them. They are still processes, so they sort, and they stay a grid."
       },
       {
         "id": "n4",
-        "text": "They are real objects, so anything that takes processes takes them."
+        "text": "And dollar-sel is there for whatever you type next."
       }
     ]
   }

@@ -30,7 +30,12 @@ export default async (d) => {
   await d.sleep(600);
   // Ctrl+Shift+F is meant to do this, but on this build the global dock binding (dock:focus) takes
   // the chord first ("Nothing docked"); the help popup's Form button is the same openForm().
+  // The completion list hides the help popup: dismiss it, then F1 asks for the popup.
+  await d.sleep(1000);
+  await page.keyboard.press('Escape');
+  await d.sleep(300);
   const help = page.locator('[data-testid="command-help"]');
+  if (!(await help.isVisible())) await chord(page, 'F1', 'F1');
   await help.waitFor({state: 'visible', timeout: 15_000});
   await d.sleep(900);
   await clickOn(page, help.locator('[data-testid="help-form"]'));

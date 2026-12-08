@@ -39,7 +39,7 @@ export default async (d) => {
   vo = d.say('n3', {wait: false});
   await clickOn(page, block.getByRole('button', {name: /Pipe to/}));
   await d.sleep(600);
-  await typeLine(page, 'Select-Object Id, ProcessName, WorkingSet64');
+  await typeLine(page, 'Sort-Object WorkingSet64 -Descending');
   await d.sleep(400);
   await page.keyboard.press('Enter');
   await page.locator('.desktop-content:not(.hidden) .command-input textarea[placeholder*="Enter command"]').waitFor({timeout: 30_000});
@@ -50,8 +50,8 @@ export default async (d) => {
 
   vo = d.say('n4', {wait: false});
   await runCommand(page, '$sel.Count');
-  await d.sleep(1400);
-  await runCommand(page, '$sel | Stop-Process -WhatIf');
+  await d.sleep(1000);
+  await runCommand(page, '$sel | ForEach-Object { "{0} uses {1:N0} MB" -f $_.ProcessName, ($_.WorkingSet64 / 1MB) }');
   await frame(lastBlock(page));
   await d.mark('whatif');
   await vo;
