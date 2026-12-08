@@ -206,23 +206,21 @@ internal static class ActivityClassifier
 
     /// <summary>
     /// The ONE rule for a question the daemon holds open on a terminal (its program waits on a surface or a notice
-    /// the user is to answer, <c>ManagedProcess.BeginUserWait</c>), laid over what everything else decided. It is
-    /// needs-input — unless the agent has work of its own still running behind it (background agents, shells,
-    /// monitors), which is <see cref="Working"/> <see cref="Verdict.InBackground"/>: the terminal is not stopped
-    /// waiting on the user while that work runs, and the question is not lost — the surface is a review panel the
-    /// Inbox lists on its own, and the evidence still names it. A needs-input decided by anything else (a permission
-    /// prompt, a question on screen, the agent's own blocked report) is the agent stopped on the user, and stands.
+    /// the user has not answered yet, <c>ManagedProcess.BeginUserWait</c>), laid over what everything else decided:
+    /// needs-input. Questions waiting on the user outrank everything else the terminal is doing — background work
+    /// the agent has running does not hide one, it is only named beside it in the evidence. A needs-input decided by
+    /// anything else (a permission prompt, a question on screen, the agent's own blocked report) stands as it is.
+    /// A question that has been answered, withdrawn or closed never reaches here: the daemon ends its wait when it
+    /// records that (<c>ManagedProcess.SettleUserWait</c>), however long the caller's long-poll lingers.
     /// </summary>
     internal static Verdict OverUserWait(Verdict decided, string? waitEvidence)
     {
         if (decided.State == NeedsInput) return decided;
-        if (decided.Background is { Any: true } work)
-        {
-            var evidence = $"waiting on {work.Phrase()}";
-            if (!string.IsNullOrEmpty(waitEvidence)) evidence += $" · {waitEvidence}";
-            return decided with { State = Working, Evidence = evidence, InBackground = true };
-        }
-        return new Verdict(NeedsInput, waitEvidence);
+        var work = decided.Background is { Any: true } w ? w : null;
+        var evidence = work is null ? waitEvidence
+            : string.IsNullOrEmpty(waitEvidence) ? $"{work.Phrase()} running"
+            : $"{waitEvidence} · {work.Phrase()} running";
+        return new Verdict(NeedsInput, evidence, Background: work);
     }
 
     /// <summary>

@@ -137,52 +137,79 @@ public class BackgroundReportTests
     }
 
     [Fact]
-    public async Task AQuestionHeldOpen_WithBackgroundWorkRunning_IsWorkingInBackground_NotWaitingForYou()
+    public async Task AnUnansweredQuestion_WithBackgroundWorkRunning_IsWaitingForYou_NamingTheWork()
     {
-        // The report: "waiting for input" on a terminal with 12 background tasks. Something in it waited on a review
-        // panel (surface.waitEvent), and that wait used to decide needs-input before anything else was read.
+        // Questions waiting on the user outrank everything the terminal is doing: an agent that asks while its
+        // subagents run must still light the tab. The work is named beside the question, never in its place.
         var rig = Make();
         await ShowAsync(rig, IdleClaude, "bypass permissions");
         await CallAsync(rig, Report(rig.Id, ProcessTokens.Issue(rig.Id), RunningAgent,
             new { type = "shell", status = "running", description = "fleet-run tests" }));
-        rig.Proc.BeginUserWait("Waiting for your answer: Plan");
+        var wait = rig.Proc.BeginUserWait("plan", "Waiting for your answer: Plan");
 
         var verdict = rig.Proc.CurrentActivity(Later(10))!;
-        Assert.Equal(ActivityClassifier.Working, verdict.State);
-        Assert.True(verdict.InBackground);
-        // The question is still named: it is not lost, only not a stop.
-        Assert.Equal("waiting on 1 subagent, 1 shell · Waiting for your answer: Plan", verdict.Evidence);
-
-        // The work ends (the next Stop says nothing runs): the open question is the terminal's state again.
-        await CallAsync(rig, Report(rig.Id, ProcessTokens.Issue(rig.Id)));
-        var after = rig.Proc.CurrentActivity(Later(30))!;
-        Assert.Equal(ActivityClassifier.NeedsInput, after.State);
-        Assert.Equal("Waiting for your answer: Plan", after.Evidence);
-        rig.Proc.EndUserWait(answered: true, DateTime.UtcNow);
+        Assert.Equal(ActivityClassifier.NeedsInput, verdict.State);
+        Assert.False(verdict.InBackground);
+        Assert.Equal("Waiting for your answer: Plan · 1 subagent, 1 shell running", verdict.Evidence);
+        rig.Proc.EndUserWait(wait, answered: true, DateTime.UtcNow);
     }
 
     [Fact]
-    public async Task AQuestionHeldOpen_WithNothingRunning_IsWaitingForYou_AsBefore()
+    public async Task AnAnsweredQuestion_WhoseLongPollIsStillOpen_IsTheBackgroundWork_NotWaitingForYou()
+    {
+        // The report: "waiting for input" on a terminal with 12 background tasks, its review submitted, a
+        // surface.waitEvent on it still in flight. The answer settles the question when it is recorded; the
+        // lingering long-poll does not hold the terminal on the user.
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await CallAsync(rig, Report(rig.Id, ProcessTokens.Issue(rig.Id), RunningAgent,
+            new { type = "shell", status = "running", description = "fleet-run tests" }));
+        var lingering = rig.Proc.BeginUserWait("plan", "Waiting for your answer: Plan");
+        Assert.Equal(ActivityClassifier.NeedsInput, rig.Proc.CurrentActivity(Later(10))!.State);
+
+        rig.Proc.SettleUserWait("plan");
+        var verdict = rig.Proc.CurrentActivity(Later(10))!;
+        Assert.Equal(ActivityClassifier.Working, verdict.State);
+        Assert.True(verdict.InBackground);
+        Assert.Equal("waiting on 1 subagent, 1 shell", verdict.Evidence);
+
+        // The long-poll finally returns empty: no grace for a question already settled.
+        var returned = DateTime.UtcNow;
+        rig.Proc.EndUserWait(lingering, answered: false, returned);
+        Assert.Equal(ActivityClassifier.Working, rig.Proc.CurrentActivity(returned)!.State);
+    }
+
+    [Fact]
+    public async Task AnAnsweredQuestion_WithNothingRunning_IsWhatTheLifecycleSays()
     {
         var rig = Make();
         await ShowAsync(rig, IdleClaude, "bypass permissions");
-        rig.Proc.BeginUserWait("Waiting for your answer: Plan");
+        var lingering = rig.Proc.BeginUserWait("plan", "Waiting for your answer: Plan");
         var verdict = rig.Proc.CurrentActivity(Later(10))!;
         Assert.Equal(ActivityClassifier.NeedsInput, verdict.State);
         Assert.Equal("Waiting for your answer: Plan", verdict.Evidence);
-        rig.Proc.EndUserWait(answered: true, DateTime.UtcNow);
+
+        // A wait on another question is untouched by this one's answer.
+        var other = rig.Proc.BeginUserWait("review", "Waiting for your answer: Review");
+        rig.Proc.SettleUserWait("plan");
+        Assert.Equal("Waiting for your answer: Review", rig.Proc.CurrentActivity(Later(10))!.Evidence);
+        rig.Proc.EndUserWait(other, answered: true, DateTime.UtcNow);
+
+        // Both settled, the plan's long-poll still open: the idle screen decides.
         Assert.Equal(ActivityClassifier.Idle, rig.Proc.CurrentActivity(Later(11))!.State);
+        rig.Proc.EndUserWait(lingering, answered: false, DateTime.UtcNow);
+        Assert.Equal(ActivityClassifier.Idle, rig.Proc.CurrentActivity(DateTime.UtcNow.AddSeconds(1))!.State);
     }
 
     [Fact]
     public async Task APermissionPrompt_StillStops_WhateverRunsInTheBackground()
     {
-        // A real question from the agent (its Notification hook: a permission prompt) is the agent stopped on the
-        // user: background work does not hide it, and neither does an open review wait beside it.
+        // A real question from the agent (its Notification hook: a permission prompt) stands as it is: an open
+        // review wait beside it does not replace its evidence.
         var rig = Make();
         await ShowAsync(rig, IdleClaude, "bypass permissions");
         await CallAsync(rig, Report(rig.Id, ProcessTokens.Issue(rig.Id), RunningAgent));
-        rig.Proc.BeginUserWait("Waiting for your answer: Plan");
+        var wait = rig.Proc.BeginUserWait("plan", "Waiting for your answer: Plan");
         rig.Sink.SetLength(0);
         var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(8, "process.reportActivity", new
         {
@@ -194,19 +221,22 @@ public class BackgroundReportTests
         var verdict = rig.Proc.CurrentActivity(Later(10))!;
         Assert.Equal(ActivityClassifier.NeedsInput, verdict.State);
         Assert.Equal("Claude needs your permission to use Bash", verdict.Evidence);
-        rig.Proc.EndUserWait(answered: true, DateTime.UtcNow);
+        rig.Proc.EndUserWait(wait, answered: true, DateTime.UtcNow);
     }
 
     [Fact]
-    public void TheRule_LeavesAnyOtherNeedsInputAlone()
+    public void TheRule_AnOpenQuestionIsNeedsInput_AndLeavesAnyOtherNeedsInputAlone()
     {
         var work = new ActivityClassifier.BackgroundWork(0, 0, 0, Other: 12);
         var asked = new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, "Allow?", Background: work);
         Assert.Same(asked, ActivityClassifier.OverUserWait(asked, "Waiting for your answer: Plan"));
 
-        var idle = new ActivityClassifier.Verdict(ActivityClassifier.Idle, Background: work);
-        var held = ActivityClassifier.OverUserWait(idle, null);
-        Assert.Equal((ActivityClassifier.Working, true, "waiting on 12 background tasks"), (held.State, held.InBackground, held.Evidence));
+        var held = new ActivityClassifier.Verdict(ActivityClassifier.Working, "waiting on 12 background tasks",
+            Background: work, InBackground: true);
+        var open = ActivityClassifier.OverUserWait(held, "Waiting for your answer: Plan");
+        Assert.Equal((ActivityClassifier.NeedsInput, false, "Waiting for your answer: Plan · 12 background tasks running"),
+            (open.State, open.InBackground, open.Evidence));
+        Assert.Same(work, open.Background);
 
         var quiet = ActivityClassifier.OverUserWait(new ActivityClassifier.Verdict(ActivityClassifier.Idle), "Waiting for your answer: Plan");
         Assert.Equal((ActivityClassifier.NeedsInput, "Waiting for your answer: Plan"), (quiet.State, quiet.Evidence));
