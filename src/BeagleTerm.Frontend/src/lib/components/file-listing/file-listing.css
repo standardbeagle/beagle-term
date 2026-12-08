@@ -600,3 +600,6 @@
 :is(.file-listing, .fl-layer) .action-btn.more-btn { color: var(--fg-muted); padding: 0 4px; }
 :is(.file-listing, .fl-layer) .action-btn.more-btn:hover,
 :is(.file-listing, .fl-layer) .action-btn.more-btn[aria-expanded='true'] { color: var(--fg-primary); }
+
+/* A row the X-ray's next stage dropped (ObjectTable's `markedIds`), in every mode. */
+:is(.file-listing, .fl-layer) .fl-marked { text-decoration: line-through; opacity: 0.6; }

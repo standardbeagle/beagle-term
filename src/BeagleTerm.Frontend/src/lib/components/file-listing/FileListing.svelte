@@ -36,12 +36,19 @@
     viewKey?: string;
     /** Shown inside the file viewer: a file opened from here returns to this folder when closed. */
     inViewer?: boolean;
+    /** Rows drawn struck through, with `markedLabel` as their tooltip (an X-ray stage's dropped samples). */
+    markedIds?: ReadonlySet<string>;
+    markedLabel?: string;
   }
 
-  let { objects, sessionManagerId, viewKey, inViewer = false }: Props = $props();
+  let { objects, sessionManagerId, viewKey, inViewer = false, markedIds, markedLabel }: Props = $props();
 
   const rowActions = new ObjectRowActions(() => sessionManagerId, () => inViewer);
-  const ls = new FileListingState(() => objects, () => sessionManagerId ?? rowActions.producingSessionManagerId());
+  const ls = new FileListingState(
+    () => objects,
+    () => sessionManagerId ?? rowActions.producingSessionManagerId(),
+    () => ({ ids: markedIds, label: markedLabel })
+  );
 
   const pop = new FilePopovers();
 

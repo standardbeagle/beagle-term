@@ -57,6 +57,8 @@ import FileThumb from './FileThumb.svelte';
         class="tile tile-c-{e.category}"
         class:selected={menuOpen || ls.focusedId === e.id}
         class:is-hidden={e.isHidden}
+        class:fl-marked={ls.isMarked(e.id)}
+        title={ls.markedTitle(e.id)}
         data-file-id={e.id}
         aria-label={tapLabel(e)}
         onclick={(ev) => tap(e, ev.currentTarget)}

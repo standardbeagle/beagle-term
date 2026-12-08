@@ -310,6 +310,8 @@
       class:nested={row.depth > 0}
       class:expanded={isInfo}
       class:focused
+      class:fl-marked={ls.isMarked(e.id)}
+      title={ls.markedTitle(e.id)}
       role="treeitem"
       data-tree-row={e.id}
       aria-level={row.depth + 1}

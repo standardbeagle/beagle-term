@@ -844,7 +844,11 @@
   {@const actions = rowActions.actionsFor(obj, isRemoteSession)}
   {@const isInfoExpanded = infoExpandedRows.has(obj.id)}
   {@const hasProperties = obj.properties && Object.keys(obj.properties).length > 0}
-  <div class="fallback-row">
+  <div
+    class="fallback-row"
+    class:marked={markedIds?.has(obj.id) ?? false}
+    title={markedIds?.has(obj.id) ? markedLabel : undefined}
+  >
     <span class="kind-icon">{getKindIcon(obj.kind, obj)}</span>
     {#if hasProperties}
       <button
@@ -904,7 +908,7 @@
 {/snippet}
 
 {#if isFileListing}
-  <FileListing {objects} {sessionManagerId} {viewKey} />
+  <FileListing {objects} {sessionManagerId} {viewKey} {markedIds} {markedLabel} />
 {:else if hasColumns}
   <div class="object-table-wrapper">
     {#if hasProcesses}
@@ -1163,7 +1167,8 @@
     background-color: color-mix(in srgb, var(--accent-blue) 10%, transparent);
   }
 
-  .row.marked .cell:not(.icons):not(.actions-cell) {
+  .row.marked .cell:not(.icons):not(.actions-cell),
+  .fallback-row.marked .fallback-name {
     text-decoration: line-through;
     opacity: 0.6;
   }
