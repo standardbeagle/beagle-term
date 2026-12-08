@@ -620,6 +620,8 @@ public sealed partial class SessionServer
                 PriorOperationIds = handed.PriorOperationIds ?? [],
             };
             managed.SeedScreen(handed.Screen);
+            // After the screen: a snapshot can carry a reset, which clears what the program said.
+            managed.RestoreProgramState(handed.Program);
             if (handed.CellWidth is { } w && handed.CellHeight is { } h) managed.RestoreCellSize(new CellPixelSize(w, h));
             _processHandler.AdoptHandedOver(managed, handed);
             if (!byManager.TryGetValue(handed.SessionManagerId, out var list)) byManager[handed.SessionManagerId] = list = [];
