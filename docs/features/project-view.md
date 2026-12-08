@@ -28,6 +28,15 @@ last 6 hours. A listing carries no turns and reads no commits; `project.summary 
 
 ## Prompts: `turn.report`
 
+**Installed on every host, with no setup.** The hooks ship inside the agent plugin that every package and every
+WSL/SSH payload carries beside `beaglectl` (`agent-plugin/beagleterm/hooks/hooks.json`). The daemon names that
+plugin in each terminal's `CLAUDE_CODE_PLUGIN_DIRS` (`AgentPluginEnvironment`, applied by `PtyEnvironment.Build` to
+every PTY and pipes process), so every Claude Code 2.1.280+ started in a BeagleTerm terminal on that host loads
+them for that session only. Nothing is written to the user's config. `agent_plugin_hooks_test.go` holds the file
+to the CLI: each command is a real `beaglectl <verb> hook <event>`, under the event it was written for, and the
+activity and turn hooks are all there. `verify-package` refuses a package or payload whose plugin has no turn
+hooks. An older Claude Code ignores the variable; `beaglectl plugin install` covers that case.
+
 The agent plugin's hooks (`hooks.json`) run `beaglectl turn hook user-prompt-submit | post-tool-use |
 stop`, which send `turn.report {event: "prompt", prompt}` / `{event: "tool", files}` / `{event:
 "stop"}` with the terminal's process token. The daemon refuses a report without a token that names a

@@ -133,6 +133,12 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     if (-not (Test-Path (Join-Path $Path "session-server/$variant/agent-plugin/beagleterm/.claude-plugin/plugin.json"))) {
         $problems += "session-server/$variant missing agent-plugin/beagleterm"
     }
+    # Its hooks are how a Claude terminal on that host reports activity and turns (the project view's
+    # prompts) with no setup: a plugin without them is skills only, and nothing says so.
+    $hooks = Join-Path $Path "session-server/$variant/agent-plugin/beagleterm/hooks/hooks.json"
+    if (-not (Test-Path $hooks) -or -not (Select-String -Path $hooks -SimpleMatch 'beaglectl turn hook stop' -Quiet)) {
+        $problems += "session-server/$variant agent-plugin has no turn hooks (hooks/hooks.json)"
+    }
 }
 
 # The command-line tool beside the app. The local daemon runs from this directory and puts it
@@ -145,6 +151,10 @@ $ask = Join-Path $Path ($(if ($Rid -like 'win-*') { 'program-ask.exe' } else { '
 if (-not (Test-Path $ask)) { $problems += "missing $(Split-Path $ask -Leaf) (the Program Question helper)" }
 if (-not (Test-Path (Join-Path $Path 'agent-plugin/beagleterm/.claude-plugin/plugin.json'))) {
     $problems += 'missing agent-plugin/beagleterm'
+}
+$localHooks = Join-Path $Path 'agent-plugin/beagleterm/hooks/hooks.json'
+if (-not (Test-Path $localHooks) -or -not (Select-String -Path $localHooks -SimpleMatch 'beaglectl turn hook stop' -Quiet)) {
+    $problems += 'agent-plugin has no turn hooks (hooks/hooks.json)'
 }
 
 # The third-party notices (Porta.Pty, ConPTY, XTerm.NET are MIT-licensed on condition they travel).
