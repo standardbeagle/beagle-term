@@ -226,59 +226,173 @@ public sealed class LiveUpgradeTests
     }
 
     /// <summary>
-    /// A second upgrade that lands before the first one's rebuild (the rebuild waits for the previous donor to exit,
-    /// up to 30s) still carries the manager: the middle daemon does not hold it yet, and its manifest used to carry
-    /// no manager at all — the third daemon then ran the terminals under an id it never rebuilt, <c>sm.reconcile</c>
-    /// said "unknown", and the window refused every keystroke into them (2026-12-08, five hosts).
+    /// Two upgrades in a row, the second before the first successor has rebuilt the manager (it waits for its donor
+    /// to exit first, up to 30s): the second successor must still rebuild it under the same id and key. On a real
+    /// host two hops 12s apart handed on a manifest with no managers, the rebuild was dropped, and the window refused
+    /// every keystroke to terminals running under a manager id no daemon knew.
     /// </summary>
     [SkippableFact]
-    public async Task TwoUpgradesBeforeTheFirstRebuild_TheLastDaemonStillHoldsTheManager()
+    public async Task TwoUpgradesBeforeTheFirstRebuild_TheLastSuccessorRebuildsTheManager()
     {
         SkipUnlessLinux();
         var first = Daemon.CreateIsolatedForTests();
         await first.StartAsync();
-        Daemon? middle = null, last = null;
-        var rebuildHeld = new TaskCompletionSource();
+        Daemon? second = null;
+        Daemon? third = null;
+        var neverRebuilt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
-            const string sessionKey = "two-hop-tab";
+            const string sessionKey = "live-upgrade-two-hops";
             var (processId, pid, smId) = await StartTickingTerminalAsync(first, sessionKey);
 
-            middle = Daemon.CreateSuccessorForTests(first);
-            middle.RebuildGateForTests = rebuildHeld.Task;
+            second = Daemon.CreateSuccessorForTests(first);
+            second.RebuildGateForTests = neverRebuilt.Task; // its donor has not exited yet
             Task? adoption = null;
-            var outcome = await first.UpgradeAsync(path => { adoption = AdoptAsync(middle, path); return 0; }, CancellationToken.None);
+            var outcome = await first.UpgradeAsync(path => { adoption = AdoptAsync(second, path); return 0; }, CancellationToken.None);
             Assert.True(outcome.Upgraded, $"first upgrade refused at {outcome.Stage}: {outcome.Reason}");
             await adoption!.WaitAsync(TestTimeouts.Hang);
             await first.DisposeAsync();
-            Assert.Contains(smId, middle.PendingRebuildForTests.Keys);
 
-            // The middle daemon is upgraded again while its rebuild has not run.
-            last = Daemon.CreateSuccessorForTests(middle);
-            Task? second = null;
-            outcome = await middle.UpgradeAsync(path => { second = AdoptAsync(last, path); return 0; }, CancellationToken.None);
+            third = Daemon.CreateSuccessorForTests(second);
+            outcome = await second.UpgradeAsync(path => { adoption = AdoptAsync(third, path); return 0; }, CancellationToken.None);
             Assert.True(outcome.Upgraded, $"second upgrade refused at {outcome.Stage}: {outcome.Reason}");
-            await second!.WaitAsync(TestTimeouts.Hang);
-            rebuildHeld.TrySetResult();
-            await middle.DisposeAsync();
-            Assert.True(IsAlive(pid), $"child {pid} survived two upgrades");
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            // The first successor's rebuild may now run: having handed its terminals on, it must build nothing.
+            neverRebuilt.SetResult();
+            await second.DisposeAsync();
 
-            await using var client = await DaemonWireClient.ConnectAsync(last);
-            var reconcile = Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = smId }), "sm.reconcile on the last daemon");
-            Assert.True(reconcile.GetProperty("known").GetBoolean(), $"the last daemon holds the twice-handed manager: {reconcile}");
-            Assert.Contains(processId, reconcile.GetProperty("alive").GetRawText());
-            // And the window's reconnect under its key reattaches that same manager.
-            var connect = Result(await client.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey }), "sm.connect");
+            Assert.True(IsAlive(pid), $"child {pid} survived two upgrades");
+            await using var client = await DaemonWireClient.ConnectAsync(third);
+            var connect = Result(await client.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey }), "sm.connect on the last successor");
             Assert.Equal(smId, connect.GetProperty("sessionManagerId").GetString());
+            var reconcile = Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = smId }), "sm.reconcile");
+            Assert.True(reconcile.GetProperty("known").GetBoolean(), $"the last successor holds the manager: {reconcile}");
+            Assert.Contains(processId, reconcile.GetProperty("alive").GetRawText());
 
             await client.RequestAsync("process.kill", new { processId });
         }
         finally
         {
-            rebuildHeld.TrySetResult();
+            neverRebuilt.TrySetResult();
             await first.DisposeAsync();
-            if (middle is not null) await middle.DisposeAsync();
-            if (last is not null) await last.DisposeAsync();
+            if (second is not null) await second.DisposeAsync();
+            if (third is not null) await third.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A donor whose manifest carries no manager for a handed terminal (a build from before managers were handed,
+    /// or one that no longer held the manager): the adopter rebuilds a manager under the id the terminal names, so
+    /// <c>sm.reconcile</c> knows it and lists the terminal instead of answering <c>known: false</c>, which a window
+    /// reads as "the manager is gone".
+    /// </summary>
+    [SkippableFact]
+    public async Task ADonorThatHandsNoManager_TheAdopterRebuildsTheOneItsTerminalsName()
+    {
+        SkipUnlessLinux();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (processId, _, smId) = await StartTickingTerminalAsync(donor, "live-upgrade-unhanded");
+
+            successor = Daemon.CreateSuccessorForTests(donor);
+            Task? adoption = null;
+            Daemon.UpgradeOutcome outcome;
+            LiveUpgradeFaults.Override = "donor-without-managers";
+            try { outcome = await donor.UpgradeAsync(path => { adoption = AdoptAsync(successor, path); return 0; }, CancellationToken.None); }
+            finally { LiveUpgradeFaults.Override = null; }
+            Assert.True(outcome.Upgraded, $"upgrade refused at {outcome.Stage}: {outcome.Reason}");
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            await donor.DisposeAsync();
+
+            await using var client = await DaemonWireClient.ConnectAsync(successor);
+            var reconcile = Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = smId }), "sm.reconcile");
+            Assert.True(reconcile.GetProperty("known").GetBoolean(), $"the adopter rebuilt the manager its terminal names: {reconcile}");
+            Assert.Contains(processId, reconcile.GetProperty("alive").GetRawText());
+            var list = Result(await client.RequestAsync("process.list", new { sessionManagerId = smId }), "process.list");
+            Assert.Contains(processId, list.GetRawText());
+
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public void ManagersToRebuild_AreTheHandedOnes_PlusOneForEachIdATerminalNames()
+    {
+        var handed = new List<HandedManager> { new("a", "key-a", "Local", "local://", "/a") };
+        var cwds = new Dictionary<string, IReadOnlyList<string?>>(StringComparer.Ordinal)
+        {
+            ["a"] = ["/elsewhere"],
+            ["b"] = [null, "", "/b", "/c"],
+        };
+        var managers = Daemon.ManagersToRebuild(handed, cwds);
+        Assert.Equal(2, managers.Count);
+        Assert.Equal(handed[0], managers[0]);
+        Assert.Equal(new HandedManager("b", null, "Local", null, "/b"), managers[1]);
+        Assert.Empty(Daemon.ManagersToRebuild([], new Dictionary<string, IReadOnlyList<string?>>()));
+    }
+
+    /// <summary>
+    /// <c>server.upgrade</c> over the wire, as <c>--upgrade-daemon</c> sends it: the requester is answered with the
+    /// outcome, and the donor then stops — and it stops even when the requester has gone before the answer (a window
+    /// that drops its connection on <c>server.upgrading</c>, a deploy whose SSH session dropped). A donor that handed
+    /// its terminals on and stayed is a second daemon still parent of every shell, holding every master and its
+    /// fleet holds; hosts had such donors alive hours after their handovers, and their agents queue starved.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ServerUpgradeOverTheWire_AnswersTheRequester_ThenTheDonorStops(bool requesterWaits)
+    {
+        SkipUnlessLinux();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        var successor = Daemon.CreateSuccessorForTests(donor);
+        var stopped = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        donor.EnableRemoteShutdown(reason => stopped.TrySetResult(reason));
+        Task? adoption = null;
+        donor.StartAdopterForTests = (_, path) => { adoption = AdoptAsync(successor, path); return 0; };
+        try
+        {
+            var (processId, pid, _) = await StartTickingTerminalAsync(donor);
+
+            var requester = await DaemonWireClient.ConnectAsync(donor);
+            var sent = requester.Send("server.upgrade", new { });
+            if (requesterWaits)
+            {
+                var reply = Result(await requester.AwaitReplyAsync(sent, TestTimeouts.Hang), "server.upgrade");
+                Assert.True(reply.GetProperty("upgraded").GetBoolean(), $"server.upgrade answered: {reply}");
+                Assert.Equal(1, reply.GetProperty("moved").GetInt32());
+                await requester.DisposeAsync();
+            }
+            else
+            {
+                var sw = Stopwatch.StartNew();
+                while (Volatile.Read(ref adoption) is null && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(10);
+                Assert.NotNull(adoption);
+                await requester.DisposeAsync(); // gone mid-handover: nobody reads the answer
+            }
+
+            Assert.Equal("live upgrade", await stopped.Task.WaitAsync(TestTimeouts.Hang));
+            Assert.True(donor.HandedOver);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            await donor.DisposeAsync();
+            Assert.True(IsAlive(pid), $"child {pid} survived the donor's stop");
+
+            await using var client = await DaemonWireClient.ConnectAsync(successor);
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            await successor.DisposeAsync();
         }
     }
 

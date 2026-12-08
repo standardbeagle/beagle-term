@@ -58,12 +58,108 @@ public sealed class GuiBackendGrowthTests
         registry.Register("sm-gone", new LocalTransportConfig());
         var bridge = new FakeBridge();
         bridge.ResponseQueue.Enqueue(Ok("""{"known":false}"""));
+        bridge.ResponseQueue.Enqueue(Ok("""{"processes":[{"processId":"p-1","sessionManagerId":"sm-other"}]}"""));
 
         Assert.True(await SessionManagerRetirement.RetireIfGoneAsync(registry, bridge, "sm-gone")
             .WaitAsync(TestTimeouts.Hang));
 
         Assert.False(registry.TryGet("sm-gone", out _));
-        Assert.Equal("sm.reconcile", Assert.Single(bridge.SentRequests).Method);
+        Assert.Equal(["sm.reconcile", "process.listActivity"], bridge.SentRequests.Select(r => r.Method));
+    }
+
+    [Fact]
+    public async Task RetireIfGone_ADaemonWithoutTheProcessList_RetiresAsBefore()
+    {
+        var registry = new SessionTransportRegistry();
+        registry.Register("sm-gone", new LocalTransportConfig());
+        var bridge = new FakeBridge();
+        bridge.ResponseQueue.Enqueue(Ok("""{"known":false}"""));
+        bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, null, new JsonRpcError(JsonRpcProtocol.MethodNotFound, "no")));
+
+        Assert.True(await SessionManagerRetirement.RetireIfGoneAsync(registry, bridge, "sm-gone")
+            .WaitAsync(TestTimeouts.Hang));
+        Assert.False(registry.TryGet("sm-gone", out _));
+    }
+
+    [Fact]
+    public async Task RetireIfGone_AProcessListThatProvesNothing_KeepsTheManager()
+    {
+        var registry = new SessionTransportRegistry();
+        registry.Register("sm-maybe", new LocalTransportConfig());
+        var bridge = new FakeBridge();
+        bridge.ResponseQueue.Enqueue(Ok("""{"known":false}"""));
+        bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, null, new JsonRpcError(-32603, "boom")));
+
+        Assert.False(await SessionManagerRetirement.RetireIfGoneAsync(registry, bridge, "sm-maybe")
+            .WaitAsync(TestTimeouts.Hang));
+        Assert.True(registry.TryGet("sm-maybe", out _));
+    }
+
+    [Fact]
+    public async Task RetireIfGone_TerminalsStillRunUnderTheId_KeepsTheManager()
+    {
+        var registry = new SessionTransportRegistry();
+        registry.Register("sm-orphan", new LocalTransportConfig());
+        var bridge = new FakeBridge();
+        bridge.ResponseQueue.Enqueue(Ok("""{"known":false}"""));
+        bridge.ResponseQueue.Enqueue(Ok("""{"processes":[{"processId":"p-1","sessionManagerId":"sm-orphan"}]}"""));
+
+        Assert.False(await SessionManagerRetirement.RetireIfGoneAsync(registry, bridge, "sm-orphan")
+            .WaitAsync(TestTimeouts.Hang));
+        Assert.True(registry.TryGet("sm-orphan", out _));
+    }
+
+    // ── Orphaned terminals at restore ───────────────────────────────────────────
+
+    [Fact]
+    public async Task OrphanedTerminals_ARecordedTerminalLiveUnderAnUnheldManager_IsListedRunning()
+    {
+        var bridge = new FakeBridge();
+        // process.listActivity, then sm.reconcile for the one manager the recorded terminals name.
+        bridge.ResponseQueue.Enqueue(Ok("""
+            {"processes":[
+              {"processId":"p-orphan-1","sessionManagerId":"sm-gone"},
+              {"processId":"p-orphan-2","sessionManagerId":"sm-gone"},
+              {"processId":"p-unrecorded","sessionManagerId":"sm-gone"}]}
+            """));
+        bridge.ResponseQueue.Enqueue(Ok("""{"known":false}"""));
+        var list = Ok("""{"processes":[{"id":"p-listed","state":"running"}],"daemonInstanceId":"d-1"}""").Result!.Value;
+        RecordedSession[] records = [new("p-listed", "d-0"), new("p-orphan-1", "d-0"), new("p-orphan-2", "d-0"), new("p-dead", "d-0")];
+
+        var merged = await SmQueryRelay.WithOrphanedTerminalsAsync(bridge, list, records).WaitAsync(TestTimeouts.Hang);
+
+        var ids = merged.GetProperty("processes").EnumerateArray().Select(p => p.GetProperty("id").GetString()).ToList();
+        Assert.Equal(["p-listed", "p-orphan-1", "p-orphan-2"], ids);
+        Assert.Equal("d-1", merged.GetProperty("daemonInstanceId").GetString());
+        Assert.Equal(["process.listActivity", "sm.reconcile"], bridge.SentRequests.Select(r => r.Method));
+        var verdicts = SessionReconciler.FromProcessList(merged, records, null);
+        Assert.Equal(ReconcileVerdict.IsAlive, verdicts["p-orphan-1"]);
+        Assert.IsNotType<ReconcileVerdict.Alive>(verdicts["p-dead"]);
+    }
+
+    [Fact]
+    public async Task OrphanedTerminals_ATerminalOfAManagerTheDaemonHolds_IsNotClaimed()
+    {
+        var bridge = new FakeBridge();
+        bridge.ResponseQueue.Enqueue(Ok("""{"processes":[{"processId":"p-elsewhere","sessionManagerId":"sm-held"}]}"""));
+        bridge.ResponseQueue.Enqueue(Ok("""{"known":true}"""));
+        var list = Ok("""{"processes":[],"daemonInstanceId":"d-1"}""").Result!.Value;
+
+        var merged = await SmQueryRelay.WithOrphanedTerminalsAsync(bridge, list, [new("p-elsewhere", "d-0")])
+            .WaitAsync(TestTimeouts.Hang);
+
+        Assert.Empty(merged.GetProperty("processes").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task OrphanedTerminals_NothingMissing_AsksNothing()
+    {
+        var bridge = new FakeBridge();
+        var list = Ok("""{"processes":[{"id":"p-1","state":"running"}]}""").Result!.Value;
+
+        await SmQueryRelay.WithOrphanedTerminalsAsync(bridge, list, [new("p-1", null)]).WaitAsync(TestTimeouts.Hang);
+
+        Assert.Empty(bridge.SentRequests);
     }
 
     [Fact]
@@ -139,6 +235,8 @@ public sealed class GuiBackendGrowthTests
         registry.Register("stale-manager", new LocalTransportConfig());
         manager.Bridge.ResponseQueue.Enqueue(Ok("""{"stopped":true,"found":true}"""));
         manager.Bridge.ResponseQueue.Enqueue(Ok(stillKnown ? """{"known":true}""" : """{"known":false}"""));
+        // Not held: the retirement then asks whether any terminal still runs under it (none does).
+        manager.Bridge.ResponseQueue.Enqueue(Ok("""{"processes":[]}"""));
 
         var outcome = await new DesktopShutdown(manager, new TransportResolver(manager, manager), registry)
             .StopAsync(DetachedDesktop("durable-owner"), [new("durable-owner", null, "stale-manager")])
@@ -146,7 +244,7 @@ public sealed class GuiBackendGrowthTests
         // Retirement waits for the owner's daemon to have answered the shutdown (LayoutHandler).
         await outcome.RetireAsync().WaitAsync(TestTimeouts.Hang);
 
-        Assert.Equal("sm.reconcile", manager.Bridge.SentRequests[^1].Method);
+        Assert.Contains(manager.Bridge.SentRequests, r => r.Method == "sm.reconcile");
         Assert.Equal(expectRegistered, registry.TryGet("stale-manager", out _));
     }
 

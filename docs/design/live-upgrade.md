@@ -115,8 +115,8 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | Ledger and operation fields | `runOnce`, `relaunchSpec`, `relaunchAttempt`, `priorOperationIds`, `endsWithParent`; the operation record is begun again under the same id |
 | Job-control parent | `underJobParent` |
 | An exit the old daemon already collected | its code |
-| Session managers that own a terminal | id, index key, connection kind/URI, cwd — the new daemon rebuilds each (a fresh runspace) under the **same id and index key**, so a reconnecting GUI's `sm.connect` reattaches it and `sm.stop` still finds its terminals. A manager handed to a daemon that is upgraded again before its rebuild ran is carried on as it came (`_pendingRebuild`); an id a terminal names that no donor handed (an older donor, or one that no longer held it) is rebuilt under that id with no index key (`ManagersToRebuild`), so `sm.reconcile` never calls a live terminal's manager unknown |
-| tman bookings | the terminal's agent slot and the reservations it holds (`HandedSlot`): booked again by the adopter under its own pid, once each (`FleetAllocations.RebookHandedAsync`); the donor's end with the donor, which stops after the handover even when its requester cannot be answered (`ReplyThenStopAsync`) |
+| Session managers that own a terminal | id, index key, connection kind/URI, cwd — the new daemon rebuilds each (a fresh runspace) under the **same id and index key**, so a reconnecting GUI's `sm.connect` reattaches it and `sm.stop` still finds its terminals. A manager handed to a daemon that is upgraded again before its rebuild ran is carried on as it came (`_pendingManagers`, `ManagersToHand`); an id a terminal names that no donor handed (an older donor, or one that no longer held it) is rebuilt under that id with no index key (`ManagersToRebuild`), so `sm.reconcile` never calls a live terminal's manager unknown |
+| tman bookings | not the holds themselves — a tman hold is owned by the daemon's pid (`--pid`). The manifest carries what each was booked for (`HandedSlot`: the terminal's agent slot, and the reservations it holds); the donor releases them once the successor serves (`ReleaseHandedOver`), and the adopter books them again with `tman hold --running` (where tman has it) once the donor has exited or after 30 s (`BookAdoptedAsync`), so exactly one daemon books each terminal, once. A second upgrade before that booking hands the record on; a terminal that ended meanwhile is not booked |
 
 The environment, the cwd and the open files of a child are the child's own and never move.
 
@@ -238,7 +238,11 @@ donor            forgets the terminals WITHOUT killing them, replies to server.u
 ```
 
 The donor's answer to `server.upgrade` is `{upgraded: true, pid, instanceId, moved, casualties}` or
-`{upgraded: false, reason, stage}`.
+`{upgraded: false, reason, stage}`. After a handover the donor stops whether or not the answer could be
+written (a window drops its connection on `server.upgrading`; a requester whose SSH session dropped is not there
+to read it — `ReplyThenStopAsync`), and its teardown is bounded (`HandedOverDisposeBound`, 15 s) before the process
+ends regardless: the successor holds its own copy of every master, so the donor's exit hangs nothing up, and a donor
+that stays is a second daemon still parent of every shell and still holding its tman bookings.
 
 ### 5.3 Freezing a terminal
 
@@ -322,6 +326,11 @@ The adopter holds every `sm.*` request until the managers it was handed are rebu
 (`WaitForHandoverRebuildAsync`; the rebuild starts when the donor exits, which is also when the GUI's
 link drops and reconnects): an `sm.connect` under a handed manager's key could otherwise build a
 second manager beside it, and an `sm.reconcile` for the handed id answer `known: false`.
+A manager stays pending until it is rebuilt, and a pending one is handed on as it was received: a second
+upgrade inside the donor-exit wait used to find none of them built, hand on a manifest with no managers, and
+drop the rebuild for good. A daemon that has handed its terminals on rebuilds nothing more. And a manager id
+an adopted terminal names that the manifest did not carry (an older donor) is rebuilt without a session key
+under that id, so `sm.reconcile` knows it and `sm.attach` can name it.
 `InstanceId` itself is new: it names the daemon process whose in-memory state is
 current, and the runspaces really were rebuilt; the transcript seeding rule ("seed when the file is
 another daemon's") is exactly right for them.

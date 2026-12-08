@@ -72,6 +72,8 @@ internal sealed partial class ProcessRpcHandler
     internal void ForgetHandedOver(ManagedProcess managed)
     {
         var id = managed.Id;
+        // Its tman bookings go back now: the adopter books them again once this daemon has gone, never beside it.
+        Allocations?.ReleaseHandedOver([id]);
         managed.ReleaseForHandover();
         _processIndex.TryRemove(id, out _);
         _processOwners.TryRemove(id, out _);
@@ -103,8 +105,17 @@ internal sealed partial class ProcessRpcHandler
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
         managed.AttachAndStartReading(null);
         ServerLog.Log($"process.adopt: id={id} pid={handed.Pid} sm={managed.Model.SessionManagerId} (live upgrade)");
-        // The donor's bookings for it end with the donor (they are owned by its pid): booked again here, once.
-        if (handed.Slots is { Count: > 0 } slots && Allocations is { } bookings)
-            _ = bookings.RebookHandedAsync(id, slots, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// The adopter books again the tman bookings of the terminals it was handed, once the donor (which gave them
+    /// back) has gone: <see cref="Fleet.FleetAllocations.BookAdoptedAsync"/>. Null when bookings are off here.
+    /// </summary>
+    internal Task? BookAdoptedSlots(IEnumerable<HandedProcess> handed, int donorPid)
+    {
+        if (Allocations is not { } bookings) return null;
+        var slots = handed.Where(h => h.Slots is { Count: > 0 })
+            .Select(h => (h.Id, (IReadOnlyList<HandedSlot>)h.Slots!)).ToList();
+        return bookings.BookAdoptedAsync(slots, donorPid, id => TryGetLiveProcess(id, out _));
     }
 }

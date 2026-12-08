@@ -92,8 +92,10 @@ internal sealed record HandedProcess
     /// <summary>Format 2: where the terminal lives in the PTY host, and the offset its successor resumes from.</summary>
     public HostTerminal? Host { get; init; }
     /// <summary>
-    /// The tman bookings this host's daemon holds for the terminal (its agent slot, its own reservations): the
-    /// adopter books each again under its own pid, once. Absent from an older donor (nothing is re-booked).
+    /// The tman bookings this host's daemon holds for the terminal (its agent slot, its own reservations), or was
+    /// handed and has not booked yet. A hold is owned by the donor's pid and cannot move: the donor releases it once
+    /// the successor serves, and the adopter books it again under its own pid, once, after the donor has gone.
+    /// Absent for a terminal with none, and from an older donor (nothing is booked again).
     /// </summary>
     public List<HandedSlot>? Slots { get; init; }
 }

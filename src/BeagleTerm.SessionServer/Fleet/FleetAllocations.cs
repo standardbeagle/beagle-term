@@ -12,7 +12,7 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// machines polled, merged into one <c>FleetSnapshot</c> with leases, holds and agent terminals, and
 /// pushed to subscribers as <c>fleet.allocationChanged</c> at most once a second.
 /// </summary>
-internal sealed class FleetAllocations : IDisposable
+internal sealed partial class FleetAllocations : IDisposable
 {
     internal static readonly TimeSpan LocalInterval = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan RemoteInterval = TimeSpan.FromSeconds(15);
@@ -272,69 +272,10 @@ internal sealed class FleetAllocations : IDisposable
 
     public string? SessionOf(string processId) => _sessions.GetValueOrDefault(processId);
 
-    // ---- live upgrade -------------------------------------------------------------------------------
-
-    /// <summary>
-    /// The live bookings of this host that belong to a terminal a live upgrade hands on: its agent slot (bound to
-    /// it) and the reservations it took itself (held by it). Null when it has none. Only this machine's: a booking
-    /// on another machine is a remote tman's, reached over this daemon's ssh, and it is not carried.
-    /// </summary>
-    internal List<LiveUpgrade.HandedSlot>? HandoverSlotsOf(string processId)
-    {
-        var slots = Holds.List()
-            .Where(h => h.State != "ended" && string.Equals(h.Spec.Machine, LocalMachine, StringComparison.OrdinalIgnoreCase))
-            .Select(h => (Hold: h, Bound: h.BoundProcessId == processId,
-                Held: h.Spec.Holder is { Host: FleetHolder.LocalHost } holder && holder.ProcessId == processId))
-            .Where(x => x.Bound || x.Held)
-            .Select(x => new LiveUpgrade.HandedSlot(x.Hold.Spec.Kind, x.Hold.Spec.Queue, x.Hold.Spec.Cores, x.Hold.Spec.MemMb,
-                x.Hold.Spec.Slots, x.Hold.Spec.Program, x.Hold.Spec.AgentLabel, x.Hold.Spec.Parent, x.Hold.Spec.AgentSession,
-                x.Bound, x.Held ? x.Hold.Spec.Holder!.Name : null))
-            .ToList();
-        return slots.Count > 0 ? slots : null;
-    }
-
-    /// <summary>
-    /// The adopter's half: books again, under this daemon's pid, each booking a handed terminal held on the donor —
-    /// ONCE. A booking of the same kind this daemon already holds for the terminal is not taken again, so a
-    /// terminal never holds two slots for one agent. The donor's own bookings end with the donor (it exits after
-    /// the handover, and tman ends a hold whose owner pid is gone); until then these wait in line behind them,
-    /// so the queue is never booked twice for one terminal. Never throws: a booking that cannot be taken is logged,
-    /// and the terminal runs on as it does on a host without tman.
-    /// </summary>
-    internal async Task RebookHandedAsync(string processId, IReadOnlyList<LiveUpgrade.HandedSlot> slots, CancellationToken ct)
-    {
-        try
-        {
-            if (Poller(LocalMachine) is { } poller && poller.Last.Caps.State == "unknown")
-                await poller.PollOnceAsync(ct).ConfigureAwait(false);
-            foreach (var slot in slots)
-            {
-                var have = Holds.List().Any(h => h.State != "ended" && h.Spec.Kind == slot.Kind
-                    && (slot.Bound ? h.BoundProcessId == processId
-                        : h.Spec.Holder is { Host: FleetHolder.LocalHost } x && x.ProcessId == processId));
-                if (have) continue;
-                var spec = new ReserveSpec(LocalMachine, slot.Queue, slot.Kind, slot.Cores, slot.MemMb, slot.Slots,
-                    Reason: "live upgrade", Holder: slot.Bound ? null : new FleetHolder(FleetHolder.LocalHost, processId, slot.HolderName),
-                    AgentSession: slot.AgentSession, Program: slot.Program, AgentLabel: slot.AgentLabel, Parent: slot.Parent);
-                var (hold, error) = Holds.Start(spec);
-                if (hold is null)
-                {
-                    ServerLog.Log($"fleet: {slot.Kind} booking of handed terminal {processId} not taken again ({error})");
-                    continue;
-                }
-                if (slot.Bound) Holds.Bind(hold, processId);
-                ServerLog.Log($"fleet: {slot.Kind} booking of handed terminal {processId} taken again as {hold.Id} (live upgrade)");
-            }
-        }
-        catch (Exception ex)
-        {
-            ServerLog.Log($"fleet: bookings of handed terminal {processId} not taken again: {ex.GetType().Name}");
-        }
-    }
-
     public void OnProcessGone(string processId)
     {
         _sessions.TryRemove(processId, out _);
+        ForgetSlotsToBook(processId);
         foreach (var (k, v) in _wrapped) if (v == processId) _wrapped.TryRemove(k, out _);
         Holds.OnProcessGone(processId);
         MarkDirty();

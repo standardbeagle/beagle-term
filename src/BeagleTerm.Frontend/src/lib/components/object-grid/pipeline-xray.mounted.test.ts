@@ -53,7 +53,39 @@ const report: XrayReport = {
   ]
 };
 
+const stopped: XrayReport = {
+  limits: report.limits,
+  stages: [
+    { index: 0, text: 'Get-ChildItem', captured: true, count: 6, types: [], properties: [], samples: [],
+      samplesTruncated: false, nextStage: 'passed', dropped: 0, droppedSampleIds: [], stoppedBy: null },
+    { index: 1, text: 'Sort-Object', captured: true, count: 4, types: [], properties: ['Name', 'CPU'],
+      samples: [proc('a', 'pwsh', '20'), proc('b', 'idle', '0'), proc('c', 'code', '15'), proc('d', 'node', '9')] as never,
+      samplesTruncated: false, nextStage: 'stopped', dropped: 0, droppedSampleIds: [], stoppedBy: 2 },
+    { index: 2, text: 'Select-Object -First 3', captured: true, count: 3, types: [], properties: [], samples: [],
+      samplesTruncated: false, nextStage: 'final', dropped: null, droppedSampleIds: [] }
+  ]
+};
+
 describe('pipeline x-ray strip', () => {
+  it('shows a Select -First stop as a stop, never as the stage before it dropping an object', async () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(PipelineXray as never, { target: host, props: { report: stopped, sessionManagerId: 'sm-1', viewKey: 'e2' } }) as Record<string, unknown>;
+    await settle();
+
+    const edges = [...host.querySelectorAll('[data-testid="xray-edge"]')];
+    expect(edges.map(e => e.textContent)).toEqual(['→', '⇥']);
+    expect(host.querySelector('.xray-edge.filtered')).toBeNull();
+
+    host.querySelectorAll<HTMLButtonElement>('[data-testid="xray-stage"]')[1].click();
+    await settle();
+    const detail = host.querySelector('[data-testid="xray-detail"]')!;
+    expect(detail.querySelector('[data-testid="xray-stopped"]')?.textContent).toBe('Stopped early by Select-Object -First 3');
+    expect(detail.textContent).not.toContain('Struck through');
+    expect(detail.querySelectorAll('.row.marked')).toHaveLength(0);
+  });
+
+
   it('shows each stage with its count and what the next stage dropped, and opens a stage\'s objects', async () => {
     host = document.createElement('div');
     document.body.appendChild(host);
