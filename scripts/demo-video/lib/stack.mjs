@@ -63,3 +63,32 @@ export function beaglectl(...args) {
   const opts = typeof args.at(-1) === 'object' ? args.pop() : {};
   return stackSh(['beaglectl', ...args].map(shq).join(' '), opts);
 }
+
+/**
+ * "The window died": the stack kills its backend (the GUI process) by pid, leaving the daemon
+ * and every terminal running, and starts a new backend after BEAGLE_DEMO_BACKEND_DOWN_MS (3000).
+ * The page sees its connection drop and reconnects by itself.
+ */
+export async function killWindow() {
+  const t = stackTarget();
+  if (t.container) {
+    await new Promise((res, rej) => execFile('docker', ['kill', '-s', 'USR2', t.container],
+      (e) => (e ? rej(e) : res())));
+  } else {
+    const pid = Number(fs.readFileSync(path.join(path.dirname(t.envFile), 'stack.pid'), 'utf8'));
+    process.kill(pid, 'SIGUSR2');
+  }
+}
+
+/** The SessionServer dll inside the stack (for --upgrade-daemon and friends). */
+export function serverDll() {
+  const t = stackTarget();
+  const repo = t.container ? '/opt/beagleterm' : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', '..');
+  return `${repo}/src/BeagleTerm.SessionServer/bin/Debug/net10.0/BeagleTerm.SessionServer.dll`;
+}
+
+/** Live-upgrade the stack's local daemon to a successor (Linux). Resolves to the client's line. */
+export async function upgradeDaemon() {
+  const out = await stackSh(`dotnet exec '${serverDll()}' --upgrade-daemon --local`, {timeout: 120_000});
+  return out.trim().split('\n').filter((l) => l.startsWith('BEAGLE_UPGRADE')).pop() || out.trim();
+}

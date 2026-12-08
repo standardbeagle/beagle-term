@@ -21,13 +21,24 @@ demo="$here/${demo_arg%/}"
 [ -f "$demo/demo.json" ] || { echo "no $demo/demo.json" >&2; exit 2; }
 name=$(node -e "console.log(require(process.argv[1]).name)" "$demo/demo.json")
 deliver="${BEAGLE_DEMO_DELIVER:-$here/out/deliver}/$name"
-port="${BEAGLE_DEMO_FRONTEND_PORT:-5373}"
 
 engine=$("$here/fetch-engine.sh")
 
-# One stack per port per machine: a second recording here waits rather than colliding on it.
-exec 8>"${TMPDIR:-/tmp}/bt-demo-stack-$port.lock"
-if ! flock -n 8; then echo "[record] another recording holds port $port; waiting" >&2; flock 8; fi
+# Narration: edge-tts on PATH, else a private venv beside the engine cache (a runner without it
+# would otherwise assemble silent, since every demo marks its narration optional).
+if ! command -v edge-tts >/dev/null; then
+  venv="${XDG_CACHE_HOME:-$HOME/.cache}/bt-demo-engine-tts"
+  if [ ! -x "$venv/bin/edge-tts" ]; then
+    echo "[record] installing edge-tts into $venv" >&2
+    python3 -m venv "$venv" >&2 && "$venv/bin/pip" install -q edge-tts >&2 || echo "[record] edge-tts unavailable: silent" >&2
+  fi
+  [ -x "$venv/bin/edge-tts" ] && export PATH="$venv/bin:$PATH"
+fi
+
+# A port (and container) of this run's own: two recordings on one machine never collide.
+. "$here/lib/port.sh"
+claim_demo_port
+run_dir=$(node "$here/lib/run-spec.mjs" "$demo" "$BEAGLE_DEMO_FRONTEND_PORT")
 
 assemble_only=0
 for a in "$@"; do [ "$a" = "--assemble-only" ] && assemble_only=1; done
@@ -36,14 +47,15 @@ if [ "$assemble_only" = 0 ] && [ "${BEAGLE_DEMO_SKIP_PREPARE:-}" != 1 ]; then
 fi
 
 echo "[record] $name: engine $engine" >&2
-(cd "$engine" && node engine/demo.mjs "$demo" "$@")
+(cd "$engine" && node engine/demo.mjs "$run_dir" "$@")
 
-src="$demo/out/$name.webm"
+out="$run_dir/out"
+src="$out/$name.webm"
 [ -f "$src" ] || { echo "[record] no $src after assembly" >&2; exit 1; }
 mkdir -p "$deliver"
 cp "$src" "$deliver/$name.webm"
-for vtt in "$demo/out/$name.webm.vtt" "$demo/out/$name.vtt"; do [ -f "$vtt" ] && cp "$vtt" "$deliver/$name.vtt" && break; done
-[ -f "$demo/out/$name.timing.txt" ] && cp "$demo/out/$name.timing.txt" "$deliver/"
+for vtt in "$out/$name.webm.vtt" "$out/$name.vtt"; do [ -f "$vtt" ] && cp "$vtt" "$deliver/$name.vtt" && break; done
+[ -f "$out/$name.timing.txt" ] && cp "$out/$name.timing.txt" "$deliver/"
 at="${POSTER_AT:-$(node -e "console.log(require(process.argv[1]).poster ?? 6)" "$demo/demo.json")}"
 ffmpeg -y -v error -ss "$at" -i "$src" -frames:v 1 -vf scale=960:-1 "$deliver/$name-poster.webp"
 # README animation: loops like a gif; 8 fps at 720 wide keeps it README-sized.
@@ -54,7 +66,7 @@ dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$deliver/$name
 # Bounded storage: the takes and mezzanines are only needed to re-cut. The voice cache stays
 # (small, and a re-render then reuses the approved read).
 if [ "${KEEP_TAKES:-}" != 1 ]; then
-  find "$demo/out/.work" -mindepth 1 -maxdepth 1 ! -name cache -exec rm -rf {} + 2>/dev/null || true
+  find "$out/.work" -mindepth 1 -maxdepth 1 ! -name cache -exec rm -rf {} + 2>/dev/null || true
 fi
 rm -f "$src"
 ls -la "$deliver"

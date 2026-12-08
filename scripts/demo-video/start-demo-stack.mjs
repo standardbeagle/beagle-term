@@ -69,6 +69,12 @@ if (process.argv.includes('--prepare')) {
   // Static: the same binary runs on the host and in the stack container.
   run('go', ['build', '-o', path.join(binDir, 'beaglectl'), '.'],
     {cwd: path.join(repo, 'tools/beaglectl'), env: {...process.env, CGO_ENABLED: '0'}});
+  // The daemon answers `tmux split-window` & co. through beaglectl installed as tmux-shim/tmux beside
+  // it (the published payload ships it; a Linux dev build does not), so a terminal can open panes.
+  const shim = path.join(path.dirname(serverDll), 'tmux-shim');
+  fs.mkdirSync(shim, {recursive: true});
+  fs.copyFileSync(path.join(binDir, 'beaglectl'), path.join(shim, 'tmux'));
+  fs.chmodSync(path.join(shim, 'tmux'), 0o755);
   if (containerWanted()) ensureImage();
   const py = findPillowPython();
   log(py ? `inline images: ${py} has Pillow` : 'inline images: no python3 with Pillow — the pure-python fallback card will be drawn');
@@ -194,6 +200,32 @@ beaglectl editor save "$f" >/dev/null
 echo "wrote and saved $f"
 `);
 fs.chmodSync(path.join(demoBin, 'write-notes'), 0o755);
+// `release-assistant`: an agent-style full-screen UI that draws once and opens vim / a shell
+// without leaving its screen (the nested-alternate-screens video).
+fs.writeFileSync(path.join(demoBin, 'release-assistant'),
+  `#!/bin/sh\nexec python3 ${JSON.stringify(path.join(here, 'lib', 'agent-console.py'))} "$@"\n`);
+fs.chmodSync(path.join(demoBin, 'release-assistant'), 0o755);
+// `count`: a counter that names its own pid, for "nothing restarted" beats. A program, not a
+// compound line, so it runs in a PTY the daemon owns (and a live upgrade hands over).
+fs.writeFileSync(path.join(demoBin, 'count'), `#!/bin/bash
+printf 'counter running as pid %s\\n' $$
+i=0
+while :; do i=$((i+1)); printf '\\r  tick %6d' $i; sleep 0.25; done
+`);
+fs.chmodSync(path.join(demoBin, 'count'), 0o755);
+// `upgrade-session-server`: live-upgrade this stack's local daemon (Linux): it hands every
+// terminal to a successor process and exits. Prints BEAGLE_UPGRADE=OK pid=<new> moved=<n>.
+fs.writeFileSync(path.join(demoBin, 'upgrade-session-server'),
+  `#!/bin/sh\nexec dotnet exec ${JSON.stringify(serverDll)} --upgrade-daemon --local "$@"\n`);
+fs.chmodSync(path.join(demoBin, 'upgrade-session-server'), 0o755);
+// `claude`: the scripted stand-in agent (lib/fake-agent.sh). Agent detection is by program name, so
+// it is installed under that name; `/claude` chats still use the mock in BEAGLE_CLAUDE_PATH.
+fs.copyFileSync(path.join(here, 'lib', 'fake-agent.sh'), path.join(demoBin, 'claude'));
+fs.chmodSync(path.join(demoBin, 'claude'), 0o755);
+// `release-agent`: the stand-in that talks to the user through notices, an interview, a plan to
+// approve, a table and a chart, and a teammate pane (lib/talker.sh).
+fs.copyFileSync(path.join(here, 'lib', 'talker.sh'), path.join(demoBin, 'release-agent'));
+fs.chmodSync(path.join(demoBin, 'release-agent'), 0o755);
 
 const env = {
   PATH: `${demoBin}:${process.env.PATH}`,
@@ -257,6 +289,7 @@ const start = (tag, cmd, args, opts) => {
   pipe(p.stderr, tag + '!');
   p.on('exit', (code, sig) => {
     log(`${tag} exited (${code ?? sig})`);
+    if (p.restarting) return;
     if (!stopping) shutdown(1);
   });
   children.push(p);
@@ -264,7 +297,27 @@ const start = (tag, cmd, args, opts) => {
 };
 
 log(`root ${root} (instance demo, run ${runId})`);
-start('backend', 'dotnet', ['exec', appDll, '--dev-server', '--port', backendPort], {cwd: repo});
+const startBackend = () => start('backend', 'dotnet', ['exec', appDll, '--dev-server', '--port', backendPort], {cwd: repo});
+let backend = startBackend();
+
+// SIGUSR2: "the window died". Kill the backend (the GUI process) by its pid alone — the local
+// daemon is its child in the same process group and must outlive it, as it does when a real window
+// is force-quit — then start a new one, which finds the running daemon through its discovery file.
+// BEAGLE_DEMO_BACKEND_DOWN_MS (default 3000) is how long the window stays dead.
+process.on('SIGUSR2', async () => {
+  if (stopping || backend.restarting) return;
+  log('killing the backend (the window), leaving the daemon');
+  backend.restarting = true;
+  const dead = new Promise((r) => backend.once('exit', r));
+  try { process.kill(backend.pid, 'SIGKILL'); } catch { /* gone */ }
+  await dead;
+  children.splice(children.indexOf(backend), 1);
+  await new Promise((r) => setTimeout(r, Number(process.env.BEAGLE_DEMO_BACKEND_DOWN_MS || 3000)));
+  if (stopping) return;
+  backend = startBackend();
+  log('backend restarted');
+});
+fs.writeFileSync(path.join(root, 'stack.pid'), `${process.pid}\n`);
 // In the container Vite must answer on the published port; outside it stays on loopback.
 start('vite', path.join(frontendDir, 'node_modules/.bin/vite'),
   ['--host', inContainer ? '0.0.0.0' : '127.0.0.1', '--port', frontendPort, '--strictPort'],
@@ -342,6 +395,8 @@ function seedWorkspace(homeDir, e) {
   };
   const w = (f, s) => fs.writeFileSync(path.join(proj, f), s);
   git('init', '-q');
+  // A remote names the project (the project view keys a repo by its origin); nothing is fetched.
+  git('remote', 'add', 'origin', 'https://github.com/example/beagle-demo.git');
   w('README.md', '# beagle-demo\n\nA tiny project for the BeagleTerm tour.\n');
   w('src/server.ts', "export function start(port = 8080) {\n  console.log(`listening on ${port}`);\n}\n");
   w('package.json', '{\n  "name": "beagle-demo",\n  "version": "0.1.0"\n}\n');

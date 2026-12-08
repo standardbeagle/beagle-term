@@ -1,0 +1,54 @@
+{
+  "name": "nested-screens",
+  "viewport": {"width": 1440, "height": 900},
+  "fps": 25,
+  "captionBand": 90,
+  "poster": 20,
+  "brand": {"image": "../assets/sb-logo-light.png", "position": "band"},
+  "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
+  "setup": {
+    "upstream": "../start-demo-stack.mjs",
+    "waitFor": "http://127.0.0.1:5373/",
+    "upstreamReadyMs": 180000
+  },
+  "segments": [
+    {
+      "id": "card-intro",
+      "type": "card",
+      "dur": 3.2,
+      "kicker": "BeagleTerm · nested full-screen programs",
+      "title": "Every layer comes back",
+      "sub": "A shell inside an agent's screen, vim inside that shell. Reload at any depth."
+    },
+    {
+      "id": "layers",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/layers.mjs",
+      "keep": [["mark:ready-0.2", "end"]]
+    },
+    {
+      "id": "card-outro",
+      "type": "card",
+      "dur": 3,
+      "kicker": "BeagleTerm",
+      "title": "The server keeps the screen",
+      "sub": "Each full-screen layer is saved, restored and repainted on reattach"
+    }
+  ],
+  "narration": {
+    "voice": "en-US-AndrewNeural",
+    "rate": "+4%",
+    "optional": true,
+    "segments": [
+      {"id": "n1", "at": "layers+mark:outer-1.5", "text": "This is a full-screen assistant, the kind an agent shows. It draws its screen once, then waits."},
+      {"id": "n2", "at": "layers+mark:shell-1.8", "text": "From inside it, open a shell on a screen of its own."},
+      {"id": "n3", "at": "layers+mark:vim-0.6", "text": "And vim inside that shell. Three layers deep."},
+      {"id": "n4", "at": "layers+mark:vim-reloaded-0.5", "text": "Reload the page: vim comes back exactly as it was."},
+      {"id": "n5", "at": "layers+mark:back-shell-0.2", "text": "Quit vim, and the shell is there, with its output."},
+      {"id": "n6", "at": "layers+mark:back-outer-0.2", "text": "Leave the shell, and the assistant's screen returns, though it never drew it again. The session server kept every layer."}
+    ]
+  }
+}

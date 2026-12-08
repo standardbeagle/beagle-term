@@ -208,3 +208,40 @@ export async function waitText(page, selector, re, timeout = 30_000) {
   await page.waitForFunction(([s, src]) => [...document.querySelectorAll(s)]
     .some((e) => new RegExp(src).test(e.innerText || e.textContent || '')), [selector, re.source], {timeout});
 }
+
+// --- inline terminals ----------------------------------------------------------------------
+
+/** Give keyboard focus to the active desktop's last terminal (after a reload or a click elsewhere). */
+export async function focusPty(page) {
+  const x = page.locator(sel.anyPty).last();
+  await x.waitFor({state: 'visible', timeout: 30_000});
+  await x.click({position: {x: 20, y: 6}});
+  await x.locator('.xterm-helper-textarea').focus().catch(() => {});
+}
+
+/**
+ * The text on the active desktop's last terminal screen, from the xterm instance a dev build hangs
+ * on the element (`__beagleXterm`); `{alternate}` says which buffer is showing.
+ */
+export async function ptyScreen(page) {
+  return page.evaluate((s) => {
+    const els = [...document.querySelectorAll(s)];
+    const t = els.length ? els[els.length - 1].__beagleXterm : null;
+    if (!t) return {text: els.map((e) => e.textContent).join('\n'), alternate: null};
+    const b = t.buffer.active;
+    const lines = [];
+    for (let i = 0; i < t.rows; i++) lines.push(b.getLine(b.viewportY + i)?.translateToString(true) ?? '');
+    return {text: lines.join('\n'), alternate: b.type === 'alternate'};
+  }, sel.anyPty);
+}
+
+/** Wait until the active terminal's screen matches `re`. */
+export async function waitScreen(page, re, timeout = 30_000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const {text} = await ptyScreen(page);
+    if (re.test(text)) return text;
+    if (Date.now() > end) throw new Error(`terminal never showed ${re}; it shows:\n${text}`);
+    await page.waitForTimeout(150);
+  }
+}

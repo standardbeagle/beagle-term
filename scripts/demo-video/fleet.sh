@@ -20,11 +20,11 @@ name="${FLEET_NAME:-bt-demo-videos}"
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 ssh_opts=(-o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR)
-run() { fleet-run --dirty --name "$name" --kind e2e --cores "${FLEET_CORES:-6}" --mem "${FLEET_MEM:-8G}" -- "$1" 2>&1 | tee "$log"; }
+run() { fleet-run --dirty --name "$name" --kind e2e --cores "${FLEET_CORES:-4}" --mem "${FLEET_MEM:-5G}" -- "$1" 2>&1 | tee "$log"; }
 
 if [ "${1:-}" = --rehearse ]; then
   shift
-  run "node scripts/demo-video/start-demo-stack.mjs --prepare && rm -rf scripts/demo-video/out/rehearsal && node scripts/demo-video/rehearse.mjs$(printf ' %q' "$@")"
+  run "node scripts/demo-video/start-demo-stack.mjs --prepare && rm -rf scripts/demo-video/out/rehearsal && . scripts/demo-video/lib/port.sh && claim_demo_port && node scripts/demo-video/rehearse.mjs$(printf ' %q' "$@")"
   line=$(grep -a '^REHEARSAL ' "$log" | tail -1)
   [ -n "$line" ] || { echo "[fleet] rehearsal did not finish" >&2; exit 1; }
   host=$(sed -E 's/.*host=([^ ]+).*/\1/' <<<"$line"); dir=$(sed -E 's/.*dir=([^ ]+).*/\1/' <<<"$line")

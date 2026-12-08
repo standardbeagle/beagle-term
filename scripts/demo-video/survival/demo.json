@@ -1,0 +1,65 @@
+{
+  "name": "session-survival",
+  "viewport": {"width": 1440, "height": 900},
+  "fps": 25,
+  "captionBand": 90,
+  "poster": 14,
+  "brand": {"image": "../assets/sb-logo-light.png", "position": "band"},
+  "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
+  "setup": {
+    "upstream": "../start-demo-stack.mjs",
+    "waitFor": "http://127.0.0.1:5373/",
+    "upstreamReadyMs": 180000
+  },
+  "segments": [
+    {
+      "id": "card-intro",
+      "type": "card",
+      "dur": 3.2,
+      "kicker": "BeagleTerm · session survival",
+      "title": "Close the window. Keep the work.",
+      "sub": "Terminals live in a session server, the way tmux works, not in the window."
+    },
+    {
+      "id": "window",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/window.mjs",
+      "keep": [["mark:ready-0.2", "end"]]
+    },
+    {
+      "id": "detach",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/detach.mjs",
+      "keep": [["mark:ready-0.2", "end"]]
+    },
+    {
+      "id": "card-outro",
+      "type": "card",
+      "dur": 3,
+      "kicker": "BeagleTerm",
+      "title": "Your terminal, kept",
+      "sub": "Local, WSL and SSH hosts · desktops that survive the window"
+    }
+  ],
+  "narration": {
+    "voice": "en-US-AndrewNeural",
+    "rate": "+4%",
+    "optional": true,
+    "segments": [
+      {"id": "n1", "at": "window+0.4", "text": "A build is running here, and htop on a second desktop."},
+      {"id": "n2", "at": "window+mark:kill-0.3", "text": "Now kill the window. Not a reload: the app process is gone."},
+      {"id": "n3", "at": "window+mark:closed+0.3", "text": "The terminals never lived in the window. A session server owns them."},
+      {"id": "n4", "at": "window+mark:reopened+0.2", "text": "Open it again. The build kept going the whole time, and its screen comes back as it was."},
+      {"id": "n5", "at": "window+mark:htop+0.2", "text": "htop too."},
+      {"id": "n6", "at": "detach+0.6", "text": "Closing a desktop tab only detaches it."},
+      {"id": "n7", "at": "detach+mark:detached+0.3", "text": "It waits under Closed here, still running."},
+      {"id": "n8", "at": "detach+mark:reattached+0.2", "text": "Reattach it, and nothing restarted."}
+    ]
+  }
+}
