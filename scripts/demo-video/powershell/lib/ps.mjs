@@ -15,6 +15,14 @@ export const lastBlock = (page) => page.locator(sel.block).last();
  */
 export async function start(d, {autoSession = true, cwd = '~/beagle-demo', setup = []} = {}) {
   const {page} = d;
+  // A line said with {wait: false} is awaited later; if the beat throws first, the engine closes
+  // the browser, that pending say rejects unhandled and node dies printing IT — the beat's own
+  // error is never shown. Mark every say promise handled (awaiting it still sees the rejection).
+  if (!d.__sayGuarded) {
+    const say = d.say.bind(d);
+    d.say = (...a) => { const p = say(...a); p?.catch?.(() => {}); return p; };
+    d.__sayGuarded = true;
+  }
   await installCursor(page);
   await openApp(page, d.env.UPSTREAM_URL + (autoSession ? '?auto-session' : ''));
   for (const c of [`cd ${cwd}`, ...setup]) await runCommand(page, c, {delay: 0, jitter: 0});
