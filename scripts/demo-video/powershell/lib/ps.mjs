@@ -22,8 +22,12 @@ export async function start(d, {autoSession = true, cwd = '~/beagle-demo', setup
 }
 
 /** `Clear-Host` without showing it: the blocks of setup commands go away before 'ready'. */
+// Clear-Host removes the blocks rather than adding one, so runCommand's "a new block appeared"
+// wait does not apply: send it, then wait for the desktop to be empty and ready again.
 export async function clearScreen(page) {
-  await runCommand(page, 'Clear-Host', {delay: 0, jitter: 0});
+  await runCommand(page, 'Clear-Host', {delay: 0, jitter: 0, wait: false});
+  await page.waitForFunction((s) => document.querySelectorAll(s).length === 0, sel.block, {timeout: 15_000}).catch(() => {});
+  await waitReady(page, 30_000);
 }
 
 // --- a key-chord badge ---------------------------------------------------------------------
