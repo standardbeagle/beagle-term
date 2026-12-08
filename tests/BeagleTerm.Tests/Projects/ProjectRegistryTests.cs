@@ -311,4 +311,21 @@ public sealed class ProjectRegistryTests : IDisposable
         h.Observe(folder, cache.Get(folder), opened: true);
         Assert.Equal(2, h.Registry.Count);
     }
+
+    [Fact]
+    public void TheProjectKey_IsCarriedOnTheIdentity_SoEveryReaderKeysAlike()
+    {
+        // The window's Projects lens takes projectKey off the identity the daemon sends; project.summary and the
+        // registry take it from the same property. One rule, serialized with the identity.
+        var origin = new RepoIdentity(RepoIdentityStates.Repo, "/w/app", "/w/app", "main", OriginUrl: "github.com/Acme/App");
+        var worktree = new RepoIdentity(RepoIdentityStates.Repo, "/w/wt", "/w/main", "x", IsLinkedWorktree: true);
+        Assert.Equal("origin:github.com/acme/app", origin.ProjectKey);
+        Assert.Equal("repo:/w/main", worktree.ProjectKey);
+        Assert.Null(RepoIdentity.NoRepo.ProjectKey);
+        Assert.Equal(origin.ProjectKey, ProjectRegistry.KeyOf(origin, "/w/app"));
+        Assert.Equal(worktree.ProjectKey, ProjectRegistry.KeyOf(worktree, "/w/wt"));
+        Assert.Contains("\"projectKey\":\"origin:github.com/acme/app\"", JsonSerializer.Serialize(origin), StringComparison.Ordinal);
+        // An identity read back (the GUI relays the daemon's) keeps it.
+        Assert.Equal(origin, JsonSerializer.Deserialize<RepoIdentity>(JsonSerializer.Serialize(origin)));
+    }
 }

@@ -194,3 +194,20 @@ describe('buildProjects (spec v11 §6)', () => {
     });
   });
 });
+
+describe('one rule for what a project is', () => {
+  // The lens groups terminals by projectKeyOf; the project view (dock lines, panel) merges each host's
+  // project.summary by windowKeyOf. Both now take the daemon's key, so a project row opens ITS panel.
+  it("takes the daemon's projectKey, qualified for the host exactly as the project view qualifies it", () => {
+    const origin = { state: 'repo', root: '/w/app', mainRoot: '/w/app', originUrl: 'github.com/Acme/App', projectKey: 'origin:github.com/acme/app' } as const;
+    expect(projectKeyOf(origin, 'u@build2:22')).toBe(windowKeyOf('origin:github.com/acme/app', 'u@build2:22'));
+    const local = { state: 'repo', root: '/w/wt', mainRoot: '/w/main', projectKey: 'repo:/w/main' } as const;
+    expect(projectKeyOf(local, 'u@build2:22')).toBe(windowKeyOf('repo:/w/main', 'u@build2:22'));
+    expect(projectKeyOf(local, null)).toBe(windowKeyOf('repo:/w/main', 'local'));
+  });
+
+  it('an identity from an older daemon (no projectKey) still keys the same way', () => {
+    expect(projectKeyOf({ state: 'repo', root: '/w/app', originUrl: 'github.com/Acme/App' }, null)).toBe('origin:github.com/acme/app');
+    expect(projectKeyOf({ state: 'repo', root: '/w/wt', mainRoot: '/w/main' }, 'h')).toBe(windowKeyOf('repo:/w/main', 'h'));
+  });
+});

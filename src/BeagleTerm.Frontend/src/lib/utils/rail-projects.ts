@@ -112,9 +112,15 @@ export interface ProjectsView {
   other: ProjectMember[];
 }
 
-/** A project's grouping key (§6.3). Null when the identity is not a repository. */
+/**
+ * A project's grouping key (§6.3). Null when the identity is not a repository. The daemon decides it
+ * (`repo.projectKey`, the same key its `project.summary` and registry use), so the lens and the project
+ * view group alike; this only qualifies a host-local key with the host (`windowKeyOf`). The rebuild
+ * below is for an identity from a daemon that predates the field.
+ */
 export function projectKeyOf(repo: RepoIdentity | undefined, hostKey: string | null): string | null {
   if (!repo || repo.state !== 'repo') return null;
+  if (repo.projectKey) return windowKeyOf(repo.projectKey, hostKey ?? 'local');
   if (repo.originUrl) return `origin:${repo.originUrl.toLowerCase()}`;
   const main = repo.mainRoot ?? repo.root;
   if (!main) return null;

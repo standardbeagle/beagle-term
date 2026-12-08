@@ -93,6 +93,8 @@
   });
 
   const hosts = $derived(project ? project.parts.map((p) => hostLabelOf(p.hostKey, p.hostLabel)).join(', ') : '');
+  /** Hosts that could not answer: an empty panel says why rather than "nothing running". */
+  const hostIssues = $derived(projectSummaryStore.hosts.filter((h) => h.error).map((h) => `${hostLabelOf(h.hostKey, h.label)}: ${h.error}`));
 </script>
 
 <div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -121,6 +123,9 @@
         <p class="empty" data-testid="project-panel-empty">
           {projectSummaryStore.loaded ? 'This project has nothing running on any connected host now.' : 'Asking the hosts…'}
         </p>
+        {#if hostIssues.length > 0}
+          <p class="empty" data-testid="project-panel-host-issues">Not every host could say: {hostIssues.join(' · ')}</p>
+        {/if}
       {:else}
         <section aria-labelledby="pp-timing"><h3 id="pp-timing">Timing</h3>
           <ProjectTimingSection {project} {now} /></section>

@@ -90,9 +90,7 @@ src/BeagleTerm.SessionServer/ProcessRpcHandler.cs::var admission = await AdmitTh
 src/BeagleTerm.SessionServer/ProcessRpcHandler.Fleet.cs::*  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::Agents = _processHandler.FleetAgentFacts,  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::allocations = new Fleet.FleetAllocations(aggregates: table is not null, BeagleTermPaths.FleetMachinesPath)  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::await _fleetHandler.HandleAsync(m, client, request, cancellationToken);  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::? BeagleTermPaths.FleetResourcesPath  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/SessionServer.cs::case var m when m.StartsWith("fleet."):  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::file = new Fleet.FleetResourceFile(_isolatedStateRoot is null  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::Fleet.FleetAllocations? allocations = null;  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::Fleet.FleetLeaseTable? table = null;  # phase 4: fleet daemon code becomes the plugin process

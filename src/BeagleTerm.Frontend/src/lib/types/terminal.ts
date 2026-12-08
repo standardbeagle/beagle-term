@@ -181,6 +181,11 @@ export interface RepoIdentity {
   originUrl?: string;
   /** HEAD names a commit, not a branch. */
   detached?: boolean;
+  /**
+   * The daemon's project key for this repository (`origin:<url>` or `repo:<mainRoot>`), the one rule for
+   * what a project is (`RepoIdentity.ProjectKey`). Absent from an older daemon.
+   */
+  projectKey?: string;
 }
 
 export interface EnvironmentInfo {
