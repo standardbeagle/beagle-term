@@ -1236,8 +1236,27 @@ export function createDesktopRestore(deps: RestoreDeps) {
         if (reconnectTracker.observe(payload.connectionKey, payload.state)) {
           rebindAfterReconnect(payload.connectionKey);
         }
+      }),
+      // A live upgrade: the successor already holds every terminal that moved, so each mounted terminal on that host
+      // reattaches NOW. The rebind's own reattach waits for its session's connect, which the successor answers only
+      // once it has rebuilt its session managers — seconds on a cold PowerShell host, long enough for a short command
+      // to finish and its last output to reach no window. Soft: restore's verdict still decides a refusal.
+      on<{ connectionKey: string }>('connection:daemonUpgraded', (payload) => {
+        if (payload?.connectionKey) reattachAfterUpgrade(payload.connectionKey);
       })
     ];
+  }
+
+  /** Every mounted terminal stream on the upgraded host, attached on the successor (pty-reattach.ts, soft). */
+  function reattachAfterUpgrade(connectionKey: string) {
+    for (const desktop of ctx.getDesktops()) {
+      for (const p of desktop.processes) {
+        if (processConnectionKey(p) !== connectionKey) continue;
+        const streams = liveTerminalStreams(p.id);
+        ptyReattach.expect(streams);
+        for (const id of streams) ptyReattach.request(id, { soft: true });
+      }
+    }
   }
 
   /**

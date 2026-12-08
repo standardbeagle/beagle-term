@@ -988,6 +988,8 @@
       let spawnAdopted = false;
       /** This block's own `process:attach`, so its refusal is told apart from another window's. */
       let attachCorrelationId: string | null = null;
+      /** The correlation id of a soft reattach still unanswered: its refusal is ignored (pty-reattach.ts). */
+      let softAttachCorrelationId: string | null = null;
       let ourSessionCreated = false;
       /**
        * Keys typed into the terminal before its process is bound — the spawn is still in flight,
@@ -1144,7 +1146,7 @@
        * the foreground one, as any attach does; a gap or a blank block resyncs quietly and leaves
        * both alone.
        */
-      function resyncFromScreen(id: string, reason: 'reattach' | 'gap' | 'unpainted') {
+      function resyncFromScreen(id: string, reason: 'reattach' | 'gap' | 'unpainted', soft = false) {
         if (destroyed || exited || !pty || processId !== id) return;
         clearUnpaintedResync();
         // Whatever the gate still holds predates the reset below; the paint replaces it.
@@ -1160,6 +1162,7 @@
         attachCorrelationId = reason === 'reattach'
           ? processStore.attachProcess(id, undefined, lastCols, lastRows)
           : processStore.resyncProcess(id, lastCols, lastRows);
+        softAttachCorrelationId = soft ? attachCorrelationId : null;
       }
 
       /**
@@ -1187,7 +1190,7 @@
 
       function listenForReattach(id: string) {
         unsubReattach?.();
-        unsubReattach = ptyReattach.on(id, () => resyncFromScreen(id, 'reattach'));
+        unsubReattach = ptyReattach.on(id, (o) => resyncFromScreen(id, 'reattach', o.soft));
       }
 
       function writeOutputData(data: Uint8Array) {
@@ -1363,6 +1366,12 @@
         // re-attaching to a process that died while it was unmounted sat live and empty for good.
         // A spawned block attaches too once a reconnect re-attaches it (listenForReattach).
         const attachTarget = attachSessionId ?? (attachCorrelationId ? processId : null);
+        // A soft reattach (pty-reattach.ts) was asked before restore had a verdict: its refusal proves nothing here,
+        // and restore's verdict — alive, exited, or lost with its daemon — is what the block shows.
+        if (softAttachCorrelationId && payload.correlationId === softAttachCorrelationId) {
+          softAttachCorrelationId = null;
+          return;
+        }
         if (attachTarget && !exited) {
           const verdict = classifyAttachError(payload, { processId: attachTarget, correlationId: attachCorrelationId });
           if (verdict === 'restarted') {
