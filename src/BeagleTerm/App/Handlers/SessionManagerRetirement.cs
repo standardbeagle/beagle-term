@@ -53,6 +53,17 @@ internal static class SessionManagerRetirement
                 if (HeldBy(response) is { } daemon) registry.Restamp(sessionManagerId, daemon);
                 return false;
             }
+            // "Not held" is not "gone" while terminals still run under the id. A live upgrade whose donor
+            // carried no manager for them (an older donor, or a second hop before the first one's rebuild)
+            // leaves an adopter holding live terminals that name a manager it never rebuilt. Retiring the id
+            // then refused every keystroke for them, although the daemon types into them by process id.
+            if (await OrphanedTerminalsUnderAsync(bridge, sessionManagerId, budget.Token).ConfigureAwait(false) is not 0 and var live)
+            {
+                DiagnosticLog.Log($"[SessionManagerRetirement] keeping {Short(sessionManagerId)}: the daemon does not hold it, "
+                    + (live is { } n ? $"but {n} terminal(s) still run under it" : "and could not say whether terminals still run under it"));
+                if (DaemonOf(response) is { } answering) registry.Restamp(sessionManagerId, answering);
+                return false;
+            }
             DiagnosticLog.Log($"[SessionManagerRetirement] retiring {Short(sessionManagerId)}: the daemon does not hold it");
             registry.Unregister(sessionManagerId);
             return true;
@@ -110,6 +121,100 @@ internal static class SessionManagerRetirement
         DaemonLineage.Shared.NoteFrom(result);
         return result.TryGetProperty("daemonInstanceId", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
     }
+
+    /// <summary>
+    /// How many live terminals the daemon behind <paramref name="bridge"/> runs under
+    /// <paramref name="sessionManagerId"/>, from <c>process.listActivity</c> (every live process across
+    /// managers, with the manager each names). 0 when it answers with none, or is a daemon without the
+    /// method (nothing can be learnt there, and retiring is what it always did); null when the answer
+    /// proves nothing (an error, a timeout, a shape we do not recognise) — unknown is not "none".
+    /// </summary>
+    internal static async Task<int?> OrphanedTerminalsUnderAsync(ISessionBridge bridge, string sessionManagerId,
+        CancellationToken ct)
+    {
+        try
+        {
+            var response = await bridge.SendRequestAsync("process.listActivity", new { }, ct).ConfigureAwait(false);
+            if (response.IsError) return response.Error?.Code == JsonRpcProtocol.MethodNotFound ? 0 : null;
+            var live = LiveProcessManagers(response);
+            return live is null ? null : live.Values.Count(m => string.Equals(m, sessionManagerId, StringComparison.Ordinal));
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[SessionManagerRetirement] could not list terminals under {Short(sessionManagerId)}: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// processId → the session manager it names, for every live process a <c>process.listActivity</c>
+    /// reply lists; null when the reply is not one.
+    /// </summary>
+    internal static Dictionary<string, string?>? LiveProcessManagers(JsonRpcResponse response)
+    {
+        if (response.IsError || response.Result is not { ValueKind: JsonValueKind.Object } result
+            || !result.TryGetProperty("processes", out var processes) || processes.ValueKind != JsonValueKind.Array)
+            return null;
+        var map = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var p in processes.EnumerateArray())
+        {
+            if (p.ValueKind != JsonValueKind.Object
+                || !p.TryGetProperty("processId", out var idEl) || idEl.ValueKind != JsonValueKind.String
+                || idEl.GetString() is not { Length: > 0 } id) continue;
+            map[id] = p.TryGetProperty("sessionManagerId", out var smEl) && smEl.ValueKind == JsonValueKind.String
+                ? smEl.GetString() : null;
+        }
+        return map;
+    }
+
+    /// <summary>
+    /// Of <paramref name="processIds"/>, the ones the daemon behind <paramref name="bridge"/> runs live
+    /// under a session manager it proves it does not hold (<c>sm.reconcile</c> says <c>known: false</c>):
+    /// terminals a live upgrade handed over without their manager. A restore that verifies them against
+    /// their owner's current manager does not find them in its list, and read them as casualties of a
+    /// restart while they ran. Empty on any answer that proves nothing; never throws.
+    /// </summary>
+    internal static async Task<IReadOnlyList<string>> FindOrphanedAsync(ISessionBridge bridge,
+        IReadOnlyCollection<string> processIds, CancellationToken ct = default)
+    {
+        if (processIds.Count == 0) return [];
+        try
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(ProbeBudget);
+            var live = LiveProcessManagers(await bridge.SendRequestAsync("process.listActivity", new { }, budget.Token)
+                .ConfigureAwait(false));
+            if (live is null) return [];
+            var candidates = processIds.Distinct(StringComparer.Ordinal)
+                .Where(id => live.TryGetValue(id, out var sm) && !string.IsNullOrEmpty(sm))
+                .ToList();
+            var absent = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var orphaned = new List<string>();
+            foreach (var id in candidates)
+            {
+                var sm = live[id]!;
+                if (!absent.TryGetValue(sm, out var gone))
+                {
+                    var reply = await bridge.SendRequestAsync("sm.reconcile", new { sessionManagerId = sm }, budget.Token)
+                        .ConfigureAwait(false);
+                    absent[sm] = gone = ProvesAbsent(reply);
+                }
+                if (gone) orphaned.Add(id);
+            }
+            if (orphaned.Count > 0)
+                DiagnosticLog.Log($"[SessionManagerRetirement] {orphaned.Count} recorded terminal(s) run under a manager the daemon does not hold: counted alive");
+            return orphaned;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[SessionManagerRetirement] could not look for orphaned terminals: {ex.GetType().Name}");
+            return [];
+        }
+    }
+
+    private static string? DaemonOf(JsonRpcResponse response)
+        => response.Result is { ValueKind: JsonValueKind.Object } r
+           && r.TryGetProperty("daemonInstanceId", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];
 }
