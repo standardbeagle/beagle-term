@@ -28,10 +28,12 @@ export default async (d) => {
   // the current pane is the newest one, not this shell. 48%, not 50%: a resize to the size the
   // tree already has changes nothing and so pins nothing.
   await typeSlow(page, 'tmux select-layout tiled; tmux resize-pane -t $H -x 48%; tmux resize-pane -t $C -y 34%; clear\n', {delay: 0});
-  // htop drew its first frames at the strip's width; ncurses then repaints only what changes, so
-  // the old cells stay garbled after the pane grows. Ctrl-L makes it repaint the whole screen.
+  // htop's pane went from strip to half width, and it stays garbled after (its terminal and its
+  // PTY disagree on the width; Ctrl-L alone did not cure it). Zooming the pane and back makes the
+  // window size it again, then Ctrl-L repaints at the size it ends at.
   await d.sleep(1500);
-  await typeSlow(page, 'tmux send-keys -t $H C-l; clear\n', {delay: 0});
+  await typeSlow(page, 'tmux resize-pane -Z -t $H; sleep 1; tmux resize-pane -Z -t $H; sleep 1; tmux send-keys -t $H C-l; clear\n', {delay: 0});
+  await d.sleep(2500);
   await d.sleep(500);
   d.mark('ready');
   await d.sleep(3500);
