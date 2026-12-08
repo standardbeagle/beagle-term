@@ -328,8 +328,23 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             post = wire,
             replaced,
             answerSurfaceId = stored.Asks ? stored.AnswerThread : null,
+            hint = AskedWithoutOptionsHint(stored),
         }, ct);
     }
+
+    /// <summary>What the poster is told when it asked the user to act with nothing to choose (no question, no actions).</summary>
+    internal const string WithoutOptionsHint =
+        "This action notice asks without options, so the user can only type a reply (it reaches your mailbox and " +
+        "notice_wait). For one decision, post it with question.options (recommended first, a one-line consequence " +
+        "each). For several decisions, use interview_ask: one card per decision. Never list decisions in a body.";
+
+    /// <summary>
+    /// The daemon's note to the poster when an <c>action</c> notice asks with neither a question nor buttons: the user
+    /// can answer it only in free text (<see cref="InboxRule.IsQuestion"/>), which is the worst shape for a decision.
+    /// Null for every other post.
+    /// </summary>
+    internal static string? AskedWithoutOptionsHint(Post p) =>
+        p.Kind == "action" && !p.Asks && p.Actions.Count == 0 ? WithoutOptionsHint : null;
 
     /// <summary>The actions, validated; an empty list when there are none; null when any is invalid.</summary>
     internal static IReadOnlyList<PostAction>? ParseActions(JsonElement? raw)
@@ -593,7 +608,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         lock (list) list.Add(tcs);
         // Waiting on the user's answer is waiting on the user: the terminal says so (needs-input), as it does while
         // it waits on one of its surfaces.
-        var endUserWait = post.Asks ? WaitOnUser?.Invoke(pid, post.AnswerThread, $"Waiting for your answer: {post.Title ?? post.Summary ?? "a notice"}") : null;
+        var endUserWait = InboxRule.IsQuestion(post) ? WaitOnUser?.Invoke(pid, post.AnswerThread, $"Waiting for your answer: {post.Title ?? post.Summary ?? "a notice"}") : null;
         var answered = false;
         try
         {

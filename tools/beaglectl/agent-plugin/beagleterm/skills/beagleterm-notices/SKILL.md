@@ -1,6 +1,6 @@
 ---
 name: beagleterm-notices
-description: Post status updates, finished reports, direct answers, "your action needed" and questions with options to the project's notice queue in the BeagleTerm window, where the user sees them per project instead of losing them in a terminal's scrollback, and answers a question in place with the answer coming straight back to you - with the notice_post, notice_wait and notice_list MCP tools or beaglectl notice post|list|withdraw|wait. Use when you finish or make progress on long work, answer something the user asked, produce a report, need the user to do something (approve, sign in, look at a failure), or need them to decide between options.
+description: Post status updates, finished reports, direct answers, "your action needed" and questions with options to the project's notice queue in the BeagleTerm window, where the user sees them per project instead of losing them in a terminal's scrollback, and answers a question in place with the answer coming straight back to you - with the notice_post, notice_wait and notice_list MCP tools or beaglectl notice post|list|withdraw|wait. Use when you finish or make progress on long work, answer something the user asked, produce a report, need the user to do something (approve, sign in, look at a failure), or need them to decide anything - a decision is posted as a question with options, never as a report, and several go to interview_ask.
 ---
 
 # Notices
@@ -20,11 +20,74 @@ same queue, is answered by the user in the same card, and its answer comes back 
 way. A post that asked is kept after it closes, as the record of what you asked and what the user
 answered.
 
+## Ask first: when an update needs a decision, the update IS the question
+
+Questions are the user's top priority: the window counts them in the top bar and keeps them until
+they are answered. A report is not. So when anything you are about to tell the user needs a decision
+from them, post the decision as a question, and let the news ride along as its context:
+
+- **Several decisions** → `interview_ask` (beagleterm-interview), one card per decision.
+- **One decision** → `notice_post` with `question.options`.
+- **Something to do, not to choose** (sign in, look at a failure) → kind `action` with buttons.
+- **News that needs nothing from the user** → kind `update` (or `answer`). Only then.
+
+Every question: the recommended option first and marked (`recommended`), each option with a one-line
+consequence (`detail`), and a `preview` or `previewMarkdown` when the choice is visual or a layout.
+Never write a "Decide" list into a body: a kind-`action` notice with no options and no buttons can
+only be answered in free text, the daemon says so in the reply's `hint`, and the user has to type
+"yes, no, yes" against a numbered list.
+
+## Formatting: what the card shows
+
+- **The title is the question itself**, under ~80 characters, answerable by the recommendation.
+- **The summary is one sentence.**
+- **The body is at most ~5 short lines of context.** No stacked bold headings.
+- **Findings that need no decision** go in a separate `update`, or under one `Details` heading at the
+  very end of the body (raw `<details>` shows as text) - never mixed into the ask.
+- **One decision per card.**
+
+BAD - one report card asking three things, none of them answerable in place:
+
+    notice_post {kind: "action",
+      title: "fleet-run placement fixed on a branch: merge and deploy? TMAN_LABELS leak was the worktrack unit",
+      body: "**Summary**\n**Root cause**\nThe runner picked ... (40 lines of findings)\n\n**Decide**\n
+             1. Merge and deploy?\n2. Add UnsetEnvironment=TMAN_LABELS to the worktrack unit?\n
+             3. Add a self-pruning /tmp sweep on the runners?"}
+
+GOOD - one interview round, one yes/no card per decision, each recommended with a one-line why; the
+findings go out as their own update:
+
+    interview_ask {title: "fleet-run placement", intro: "The placement fix is on fix/placement, gate green.",
+      questions: [
+        {id: "deploy", kind: "confirm", title: "Merge and deploy the fleet-run placement fix?",
+         recommended: "yes", why: "Runs land on the runner they booked, and the gate is green."},
+        {id: "unset", kind: "confirm", title: "Add UnsetEnvironment=TMAN_LABELS to the worktrack unit?",
+         recommended: "yes", why: "The unit leaked its labels into every run it started; this stops it at the source."},
+        {id: "sweep", kind: "confirm", title: "Add a self-pruning /tmp sweep on the runners?",
+         recommended: "no", why: "Nice to have: nothing has failed on space yet, and a sweep is one more unit to own."}]}
+    notice_post {kind: "update", key: "placement-findings", title: "Why fleet-run placed runs on the wrong runner",
+      summary: "worktrack's unit leaked TMAN_LABELS into every run it started.", body: "..."}
+
+BAD title: `Build fixed on a branch: merge? Also the flake was the clock` - GOOD: `Merge the build fix?`
+
+BAD summary: `Fixed X; found Y; Z is still open; see body` - GOOD: `The fix is on fix/build and the gate is green.`
+
+One decision with options, previews when it is visual:
+
+    notice_post {title: "Where should questions show?", summary: "Both keep the Inbox; the bar adds a count.",
+      question: {options: [
+        {id: "bar", label: "Top bar (recommended)", detail: "Always visible; one more item in the bar",
+         previewMarkdown: "`[? 3 questions]`"},
+        {id: "inbox", label: "Inbox only", detail: "Quieter; easy to miss while in a terminal"}],
+      recommended: "bar"}, wait_seconds: 600}
+
 ## What to post
 
-- **update** (the default): progress and results of long work, a build or test verdict.
+- **update** (the default): progress and results of long work, a build or test verdict - news that
+  needs nothing from the user.
 - **answer**: a direct reply to a question the user asked you.
-- **action**: the user must do something - approve, sign in, choose, fix a credential. Add buttons.
+- **action**: the user must do something - approve, sign in, choose, fix a credential. Add buttons,
+  or a `question` with options; never only words.
 
 Severity is `info` (default), `warning` or `error`. A category names the source, `<tool>.<kind>`
 lowercase (`ci.build`, `kw.verify`).
@@ -160,10 +223,12 @@ as `beaglectl notice post` does: the reply's `notice.id` is then the round's `q_
 is under `round`), `notice_wait` waits on it the same way, and the answer has the same shape with
 `via: "question"`. Anything else, or a terminal without the protocol, posts a notice as before.
 
-A kind-`action` notice that asks in plain words ("Should I squash the commits?") and has no
-question gets a reply box; the reply arrives in your mailbox (`message_read`), from
-"user (notice reply)". For several connected questions with mockups, use an interview
-(beagleterm-interview); its rounds are posts in one thread, answered the same way.
+A kind-`action` notice with no question and no buttons still counts as a question: it gets a reply
+box, only the reply resolves it (typing into your terminal does not), and the reply comes back to
+`notice_wait` and to your mailbox (`message_read`, from "user (notice reply)"). It is the fallback,
+not a shape to choose - the `notice_post` reply carries a `hint` saying so. One decision: give
+`question.options`. A list of decisions: `interview_ask` (beagleterm-interview); its rounds are posts
+in one thread, answered the same way.
 
 ## Read and take back
 

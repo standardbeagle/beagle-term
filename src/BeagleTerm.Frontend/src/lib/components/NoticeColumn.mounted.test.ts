@@ -400,6 +400,39 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     expect(after.map((o) => [o.getAttribute('aria-pressed'), o.disabled])).toEqual([['false', true], ['true', true]]);
   });
 
+  it('a notice that asks with no options shows a reply box, counts as a question, and sends the reply', async () => {
+    // n-ee7229dc304f43af: decisions written into a body with nothing to choose. The daemon says it takes a reply.
+    await listed([
+      wire('d1', { kind: 'action', key: 'd1', title: 'Merge and deploy the fix?', body: 'Branch fix/placement, gate green.', replyable: true, answerable: true }),
+      wire('r1', { key: 'r1', title: 'Gate green' })
+    ]);
+    expect(notices.questions.map((p) => p.id)).toEqual(['d1']);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'd1')!);
+    await settle();
+
+    const col = column()!;
+    const box = col.querySelector<HTMLTextAreaElement>('[data-testid="post-reply"]')!;
+    expect(box).not.toBeNull();
+    expect(box.placeholder).toContain('claude · app');
+    const send = col.querySelector<HTMLButtonElement>('[data-testid="post-send"]')!;
+    expect(send.textContent?.trim()).toBe('Send reply');
+    expect(send.disabled).toBe(true);
+    box.value = 'yes, after the gate';
+    box.dispatchEvent(new Event('input'));
+    await settle();
+    expect(send.disabled).toBe(false);
+    send.click();
+    await settle();
+    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'd1', text: 'yes, after the gate' });
+
+    // A report the daemon does not call replyable has no box.
+    noticeColumn.open('dA', notices.find('local', 'r1')!);
+    await settle();
+    expect(column()!.querySelector('[data-testid="post-reply"]')).toBeNull();
+    expect(column()!.querySelector('[data-testid="post-send"]')).toBeNull();
+  });
+
   it('draws an option\'s preview inside its card, as an interview does', async () => {
     const question = {
       options: [

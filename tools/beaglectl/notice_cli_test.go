@@ -87,6 +87,18 @@ func TestNoticePostSendsTheParamsAndPrintsTheID(t *testing.T) {
 	}
 }
 
+func TestNoticePostPrintsTheDaemonsHintOnStderr_AndOnlyTheIDOnStdout(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"notice.post": {
+		`{"notice":{"id":"n-2"},"replaced":false,"hint":"use interview_ask for several decisions"}`}}}
+	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--kind", "action", "--title", "Decide these")
+	if code != 0 || out != "n-2\n" {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+	if errOut != "hint: use interview_ask for several decisions\n" {
+		t.Fatalf("stderr %q", errOut)
+	}
+}
+
 func TestNoticePostOmitsWhatWasNotGiven_AndAlwaysSendsCwd(t *testing.T) {
 	c := &fakeCaller{}
 	code, _, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "hi")
