@@ -5,12 +5,14 @@
    * Every host is listed with what its DAEMON says runs there — the count, how many are working or waiting for you, and
    * each terminal by name and place ("claude in ~/work/core/agnt — working"). Three choices, applied to every host:
    * Replace when idle (the default and the focused button: the daemon waits, with no deadline, until no terminal is
-   * working or waiting for input), Replace now — stops N terminals, and Keep older server. See `replace-choice.svelte.ts`.
+   * working or waiting for input), Replace now — stops N terminals, and Keep older server. When every daemon says it
+   * will be upgraded live the same three are worded as an upgrade (terminals keep running; only what cannot move is
+   * listed). See `replace-choice.svelte.ts` and `replaceChoiceWords`.
    */
   import { untrack } from 'svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
-  import { hostWords, replaceNowLabel, type ReplaceChoiceHost } from '$lib/utils/server-replacement';
+  import { hostWords, replaceChoiceWords, replaceNowLabel, type ReplaceChoiceHost } from '$lib/utils/server-replacement';
   import type { ReplaceChoice } from '$lib/stores/replace-choice.svelte';
 
   interface Props {
@@ -23,8 +25,9 @@
   let { hosts, onChoose, onClose }: Props = $props();
 
   let idleRef: HTMLButtonElement | undefined = $state();
-  const many = $derived(hosts.length > 1);
   const nowLabel = $derived(replaceNowLabel(hosts));
+  // Upgrade (live: terminals keep running) or replace (a stop): the daemons' answers, worded in one place.
+  const words = $derived(replaceChoiceWords(hosts));
   const legacy = $derived(hosts.some((h) => h.preview?.legacy));
 
   // The recommended choice has the focus: it is also the safe one — it never stops work in progress.
@@ -54,12 +57,8 @@
   use:focusTrap
 >
   <div class="card">
-    <h2>
-      {many ? `Replace the session servers on ${hosts.length} hosts?` : `Replace the session server on ${hosts[0]?.label}?`}
-    </h2>
-    <p class="lead">
-      This app has a newer build. Replacing a session server stops every terminal running on it, agents included.
-    </p>
+    <h2>{words.title}</h2>
+    <p class="lead" data-testid="replace-choice-lead">{words.lead}</p>
 
     <ul class="hosts">
       {#each hosts as h (h.key)}
@@ -84,10 +83,7 @@
     </ul>
 
     <p class="note">
-      <strong>Drain, then replace</strong>: new terminals wait for the update while running ones continue
-      — with no deadline — until no terminal is working or waiting for you. Then the server is replaced and work continues on the
-      new one: the terminals that waited start there. The Inbox and the host show each phase (Drain, Replace, Continue),
-      and you can cancel it there.
+      {words.note}
       {#if legacy}
         An older server cannot wait by itself, so BeagleTerm watches it for as long as the app stays open.
       {/if}
@@ -107,7 +103,7 @@
         data-testid="replace-choice-idle"
         onclick={() => onChoose('idle')}
       >
-        Drain, then replace
+        {words.waitLabel}
       </button>
     </div>
   </div>

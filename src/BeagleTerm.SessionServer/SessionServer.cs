@@ -773,7 +773,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,
             () => _clients.Values.ToArray(), FinalStopAsync,
             // Not terminals, cut off all the same: PowerShell commands still running, and agent chats.
-            () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats(), .. _copilotHandler.LiveChats()]), ledger: ledger);
+            () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats(), .. _copilotHandler.LiveChats()],
+            // What a live upgrade would hand over: the plan waits for nothing that keeps running (LiveUpgradeReadiness).
+            ReadinessForLiveUpgrade), ledger: ledger);
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;

@@ -31,6 +31,24 @@ internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string
     public object Wire() => new { processId = ProcessId, paneId = PaneId, name = Name, state = State, cwd = Cwd };
 }
 
+/// <summary>
+/// Whether a replace of this daemon can be a LIVE UPGRADE (docs/design/live-upgrade.md) — every terminal handed to the
+/// new daemon, still running — and if so which terminals move. The one place that is decided: the daemon knows what can
+/// move (a PTY terminal in its PTY host, or on Linux by descriptor), and what cannot (a pipes process such as /claude,
+/// a PowerShell runspace, an ACP or Copilot chat — see §4). The window renders the answer and never re-decides it.
+/// </summary>
+/// <param name="Available">The daemon's handover preflight passes now.</param>
+/// <param name="Reason">Why it cannot, for a person ("a terminal ... was started outside the PTY host"), when it cannot.</param>
+/// <param name="Moving">The terminals (process ids) a live upgrade hands over. Empty when unavailable.</param>
+/// <param name="Shells">PowerShell sessions whose runspace a live upgrade rebuilds: their state restarts, their tab stays.</param>
+internal sealed record LiveUpgradeReadiness(bool Available, string? Reason, IReadOnlySet<string> Moving, int Shells = 0)
+{
+    public static LiveUpgradeReadiness Unavailable(string reason) => new(false, reason, new HashSet<string>(StringComparer.Ordinal));
+
+    /// <summary>True when <paramref name="t"/> keeps running through the upgrade.</summary>
+    public bool Moves(ShutdownTerminal t) => Available && Moving.Contains(t.ProcessId);
+}
+
 /// <summary>What a draining daemon says about itself: the plan it drains for, and what that plan is still waiting on.</summary>
 internal sealed record DrainState(string PlanId, string Action, int Working, int NeedsInput);
 
@@ -61,6 +79,9 @@ internal interface IShutdownHost
     /// <summary>Tells every attached client (bounded, best effort) — what the window shows its banner from.</summary>
     void NotifyClients(string method, object payload);
 
+    /// <summary>Whether a replace can hand the terminals over live, and which (<see cref="LiveUpgradeReadiness"/>). A host without it cannot.</summary>
+    LiveUpgradeReadiness LiveUpgrade() => LiveUpgradeReadiness.Unavailable("this session server cannot upgrade live");
+
     /// <summary>
     /// The final step of a STOP: save state, tell the clients which instance is going, end the run loop —
     /// the body <c>server.shutdown</c> has always run. Never called for a replace, which is the replacer's act.
@@ -77,18 +98,26 @@ internal interface IShutdownHost
 /// No deadline: proceed only once no terminal is working OR waiting on the user, however long that takes
 /// ("Replace when idle"). <paramref name="Grace"/> is ignored. Joining a pending plan with it removes that plan's deadline.
 /// </param>
+/// <param name="LiveUpgrade">
+/// The replacer will try a live upgrade first (the window's deploy runs the new build's <c>--upgrade-daemon</c>, unless
+/// <c>BEAGLE_LIVE_UPGRADE=off</c>). A fact from the requester; whether it CAN is this daemon's answer
+/// (<see cref="IShutdownHost.LiveUpgrade"/>). When both hold the plan is live: it waits only for what will not move.
+/// </param>
 internal sealed record ShutdownRequest(string Action, string Reason, TimeSpan Grace, bool WhenIdle, bool Immediately,
-    string? ReplaceWith, string RequestedBy, bool UntilIdle = false);
+    string? ReplaceWith, string RequestedBy, bool UntilIdle = false, bool LiveUpgrade = false);
 
 /// <summary>A plan as a client reads it.</summary>
 /// <remarks>An until-idle plan has no deadline: <see cref="Deadline"/> and <see cref="RemainingMs"/> are -1 and the wire omits them.</remarks>
 internal sealed record ShutdownPlanView(string Id, string Action, string Reason, string RequestedBy, string State,
     string? Trigger, long StartedAt, long Deadline, long RemainingMs, int GraceSeconds, bool WhenIdle, string? ReplaceWith,
     int Working, bool Ready, IReadOnlyList<ShutdownTerminal> Terminals, bool UntilIdle = false, int NeedsInput = 0,
-    int Refused = 0)
+    int Refused = 0, bool Live = false, int Moving = 0)
 {
-    /// <summary>A pending until-idle plan drains: new work is refused until it proceeds or is cancelled (<see cref="DrainPolicy"/>).</summary>
-    public bool Draining => UntilIdle && State == ShutdownPlanner.StatePending;
+    /// <summary>
+    /// A pending until-idle plan drains: new work is refused until it proceeds or is cancelled (<see cref="DrainPolicy"/>).
+    /// A live plan does not: a new terminal moves with the others, so there is nothing to hold it for.
+    /// </summary>
+    public bool Draining => UntilIdle && !Live && State == ShutdownPlanner.StatePending;
 
     public object Wire(bool update = false) => new
     {
@@ -110,6 +139,9 @@ internal sealed record ShutdownPlanView(string Id, string Action, string Reason,
         ready = Ready,
         draining = Draining,
         refused = Refused,
+        // A live upgrade: `terminals`, `working` and `needsInput` are what it cuts off; `moving` keep running.
+        liveUpgrade = Live,
+        moving = Moving,
         update,
         instanceId = SessionServer.InstanceId,
         terminals = Terminals.Select(t => t.Wire()).ToArray(),
@@ -131,14 +163,44 @@ internal sealed record ShutdownAnnounced(ShutdownPlanView Plan, bool AlreadyPend
 /// with its activity state, the counts a person decides on, and the plan already in force if there is one. A dry run —
 /// nothing is announced, mailed or started.
 /// </summary>
+/// <remarks>
+/// Asked for a replace the requester will try live (<c>liveUpgrade: true</c>) and the daemon can do it, the counts and the
+/// list are what the replace CUTS OFF — terminals that cannot move — with <see cref="Moving"/> keeping running, and the
+/// non-terminal work that restarts (<see cref="Commands"/>, <see cref="Chats"/>, <see cref="Shells"/>). So a window that
+/// predates the live fields still reads "stops N terminals" right: N is what stops.
+/// </remarks>
 internal sealed record ShutdownPreview(IReadOnlyList<ShutdownTerminal> Terminals, int Total, int Working, int NeedsInput,
     int Idle, int GraceSeconds, ShutdownPlanView? Plan)
 {
+    /// <summary>The replace is a live upgrade: only what is listed is cut off.</summary>
+    public bool Live { get; init; }
+
+    /// <summary>Asked about a live upgrade and the daemon cannot do one: why (for a person). Null otherwise.</summary>
+    public string? LiveUnavailable { get; init; }
+
+    /// <summary>Terminals a live upgrade hands over, still running.</summary>
+    public int Moving { get; init; }
+
+    /// <summary>PowerShell commands running now (a live upgrade cuts them off; the ledger restarts what may run again).</summary>
+    public int Commands { get; init; }
+
+    /// <summary>Agent chats (ACP, Copilot): a live upgrade restarts them, resuming their conversation.</summary>
+    public int Chats { get; init; }
+
+    /// <summary>PowerShell sessions whose runspace a live upgrade rebuilds.</summary>
+    public int Shells { get; init; }
+
     /// <summary>Nothing would be cut short or lose a question: replacing at once needs no warning.</summary>
-    public bool Quiet => Working == 0 && NeedsInput == 0;
+    public bool Quiet => Working == 0 && NeedsInput == 0 && (!Live || Commands == 0);
 
     public object Wire() => new
     {
+        liveUpgrade = Live,
+        liveUpgradeUnavailable = LiveUnavailable,
+        moving = Moving,
+        commands = Commands,
+        chats = Chats,
+        shells = Shells,
         total = Total,
         working = Working,
         needsInput = NeedsInput,
@@ -220,6 +282,8 @@ internal sealed class ShutdownPlanner : IDisposable
         public required TimeSpan Grace;
         public bool WhenIdle;
         public bool UntilIdle;
+        /// <summary>A live upgrade (<see cref="ShutdownRequest.LiveUpgrade"/> and the daemon can): waits only for what will not move.</summary>
+        public bool Live;
         public string? ReplaceWith;
         public string State = StatePending;
         public string? Trigger;
@@ -260,7 +324,7 @@ internal sealed class ShutdownPlanner : IDisposable
         lock (_gate)
         {
             plan = _plan;
-            if (plan is null || plan.State != StatePending || !plan.UntilIdle) return null;
+            if (plan is null || plan.State != StatePending || !plan.UntilIdle || plan.Live) return null;
         }
         var terminals = _host.Terminals();
         return new DrainState(plan.Id, plan.Action, terminals.Count(t => t.IsWorking), terminals.Count(t => t.NeedsInput));
@@ -283,24 +347,69 @@ internal sealed class ShutdownPlanner : IDisposable
     {
         bool untilIdle, whenIdle;
         lock (_gate) { untilIdle = plan.UntilIdle; whenIdle = plan.WhenIdle; }
+        terminals = Waited(plan, terminals);
         if (untilIdle) return !terminals.Any(t => t.IsBusy);
         return whenIdle && !terminals.Any(t => t.IsWorking);
     }
 
-    /// <summary>The dry run: what a stop or replace would end now, and the plan in force. Announces nothing.</summary>
-    public ShutdownPreview Preview()
+    /// <summary>
+    /// What a plan waits for and cuts off: every terminal, or for a live plan only those that will not move. A terminal
+    /// that started after the announcement is judged as it is now (a new PTY terminal moves too).
+    /// </summary>
+    private IReadOnlyList<ShutdownTerminal> Waited(Plan plan, IReadOnlyList<ShutdownTerminal> terminals)
     {
-        var terminals = _host.Terminals();
+        bool live;
+        lock (_gate) live = plan.Live;
+        if (!live) return terminals;
+        var readiness = SafeReadiness();
+        // The daemon could upgrade live at the announcement and cannot now (a terminal it cannot hand over was started):
+        // the replacer falls back to a stop, so everything is waited for again.
+        return readiness.Available ? terminals.Where(t => !readiness.Moves(t)).ToList() : terminals;
+    }
+
+    private LiveUpgradeReadiness SafeReadiness()
+    {
+        try { return _host.LiveUpgrade(); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"shutdown: live-upgrade readiness not read: {ex.GetType().Name}");
+            return LiveUpgradeReadiness.Unavailable("the session server could not tell whether it can upgrade live");
+        }
+    }
+
+    /// <summary>The dry run: what a stop or replace would end now, and the plan in force. Announces nothing.</summary>
+    /// <param name="liveUpgrade">The replace will be tried live (a fact from the requester): answer what a live upgrade would cut off.</param>
+    public ShutdownPreview Preview(bool liveUpgrade = false)
+    {
+        var all = _host.Terminals();
+        LiveUpgradeReadiness? live = null;
+        if (liveUpgrade)
+        {
+            var readiness = SafeReadiness();
+            live = readiness;
+        }
+        var terminals = live is { Available: true } r ? all.Where(t => !r.Moves(t)).ToList() : all;
         var ordered = terminals
             .OrderByDescending(t => t.IsWorking).ThenByDescending(t => t.NeedsInput).ThenBy(t => t.Name, StringComparer.Ordinal)
             .Take(MaxTerminalsListed).ToArray();
         Plan? plan;
         lock (_gate) plan = _plan;
-        return new ShutdownPreview(ordered, terminals.Count,
+        var preview = new ShutdownPreview(ordered, terminals.Count,
             terminals.Count(t => t.IsWorking), terminals.Count(t => t.NeedsInput),
             terminals.Count(t => t.State == ActivityClassifier.Idle),
             (int)Math.Ceiling(DefaultGrace.TotalSeconds),
-            plan is null ? null : View(plan, terminals, _time.GetUtcNow()));
+            plan is null ? null : View(plan, all, _time.GetUtcNow()));
+        if (live is null) return preview;
+        if (!live.Available) return preview with { LiveUnavailable = live.Reason ?? "this session server cannot upgrade live" };
+        var other = OtherWork();
+        return preview with
+        {
+            Live = true,
+            Moving = all.Count - terminals.Count,
+            Commands = other.Count(w => w.Kind == LedgerKinds.Exec),
+            Chats = other.Count(w => w.Kind is LedgerKinds.Acp or LedgerKinds.Copilot),
+            Shells = live.Shells,
+        };
     }
 
     /// <summary>The plan in force, or null. For the health reply, which lists no terminals.</summary>
@@ -337,6 +446,7 @@ internal sealed class ShutdownPlanner : IDisposable
                     Grace = grace,
                     WhenIdle = request.WhenIdle,
                     UntilIdle = request.UntilIdle && !request.Immediately,
+                    Live = request.LiveUpgrade && request.Action == ActionReplace && SafeReadiness().Available,
                     ReplaceWith = request.ReplaceWith is { } w ? Clean(w) : null,
                 };
                 created = true;
@@ -364,7 +474,7 @@ internal sealed class ShutdownPlanner : IDisposable
             // An until-idle plan has no deadline, so a zero grace means nothing to it.
             var trigger = request.Immediately ? "immediately"
                 : !plan.UntilIdle && grace <= TimeSpan.Zero ? "deadline"
-                : terminals.Count == 0 ? "nothing-running"
+                : Waited(plan, terminals).Count == 0 ? "nothing-running"
                 : IsIdle(plan, terminals) ? "idle"
                 : null;
             if (trigger is not null) finalStop = Proceed(plan, trigger);
@@ -395,6 +505,7 @@ internal sealed class ShutdownPlanner : IDisposable
         var view = ViewOf(plan, terminals);
         ServerLog.Log($"shutdown plan {plan.Id} ({plan.Action}, by {plan.RequestedBy}): {plan.Reason}; " +
             (plan.UntilIdle ? "until idle (no deadline)" : $"grace {plan.Grace.TotalSeconds:0}s whenIdle={plan.WhenIdle}") +
+            (plan.Live ? $"; live upgrade ({view.Moving} terminal(s) keep running)" : "") +
             $"; {terminals.Count} terminal(s), {view.Working} working, {view.NeedsInput} needs-input");
         _host.Emit(PendingEvent, EventData(view));
         _host.NotifyClients(PendingEvent, view.Wire());
@@ -405,9 +516,15 @@ internal sealed class ShutdownPlanner : IDisposable
     {
         if (terminals.Count == 0) return;
         var text = NoteText(plan);
+        bool live;
+        lock (_gate) live = plan.Live;
+        var readiness = live ? SafeReadiness() : null;
+        var liveText = LiveNoteText(plan.Reason, ComesBack);
         var sent = await Task.WhenAll(terminals.Select(async t =>
         {
-            try { return await _host.MailAsync(t.ProcessId, text, ct).ConfigureAwait(false); }
+            // A terminal that moves is told it keeps running, never to park: stopping its work is what live upgrade spares it.
+            var note = readiness is { } r && r.Moves(t) ? liveText : text;
+            try { return await _host.MailAsync(t.ProcessId, note, ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 ServerLog.Log($"shutdown plan {plan.Id}: mailing {t.ProcessId} failed: {ex.GetType().Name}");
@@ -439,6 +556,19 @@ internal sealed class ShutdownPlanner : IDisposable
           "this terminal by itself (an agent resumes its conversation), and if you were in the middle of work it types a message " +
           "telling you to continue. Leave notes so you can pick up from them. "
         : "Watch for the outcome: beaglectl events watch --type 'server.*' (server.shutdownCancelled means carry on). ";
+
+    /// <summary>
+    /// The note for a terminal a live upgrade hands over: it keeps running, so there is nothing to finish, save or park.
+    /// Said in case the upgrade cannot be done live after all (the replacer then stops the server, and the ledger
+    /// restarts this terminal as after any replace).
+    /// </summary>
+    internal static string LiveNoteText(string reason, bool comesBack)
+        => $"[beagleterm shutdown] This BeagleTerm session server is being upgraded to a newer build ({reason}). " +
+           "This terminal keeps running through the upgrade: nothing to finish, save or park - carry on as usual. " +
+           (comesBack
+               ? "If the upgrade cannot be done live after all, BeagleTerm restarts this terminal by itself (an agent resumes its conversation). "
+               : "") +
+           "Read it again any time: beaglectl shutdown status.";
 
     /// <summary>The note for a plan that waits for every terminal: nothing is cut short, so it asks for nothing to be.</summary>
     private static string UntilIdleNoteText(string action, string reason, bool comesBack)
@@ -643,6 +773,8 @@ internal sealed class ShutdownPlanner : IDisposable
 
     private ShutdownPlanView View(Plan plan, IReadOnlyList<ShutdownTerminal> terminals, DateTimeOffset now)
     {
+        var all = terminals.Count;
+        terminals = Waited(plan, terminals);
         lock (_gate)
         {
             var working = terminals.Count(t => t.IsWorking);
@@ -655,7 +787,7 @@ internal sealed class ShutdownPlanner : IDisposable
                 untilIdle ? working + needsInput == 0 : working == 0,
                 terminals.OrderByDescending(t => t.IsWorking).ThenByDescending(t => t.NeedsInput).ThenBy(t => t.Name, StringComparer.Ordinal)
                     .Take(MaxTerminalsListed).ToArray(),
-                untilIdle, needsInput, plan.Refused);
+                untilIdle, needsInput, plan.Refused, plan.Live, plan.Live ? all - terminals.Count : 0);
         }
     }
 
@@ -671,6 +803,8 @@ internal sealed class ShutdownPlanner : IDisposable
         untilIdle = v.UntilIdle,
         draining = v.Draining,
         needsInput = v.NeedsInput,
+        liveUpgrade = v.Live,
+        moving = v.Moving,
         replaceWith = v.ReplaceWith,
         instanceId = SessionServer.InstanceId,
         working = v.Working,

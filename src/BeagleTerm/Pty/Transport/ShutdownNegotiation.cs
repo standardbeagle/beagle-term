@@ -22,20 +22,25 @@ internal static class ShutdownNegotiation
     internal static readonly TimeSpan PollEvery = TimeSpan.FromSeconds(1);
 
     /// <summary>True: go ahead and replace. False: the user cancelled the shutdown, so the old server stays.</summary>
+    /// <param name="liveUpgrade">
+    /// The replace will be tried live first (the deploy's <c>--upgrade-daemon</c>; <see cref="RemoteConnectionBase.LiveUpgradeEnabled"/>).
+    /// Passed to the daemon as a fact: whether it CAN, and so what its plan waits for and tells each terminal, is its answer.
+    /// </param>
     public static Task<bool> WaitForGoAheadAsync(ISessionBridge bridge, string reason, TimeSpan? pollEvery,
-        Action<string>? log, CancellationToken ct, TimeProvider? time = null)
-        => WaitForGoAheadAsync((method, args, token) => bridge.SendRequestAsync(method, args, token), reason, pollEvery, log, ct, time);
+        Action<string>? log, CancellationToken ct, TimeProvider? time = null, bool liveUpgrade = false)
+        => WaitForGoAheadAsync((method, args, token) => bridge.SendRequestAsync(method, args, token), reason, pollEvery, log, ct, time, liveUpgrade);
 
     /// <summary>The same, over any way of asking the daemon a question (the seam the tests use).</summary>
     internal static async Task<bool> WaitForGoAheadAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
-        string reason, TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null)
+        string reason, TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null,
+        bool liveUpgrade = false)
     {
         time ??= TimeProvider.System;
         JsonRpcResponse announce;
         try
         {
             announce = await send("server.announceShutdown",
-                new { action = "replace", reason }, ct).ConfigureAwait(false);
+                new { action = "replace", reason, liveUpgrade }, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -109,12 +114,12 @@ internal static class ShutdownNegotiation
     /// </param>
     internal static async Task<IdleWaitOutcome> WaitUntilIdleAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
         string reason, TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null,
-        Action<string?, int, int, bool>? onDrain = null)
+        Action<string?, int, int, bool>? onDrain = null, bool liveUpgrade = false)
     {
         time ??= TimeProvider.System;
         var every = pollEvery ?? IdlePollEvery;
         JsonRpcResponse preview;
-        try { preview = await send("server.shutdownPreview", null, ct).ConfigureAwait(false); }
+        try { preview = await send("server.shutdownPreview", new { liveUpgrade }, ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             log?.Invoke($"asking what a replace would end failed ({ex.GetType().Name}); nothing replaced");
@@ -129,7 +134,7 @@ internal static class ShutdownNegotiation
         JsonRpcResponse announce;
         try
         {
-            announce = await send("server.announceShutdown", new { action = "replace", reason, untilIdle = true }, ct).ConfigureAwait(false);
+            announce = await send("server.announceShutdown", new { action = "replace", reason, untilIdle = true, liveUpgrade }, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

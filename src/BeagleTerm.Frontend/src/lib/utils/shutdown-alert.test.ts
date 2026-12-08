@@ -134,3 +134,29 @@ describe('the phase decides the words and the buttons together', () => {
     expect(parseShutdownPlan({ id: 'sd-1' }, 0)!.instanceId).toBeNull();
   });
 });
+
+describe('a live-upgrade plan (the daemon hands its terminals over)', () => {
+  const live = {
+    id: 'sd-9', action: 'replace', reason: 'replaced by a newer build', state: 'pending', untilIdle: true,
+    liveUpgrade: true, moving: 5, working: 1, needsInput: 0,
+    terminals: [{ processId: 'p1', name: 'claude', state: 'working' }]
+  };
+
+  it('reads the daemon\'s live answer', () => {
+    const plan = parseShutdownPlan(live, 0)!;
+    expect(plan.live).toBe(true);
+    expect(plan.moving).toBe(5);
+    expect(parseShutdownPlan({ id: 'x' }, 0)!.live).toBe(false);
+  });
+
+  it('is worded as an upgrade that keeps the terminals running', () => {
+    const plan = parseShutdownPlan(live, 0)!;
+    expect(alertSummary(plan, 'hub', 0)).toBe('The session server on hub will be upgraded when what cannot move is idle - waiting on 1 working - 5 terminals keep running');
+    expect(alertSummary({ ...plan, working: 0 }, 'hub', 0)).toBe('Upgrading the session server on hub now - 5 terminals keep running');
+    expect(labelsFor('replace', 1, true)).toMatchObject({ now: 'Upgrade now — restarts 1 terminal that cannot move', whenIdle: 'Upgrade when idle' });
+    expect(labelsFor('replace', 0, true).now).toBe('Upgrade now — terminals keep running');
+    // Never for a stop, and never without the daemon's word.
+    expect(labelsFor('stop', 1, true).now).toBe('Stop now — stops 1 terminal');
+    expect(labelsFor('replace', 1).now).toBe('Replace now — stops 1 terminal');
+  });
+});

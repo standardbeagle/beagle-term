@@ -117,8 +117,9 @@
     </h2>
     <p class="lead">
       {many ? 'These connections are' : 'This connection is'} running a different build of the
-      session server. Replacing one restarts its daemon and stops every terminal and agent chat it is
-      running. Either way BeagleTerm connects first, so nothing stops unannounced:
+      session server. A server that can upgrade live hands its terminals to the new build still running, and only
+      what cannot move restarts; one that cannot is restarted, stopping every terminal and agent chat it is running.
+      Either way BeagleTerm connects first, so nothing stops unannounced:
       <strong>Drain, then replace</strong> holds new terminals for the update while running ones continue — with no
       deadline — until no terminal there is working or waiting for you, then continues on the new server;
       <strong>Replace now</strong> warns them and lists each one with a countdown you can

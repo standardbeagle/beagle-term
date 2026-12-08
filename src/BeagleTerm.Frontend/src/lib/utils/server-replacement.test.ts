@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   headerReplaceModel, hostWords, isInFlight, needsChoice, onOlderServerAgain, onReplaceReply, onReplaceStarted, onReplaceState,
-  onReplaceTimeout, parseReplacePreview, plannedReplaces, replaceNowLabel, startReplace, type ReplaceItem
+  onReplaceTimeout, parseReplacePreview, plannedReplaces, replaceChoiceWords, replaceNowLabel, startReplace, type ReplaceItem
 } from './server-replacement';
 
 const item = (key: string, over: Partial<ReplaceItem> = {}) => ({ ...startReplace(key, 0), label: key, ...over });
@@ -49,7 +49,7 @@ describe('the header line', () => {
   it('offers "Replace server" for one host and "Replace all (N)" for several, explaining the restart', () => {
     const one = headerReplaceModel(older('buildhost2'), [])!;
     expect(one.primary).toMatchObject({ kind: 'offer', label: 'Replace server', keys: ['buildhost2'] });
-    expect(one.primary.title).toContain('Restarts the session server on buildhost2');
+    expect(one.primary.title).toContain('Brings the session server on buildhost2');
     const many = headerReplaceModel(older('a', 'b', 'c'), [])!;
     expect(many.primary).toMatchObject({ label: 'Replace all (3)', keys: ['a', 'b', 'c'] });
     expect(many.primary.title).toMatch(/^a, b and c are running an older session server/);
@@ -150,5 +150,64 @@ describe('what a replace would stop', () => {
       { key: 'a', when: 'now' }, { key: 'b', when: 'idle' }, { key: 'c', when: 'idle' }
     ]);
     expect(plannedReplaces([empty, busy], 'now').map((p) => p.when)).toEqual(['now', 'now']);
+  });
+});
+
+describe('a replace the daemon will do as a live upgrade', () => {
+  // The daemon's answer to server.shutdownPreview {liveUpgrade: true}: `total` and `terminals` are what is CUT OFF.
+  const live = {
+    liveUpgrade: true, moving: 6, total: 1, working: 1, needsInput: 0, idle: 0, commands: 0, chats: 1, shells: 2,
+    terminals: [{ processId: 'p9', name: 'claude', state: 'working', cwd: '~/work/x' }]
+  };
+  const host = (key: string, wire: unknown) => ({ key, label: key, preview: parseReplacePreview(wire) });
+
+  it('is worded as an upgrade, terminals kept running, never as a stop', () => {
+    const hosts = [host('hub', live)];
+    expect(replaceNowLabel(hosts)).toBe('Upgrade now — terminals keep running');
+    const words = replaceChoiceWords(hosts);
+    expect(words.title).toBe('Upgrade the session server on hub?');
+    expect(words.waitLabel).toBe('Upgrade when idle');
+    expect(words.lead).toContain('terminals keep running');
+    expect(words.lead).not.toContain('stops every terminal');
+  });
+
+  it('lists only what the daemon says is cut off', () => {
+    const words = hostWords(host('hub', live));
+    expect(words.summary).toBe('6 terminals keep running; 1 terminal that cannot move restarts, 1 agent chat restarts, 2 PowerShell tabs restart their session (1 working)');
+    expect(words.lines).toEqual(['claude in ~/work/x — working']);
+    expect(hostWords(host('hub', { liveUpgrade: true, moving: 3, total: 0, terminals: [] })).summary)
+      .toBe('3 terminals keep running; nothing stops');
+    expect(hostWords(host('hub', { liveUpgrade: true, moving: 1, total: 0, commands: 1, terminals: [] })).summary)
+      .toBe('1 terminal keeps running; 1 running PowerShell command stops');
+  });
+
+  it('needs no choice, and does not wait, when nothing would be cut off', () => {
+    const quiet = host('hub', { liveUpgrade: true, moving: 6, total: 0, terminals: [] });
+    expect(needsChoice([quiet])).toBe(false);
+    expect(plannedReplaces([quiet], 'idle')).toEqual([{ key: 'hub', when: 'now' }]);
+    const command = host('hub', { liveUpgrade: true, moving: 6, total: 0, commands: 1, terminals: [] });
+    expect(needsChoice([command])).toBe(true);
+    expect(plannedReplaces([command], 'idle')).toEqual([{ key: 'hub', when: 'idle' }]);
+  });
+
+  it('keeps the full stop wording when any host cannot upgrade live, and says why', () => {
+    const cannot = host('win', {
+      liveUpgrade: false, liveUpgradeUnavailable: 'a terminal was started outside the PTY host', total: 2, working: 1,
+      terminals: []
+    });
+    const hosts = [host('hub', live), cannot];
+    expect(replaceNowLabel(hosts)).toBe('Replace now — stops 3 terminals');
+    const words = replaceChoiceWords(hosts);
+    expect(words.title).toBe('Replace the session servers on 2 hosts?');
+    expect(words.lead).toContain('stops every terminal');
+    expect(words.lead).toContain('It cannot be upgraded live: a terminal was started outside the PTY host.');
+    expect(words.waitLabel).toBe('Drain, then replace');
+  });
+
+  it('reads a daemon that predates the question as the full stop', () => {
+    const old = host('hub', { total: 2, working: 0, terminals: [] });
+    expect(old.preview!.live).toBe(false);
+    expect(replaceNowLabel([old])).toBe('Replace now — stops 2 terminals');
+    expect(replaceChoiceWords([old]).title).toBe('Replace the session server on hub?');
   });
 });

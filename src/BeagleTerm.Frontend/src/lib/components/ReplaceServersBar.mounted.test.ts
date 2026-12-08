@@ -77,9 +77,9 @@ describe('ReplaceServersBar', () => {
     const el = render();
     const button = el.querySelector<HTMLButtonElement>('[data-testid="replace-servers-primary"]')!;
     expect(button.textContent).toBe('Replace all (2)');
-    expect(button.title).toContain('Restarts the session server on buildhost2 and buildhost3');
+    expect(button.title).toContain('Brings the session server on buildhost2 and buildhost3');
     expect(button.getAttribute('aria-label')).toContain('Replace all (2)');
-    expect(button.title).toContain('stops every terminal running there');
+    expect(button.title).toContain('shows what keeps running and what would stop');
     button.click();
     // Never a replace straight from the bar: the choice shows what each host would stop.
     expect(h.ask).toHaveBeenCalledWith(['buildhost2', 'buildhost3']);

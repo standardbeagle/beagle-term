@@ -183,6 +183,32 @@ build). Every replace path ends in this one call:
 - `server.announceShutdown {action: "replace", replaceWith: [...]}` (later): when the plan
   proceeds, a `replaceWith` command is tried as a live upgrade first.
 
+### 5.1a What the replace asks first, and what it waits for
+
+Before any of the above, the window's replace asks the daemon what a replace would end and waits
+for what it would cut short (`ShutdownNegotiation`, `server.shutdownPreview` /
+`server.announceShutdown`). Both carry `liveUpgrade: true` when the deploy will try a live upgrade
+(`RemoteConnectionBase.LiveUpgradeEnabled`, i.e. not `BEAGLE_LIVE_UPGRADE=off`) — a FACT from the
+requester. Whether it CAN, and which terminals move, is the daemon's answer and only the daemon's:
+`SessionServer.ReadinessForLiveUpgrade` runs the handover preflight over the terminals it would hand
+over (`LiveUpgradeReadiness`: available, the reason when not, the moving process ids). When both hold:
+
+- the preview's `total` / `working` / `needsInput` / `terminals` are what is CUT OFF (pipes
+  processes such as `/claude`, a command's terminal), with `moving` keeping running and `commands`
+  (running PowerShell commands), `chats` (ACP, Copilot) and `shells` (runspaces rebuilt) beside them;
+- the plan (`ShutdownPlanView.Live`) waits only for what is cut off, does not drain — a new
+  terminal moves with the others, so nothing is held — and proceeds at once when nothing is cut;
+- each terminal that moves is mailed `LiveNoteText` ("keeps running ... carry on"), never the
+  park-and-save note;
+- the window words it as "Upgrade now — terminals keep running" and lists only what restarts
+  (`replaceChoiceWords`, `hostWords`, `labelsFor(..., live)`); it never re-decides which terminals move.
+
+Without the daemon's yes — an older daemon that does not know the question, `BEAGLE_LIVE_UPGRADE=off`,
+a Windows terminal outside the PTY host, a remote PowerShell session's terminal — every word and wait
+is the full stop's, and the preview carries `liveUpgradeUnavailable` saying why. A live plan whose
+daemon can no longer move (something it cannot hand over started since) waits for every terminal
+again, because the deploy will fall back to a stop.
+
 ### 5.2 The exchange
 
 The old daemon (the **donor**) listens on a fresh `SOCK_SEQPACKET` Unix socket in its private

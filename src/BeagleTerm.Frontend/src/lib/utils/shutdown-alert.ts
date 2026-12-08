@@ -45,6 +45,12 @@ export interface ShutdownPlan {
    * lives in that process's memory only: once another instance answers for the host, the plan is gone with it.
    */
   instanceId: string | null;
+  /**
+   * The daemon will upgrade live (its own answer): `terminals`, `working` and `needsInput` are only what it cuts off,
+   * and `moving` more terminals keep running. Nothing here re-derives which.
+   */
+  live: boolean;
+  moving: number;
 }
 
 const STATES: readonly ShutdownTerminalState[] = ['working', 'needs-input', 'idle', 'unknown'];
@@ -94,7 +100,9 @@ export function parseShutdownPlan(raw: unknown, now: number): ShutdownPlan | nul
     deadlineAt: now + remaining,
     working: typeof r.working === 'number' ? r.working : terminals.filter((t) => t.state === 'working').length,
     terminals,
-    instanceId: typeof r.instanceId === 'string' && r.instanceId !== '' ? r.instanceId : null
+    instanceId: typeof r.instanceId === 'string' && r.instanceId !== '' ? r.instanceId : null,
+    live: r.liveUpgrade === true,
+    moving: typeof r.moving === 'number' && Number.isFinite(r.moving) && r.moving > 0 ? Math.floor(r.moving) : 0
   };
 }
 
@@ -139,7 +147,18 @@ export interface ShutdownLabels {
   cancel: string;
 }
 
-export function labelsFor(action: ShutdownAction, terminals = 0): ShutdownLabels {
+/** `live`: the daemon said the replace is a live upgrade, so `terminals` is what it cuts off and the rest keep running. */
+export function labelsFor(action: ShutdownAction, terminals = 0, live = false): ShutdownLabels {
+  if (live && action === 'replace') {
+    return {
+      verb: 'Upgrade',
+      now: terminals > 0
+        ? `Upgrade now — restarts ${terminals} ${terminals === 1 ? 'terminal' : 'terminals'} that cannot move`
+        : 'Upgrade now — terminals keep running',
+      whenIdle: 'Upgrade when idle',
+      cancel: 'Keep older server'
+    };
+  }
   const verb = action === 'replace' ? 'Replace' : 'Stop';
   const stops = terminals > 0 ? ` — stops ${terminals} ${terminals === 1 ? 'terminal' : 'terminals'}` : '';
   return {
@@ -202,6 +221,13 @@ export function shownReason(plan: Pick<ShutdownPlan, 'action' | 'reason'>): stri
 
 /** The one line the alert leads with. */
 export function alertSummary(plan: ShutdownPlan, hostLabel: string, now: number): string {
+  if (plan.live && plan.action === 'replace') {
+    // A live upgrade: the terminals keep running, so the summary never says they stop; it names what it waits on.
+    const keeps = plan.moving > 0 ? ` - ${plan.moving} ${plan.moving === 1 ? 'terminal keeps' : 'terminals keep'} running` : '';
+    if (alertPhase(plan) === 'going') return `Upgrading the session server on ${hostLabel} now${keeps}`;
+    const busy = busyPhrase(plan.working, plan.needsInput) ?? 'what cannot move';
+    return `The session server on ${hostLabel} will be upgraded when what cannot move is idle - waiting on ${busy}${keeps}`;
+  }
   const what = plan.action === 'replace' ? 'be replaced' : 'stop';
   if (alertPhase(plan) === 'going') {
     const idle = plan.state === 'pending' ? ' - every terminal is idle' : '';

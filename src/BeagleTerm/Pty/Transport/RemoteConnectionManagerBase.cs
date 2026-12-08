@@ -268,7 +268,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 {
                     outcome = await ShutdownNegotiation.WaitUntilIdleAsync(
                         (m, a, t) => attached.SendRequestAsync(m, a, t), "replaced by a newer build", null, Log, cts.Token,
-                        onDrain: DrainReporter(connectionKey)).ConfigureAwait(false);
+                        onDrain: DrainReporter(connectionKey), liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
                 catch (Exception ex) { Log($"waiting for idle failed: {ex.Message}"); outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
@@ -287,7 +287,8 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 {
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                     await attached.SendRequestAsync("server.announceShutdown",
-                        new { action = "replace", reason = "replaced by a newer build", immediately = true }, timeout.Token).ConfigureAwait(false);
+                        new { action = "replace", reason = "replaced by a newer build", immediately = true,
+                            liveUpgrade = RemoteConnectionBase.LiveUpgradeEnabled }, timeout.Token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException) { Log($"replacing now during the drain failed: {ex.GetType().Name}"); }
             });
@@ -303,7 +304,8 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 // terminal idle, or the user's Replace now). `Immediately` is the force behaviour, and an older daemon
                 // that cannot warn is replaced as before. A cancelled shutdown keeps the server the user was told is older.
                 if (mode != ServerReplaceMode.Immediately
-                    && !await ShutdownNegotiation.WaitForGoAheadAsync(attached, "replaced by a newer build", null, Log, CancellationToken.None).ConfigureAwait(false))
+                    && !await ShutdownNegotiation.WaitForGoAheadAsync(attached, "replaced by a newer build", null, Log, CancellationToken.None,
+                        liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled).ConfigureAwait(false))
                 {
                     ReportOlderServer(connectionKey, attached, actOnAnswer: false);
                     return;
@@ -437,7 +439,9 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         if (IsDisposed || string.IsNullOrEmpty(connectionKey) || !Connections.TryGetValue(connectionKey, out var attached)) return null;
         try
         {
-            var reply = await attached.SendRequestAsync("server.shutdownPreview", null, ct).ConfigureAwait(false);
+            // The deploy tries a live upgrade first unless it is switched off: the daemon answers what THAT would cut off.
+            var reply = await attached.SendRequestAsync("server.shutdownPreview",
+                new { liveUpgrade = RemoteConnectionBase.LiveUpgradeEnabled }, ct).ConfigureAwait(false);
             if (!reply.IsError && reply.Result is { } preview) return preview.Clone();
             // A daemon that predates the preview: the same answer, from what it can say.
             var list = await attached.SendRequestAsync("process.listActivity", null, ct).ConfigureAwait(false);

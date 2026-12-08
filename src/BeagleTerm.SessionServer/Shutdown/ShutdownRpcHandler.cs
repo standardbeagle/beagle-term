@@ -74,7 +74,8 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
             request.GetStringParam("reason") ?? "shutdown requested",
             GraceOf(request) ?? ShutdownPlanner.DefaultGrace,
             Flag(request, "whenIdle"), Flag(request, "immediately"),
-            request.GetStringParam("replaceWith"), by, UntilIdle: Flag(request, "untilIdle")), ct);
+            request.GetStringParam("replaceWith"), by, UntilIdle: Flag(request, "untilIdle"),
+            LiveUpgrade: Flag(request, "liveUpgrade")), ct);
         if (!request.IsNotification)
             await client.ReplyAsync(request, WithFlags(announced.Plan, announced.AlreadyPending), ct);
         // After the reply: the final step of a stop ends the run loop the reply is written through.
@@ -110,7 +111,8 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
     private async Task HandlePreview(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return;
-        await client.ReplyAsync(request, _planner.Preview().Wire(), ct);
+        // `liveUpgrade`: the requester will try the replace live — answer what that would cut off (LiveUpgradeReadiness).
+        await client.ReplyAsync(request, _planner.Preview(Flag(request, "liveUpgrade")).Wire(), ct);
     }
 
     private static object WithFlags(ShutdownPlanView plan, bool alreadyPending) => new
@@ -126,6 +128,8 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
         whenIdle = plan.WhenIdle,
         untilIdle = plan.UntilIdle,
         draining = plan.Draining,
+        liveUpgrade = plan.Live,
+        moving = plan.Moving,
         working = plan.Working,
         needsInput = plan.NeedsInput,
         terminals = plan.Terminals.Select(t => t.Wire()).ToArray(),

@@ -56,6 +56,25 @@ afterEach(() => {
 });
 
 describe('ReplaceServerChoiceDialog', () => {
+  it('a host the daemon will upgrade live: "Upgrade now — terminals keep running", listing only what restarts', () => {
+    const liveHub: ReplaceChoiceHost = {
+      key: 'andy@hub:22', label: 'hub',
+      preview: parseReplacePreview({
+        liveUpgrade: true, moving: 6, total: 0, working: 0, needsInput: 0, idle: 0, commands: 0, chats: 0, shells: 2,
+        terminals: []
+      })
+    };
+    const { el } = render([liveHub]);
+    expect(el.querySelector('h2')!.textContent).toBe('Upgrade the session server on hub?');
+    expect(el.querySelector('[data-testid="replace-choice-now"]')!.textContent!.trim()).toBe('Upgrade now — terminals keep running');
+    expect(el.querySelector('[data-testid="replace-choice-idle"]')!.textContent!.trim()).toBe('Upgrade when idle');
+    expect(el.querySelector('[data-testid="replace-choice-summary"]')!.textContent)
+      .toBe('6 terminals keep running; 2 PowerShell tabs restart their session');
+    expect(el.querySelectorAll('[data-testid="replace-choice-terminal"]')).toHaveLength(0);
+    expect(el.textContent).not.toContain('stops every terminal');
+    expect(el.textContent).not.toContain('stops 6');
+  });
+
   it('says what will stop on the host before asking: the counts and each terminal by name and place', () => {
     const { el } = render([hub]);
     expect(el.querySelector('h2')!.textContent).toBe('Replace the session server on hub?');
