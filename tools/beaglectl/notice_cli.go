@@ -63,6 +63,8 @@ const (
 	noticeMaxListed   = 500
 	noticeMaxOptions  = 8
 	noticeMaxDetail   = 300
+	// noticeMaxPreview bounds one option's preview (HTML or markdown); the daemon holds the same bound.
+	noticeMaxPreview = 16 * 1024
 )
 
 var (
@@ -85,6 +87,20 @@ type noticeOption struct {
 	ID     string `json:"id"`
 	Label  string `json:"label"`
 	Detail string `json:"detail,omitempty"`
+	// Preview is static HTML drawn inside the option's card (a mockup, a diagram); the window sanitizes and
+	// frames it. PreviewMarkdown is the same as markdown (code, a sample).
+	Preview         string `json:"preview,omitempty"`
+	PreviewMarkdown string `json:"previewMarkdown,omitempty"`
+}
+
+// hasPreviews: some option carries a preview, which only a post can show (not a protocol round).
+func (q *noticeQuestion) hasPreviews() bool {
+	for _, o := range q.Options {
+		if o.Preview != "" || o.PreviewMarkdown != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // noticeQuestion makes a notice ask: options to choose from and/or the user's own words. The daemon
@@ -127,6 +143,9 @@ func (q *noticeQuestion) validate() error {
 		}
 		if utf8.RuneCountInString(o.Detail) > noticeMaxDetail {
 			return fmt.Errorf("option %q: detail is at most %d characters", o.ID, noticeMaxDetail)
+		}
+		if utf8.RuneCountInString(o.Preview) > noticeMaxPreview || utf8.RuneCountInString(o.PreviewMarkdown) > noticeMaxPreview {
+			return fmt.Errorf("option %q: a preview is at most %d characters", o.ID, noticeMaxPreview)
 		}
 		if seen[o.ID] {
 			return fmt.Errorf("option id %q is used twice", o.ID)

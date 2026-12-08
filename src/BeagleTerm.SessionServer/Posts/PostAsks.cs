@@ -24,6 +24,8 @@ internal static partial class PostAsks
     internal const int MaxOptionIdChars = 64;
     internal const int MaxLabelChars = 80;
     internal const int MaxDetailChars = 300;
+    /// <summary>One option's preview (HTML or markdown): room for a mockup, eight of them per question at most.</summary>
+    internal const int MaxPreviewChars = 16 * 1024;
     internal const int MaxTextChars = 4000;
 
     /// <summary>The thread of a post that did not come from a surface: the surface id its answer is queued under.</summary>
@@ -49,21 +51,29 @@ internal static partial class PostAsks
         if (q.TryGetProperty("options", out var opts) && opts.ValueKind != JsonValueKind.Null)
         {
             if (opts.ValueKind != JsonValueKind.Array || opts.GetArrayLength() > MaxOptions)
-            { error = $"question.options: up to {MaxOptions} of {{id, label, detail}}"; return null; }
+            { error = $"question.options: up to {MaxOptions} of {{id, label, detail, preview, previewMarkdown}}"; return null; }
             foreach (var o in opts.EnumerateArray())
             {
-                if (o.ValueKind != JsonValueKind.Object) { error = "question.options: each is {id, label, detail}"; return null; }
+                if (o.ValueKind != JsonValueKind.Object) { error = "question.options: each is {id, label, detail, preview, previewMarkdown}"; return null; }
                 string? S(string n) => o.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
                 var id = S("id");
                 var label = S("label");
                 var detail = S("detail");
+                var preview = S("preview");
+                var previewMarkdown = S("previewMarkdown");
                 if (id is not { Length: > 0 and <= MaxOptionIdChars } || !OptionIdPattern().IsMatch(id))
                 { error = $"question option id: 1-{MaxOptionIdChars} of A-Z a-z 0-9 _ . -"; return null; }
                 if (!IsLine(label, MaxLabelChars)) { error = $"question option {id}: label is 1-{MaxLabelChars} characters, one line"; return null; }
                 if (detail is not null && (detail.Length > MaxDetailChars || detail.Contains('\0')))
                 { error = $"question option {id}: detail is at most {MaxDetailChars} characters"; return null; }
+                if (preview is not null && (preview.Length > MaxPreviewChars || preview.Contains('\0')))
+                { error = $"question option {id}: preview is at most {MaxPreviewChars} characters of HTML"; return null; }
+                if (previewMarkdown is not null && (previewMarkdown.Length > MaxPreviewChars || previewMarkdown.Contains('\0')))
+                { error = $"question option {id}: previewMarkdown is at most {MaxPreviewChars} characters"; return null; }
                 if (options.Any(x => x.Id == id)) { error = $"question option id {id} is used twice"; return null; }
-                options.Add(new PostOption(id, label!.Trim(), string.IsNullOrWhiteSpace(detail) ? null : detail.Trim()));
+                options.Add(new PostOption(id, label!.Trim(), string.IsNullOrWhiteSpace(detail) ? null : detail.Trim(),
+                    string.IsNullOrWhiteSpace(preview) ? null : preview,
+                    string.IsNullOrWhiteSpace(previewMarkdown) ? null : previewMarkdown));
             }
         }
         var multiple = q.TryGetProperty("multiple", out var m) && m.ValueKind == JsonValueKind.True;
@@ -159,7 +169,7 @@ internal static partial class PostAsks
 
     internal static object QuestionWire(PostAsk q) => new
     {
-        options = q.Options.Select(o => new { id = o.Id, label = o.Label, detail = o.Detail }).ToArray(),
+        options = q.Options.Select(o => new { id = o.Id, label = o.Label, detail = o.Detail, preview = o.Preview, previewMarkdown = o.PreviewMarkdown }).ToArray(),
         recommended = q.Recommended,
         multiple = q.Multiple,
         freeText = q.FreeText,
