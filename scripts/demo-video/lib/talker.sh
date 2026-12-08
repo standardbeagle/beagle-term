@@ -78,6 +78,9 @@ run "tmux split-window -h claude --role docs"
 pane=$(tmux split-window -h -P -F '#{pane_id}' "claude --role docs" 2>/dev/null)
 got "teammate in pane ${pane:-?}"
 tmux select-layout even-horizontal >/dev/null 2>&1 || true
+# The window shrinks an idle pane to a strip; a program-sized split keeps its sizes, so the
+# teammate's answer stays readable beside the agent.
+tmux resize-pane -t "$pane" -x 45% >/dev/null 2>&1 || true
 sleep 4
 run "tmux send-keys -t $pane 'Update the README for the ${region:-eu} rollout' Enter"
 tmux send-keys -t "$pane" "Update the README for the ${region:-eu} rollout" Enter >/dev/null 2>&1 || true
