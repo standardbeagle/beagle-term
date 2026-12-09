@@ -119,6 +119,17 @@ describe('PaneControls header', () => {
     expect(item('pane-move-to')).toBeNull();
   });
 
+  it('opening ⋯ puts the focus on the menu\'s first item, so Escape reaches the menu', () => {
+    render({ processId: 'page' });
+    q('[data-testid="pane-more"]')!.focus();
+    openMenu();
+    const first = document.querySelector('[data-testid="pane-menu"] [role="menuitem"]') as HTMLElement;
+    expect(document.activeElement).toBe(first);
+    first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(document.querySelector('[data-testid="pane-menu"]')).toBeNull();
+  });
+
   it('Escape closes the menu and puts the focus back on ⋯', () => {
     render({ processId: 'page' });
     openMenu();
