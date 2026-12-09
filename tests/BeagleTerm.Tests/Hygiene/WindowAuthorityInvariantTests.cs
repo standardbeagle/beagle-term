@@ -117,6 +117,8 @@ public class WindowAuthorityInvariantTests
         [Ss + "WebDeviceRpcHandler.cs::foreach (var w in _clients.Values.Where(c => c.IsLocalWindow).ToArray())"] =
             (Needs.Local, "who is shown the new-device card: only the window that can answer it"),
 
+        [Ss + "Provenance/ProvenanceRpcHandler.cs::var relayed = request.GetParam(\"relayed\") is { ValueKind: JsonValueKind.True } && client.IsLocalWindow;"] =
+            (Needs.Local, "a provenance.of the window relayed is answered here without relaying again: only the user's local window performs relays, so only it may say so"),
         // ---- definitions ------------------------------------------------------------------------
         [Ss + "SessionServer.cs::public bool IsWindow => Volatile.Read(ref _window) == 1 && Volatile.Read(ref _processCaller) == 0;"] = (Needs.Definition, ""),
         [Ss + "SessionServer.cs::public bool IsLocalWindow => IsWindow && Volatile.Read(ref _remoteWindow) == 0;"] = (Needs.Definition, ""),

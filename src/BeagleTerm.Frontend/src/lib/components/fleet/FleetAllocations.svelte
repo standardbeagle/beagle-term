@@ -303,7 +303,7 @@
   .origin {
     display: block;
     font-size: var(--fs-label);
-    color: var(--text-secondary, var(--text-muted));
+    color: var(--text-muted);
     overflow-wrap: anywhere;
   }
 
