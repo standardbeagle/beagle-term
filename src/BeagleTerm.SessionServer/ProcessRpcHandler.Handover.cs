@@ -73,7 +73,8 @@ internal sealed partial class ProcessRpcHandler
     internal void ForgetHandedOver(ManagedProcess managed)
     {
         var id = managed.Id;
-        // Its slot goes back now: the adopter books it again once this daemon has gone, never beside it.
+        // A slot not handed to the successor in place (HandSlotsToAsync) goes back now: the adopter books it again
+        // once this daemon has gone, never beside it.
         Allocations?.ReleaseHandedOver([id]);
         managed.ReleaseForHandover();
         _processIndex.TryRemove(id, out _);
