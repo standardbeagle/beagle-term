@@ -1,0 +1,189 @@
+import { describe, it, expect } from 'vitest';
+import {
+  attemptsText,
+  backlogActivityState,
+  backlogDetail,
+  backlogItemLabel,
+  backlogOrb,
+  backlogStateWord,
+  canRetry,
+  compareBacklog,
+  displayOrder,
+  groupByProject,
+  hasTerminal,
+  moveTarget,
+  orderBacklog,
+  parseBacklogHostState,
+  parseBacklogItem,
+  runningText,
+  type BacklogItem
+} from './backlog';
+
+function item(id: string, over: Partial<BacklogItem> = {}): BacklogItem {
+  return parseBacklogItem({
+    id, project: 'origin:github.com/acme/app', projectName: 'app', agent: 'claude', prompt: `do ${id}`,
+    title: `Item ${id}`, priority: 'normal', rank: 1024, state: 'queued', attempts: 0,
+    createdAt: '2026-12-08T10:00:00Z', ...over
+  })!;
+}
+
+describe('parseBacklogItem', () => {
+  it('keeps the wire fields and refuses a record without id or project', () => {
+    const i = parseBacklogItem({ id: 'bl_1', project: 'repo:/w/x', prompt: 'Fix it\nplease', state: 'running', activity: 'needs-input', processId: 'p1', attempts: 2 });
+    expect(i).toMatchObject({ id: 'bl_1', project: 'repo:/w/x', projectName: 'repo:/w/x', title: 'Fix it', state: 'running', activity: 'needs-input', processId: 'p1', attempts: 2, priority: 'normal' });
+    expect(parseBacklogItem({ project: 'x' })).toBeNull();
+    expect(parseBacklogItem({ id: 'x' })).toBeNull();
+    expect(parseBacklogItem(null)).toBeNull();
+  });
+
+  it('reads an unknown state, priority or activity as the safe default', () => {
+    const i = parseBacklogItem({ id: 'a', project: 'p', state: 'exploded', priority: 'whenever', activity: 'dancing' })!;
+    expect(i.state).toBe('queued');
+    expect(i.priority).toBe('normal');
+    expect(i.activity).toBeNull();
+  });
+});
+
+describe('parseBacklogHostState', () => {
+  it('reads paused, counts and capacity, and keeps what a partial push leaves out', () => {
+    const first = parseBacklogHostState({ paused: { global: true, projects: ['a', 3] }, maxRunning: 3, running: 1, capacity: { provider: 'p', state: 'ok', text: '4 cores free' } });
+    expect(first).toEqual({ paused: { global: true, projects: ['a'] }, maxRunning: 3, running: 1, capacity: { provider: 'p', state: 'ok', text: '4 cores free' } });
+    const next = parseBacklogHostState({ running: 2 }, first);
+    expect(next).toEqual({ ...first, running: 2 });
+  });
+});
+
+describe('ordering', () => {
+  it('orders urgent > high > normal > low, then rank ascending', () => {
+    const items = [
+      item('low', { priority: 'low', rank: 1 }),
+      item('n2', { rank: 2048 }),
+      item('urgent', { priority: 'urgent', rank: 9999 }),
+      item('n1', { rank: 1024 }),
+      item('high', { priority: 'high', rank: 5 })
+    ];
+    expect(orderBacklog(items).map((i) => i.id)).toEqual(['urgent', 'high', 'n1', 'n2', 'low']);
+  });
+
+  it('breaks a rank tie by age, then id', () => {
+    const a = item('b', { createdAt: '2026-12-08T09:00:00Z' });
+    const b = item('a', { createdAt: '2026-12-08T10:00:00Z' });
+    expect(compareBacklog(a, b)).toBeLessThan(0);
+    expect(compareBacklog(item('a'), item('b'))).toBeLessThan(0);
+  });
+
+  it('shows live work first, then the queue, then failed, then finished', () => {
+    const items = [
+      item('done', { state: 'finished', priority: 'urgent' }),
+      item('q', { state: 'queued' }),
+      item('bad', { state: 'failed' }),
+      item('run', { state: 'running', priority: 'low' }),
+      item('st', { state: 'starting' })
+    ];
+    expect(displayOrder(items).map((i) => i.id)).toEqual(['st', 'run', 'q', 'bad', 'done']);
+  });
+});
+
+describe('groupByProject', () => {
+  it('makes one section per project, named by the caller when it knows the key, and marks paused ones', () => {
+    const items = [
+      item('a1'),
+      item('b1', { project: 'origin:github.com/acme/web', projectName: 'web', priority: 'urgent' }),
+      item('a2', { state: 'running' })
+    ];
+    const sections = groupByProject('build2', items, ['origin:github.com/acme/app'], (k) => (k.endsWith('/web') ? 'Web site' : undefined));
+    expect(sections.map((s) => s.name)).toEqual(['Web site', 'app']);
+    expect(sections[0]).toMatchObject({ key: 'build2|origin:github.com/acme/web', hostKey: 'build2', paused: false, queued: 1, running: 0 });
+    expect(sections[1]).toMatchObject({ paused: true, queued: 1, running: 1 });
+    expect(sections[1].items.map((i) => i.id)).toEqual(['a2', 'a1']);
+  });
+
+  it('puts a project with only ended items after the ones with work, by name', () => {
+    const items = [
+      item('z', { project: 'k:z', projectName: 'zeta' }),
+      item('a', { project: 'k:a', projectName: 'alpha', state: 'finished' })
+    ];
+    expect(groupByProject('local', items).map((s) => s.name)).toEqual(['zeta', 'alpha']);
+  });
+});
+
+describe('moveTarget', () => {
+  const items = [item('a', { rank: 1 }), item('b', { rank: 2 }), item('c', { rank: 3 }), item('r', { state: 'running', rank: 0 })];
+
+  it('up goes above the queued item before it; the first cannot go up', () => {
+    expect(moveTarget(items, 'b', 'up')).toEqual({ beforeId: 'a' });
+    expect(moveTarget(items, 'a', 'up')).toBeNull();
+  });
+
+  it('down goes above the one two below it, or to the bottom; the last cannot go down', () => {
+    expect(moveTarget(items, 'a', 'down')).toEqual({ beforeId: 'c' });
+    expect(moveTarget(items, 'b', 'down')).toEqual({ position: 'bottom' });
+    expect(moveTarget(items, 'c', 'down')).toBeNull();
+  });
+
+  it('never moves a started item, and never past one', () => {
+    expect(moveTarget(items, 'r', 'up')).toBeNull();
+    expect(moveTarget(items, 'r', 'down')).toBeNull();
+  });
+});
+
+describe('state in the shared vocabulary', () => {
+  it('maps each state to an activity state (queued has none)', () => {
+    expect(backlogActivityState({ state: 'queued', activity: null })).toBeNull();
+    expect(backlogActivityState({ state: 'starting', activity: null })).toBe('working');
+    expect(backlogActivityState({ state: 'running', activity: 'working' })).toBe('working');
+    expect(backlogActivityState({ state: 'running', activity: 'needs-input' })).toBe('needs-input');
+    expect(backlogActivityState({ state: 'running', activity: 'ready' })).toBe('ready');
+    expect(backlogActivityState({ state: 'running', activity: null })).toBe('ready');
+    expect(backlogActivityState({ state: 'failed', activity: null })).toBe('disconnected');
+    expect(backlogActivityState({ state: 'finished', activity: null })).toBe('ready');
+  });
+
+  it('maps each state to the rail orb', () => {
+    expect(backlogOrb({ state: 'queued', activity: null })).toBeNull();
+    expect(backlogOrb({ state: 'starting', activity: null })).toBe('working');
+    expect(backlogOrb({ state: 'running', activity: 'needs-input' })).toBe('needs');
+    expect(backlogOrb({ state: 'running', activity: 'working' })).toBe('working');
+    expect(backlogOrb({ state: 'running', activity: 'ready' })).toBe('running');
+    expect(backlogOrb({ state: 'failed', activity: null })).toBe('fail');
+    expect(backlogOrb({ state: 'finished', activity: null })).toBe('done');
+  });
+});
+
+describe('labels', () => {
+  it('says the state word, and why', () => {
+    expect(backlogStateWord({ state: 'running', activity: 'needs-input' })).toBe('needs you');
+    expect(backlogStateWord({ state: 'running', activity: 'ready' })).toBe('idle');
+    expect(backlogDetail(item('q', { waitingFor: 'capacity', waitingText: 'Waiting for 2 free cores' }))).toBe('Waiting for 2 free cores');
+    expect(backlogDetail(item('q', { reason: 'interrupted' }))).toBe('last try: interrupted');
+    expect(backlogDetail(item('f', { state: 'failed', reason: 'spawn-failed: no claude' }))).toBe('spawn-failed: no claude');
+    expect(backlogDetail(item('d', { state: 'finished', exitCode: 0 }))).toBe('exit 0');
+    expect(backlogDetail(item('r', { state: 'running', activity: 'needs-input' }))).toBe('Waiting for you');
+  });
+
+  it('counts attempts only past the first', () => {
+    expect(attemptsText(0)).toBeNull();
+    expect(attemptsText(1)).toBeNull();
+    expect(attemptsText(3)).toBe('3 attempts');
+  });
+
+  it('names a row in full', () => {
+    expect(backlogItemLabel(item('x', { state: 'failed', reason: 'no-folder', attempts: 2, priority: 'high' })))
+      .toBe('Item x, High priority, claude, failed, no-folder, 2 attempts');
+  });
+
+  it('says running N of M', () => {
+    expect(runningText({ running: 1, maxRunning: 3 })).toBe('running 1 of 3');
+    expect(runningText({ running: 2, maxRunning: 0 })).toBe('running 2');
+  });
+
+  it('offers retry and the terminal only where they apply', () => {
+    expect(canRetry({ state: 'failed' })).toBe(true);
+    expect(canRetry({ state: 'finished' })).toBe(true);
+    expect(canRetry({ state: 'queued' })).toBe(false);
+    expect(hasTerminal({ state: 'running', processId: 'p' })).toBe(true);
+    expect(hasTerminal({ state: 'finished', processId: 'p' })).toBe(true);
+    expect(hasTerminal({ state: 'running', processId: null })).toBe(false);
+    expect(hasTerminal({ state: 'failed', processId: 'p' })).toBe(false);
+  });
+});

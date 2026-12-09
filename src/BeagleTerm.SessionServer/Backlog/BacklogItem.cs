@@ -1,0 +1,100 @@
+namespace BeagleTerm.SessionServer.Backlog;
+
+/// <summary>Where an item came from: <c>beaglectl</c>, <c>mcp</c>, <c>window</c>, or a source adapter's kind (<c>worktrack</c>, …).</summary>
+internal sealed record BacklogSource(string Kind, string? Ref, string? Url);
+
+/// <summary>What the item expects to cost while it runs; a capacity provider may read it, the core never does.</summary>
+internal sealed record BacklogEstimate(double? Cores, long? MemMb);
+
+/// <summary>
+/// One queued agent session (docs/design/backlog/DESIGN.md §2): a prompt that, once admitted, starts a fresh
+/// <c>claude</c> or <c>agy</c> terminal in a project on this host. Immutable; the store swaps whole records.
+/// </summary>
+internal sealed record BacklogItem
+{
+    public required string Id { get; init; }
+    public required string Project { get; init; }
+    public required string ProjectName { get; init; }
+    public required string Agent { get; init; }
+    public required string Prompt { get; init; }
+    public required string Title { get; init; }
+    public string? Cwd { get; init; }
+    public string Priority { get; init; } = BacklogPriority.Normal;
+    public double Rank { get; init; }
+    public BacklogEstimate? Estimate { get; init; }
+    public string? Desktop { get; init; }
+    public BacklogSource? Source { get; init; }
+    public string State { get; init; } = BacklogStates.Queued;
+    public string? Reason { get; init; }
+    public string? ProcessId { get; init; }
+    /// <summary>The daemon that started it: a different one finding it "running" knows the terminal went with that daemon.</summary>
+    public string? DaemonInstanceId { get; init; }
+    public int Attempts { get; init; }
+    /// <summary>A re-queued failed start is not tried again before this.</summary>
+    public DateTime? NotBefore { get; init; }
+    public DateTime CreatedAt { get; init; }
+    public DateTime? StartedAt { get; init; }
+    public DateTime? EndedAt { get; init; }
+    public int? ExitCode { get; init; }
+
+    public bool IsActive => State is BacklogStates.Starting or BacklogStates.Running;
+}
+
+internal static class BacklogStates
+{
+    public const string Queued = "queued";
+    public const string Starting = "starting";
+    public const string Running = "running";
+    public const string Finished = "finished";
+    public const string Failed = "failed";
+}
+
+internal static class BacklogPriority
+{
+    public const string Urgent = "urgent";
+    public const string High = "high";
+    public const string Normal = "normal";
+    public const string Low = "low";
+
+    public static readonly IReadOnlyList<string> All = [Urgent, High, Normal, Low];
+
+    /// <summary>Higher runs first.</summary>
+    public static int Weight(string priority) => priority switch
+    {
+        Urgent => 3,
+        High => 2,
+        Normal => 1,
+        _ => 0,
+    };
+
+    public static bool IsValid(string? p) => p is not null && All.Contains(p);
+}
+
+/// <summary>The agent CLIs a backlog item may start, and the argv each is started with.</summary>
+internal static class BacklogAgents
+{
+    public const string Claude = "claude";
+    public const string Agy = "agy";
+
+    public static readonly IReadOnlyList<string> All = [Claude, Agy];
+
+    public static bool IsValid(string? a) => a is not null && All.Contains(a);
+
+    /// <summary>
+    /// The program and arguments: both CLIs take the opening prompt as their one positional argument and stay
+    /// interactive, so the started terminal is an ordinary agent session the user can answer and continue.
+    /// </summary>
+    public static (string Command, string[] Args) Argv(string agent, string prompt) => (agent, [prompt]);
+}
+
+/// <summary>Why a queued item has not started, as the item's <c>waitingFor</c> says it.</summary>
+internal static class BacklogWaits
+{
+    public const string Paused = "paused";
+    public const string ProjectPaused = "project-paused";
+    public const string Capacity = "capacity";
+    public const string RunningCap = "running-cap";
+    public const string NoSession = "no-session";
+    public const string RetryLater = "retry-later";
+    public const string Behind = "behind";
+}

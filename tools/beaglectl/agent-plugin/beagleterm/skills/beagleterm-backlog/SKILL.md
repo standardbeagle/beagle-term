@@ -1,0 +1,82 @@
+---
+name: beagleterm-backlog
+description: Queue new agent sessions (claude or agy) for a project in BeagleTerm's backlog instead of starting them now - the session server starts each in its own terminal when there is room, in priority order, and the user can pause it - with beaglectl backlog add|list|remove|move|pause|resume|retry or the backlog_add, backlog_list, backlog_remove, backlog_reorder, backlog_pause, backlog_resume and backlog_retry MCP tools. Use when you find follow-up work that deserves its own agent, want to hand off a task without starting it yourself, are asked to queue work for later, or need to see what is waiting or why something has not started.
+---
+
+# Backlog
+
+The backlog is a per-project queue of agent sessions that have not started yet. Each item is a
+prompt for an agent CLI (`claude`, the default, or `agy`). The session server on the host owns the
+queue: it resolves the project, orders the items, and starts the next one in a new terminal on that
+host when there is room. You never start a queued item yourself; adding it is the whole handoff.
+
+Queue work instead of starting it when the user did not ask for it to run now, when several agents
+are already busy, or when it belongs to a different project than the one you are working in.
+
+## Queue one
+
+    beaglectl backlog add -- Fix the flaky login test in tests/auth.spec.ts
+    beaglectl backlog add --priority high --title "Upgrade the SDK" --prompt-file task.md
+    git log -1 --format=%B | beaglectl backlog add --project web --agent agy
+    beaglectl backlog add --source github:owner/repo#12 --url https://github.com/owner/repo/issues/12 -- Triage issue 12
+
+The prompt is everything after `--`, the file `--prompt-file` names, or stdin when neither is given;
+up to 16000 characters. It prints the item's id (`bl_…`). Without `--project` the project is the
+one your working directory is in; `--project` takes a project key, a name or a path inside a
+checkout. The agent starts in the project's root unless `--cwd` names a directory.
+
+Other options: `--title` (up to 120; default the prompt's first line), `--priority urgent|high|normal|low`
+(default normal), `--desktop D` (the desktop to put its terminal on), `--cores N --mem MB` (what it
+will use, so the server can wait until the machine has room), `--source KIND:REF --url URL` (where
+the work came from), `--json` (the whole item).
+
+    backlog_add {prompt: "Fix the flaky login test", priority: "high"}
+    backlog_add {prompt: "...", project: "web", source: {kind: "github", ref: "owner/repo#12"}}
+
+## When it starts
+
+Items start highest priority first, then in queue order, when all of these hold:
+
+- the backlog is not paused (globally or for that project);
+- fewer agents are running than the server's limit (`running/maxRunning` in the list);
+- the machine has capacity for its estimate.
+
+A queued item says what it is waiting for (`waitingFor` and a sentence in `waitingText`): `paused`,
+`project-paused`, `capacity`, `running-cap`, `no-session`, `retry-later`, or `behind` (other items
+are first).
+
+## Item states
+
+- **queued** - waiting; may carry the `reason` of an earlier failed start.
+- **starting** - its terminal is being made; it cannot be removed for that moment.
+- **running** - its agent runs in a terminal (`processId`); `activity` is working, needs-input or ready.
+- **finished** - the agent exited (`exitCode`). Hidden from the list unless `--all`.
+- **failed** - it could not start (`reason`: `spawn-failed: …`, `no-folder`, `interrupted`).
+
+## See and change the queue
+
+    beaglectl backlog list                # every project; --project P for one, --all adds finished
+    beaglectl backlog move bl_3f9a0c1d2e --top            # or --bottom, or --before <id>
+    beaglectl backlog remove bl_3f9a0c1d2e                # a running agent keeps running
+    beaglectl backlog retry bl_3f9a0c1d2e                 # a failed or finished one, queued again
+
+MCP: `backlog_list`, `backlog_reorder` (`before_id` or `position`), `backlog_remove`, `backlog_retry`.
+`--before` puts an item just above another and gives it that item's priority.
+
+## Pause
+
+    beaglectl backlog pause                  # nothing new starts, on any project
+    beaglectl backlog pause --project web    # only this project's items wait
+    beaglectl backlog resume [--project web]
+
+Pausing only stops new starts: agents already running carry on and finish. MCP: `backlog_pause`,
+`backlog_resume`. Pause when the user wants the machine left alone; do not pause or resume on your
+own judgment.
+
+## After it starts
+
+A started item is an ordinary terminal running the agent: find it with `beaglectl term list` or
+`terminal_list` by its `processId`, and message it like any other agent (beagleterm-messaging).
+When the started agent needs the user - a permission prompt, a question - it surfaces through the
+window's normal question UI and the terminal shows needs-input, exactly as if the user had started
+it. You do not relay its questions.

@@ -1,0 +1,473 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func backlogTestEnv(stdin string, tty bool, files map[string]string) backlogEnv {
+	return backlogEnv{
+		stdin:    func() (string, error) { return stdin, nil },
+		stdinTTY: func() bool { return tty },
+		readFile: func(p string) ([]byte, error) {
+			if s, ok := files[p]; ok {
+				return []byte(s), nil
+			}
+			return nil, errors.New("no such file " + p)
+		},
+		getwd: func() (string, error) { return "/work/proj/sub", nil },
+	}
+}
+
+func runBacklogTest(t *testing.T, c *fakeCaller, env backlogEnv, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	code := runBacklog(c, args[0], args[1:], env, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+const addedItem = `{"item":{"id":"bl_0123456789","project":"origin:github.com/x/y","projectName":"y","state":"queued","priority":"normal","waitingFor":"behind","waitingText":"2 items are ahead of it"}}`
+
+func TestBacklogAdd_PromptAfterDashesAndTheCallersCwdWhenNoProject(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.add": {addedItem}}}
+	code, out, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "add", "--", "fix", "the", "--title", "bug")
+	if code != 0 || out != "bl_0123456789\n" || !strings.Contains(errOut, "2 items are ahead of it") {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+	p := c.last("backlog.add")
+	// Everything after -- is the prompt, flags included.
+	if p["prompt"] != "fix the --title bug" || p["cwd"] != "/work/proj/sub" || p["project"] != nil || p["title"] != nil {
+		t.Fatalf("params %v", p)
+	}
+	src, _ := p["source"].(map[string]any)
+	if src["kind"] != "beaglectl" || src["ref"] != nil || src["url"] != nil {
+		t.Fatalf("default source %v", p["source"])
+	}
+	if p["estimate"] != nil || p["agent"] != nil || p["priority"] != nil {
+		t.Fatalf("unset options were sent: %v", p)
+	}
+}
+
+func TestBacklogAdd_SendsEveryOption(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.add": {addedItem}}}
+	code, _, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "add", "--project", "web", "--agent", "agy",
+		"--title", "Fix it", "--cwd", "/abs/dir", "--priority", "urgent", "--desktop", "Work", "--cores", "2", "--mem", "4096",
+		"--source", "github:owner/repo#12:extra", "--url", "https://example.test/12", "--", "do", "it")
+	if code != 0 {
+		t.Fatalf("exit %d err %q", code, errOut)
+	}
+	p := c.last("backlog.add")
+	if p["project"] != "web" || p["agent"] != "agy" || p["title"] != "Fix it" || p["cwd"] != "/abs/dir" ||
+		p["priority"] != "urgent" || p["desktop"] != "Work" || p["prompt"] != "do it" {
+		t.Fatalf("params %v", p)
+	}
+	est, _ := p["estimate"].(map[string]any)
+	if est["cores"] != 2.0 || est["memMb"] != 4096.0 {
+		t.Fatalf("estimate %v", p["estimate"])
+	}
+	src, _ := p["source"].(map[string]any)
+	if src["kind"] != "github" || src["ref"] != "owner/repo#12:extra" || src["url"] != "https://example.test/12" {
+		t.Fatalf("source %v", p["source"])
+	}
+}
+
+func TestBacklogAdd_WithAProjectSendsNoCwdUnlessNamed(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.add": {addedItem}}}
+	if code, _, e := runBacklogTest(t, c, backlogTestEnv("", true, nil), "add", "--project", "web", "--", "x"); code != 0 {
+		t.Fatalf("exit %d %q", code, e)
+	}
+	if p := c.last("backlog.add"); p["cwd"] != nil || p["project"] != "web" {
+		t.Fatalf("params %v", p)
+	}
+}
+
+func TestBacklogAdd_PromptFromFileOrStdin(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.add": {addedItem, addedItem, addedItem}}}
+	env := backlogTestEnv("from stdin\n", false, map[string]string{"task.md": "# Task\nfrom file\n"})
+	if code, _, e := runBacklogTest(t, c, env, "add", "--prompt-file", "task.md"); code != 0 {
+		t.Fatalf("exit %d %q", code, e)
+	}
+	if p := c.last("backlog.add"); p["prompt"] != "# Task\nfrom file" {
+		t.Fatalf("file prompt %q", p["prompt"])
+	}
+	if code, _, e := runBacklogTest(t, c, env, "add"); code != 0 {
+		t.Fatalf("exit %d %q", code, e)
+	}
+	if p := c.last("backlog.add"); p["prompt"] != "from stdin" {
+		t.Fatalf("stdin prompt %q", p["prompt"])
+	}
+	// --prompt-file - reads stdin even from a terminal: the user asked for it.
+	if code, _, e := runBacklogTest(t, c, backlogTestEnv("typed", true, nil), "add", "--prompt-file", "-"); code != 0 {
+		t.Fatalf("exit %d %q", code, e)
+	}
+	if p := c.last("backlog.add"); p["prompt"] != "typed" {
+		t.Fatalf("stdin prompt %q", p["prompt"])
+	}
+}
+
+func TestBacklogAdd_RefusesBadInputUnsent(t *testing.T) {
+	long := strings.Repeat("é", backlogMaxPrompt+1)
+	cases := []struct {
+		name  string
+		env   backlogEnv
+		args  []string
+		error string
+	}{
+		{"no prompt on a terminal", backlogTestEnv("", true, nil), []string{"add"}, "no prompt"},
+		{"empty prompt", backlogTestEnv("  \n", false, nil), []string{"add"}, "empty"},
+		{"too long", backlogTestEnv("", true, nil), []string{"add", "--", long}, "at most 16000"},
+		{"too long file", backlogTestEnv("", true, map[string]string{"f": long}), []string{"add", "--prompt-file", "f"}, "at most 16000"},
+		{"both sources", backlogTestEnv("", true, map[string]string{"f": "x"}), []string{"add", "--prompt-file", "f", "--", "y"}, "not both"},
+		{"stray word", backlogTestEnv("", true, nil), []string{"add", "fix", "it"}, "after --"},
+		{"bad agent", backlogTestEnv("", true, nil), []string{"add", "--agent", "gpt", "--", "x"}, "agent"},
+		{"bad priority", backlogTestEnv("", true, nil), []string{"add", "--priority", "asap", "--", "x"}, "priority"},
+		{"bad cores", backlogTestEnv("", true, nil), []string{"add", "--cores", "0", "--", "x"}, "--cores"},
+		{"bad mem", backlogTestEnv("", true, nil), []string{"add", "--mem", "lots", "--", "x"}, "--mem"},
+		{"bad source", backlogTestEnv("", true, nil), []string{"add", "--source", "has space:x", "--", "x"}, "--source"},
+		{"empty source kind", backlogTestEnv("", true, nil), []string{"add", "--source", ":ref", "--", "x"}, "--source"},
+		{"long title", backlogTestEnv("", true, nil), []string{"add", "--title", strings.Repeat("t", 121), "--", "x"}, "title"},
+	}
+	for _, tc := range cases {
+		c := &fakeCaller{}
+		code, _, errOut := runBacklogTest(t, c, tc.env, tc.args...)
+		if code == 0 || !strings.Contains(errOut, tc.error) {
+			t.Errorf("%s: exit %d err %q", tc.name, code, errOut)
+		}
+		if len(c.calls) != 0 {
+			t.Errorf("%s: sent %v", tc.name, c.calls)
+		}
+	}
+}
+
+func TestParseBacklogSource(t *testing.T) {
+	for in, want := range map[string]backlogSource{
+		"github:o/r#1":   {Kind: "github", Ref: "o/r#1"},
+		"jira:ABC-1:sub": {Kind: "jira", Ref: "ABC-1:sub"},
+		"manual":         {Kind: "manual"},
+	} {
+		got, err := parseBacklogSource(in)
+		if err != nil || got.Kind != want.Kind || got.Ref != want.Ref || got.URL != nil {
+			t.Errorf("%q: %+v %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"", ":x", strings.Repeat("k", 33) + ":x", "a b:c"} {
+		if _, err := parseBacklogSource(bad); err == nil {
+			t.Errorf("%q must be refused", bad)
+		}
+	}
+}
+
+func TestBacklogVerbsSendTheirParams(t *testing.T) {
+	item := `{"item":{"id":"bl_a","state":"queued","priority":"high"}}`
+	cases := []struct {
+		args   []string
+		method string
+		want   map[string]any
+	}{
+		{[]string{"remove", "bl_a"}, "backlog.remove", map[string]any{"id": "bl_a"}},
+		{[]string{"retry", "bl_a"}, "backlog.retry", map[string]any{"id": "bl_a"}},
+		{[]string{"move", "bl_a", "--before", "bl_b"}, "backlog.reorder", map[string]any{"id": "bl_a", "beforeId": "bl_b"}},
+		{[]string{"move", "--top", "bl_a"}, "backlog.reorder", map[string]any{"id": "bl_a", "position": "top"}},
+		{[]string{"move", "bl_a", "--bottom"}, "backlog.reorder", map[string]any{"id": "bl_a", "position": "bottom"}},
+		{[]string{"pause"}, "backlog.pause", map[string]any{}},
+		{[]string{"pause", "--project", "web"}, "backlog.pause", map[string]any{"project": "web"}},
+		{[]string{"resume"}, "backlog.resume", map[string]any{}},
+		{[]string{"resume", "--project", "web"}, "backlog.resume", map[string]any{"project": "web"}},
+		{[]string{"list"}, "backlog.list", map[string]any{}},
+		{[]string{"list", "--project", "web", "--all"}, "backlog.list", map[string]any{"project": "web"}},
+	}
+	for _, tc := range cases {
+		c := &fakeCaller{answers: map[string][]string{
+			"backlog.remove": {`{"id":"bl_a","removed":true}`}, "backlog.retry": {item}, "backlog.reorder": {item},
+			"backlog.pause": {`{"paused":{"global":true,"projects":[]}}`}, "backlog.resume": {`{"paused":{"global":false,"projects":[]}}`},
+			"backlog.list": {`{"items":[],"paused":{"global":false,"projects":[]},"maxRunning":2,"running":0}`},
+		}}
+		code, _, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), tc.args...)
+		if code != 0 {
+			t.Errorf("%v: exit %d err %q", tc.args, code, errOut)
+			continue
+		}
+		got := c.last(tc.method)
+		gb, _ := json.Marshal(got)
+		wb, _ := json.Marshal(tc.want)
+		if len(c.calls) != 1 || string(gb) != string(wb) {
+			t.Errorf("%v: sent %s %s, want %s %s", tc.args, c.calls[0].method, gb, tc.method, wb)
+		}
+	}
+}
+
+func TestBacklogVerbsRefuseBadUsageUnsent(t *testing.T) {
+	for _, args := range [][]string{
+		{"remove"}, {"remove", "a", "b"}, {"retry", "--x"}, {"move", "bl_a"}, {"move", "bl_a", "--top", "--bottom"},
+		{"move", "--top"}, {"pause", "extra"}, {"list", "extra"}, {"remove", "--", "bl_a"}, {"frobnicate"},
+	} {
+		c := &fakeCaller{}
+		if code, _, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), args...); code == 0 || len(c.calls) != 0 {
+			t.Errorf("%v: exit %d calls %v", args, code, c.calls)
+		}
+	}
+}
+
+func TestBacklogRefusalsSayTheReason(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{
+		"backlog.add":    {`ERR:project is ambiguous|{"reason":"ambiguous-project","candidates":[{"key":"k1","name":"web"},{"key":"k2","name":"web"}]}`},
+		"backlog.remove": {`ERR:no such item|{"reason":"not-found"}`},
+	}}
+	code, _, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "add", "--project", "web", "--", "x")
+	if code != 1 || !strings.Contains(errOut, "web (k1), web (k2)") || !strings.Contains(errOut, "--project") {
+		t.Fatalf("exit %d err %q", code, errOut)
+	}
+	code, _, errOut = runBacklogTest(t, c, backlogTestEnv("", true, nil), "remove", "bl_x")
+	if code != exitNotFound || !strings.Contains(errOut, "no such item") {
+		t.Fatalf("exit %d err %q", code, errOut)
+	}
+}
+
+const backlogListReplyJSON = `{"items":[
+ {"id":"bl_1","project":"k-web","projectName":"web","title":"Fix login","priority":"urgent","state":"running","activity":"needs-input","processId":"p-7"},
+ {"id":"bl_2","project":"k-web","projectName":"web","title":"Upgrade the SDK","priority":"normal","state":"queued","waitingFor":"running-cap","waitingText":"2 of 2 agents are running","reason":"spawn-failed: no claude"},
+ {"id":"bl_3","project":"k-api","projectName":"api","title":"Old work","priority":"low","state":"finished","processId":"p-2","exitCode":0},
+ {"id":"bl_4","project":"k-api","projectName":"api","title":"Broken","priority":"high","state":"failed","reason":"no-folder"}
+],"paused":{"global":true,"projects":["k-api"]},"maxRunning":2,"running":2,"capacity":{"provider":"local","state":"ok","text":"6 of 16 cores free"},"daemonInstanceId":"d","persistent":true}`
+
+func TestBacklogListPrintsAGroupedTable_HidingFinished(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {backlogListReplyJSON}}}
+	code, out, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list")
+	if code != 0 {
+		t.Fatalf("exit %d err %q", code, errOut)
+	}
+	lines := strings.Split(out, "\n")
+	if !strings.HasPrefix(lines[0], "PAUSED  running 2/2") || !strings.Contains(lines[0], "capacity: 6 of 16 cores free") {
+		t.Fatalf("header %q", lines[0])
+	}
+	for _, want := range []string{"web  (k-web)", "api  (k-api)  PAUSED", "running/needs-input", "p-7",
+		"2 of 2 agents are running; spawn-failed: no claude", "no-folder", "bl_2", "bl_4"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "bl_3") || strings.Contains(out, "Old work") {
+		t.Errorf("a finished item is listed without --all:\n%s", out)
+	}
+	if strings.Index(out, "web  (k-web)") > strings.Index(out, "api  (k-api)") {
+		t.Errorf("projects are not in the daemon's order:\n%s", out)
+	}
+
+	c = &fakeCaller{answers: map[string][]string{"backlog.list": {backlogListReplyJSON}}}
+	_, out, _ = runBacklogTest(t, c, backlogTestEnv("", true, nil), "list", "--all")
+	if !strings.Contains(out, "bl_3") || !strings.Contains(out, "exit 0") {
+		t.Errorf("--all must list finished items:\n%s", out)
+	}
+}
+
+func TestBacklogListJSONKeepsTheReplyButHidesFinished(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {backlogListReplyJSON, backlogListReplyJSON}}}
+	_, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list", "--json")
+	var r map[string]any
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatalf("%v: %q", err, out)
+	}
+	if items := r["items"].([]any); len(items) != 3 || r["maxRunning"] != 2.0 || r["persistent"] != true {
+		t.Fatalf("reply %v", r)
+	}
+	_, out, _ = runBacklogTest(t, c, backlogTestEnv("", true, nil), "list", "--all", "--json")
+	_ = json.Unmarshal([]byte(out), &r)
+	if items := r["items"].([]any); len(items) != 4 {
+		t.Fatalf("--all --json items %v", items)
+	}
+}
+
+func TestBacklogListEmpty(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {`{"items":[],"paused":{"global":false,"projects":[]},"maxRunning":3,"running":0}`}}}
+	_, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list")
+	if out != "running 0/3\n(the backlog is empty)\n" {
+		t.Fatalf("%q", out)
+	}
+}
+
+func TestPausedText(t *testing.T) {
+	if s := pausedText(backlogPaused{Global: true}); !strings.Contains(s, "everything") {
+		t.Error(s)
+	}
+	if s := pausedText(backlogPaused{Projects: []string{"a", "b"}}); s != "paused projects: a, b" {
+		t.Error(s)
+	}
+	if s := pausedText(backlogPaused{}); !strings.HasPrefix(s, "not paused") {
+		t.Error(s)
+	}
+}
+
+func TestBacklogMethodsCarryTheCallerToken(t *testing.T) {
+	for _, m := range []string{"backlog.add", "backlog.list", "backlog.remove"} {
+		if !wantsCallerToken(m) {
+			t.Errorf("%s does not send callerToken", m)
+		}
+	}
+}
+
+// ---- MCP --------------------------------------------------------------------------------------------
+
+func backlogDaemon(t *testing.T) (string, func() []map[string]any) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []map[string]any
+	sock := serveMany(t, func(req map[string]any) []string {
+		method, _ := req["method"].(string)
+		params, _ := req["params"].(map[string]any)
+		mu.Lock()
+		seen = append(seen, map[string]any{"method": method, "params": params})
+		mu.Unlock()
+		id, _ := json.Marshal(req["id"])
+		switch method {
+		case "backlog.add":
+			if params["project"] == "dup" {
+				return []string{`{"jsonrpc":"2.0","id":` + string(id) + `,"error":{"code":-32602,"message":"project is ambiguous","data":{"reason":"ambiguous-project","candidates":[{"key":"k1","name":"dup"}]}}}`}
+			}
+			return reply(req, addedItem)
+		case "backlog.list":
+			// One frame per line: the fake daemon's reply must not carry the constant's newlines.
+			return reply(req, strings.ReplaceAll(backlogListReplyJSON, "\n", ""))
+		case "backlog.remove":
+			return reply(req, `{"id":"bl_a","removed":true}`)
+		case "backlog.reorder", "backlog.retry":
+			return reply(req, `{"item":{"id":"bl_a"}}`)
+		case "backlog.pause", "backlog.resume":
+			return reply(req, `{"paused":{"global":false,"projects":["web"]}}`)
+		}
+		return []string{`{"jsonrpc":"2.0","id":` + string(id) + `,"error":{"code":-32601,"message":"Method not found"}}`}
+	})
+	return sock, func() []map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]map[string]any(nil), seen...)
+	}
+}
+
+func TestBacklogToolsAreListedWithSchemas(t *testing.T) {
+	tools := map[string]mcpTool{}
+	for _, tool := range mcpTools() {
+		tools[tool.Name] = tool
+	}
+	required := map[string][]string{
+		"backlog_add": {"prompt"}, "backlog_list": nil, "backlog_remove": {"id"}, "backlog_reorder": {"id"},
+		"backlog_pause": nil, "backlog_resume": nil, "backlog_retry": {"id"},
+	}
+	for name, req := range required {
+		tool, ok := tools[name]
+		if !ok {
+			t.Errorf("missing tool %s", name)
+			continue
+		}
+		if tool.Description == "" || tool.InputSchema["type"] != "object" {
+			t.Errorf("%s: %+v", name, tool)
+		}
+		got, _ := tool.InputSchema["required"].([]string)
+		if strings.Join(got, ",") != strings.Join(req, ",") {
+			t.Errorf("%s required %v, want %v", name, got, req)
+		}
+	}
+	props := tools["backlog_add"].InputSchema["properties"].(map[string]any)
+	for _, k := range []string{"prompt", "project", "cwd", "agent", "title", "priority", "desktop", "estimate", "source", "host"} {
+		if _, ok := props[k]; !ok {
+			t.Errorf("backlog_add has no %s", k)
+		}
+	}
+	if tools["backlog_list"].Annotations["readOnlyHint"] != true || tools["backlog_remove"].Annotations["destructiveHint"] != true {
+		t.Error("annotations")
+	}
+}
+
+func TestBacklogAddToolMapsItsArguments(t *testing.T) {
+	sock, calls := backlogDaemon(t)
+	r := runMCP(t, sock, call(1, "backlog_add",
+		`{"prompt":"fix it","agent":"agy","priority":"high","title":"Fix","desktop":"Work","cwd":"/abs",`+
+			`"estimate":{"cores":2,"mem_mb":2048},"source":{"kind":"github","ref":"o/r#1","url":"https://x.test"}}`),
+		call(2, "backlog_add", `{"prompt":"plain"}`),
+		call(3, "backlog_add", `{"prompt":"x","project":"dup"}`),
+		call(4, "backlog_add", `{"prompt":"x","priority":"asap"}`))
+	if text, isErr := toolText(t, r["1"]); isErr || !strings.Contains(text, "bl_0123456789") {
+		t.Fatalf("%q", text)
+	}
+	var adds []map[string]any
+	for _, c := range calls() {
+		if c["method"] == "backlog.add" {
+			adds = append(adds, c["params"].(map[string]any))
+		}
+	}
+	if len(adds) != 3 {
+		t.Fatalf("adds %v (a bad priority must not be sent)", adds)
+	}
+	var full, plain map[string]any
+	for _, p := range adds {
+		switch p["prompt"] {
+		case "fix it":
+			full = p
+		case "plain":
+			plain = p
+		}
+	}
+	est, _ := full["estimate"].(map[string]any)
+	src, _ := full["source"].(map[string]any)
+	if full["agent"] != "agy" || full["priority"] != "high" || full["title"] != "Fix" || full["desktop"] != "Work" ||
+		full["cwd"] != "/abs" || est["cores"] != 2.0 || est["memMb"] != 2048.0 ||
+		src["kind"] != "github" || src["ref"] != "o/r#1" || src["url"] != "https://x.test" {
+		t.Fatalf("params %v", full)
+	}
+	wd, _ := os.Getwd()
+	psrc, _ := plain["source"].(map[string]any)
+	if plain["cwd"] != wd || psrc["kind"] != "mcp" {
+		t.Fatalf("plain params %v", plain)
+	}
+	if text, isErr := toolText(t, r["3"]); !isErr || !strings.Contains(text, "dup (k1)") {
+		t.Fatalf("ambiguous: %q", text)
+	}
+	if text, isErr := toolText(t, r["4"]); !isErr || !strings.Contains(text, "priority") {
+		t.Fatalf("bad priority: %q", text)
+	}
+}
+
+func TestBacklogToolsSendTheirParams(t *testing.T) {
+	sock, calls := backlogDaemon(t)
+	r := runMCP(t, sock,
+		call(1, "backlog_list", `{}`),
+		call(2, "backlog_list", `{"project":"web","all":true}`),
+		call(3, "backlog_remove", `{"id":"bl_a"}`),
+		call(4, "backlog_reorder", `{"id":"bl_a","before_id":"bl_b"}`),
+		call(5, "backlog_reorder", `{"id":"bl_a","position":"top"}`),
+		call(6, "backlog_pause", `{"project":"web"}`),
+		call(7, "backlog_resume", `{}`),
+		call(8, "backlog_retry", `{"id":"bl_a"}`),
+		call(9, "backlog_reorder", `{"id":"bl_a"}`))
+	if text, _ := toolText(t, r["1"]); strings.Contains(text, "bl_3") || !strings.Contains(text, "bl_4") {
+		t.Errorf("backlog_list must hide finished items: %q", text)
+	}
+	if text, _ := toolText(t, r["2"]); !strings.Contains(text, "bl_3") {
+		t.Errorf("all=true must keep them: %q", text)
+	}
+	if _, isErr := toolText(t, r["9"]); !isErr {
+		t.Error("reorder with neither before_id nor position must fail")
+	}
+	var got []string
+	for _, c := range calls() {
+		b, _ := json.Marshal(c["params"])
+		got = append(got, c["method"].(string)+" "+string(b))
+	}
+	joined := strings.Join(got, "\n")
+	for _, want := range []string{
+		`backlog.list {}`, `backlog.list {"project":"web"}`, `backlog.remove {"id":"bl_a"}`,
+		`backlog.reorder {"beforeId":"bl_b","id":"bl_a"}`, `backlog.reorder {"id":"bl_a","position":"top"}`,
+		`backlog.pause {"project":"web"}`, `backlog.resume {}`, `backlog.retry {"id":"bl_a"}`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %s in\n%s", want, joined)
+		}
+	}
+	if strings.Count(joined, "backlog.reorder") != 2 {
+		t.Errorf("an invalid reorder was sent:\n%s", joined)
+	}
+}
