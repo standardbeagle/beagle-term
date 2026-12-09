@@ -1,0 +1,665 @@
+namespace BeagleTerm.SessionServer.Backlog;
+
+/// <summary>What one start attempt came to.</summary>
+/// <param name="ProcessId">The terminal, when it started.</param>
+/// <param name="Reason">Why it did not: a short code and sentence (<c>spawn-failed: …</c>).</param>
+/// <param name="Wait">
+/// Set when the start could not even be tried for a reason that is not the item's (no session manager on this host to
+/// start it in): the item stays queued, the attempt is not counted, and the backlog says what it is waiting for.
+/// </param>
+/// <param name="Final">The item can never start as it is (its project has no folder here): fail it at once.</param>
+internal sealed record BacklogStartResult(string? ProcessId, string? Reason, string? Wait = null, bool Final = false)
+{
+    public static BacklogStartResult Started(string processId) => new(processId, null);
+    public static BacklogStartResult Failed(string reason, bool final = false) => new(null, reason, Final: final);
+    public static BacklogStartResult Waiting(string wait, string text) => new(null, text, wait);
+}
+
+/// <summary>
+/// The backlog and its admission loop (docs/design/backlog/DESIGN.md). The daemon owns it; the window, beaglectl and
+/// the MCP tools pass facts and draw the answer.
+///
+/// <list type="bullet">
+/// <item><b>Admission.</b> On every tick (<see cref="TickInterval"/>, and at once on <see cref="Nudge"/>): while fewer
+/// than <see cref="MaxRunning"/> items are starting or running, take <see cref="BacklogOrder.Next"/>, ask the capacity
+/// provider for room, book it, and start the item as a terminal. One start at a time.</item>
+/// <item><b>Pause.</b> Global or per project: nothing new starts there; what runs goes on.</item>
+/// <item><b>A failed start</b> returns to the queue with its reason and is not tried again for
+/// <see cref="RetryBackoff"/> × attempts; after <see cref="MaxAttempts"/> it is <c>failed</c> until the user retries it.
+/// A start that could not be tried (no session here) is not an attempt.</item>
+/// <item><b>Restart.</b> An item caught <c>starting</c> by a restart is queued again; one <c>running</c> under a daemon
+/// that is gone, whose terminal no live process answers for after <see cref="AdoptionGrace"/> (a live upgrade hands
+/// terminals over), is <c>finished</c> with reason <c>interrupted</c> — never re-run on its own, since it may have done
+/// half its work.</item>
+/// </list>
+/// </summary>
+internal sealed class BacklogService : IDisposable
+{
+    internal static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan RetryBackoff = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan AdoptionGrace = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan AcquireTimeout = TimeSpan.FromMinutes(2);
+    internal const int MaxAttempts = 3;
+    internal const int MaxQueued = 1000;
+    /// <summary>Ended items kept for the user to read or retry; past this the oldest ended one goes (logged).</summary>
+    internal const int MaxEnded = 200;
+    internal const int DefaultMaxRunning = 2;
+
+    private readonly BacklogStore _store;
+    private readonly TimeProvider _time;
+    private readonly object _gate = new();
+    private readonly SemaphoreSlim _tick = new(1, 1);
+    private readonly Dictionary<string, DateTime> _lastStart = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _sentWaits = new(StringComparer.Ordinal);
+    private readonly DateTime _bornAt;
+    private ITimer? _timer;
+    private (string Wait, string? Text)? _blocked;
+    private int _disposed;
+
+    public BacklogService(BacklogStore store, TimeProvider? time = null, int? maxRunning = null)
+    {
+        _store = store;
+        _time = time ?? TimeProvider.System;
+        _bornAt = Now;
+        MaxRunning = Math.Max(1, maxRunning ?? MaxRunningFromEnvironment());
+        // A start a restart interrupted: it never reached its terminal, so it is simply queued again.
+        var interrupted = _store.List().Where(i => i.State == BacklogStates.Starting)
+            .Select(i => i with { State = BacklogStates.Queued, Reason = "interrupted: the session server restarted while it was starting" })
+            .ToArray();
+        if (interrupted.Length > 0) _store.Put(interrupted);
+    }
+
+    internal static int MaxRunningFromEnvironment() =>
+        int.TryParse(Environment.GetEnvironmentVariable("BEAGLE_BACKLOG_MAX_RUNNING"), out var n) && n > 0 ? Math.Min(n, 64) : DefaultMaxRunning;
+
+    /// <summary>The most items starting or running at once, whatever a provider says (<c>BEAGLE_BACKLOG_MAX_RUNNING</c>).</summary>
+    public int MaxRunning { get; set; }
+
+    public BacklogStore Store => _store;
+
+    /// <summary>Who decides room; null: only <see cref="MaxRunning"/>.</summary>
+    public IBacklogCapacity? Capacity { get; set; }
+
+    /// <summary>Starts an item's terminal. Unset: nothing starts (a daemon not wired for it).</summary>
+    public Func<BacklogItem, string, string, CancellationToken, Task<BacklogStartResult>>? Start { get; set; }
+
+    /// <summary>A project's checkout on this host (<c>ProjectRegistry.RootOf</c>), for an item that names no folder.</summary>
+    public Func<string, string?> ProjectRoot { get; set; } = _ => null;
+
+    /// <summary>Makes and cleans up the worktrees concurrent items of one project get; null: every item runs in its checkout.</summary>
+    public IBacklogWorktrees? Worktrees { get; set; }
+
+    private readonly List<Task> _cleanups = [];
+
+    /// <summary>Test seam: every worktree cleanup started so far has finished.</summary>
+    internal Task CleanupsSettled()
+    {
+        lock (_cleanups) return Task.WhenAll(_cleanups.ToArray());
+    }
+
+    /// <summary>Whether a terminal is alive on this daemon.</summary>
+    public Func<string, bool> IsLive { get; set; } = _ => false;
+
+    /// <summary>A running terminal's activity in the shared vocabulary (<c>working</c>, <c>needs-input</c>, <c>ready</c>).</summary>
+    public Func<string, string?> ActivityOf { get; set; } = _ => null;
+
+    /// <summary>This daemon process (<see cref="SessionServer.InstanceId"/>).</summary>
+    public string InstanceId { get; set; } = SessionServer.InstanceId;
+
+    public string Host { get; set; } = Environment.MachineName.ToLowerInvariant();
+
+    /// <summary>An item was added or changed (outside the lock).</summary>
+    public Action<BacklogItem>? Changed { get; set; }
+
+    /// <summary>An item was removed (outside the lock).</summary>
+    public Action<string>? Removed { get; set; }
+
+    /// <summary>The pause switches, the cap or the capacity answer changed (outside the lock).</summary>
+    public Action? StateChanged { get; set; }
+
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    // ---- the loop ---------------------------------------------------------------------------------------------
+
+    public void StartLoop()
+    {
+        _timer ??= _time.CreateTimer(_ => Nudge(), null, TimeSpan.FromSeconds(1), TickInterval);
+    }
+
+    /// <summary>Whether a change runs a tick at once. Tests turn it off and drive <see cref="TickAsync"/> themselves.</summary>
+    internal bool NudgeOnChange { get; set; } = true;
+
+    /// <summary>Runs a tick soon, on the thread pool. Never throws.</summary>
+    public void Nudge()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || !NudgeOnChange) return;
+        _ = Task.Run(async () =>
+        {
+            try { await TickAsync(CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception ex) { ServerLog.Log($"backlog: tick failed ({ex.GetType().Name}: {ex.Message})"); }
+        });
+    }
+
+    /// <summary>One pass: reconcile what runs, then start what fits. Ticks never overlap; a tick asked for during one is skipped.</summary>
+    public async Task TickAsync(CancellationToken ct)
+    {
+        if (!await _tick.WaitAsync(0, ct).ConfigureAwait(false)) return;
+        try
+        {
+            Reconcile();
+            while (!ct.IsCancellationRequested && await TryStartNextAsync(ct).ConfigureAwait(false)) { }
+            BroadcastWaits();
+        }
+        finally { _tick.Release(); }
+    }
+
+    private void Reconcile()
+    {
+        var now = Now;
+        var ended = new List<BacklogItem>();
+        lock (_gate)
+        {
+            foreach (var i in _store.List().Where(i => i.State == BacklogStates.Running && i.ProcessId is not null))
+            {
+                if (IsLive(i.ProcessId!)) continue;
+                var foreign = i.DaemonInstanceId != InstanceId;
+                // A terminal of another daemon may still be handed over (a live upgrade): give it the grace.
+                if (foreign && now - _bornAt < AdoptionGrace) continue;
+                var done = i with
+                {
+                    State = BacklogStates.Finished,
+                    EndedAt = now,
+                    Reason = foreign ? "interrupted: the session server restarted and its terminal ended with it" : i.Reason,
+                };
+                ended.Add(done);
+            }
+            if (ended.Count > 0) _store.Put(ended.ToArray());
+        }
+        foreach (var e in ended)
+        {
+            Changed?.Invoke(e);
+            CleanUpWorktree(e);
+        }
+        if (ended.Count > 0) TrimEnded();
+    }
+
+    private async Task<bool> TryStartNextAsync(CancellationToken ct)
+    {
+        var start = Start;
+        BacklogItem next;
+        string? checkout;
+        bool needsWorktree;
+        var now = Now;
+        lock (_gate)
+        {
+            var items = _store.List();
+            var running = items.Count(i => i.IsActive);
+            if (running >= MaxRunning)
+            {
+                SetBlocked(BacklogWaits.RunningCap, $"{running} of {MaxRunning} backlog agents running");
+                return false;
+            }
+            var candidate = BacklogOrder.Next(items, _store.Pause, _lastStart, now);
+            if (candidate is null || start is null)
+            {
+                SetBlocked(null, null);
+                return false;
+            }
+            BacklogRoom room;
+            try { room = Capacity?.Check(candidate) ?? BacklogRoom.Unlimited; }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"backlog: capacity check failed ({ex.GetType().Name}); deciding by the running cap alone");
+                room = BacklogRoom.Unlimited;
+            }
+            if (room.State == BacklogRoom.Full)
+            {
+                SetBlocked(BacklogWaits.Capacity, room.Text ?? "Waiting for capacity");
+                return false;
+            }
+            SetBlocked(null, null);
+            // Where it works (DESIGN.md §5.1): its folder, else the project's checkout; a worktree of it when another item
+            // of the project is still working in that checkout itself.
+            checkout = candidate.Cwd ?? ProjectRoot(candidate.Project);
+            needsWorktree = checkout is not null && items.Any(i => i.Id != candidate.Id && i.Project == candidate.Project
+                && i.HoldsCheckout && SamePath(i.Checkout!, checkout));
+            next = candidate with
+            {
+                State = BacklogStates.Starting, Attempts = candidate.Attempts + 1, NotBefore = null,
+                Checkout = checkout, RanIn = null, Worktree = null, WorktreeState = null,
+            };
+            _store.Put(next);
+        }
+        Changed?.Invoke(next);
+        BacklogWorktree? worktree = null;
+
+        IBacklogGrant? grant = null;
+        BacklogStartResult result;
+        try
+        {
+            if (Capacity is { } capacity)
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(AcquireTimeout);
+                grant = await capacity.AcquireAsync(next, cts.Token).ConfigureAwait(false);
+            }
+            if (checkout is null || !Directory.Exists(checkout))
+                result = BacklogStartResult.Failed("no-folder: the project has no folder on this host", final: true);
+            else
+            {
+                if (needsWorktree && Worktrees is { } worktrees)
+                {
+                    try { worktree = await worktrees.CreateAsync(checkout, next.Id, ct).ConfigureAwait(false); }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        throw new BacklogWorktreeException(ex.Message);
+                    }
+                    if (worktree is null) ServerLog.Log($"backlog: {next.Id} shares {next.ProjectName}'s folder: it is not a git repository");
+                    else
+                    {
+                        lock (_gate)
+                        {
+                            next = (_store.Get(next.Id) ?? next) with { Worktree = worktree, WorktreeState = "active" };
+                            _store.Put(next);
+                        }
+                    }
+                }
+                result = await start(next, BacklogNames.TerminalName(next), worktree?.Path ?? checkout, ct).ConfigureAwait(false);
+            }
+        }
+        catch (BacklogWorktreeException ex)
+        {
+            result = BacklogStartResult.Failed($"worktree-failed: {ex.Message}");
+        }
+        catch (OperationCanceledException)
+        {
+            result = BacklogStartResult.Failed("capacity: no room was booked in time");
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"backlog: start of {next.Id} failed ({ex.GetType().Name}: {ex.Message})");
+            result = BacklogStartResult.Failed($"start-failed: {ex.GetType().Name}");
+        }
+
+        BacklogItem after;
+        lock (_gate)
+        {
+            // The item may have been changed meanwhile (reorder, priority): keep those, apply the outcome.
+            var current = _store.Get(next.Id) ?? next;
+            if (result.ProcessId is { } pid)
+            {
+                after = current with
+                {
+                    State = BacklogStates.Running, ProcessId = pid, DaemonInstanceId = InstanceId,
+                    StartedAt = Now, EndedAt = null, ExitCode = null, Reason = null, RanIn = worktree?.Path ?? checkout,
+                };
+                _lastStart[current.Project] = Now;
+            }
+            else if (result.Wait is { } wait)
+            {
+                after = current with { State = BacklogStates.Queued, Attempts = Math.Max(0, current.Attempts - 1) };
+                SetBlocked(wait, result.Reason);
+            }
+            else if (result.Final || current.Attempts >= MaxAttempts)
+            {
+                after = current with { State = BacklogStates.Failed, Reason = result.Reason, EndedAt = Now };
+            }
+            else
+            {
+                after = current with
+                {
+                    State = BacklogStates.Queued, Reason = result.Reason,
+                    NotBefore = Now + RetryBackoff * current.Attempts,
+                };
+            }
+            _store.Put(after);
+        }
+        if (result.ProcessId is { } bound)
+        {
+            try { grant?.Bind(bound); } catch (Exception ex) { ServerLog.Log($"backlog: binding a booking failed ({ex.GetType().Name})"); }
+            ServerLog.Log($"backlog: started {after.Id} ({after.Agent}) in {after.ProjectName} as {bound}");
+        }
+        else
+        {
+            try { grant?.Release("backlog-start-failed"); } catch (Exception ex) { ServerLog.Log($"backlog: releasing a booking failed ({ex.GetType().Name})"); }
+            ServerLog.Log($"backlog: {after.Id} did not start ({result.Reason}); now {after.State}");
+            // A worktree made for a start that did not happen holds nothing: cleaned up like any ended one.
+            if (worktree is not null) CleanUpWorktree(after);
+        }
+        Changed?.Invoke(after);
+        // Only a start keeps the loop going this tick; a failure waits for the next one.
+        return result.ProcessId is not null;
+    }
+
+    private void SetBlocked(string? wait, string? text)
+    {
+        var now = wait is null ? ((string, string?)?)null : (wait, text);
+        if (Equals(now, _blocked)) return;
+        _blocked = now;
+        ThreadPool.QueueUserWorkItem(_ => StateChanged?.Invoke());
+    }
+
+    /// <summary>Tells subscribers about every queued item whose wait changed since it was last told.</summary>
+    private void BroadcastWaits()
+    {
+        var changed = new List<BacklogItem>();
+        lock (_gate)
+        {
+            var items = _store.List();
+            foreach (var i in items)
+            {
+                var key = WaitOf(i, items).Wait ?? "";
+                if (_sentWaits.TryGetValue(i.Id, out var was) && was == key) continue;
+                _sentWaits[i.Id] = key;
+                changed.Add(i);
+            }
+            foreach (var gone in _sentWaits.Keys.Where(k => _store.Get(k) is null).ToList()) _sentWaits.Remove(gone);
+        }
+        foreach (var i in changed) Changed?.Invoke(i);
+    }
+
+    // ---- the terminal's end ---------------------------------------------------------------------------------
+
+    /// <summary>A terminal of this daemon exited: its item, if it has one, is finished.</summary>
+    public void OnExited(string processId, int? exitCode)
+    {
+        BacklogItem? done = null;
+        lock (_gate)
+        {
+            var item = _store.List().FirstOrDefault(i => i.ProcessId == processId && i.State == BacklogStates.Running);
+            if (item is not null)
+            {
+                done = item with { State = BacklogStates.Finished, EndedAt = Now, ExitCode = exitCode };
+                _store.Put(done);
+            }
+        }
+        if (done is null) return;
+        Changed?.Invoke(done);
+        CleanUpWorktree(done);
+        TrimEnded();
+        Nudge();
+    }
+
+    /// <summary>
+    /// An item's worktree after the item ended, off the caller's thread: removed when nothing in it would be lost, kept
+    /// (and the item says why) when it holds uncommitted or unpushed work.
+    /// </summary>
+    private void CleanUpWorktree(BacklogItem item)
+    {
+        if (item.Worktree is not { } wt || item.WorktreeState != "active" || Worktrees is not { } worktrees) return;
+        var task = Task.Run(async () =>
+        {
+            string state;
+            try { state = await worktrees.CleanupAsync(wt, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception ex) { state = $"kept: cleanup failed ({ex.GetType().Name})"; }
+            ServerLog.Log($"backlog: {item.Id}'s worktree {wt.Path}: {state}");
+            BacklogItem? updated = null;
+            lock (_gate)
+            {
+                if (_store.Get(item.Id) is { } current && current.Worktree?.Path == wt.Path)
+                {
+                    updated = current with { WorktreeState = state };
+                    _store.Put(updated);
+                }
+            }
+            if (updated is not null) Changed?.Invoke(updated);
+        });
+        lock (_cleanups)
+        {
+            _cleanups.RemoveAll(t => t.IsCompleted);
+            _cleanups.Add(task);
+        }
+    }
+
+    private static bool SamePath(string a, string b) =>
+        string.Equals(a.TrimEnd('/', '\\'), b.TrimEnd('/', '\\'),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    private sealed class BacklogWorktreeException(string message) : Exception(message);
+
+    private void TrimEnded()
+    {
+        List<string> drop;
+        lock (_gate)
+        {
+            var ended = _store.List().Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed)
+                .OrderByDescending(i => i.EndedAt ?? i.CreatedAt).ToList();
+            drop = ended.Skip(MaxEnded).Select(i => i.Id).ToList();
+            foreach (var id in drop) _store.Remove(id);
+        }
+        foreach (var id in drop)
+        {
+            ServerLog.Log($"backlog: ended item {id} dropped, over the {MaxEnded} kept");
+            Removed?.Invoke(id);
+        }
+    }
+
+    // ---- the user's acts --------------------------------------------------------------------------------------
+
+    internal sealed record AddRequest(string Project, string ProjectName, string Agent, string Prompt, string? Title, string? Cwd,
+        string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source);
+
+    /// <summary>Queues an item at the end of its project's priority band. Null when the queue is full.</summary>
+    public BacklogItem? Add(AddRequest r)
+    {
+        BacklogItem item;
+        lock (_gate)
+        {
+            var items = _store.List();
+            if (items.Count(i => i.State == BacklogStates.Queued) >= MaxQueued) return null;
+            item = new BacklogItem
+            {
+                Id = NewId(),
+                Project = r.Project,
+                ProjectName = r.ProjectName,
+                Agent = r.Agent,
+                Prompt = r.Prompt,
+                Title = string.IsNullOrWhiteSpace(r.Title) ? BacklogNames.TitleFrom(r.Prompt) : r.Title.Trim(),
+                Cwd = r.Cwd,
+                Priority = r.Priority,
+                Rank = BacklogOrder.RankAtEnd(items, r.Project),
+                Estimate = r.Estimate,
+                Desktop = r.Desktop,
+                Source = r.Source,
+                CreatedAt = Now,
+            };
+            _store.Put(item);
+        }
+        Changed?.Invoke(item);
+        Nudge();
+        return item;
+    }
+
+    internal enum Outcome { Done, NotFound, Busy, NotQueued }
+
+    public Outcome Remove(string id)
+    {
+        lock (_gate)
+        {
+            var item = _store.Get(id);
+            if (item is null) return Outcome.NotFound;
+            // Mid-start the terminal may be about to exist: removing now would orphan it from its record.
+            if (item.State == BacklogStates.Starting) return Outcome.Busy;
+            _store.Remove(id);
+        }
+        Removed?.Invoke(id);
+        Nudge();
+        return Outcome.Done;
+    }
+
+    /// <summary>"Clear finished": forgets every ended (finished or failed) item, of one project or all. Returns how many.</summary>
+    public int ClearEnded(string? project)
+    {
+        List<string> gone;
+        lock (_gate)
+        {
+            gone = _store.List()
+                .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project))
+                .Select(i => i.Id).ToList();
+            foreach (var id in gone) _store.Remove(id);
+        }
+        foreach (var id in gone) Removed?.Invoke(id);
+        if (gone.Count > 0) ServerLog.Log($"backlog: cleared {gone.Count} ended item(s){(project is null ? "" : " of " + project)}");
+        return gone.Count;
+    }
+
+    /// <summary>Moves an item: just above <paramref name="beforeId"/> (taking its priority), or to the top or bottom of its project.</summary>
+    public (Outcome Outcome, BacklogItem? Item) Reorder(string id, string? beforeId, string? position)
+    {
+        BacklogItem moved;
+        IReadOnlyList<BacklogItem> respaced = [];
+        lock (_gate)
+        {
+            var item = _store.Get(id);
+            if (item is null) return (Outcome.NotFound, null);
+            var items = _store.List();
+            if (beforeId is not null)
+            {
+                var target = _store.Get(beforeId);
+                if (target is null || target.Project != item.Project) return (Outcome.NotFound, null);
+                if (target.Id == id) return (Outcome.Done, item);
+                var rank = BacklogOrder.RankBefore(items, target, id);
+                if (rank is null)
+                {
+                    respaced = BacklogOrder.Respace(items.Where(i => i.Project == target.Project && i.Priority == target.Priority && i.Id != id));
+                    _store.Put(respaced.ToArray());
+                    target = _store.Get(beforeId)!;
+                    rank = BacklogOrder.RankBefore(_store.List(), target, id);
+                }
+                moved = item with { Rank = rank!.Value, Priority = target.Priority };
+            }
+            else if (position == "top") moved = item with { Rank = BacklogOrder.RankAtTop(items.Where(i => i.Id != id), item.Project) };
+            else moved = item with { Rank = BacklogOrder.RankAtEnd(items.Where(i => i.Id != id), item.Project) };
+            _store.Put(moved);
+        }
+        foreach (var r in respaced) Changed?.Invoke(r);
+        Changed?.Invoke(moved);
+        Nudge();
+        return (Outcome.Done, moved);
+    }
+
+    public (Outcome Outcome, BacklogItem? Item) Update(string id, string? priority, string? title, string? prompt)
+    {
+        BacklogItem updated;
+        lock (_gate)
+        {
+            var item = _store.Get(id);
+            if (item is null) return (Outcome.NotFound, null);
+            if (item.State is not (BacklogStates.Queued or BacklogStates.Failed)) return (Outcome.NotQueued, item);
+            updated = item with
+            {
+                Priority = priority ?? item.Priority,
+                Title = title is { Length: > 0 } ? title.Trim() : item.Title,
+                Prompt = prompt is { Length: > 0 } ? prompt : item.Prompt,
+            };
+            _store.Put(updated);
+        }
+        Changed?.Invoke(updated);
+        Nudge();
+        return (Outcome.Done, updated);
+    }
+
+    /// <summary>A failed or finished item back in the queue, as if new (attempts cleared, its place kept).</summary>
+    public (Outcome Outcome, BacklogItem? Item) Retry(string id)
+    {
+        BacklogItem again;
+        lock (_gate)
+        {
+            var item = _store.Get(id);
+            if (item is null) return (Outcome.NotFound, null);
+            if (item.State is not (BacklogStates.Failed or BacklogStates.Finished)) return (Outcome.NotQueued, item);
+            again = item with
+            {
+                State = BacklogStates.Queued, Attempts = 0, NotBefore = null, Reason = null, ProcessId = null,
+                StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = null,
+                Checkout = null, RanIn = null, Worktree = null, WorktreeState = null,
+            };
+            _store.Put(again);
+        }
+        Changed?.Invoke(again);
+        Nudge();
+        return (Outcome.Done, again);
+    }
+
+    /// <summary>Pauses (or resumes) everything, or one project. Running agents are never touched.</summary>
+    public BacklogPause SetPaused(string? project, bool paused)
+    {
+        BacklogPause now;
+        lock (_gate)
+        {
+            var was = _store.Pause;
+            if (project is null) now = was with { Global = paused };
+            else
+            {
+                var set = new HashSet<string>(was.Projects, StringComparer.Ordinal);
+                if (paused) set.Add(project); else set.Remove(project);
+                now = was with { Projects = set };
+            }
+            _store.SetPause(now);
+        }
+        ServerLog.Log($"backlog: {(paused ? "paused" : "resumed")} {(project is null ? "globally" : "a project")}");
+        StateChanged?.Invoke();
+        Nudge();
+        return now;
+    }
+
+    // ---- reads ------------------------------------------------------------------------------------------------
+
+    public IReadOnlyList<BacklogItem> List() => _store.List();
+
+    public BacklogPause Pause => _store.Pause;
+
+    public int RunningCount => _store.List().Count(i => i.IsActive);
+
+    /// <summary>The capacity answer now (for the window's header): the provider's, else the running cap's.</summary>
+    public (string? Provider, string State, string? Text) CapacityNow()
+    {
+        var blocked = _blocked;
+        if (blocked is { Wait: BacklogWaits.Capacity } b) return (Capacity?.Name, BacklogRoom.Full, b.Text);
+        if (blocked is { Wait: BacklogWaits.RunningCap } r) return (Capacity?.Name, BacklogRoom.Full, r.Text);
+        if (blocked is { Wait: BacklogWaits.NoSession } n) return (Capacity?.Name, BacklogRoom.Unknown, n.Text);
+        return (Capacity?.Name, BacklogRoom.Free, null);
+    }
+
+    /// <summary>Why a queued item is not running yet, decided here so every client says the same thing.</summary>
+    public (string? Wait, string? Text) WaitOf(BacklogItem item, IReadOnlyList<BacklogItem>? all = null)
+    {
+        if (item.State != BacklogStates.Queued) return (null, null);
+        var pause = _store.Pause;
+        if (pause.Global) return (BacklogWaits.Paused, "The backlog is paused");
+        if (pause.Projects.Contains(item.Project)) return (BacklogWaits.ProjectPaused, $"{item.ProjectName} is paused");
+        var now = Now;
+        if (item.NotBefore is { } nb && nb > now)
+            return (BacklogWaits.RetryLater, $"Trying again in {Math.Max(1, (int)Math.Ceiling((nb - now).TotalSeconds))}s");
+        var items = all ?? _store.List();
+        var head = BacklogOrder.Next(items, pause, _lastStart, now);
+        if (head is not null && head.Id != item.Id) return (BacklogWaits.Behind, "Queued");
+        if (_blocked is { } b) return (b.Wait, b.Text);
+        return (null, null);
+    }
+
+    private static string NewId() => "bl_" + Guid.NewGuid().ToString("N")[..10];
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _timer?.Dispose();
+    }
+}
+
+/// <summary>How a backlog item and its terminal are named (#149: a terminal is named by its project, then its title).</summary>
+internal static class BacklogNames
+{
+    public const int MaxTitleChars = 120;
+    public const int DefaultTitleChars = 60;
+
+    /// <summary>The first non-empty line of the prompt, cut to <see cref="DefaultTitleChars"/>.</summary>
+    public static string TitleFrom(string prompt)
+    {
+        var line = prompt.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "Agent session";
+        return line.Length <= DefaultTitleChars ? line : line[..(DefaultTitleChars - 1)].TrimEnd() + "…";
+    }
+
+    /// <summary>The terminal's title: <c>project: title</c>, which the rail and the dock lead with.</summary>
+    public static string TerminalName(BacklogItem item) => $"{item.ProjectName}: {item.Title}";
+}

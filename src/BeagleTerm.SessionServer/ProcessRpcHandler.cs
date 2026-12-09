@@ -1942,6 +1942,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     {
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}");
         _feeders.TryRemove(processId, out _);
+        try { ExitObserved?.Invoke(processId, exitCode); }
+        catch (Exception ex) { ServerLog.Log($"process.exited: {processId} exit observer failed: {ex.GetType().Name}"); }
 
         // Record the outcome BEFORE the index entry goes: the screen tail is read from the process,
         // and once it is unresolvable there is nothing left to read it from. A pipes process has no
