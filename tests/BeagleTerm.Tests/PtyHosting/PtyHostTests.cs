@@ -173,9 +173,9 @@ public sealed class PtyHostTests : IAsyncLifetime
         var connection = await first.SpawnStdioAsync(app, args, Path.GetTempPath(), null, CancellationToken.None);
         var pid = connection.Pid;
         connection.WriterStream.Write("one\n"u8);
-        var read = await ReadUntilAsync(connection, new StringBuilder(), s => s.Contains("got:one\n"), "the child's answer");
-        Assert.DoesNotContain("one\r", read);
-        Assert.Equal("got:one\n", read.Replace("\r", ""));
+        // Exactly what the child wrote — its own line ending, never a terminal's echo of the input or its CR translation.
+        var read = await ReadUntilAsync(connection, new StringBuilder(), s => s.EndsWith('\n'), "the child's answer");
+        Assert.Equal("got:one" + Environment.NewLine, read);
         var consumed = connection.Consumed;
 
         await first.DisposeAsync();
@@ -185,8 +185,8 @@ public sealed class PtyHostTests : IAsyncLifetime
         var second = await ConnectAsync(options.PipeName);
         var resumed = await second.AttachAsync(connection.Session, consumed, pid, CancellationToken.None);
         resumed.WriterStream.Write("two\n"u8);
-        var after = await ReadUntilAsync(resumed, new StringBuilder(), s => s.Contains("got:two\n"), "the answer after the resume");
-        Assert.Equal("got:two\n", after.Replace("\r", ""));
+        var after = await ReadUntilAsync(resumed, new StringBuilder(), s => s.EndsWith('\n'), "the answer after the resume");
+        Assert.Equal("got:two" + Environment.NewLine, after);
 
         resumed.Dispose();
         var sw = Stopwatch.StartNew();

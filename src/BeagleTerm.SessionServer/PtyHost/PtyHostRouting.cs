@@ -243,8 +243,7 @@ internal static class PtyHostRouting
                 Directory.CreateDirectory(Path.GetDirectoryName(to)!);
                 File.Copy(Path.Combine(source, rel), to);
             }
-            try { Directory.Move(staging, target); }
-            catch (IOException) when (File.Exists(Path.Combine(target, HostDll))) { /* another start won the race */ }
+            MoveIntoPlace(staging, target);
         }
         finally
         {
@@ -252,6 +251,39 @@ internal static class PtyHostRouting
         }
         ServerLog.Log($"ptyhost: installed host binaries to {target}");
         return target;
+    }
+
+    /// <summary>How long a just-copied host directory may stay locked before the install gives up.</summary>
+    internal static readonly TimeSpan MoveRetryBudget = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Renames the staged copy into place. On Windows the rename of binaries copied a moment ago is refused
+    /// (<c>Access to the path '.staging-…' is denied</c>) while something still has one of them open — the virus
+    /// scanner reading every new DLL is the usual holder, and every build's host is new to it — so a refused rename
+    /// is tried again for a few seconds before the install fails. Another start that put the same copy in place
+    /// first is a success, not a failure.
+    /// </summary>
+    private static void MoveIntoPlace(string staging, string target)
+    {
+        var sw = Stopwatch.StartNew();
+        var pause = TimeSpan.FromMilliseconds(100);
+        while (true)
+        {
+            if (File.Exists(Path.Combine(target, HostDll))) return; // another start won the race
+            try
+            {
+                Directory.Move(staging, target);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (File.Exists(Path.Combine(target, HostDll))) return;
+                if (sw.Elapsed >= MoveRetryBudget) throw;
+                ServerLog.Log($"ptyhost: installing the host binaries was refused ({ex.GetType().Name}); retrying");
+                Thread.Sleep(pause);
+                if (pause < TimeSpan.FromSeconds(1)) pause *= 2;
+            }
+        }
     }
 
     private static string Muxer()
