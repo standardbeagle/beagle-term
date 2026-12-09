@@ -4,7 +4,7 @@ namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// The backlog's start (docs/design/backlog/DESIGN.md §5): an admitted item becomes an ordinary agent terminal on this
-/// host — <c>claude "&lt;prompt&gt;"</c> or <c>agy "&lt;prompt&gt;"</c> in the item's folder, else its project's checkout —
+/// host — <c>claude "&lt;prompt&gt;"</c> or <c>agy -i "&lt;prompt&gt;"</c> in the item's folder, else its project's checkout —
 /// started unheld in one of this daemon's live session managers, as "New terminal here" starts one, so no client's
 /// disconnect ends it. It is titled <c>project: title</c> (the rail and the dock lead with the project), tagged
 /// <c>backlog:&lt;id&gt;</c>, and, when the item names a desktop, the windows are asked to place it there; otherwise it

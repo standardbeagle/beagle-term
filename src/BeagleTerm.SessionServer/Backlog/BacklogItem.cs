@@ -81,10 +81,15 @@ internal static class BacklogAgents
     public static bool IsValid(string? a) => a is not null && All.Contains(a);
 
     /// <summary>
-    /// The program and arguments: both CLIs take the opening prompt as their one positional argument and stay
-    /// interactive, so the started terminal is an ordinary agent session the user can answer and continue.
+    /// The program and arguments, each CLI's way of opening an INTERACTIVE session with a first prompt, so the started
+    /// terminal is an ordinary agent session the user can answer and continue: <c>claude "&lt;prompt&gt;"</c> (a positional
+    /// prompt), <c>agy -i "&lt;prompt&gt;"</c> (<c>--prompt-interactive</c>; agy's <c>-p</c> is non-interactive print mode).
     /// </summary>
-    public static (string Command, string[] Args) Argv(string agent, string prompt) => (agent, [prompt]);
+    public static (string Command, string[] Args) Argv(string agent, string prompt) => agent switch
+    {
+        Agy => (Agy, ["-i", prompt]),
+        _ => (Claude, [prompt]),
+    };
 }
 
 /// <summary>Why a queued item has not started, as the item's <c>waitingFor</c> says it.</summary>

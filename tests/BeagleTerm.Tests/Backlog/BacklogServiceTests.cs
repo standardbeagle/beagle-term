@@ -330,4 +330,17 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.EndsWith("…", item.Title);
         Assert.Equal("BT: " + item.Title, BacklogNames.TerminalName(item));
     }
+
+    [Fact]
+    public void Each_agent_starts_interactive_with_its_first_prompt()
+    {
+        var (claude, claudeArgs) = BacklogAgents.Argv(BacklogAgents.Claude, "fix the bug");
+        Assert.Equal("claude", claude);
+        Assert.Equal(["fix the bug"], claudeArgs);
+        // agy's -p is print mode (non-interactive); -i / --prompt-interactive keeps the session open.
+        var (agy, agyArgs) = BacklogAgents.Argv(BacklogAgents.Agy, "fix the bug");
+        Assert.Equal("agy", agy);
+        Assert.Equal(["-i", "fix the bug"], agyArgs);
+        Assert.Equal(["-i", "-p looks like a flag"], BacklogAgents.Argv(BacklogAgents.Agy, "-p looks like a flag").Args);
+    }
 }

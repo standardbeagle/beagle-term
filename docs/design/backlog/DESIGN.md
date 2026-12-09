@@ -30,7 +30,7 @@ Where things live follows the tmux model and "core owns decisions":
 | `id` | `bl_` + 10 hex digits. |
 | `project`, `projectName` | The daemon's project key (`origin:…`, `repo:…`, `folder:…`; `ProjectRegistry`) and its display name. A client may name the project by key, by name, or by a path inside one of its checkouts. The daemon resolves it. An ambiguous name is refused with the candidates. |
 | host | Implicit: the daemon the item was added to. That host's backlog starts it on that host. Remote `/commands` use remote resources, so a WSL project's item runs in WSL. |
-| `agent` | `claude` or `agy`. Started as `<agent> "<prompt>"` (`BacklogAgents.Argv`): the prompt is the one positional argument, and the CLI stays interactive. |
+| `agent` | `claude` or `agy`. Started interactive with the prompt as its first turn (`BacklogAgents.Argv`): `claude "<prompt>"`, and `agy -i "<prompt>"` (`--prompt-interactive`; agy's `-p` is non-interactive print mode). |
 | `prompt`, `title` | At most 16,000 characters. The title (at most 120) defaults to the prompt's first line, cut to 60. |
 | `cwd` | Optional absolute folder (a worktree, say). Null means the project's most recently active checkout on this host, read at start time (`ProjectRegistry.RootOf`). |
 | `priority` | `urgent`, `high`, `normal` or `low`. |
@@ -138,7 +138,7 @@ answer to a `plugin.backlogCapacity` call over the same seam. Core does not chan
 `ProcessRpcHandler.StartBacklogItemAsync` starts an **ordinary agent terminal**. Nothing about it is
 special once it runs.
 
-- **Program and folder.** It runs `claude "<prompt>"` or `agy "<prompt>"` in the item's `cwd`, or else
+- **Program and folder.** It runs `claude "<prompt>"` or `agy -i "<prompt>"` in the item's `cwd`, or else
   the project's checkout on this host.
 - **Session manager.** It starts unheld in one of the daemon's live session managers, like "New
   terminal here". No client's disconnect ends it.
@@ -384,15 +384,14 @@ Each comes with a recommendation; see the PR.
 2. **Default running cap with no capacity provider.** Recommended: 2 per host (`BEAGLE_BACKLOG_MAX_RUNNING`).
 3. **One backlog per host, or one home backlog that dispatches.** Recommended: per host, as built. A
    cross-host "next free host" dispatcher can come later, on the same seam.
-4. **`agy`'s argv.** Assumed `agy "<prompt>"`, like `claude`. Confirm, or name the flag.
-5. **Who may pause, remove and reorder.** Recommended: any client, agents included, as built. The
+4. **Who may pause, remove and reorder.** Recommended: any client, agents included, as built. The
    alternative is window-only for remove and resume.
-6. **Fairness.** Recommended: priority, then round robin by last start, as built. Per-project caps and
+5. **Fairness.** Recommended: priority, then round robin by last start, as built. Per-project caps and
    weights belong in phase 2.
-7. **Worktrees.** Should an item be able to ask for a fresh git worktree, so parallel items in one
+6. **Worktrees.** Should an item be able to ask for a fresh git worktree, so parallel items in one
    project do not collide? Recommended: yes in phase 2 (`worktree: new`, branch `bl/<id>`). Phase 1
    takes an explicit `cwd`.
-8. **Ended items.** Recommended: keep the last 200 with Retry, plus a "Clear finished" action.
-9. **Linear agent sessions.** They need a webhook endpoint that answers within 10 seconds.
+7. **Ended items.** Recommended: keep the last 200 with Retry, plus a "Clear finished" action.
+8. **Linear agent sessions.** They need a webhook endpoint that answers within 10 seconds.
    Recommended: polling with a personal key first, and agent sessions only through the web host or a
    relay.
