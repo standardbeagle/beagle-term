@@ -179,13 +179,6 @@ public interface ISessionBridgeManager
     /// </summary>
     event EventHandler<LiveUpgradeStatusEventArgs>? LiveUpgradeStatusChanged { add { } remove { } }
 
-    /// <summary>
-    /// True once, for a reconnect that landed on the successor of a QUIET upgrade (an automatic one that cut nothing
-    /// off): the "Session server upgraded" note is not posted for it. Consumed by the asker; false when this manager
-    /// does not own the key or did not run such an upgrade.
-    /// </summary>
-    bool TakeQuietUpgrade(string connectionKey) => false;
-
     /// <summary>Fired when a connection is re-established after a drop.</summary>
     event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
 

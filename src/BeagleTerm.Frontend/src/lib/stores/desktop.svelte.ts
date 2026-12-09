@@ -67,7 +67,7 @@ import { appendCappedOutputs } from './execution-output-cap';
 import { produce } from '$lib/utils/copy-on-write';
 import { renderableExecutions } from './desktop-executions';
 import { createDesktopPanes } from './desktop-panes';
-import { leaves } from '$lib/utils/pane-layout';
+import { leaves, type SplitOptions } from '$lib/utils/pane-layout';
 import { railSources } from './rail-sources';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
@@ -302,6 +302,22 @@ function createDesktopStore() {
       return;
     }
     if (!fg || !panes.addPane(desktopId, processId, fg, { dir: 'h' })) setForeground(desktopId, processId);
+  }
+
+  /**
+   * A pane dropped on another (process-drag.svelte.ts): to the target's desktop first when it came
+   * from another (`moveProcessToDesktop`, join-pane across windows), off the dock if it was there,
+   * then split the target (`split`, desktop-panes `movePane` — tmux join-pane) or swap with it (null,
+   * tmux swap-pane). The dropped pane takes the focus. True when the layout changed.
+   */
+  function dropProcessOnPane(fromDesktopId: string, processId: string, toDesktopId: string, targetId: string,
+    split: SplitOptions | null): boolean {
+    if (processId === targetId) return false;
+    if (fromDesktopId !== toDesktopId && !moveProcessToDesktop(processId, toDesktopId)) return false;
+    if (dockStore.isDocked(toDesktopId, processId)) dockStore.undock(toDesktopId, processId);
+    const ok = split ? panes.movePane(toDesktopId, processId, targetId, split) : panes.swap(toDesktopId, processId, targetId);
+    if (ok) setForeground(toDesktopId, processId);
+    return ok;
   }
 
   /** Focus one pane of the layout: it becomes the foreground; the layout stays as it is. */
@@ -2206,6 +2222,7 @@ function createDesktopStore() {
     unpinPaneSplit: panes.unpinSplitAt,
     selectPaneLayout: panes.selectLayout,
     togglePaneZoom: panes.zoom,
+    dropProcessOnPane,
     paneNeighbor: panes.neighborOf,
     splitRatio,
     setSplitRatio,

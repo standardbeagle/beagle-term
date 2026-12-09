@@ -121,7 +121,7 @@ export interface TmuxPanesDeps {
     tile: TileCommandSource,
     opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
   ): string | null;
-  panes: Pick<DesktopPanes, 'addPane' | 'replaceProcess' | 'selectLayout' | 'swap' | 'zoom' | 'resize' | 'setShare'
+  panes: Pick<DesktopPanes, 'addPane' | 'movePane' | 'replaceProcess' | 'selectLayout' | 'swap' | 'zoom' | 'resize' | 'setShare'
     | 'neighborOf' | 'layoutOf' | 'setLayout'>;
   /** A tab for a desktop the host made (`id`), on that host; active only when `activate`. */
   createDesktop(name: string, host: string | undefined, opts: { id: string; activate: boolean }): string;
@@ -373,11 +373,13 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
         return deps.panes.swap(desktopId, processId, other.processId);
       }
       case 'join': {
-        // join-pane -s <processId> -t <other>: the pane moves to the target's desktop, split beside it.
+        // join-pane -s <processId> -t <other>: the pane moves to the target's desktop, split beside it
+        // — and within one desktop it leaves its old place (movePane), as a pane dragged onto
+        // another does (process-drag.svelte.ts): the same layout operation either way.
         const target = shown(payload.otherProcessId);
         if (!target || target.processId === processId) return false;
         if (target.desktopId !== desktopId && !deps.moveProcess(processId, target.desktopId)) return false;
-        return deps.panes.addPane(target.desktopId, processId, target.processId, splitOptions(payload.split));
+        return deps.panes.movePane(target.desktopId, processId, target.processId, splitOptions(payload.split));
       }
     }
     return false;

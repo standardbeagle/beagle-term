@@ -87,6 +87,22 @@ internal interface IShutdownHost
     /// the body <c>server.shutdown</c> has always run. Never called for a replace, which is the replacer's act.
     /// </summary>
     Task FinalStopAsync(string reason, CancellationToken ct);
+
+    /// <summary>
+    /// The plan's notice for the user, in the host's own queue (<see cref="Posts.HostNotices"/>): said when the plan begins
+    /// and when it changes, taken back when it ends. The daemon decides what the notice is; the window only renders it.
+    /// </summary>
+    void PlanNotice(ShutdownNotice notice) { }
+}
+
+/// <summary>
+/// A plan as the user is told of it (<see cref="IShutdownHost.PlanNotice"/>). <paramref name="State"/>:
+/// <see cref="ShutdownPlanner.StatePending"/>, <see cref="ShutdownPlanner.StateProceeding"/> or
+/// <see cref="ShutdownNotice.Cancelled"/>.
+/// </summary>
+internal sealed record ShutdownNotice(string Id, string State, string Action, string Reason, bool Live, bool UntilIdle)
+{
+    internal const string Cancelled = "cancelled";
 }
 
 /// <summary>What a requester asks for (<c>server.announceShutdown</c>, or <c>server.shutdown</c> without <c>immediately</c>).</summary>
@@ -519,6 +535,8 @@ internal sealed class ShutdownPlanner : IDisposable
             else
             {
                 Update(plan, terminals);
+                // Waiting until idle is no longer a decision for the user: the notice says so.
+                if (liftedDeadline) Notice(plan, StatePending);
                 // Every terminal told of a deadline is told it is gone, or an agent stops work it need not stop.
                 if (liftedDeadline) await MailAllAsync(plan, terminals.Where(t => { lock (_gate) return plan.Mailed.Contains(t.ProcessId); }).ToList(), ct).ConfigureAwait(false);
             }
@@ -541,6 +559,7 @@ internal sealed class ShutdownPlanner : IDisposable
             $"; {terminals.Count} terminal(s), {view.Working} working, {view.NeedsInput} needs-input");
         _host.Emit(PendingEvent, EventData(view));
         _host.NotifyClients(PendingEvent, view.Wire());
+        Notice(plan, StatePending);
         await MailAllAsync(plan, terminals, ct).ConfigureAwait(false);
     }
 
@@ -663,6 +682,7 @@ internal sealed class ShutdownPlanner : IDisposable
         var data = new { id = plan.Id, action = plan.Action, reason, by, instanceId = SessionServer.InstanceId };
         _host.Emit(CancelledEvent, data);
         _host.NotifyClients(CancelledEvent, data);
+        Notice(plan, ShutdownNotice.Cancelled);
     }
 
     // ---- the tick -----------------------------------------------------------------------------------------
@@ -787,12 +807,22 @@ internal sealed class ShutdownPlanner : IDisposable
         var data = new { id = plan.Id, action = plan.Action, reason = plan.Reason, trigger, instanceId = SessionServer.InstanceId };
         _host.Emit(ProceedingEvent, data);
         _host.NotifyClients(ProceedingEvent, data);
+        Notice(plan, StateProceeding);
         if (plan.Action != ActionStop) return null;
         return async () =>
         {
             try { await _host.FinalStopAsync(plan.Reason, CancellationToken.None).ConfigureAwait(false); }
             catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: the final stop failed: {ex.GetType().Name}: {ex.Message}"); }
         };
+    }
+
+    /// <summary>Tells the host the plan's notice changed. Best effort: a notice that cannot be written never stops a plan.</summary>
+    private void Notice(Plan plan, string state)
+    {
+        ShutdownNotice notice;
+        lock (_gate) notice = new ShutdownNotice(plan.Id, state, plan.Action, plan.Reason, plan.Live, plan.UntilIdle);
+        try { _host.PlanNotice(notice); }
+        catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: its notice was not written: {ex.GetType().Name}"); }
     }
 
     private void Update(Plan plan, IReadOnlyList<ShutdownTerminal>? terminals = null)

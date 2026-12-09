@@ -57,9 +57,6 @@ internal static class AutoLiveUpgrade
     /// <summary>How long the daemon is given to say what an upgrade would cut off.</summary>
     internal static readonly TimeSpan PreviewTimeout = TimeSpan.FromSeconds(15);
 
-    /// <summary>How long a quiet upgrade's mark waits for the reconnect it describes (<see cref="ISessionBridgeManager.TakeQuietUpgrade"/>).</summary>
-    internal static readonly TimeSpan QuietUpgradeWindow = TimeSpan.FromMinutes(5);
-
     public static async Task RunAsync(AutoLiveUpgradeSteps s, CancellationToken ct)
     {
         UpgradeImpact? impact;

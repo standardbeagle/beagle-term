@@ -624,16 +624,17 @@
         const d = drag;
         if (d?.kind !== 'process') return;
         processDrag.move(ev.clientX, ev.clientY);
-        const target = processDrag.current?.overDock ? null : desktopAt(ev.clientX, ev.clientY, desktopId);
+        const target = processDrag.current?.overDock || processDrag.current?.pane ? null : desktopAt(ev.clientX, ev.clientY, desktopId);
         drag = { ...d, dy: ev.clientY - startY, target };
       },
       onEnd: (commit) => {
         endDrag = null;
         const d = drag;
         drag = null;
-        if (processDrag.end(commit)) {
+        const dropped = processDrag.end(commit);
+        if (dropped) {
           settle(node.key);
-          railStore.say(`Docked ${node.title}.`);
+          railStore.say(dropped === 'dock' ? `Docked ${node.title}.` : `Placed ${node.title}.`);
           return;
         }
         const target = commit && d?.kind === 'process' ? d.target : null;
@@ -649,6 +650,10 @@
     });
     if (cancel) endDrag = cancel;
   }
+
+  // A pane's header dragged over the rail: another desktop's row takes it (process-drag.svelte.ts
+  // moves it there, as this tree's own row drag does).
+  $effect(() => processDrag.registerDesktops({ desktopAt }));
 
   $effect(() => () => {
     endDrag?.();
@@ -736,7 +741,7 @@
       onRenameHandled={() => onRenameRequest(null)}
       onContextMenu={(e) => onDesktopMenu(e, desktop.id)}
       dragging={lifted}
-      dropTarget={drag?.kind === 'process' && drag.target === desktop.id}
+      dropTarget={(drag?.kind === 'process' && drag.target === desktop.id) || processDrag.current?.desktop === desktop.id}
       onPressDrag={(e) => pressDesktop(e, desktop.id)}
     />
     {#if kids}

@@ -91,6 +91,11 @@ internal sealed record HandedProcess
     public int? ExitCode { get; init; }
     /// <summary>Format 2: where the terminal lives in the PTY host, and the offset its successor resumes from.</summary>
     public HostTerminal? Host { get; init; }
+    /// <summary>
+    /// The agent slot the terminal ran under (a tman hold of the donor's, which cannot move): the adopter books it
+    /// again once the donor has gone. Absent for a terminal with no slot, and from an older donor.
+    /// </summary>
+    public HandedAgentSlot? AgentSlot { get; init; }
     /// <summary>What the program said about itself (<see cref="HandedProgramState"/>); absent when it said nothing, and from an older donor.</summary>
     public HandedProgramState? Program { get; init; }
 }
@@ -113,6 +118,9 @@ internal sealed record HandedProgramState
     /// <summary>A real OSC 7501 report had muted the alias sequences.</summary>
     public bool AliasesMuted { get; init; }
 }
+
+/// <summary>What an agent terminal's slot was booked for: what the adopter books it again with.</summary>
+internal sealed record HandedAgentSlot(string Program, string? AgentLabel, string? Parent);
 
 /// <summary>A <c>session.*</c> PTY session.</summary>
 internal sealed record HandedSession

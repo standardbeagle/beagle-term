@@ -197,15 +197,8 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// <summary>Keys with an automatic upgrade in progress (one at a time per key: a reconnect storm starts one).</summary>
     private readonly ConcurrentDictionary<string, byte> _autoUpgrades = new();
 
-    /// <summary>Keys whose next reconnect lands on a QUIET upgrade's successor, and since when (<see cref="TakeQuietUpgrade"/>).</summary>
-    private readonly ConcurrentDictionary<string, DateTime> _quietUpgrades = new();
-
     /// <inheritdoc cref="ISessionBridgeManager.LiveUpgradeStatusChanged"/>
     public event EventHandler<LiveUpgradeStatusEventArgs>? LiveUpgradeStatusChanged;
-
-    /// <inheritdoc cref="ISessionBridgeManager.TakeQuietUpgrade"/>
-    public bool TakeQuietUpgrade(string connectionKey)
-        => _quietUpgrades.TryRemove(connectionKey, out var at) && DateTime.UtcNow - at < AutoLiveUpgrade.QuietUpgradeWindow;
 
     private void RaiseLiveUpgradeStatus(string key, LiveUpgradePhase phase, Utilities.OlderServerNotice notice, string? detail)
     {
@@ -228,13 +221,11 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             Preview: (live, ct) => PreviewReplaceAsync(key, ct, live),
             UpgradeLiveOnly: async ct =>
             {
-                _quietUpgrades[key] = DateTime.UtcNow;
                 _liveOnly[key] = 0;
                 _replaceApproved[key] = 0;
                 try { await ReplaceBridgeAsync(config, ct).ConfigureAwait(false); }
                 catch (Exception) when (!ct.IsCancellationRequested)
                 {
-                    _quietUpgrades.TryRemove(key, out _);
                     return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Failed, "the host could not be reconnected after the upgrade");
                 }
                 finally
@@ -244,8 +235,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 }
                 var now = Connections.TryGetValue(key, out var c) ? c.OlderServer : null;
                 if (now is null) return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Upgraded);
-                // Not upgraded: the old server is still there. Its reconnect was no upgrade, so nothing is quiet about it.
-                _quietUpgrades.TryRemove(key, out _);
+                // Not upgraded: the old server is still there.
                 return new LiveUpgradeAttempt(now.LiveUpgradeRefused ? LiveUpgradeAttemptOutcome.Refused : LiveUpgradeAttemptOutcome.Failed,
                     now.UpgradeFailure);
             },

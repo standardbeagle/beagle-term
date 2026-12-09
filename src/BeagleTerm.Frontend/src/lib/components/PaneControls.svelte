@@ -129,7 +129,7 @@
       class="grip"
       data-testid="pane-drag-handle"
       aria-hidden="true"
-      title="Drag to the dock"
+      title="Drag to a pane, the dock or another desktop"
       onpointerdown={(e) => {
         e.stopPropagation();
         processDrag.press(e, desktopId, processId, {

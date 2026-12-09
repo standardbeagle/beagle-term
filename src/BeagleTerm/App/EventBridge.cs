@@ -383,10 +383,9 @@ internal sealed class EventBridge : IDisposable
             // sends sm:connect on the Connected raised just before this event, and that connect
             // records the new daemon in the same ledger — read after the health round trip, the
             // "before" could already be the "after".
-            var owner = manager;
             EventHandler<SessionBridgeReconnectedEventArgs> onReconnected = (_, e) =>
                 _ = ReportDaemonOnReconnectAsync(e.Key, e.NewBridge, _registry?.Daemons.For(e.Key),
-                    _registry?.BridgeClients.For(e.Key), owner);
+                    _registry?.BridgeClients.For(e.Key));
             _tracker.Track(
                 () => manager.BridgeReconnected += onReconnected,
                 () => manager.BridgeReconnected -= onReconnected);
@@ -399,7 +398,7 @@ internal sealed class EventBridge : IDisposable
     /// call that fails proves nothing, and the per-session verdicts still decide every pane.
     /// </summary>
     private async Task ReportDaemonOnReconnectAsync(string connectionKey, ISessionBridge bridge, string? before,
-        string? previousClient = null, ISessionBridgeManager? manager = null)
+        string? previousClient = null)
     {
         if (_registry is null || _disposed) return;
         try
@@ -426,16 +425,12 @@ internal sealed class EventBridge : IDisposable
             {
                 // Every terminal it carried is still running; the reconnect's rebind reattaches each one. A quiet
                 // note, never the restart warning: nothing was lost that the panes' own verdicts do not report.
-                // `quiet`: an automatic upgrade that cut nothing off. Its streams still reattach (the page acts on this
-                // message), but the "Session server upgraded" note is not posted: the badge's status is all it says.
-                var quiet = manager?.TakeQuietUpgrade(connectionKey) == true;
-                DiagnosticLog.Log($"[EventBridge] Daemon on {connectionKey} upgraded live ({previous} -> {instanceId}){(quiet ? " — quietly" : "")}");
+                DiagnosticLog.Log($"[EventBridge] Daemon on {connectionKey} upgraded live ({previous} -> {instanceId})");
                 _sender.Send("connection:daemonUpgraded", new
                 {
                     connectionKey,
                     daemonInstanceId = instanceId,
                     previousDaemonInstanceId = previous,
-                    quiet,
                 });
                 return;
             }

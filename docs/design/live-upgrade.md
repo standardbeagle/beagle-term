@@ -116,6 +116,7 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | Ledger and operation fields | `runOnce`, `relaunchSpec`, `relaunchAttempt`, `priorOperationIds`, `endsWithParent`; the operation record is begun again under the same id |
 | Job-control parent | `underJobParent` |
 | An exit the old daemon already collected | its code |
+| An agent terminal's fleet slot | not the hold itself — a tman hold is owned by the daemon's pid (`--pid`). The manifest carries what it was booked for (`agentSlot`); the donor releases it once the successor serves, and the adopter books it again with `tman hold --running` once the donor has exited (or after 30 s), so exactly one daemon books each terminal. A second upgrade before that booking hands the record on |
 | Session managers that own a terminal | id, index key, connection kind/URI, cwd — the new daemon rebuilds each (a fresh runspace) under the **same id and index key**, so a reconnecting GUI's `sm.connect` reattaches it and `sm.stop` still finds its terminals |
 
 The environment, the cwd and the open files of a child are the child's own and never move.
@@ -242,8 +243,11 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   when the preview was live. Only a "Later" is remembered (10 min); an approval is never reused.
 - **The UI.** `connection:liveUpgrade {connectionKey, phase, fromVersion, toVersion}` drives the host
   tag (`HostTag`, a chip on a local desktop): "upgrading", then "upgraded" for a few seconds, tooltip
-  with the version change. The reconnect's `connection:daemonUpgraded` carries `quiet: true` for an
-  automatic upgrade, so no "Session server upgraded" note and no "Reconnected" toast is posted. A failure
+  with the version change. No "Reconnected" toast is posted for a host the tag shows upgrading. The daemon
+  posts nothing for an upgrade that cut nothing off: the DONOR reads its own live preview before it hands
+  over (`SessionServer.UpgradeCutLines`) and, only when something was cut, posts the host notice
+  `beagleterm.server.upgraded` (`HostNotices.UpgradedWithCuts`, an outcome naming each kind — no decision
+  is left at the host: each pane that held one offers Restart). The successor posts nothing. A failure
   keeps its own error path (the older-server notice, the question).
 - **Escape hatch.** `BEAGLE_UPGRADE_ASK=always` restores the question for every upgrade (remote: the
   connect-time question as before; local: the impact question even when nothing is cut). A headless
@@ -348,8 +352,8 @@ lineage, newest first (the donor, then the donor's own lineage, carried in the m
 The GUI backend keeps them in `DaemonLineage` and every place that compared two instance ids asks
 `SessionReconciler.ChangeSince` instead, which answers `Same` / `Upgraded` / `Restarted` / `Unknown`:
 
-- the reconnect's `health` (`EventBridge`) sends `connection:daemonUpgraded` for a successor — a quiet
-  "Session server upgraded" note — and `connection:daemonRestarted` (the warning) only for a daemon
+- the reconnect's `health` (`EventBridge`) sends `connection:daemonUpgraded` for a successor (streams
+  reattach; no note — §5.1b) and `connection:daemonRestarted` (the warning) only for a daemon
   that is not one;
 - `SessionTransportRegistry.Supersession` no longer RETIRES a manager recorded under a predecessor (it
   did, for every manager but the first to reconnect: `sm:retired` tombstoned their panes and refused

@@ -483,15 +483,6 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     internal TimeSpan UpgradeReconnectWait { get; set; } = TimeSpan.FromSeconds(30);
 
     private int _versionCheck;
-    private long _quietUpgradeTicks;
-
-    /// <inheritdoc cref="ISessionBridgeManager.TakeQuietUpgrade"/>
-    public bool TakeQuietUpgrade(string connectionKey)
-    {
-        if (connectionKey != LocalKey) return false;
-        var at = Interlocked.Exchange(ref _quietUpgradeTicks, 0);
-        return at != 0 && DateTime.UtcNow - new DateTime(at, DateTimeKind.Utc) < AutoLiveUpgrade.QuietUpgradeWindow;
-    }
 
     /// <summary>The in-flight check, for tests to await.</summary>
     internal Task? VersionCheck { get; private set; }
@@ -568,7 +559,6 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
         if (SuccessorProgram() is not { } program)
             return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Failed, "this app's session server could not be found");
         var donor = (bridge as LocalSessionBridge)?.DaemonInstanceId;
-        Interlocked.Exchange(ref _quietUpgradeTicks, DateTime.UtcNow.Ticks);
         bool? upgraded;
         try
         {
@@ -587,7 +577,6 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
         if (upgraded == false)
         {
-            Interlocked.Exchange(ref _quietUpgradeTicks, 0);
             return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Refused, "the session server could not be upgraded live, so it was kept running");
         }
 
@@ -596,7 +585,6 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
         if (upgraded == true) return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Upgraded);
         if (successor is not null && donor is not null && await DescendsFromAsync(successor, donor, ct).ConfigureAwait(false))
             return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Upgraded);
-        Interlocked.Exchange(ref _quietUpgradeTicks, 0);
         return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Failed, "the session server did not come back from the upgrade");
     }
 

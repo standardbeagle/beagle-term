@@ -101,9 +101,10 @@ public sealed record UpgradeImpact(
     /// <summary>
     /// One line per kind of thing that would be cut off, for the question: "2 /claude chats would restart with --resume",
     /// "1 terminal would restart", "1 running PowerShell command would stop", "1 agent chat would restart (its
-    /// conversation resumes)". Busy ones say so. Empty when nothing is cut.
+    /// conversation resumes)". Busy ones say so. Empty when nothing is cut. <paramref name="past"/>: the same lines for
+    /// an upgrade that has happened ("1 terminal was ended"), for the daemon's own note after it.
     /// </summary>
-    public IReadOnlyList<string> Phrases()
+    public IReadOnlyList<string> Phrases(bool past = false)
     {
         var lines = new List<string>();
         var terminalsNamed = 0;
@@ -111,23 +112,31 @@ public sealed record UpgradeImpact(
         {
             terminalsNamed += cut.Count;
             lines.Add(cut.Kind == "agent"
-                ? AgentLine(cut.Agent ?? "agent", cut.Count) + Busy(cut.Working, cut.NeedsInput)
-                : $"{Plural(cut.Count, "terminal")} would restart" + Busy(cut.Working, cut.NeedsInput));
+                ? AgentLine(cut.Agent ?? "agent", cut.Count, past) + Busy(cut.Working, cut.NeedsInput)
+                : TerminalLine(cut.Count, past) + Busy(cut.Working, cut.NeedsInput));
         }
         // A daemon that predates `cuts` still says how many terminals are cut.
         if (terminalsNamed < Terminals)
-            lines.Add($"{Plural(Terminals - terminalsNamed, "terminal")} would restart" +
-                      (terminalsNamed == 0 ? Busy(Working, NeedsInput) : string.Empty));
-        if (Commands > 0) lines.Add($"{Plural(Commands, "running PowerShell command")} would stop");
-        if (Chats > 0) lines.Add($"{Plural(Chats, "agent chat")} would restart (the conversation resumes)");
+            lines.Add(TerminalLine(Terminals - terminalsNamed, past) + (terminalsNamed == 0 ? Busy(Working, NeedsInput) : string.Empty));
+        if (Commands > 0)
+            lines.Add($"{Plural(Commands, "running PowerShell command")} {(past ? Was(Commands) + " stopped" : "would stop")}");
+        if (Chats > 0)
+            lines.Add($"{Plural(Chats, "agent chat")} {(past ? Was(Chats) + " restarted" : "would restart")} (the conversation resumes)");
         return lines;
     }
 
-    private static string AgentLine(string agent, int n) => agent switch
+    private static string TerminalLine(int n, bool past)
+        => $"{Plural(n, "terminal")} {(past ? Was(n) + " ended" : "would restart")}";
+
+    private static string AgentLine(string agent, int n, bool past) => agent switch
     {
-        "claude" => $"{n} /claude {(n == 1 ? "chat" : "chats")} would restart with --resume",
-        _ => $"{n} {agent} {(n == 1 ? "session" : "sessions")} would restart",
+        "claude" => past
+            ? $"{n} /claude {(n == 1 ? "chat was" : "chats were")} ended (Restart resumes with --resume)"
+            : $"{n} /claude {(n == 1 ? "chat" : "chats")} would restart with --resume",
+        _ => $"{n} {agent} {(n == 1 ? "session" : "sessions")} {(past ? Was(n) + " ended" : "would restart")}",
     };
+
+    private static string Was(int n) => n == 1 ? "was" : "were";
 
     private static string Busy(int working, int needsInput)
     {
