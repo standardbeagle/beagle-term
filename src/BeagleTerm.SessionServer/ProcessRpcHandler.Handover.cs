@@ -11,11 +11,21 @@ internal sealed partial class ProcessRpcHandler
 {
     /// <summary>
     /// The terminals a handover moves: live <c>process.*</c> PTYs with a real child. A read-only
-    /// terminal has none, a pipes process (<c>/claude</c>) is a ledger record in this format, and a
+    /// terminal has none, a pipes process (<c>/claude</c>) goes in a list of its own (<see cref="PipeHandoverCandidates"/>), and a
     /// command's own terminal (<see cref="AdoptCommandTerminal"/>) dies with its runspace.
     /// </summary>
     internal IReadOnlyList<ManagedProcess> HandoverCandidates() =>
         LiveProcesses().Where(p => p.HasScreen && !p.IsReadOnly && !_commandTerminals.ContainsKey(p.Id)).ToList();
+
+    /// <summary>
+    /// The pipes processes (<c>process.spawn {usePty: false}</c>, <c>/claude</c>) a handover moves: those whose child
+    /// the PTY host runs (<see cref="PtyHost.PtyHostClient.SpawnStdioAsync"/>), so the successor attaches from where this
+    /// daemon stopped reading, exactly as for a host terminal. One this daemon spawned itself (no host, or a host
+    /// without the feature) stays a ledger record and restarts with <c>--resume</c>; none of them refuses the upgrade.
+    /// </summary>
+    internal IReadOnlyList<ManagedProcess> PipeHandoverCandidates() =>
+        LiveProcesses().Where(p => !p.HasScreen && !p.IsReadOnly && !_commandTerminals.ContainsKey(p.Id)
+            && p.Connection is PtyHost.HostPtyConnection { Client.IsClosed: false }).ToList();
 
     /// <summary>The donor's description of one terminal; its master and pidfd go at the given indexes.</summary>
     internal HandedProcess DescribeForHandover(ManagedProcess managed, int masterIndex, int pidfdIndex, string? screen, HostTerminal? host = null)
@@ -60,6 +70,7 @@ internal sealed partial class ProcessRpcHandler
             ExitCode = managed.CollectedExitCode,
             Host = host,
             Program = managed.DescribeProgramState(),
+            Activity = managed.DescribeActivity(),
         };
     }
 

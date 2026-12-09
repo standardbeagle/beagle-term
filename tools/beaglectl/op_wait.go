@@ -28,12 +28,21 @@ type opCaller interface {
 // error such as not-found — ends it. It returns the client it ended on, for the caller to close.
 func waitAcrossReplace(c opCaller, connect func() (opCaller, error), params map[string]any,
 	sleep func(time.Duration)) (json.RawMessage, opCaller, error) {
+	return callAcrossReplace(c, connect, "operation.wait", params, "timeoutMs", sleep)
+}
+
+// callAcrossReplace is the long-poll half of every wait that must outlive a server replace: it sends method, and
+// when the connection (not the daemon) fails, reconnects with connect and asks again with whatever is left of the
+// wait named by budgetKey (milliseconds). A daemon's own answer, error or not, ends it. It returns the client it
+// ended on, for the caller to close; the one it was given is closed if it had to leave it.
+func callAcrossReplace(c opCaller, connect func() (opCaller, error), method string, params map[string]any,
+	budgetKey string, sleep func(time.Duration)) (json.RawMessage, opCaller, error) {
 	var deadline time.Time
-	if ms, ok := params["timeoutMs"].(int); ok && ms >= 0 {
+	if ms, ok := params[budgetKey].(int); ok && ms >= 0 {
 		deadline = time.Now().Add(time.Duration(ms) * time.Millisecond)
 	}
 	for follows := 0; ; follows++ {
-		res, err := c.Call("operation.wait", params)
+		res, err := c.Call(method, params)
 		var rpc *RPCError
 		if err == nil || errors.As(err, &rpc) || follows >= maxReplaceFollows {
 			return res, c, err
@@ -49,9 +58,52 @@ func waitAcrossReplace(c opCaller, connect func() (opCaller, error), params map[
 			if left < 0 {
 				left = 0
 			}
-			params["timeoutMs"] = int(left / time.Millisecond)
+			params[budgetKey] = int(left / time.Millisecond)
 		}
 	}
+}
+
+// followingCaller is a client whose waits on the user (surface.waitEvent: surface wait, surface_ask, interviews)
+// follow the daemon across a server replace, as op waits do. A live upgrade hands the question over — the surface,
+// its queued answers, and the terminal's needs-input — so the next daemon can answer the same wait; a wait that
+// failed on the broken pipe instead lost the answer the user was about to give. Every other call goes to the
+// current client unchanged. Close closes the clients it reconnected, never the one it was given.
+type followingCaller struct {
+	c       opCaller
+	first   opCaller
+	connect func() (opCaller, error)
+	sleep   func(time.Duration)
+}
+
+func followReplace(c *Client, connect func() (*Client, error)) *followingCaller {
+	return &followingCaller{c: c, first: c, sleep: time.Sleep, connect: func() (opCaller, error) {
+		next, err := connect()
+		if err != nil {
+			return nil, err
+		}
+		return next, nil
+	}}
+}
+
+func (f *followingCaller) Call(method string, params any) (json.RawMessage, error) {
+	p, ok := params.(map[string]any)
+	if method != "surface.waitEvent" || !ok || f.c == nil {
+		if f.c == nil {
+			return nil, errors.New("the session server went away and did not come back")
+		}
+		return f.c.Call(method, params)
+	}
+	// callAcrossReplace closes whatever client it leaves behind.
+	res, last, err := callAcrossReplace(f.c, f.connect, method, p, "waitMs", f.sleep)
+	f.c = last
+	return res, err
+}
+
+func (f *followingCaller) Close() error {
+	if f.c != nil && f.c != f.first {
+		return f.c.Close()
+	}
+	return nil
 }
 
 // reconnectWithin retries connect with a growing pause until it works or window has passed.

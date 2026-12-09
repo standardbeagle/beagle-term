@@ -117,6 +117,9 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | Job-control parent | `underJobParent` |
 | An exit the old daemon already collected | its code |
 | Session managers that own a terminal | id, index key, connection kind/URI, cwd — the new daemon rebuilds each (a fresh runspace) under the **same id and index key**, so a reconnecting GUI's `sm.connect` reattaches it and `sm.stop` still finds its terminals |
+| The agent's activity | `HandedActivity`: the lifecycle report its hooks sent (`ReportLifecycle`) with the number of writes since it — the input mark is a per-process counter, so it moves as a distance and is re-based on the adopter's counter; an RPC report; the background work it reported and the hold that put the verdict under; when output last came; and the questions waiting on the user (below) |
+| Questions waiting on the user | each open `BeginUserWait` (a `surface.waitEvent` long-poll, a notice's answer thread) and the last lapsed one with its time. The long-poll itself was a connection to the donor and dies with it, so the adopter holds each handed question (`HandedUserWaitHold`, 3 min — `beaglectl`'s reconnect window) until it is settled, its caller polls again (the poll's own wait takes over), or the hold runs out. An unanswered question therefore reads `needs-input` across the upgrade (#134), never `working` |
+| Surfaces | every surface a moving process has up, its review state, and the user's acts queued on it (`HandedSurfaceOwner`): a caller that polls again finds its question, and an answer given during the upgrade is waiting for it |
 
 The environment, the cwd and the open files of a child are the child's own and never move.
 
@@ -126,19 +129,40 @@ What does **not** move, and why — each of these takes the existing fallback pa
   terminals those commands open). A runspace is managed objects inside the old process; there is no
   handle to pass. The manager is rebuilt fresh and its console timeline is seeded from the
   transcript exactly as after a restart; a command that was running is an `Exec` ledger record.
-- **Pipes processes** (`process.spawn {usePty: false}` — `/claude`). Their stdin/stdout are pipes
-  and could be passed the same way; phase 1 does not, because their line-protocol state (turn
-  tracking, the claude init reader, the retained transcript ring) needs its own snapshot. They are
-  recorded in the ledger and restart with `--resume`.
+- **A pipes process the daemon spawned itself** (`process.spawn {usePty: false}` — `/claude` —
+  with no PTY host, or a host without the `stdio` feature). It is recorded in the ledger and
+  restarts with `--resume`, as before. One the **PTY host** runs moves (below).
 - **ACP and Copilot agents.** The Copilot SDK client is in-process; an ACP agent's JSON-RPC
-  session state lives in the handler. Both are ledger records and resume as today.
+  session state lives in the handler. Both are ledger records and resume as today. An ACP agent
+  could ride the host's stdio sessions like a pipes process (§10.2); what it would take is in §8.
 - **Read-only (fed) terminals** have no child; their feeder reconnects and feeds again.
 - **Client connections.** Each client reconnects (§7). Protocol state per connection (pending
   requests, subscriptions) is cheaper to rebuild than to serialize.
 - **In-flight activity heuristics** (prompt classification caches, draft tracking). They are
-  re-derived from the screen and from new output within a tick. Badges and program status records
+  re-derived from the screen and from new output within a tick. What no output re-derives — the
+  agent's own reports and the questions it waits on — moves (above). Badges and program status records
   used to be listed here; nothing re-derives them — a program says each once — so an agent's dock
   task lines vanished on every deploy until it happened to repeat them. They move now (above).
+
+### Pipes processes in the PTY host
+
+A pipes process whose child the PTY host runs (§10.2, `spawn {stdio: true}`) moves like a host
+terminal, in a list of its own (`HandoverManifest.Pipes`) so an older adopter never mistakes one
+for a terminal with a screen. The donor sends it only to an adopter whose `hello` lists the
+`pipes` feature; otherwise it stays a ledger record. Each entry names its host session and
+`Offset` (`HostPtyConnection.Consumed`, final once frozen), and carries what the daemon had made
+of the bytes before that offset (`HandedPipeState`):
+
+| State | How it moves |
+|---|---|
+| The retained transcript ring | every chunk under its sequence number, with the counters behind it (dropped/announced bytes, a torn head). `process:attach` still replays it from the top, so a reattaching chat sees one conversation; the delivery watermark is per claim and starts again with the next claim, as after a reload |
+| Its transcript file | not copied: the adopter binds the same file (kind `pipes`, keyed by process id) and appends, never `Begin` (which rewrites it) |
+| Turn tracking (B11) | the turn count and its bookkeeping (`AgentTurnHandover`), whether a `turnStart` asked for tracking, whether the stream was at a line start, and the partial line the result reader holds — a result line split across the handover still ends its turn |
+| The claude init reader | the line it was reading and the `session_id` it found, and the argv/cwd the resume record is built from: the adopter keeps the chat's `--resume` record as the spawn did |
+
+The adopter attaches from `Offset`, so its first read is the next byte of the same stream: no line
+lost or read twice. A `turnStart` written to the donor in the instant between the snapshot and the
+release reaches the agent but is not in the carried count.
 
 ## 5. The handover protocol
 
@@ -347,12 +371,27 @@ adopter resolves to the same process.
   with code -1 and `exitCodeKnown: false`. A later refinement keeps the donor alive as a tiny
   reaper for its children (it is still their parent) and relays their statuses, or moves to
   exec-in-place with a lifeboat (§3).
-- **Pipes processes, agents and runspaces restart** (§4), through the ledger, as before.
+- **Runspaces, ACP and Copilot agents, and pipes processes outside the PTY host restart** (§4),
+  through the ledger, as before. On Linux the host is off by default (`BEAGLE_PTY_HOST=on` turns
+  it on), so there a `/claude` chat moves only with the host on.
+- **An ACP agent over the host's stdio session** is tractable but not done. The child and its bytes
+  would move as a pipes process does; what does not move is `AcpRpcHandler`'s in-process state: the
+  JSON-RPC client's request ids and their pending completions (a `session/prompt` in flight, a
+  permission request awaiting the user), the `session/new` id, the capabilities from `initialize`
+  and the journal entry's subscribers. Carrying it means a serializable ACP client state (pending
+  ids, which method each was, the agent session id, capabilities), an adopter that rebuilds the
+  client around an attached connection and re-registers each pending request so the agent's late
+  answer completes on the successor, and a permission request re-posted to the window. The Copilot
+  SDK client cannot be carried: it is in-process and owns its own child.
+- **A daemon crash still ends host-held pipes processes**, as it ends host terminals (§10.4): an
+  adopter needs the crashed daemon's records (process id, manager, tokens) and its line-protocol
+  state, which only a handover writes.
 - **A kernel older than 5.3** (no pidfd) refuses the handover.
-- **An agent's lifecycle report is not carried** (`ManagedProcess.ReportLifecycle`, the hook-held
-  activity state). An adopted terminal's activity is read from its screen until the agent's next
-  hook reports again (every turn boundary does). Carrying it needs the input marks the report is
-  compared against, which are per-process counters; manifest format 2 can add both.
+- **A handed question is held 3 minutes** for its caller to poll again (§4). A caller that does
+  not follow the daemon (a `beaglectl` older than this, or a script's own client) finds the
+  question still asked when it next polls, but the terminal stops reading `needs-input` once the
+  hold runs out. `beaglectl`'s `surface wait`, `surface_ask`, `surface_wait_event` and interviews
+  follow a replace (`followingCaller`), as `op wait` does.
 
 ## 9. Status
 
@@ -371,7 +410,10 @@ adopter resolves to the same process.
 | Windows: PTY host (§10), versioned host protocol, host-mode handover over a named pipe (manifest format 2), `server.upgrade` enabled off Linux | phase 3 (stacked PR) |
 | Installer swaps first, then runs the NEW build's `--stop-local --live-first` (§10.5) | phase 3 |
 | PowerShell runspaces surviving an upgrade: one runspace host per session (§11) | phases A-B (stacked PRs) |
-| Adopting a crashed daemon's host sessions (today a fresh daemon ends them) | later |
+| The agent's activity (lifecycle report, input marks, background hold), questions waiting on the user and the surfaces behind them carried; `beaglectl` surface waits follow a replace | done |
+| Pipes processes in the PTY host (`spawn {stdio: true}`, feature `stdio`) and handed over with their line-protocol state (manifest `pipes`, adopter feature `pipes`) | done |
+| ACP agents over the host's stdio session (§8) | later |
+| Adopting a crashed daemon's host sessions (today a fresh daemon ends them), pipes processes included | later |
 | Windows `DuplicateHandle` handover | dropped (§3, revised) |
 
 ## 10. Windows: the PTY host
@@ -384,7 +426,7 @@ named pipe (`PipeOptions.CurrentUserOnly`), named per user, per instance and per
 `beagle-ptyhost-<user>-<instance>-v<N>`. The daemon's `HostPtyConnection` implements the same
 `IPtyConnection` everything downstream already speaks, so `ManagedProcess`, `ManagedSession`, the
 screen emulator, the ring and flow control are unchanged; `PortaPtySpawn.SpawnAsync` is the one
-place that decides (`PtyHostRouting`).
+place that decides for a terminal, and `PipeProcessConnection.SpawnAsync` for a pipes process (`PtyHostRouting`).
 
 - **On by default** for the real daemon on Windows; off elsewhere (descriptor passing does the job)
   unless `BEAGLE_PTY_HOST=on`; `BEAGLE_PTY_HOST=off` turns it off. An isolated test daemon never
@@ -404,14 +446,19 @@ place that decides (`PtyHostRouting`).
 Frames are `u32 length | u8 kind | payload`: kind 1 is a JSON control message, kind 2 output
 (`u32 session | u64 absolute offset | bytes`), kind 3 input. Control ops: `hello`/`welcome`,
 `spawn`, `attach {session, from}`, `detach`, `resize`, `kill {tree, graceMs}`, `close`, `list`;
-unsolicited `exited`, `taken`, `gap`. Each session keeps a 1 MB output ring with absolute offsets,
+unsolicited `exited`, `taken`, `gap`. With the `stdio` feature, `spawn {stdio: true}` starts a
+child over plain pipes instead of a pseudoconsole (a pipes process, `/claude`): its stdout is the
+session's output with the same ring and offsets, input frames go to its stdin, `resize` does
+nothing, and each stderr line goes to the holder as `{op: "stderr", line}` (the daemon logs it).
+A daemon sends it only to a host that lists `stdio` — an older host would start a pseudoconsole
+for the same request — and spawns the pipes child itself otherwise. Each session keeps a 1 MB output ring with absolute offsets,
 so a client attaches FROM an offset and the host replays from there (or says how much it no longer
 has). A client disconnect only detaches; only `close` or `kill` ends a session. One client holds a
 session at a time: a new `attach` sends `taken` to the previous holder.
 
 - **An older host keeps serving a newer daemon.** The daemon accepts any host protocol in
   `[MinVersion, Version]` and reads the host's optional features from `welcome` (`list`,
-  `kill-tree`, `detach`), degrading when one is missing. Unknown JSON fields are ignored both ways.
+  `kill-tree`, `detach`, `stdio`), degrading when one is missing. Unknown JSON fields are ignored both ways.
   Adding an op or a field is a feature, not a version.
 - **A host that must change incompatibly is a new major**, which is a new pipe name: the new daemon
   starts a fresh host beside the old one; the old host keeps the terminals it has until they end.

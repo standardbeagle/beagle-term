@@ -1711,7 +1711,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 }
                 else
                 {
-                    ptyConnection = PipeProcessConnection.Spawn(executable, resolvedArgs, cwd, env);
+                    ptyConnection = await PipeProcessConnection.SpawnAsync(executable, resolvedArgs, cwd, env, cancellationToken);
                 }
             }
             catch (Exception ex) when (SpawnCommandResolver.TranslateStartFailure(ex, executable) is

@@ -408,6 +408,59 @@ internal sealed class SurfaceStore
             return _owners.TryGetValue(ownerProcessId, out var owner) ? owner.Events.RemoveAll(e => e.SurfaceId == surfaceId) : 0;
     }
 
+    /// <summary>
+    /// A live upgrade's copy of one owner's surfaces and the acts queued for it, or null when it has none. The donor
+    /// keeps its own: until the successor serves, the handover can still fall back.
+    /// </summary>
+    internal LiveUpgrade.HandedSurfaceOwner? ExportOwner(string ownerProcessId)
+    {
+        lock (_lock)
+        {
+            if (!_owners.TryGetValue(ownerProcessId, out var owner) || owner.Gone) return null;
+            if (owner.Surfaces.Count == 0 && owner.Events.Count == 0) return null;
+            return new LiveUpgrade.HandedSurfaceOwner(ownerProcessId,
+                owner.Surfaces.Values.OrderBy(r => r.Seq).ToList(), owner.Events.ToList());
+        }
+    }
+
+    /// <summary>
+    /// The adopter's half: the handed owner's surfaces as they were (review state included) and its queued acts, so a
+    /// waiter that polls again finds its question and an answer already given. This store's own limits apply; what does
+    /// not fit is logged and left out, never forced in. Announced like any store (<see cref="Changed"/>).
+    /// </summary>
+    internal int ImportOwner(LiveUpgrade.HandedSurfaceOwner handed)
+    {
+        var stored = new List<SurfaceRecord>();
+        List<SurfaceRecord> expired = [];
+        lock (_lock)
+        {
+            foreach (var r in handed.Records)
+            {
+                if (r is null || r.OwnerProcessId != handed.OwnerProcessId) continue;
+                var limit = r.Kind == "frame" ? MaxFrameBytes : r.Published ? MaxPublishedBytes : MaxPayloadBytes;
+                var record = r with { Seq = NextSeq() };
+                if (record.Bytes > limit || PutLocked(ref record, byUser: true, expired) != PutResult.Ok)
+                {
+                    ServerLog.Log($"live-upgrade: surface {r.Id} of {handed.OwnerProcessId} did not fit; not carried");
+                    continue;
+                }
+                stored.Add(record);
+            }
+            if (handed.Events.Count > 0)
+            {
+                if (!_owners.TryGetValue(handed.OwnerProcessId, out var owner)) _owners[handed.OwnerProcessId] = owner = new Owner();
+                foreach (var e in handed.Events.Take(Math.Max(0, MaxEventsPerOwner - owner.Events.Count)))
+                    owner.Events.Add(e with { EventId = "e" + Interlocked.Increment(ref _eventSeq) });
+                var arrived = owner.Arrived;
+                owner.Arrived = NewSignal();
+                arrived.TrySetResult();
+            }
+        }
+        Expired(expired, "store full or aged out");
+        foreach (var r in stored) Changed?.Invoke(r);
+        return stored.Count;
+    }
+
     /// <summary>Test seam: bytes held.</summary>
     internal long TotalBytes { get { lock (_lock) return _totalBytes; } }
 

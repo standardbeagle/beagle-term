@@ -88,3 +88,4 @@ src/BeagleTerm.SessionServer/PtyScreen.cs::_terminal.AltScreenLayerDropped += re
 src/BeagleTerm.SessionServer/PtyScreen.cs::_terminal.AltScreenLayerRestored += () => AltScreenRestores++;  # the Terminal is created and owned by this PtyScreen and dies with it; the publisher is not longer-lived than the subscriber
 src/BeagleTerm.Web/Program.cs::Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };  # process entry point: subscribed once in Main for the life of the process, which is the publisher's life too
 src/BeagleTerm.PtyHost/PtyHostServer.cs::_pty.ProcessExited += OnExited;  # the PTY connection is created for this HostSession and owned by it (Close disposes it); the publisher is not longer-lived than the subscriber
+src/BeagleTerm.PtyHost/StdioChild.cs::_process.Exited += (_, _) => MarkExited();  # owned child process created by this StdioChild; same lifetime, _process disposed in Dispose

@@ -160,6 +160,51 @@ public sealed class PtyHostTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AStdioChild_ReadsItsStdin_AndOutlivesItsClient_WithNoByteLostOrDoubled()
+    {
+        // A pipes process (a /claude chat) in the host: no pseudoconsole — so no echo and no CR translation — and the
+        // same ring and offsets as a terminal, so the next daemon resumes the line protocol exactly where it stopped.
+        var (options, first) = await StartHostAsync();
+        Assert.True(first.Has(BeagleTerm.PtyHost.Protocol.PtyHostProtocol.Features.Stdio));
+        var (app, args) = OperatingSystem.IsWindows()
+            ? ("powershell.exe", new[] { "-NoLogo", "-NoProfile", "-Command",
+                "while (($l = [Console]::In.ReadLine()) -ne $null) { [Console]::Out.WriteLine(\"got:$l\"); [Console]::Error.WriteLine('err'); [Console]::Out.Flush() }" })
+            : ("/bin/sh", new[] { "-c", "while IFS= read -r l; do echo \"got:$l\"; echo err >&2; done" });
+        var connection = await first.SpawnStdioAsync(app, args, Path.GetTempPath(), null, CancellationToken.None);
+        var pid = connection.Pid;
+        connection.WriterStream.Write("one\n"u8);
+        var read = await ReadUntilAsync(connection, new StringBuilder(), s => s.Contains("got:one\n"), "the child's answer");
+        Assert.DoesNotContain("one\r", read);
+        Assert.Equal("got:one\n", read.Replace("\r", ""));
+        var consumed = connection.Consumed;
+
+        await first.DisposeAsync();
+        await Task.Delay(300);
+        Assert.True(IsAlive(pid), $"child {pid} outlived the client that spawned it");
+
+        var second = await ConnectAsync(options.PipeName);
+        var resumed = await second.AttachAsync(connection.Session, consumed, pid, CancellationToken.None);
+        resumed.WriterStream.Write("two\n"u8);
+        var after = await ReadUntilAsync(resumed, new StringBuilder(), s => s.Contains("got:two\n"), "the answer after the resume");
+        Assert.Equal("got:two\n", after.Replace("\r", ""));
+
+        resumed.Dispose();
+        var sw = Stopwatch.StartNew();
+        while (IsAlive(pid) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(50);
+        Assert.False(IsAlive(pid), "closing the session ended the stdio child");
+    }
+
+    [Fact]
+    public async Task AHostWithoutStdio_IsNeverAskedForOne()
+    {
+        // An older host would start a pseudoconsole for spawn {stdio: true}: the daemon must not send it.
+        var (_, client) = await StartHostAsync("--advertise-features", "list,kill-tree,detach");
+        Assert.False(client.Has(BeagleTerm.PtyHost.Protocol.PtyHostProtocol.Features.Stdio));
+        await Assert.ThrowsAsync<PtyHostRequestException>(() =>
+            client.SpawnStdioAsync("/bin/sh", ["-c", "true"], null, null, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task AClientThatGoes_EndsNothing_AndTheNextResumesWhereItStopped()
     {
         var (options, first) = await StartHostAsync();

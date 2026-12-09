@@ -1007,7 +1007,9 @@ func cmdInterview(args []string) {
 		fatal(err.Error())
 	}
 	defer c.Close()
-	os.Exit(runInterviewCLI(c, args[0], rest, readStdin, os.Stdout, os.Stderr))
+	f := followReplace(c, func() (*Client, error) { return connectForOp(host) })
+	defer f.Close()
+	os.Exit(runInterviewCLI(f, args[0], rest, readStdin, os.Stdout, os.Stderr))
 }
 
 func runInterviewCLI(c caller, sub string, args []string, stdin func() (string, error), out, errOut io.Writer) int {
@@ -1249,7 +1251,9 @@ func interviewMCPTools() []mcpTool {
 
 func interviewCall(s *mcpServer, a map[string]any, req interviewRequest) (string, error) {
 	return s.withClient(a, func(c *Client) (string, error) {
-		res, err := runInterview(c, req)
+		f := followReplace(c, func() (*Client, error) { return s.dial(strArg(a, "host")) })
+		defer f.Close()
+		res, err := runInterview(f, req)
 		if err != nil {
 			return "", err
 		}
