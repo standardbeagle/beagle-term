@@ -33,14 +33,27 @@ async function addProcess(page: Page): Promise<void> {
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 }
 
-async function dockNth(page: Page, nth: number): Promise<string> {
-  const row = page.locator('.children[data-active] [data-testid="process-row"]').nth(nth);
-  await row.click({ button: 'right' });
+/** Docks the first process of the active desktop that is not docked yet; returns its id. */
+async function dockOne(page: Page): Promise<string> {
+  const before = new Set(await dock(page).getByTestId('dock-card')
+    .evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id'))).catch(() => [] as (string | null)[]));
+  const rows = page.locator('.children[data-active] [data-testid="process-row"]');
   const menu = page.locator('.context-menu');
-  await expect(menu).toBeVisible({ timeout: 3_000 });
-  await menu.locator('.context-menu-item', { hasText: /Dock to/ }).click();
-  await expect(dock(page)).toBeVisible({ timeout: 5_000 });
-  return (await dock(page).getByTestId('dock-card').last().getAttribute('data-process-id'))!;
+  for (let i = 0; i < await rows.count(); i++) {
+    await rows.nth(i).click({ button: 'right' });
+    await expect(menu).toBeVisible({ timeout: 3_000 });
+    const item = menu.locator('.context-menu-item', { hasText: /Dock to/ });
+    if (await item.count()) {
+      await item.click();
+      await expect(dock(page)).toBeVisible({ timeout: 5_000 });
+      await expect.poll(async () => dock(page).getByTestId('dock-card').count()).toBe(before.size + 1);
+      const now = await dock(page).getByTestId('dock-card').evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')));
+      return now.find((id) => id && !before.has(id))!;
+    }
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden({ timeout: 3_000 });
+  }
+  throw new Error('no undocked process on the active desktop');
 }
 
 /** Back to one preview column with nothing docked: the desktop's dock outlives a test. */
@@ -75,7 +88,8 @@ test.describe('Dock columns', () => {
 
     await addProcess(page);
     await addProcess(page);
-    const first = await dockNth(page, 0);
+    await addProcess(page);
+    const first = await dockOne(page);
     // One preview column to start: the default for every desktop.
     await expect(columns(page)).toHaveCount(1);
     await expect(column(page, 0)).toHaveAttribute('data-column-type', 'preview');
@@ -93,7 +107,7 @@ test.describe('Dock columns', () => {
     await expect(cardsIn(page, 0)).toHaveCount(0);
 
     // A second card, docked into the first column, dragged across to the compact one.
-    const second = await dockNth(page, 0);
+    const second = await dockOne(page);
     await expect(cardsIn(page, 0)).toHaveCount(1);
     const from = (await cardsIn(page, 0).first().boundingBox())!;
     const to = (await column(page, 1).boundingBox())!;
