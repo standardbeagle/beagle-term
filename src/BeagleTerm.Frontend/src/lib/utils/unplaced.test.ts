@@ -30,3 +30,28 @@ describe('unplacedLabel', () => {
     expect(unplacedLabel({ name: 'x', command: 'x', args: ['y'.repeat(100)] })).toHaveLength(80);
   });
 });
+
+describe('unplacedLabel names an agent the way the rail does', () => {
+  const claude = { title: null, name: 'claude --dangerously-skip-permissions -c', command: 'claude', args: ['--dangerously-skip-permissions', '-c'] };
+
+  it('by its project, then its session title, before its command line', () => {
+    expect(unplacedLabel({ ...claude, agent: 'claude', project: { key: 'k', name: 'beagle-term-private' }, programTitle: '✳ Fix labels' }))
+      .toBe('beagle-term-private');
+    expect(unplacedLabel({ ...claude, agent: 'claude', programTitle: '✳ Fix labels' })).toBe('Fix labels');
+    // Nothing richer known: the command line, once.
+    expect(unplacedLabel({ ...claude, agent: 'claude', programTitle: 'claude' })).toBe('claude --dangerously-skip-permissions -c');
+  });
+
+  it('an alias or a wrapper (cdsp) and agy get the same: the agent is the daemon\'s word, not the command\'s', () => {
+    expect(unplacedLabel({ title: null, name: 'cdsp -c', command: 'cdsp', args: ['-c'], agent: 'claude', project: { name: 'BifrostQL' } }))
+      .toBe('BifrostQL');
+    expect(unplacedLabel({ title: null, name: 'agy', command: 'agy', args: ['-c'], agent: 'agy', programTitle: 'Project Review And Summit Skill' }))
+      .toBe('Project Review And Summit Skill');
+  });
+
+  it('a pane title someone chose still wins, and a terminal that is no agent keeps its command line', () => {
+    expect(unplacedLabel({ ...claude, title: 'reviewer', agent: 'claude', project: { name: 'x' } })).toBe('reviewer');
+    expect(unplacedLabel({ title: null, name: 'htop', command: 'htop', args: [], project: { name: 'x' }, programTitle: 'htop - load' }))
+      .toBe('htop');
+  });
+});
