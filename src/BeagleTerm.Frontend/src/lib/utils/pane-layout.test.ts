@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applyPreset, describeLayout, handles, leaves, MAX_PANES, moveBorder, neighbor, parsePaneLayout, presetLayout,
+  applyPreset, describeLayout, handles, heirOf, leaves, MAX_PANES, moveBorder, neighbor, parsePaneLayout, presetLayout,
   prunePanes, rects, removePane, replacePane, resizePane, setPaneShare, splitPane, swapPanes, tiledGrid, toggleZoom,
   type LayoutPreset, type PaneLayout, type PaneRect
 } from './pane-layout';
@@ -221,5 +221,30 @@ describe('persistence', () => {
     const l = parsePaneLayout({ root: { kind: 'split', dir: 'h', children: [{ kind: 'leaf', id: 'a' }, { kind: 'leaf', id: 'a' }, { kind: 'leaf', id: 'b' }], sizes: [-1, 'x', 3] } });
     expect(leaves(l!.root)).toEqual(['a', 'b']);
     expect(rects(l).every((r) => close(r.w, 0.5))).toBe(true);
+  });
+});
+
+describe('heirOf — who takes a closed pane\'s place', () => {
+  it('is the pane before it in its split, else the one after', () => {
+    const l = layoutOf('even-horizontal', 3);
+    expect(heirOf(l, 'p3')).toBe('p2');
+    expect(heirOf(l, 'p2')).toBe('p1');
+    expect(heirOf(l, 'p1')).toBe('p2');
+  });
+
+  it('a sibling subtree hands over its nearest pane', () => {
+    // p1 | (p2 / p3): closing p1 hands to p2, the first pane of the column beside it.
+    let l = splitPane(null, 'p1', 'p2', { dir: 'h' });
+    l = splitPane(l, 'p2', 'p3', { dir: 'v' });
+    expect(heirOf(l, 'p1')).toBe('p2');
+    // (p1 / p2) | p3: closing p3 hands to p2, the last pane of the column before it.
+    let m = splitPane(null, 'p1', 'p3', { dir: 'h' });
+    m = splitPane(m, 'p1', 'p2', { dir: 'v' });
+    expect(heirOf(m, 'p3')).toBe('p2');
+  });
+
+  it('is null for a pane the layout does not hold, or no layout', () => {
+    expect(heirOf(layoutOf('tiled', 2), 'nope')).toBeNull();
+    expect(heirOf(null, 'p1')).toBeNull();
   });
 });

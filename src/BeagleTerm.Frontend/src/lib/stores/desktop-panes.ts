@@ -17,7 +17,7 @@
  */
 import type { Desktop } from '$lib/types/desktop';
 import {
-  applyPreset, hasPane, leaves, MAX_PANES, moveBorder, neighbor, parsePaneLayout, pinSplit, prunePanes, removePane,
+  applyPreset, hasPane, heirOf, leaves, MAX_PANES, moveBorder, neighbor, parsePaneLayout, pinSplit, prunePanes, removePane,
   replacePane, resizePane, setPaneShare, splitPane, swapPanes, toggleZoom, unpinSplit,
   type Direction, type LayoutPreset, type PaneLayout, type SplitDir, type SplitOptions
 } from '$lib/utils/pane-layout';
@@ -172,6 +172,14 @@ export function createDesktopPanes(deps: DesktopPanesDeps) {
     setLayout(desktopId, removePane(d.paneLayout, processId));
   }
 
+  /**
+   * Who takes the focus when `processId` leaves the desktop: its pane's heir (pane-layout `heirOf`)
+   * while it is one of the panes on screen, else null — the caller's own fallback then applies.
+   */
+  function heirOfProcess(desktopId: string, processId: string): string | null {
+    return heirOf(visibleLayout(desktopId), processId);
+  }
+
   function replaceProcess(desktopId: string, oldId: string, newId: string) {
     change(desktopId, (l) => replacePane(l, oldId, newId));
   }
@@ -261,7 +269,7 @@ export function createDesktopPanes(deps: DesktopPanesDeps) {
   }
 
   return {
-    layoutOf, visibleLayout, visiblePanes, setLayout, addPane, movePane, forgetProcess, replaceProcess,
+    layoutOf, visibleLayout, visiblePanes, setLayout, addPane, movePane, forgetProcess, heirOfProcess, replaceProcess,
     selectLayout, swap, zoom, resize, setShare, dragBorder, pinSplitAt, unpinSplitAt, neighborOf, restore,
     splitWith, closeSplit, toggleSplit, splitPairFor, splitRatio, setSplitRatio
   };

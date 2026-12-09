@@ -341,16 +341,20 @@ function createDesktopStore() {
   }
 
   /**
-   * Removes a process. Removing the FOREGROUND one hands the foreground to the fallback restore
-   * uses (fallbackForegroundProcessId — a PowerShell process first): a desktop left with
-   * processes but no foreground silently drops every command typed into it.
+   * Removes a process. Removing the FOREGROUND one hands the foreground on: to the pane that takes
+   * its space when it was a pane on screen (desktop-panes `heirOfProcess`), so the layout stays as
+   * it was less that pane; else to the fallback restore uses (fallbackForegroundProcessId — a
+   * PowerShell process first): a desktop left with processes but no foreground silently drops every
+   * command typed into it. Closing a focused page pane used to hand the front to a shell outside
+   * the layout, which hid the whole layout and showed that shell alone.
    */
   function removeProcess(desktopId: string, processId: string) {
     let fallback: string | null = null;
+    const heir = panes.heirOfProcess(desktopId, processId);
     updateDesktop(desktopId, (d) => {
       const processes = d.processes.filter((p) => p.id !== processId);
       if (d.foregroundProcessId !== processId) return { ...d, processes };
-      fallback = fallbackForegroundProcessId(processes);
+      fallback = heir && processes.some((p) => p.id === heir) ? heir : fallbackForegroundProcessId(processes);
       return { ...d, processes, foregroundProcessId: fallback };
     });
     panes.forgetProcess(desktopId, processId);
