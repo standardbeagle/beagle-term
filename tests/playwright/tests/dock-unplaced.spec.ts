@@ -116,6 +116,14 @@ test.describe('dock: Unplaced terminals', () => {
       await expect(row).toContainText('pwsh');
       await expectListed(page, ended);
 
+      // ---- its ring is the row's, never a frame around the whole drawer ----------------------
+      const ringBox = await row.locator('.state-ring').boundingBox();
+      const rowBox = await row.boundingBox();
+      const dockBox = await dock(page).boundingBox();
+      expect(ringBox && rowBox && dockBox).toBeTruthy();
+      expect(Math.abs(ringBox!.height - rowBox!.height), 'the ring is not its row\'s').toBeLessThan(2);
+      expect(ringBox!.height, 'the row\'s ring framed the drawer').toBeLessThan(dockBox!.height / 2);
+
       // ---- Show: a live pane on THIS desktop, and out of the section ------------------------
       await row.getByRole('button', { name: 'Show' }).click();
       await expect.poll(async () => (await readTerminals(page)).some((t) => t.includes(`unplaced-${token}`)), {

@@ -785,7 +785,10 @@
     display: none;
   }
 
+  /* The row hosts its StateRing (an absolutely placed overlay): without a box of its own the ring
+     sized itself to the nearest positioned ancestor, the whole dock, and framed the drawer. */
   .unplaced-row {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 6px;
