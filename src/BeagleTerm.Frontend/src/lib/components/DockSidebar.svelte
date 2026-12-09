@@ -588,7 +588,8 @@
         {/if}
         <div class="dock-column-head">
           {#if !collapsedCol}
-            <span class="dock-title" title="{DOCK_COLUMN_LABEL[column.type]} column">{columnName(column, ci)}</span>
+            <!-- A compact column is an icon wide: its name is in the tooltip and the menu, not the head. -->
+            <span class="dock-title" title="{columnName(column, ci)} column">{column.type === 'compact' ? '' : columnName(column, ci)}</span>
             <span class="dock-count" title="{processes.length} docked here">{processes.length}</span>
             <button type="button" class="dock-icon-btn" data-testid="dock-column-menu"
               aria-label="{columnName(column, ci)} column menu" aria-haspopup="menu"
@@ -884,6 +885,7 @@
 
   .dock-column-head {
     display: flex;
+    flex-wrap: wrap; /* a compact column's buttons wrap rather than overflow its icon width */
     align-items: center;
     gap: 4px;
     padding: 4px 6px 4px 8px;
