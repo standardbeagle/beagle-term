@@ -38,6 +38,18 @@ internal sealed record SurfaceRecord(
     bool Published = false)
 {
     public string Key => SurfaceStore.KeyOf(OwnerProcessId, Id);
+
+    /// <summary>beaglectl's interview app (<c>beaglectl interview</c>, the <c>interview_*</c> MCP tools).</summary>
+    internal const string InterviewApp = "beagle-interview/1";
+
+    /// <summary>
+    /// Its emitter says it asks nothing more: an interview redrawn as finished (<c>interview_done</c>, data
+    /// <c>status: "done"</c>). A finished surface is not waiting on the user, whatever its last wait left behind.
+    /// </summary>
+    public bool Finished =>
+        Kind == "frame" && Data.ValueKind == JsonValueKind.Object
+        && Data.TryGetProperty("app", out var app) && app.ValueKind == JsonValueKind.String && app.GetString() == InterviewApp
+        && Data.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String && status.GetString() == "done";
 }
 
 /// <summary>
@@ -203,7 +215,10 @@ internal sealed class SurfaceStore
         // answered one does not: an emitter that publishes the surface again after the answer has
         // something new to show (an interview's "thinking…", its next round), so it is back on the
         // strip as an ordinary surface until it waits on the user again.
-        if (record.Review is null && prior?.Review is { State: SurfaceReview.Pending } review)
+        // A finished one is the exception: an interview's closing redraw (interview_done) says nothing waits any
+        // more, and a round that went unanswered left its pending mark behind — kept, it listed the finished
+        // interview under To review as "waiting for your answer".
+        if (record.Review is null && prior?.Review is { State: SurfaceReview.Pending } review && !record.Finished)
             record = record with { Review = review };
         owner.Surfaces[record.Id] = record;
         _totalBytes += record.Bytes - (prior?.Bytes ?? 0);

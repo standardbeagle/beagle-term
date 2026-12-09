@@ -1,7 +1,8 @@
 /** The placement acts (pane-actions.ts) over the real desktop and dock stores. */
 import { desktopStore } from './desktop.svelte';
 import { dockStore } from './dock.svelte';
-import { createPaneActions } from './pane-actions';
+import { sessionManagerStore } from './session-manager.svelte';
+import { createPaneActions, newTerminalPlaceFor } from './pane-actions';
 import { leaves } from '$lib/utils/pane-layout';
 
 export const paneActions = createPaneActions({
@@ -15,5 +16,13 @@ export const paneActions = createPaneActions({
   undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
   move: (processId, toDesktopId) => desktopStore.moveProcess(processId, toDesktopId),
   merge: (desktopId, processId) =>
-    desktopStore.canMergeTerminal(desktopId, processId) && desktopStore.mergeTerminal(desktopId, processId).ok
+    desktopStore.canMergeTerminal(desktopId, processId) && desktopStore.mergeTerminal(desktopId, processId).ok,
+  zoomedPane: (desktopId) => desktopStore.visiblePaneLayout(desktopId)?.zoomed ?? null,
+  zoom: (desktopId, processId) => { desktopStore.togglePaneZoom(desktopId, processId); },
+  openTerminalSplit: (desktopId, processId, split) => {
+    const process = desktopStore.desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
+    const sm = process?.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined;
+    const place = newTerminalPlaceFor(process, sm, (id) => sessionManagerStore.getCwd(id));
+    desktopStore.createPtyProcess(desktopId, undefined, undefined, undefined, { ...place, beside: processId, split });
+  }
 });

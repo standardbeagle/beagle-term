@@ -569,6 +569,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var removed = ids.Count == 0 ? [] : Store.Dismiss(ids, null, n => n.From.ProcessId == pid && n.Surface is null && n.InQueue, "withdrawn");
         foreach (var r in removed)
         {
+            Delivery.Settle(pid, r.AnswerThread);
             CancelWaiters(r.Id);
             // An answer the poster never collected goes with the question it took back.
             Drain(r);
@@ -608,7 +609,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         lock (list) list.Add(tcs);
         // Waiting on the user's answer is waiting on the user: the terminal says so (needs-input), as it does while
         // it waits on one of its surfaces.
-        var endUserWait = post.Asks ? WaitOnUser?.Invoke(pid, $"Waiting for your answer: {post.Title ?? post.Summary ?? "a notice"}") : null;
+        var endUserWait = post.Asks ? WaitOnUser?.Invoke(pid, post.AnswerThread, $"Waiting for your answer: {post.Title ?? post.Summary ?? "a notice"}") : null;
         var answered = false;
         try
         {

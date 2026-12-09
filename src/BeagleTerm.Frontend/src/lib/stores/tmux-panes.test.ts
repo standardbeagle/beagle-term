@@ -387,6 +387,19 @@ describe('tmux panes: layout commands', () => {
     expect(find('d2').processes).toHaveLength(0);
     expect(leaves(layout('d1')!.root)).toContain('x');
   });
+
+  it('join-pane within one desktop moves the pane: it leaves its place and splits the target', () => {
+    const { panes, layout } = grid();
+    const before = leaves(layout('d1')!.root).length;
+    expect(panes.layout({ processId: 'd-a', op: 'join', otherProcessId: 'd-d', split: { dir: 'v' } })).toBe(true);
+    const after = layout('d1')!;
+    expect(leaves(after.root)).toHaveLength(before);
+    const a = rects(after).find((r) => r.id === 'a')!;
+    const d = rects(after).find((r) => r.id === 'd')!;
+    // Below d, sharing its column.
+    expect(a.x).toBeCloseTo(d.x, 9);
+    expect(a.y).toBeGreaterThan(d.y);
+  });
 });
 
 describe('tmux panes: windowOpened (new-window, break-pane)', () => {

@@ -397,11 +397,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         _noticeHandler.SurfacePostsRemoved = _surfaceHandler.ArchiveRemoved;
         _noticeHandler.MailReply = async (pid, sender, text, ct) =>
             (await _messageHandler.SendFromDaemonAsync(pid, sender, text, typed: false, ct).ConfigureAwait(false)).Delivered;
-        _noticeHandler.WaitOnUser = (pid, evidence) =>
+        _noticeHandler.WaitOnUser = (pid, thread, evidence) =>
         {
             if (!_processHandler.TryGetLiveProcess(pid, out var p)) return null;
-            p.BeginUserWait(evidence);
-            return answered => p.EndUserWait(answered, DateTime.UtcNow);
+            var wait = p.BeginUserWait(thread, evidence);
+            return answered => p.EndUserWait(wait, answered, DateTime.UtcNow);
         };
         _pqService = new ProgramQuestion.ProgramQuestionService(_noticeHandler);
     }

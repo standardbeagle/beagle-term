@@ -157,13 +157,40 @@ public sealed partial class SessionServer
         }
         command ??= DefaultSuccessorCommand();
 
-        var outcome = await UpgradeAsync(path => StartAdopterProcess(command, path), CancellationToken.None);
+        var start = StartAdopterForTests ?? StartAdopterProcess;
+        var outcome = await UpgradeAsync(path => start(command, path), CancellationToken.None);
 
-        if (!request.IsNotification) await client.ReplyAsync(request, outcome.Wire(InstanceId), ct);
-        if (outcome.Upgraded)
+        try
         {
-            // After the reply: ending the run loop disposes this daemon, whose terminals are no longer its own.
-            _onShutdownRequested?.Invoke("live upgrade");
+            // Not on the request's token: the answer is what the requester (a deploy, an installer) decides by, and
+            // a requester that has gone makes the write return at once (the client is faulted), never throw.
+            if (!request.IsNotification) await client.ReplyAsync(request, outcome.Wire(InstanceId), CancellationToken.None);
+        }
+        finally
+        {
+            // After the reply, and whether or not it could be written: a daemon that handed its terminals on owns
+            // nothing any more, and one that stays is a second daemon still parent of every shell, holding every
+            // master and its fleet holds. Ending the run loop disposes this daemon, whose terminals are no longer its own.
+            if (outcome.Upgraded) EndAfterHandover();
+        }
+    }
+
+    /// <summary>Test seam: starts the successor instead of a real process (returns its pid, 0 for none).</summary>
+    internal Func<string[], string, int>? StartAdopterForTests { get; set; }
+
+    /// <summary>
+    /// How long a daemon that handed over gives its own teardown before it exits regardless (<c>Program</c>): it holds
+    /// nothing a successor needs, and every master it still has open is held by the successor too, so exiting can
+    /// hang nothing up.
+    /// </summary>
+    public static readonly TimeSpan HandedOverDisposeBound = TimeSpan.FromSeconds(15);
+
+    private void EndAfterHandover()
+    {
+        if (_onShutdownRequested is { } stop)
+        {
+            ServerLog.Log("live-upgrade: handed over; this session server stops now");
+            stop("live upgrade");
         }
     }
 
@@ -634,6 +661,7 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
         }
         package.MarkAdopted();
+        _processHandler.BookAdoptedSlots(manifest.Processes, manifest.DonorPid);
         // The user is told by the daemon that now runs their terminals, from every window and whenever they look.
         _hostNotices.Upgraded(manifest.Processes.Count + manifest.Sessions.Count);
         var managers = ManagersToRebuild(manifest.Managers, byManager.ToDictionary(

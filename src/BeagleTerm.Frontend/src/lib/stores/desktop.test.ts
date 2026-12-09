@@ -1257,3 +1257,59 @@ describe('splitting beside a partner from a split that is not on screen', () => 
     expect([pair!.main, pair!.split].sort()).toEqual(['d1-p0', 'd1-p2']);
   });
 });
+
+describe("a pane header's Split right / Split down", () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    try { localStorage.clear(); } catch { /* best effort */ }
+  });
+
+  function restoreTwoShells() {
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
+        processes: [0, 1].map((i) => ({ id: `d1-p${i}`, sessionId: `s${i}`, type: 'powershell', name: 'PowerShell', isForeground: i === 1 })),
+        attachments: [{ id: 'panes:d1', kind: 'panes', payload: { layout: splitPane(null, 'd1-p0', 'd1-p1', { dir: 'h' }) } }]
+      }]
+    });
+  }
+
+  it('halves the pane it was pressed on — not the focused one — and focuses the new terminal, as split-window does', () => {
+    restoreTwoShells();
+    setupSessionManager('sm-new', 'local', null);
+    const id = desktopStore.createPtyProcess('d1', undefined, undefined, 'sm-new', { beside: 'd1-p0', split: { dir: 'v' } });
+
+    const layout = desktopStore.visiblePaneLayout('d1')!;
+    expect(layout).not.toBeNull();
+    // p0's half is split top/bottom; p1 keeps its own half.
+    expect(layout.root).toMatchObject({
+      kind: 'split', dir: 'h',
+      children: [
+        { kind: 'split', dir: 'v', children: [{ kind: 'leaf', id: 'd1-p0' }, { kind: 'leaf', id }] },
+        { kind: 'leaf', id: 'd1-p1' }
+      ]
+    });
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe(id);
+    // The layout is the desktop's `panes` attachment on the daemon, the record tmux's splits write.
+    expect(mockSend).toHaveBeenCalledWith('desktop:recordAttachment', expect.objectContaining({
+      desktopId: 'd1', kind: 'panes', payload: { layout }
+    }));
+  });
+
+  it('splits a process shown alone into a layout of two, the new terminal on the right', () => {
+    emit('desktop:restored', {
+      desktops: [{ id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
+        processes: [{ id: 'd1-p0', sessionId: 's0', type: 'powershell', name: 'PowerShell', isForeground: true }] }]
+    });
+    setupSessionManager('sm-new', 'local', null);
+    const id = desktopStore.createPtyProcess('d1', undefined, undefined, 'sm-new', { beside: 'd1-p0', split: { dir: 'h' } });
+    expect(desktopStore.visiblePaneLayout('d1')!.root).toMatchObject({
+      kind: 'split', dir: 'h', children: [{ kind: 'leaf', id: 'd1-p0' }, { kind: 'leaf', id }]
+    });
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe(id);
+  });
+});

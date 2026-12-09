@@ -7,7 +7,42 @@
  * panel's header buttons never grow their own notion of where a panel is (single-source-of-truth).
  * Pure over its deps; `paneActions` wires the real stores.
  */
-import type { Desktop } from '$lib/types/desktop';
+import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+import type { ConnectionKind } from '$lib/types/session-models';
+import type { SplitOptions } from '$lib/utils/pane-layout';
+
+/** A pane header's Split right / Split down: the new half beside the pane, or below it. */
+export type PaneSplitSide = 'right' | 'down';
+
+/** The layout's split for a side (tmux split-window -h / -v). */
+export function splitOptionsFor(side: PaneSplitSide): SplitOptions {
+  return { dir: side === 'right' ? 'h' : 'v' };
+}
+
+/** Where a terminal opened by splitting a pane runs: the pane's host, in the pane's directory. */
+export interface NewTerminalPlace {
+  source?: { kind: ConnectionKind; uri: string };
+  cwd?: string;
+}
+
+/**
+ * The host and directory of the pane being split, so the new terminal opens where the user was
+ * working (a WSL pane splits into a WSL shell, not a local one) — the rule a chat's "Terminal here"
+ * follows. A remote session manager names the host; the session's live directory wins, then the
+ * directory a terminal tile was started in. A pane with no session (a browser page) opens locally.
+ */
+export function newTerminalPlaceFor(
+  process: Pick<DesktopProcess, 'sessionManagerId' | 'startCwd'> | undefined,
+  sessionManager: { connectionKind: ConnectionKind; connectionUri: string | null } | undefined,
+  cwdOf: (sessionManagerId: string) => string | undefined
+): NewTerminalPlace {
+  if (!process) return {};
+  const source = sessionManager && sessionManager.connectionKind !== 'local' && sessionManager.connectionUri
+    ? { kind: sessionManager.connectionKind, uri: sessionManager.connectionUri }
+    : undefined;
+  const cwd = (process.sessionManagerId ? cwdOf(process.sessionManagerId) : undefined) ?? process.startCwd;
+  return { ...(source ? { source } : {}), ...(cwd ? { cwd } : {}) };
+}
 
 export interface PaneActionDeps {
   desktops(): readonly Desktop[];
@@ -25,6 +60,15 @@ export interface PaneActionDeps {
    * it did; false for anything that is not a terminal the main panel can hold.
    */
   merge?(desktopId: string, processId: string): boolean;
+  /**
+   * Opens a new terminal as a pane made by splitting `processId`'s (desktop-panes `addPane`, the
+   * layout tmux split-window and `beaglectl desktop split` change) and focuses it.
+   */
+  openTerminalSplit?(desktopId: string, processId: string, split: SplitOptions): void;
+  /** The pane the desktop's layout is zoomed to, or null (desktop-panes, tmux resize-pane -Z). */
+  zoomedPane?(desktopId: string): string | null;
+  /** Zooms the layout to `processId`, or back to every pane. */
+  zoom?(desktopId: string, processId: string): void;
 }
 
 /** What a process's header shows: its placement now, and where it could move. */
@@ -32,6 +76,8 @@ export interface PaneState {
   /** It is one of the panes drawn beside another. */
   split: boolean;
   docked: boolean;
+  /** The layout is zoomed to this pane. */
+  zoomed: boolean;
   /** The other open desktops, in tab order. */
   targets: { id: string; name: string }[];
 }
@@ -42,6 +88,7 @@ export function createPaneActions(deps: PaneActionDeps) {
     return {
       split: panes.length >= 2 && panes.includes(processId),
       docked: deps.isDocked(desktopId, processId),
+      zoomed: deps.zoomedPane?.(desktopId) === processId,
       targets: deps.desktops().filter((d) => d.id !== desktopId).map((d) => ({ id: d.id, name: d.name }))
     };
   }
@@ -75,7 +122,21 @@ export function createPaneActions(deps: PaneActionDeps) {
     return deps.move(processId, toDesktopId);
   }
 
-  return { state, toggleSplit, toggleDock, moveTo };
+  /**
+   * Split right / Split down from a pane's header: the pane is halved and a new terminal takes the
+   * new half. A modal or docked process is shown first by its own control (PaneControls leaves the
+   * modal; a docked one is not drawn, so it has no header to split from).
+   */
+  function splitNew(desktopId: string, processId: string, side: PaneSplitSide): void {
+    deps.openTerminalSplit?.(desktopId, processId, splitOptionsFor(side));
+  }
+
+  /** The header's Zoom: this pane alone, the layout kept; again, every pane. */
+  function toggleZoom(desktopId: string, processId: string): void {
+    deps.zoom?.(desktopId, processId);
+  }
+
+  return { state, toggleSplit, toggleDock, moveTo, splitNew, toggleZoom };
 }
 
 export type PaneActions = ReturnType<typeof createPaneActions>;

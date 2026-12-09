@@ -339,6 +339,63 @@ public sealed class LiveUpgradeTests
         Assert.Empty(Daemon.ManagersToRebuild([], new Dictionary<string, IReadOnlyList<string?>>()));
     }
 
+    /// <summary>
+    /// <c>server.upgrade</c> over the wire, as <c>--upgrade-daemon</c> sends it: the requester is answered with the
+    /// outcome, and the donor then stops — and it stops even when the requester has gone before the answer (a deploy
+    /// whose SSH session dropped). A donor that handed its terminals on and stayed is a second daemon still parent
+    /// of every shell, holding every master and its fleet holds; a host had four of five such donors alive hours
+    /// after their handovers, and one requester was told "the daemon closed the connection without answering".
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ServerUpgradeOverTheWire_AnswersTheRequester_ThenTheDonorStops(bool requesterWaits)
+    {
+        SkipUnlessLinux();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        var successor = Daemon.CreateSuccessorForTests(donor);
+        var stopped = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        donor.EnableRemoteShutdown(reason => stopped.TrySetResult(reason));
+        Task? adoption = null;
+        donor.StartAdopterForTests = (_, path) => { adoption = AdoptAsync(successor, path); return 0; };
+        try
+        {
+            var (processId, pid, _) = await StartTickingTerminalAsync(donor);
+
+            var requester = await DaemonWireClient.ConnectAsync(donor);
+            var sent = requester.Send("server.upgrade", new { });
+            if (requesterWaits)
+            {
+                var reply = Result(await requester.AwaitReplyAsync(sent, TestTimeouts.Hang), "server.upgrade");
+                Assert.True(reply.GetProperty("upgraded").GetBoolean(), $"server.upgrade answered: {reply}");
+                Assert.Equal(1, reply.GetProperty("moved").GetInt32());
+                await requester.DisposeAsync();
+            }
+            else
+            {
+                var sw = Stopwatch.StartNew();
+                while (adoption is null && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(10);
+                Assert.NotNull(adoption);
+                await requester.DisposeAsync(); // gone mid-handover: nobody reads the answer
+            }
+
+            Assert.Equal("live upgrade", await stopped.Task.WaitAsync(TestTimeouts.Hang));
+            Assert.True(donor.HandedOver);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            await donor.DisposeAsync();
+            Assert.True(IsAlive(pid), $"child {pid} survived the donor's stop");
+
+            await using var client = await DaemonWireClient.ConnectAsync(successor);
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            await successor.DisposeAsync();
+        }
+    }
+
     [Fact]
     public void Lineage_IsTheDonorThenItsOwnLineage_DistinctAndBounded()
     {

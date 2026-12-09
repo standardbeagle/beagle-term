@@ -59,6 +59,7 @@ internal sealed partial class ProcessRpcHandler
             UnderJobParent = managed.UnderJobParent,
             ExitCode = managed.CollectedExitCode,
             Host = host,
+            AgentSlot = Allocations?.AgentSlotFor(id),
             Program = managed.DescribeProgramState(),
         };
     }
@@ -72,6 +73,8 @@ internal sealed partial class ProcessRpcHandler
     internal void ForgetHandedOver(ManagedProcess managed)
     {
         var id = managed.Id;
+        // Its slot goes back now: the adopter books it again once this daemon has gone, never beside it.
+        Allocations?.ReleaseHandedOver([id]);
         managed.ReleaseForHandover();
         _processIndex.TryRemove(id, out _);
         _processOwners.TryRemove(id, out _);

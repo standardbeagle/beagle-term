@@ -44,7 +44,7 @@
   import { ensureBuiltinSearchSources } from '$lib/utils/code-search-source';
   import DesktopOverview from '$lib/components/DesktopOverview.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
-  import RestoreStatusPanel from '$lib/components/RestoreStatusPanel.svelte';
+  import ActionBar from '$lib/components/ActionBar.svelte';
   import DesktopSidebar from '$lib/components/DesktopSidebar.svelte';
   import ErrorFallback from '$lib/components/ErrorFallback.svelte';
   import IsolatedRegion from '$lib/components/IsolatedRegion.svelte';
@@ -56,10 +56,7 @@
   import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
   import ReplaceServerChoiceDialog from '$lib/components/ReplaceServerChoiceDialog.svelte';
   import { replaceChoice } from '$lib/stores/replace-choice.svelte';
-  import ReplaceServersBar from '$lib/components/ReplaceServersBar.svelte';
-  import LocalHolderBar from '$lib/components/LocalHolderBar.svelte';
   import { localHolder } from '$lib/stores/local-holder.svelte';
-  import ShutdownAlertBar from '$lib/components/ShutdownAlertBar.svelte';
   import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
   import WebDeviceApprovalDialog from '$lib/components/WebDeviceApprovalDialog.svelte';
   import {
@@ -946,22 +943,11 @@
     />
     </IsolatedRegion>
     <main class="main">
-      <!-- The app's header line for hosts on an older session server: one question after an
-           upgrade, asked above every desktop rather than on whichever tab is open. -->
       <!-- Questions waiting on the user, from every terminal and host: the highest-priority line, first. -->
       <IsolatedRegion name="questions pill"><QuestionsPill /></IsolatedRegion>
-      <!-- This computer's session server is held by one the window will not use: which, and Stop it and start fresh. -->
-      <IsolatedRegion name="local holder bar"><LocalHolderBar /></IsolatedRegion>
-      <IsolatedRegion name="server replace bar"><ReplaceServersBar /></IsolatedRegion>
-      <!-- A host's session server is about to stop or be replaced: one alert per host, with the countdown
-           and the three choices (Shutdown/ShutdownPlanner owns the decision). -->
-      <IsolatedRegion name="shutdown alert bar"><ShutdownAlertBar /></IsolatedRegion>
-      <!--
-        The restore surface. It renders above the tabs so the blank-window case — no layout ever
-        arrived, so `desktops` is [] and nothing below this loop mounts — has something to say and
-        a button to press. Silent on the happy path.
-      -->
-      <RestoreStatusPanel />
+      <!-- The one Action bar: what waits on the user's decision about a host or the window (a held local server,
+           a shutdown countdown, older servers, a restore that did not finish), most urgent first. -->
+      <ActionBar />
       {#each desktopStore.desktops as desktop (desktop.id)}
         {@const overlay = overlayManager.getOrCreateOverlay(desktop.id)}
         {@const isActive = desktop.id === desktopStore.activeDesktopId}
@@ -1069,20 +1055,6 @@
     {#snippet rightSlot()}
       <AgentSummary desktops={desktopStore.desktops} activeDesktopId={desktopStore.activeDesktopId} onOpen={openGoto} />
       <UpdateButton />
-      {#if notificationStore.unreadCount > 0}
-        <button
-          type="button"
-          class="status-btn notification-btn"
-          class:has-errors={notificationStore.errorCount > 0}
-          class:has-input={notificationStore.hasInputRequests}
-          onclick={() => { notificationStore.markAllRead(); dockStore.open(); }}
-          title="{notificationStore.unreadCount} unread notification{notificationStore.unreadCount !== 1 ? 's' : ''}"
-        >
-          <span class="bell-icon">&#x1F514;</span>
-          <span class="notification-badge">{notificationStore.unreadCount}</span>
-        </button>
-        <span class="status-separator">|</span>
-      {/if}
       <button
         type="button"
         class="status-btn filetree-btn"
@@ -1547,41 +1519,5 @@
   .mod-btn.active {
     border-color: var(--accent-purple);
     color: var(--accent-purple);
-  }
-
-  .notification-btn {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    color: var(--intent-warning);
-    border-color: var(--intent-warning);
-  }
-
-  .notification-btn.has-errors {
-    color: var(--intent-error);
-    border-color: var(--intent-error);
-  }
-
-  .notification-btn.has-input {
-    color: var(--obj-process);
-    border-color: var(--obj-process);
-    animation: pulse-notification 1.5s ease-in-out infinite;
-  }
-
-  @keyframes pulse-notification {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.5; }
-  }
-
-  .bell-icon {
-    font-size: 0.9em;
-    line-height: 1;
-  }
-
-  .notification-badge {
-    font-size: 0.75em;
-    font-weight: bold;
-    min-width: 14px;
-    text-align: center;
   }
 </style>

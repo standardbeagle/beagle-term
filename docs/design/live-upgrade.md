@@ -116,6 +116,7 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | Ledger and operation fields | `runOnce`, `relaunchSpec`, `relaunchAttempt`, `priorOperationIds`, `endsWithParent`; the operation record is begun again under the same id |
 | Job-control parent | `underJobParent` |
 | An exit the old daemon already collected | its code |
+| An agent terminal's fleet slot | not the hold itself — a tman hold is owned by the daemon's pid (`--pid`). The manifest carries what it was booked for (`agentSlot`); the donor releases it once the successor serves, and the adopter books it again with `tman hold --running` once the donor has exited (or after 30 s), so exactly one daemon books each terminal. A second upgrade before that booking hands the record on |
 | Session managers that own a terminal | id, index key, connection kind/URI, cwd — the new daemon rebuilds each (a fresh runspace) under the **same id and index key**, so a reconnecting GUI's `sm.connect` reattaches it and `sm.stop` still finds its terminals |
 
 The environment, the cwd and the open files of a child are the child's own and never move.
@@ -240,7 +241,11 @@ donor            forgets the terminals WITHOUT killing them, replies to server.u
 ```
 
 The donor's answer to `server.upgrade` is `{upgraded: true, pid, instanceId, moved, casualties}` or
-`{upgraded: false, reason, stage}`.
+`{upgraded: false, reason, stage}`. After a handover the donor stops whether or not the answer could be
+written (a requester whose SSH session dropped is not there to read it), and its teardown is bounded
+(`HandedOverDisposeBound`, 15 s) before the process ends regardless: the successor holds its own copy of
+every master, so the donor's exit hangs nothing up, and a donor that stays is a second daemon still parent
+of every shell and still holding its fleet holds.
 
 ### 5.3 Freezing a terminal
 

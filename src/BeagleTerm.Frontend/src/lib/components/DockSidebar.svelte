@@ -34,7 +34,6 @@
   import DockCard from './DockCard.svelte';
   import SortableList from './SortableList.svelte';
   import TaskPanel from './TaskPanel.svelte';
-  import BackgroundNotifications from './BackgroundNotifications.svelte';
   import BackgroundProcessList from './BackgroundProcessList.svelte';
   import BackgroundJobList from './BackgroundJobList.svelte';
   import { taskStore } from '$lib/stores/tasks.svelte';
@@ -459,9 +458,6 @@
     </div>
 
     <div class="dock-cards">
-      <div class="dock-section" class:folded={narrow}>
-        <BackgroundNotifications />
-      </div>
       {#if !narrow}<TaskPanel desktopId={desktop.id} />{/if}
       <!-- Docked cards sort by dragging (the whole card, or its handle) or Alt+Up/Down. The arrows,
            Home/End, Enter, Delete and Esc are the dock's key context (onDockKey). -->
