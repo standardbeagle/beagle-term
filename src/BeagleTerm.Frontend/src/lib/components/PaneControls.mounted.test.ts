@@ -25,7 +25,7 @@ vi.mock('$lib/stores/process-close', () => ({
   closeActFor: vi.fn(() => ({ label: 'Close (ends the agent)', title: 'Close: ends the agent', run: closeRun }))
 }));
 
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import PaneControls from './PaneControls.svelte';
 import PaneCloseButton from './PaneCloseButton.svelte';
 
@@ -117,6 +117,18 @@ describe('PaneControls header', () => {
     flushSync();
     expect(actions.moveTo).toHaveBeenCalledWith('page', 'd2');
     expect(item('pane-move-to')).toBeNull();
+  });
+
+  it('opening ⋯ puts the focus on the menu\'s first item, so Escape reaches the menu', async () => {
+    render({ processId: 'page' });
+    q('[data-testid="pane-more"]')!.focus();
+    openMenu();
+    await tick();
+    const first = document.querySelector('[data-testid="pane-menu"] [role="menuitem"]') as HTMLElement;
+    expect(document.activeElement).toBe(first);
+    first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(document.querySelector('[data-testid="pane-menu"]')).toBeNull();
   });
 
   it('Escape closes the menu and puts the focus back on ⋯', () => {
