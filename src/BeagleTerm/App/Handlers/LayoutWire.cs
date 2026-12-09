@@ -87,7 +87,15 @@ internal static class LayoutWire
             // The tags the daemon mirrored onto the row. Restore reads `beagle:readonly` from them: a
             // read-only terminal lost to a restart offers no Restart (there is nothing to re-run).
             tags = p.Tags,
+            // Pane or drawer, a pinned size, and the dock column: the daemon's, applied by restore
+            // exactly as desktop.changed rows are. Null = never placed = a pane.
+            placement = p.Placement is { } pl
+                ? new { kind = pl.Kind, size = pl.Size, pinned = pl.Pinned, column = pl.Column }
+                : null,
         }).ToArray(),
+        // The dock's columns in order, [{id, type}]. A process's placement.column names one; none, or
+        // one not listed, is the first. Null from a daemon that predates columns: one preview column.
+        dockColumns = d.DockColumns?.Select(c => new { id = c.Id, type = c.Type }).ToArray(),
         // One array for every attachment kind. It replaced `ptySessions` + `agentSessions`, which
         // were the same rows split by kind here and re-joined by the frontend — a split that cost
         // a parallel type, array, message pair and store call per kind, and would have cost a

@@ -43,7 +43,9 @@ interface Row {
   id: string;
   name: string;
   detachedAt?: string | null;
-  processes?: Array<{ id: string; placement?: { kind?: string } | null }>;
+  processes?: Array<{ id: string; placement?: { kind?: string; column?: string | null } | null }>;
+  /** The desktop's dock columns (dock-columns.ts); absent from a daemon that predates them. */
+  dockColumns?: unknown;
 }
 
 export interface DesktopChanged {
@@ -115,7 +117,9 @@ export interface DesktopSyncDeps {
   activeDesktopId(): string | null;
   windowHasFocus(): boolean;
   remote: typeof desktopStore.remote;
-  applyPlacement(desktopId: string, processId: string, kind: string | null | undefined): void;
+  applyPlacement(desktopId: string, processId: string, kind: string | null | undefined, column?: string | null): void;
+  /** The desktop's dock columns as a row carries them (a row without them changes nothing). */
+  applyDockColumns(desktopId: string, columns: unknown): void;
   light(desktopId: string, reason: string, desktopName: string): void;
   list(host: string | null): Promise<Row[] | null>;
   split(req: SplitRequested): string | undefined;
@@ -135,7 +139,9 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
 
   function applyPlacements(rows: readonly Row[]) {
     for (const row of rows) {
-      for (const p of row.processes ?? []) deps.applyPlacement(row.id, p.id, p.placement?.kind);
+      // Columns first: a placement names one of them.
+      deps.applyDockColumns(row.id, row.dockColumns);
+      for (const p of row.processes ?? []) deps.applyPlacement(row.id, p.id, p.placement?.kind, p.placement?.column ?? null);
     }
   }
 
@@ -330,7 +336,8 @@ export function startDesktopSync(): () => void {
         centerFocus.request(desktopId);
       }
     },
-    applyPlacement: (d, p, k) => dockStore.applyPlacement(d, p, k),
+    applyPlacement: (d, p, k, c) => dockStore.applyPlacement(d, p, k, c),
+    applyDockColumns: (d, c) => dockStore.applyDockColumns(d, c),
     light: (desktopId, reason, desktopName) =>
       attentionStore.request(desktopId, 'desktop-sync', reason, { durable: false, desktopName }),
     list: async (host) => {

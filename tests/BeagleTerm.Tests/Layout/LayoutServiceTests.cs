@@ -359,6 +359,78 @@ public class LayoutServiceTests : IDisposable
     }
 
     [Fact]
+    public void DockColumns_DefaultToOnePreviewColumn_SoAnOlderLayoutsDockedProcessesStayInIt()
+    {
+        var svc = new LayoutService(_store);
+        var d = svc.GetLayout().Desktops[0].Id;
+        svc.AddProcess(d, Proc("p1", d));
+        svc.SetPlacement("p1", ProcessPlacement.Drawer);
+
+        var desktop = svc.GetLayout().Desktops[0];
+        Assert.Equal(DockColumns.Default, desktop.DockColumns);
+        Assert.Null(desktop.Processes[0].Placement?.Column);
+        Assert.Equal(DockColumns.DefaultColumnId, DockColumns.ColumnOf(desktop.DockColumns, desktop.Processes[0].Placement?.Column).Id);
+    }
+
+    [Fact]
+    public void SetDockColumns_And_PlacementColumn_SurviveAReload_AndARemovedColumnsProcessMovesToTheFirst()
+    {
+        var svc = new LayoutService(_store);
+        var d = svc.GetLayout().Desktops[0].Id;
+        svc.AddProcess(d, Proc("p1", d));
+        svc.AddProcess(d, Proc("p2", d));
+        Assert.True(svc.SetDockColumns(d, [new("main", DockColumns.Preview), new("icons", DockColumns.Compact)]));
+        svc.SetPlacement("p1", ProcessPlacement.Drawer, column: "icons");
+        svc.SetPlacement("p2", ProcessPlacement.Drawer);
+
+        var reloaded = new LayoutService(_store).GetLayout().Desktops.Single(x => x.Id == d);
+        Assert.Equal(new[] { "main", "icons" }, reloaded.DockColumns!.Select(c => c.Id));
+        Assert.Equal(DockColumns.Compact, reloaded.DockColumns![1].Type);
+        Assert.Equal("icons", reloaded.Processes.Single(p => p.Id == "p1").Placement?.Column);
+        Assert.Equal(ProcessPlacement.Drawer, reloaded.Processes.Single(p => p.Id == "p1").Placement?.Kind);
+
+        // Undocking keeps the column, so docking it again puts it back where it was.
+        svc.SetPlacement("p1", ProcessPlacement.Pane);
+        Assert.Equal("icons", svc.GetLayout().Desktops[0].Processes.Single(p => p.Id == "p1").Placement?.Column);
+
+        Assert.True(svc.SetDockColumns(d, [new("main", DockColumns.Preview)]));
+        Assert.Null(new LayoutService(_store).GetLayout().Desktops.Single(x => x.Id == d)
+            .Processes.Single(p => p.Id == "p1").Placement?.Column);
+        Assert.False(svc.SetDockColumns("nope", DockColumns.Default));
+    }
+
+    [Fact]
+    public void DockColumns_Find_TakesAnIdAPositionOrAType()
+    {
+        IReadOnlyList<DockColumn> cols = [new("main", DockColumns.Preview), new("c-1", DockColumns.Compact)];
+        Assert.Equal("c-1", DockColumns.Find(cols, "c-1")?.Id);
+        Assert.Equal("c-1", DockColumns.Find(cols, "2")?.Id);
+        Assert.Equal("c-1", DockColumns.Find(cols, "compact")?.Id);
+        Assert.Equal("main", DockColumns.Find(null, "preview")?.Id);
+        Assert.Null(DockColumns.Find(cols, "3"));
+        Assert.Null(DockColumns.Find(cols, "nope"));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(DockColumns.MaxColumns + 1)]
+    public void DockColumns_Validate_RefusesNoColumnsAndTooMany(int count)
+    {
+        var columns = Enumerable.Range(0, count).Select(i => new DockColumn($"c{i}", DockColumns.Preview)).ToList();
+        Assert.NotNull(DockColumns.Validate(columns));
+    }
+
+    [Fact]
+    public void DockColumns_Validate_RefusesBadIdsTypesAndDuplicates()
+    {
+        Assert.Null(DockColumns.Validate([new("a", "preview"), new("b-2_x", "compact")]));
+        Assert.NotNull(DockColumns.Validate([new("a", "preview"), new("a", "compact")]));
+        Assert.NotNull(DockColumns.Validate([new("a", "huge")]));
+        Assert.NotNull(DockColumns.Validate([new("../x", "preview")]));
+        Assert.NotNull(DockColumns.Validate([new(new string('a', DockColumns.MaxIdChars + 1), "preview")]));
+    }
+
+    [Fact]
     public void UpdateProcess_ChangesState()
     {
         var svc = new LayoutService(_store);

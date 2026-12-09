@@ -36,7 +36,7 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
   const calls = {
     open: [] as string[], rename: [] as [string, string][], drop: [] as string[], relocate: [] as [string, string][],
     focus: [] as string[], light: [] as string[], list: 0, placement: [] as [string, string, string | null | undefined][],
-    placed: [] as [string, string][]
+    placed: [] as [string, string][], columns: [] as [string, unknown][], placementColumn: [] as [string, string | null | undefined][]
   };
   const deps: DesktopSyncDeps = {
     desktops: () => tabs,
@@ -53,7 +53,8 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
       },
       focus: (id: string) => { calls.focus.push(id); }
     } as any,
-    applyPlacement: (d, p, k) => { calls.placement.push([d, p, k]); },
+    applyPlacement: (d, p, k, c) => { calls.placement.push([d, p, k]); calls.placementColumn.push([p, c]); },
+    applyDockColumns: (d, c) => { calls.columns.push([d, c]); },
     light: (id) => { calls.light.push(id); },
     list: async () => { calls.list += 1; return opts.listing ?? []; },
     split: () => undefined,
@@ -161,6 +162,17 @@ describe('desktop-sync', () => {
     expect(calls.placement).toEqual([['a', 'p1', 'drawer']]);
   });
 
+  it('applies a row\'s dock columns before the placements that name them (another window, a CLI)', async () => {
+    const { sync, calls } = make([desktop('a', 'a', ['p1'])]);
+    const columns = [{ id: 'main', type: 'preview' }, { id: 'icons', type: 'compact' }];
+    await sync.onChanged(change(1, {
+      op: 'setDockColumns',
+      desktops: [{ id: 'a', name: 'a', dockColumns: columns, processes: [{ id: 'p1', placement: { kind: 'drawer', column: 'icons' } }] }]
+    }));
+    expect(calls.columns).toEqual([['a', columns]]);
+    expect(calls.placementColumn).toEqual([['p1', 'icons']]);
+  });
+
   it('focus switches tab only when the window has focus; otherwise it lights the tab', () => {
     const focused = make([desktop('main'), desktop('fleet', 'Fleet')], { focused: true });
     focused.sync.onFocusRequested({ desktop: 'fleet', desktopId: 'fleet' });
@@ -194,7 +206,7 @@ describe('desktop-sync', () => {
     const tabs = [desktop('a', 'buildhost2')];
     const spied = createDesktopSync({
       desktops: () => tabs, activeDesktopId: () => 'a', windowHasFocus: () => true, remote: {} as any,
-      applyPlacement: () => {}, light: () => {}, list: async () => [], split, place: () => undefined
+      applyPlacement: () => {}, applyDockColumns: () => {}, light: () => {}, list: async () => [], split, place: () => undefined
     });
     spied.onSplitRequested({ process: 'p1', desktop: 'buildhost2', ambiguous: ['desktop'] });
     expect(split).not.toHaveBeenCalled();

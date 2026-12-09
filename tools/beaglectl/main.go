@@ -247,7 +247,7 @@ Usage:
   beaglectl desktop new <name…>            A new desktop on this host; a tab appears in the window
   beaglectl desktop rename <desktop> <name…> | close <desktop> | attach <desktop> | shutdown <desktop>
   beaglectl desktop move <process> <desktop>   Move a terminal to another desktop (any host's, via the window)
-  beaglectl desktop dock|undock <process> [--size N]   Drawer or pane;  desktop pin <process> [--off]
+  beaglectl desktop dock|undock <process> [--size N] [--column C]   Dock (column C: id, position or preview|compact) or pane;  desktop pin <process> [--off]
   beaglectl desktop focus <desktop|process>    Bring it forward (switches tab only if the window has focus)
   beaglectl desktop split <process> [--beside <process>] [--down] [--off]
   (term commands take --host like "op")

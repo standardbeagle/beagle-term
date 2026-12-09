@@ -22,7 +22,8 @@ import (
 //	attach <desktop>                      show a closed desktop as a tab again
 //	shutdown <desktop>                    end a desktop and everything in it (this host's desktops only)
 //	move <process> <desktop>              move a terminal to another desktop
-//	dock <process> [--size N]             put a terminal in the desktop's drawer
+//	dock <process> [--size N] [--column C]   put a terminal in the desktop's dock, in column C (an id,
+//	                                      a 1-based position, or a type: preview|compact)
 //	undock <process>                      put it back as a pane
 //	pin <process> [--off] [--size N]      keep a terminal's size fixed (or stop)
 //	focus <desktop|process>               bring it forward in the window (only switches tab if the window has focus)
@@ -358,10 +359,17 @@ func desktopRun(c *Client, sub string, args []string) (json.RawMessage, error) {
 		if err != nil {
 			return nil, err
 		}
+		column, rest := takeStringFlag(rest, "--column")
+		if column != "" && sub != "dock" {
+			return nil, usagef("--column is for dock")
+		}
 		params := map[string]any{}
 		switch sub {
 		case "dock":
 			params["placement"] = "drawer"
+			if column != "" {
+				params["column"] = column
+			}
 		case "undock":
 			params["placement"] = "pane"
 		case "pin":

@@ -39,7 +39,8 @@ from the BeagleTerm window, which reaches every host.
 ## Arrange terminals
 
     beaglectl desktop move <process> fleet      # move a terminal to another desktop
-    beaglectl desktop dock <process>            # into the desktop's drawer (--size N, 1-100)
+    beaglectl desktop dock <process>            # into the desktop's dock (--size N, 1-100)
+    beaglectl desktop dock <process> --column compact   # into a dock column: id, 1-based position, or type
     beaglectl desktop undock <process>          # back as a pane, last in the desktop's list
     beaglectl desktop pin <process>             # keep its size fixed (--off to stop)
     beaglectl desktop split <process> --beside <other> [--down]   # show it beside another (--off closes)
@@ -47,6 +48,13 @@ from the BeagleTerm window, which reaches every host.
 
 A `<process>` is the `processId` from `beaglectl term list`, the desktop's own process id, a name or
 a prefix. `$BEAGLE_PROCESS_ID` is the terminal you are in.
+
+The dock is one or more columns, each with a type, so the user can sort terminals by how closely
+they watch them: a `preview` column shows each terminal's live screen, a `compact` column a small
+icon with its state ring and badges. `beaglectl desktop list` shows each desktop's `dockColumns` and
+each process's `placement.column`. A desktop starts with one preview column; a terminal docked with
+no `--column` goes to the first column. Put work that needs watching in a preview column and work
+that can wait in a compact one; columns themselves are the user's to add, remove and retype.
 
 In the window, a click on a docked terminal's card undocks it: it comes to the front and drops in at
 the end of the desktop's list. Bringing a docked terminal forward any other way undocks it too.
@@ -63,7 +71,7 @@ keyboard; otherwise the tab is marked for attention, so a script never steals fo
 ## MCP tools
 
 `desktop_list`, `desktop_new`, `desktop_rename`, `desktop_close`, `desktop_attach`,
-`desktop_shutdown`, `desktop_move`, `desktop_dock` (undock=true for a pane), `desktop_pin`,
+`desktop_shutdown`, `desktop_move`, `desktop_dock` (undock=true for a pane, column for a dock column), `desktop_pin`,
 `desktop_focus` and `desktop_split` take the same references and an optional `host`.
 
 Exit status: 0 done, 125 nothing matched, 1 refused (the message says why).

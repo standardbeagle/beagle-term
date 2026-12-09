@@ -83,6 +83,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         Register("desktop.forgetAttachment", RpcWork.Plumbing, Mutate("forgetAttachment", HandleForgetAttachment));
         Register("desktop.moveProcess", RpcWork.Plumbing, Mutate("moveProcess", HandleMoveProcess));
         Register("desktop.setPlacement", RpcWork.Plumbing, Mutate("setPlacement", HandleSetPlacement));
+        Register("desktop.setDockColumns", RpcWork.Plumbing, Mutate("setDockColumns", HandleSetDockColumns));
         // Live updates, window requests and cross-host forwarding (DesktopRpcHandler.Live.cs).
         Register("desktop.subscribe", RpcWork.Plumbing, HandleSubscribe);
         Register("desktop.focus", RpcWork.Plumbing, HandleFocus);
@@ -673,8 +674,11 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// Pane or drawer, and a pinned size. <c>placement</c> is <c>pane</c> | <c>drawer</c> (omitted:
-    /// unchanged); <c>size</c> is a percent, 1-100; <c>pinned</c> a bool. An unknown process is an error.
+    /// Pane or drawer, a pinned size, and the dock column. <c>placement</c> is <c>pane</c> |
+    /// <c>drawer</c> (omitted: unchanged); <c>size</c> is a percent, 1-100; <c>pinned</c> a bool;
+    /// <c>column</c> one of the desktop's dock columns, by id, 1-based position or type
+    /// (<see cref="DockColumns.Find"/>). An unknown process, or a column its desktop does not have,
+    /// is an error.
     /// </summary>
     private Outcome HandleSetPlacement(JsonRpcRequest r)
     {
@@ -696,9 +700,40 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
                 _ => throw new Invalid("Invalid 'pinned'"),
             }
             : null;
-        if (kind is null && size is null && pinned is null) throw new Invalid("Nothing to set");
-        var desktopId = _layout.SetPlacement(processId, kind, size, pinned) ?? throw new Invalid("Unknown process");
+        var column = Text(r, "column", DockColumns.MaxIdChars);
+        if (column is not null)
+        {
+            // An id, a 1-based position or a type (DockColumns.Find): the stored value is always the id.
+            var owner = DesktopOfProcess(processId) ?? throw new Invalid("Unknown process");
+            column = DockColumns.Find(_layout.DockColumnsOf(owner), column)?.Id ?? throw new Invalid("Unknown column");
+        }
+        if (kind is null && size is null && pinned is null && column is null) throw new Invalid("Nothing to set");
+        var desktopId = _layout.SetPlacement(processId, kind, size, pinned, column) ?? throw new Invalid("Unknown process");
         return Done(ForDesktop(desktopId, ProcessField(processId)));
+    }
+
+    /// <summary>
+    /// <c>desktop.setDockColumns {desktopId, columns: [{id, type}]}</c>: the dock's columns, in
+    /// order. Types are <c>preview</c> | <c>compact</c>; 1 to <see cref="DockColumns.MaxColumns"/>
+    /// columns with unique ids. A process in a column that is no longer listed moves to the first.
+    /// </summary>
+    private Outcome HandleSetDockColumns(JsonRpcRequest r)
+    {
+        var desktopId = Id(r, "desktopId");
+        if (r.GetParam("columns") is not { ValueKind: JsonValueKind.Array } arr) throw new Invalid("Invalid 'columns'");
+        if (arr.GetArrayLength() > DockColumns.MaxColumns) throw new Invalid($"A dock holds at most {DockColumns.MaxColumns} columns");
+        var columns = new List<DockColumn>();
+        foreach (var c in arr.EnumerateArray())
+        {
+            if (c.ValueKind != JsonValueKind.Object
+                || !c.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String
+                || !c.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String)
+                throw new Invalid("Invalid 'columns'");
+            columns.Add(new DockColumn(id.GetString()!, type.GetString()!));
+        }
+        if (DockColumns.Validate(columns) is { } why) throw new Invalid(why);
+        if (!_layout.SetDockColumns(desktopId, columns)) throw new Invalid("Unknown desktop");
+        return Done(ForDesktop(desktopId));
     }
 
     private static Dictionary<string, object?> ProcessField(string? processId) => new() { ["processId"] = processId };

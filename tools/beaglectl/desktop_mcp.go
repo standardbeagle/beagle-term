@@ -96,15 +96,24 @@ func desktopMCPTools() []mcpTool {
 		},
 		{
 			Name:        "desktop_dock",
-			Description: "Put a terminal in its desktop's drawer (docked), or back as a pane with undock=true.",
+			Description: "Put a terminal in its desktop's dock (docked), or back as a pane with undock=true. column picks the dock column: preview columns show each terminal's live screen, compact columns a small icon with badges - put what needs watching in a preview column and what can wait in a compact one.",
 			InputSchema: schema(map[string]map[string]any{"process": process, "undock": flag("Put it back as a pane instead."),
-				"size": num("Optional pinned size, 1-100."), "host": host}, "process"),
+				"size":   num("Optional pinned size, 1-100."),
+				"column": str("Optional dock column: its id, its 1-based position, or a type (preview or compact: the first column of that type). desktop_list shows each desktop's dockColumns."),
+				"host":   host}, "process"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				sub := "dock"
 				if boolArg(a, "undock") {
 					sub = "undock"
 				}
-				return run(sub, withSize("process"))(s, a)
+				col := strArg(a, "column")
+				return run(sub, func(a map[string]any) ([]string, error) {
+					out, err := withSize("process")(a)
+					if err == nil && col != "" && sub == "dock" {
+						out = append(out, "--column", col)
+					}
+					return out, err
+				})(s, a)
 			},
 		},
 		{

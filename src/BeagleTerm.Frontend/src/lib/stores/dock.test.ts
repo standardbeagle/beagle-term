@@ -500,3 +500,69 @@ describe('dockStore keyboard entry', () => {
     expect(dockStore.takeReturn()).toBeNull();
   });
 });
+
+describe('dock columns', () => {
+  const sent = (type: string) => mockSend.mock.calls.filter((c) => c[0] === type).map((c) => c[1] as Record<string, unknown>);
+
+  it('a desktop the daemon never described has one preview column, and every docked process is in it', () => {
+    dockStore.dock('d1', 'p1');
+    expect(dockStore.columnsFor('d1')).toEqual([{ id: 'main', type: 'preview' }]);
+    expect(dockStore.columnOf('d1', 'p1')).toBe('main');
+    expect(dockStore.dockedInColumn('d1', 'main')).toEqual(['p1']);
+  });
+
+  it('applies the daemon\'s columns and placement columns, and ignores a row without columns', () => {
+    dockStore.applyDockColumns('d1', [{ id: 'main', type: 'preview' }, { id: 'icons', type: 'compact' }]);
+    dockStore.applyPlacement('d1', 'p1', 'drawer', 'icons');
+    dockStore.applyPlacement('d1', 'p2', 'drawer', null);
+    expect(dockStore.dockedInColumn('d1', 'icons')).toEqual(['p1']);
+    expect(dockStore.dockedInColumn('d1', 'main')).toEqual(['p2']);
+    dockStore.applyDockColumns('d1', undefined);
+    expect(dockStore.columnsFor('d1').map((c) => c.id)).toEqual(['main', 'icons']);
+  });
+
+  it('adding, retyping and removing a column is written to the daemon, and a removed column\'s cards go to the first', () => {
+    const id = dockStore.addColumn('d1', 'compact')!;
+    expect(dockStore.columnsFor('d1')).toEqual([{ id: 'main', type: 'preview' }, { id, type: 'compact' }]);
+    dockStore.dock('d1', 'p1', { column: id });
+    expect(dockStore.columnOf('d1', 'p1')).toBe(id);
+    expect(sent('desktop:setPlacement').at(-1)).toMatchObject({ processId: 'p1', placement: 'drawer', column: id });
+
+    expect(dockStore.setColumnType('d1', id, 'preview')).toBe(true);
+    expect(dockStore.columnsFor('d1')[1].type).toBe('preview');
+
+    expect(dockStore.removeColumn('d1', id)).toBe(true);
+    expect(dockStore.columnOf('d1', 'p1')).toBe('main');
+    expect(dockStore.isDocked('d1', 'p1')).toBe(true);
+    const writes = sent('desktop:setDockColumns');
+    expect(writes).toHaveLength(3);
+    expect(writes.at(-1)).toMatchObject({ desktopId: 'd1', columns: [{ id: 'main', type: 'preview' }] });
+
+    // The last column stays.
+    expect(dockStore.removeColumn('d1', 'main')).toBe(false);
+  });
+
+  it('moving a card to another column sends only its column, and places it before the card it was dropped on', () => {
+    const icons = dockStore.addColumn('d1', 'compact')!;
+    dockStore.dock('d1', 'p1');
+    dockStore.dock('d1', 'p2', { column: icons });
+    mockSend.mockClear();
+    dockStore.moveToColumn('d1', 'p1', icons, 'p2');
+    expect(dockStore.dockedInColumn('d1', icons)).toEqual(['p1', 'p2']);
+    expect(sent('desktop:setPlacement')).toEqual([expect.objectContaining({ processId: 'p1', column: icons })]);
+    expect(sent('desktop:setPlacement')[0].placement).toBeUndefined();
+  });
+
+  it('moving a process that is not docked docks it in that column', () => {
+    const icons = dockStore.addColumn('d1', 'compact')!;
+    dockStore.moveToColumn('d1', 'p9', icons);
+    expect(dockStore.isDocked('d1', 'p9')).toBe(true);
+    expect(dockStore.columnOf('d1', 'p9')).toBe(icons);
+  });
+
+  it('a column the desktop does not have is refused', () => {
+    dockStore.dock('d1', 'p1');
+    dockStore.moveToColumn('d1', 'p1', 'nope');
+    expect(dockStore.columnOf('d1', 'p1')).toBe('main');
+  });
+});
