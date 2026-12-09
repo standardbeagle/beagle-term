@@ -349,4 +349,63 @@ describe('BacklogLens', () => {
     expect(sent('backlog:add')).toHaveLength(0);
     expect(host!.querySelector('[data-testid="backlog-add-form"] [role="alert"]')!.textContent).toContain('Write what the agent should do');
   });
+
+  it('badges an imported item with a link back, and says its lease', async () => {
+    await seed([wire('bl_wt', {
+      state: 'running', activity: 'working', processId: 'p9',
+      source: { kind: 'worktrack', ref: 'T1', url: 'https://track.example/ui/tasks/T1', sourceId: 'src_1' },
+      lease: { state: 'held', expiresAt: '2026-12-09T15:00:00Z', note: null }
+    })]);
+    await render();
+
+    const badge = row('bl_wt').querySelector<HTMLAnchorElement>('[data-testid="backlog-source-badge"]')!;
+    expect(badge.textContent).toBe('worktrack T1');
+    expect(badge.getAttribute('href')).toBe('https://track.example/ui/tasks/T1');
+    expect(badge.getAttribute('target')).toBe('_blank');
+    expect(badge.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(row('bl_wt').textContent).toContain('lease held');
+  });
+
+  it('lists a host\'s sources and adds and removes one through the daemon', async () => {
+    await seed([]);
+    await answer('backlog:listSources', {
+      sources: [{
+        id: 'src_1', kind: 'worktrack', project: APP, projectName: 'app', settings: { workspace: 'alpha' }, agent: 'claude',
+        status: { lastPullAt: '2026-12-09T09:00:00Z', ready: 3, queued: 1 }
+      }],
+      kinds: [{ kind: 'worktrack', settings: [{ name: 'workspace', required: true, help: 'its workspace' }, { name: 'tag', required: false, help: 'tags' }] }]
+    });
+    await render();
+
+    click(host!.querySelector('[data-testid="backlog-sources-toggle"]'));
+    await settle();
+    const src = host!.querySelector<HTMLElement>('[data-testid="backlog-source"]')!;
+    expect(src.textContent).toContain('worktrack alpha');
+    expect(src.querySelector('[data-testid="backlog-source-status"]')!.textContent).toContain('3 ready · 1 queued');
+
+    click(host!.querySelector('[data-testid="backlog-source-add"]'));
+    await settle();
+    click(host!.querySelector('[data-testid="backlog-source-submit"]'));
+    await settle();
+    expect(host!.querySelector('[data-testid="backlog-source-form"] .error')!.textContent).toBe('Fill in workspace.');
+    expect(sent('backlog:addSource')).toHaveLength(0);
+
+    const ws = host!.querySelector<HTMLInputElement>('[data-testid="backlog-source-setting-workspace"]')!;
+    ws.value = ' beta ';
+    ws.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    click(host!.querySelector('[data-testid="backlog-source-submit"]'));
+    await settle();
+    expect(sent('backlog:addSource').at(-1)).toMatchObject({ sessionManagerId: 'sm1', project: APP, kind: 'worktrack', settings: { workspace: 'beta' }, agent: 'claude' });
+    await answer('backlog:addSource', { source: { id: 'src_2', kind: 'worktrack', project: APP, projectName: 'app', settings: { workspace: 'beta' } } });
+    expect(host!.querySelector('[data-testid="backlog-source-form"]')).toBeNull();
+    expect(host!.querySelectorAll('[data-testid="backlog-source"]')).toHaveLength(2);
+
+    click(host!.querySelector('[data-testid="backlog-source"][data-id="src_1"] [data-testid="backlog-source-remove"]'));
+    await settle();
+    expect(confirmStub).toHaveBeenCalled();
+    expect(sent('backlog:removeSource').at(-1)).toMatchObject({ sessionManagerId: 'sm1', id: 'src_1' });
+    await answer('backlog:removeSource', { id: 'src_1', removed: true });
+    expect([...host!.querySelectorAll('[data-testid="backlog-source"]')].map((e) => e.getAttribute('data-id'))).toEqual(['src_2']);
+  });
 });

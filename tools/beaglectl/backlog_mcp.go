@@ -151,6 +151,63 @@ func backlogMCPTools() []mcpTool {
 			Annotations: destructive,
 			handler:     backlogByProject("backlog.clear"),
 		},
+		{
+			Name: "backlog_source_list",
+			Description: "List the backlog's sources: other trackers (worktrack, …) whose ready tasks are imported into a project's " +
+				"queue, each with what its last pull found; and the kinds this host has with the settings each takes.",
+			InputSchema: schema(map[string]map[string]any{}),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return backlogCall(s, a, "backlog.sources", map[string]any{})
+			},
+		},
+		{
+			Name: "backlog_source_add",
+			Description: "Import a tracker's ready tasks into a project's backlog, e.g. kind worktrack with settings {workspace, tag}. " +
+				"Each imported item claims its task's lease just before it starts, renews it while the agent runs, and " +
+				"completes or gives the task back when it ends. Returns {source}.",
+			InputSchema: schema(map[string]map[string]any{
+				"kind":     str("The adapter (backlog_source_list names them), e.g. worktrack."),
+				"project":  project,
+				"settings": map[string]any{"type": "object", "description": "The adapter's settings as strings, e.g. {\"workspace\": \"alpha\", \"tag\": \"agent\"}."},
+				"agent":    {"type": "string", "enum": backlogAgents, "description": "Which agent its items start: claude (default) | agy."},
+			}, "kind"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				kind, err := requireStr(a, "kind")
+				if err != nil {
+					return "", err
+				}
+				settings := map[string]string{}
+				if raw, ok, err := objArg(a, "settings"); err != nil {
+					return "", err
+				} else if ok {
+					m, _ := raw.(map[string]any)
+					for k, v := range m {
+						sv, isStr := v.(string)
+						if !isStr {
+							return "", fmt.Errorf("setting %s must be a string", k)
+						}
+						settings[k] = sv
+					}
+				}
+				project := strArg(a, "project")
+				if project == "" {
+					project, _ = os.Getwd()
+				}
+				params := map[string]any{"kind": kind, "project": project, "settings": settings}
+				if ag := strArg(a, "agent"); ag != "" {
+					params["agent"] = ag
+				}
+				return backlogCall(s, a, "backlog.addSource", params)
+			},
+		},
+		{
+			Name:        "backlog_source_remove",
+			Description: "Stop importing from a source. Its queued items leave the backlog (the tasks stay in their tracker); refused while one of its items runs.",
+			InputSchema: schema(map[string]map[string]any{"id": str("The source id (src_…) backlog_source_list returned.")}, "id"),
+			Annotations: destructive,
+			handler:     backlogByID("backlog.removeSource"),
+		},
 	}
 }
 

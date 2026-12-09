@@ -1,6 +1,6 @@
 ---
 name: beagleterm-backlog
-description: Queue new agent sessions (claude or agy) for a project in BeagleTerm's backlog instead of starting them now - the session server starts each in its own terminal when there is room, in priority order, and the user can pause it - with beaglectl backlog add|list|remove|move|pause|resume|retry|clear or the backlog_add, backlog_list, backlog_remove, backlog_reorder, backlog_pause, backlog_resume, backlog_retry and backlog_clear MCP tools. Use when you find follow-up work that deserves its own agent, want to hand off a task without starting it yourself, are asked to queue work for later, or need to see what is waiting or why something has not started.
+description: Queue new agent sessions (claude or agy) for a project in BeagleTerm's backlog instead of starting them now - the session server starts each in its own terminal when there is room, in priority order, and the user can pause it - with beaglectl backlog add|list|remove|move|pause|resume|retry|clear or the backlog_add, backlog_list, backlog_remove, backlog_reorder, backlog_pause, backlog_resume, backlog_retry and backlog_clear MCP tools; and import another tracker's ready tasks (worktrack) into a project's queue with beaglectl backlog source add|list|remove or backlog_source_add, backlog_source_list and backlog_source_remove. Use when you find follow-up work that deserves its own agent, want to hand off a task without starting it yourself, are asked to queue work for later, or need to see what is waiting or why something has not started, or want a tracker's tasks worked by agents as room frees.
 ---
 
 # Backlog
@@ -80,6 +80,31 @@ MCP: `backlog_list`, `backlog_reorder` (`before_id` or `position`), `backlog_rem
 Pausing only stops new starts: agents already running carry on and finish. MCP: `backlog_pause`,
 `backlog_resume`. Pause when the user wants the machine left alone; do not pause or resume on your
 own judgment.
+
+## Import work from a tracker
+
+A source imports another tracker's ready tasks into one project's queue. Today the kind is
+`worktrack`; its settings are `workspace` (required), `tag` (comma list: only tasks with every tag)
+and `web` (the web UI base, for the link back).
+
+    beaglectl backlog source add worktrack --project web workspace=alpha tag=agent
+    beaglectl backlog source list                    # what each last pull found, and each kind's settings
+    beaglectl backlog source remove src_4c1d2e3f4a   # its queued items leave the backlog
+
+    backlog_source_add {kind: "worktrack", project: "web", settings: {workspace: "alpha"}}
+
+The server pulls each source about once a minute and queues every claimable task as an item with
+the source's agent (`--agent`, default claude); in the list it carries `source` (kind, ref, url)
+and, once it starts, `lease`. Pause, priority and removal work on imported items as on any other.
+Removing a queued import keeps it from coming back; a task closed or taken in the tracker leaves
+the queue at the next pull.
+
+The task's lease is taken just before the item starts, never earlier, so queued work stays free
+for others. If someone else took it meanwhile the item is skipped without a word (the source's
+counters say so). While the agent runs the server renews the lease; when it exits 0 the task is
+closed (or moved to review when the tracker will not close it yet), and when it fails or is removed
+the task goes back to todo with a comment saying why. The started agent's first prompt names its
+task and lease holder, so it can comment on the task or set its status itself.
 
 ## After it starts
 

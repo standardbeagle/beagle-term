@@ -21,6 +21,10 @@ import {
   isEnded,
   parseBacklogHostState,
   parseBacklogItem,
+  parseBacklogSource,
+  parseBacklogSourceKinds,
+  type BacklogSourceInfo,
+  type BacklogSourceKind,
   type BacklogAgent,
   type BacklogHostState,
   type BacklogItem,
@@ -34,6 +38,17 @@ export interface BacklogHost extends BacklogHostState {
   items: Record<string, BacklogItem>;
   daemonInstanceId: string | null;
   persistent: boolean;
+  /** Its configured sources (DESIGN.md §8), and the adapters its daemon has; empty on a daemon without them. */
+  sources: BacklogSourceInfo[];
+  sourceKinds: BacklogSourceKind[];
+}
+
+export interface BacklogAddSourceRequest {
+  hostKey: string;
+  project: string;
+  kind: string;
+  settings: Record<string, string>;
+  agent?: BacklogAgent;
 }
 
 export interface BacklogAddRequest {
@@ -151,13 +166,38 @@ function createBacklogStore() {
           items,
           ...parseBacklogHostState(v),
           daemonInstanceId: typeof v.daemonInstanceId === 'string' ? v.daemonInstanceId : null,
-          persistent: v.persistent !== false
+          persistent: v.persistent !== false,
+          sources: byHost[host]?.sources ?? [],
+          sourceKinds: byHost[host]?.sourceKinds ?? []
         }
       };
       flushSync();
     } finally {
       listing.delete(host);
     }
+    // Its sources come after its items, and never hold the list up.
+    if (host in byHost) void listSources(host, sessionManagerId);
+  }
+
+  function parseSources(raw: unknown): BacklogSourceInfo[] {
+    return (Array.isArray(raw) ? raw : []).map(parseBacklogSource).filter((x): x is BacklogSourceInfo => x !== null).slice(0, 100);
+  }
+
+  /** The host's sources and adapters; a daemon that predates them answers nothing, and keeps none. */
+  async function listSources(host: string, sessionManagerId: string): Promise<void> {
+    const outcome = await tryRequest<Record<string, unknown>>('backlog:listSources', { sessionManagerId }, { timeoutMs: LIST_TIMEOUT_MS });
+    const h = byHost[host];
+    if (!outcome.ok || !h) return;
+    byHost = { ...byHost, [host]: { ...h, sources: parseSources(outcome.value.sources), sourceKinds: parseBacklogSourceKinds(outcome.value.kinds) } };
+    flushSync();
+  }
+
+  function sourcesChanged(p: Stamped & { sources?: unknown }) {
+    const host = hostOfStamp(p);
+    const h = host ? byHost[host] : undefined;
+    if (!host || !h) return;
+    byHost = { ...byHost, [host]: { ...h, sources: parseSources(p.sources) } };
+    flushSync();
   }
 
   /** `sm:connected`: list a host this window is not already listing through a live manager. */
@@ -281,8 +321,35 @@ function createBacklogStore() {
     resume(hostKey: string, project?: string): Promise<string | null> {
       return pauseAct(hostOf(hostKey), 'backlog:resume', project);
     },
+    /** Adds a source on a host: the daemon resolves the project and judges the settings. */
+    async addSource(req: BacklogAddSourceRequest): Promise<string | null> {
+      const host = hostOf(req.hostKey);
+      const params: Record<string, unknown> = { project: req.project, kind: req.kind, settings: req.settings };
+      if (req.agent) params.agent = req.agent;
+      const r = await act<{ source?: unknown }>(host, 'backlog:addSource', params);
+      if ('refused' in r) return r.refused;
+      const added = parseBacklogSource(r.value.source);
+      const h = byHost[host];
+      if (added && h && !h.sources.some((x) => x.id === added.id)) {
+        byHost = { ...byHost, [host]: { ...h, sources: [...h.sources, added] } };
+        flushSync();
+      }
+      return null;
+    },
+    async removeSource(hostKey: string, id: string): Promise<string | null> {
+      const host = hostOf(hostKey);
+      const r = await act(host, 'backlog:removeSource', { id });
+      if ('refused' in r) return r.refused;
+      const h = byHost[host];
+      if (h) {
+        byHost = { ...byHost, [host]: { ...h, sources: h.sources.filter((x) => x.id !== id) } };
+        flushSync();
+      }
+      return null;
+    },
     refresh,
     changed,
+    sourcesChanged,
     removed,
     stateChanged,
     start() {
@@ -291,6 +358,7 @@ function createBacklogStore() {
         on<Stamped & { item?: unknown }>('backlog:changed', changed),
         on<Stamped & { id?: unknown }>('backlog:removed', removed),
         on<Stamped & Record<string, unknown>>('backlog:state', stateChanged),
+        on<Stamped & { sources?: unknown }>('backlog:sources', sourcesChanged),
         on<{ sessionManagerId?: string; connectionKey?: string | null }>('sm:connected', connected),
         on<{ connectionKey?: string; state?: string }>('connection:stateChanged', connectionState),
         onSessionManagerGone(managerGone)

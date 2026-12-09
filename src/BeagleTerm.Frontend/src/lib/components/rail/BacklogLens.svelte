@@ -36,6 +36,10 @@
     moveTarget,
     worktreeText,
     runningText,
+    leaseText,
+    sourceBadge,
+    sourceStatusText,
+    type BacklogSourceInfo,
     type BacklogAgent,
     type BacklogItem,
     type BacklogPriority,
@@ -195,6 +199,77 @@
     onFocusWork?.();
   }
 
+  // --- Sources (DESIGN.md §8): another tracker's ready work, imported into a project's queue ----------
+
+  interface SourceForm {
+    hostKey: string;
+    project: string;
+    kind: string;
+    settings: Record<string, string>;
+    agent: BacklogAgent;
+    busy: boolean;
+    error: string | null;
+  }
+
+  let sourceForm = $state<SourceForm | null>(null);
+  /** Hosts whose Sources list is open. */
+  let sourcesOpen = $state<Record<string, boolean>>({});
+
+  function openSourceForm(h: BacklogHost) {
+    sourceForm = {
+      hostKey: h.hostKey,
+      project: projectsOn(h.hostKey)[0]?.daemonKey ?? '',
+      kind: h.sourceKinds[0]?.kind ?? '',
+      settings: {},
+      agent: 'claude',
+      busy: false,
+      error: null
+    };
+    sourcesOpen = { ...sourcesOpen, [h.hostKey]: true };
+  }
+
+  function kindOf(h: BacklogHost, kind: string) {
+    return h.sourceKinds.find((k) => k.kind === kind);
+  }
+
+  async function submitSource(e: SubmitEvent, h: BacklogHost) {
+    e.preventDefault();
+    const f = sourceForm;
+    if (!f || f.busy) return;
+    if (!f.project) {
+      f.error = 'Choose a project.';
+      return;
+    }
+    const missing = kindOf(h, f.kind)?.settings.find((x) => x.required && !f.settings[x.name]?.trim());
+    if (missing) {
+      f.error = `Fill in ${missing.name}.`;
+      return;
+    }
+    f.busy = true;
+    f.error = null;
+    const settings = Object.fromEntries(Object.entries(f.settings).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v !== ''));
+    const refused = await backlogStore.addSource({ hostKey: f.hostKey, project: f.project, kind: f.kind, settings, agent: f.agent });
+    if (sourceForm !== f) return;
+    if (refused) {
+      f.busy = false;
+      f.error = refused;
+      return;
+    }
+    sourceForm = null;
+  }
+
+  async function removeSource(h: BacklogHost, src: BacklogSourceInfo) {
+    if (!confirm(`Stop importing from ${src.kind} into ${src.projectName}? Its queued items leave the backlog; the tasks stay in ${src.kind}.`)) return;
+    error = null;
+    const refused = await backlogStore.removeSource(h.hostKey, src.id);
+    if (refused) error = `Couldn't remove the ${src.kind} source on ${hostLabelOf(h.hostKey)}: ${refused}.`;
+  }
+
+  function sourceName(src: BacklogSourceInfo): string {
+    const where = Object.entries(src.settings).filter(([k]) => k !== 'web').map(([, v]) => v).join(' · ');
+    return where ? `${src.kind} ${where}` : src.kind;
+  }
+
   export function focusFirst(): boolean {
     const first = rootEl?.querySelector<HTMLElement>('button, select, textarea, input');
     first?.focus();
@@ -210,6 +285,10 @@
     e.preventDefault();
     if (form) {
       form = null;
+      return;
+    }
+    if (sourceForm) {
+      sourceForm = null;
       return;
     }
     onLeave?.();
@@ -274,6 +353,47 @@
           {[h.paused.global ? 'paused: nothing new starts' : null, h.capacity?.text].filter(Boolean).join(' · ')}
         </p>
       {/if}
+      {#if h.sourceKinds.length > 0}
+        <div class="sources" data-testid="backlog-sources">
+          <div class="srchead">
+            <button
+              type="button"
+              class="toggle"
+              aria-expanded={!!sourcesOpen[h.hostKey]}
+              data-testid="backlog-sources-toggle"
+              onclick={() => (sourcesOpen = { ...sourcesOpen, [h.hostKey]: !sourcesOpen[h.hostKey] })}
+            ><span class="chev" class:open={sourcesOpen[h.hostKey]}><RailIcon name="chev" /></span> Sources ({h.sources.length})</button>
+            <button
+              type="button"
+              class="icon"
+              aria-label="Add a source"
+              title="Import ready work from another tracker into a project"
+              data-testid="backlog-source-add"
+              onclick={() => openSourceForm(h)}
+            ><RailIcon name="plus" /></button>
+          </div>
+          {#if sourcesOpen[h.hostKey]}
+            {#if sourceForm?.hostKey === h.hostKey}
+              {@render addSourceForm(h)}
+            {/if}
+            {#if h.sources.length === 0 && sourceForm?.hostKey !== h.hostKey}
+              <p class="host-line indent">No sources. Add one to import ready tasks from {h.sourceKinds.map((k) => k.kind).join(', ')}.</p>
+            {/if}
+            <ul>
+              {#each h.sources as src (src.id)}
+                <li class="row srcrow" data-testid="backlog-source" data-id={src.id} data-kind={src.kind}>
+                  <span class="tx">
+                    <span class="l1"><span class="t">{sourceName(src)}</span><span class="badge">→ {src.projectName}</span></span>
+                    <span class="m" class:err={!!src.status.lastError} data-testid="backlog-source-status">{sourceStatusText(src)} · {src.agent}</span>
+                  </span>
+                  <button type="button" class="icon" aria-label={`Remove the ${src.kind} source of ${src.projectName}`} title="Stop importing"
+                    data-testid="backlog-source-remove" onclick={() => void removeSource(h, src)}><RailIcon name="x" /></button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      {/if}
       {#if sections.length === 0}
         <p class="host-line">Nothing queued.</p>
       {/if}
@@ -313,6 +433,7 @@
               {@const orb = backlogOrb(item)}
               {@const detail = backlogDetail(item)}
               {@const tries = attemptsText(item.attempts)}
+              {@const badge = sourceBadge(item)}
               {@const editable = item.state === 'queued' || item.state === 'failed'}
               {@const up = item.state === 'queued' ? moveTarget(s.items, item.id, 'up') : null}
               {@const down = item.state === 'queued' ? moveTarget(s.items, item.id, 'down') : null}
@@ -334,6 +455,14 @@
                 <span class="tx">
                   <span class="l1">
                     <span class="t" title={item.prompt}>{item.title}</span>
+                    {#if badge}
+                      {#if badge.url}
+                        <a class="badge" href={badge.url} target="_blank" rel="noopener noreferrer" data-testid="backlog-source-badge"
+                          title={`Open it in ${badge.kind}`}>{badge.text}</a>
+                      {:else}
+                        <span class="badge" data-testid="backlog-source-badge">{badge.text}</span>
+                      {/if}
+                    {/if}
                     {#if editable}
                       <select
                         class="prio"
@@ -351,7 +480,7 @@
                     {/if}
                   </span>
                   <span class="m" class:err={item.state === 'failed'}>
-                    {[item.agent, backlogStateWord(item), detail, worktreeText(item), tries].filter(Boolean).join(' · ')}
+                    {[item.agent, backlogStateWord(item), detail, worktreeText(item), tries, leaseText(item)].filter(Boolean).join(' · ')}
                   </span>
                   <span class="acts">
                     {#if item.state === 'queued'}
@@ -380,6 +509,52 @@
     </section>
   {/each}
 </div>
+
+{#snippet addSourceForm(h: BacklogHost)}
+  {#if sourceForm}
+    <form class="add" data-testid="backlog-source-form" onsubmit={(e) => void submitSource(e, h)}>
+      <label>
+        <span>Project</span>
+        <select data-testid="backlog-source-project" value={sourceForm.project}
+          onchange={(e) => { if (sourceForm) sourceForm.project = (e.currentTarget as HTMLSelectElement).value; }}>
+          {#each projectsOn(h.hostKey) as p (p.daemonKey)}<option value={p.daemonKey}>{p.name}</option>{/each}
+        </select>
+      </label>
+      {#if projectsOn(h.hostKey).length === 0}
+        <p class="host-line">This host has seen no projects yet. Open a terminal in one first.</p>
+      {/if}
+      <div class="pair">
+        <label>
+          <span>From</span>
+          <select data-testid="backlog-source-kind" value={sourceForm.kind}
+            onchange={(e) => { if (sourceForm) { sourceForm.kind = (e.currentTarget as HTMLSelectElement).value; sourceForm.settings = {}; } }}>
+            {#each h.sourceKinds as k (k.kind)}<option value={k.kind}>{k.kind}</option>{/each}
+          </select>
+        </label>
+        <label>
+          <span>Agent</span>
+          <select data-testid="backlog-source-agent" value={sourceForm.agent}
+            onchange={(e) => { const v = (e.currentTarget as HTMLSelectElement).value; if (sourceForm && (BACKLOG_AGENTS as readonly string[]).includes(v)) sourceForm.agent = v as BacklogAgent; }}>
+            {#each BACKLOG_AGENTS as a (a)}<option value={a}>{a}</option>{/each}
+          </select>
+        </label>
+      </div>
+      {#each kindOf(h, sourceForm.kind)?.settings ?? [] as setting (setting.name)}
+        <label>
+          <span>{setting.name}{setting.required ? '' : ' (optional)'}</span>
+          <input type="text" maxlength="512" data-testid={`backlog-source-setting-${setting.name}`} placeholder={setting.help}
+            value={sourceForm.settings[setting.name] ?? ''}
+            oninput={(e) => { if (sourceForm) sourceForm.settings = { ...sourceForm.settings, [setting.name]: (e.currentTarget as HTMLInputElement).value }; }} />
+        </label>
+      {/each}
+      {#if sourceForm.error}<p class="error" role="alert">{sourceForm.error}</p>{/if}
+      <div class="buttons">
+        <button type="button" class="act" onclick={() => (sourceForm = null)}>Cancel</button>
+        <button type="submit" class="act primary" data-testid="backlog-source-submit" disabled={sourceForm.busy}>{sourceForm.busy ? 'Adding…' : 'Add source'}</button>
+      </div>
+    </form>
+  {/if}
+{/snippet}
 
 {#snippet addForm(choosePlace: boolean)}
   {#if form}
@@ -477,6 +652,44 @@
 
   .host-line.indent {
     padding-left: 30px;
+  }
+
+  .srchead {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 6px 2px 10px;
+  }
+
+  .srchead .toggle {
+    margin-right: auto;
+  }
+
+  .chev {
+    display: inline-grid;
+    transition: transform 0.1s;
+  }
+
+  .chev.open {
+    transform: rotate(90deg);
+  }
+
+  .badge {
+    flex: none;
+    padding: 0 5px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text-muted);
+    font-size: 10px;
+    line-height: 14px;
+    white-space: nowrap;
+    text-decoration: none;
+  }
+
+  a.badge:hover,
+  a.badge:focus-visible {
+    color: var(--text-primary);
+    border-color: var(--accent, var(--text-muted));
   }
 
   .project {

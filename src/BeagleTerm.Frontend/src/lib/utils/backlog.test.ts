@@ -18,6 +18,12 @@ import {
   parseBacklogHostState,
   parseBacklogItem,
   runningText,
+  leaseText,
+  parseBacklogSource,
+  parseBacklogSourceKinds,
+  safeLink,
+  sourceBadge,
+  sourceStatusText,
   type BacklogItem
 } from './backlog';
 
@@ -207,5 +213,53 @@ describe('labels', () => {
     expect(hasTerminal({ state: 'finished', processId: 'p' })).toBe(true);
     expect(hasTerminal({ state: 'running', processId: null })).toBe(false);
     expect(hasTerminal({ state: 'failed', processId: 'p' })).toBe(false);
+  });
+});
+
+describe('sources', () => {
+  const item = (over: Record<string, unknown>) => parseBacklogItem({ id: 'bl_1', project: 'p', ...over })!;
+
+  it('reads an imported item\'s source and lease, and links only http(s)', () => {
+    const i = item({
+      source: { kind: 'worktrack', ref: '019b2c3d4e5f6a', url: 'https://track.example/ui/tasks/019b2c3d4e5f6a', sourceId: 'src_1' },
+      lease: { state: 'held', expiresAt: '2026-12-09T15:00:00Z', note: null, holder: 'beagleterm@h/bl_1' }
+    });
+    expect(i.source).toEqual({ kind: 'worktrack', ref: '019b2c3d4e5f6a', url: 'https://track.example/ui/tasks/019b2c3d4e5f6a', sourceId: 'src_1' });
+    expect(i.lease).toEqual({ state: 'held', expiresAt: '2026-12-09T15:00:00Z', note: null });
+    expect(sourceBadge(i)).toEqual({ kind: 'worktrack', text: 'worktrack 019b2c3d…', url: 'https://track.example/ui/tasks/019b2c3d4e5f6a' });
+
+    expect(item({ source: { kind: 'worktrack', ref: 'T1', url: 'javascript:alert(1)' } }).source!.url).toBeNull();
+    expect(safeLink('file:///etc/passwd')).toBeNull();
+    expect(safeLink('not a url')).toBeNull();
+    expect(item({ lease: { state: 'stolen' } }).lease).toBeNull();
+  });
+
+  it('badges only work imported from elsewhere', () => {
+    expect(sourceBadge(item({ source: { kind: 'window' } }))).toBeNull();
+    expect(sourceBadge(item({ source: { kind: 'beaglectl' } }))).toBeNull();
+    expect(sourceBadge(item({}))).toBeNull();
+    expect(sourceBadge(item({ source: { kind: 'github', ref: 'o/r#1' } }))).toEqual({ kind: 'github', text: 'github o/r#1', url: null });
+  });
+
+  it('says what became of the lease', () => {
+    expect(leaseText(item({}))).toBeNull();
+    expect(leaseText(item({ lease: { state: 'held' } }))).toBe('lease held');
+    expect(leaseText(item({ lease: { state: 'lost', note: 'someone else holds it' } }))).toBe('lease lost: someone else holds it');
+    expect(leaseText(item({ lease: { state: 'completed', note: 'done' } }))).toBe('completed: done');
+    expect(leaseText(item({ lease: { state: 'released', note: 'released, back to todo' } }))).toBe('released: released, back to todo');
+  });
+
+  it('reads a configured source and its status line', () => {
+    expect(parseBacklogSource({ id: 'x' })).toBeNull();
+    const s = parseBacklogSource({
+      id: 'src_1', kind: 'worktrack', project: 'p', settings: { workspace: 'alpha', n: 3 }, status: { lastPullAt: 't', ready: 3, queued: 1, running: 1 }
+    })!;
+    expect(s.settings).toEqual({ workspace: 'alpha' });
+    expect(s.agent).toBe('claude');
+    expect(sourceStatusText(s)).toBe('3 ready · 1 queued · 1 running');
+    expect(sourceStatusText({ ...s, status: { ...s.status, lastError: 'worktrack could not be started' } })).toBe('worktrack could not be started');
+    expect(sourceStatusText({ ...s, status: { ...s.status, lastPullAt: null } })).toBe('not pulled yet');
+    expect(parseBacklogSourceKinds([{ kind: 'worktrack', settings: [{ name: 'workspace', required: true }, { bad: 1 }] }, 'x']))
+      .toEqual([{ kind: 'worktrack', settings: [{ name: 'workspace', required: true, help: '' }] }]);
   });
 });

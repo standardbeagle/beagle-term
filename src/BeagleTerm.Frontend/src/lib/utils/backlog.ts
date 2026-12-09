@@ -50,6 +50,59 @@ export interface BacklogItem {
   ranIn: string | null;
   /** The worktree it got because another item of the project held the checkout (DESIGN.md §5.1). */
   worktree: BacklogWorktree | null;
+  /** Where it came from: a window, a client, or an external tracker it was imported from (DESIGN.md §8). */
+  source: BacklogItemSource | null;
+  /** Its lease in that tracker, once claimed. */
+  lease: BacklogLease | null;
+}
+
+export interface BacklogItemSource {
+  /** `window`, `client`, `beaglectl`, or an adapter's kind (`worktrack`). */
+  kind: string;
+  /** The tracker's id for it. */
+  ref: string | null;
+  /** A link back to it (http(s) only). */
+  url: string | null;
+  /** The configured source that imported it. */
+  sourceId: string | null;
+}
+
+export type BacklogLeaseState = 'held' | 'lost' | 'completed' | 'released';
+
+export interface BacklogLease {
+  state: BacklogLeaseState;
+  expiresAt: string | null;
+  note: string | null;
+}
+
+/** A configured source on a host: an adapter kind bound to a project, and what its last pull found. */
+export interface BacklogSourceInfo {
+  id: string;
+  kind: string;
+  project: string;
+  projectName: string;
+  settings: Record<string, string>;
+  agent: string;
+  createdAt: string;
+  dismissed: number;
+  status: BacklogSourceStatus;
+}
+
+export interface BacklogSourceStatus {
+  lastPullAt: string | null;
+  lastError: string | null;
+  ready: number;
+  imported: number;
+  skipped: number;
+  lastSkip: string | null;
+  queued: number;
+  running: number;
+}
+
+/** An adapter the host's daemon has, and the settings it asks for. */
+export interface BacklogSourceKind {
+  kind: string;
+  settings: Array<{ name: string; required: boolean; help: string }>;
 }
 
 export interface BacklogWorktree {
@@ -117,8 +170,118 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     exitCode: typeof r.exitCode === 'number' ? r.exitCode : null,
     host: str(r.host),
     ranIn: str(r.ranIn),
-    worktree: parseWorktree(r.worktree)
+    worktree: parseWorktree(r.worktree),
+    source: parseItemSource(r.source),
+    lease: parseLease(r.lease)
   };
+}
+
+/** Only an http(s) link is ever made clickable. */
+export function safeLink(v: unknown): string | null {
+  const s = str(v);
+  if (!s) return null;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseItemSource(raw: unknown): BacklogItemSource | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const kind = str(r.kind);
+  return kind ? { kind, ref: str(r.ref), url: safeLink(r.url), sourceId: str(r.sourceId) } : null;
+}
+
+const LEASE_STATES: readonly BacklogLeaseState[] = ['held', 'lost', 'completed', 'released'];
+
+function parseLease(raw: unknown): BacklogLease | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (!LEASE_STATES.includes(r.state as BacklogLeaseState)) return null;
+  return { state: r.state as BacklogLeaseState, expiresAt: str(r.expiresAt), note: str(r.note) };
+}
+
+/** Kinds a person or a tool typed in, as opposed to a tracker the item was imported from. */
+const LOCAL_SOURCE_KINDS = new Set(['window', 'client', 'beaglectl', 'mcp']);
+
+/** The imported-from badge ("worktrack 019b2…"), or null for an item added here. */
+export function sourceBadge(item: Pick<BacklogItem, 'source'>): { kind: string; text: string; url: string | null } | null {
+  const s = item.source;
+  if (!s || LOCAL_SOURCE_KINDS.has(s.kind)) return null;
+  const ref = s.ref ? (s.ref.length > 10 ? `${s.ref.slice(0, 8)}…` : s.ref) : null;
+  return { kind: s.kind, text: ref ? `${s.kind} ${ref}` : s.kind, url: s.url };
+}
+
+/** What the lease line says: "lease held", "lease lost: …", "completed: done", "released: back to todo". */
+export function leaseText(item: Pick<BacklogItem, 'lease'>): string | null {
+  const l = item.lease;
+  if (!l) return null;
+  const head = l.state === 'held' ? 'lease held' : l.state === 'lost' ? 'lease lost' : l.state;
+  return l.note ? `${head}: ${l.note}` : head;
+}
+
+/** A `backlog.sources` entry made safe to hold, or null. */
+export function parseBacklogSource(raw: unknown): BacklogSourceInfo | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const id = str(r.id);
+  const kind = str(r.kind);
+  const project = str(r.project);
+  if (!id || !kind || !project) return null;
+  const settings: Record<string, string> = {};
+  if (r.settings && typeof r.settings === 'object')
+    for (const [k, v] of Object.entries(r.settings as Record<string, unknown>)) if (typeof v === 'string') settings[k] = v;
+  const st = (r.status && typeof r.status === 'object' ? r.status : {}) as Record<string, unknown>;
+  return {
+    id,
+    kind,
+    project,
+    projectName: str(r.projectName) ?? project,
+    settings,
+    agent: str(r.agent) ?? 'claude',
+    createdAt: str(r.createdAt) ?? '',
+    dismissed: Math.max(0, Math.trunc(num(r.dismissed, 0))),
+    status: {
+      lastPullAt: str(st.lastPullAt),
+      lastError: str(st.lastError),
+      ready: num(st.ready, 0),
+      imported: num(st.imported, 0),
+      skipped: num(st.skipped, 0),
+      lastSkip: str(st.lastSkip),
+      queued: num(st.queued, 0),
+      running: num(st.running, 0)
+    }
+  };
+}
+
+export function parseBacklogSourceKinds(raw: unknown): BacklogSourceKind[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((k) => {
+    if (!k || typeof k !== 'object') return [];
+    const r = k as Record<string, unknown>;
+    const kind = str(r.kind);
+    if (!kind) return [];
+    const settings = (Array.isArray(r.settings) ? r.settings : []).flatMap((s) => {
+      const x = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
+      const name = str(x.name);
+      return name ? [{ name, required: x.required === true, help: str(x.help) ?? '' }] : [];
+    });
+    return [{ kind, settings }];
+  });
+}
+
+/** A source's one-line status: its error, else "3 ready · 1 queued · 1 running". */
+export function sourceStatusText(s: BacklogSourceInfo): string {
+  if (s.status.lastError) return s.status.lastError;
+  if (!s.status.lastPullAt) return 'not pulled yet';
+  const parts = [`${s.status.ready} ready`];
+  if (s.status.queued) parts.push(`${s.status.queued} queued`);
+  if (s.status.running) parts.push(`${s.status.running} running`);
+  if (s.status.skipped) parts.push(`${s.status.skipped} skipped`);
+  return parts.join(' · ');
 }
 
 function parseWorktree(raw: unknown): BacklogWorktree | null {
@@ -331,7 +494,8 @@ export function attemptsText(attempts: number): string | null {
 
 /** The row's accessible name: title, priority, state, detail, attempts. */
 export function backlogItemLabel(item: BacklogItem): string {
-  return [item.title, `${PRIORITY_LABEL[item.priority]} priority`, item.agent, backlogStateWord(item), backlogDetail(item), worktreeText(item), attemptsText(item.attempts)]
+  return [item.title, `${PRIORITY_LABEL[item.priority]} priority`, item.agent, backlogStateWord(item), backlogDetail(item), worktreeText(item), attemptsText(item.attempts),
+    sourceBadge(item)?.text, leaseText(item)]
     .filter(Boolean).join(', ');
 }
 
