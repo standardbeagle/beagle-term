@@ -30,7 +30,12 @@
  * (`migrateToDaemon`, guarded by `dock.migrated`) and is never deleted — a migration that fails
  * half way keeps everything it had.
  *
- * Width and collapse stay window preferences: they are how this window draws the rail.
+ * Width, collapse and hidden stay window preferences: they are how this window draws the rail.
+ *
+ * Hidden is the user's, and only the user's: the drawer's × (or the status bar's DOCK, or a key)
+ * puts it away, and it stays away — across a reload, new work arriving, a restore, another window's
+ * dock and an agent's — until the user asks for it again: the toggle, the bell, Ctrl+Shift+F, or
+ * docking something themselves. It used to come back on any of those, so it could not be closed.
  *
  * Persisted through `ui:pref` so a reload brings the rail back the way it was left. It is
  * deliberately NOT a desktop attachment: an attachment records that a desktop DISPLAYS
@@ -47,6 +52,7 @@ const KEY_DOCKED = 'dock.docked';
 const KEY_MIGRATED = 'dock.migrated';
 const KEY_WIDTH = 'dock.width';
 const KEY_COLLAPSED = 'dock.collapsed';
+const KEY_HIDDEN = 'dock.hidden';
 
 // Wide enough for the job and background-command cards, which used to live in a 350px panel.
 export const DOCK_DEFAULT_WIDTH = 300;
@@ -70,21 +76,17 @@ function createDockStore() {
   /*
    * Whether the rail is on screen. It is the one place for everything running out of the way —
    * docked processes, tasks, background commands, PowerShell jobs, backgrounded agent chats — and
-   * it shows itself when it has any of them, unless the user put it away. With nothing in it, it
-   * shows only when asked (the status bar's toggle), to say there is nothing there.
+   * it shows itself when it has any of them, unless the user put it away. Put away, it stays away
+   * until the user asks for it (see the header). With nothing in it, it shows only when asked (the
+   * status bar's toggle), to say there is nothing there.
    */
   /** How many things the rail holds right now, reported by the rail (DockSidebar). */
   let contentCount = $state(0);
-  /** The user put the rail away; new work arriving brings it back (`reveal`). */
+  /** The user put the rail away. Only the user brings it back (`open`, `reveal`, an explicit dock). */
   let hidden = $state(false);
   /** The user asked to see the rail while it was empty. */
   let openedEmpty = $state(false);
-  /** Which desktop `contentCount` was last reported for (plain: only compared, never rendered). */
-  let countScope: string | undefined;
-  /**
-   * How many PROCESSES are docked on the active desktop. While there are any the rail never leaves
-   * the window entirely: put away, it is a strip of their rings (the collapsed rail).
-   */
+  /** How many PROCESSES are docked on the active desktop (the rail shows while there are any, unless hidden). */
   let dockedCount = $state(0);
   const placementListeners = new Set<PlacementListener>();
   /**
@@ -137,10 +139,14 @@ function createDockStore() {
     return dockedFor(desktopId).includes(processId);
   }
 
-  function dock(desktopId: string, processId: string): void {
+  /**
+   * `reveal: false` is for a dock nobody at this window asked for (an agent's tmux swap, a script's
+   * browser panel): the process goes to the drawer, and the drawer stays as the user left it.
+   */
+  function dock(desktopId: string, processId: string, opts?: { reveal?: boolean }): void {
     if (!desktopId || !processId) return;
-    // Docking something is asking to see it on the rail, even after the rail was put away.
-    reveal();
+    // Docking something yourself is asking to see it on the rail, even after the rail was put away.
+    if (opts?.reveal !== false) reveal();
     const current = dockedFor(desktopId);
     if (current.includes(processId)) return;
     setDocked(new Map(byDesktop).set(desktopId, [...current, processId]));
@@ -168,9 +174,9 @@ function createDockStore() {
       }
     }
     if (kind === 'drawer') {
+      // Not a reveal: a restore row or another window's dock is nothing this user asked to see.
       next.set(desktopId, [...current, processId]);
       lastDocked.set(desktopId, processId);
-      hidden = false;
     } else {
       const remaining = current.filter((id) => id !== processId);
       if (remaining.length > 0) next.set(desktopId, remaining);
@@ -206,56 +212,53 @@ function createDockStore() {
     else console.warn('[dock] some docked processes could not be moved to their desktops; will retry next start');
   }
 
-  /** The rail is on screen: shown, or put away while processes are docked (then as a strip). */
+  /** The rail is on screen: it holds something (or was opened empty), and the user has not hidden it. */
   function isVisible(): boolean {
-    return (!hidden && (contentCount > 0 || openedEmpty)) || dockedCount > 0;
+    return !hidden && (contentCount > 0 || openedEmpty || dockedCount > 0);
   }
 
-  /** Put away with processes docked: drawn as the strip of their rings, not hidden. */
-  function isStrip(): boolean {
-    return hidden && dockedCount > 0;
+  function setHidden(next: boolean): void {
+    if (hidden !== next) {
+      hidden = next;
+      flushSync();
+    }
+    if (loaded) send('ui:pref:set', { key: KEY_HIDDEN, value: String(next) });
   }
 
   /**
    * Called from the rail's own effect, which is already inside a flush — so no flushSync here.
-   * More than before means new work arrived (a task, a job, a docked process): it brings a
-   * put-away rail back, whichever path added it. Less never does.
+   * A rail the user put away stays away however much arrives: new work is counted (the status
+   * bar's DOCK lights up), never shown.
    */
-  function setContentCount(next: number, scope?: string, docked = 0): void {
+  function setContentCount(next: number, _scope?: string, docked = 0): void {
     dockedCount = docked;
-    // The count is the ACTIVE desktop's: switching to a fuller desktop raises it without
-    // anything new arriving, and must not undo the user putting the rail away.
-    const sameScope = scope === countScope;
-    countScope = scope;
     if (next === contentCount) return;
-    if (next > contentCount && sameScope) hidden = false;
     contentCount = next;
   }
 
-  /** New work arrived: take the rail out of hiding. Collapse is left as the user set it. */
+  /** The user docked something: take the rail out of hiding. Collapse is left as the user set it. */
   function reveal(): void {
     if (!hidden) return;
-    hidden = false;
-    flushSync();
+    setHidden(false);
   }
 
   /** Show the rail at full width — an explicit ask, such as the notification bell. */
   function open(): void {
-    hidden = false;
     openedEmpty = true;
-    flushSync();
+    setHidden(false);
     if (collapsed) setCollapsed(false);
+  }
+
+  /** Put the rail away — the drawer's ×, the status bar's DOCK, a key. It stays away (see the header). */
+  function hide(): void {
+    openedEmpty = false;
+    setHidden(true);
   }
 
   /** The status bar's toggle: put the rail away if it is showing, otherwise open it. */
   function toggleVisible(): void {
-    if (isVisible() && !isStrip()) {
-      hidden = true;
-      openedEmpty = false;
-      flushSync();
-    } else {
-      open();
-    }
+    if (isVisible()) hide();
+    else open();
   }
 
   /**
@@ -372,11 +375,6 @@ function createDockStore() {
   }
 
   function toggleCollapsed(): void {
-    // The strip expands into the rail, whatever the stored collapse said.
-    if (isStrip()) {
-      open();
-      return;
-    }
     setCollapsed(!collapsed);
   }
 
@@ -412,6 +410,9 @@ function createDockStore() {
       flushSync(() => {
         collapsed = value === 'true';
       });
+    } else if (key === KEY_HIDDEN) {
+      hidden = value === 'true';
+      flushSync();
     }
   }
 
@@ -425,7 +426,7 @@ function createDockStore() {
     // sidebar's width/collapsed pair documents. Settled, not replied: a key whose reply is lost or
     // fails keeps its default once rpc.ts's silence deadline ends it. Gating on replies alone
     // meant one dropped `ui:pref:value` left `loaded` false, and the rail was never saved again.
-    const keys = [KEY_DOCKED, KEY_WIDTH, KEY_COLLAPSED];
+    const keys = [KEY_DOCKED, KEY_WIDTH, KEY_COLLAPSED, KEY_HIDDEN];
     let settled = 0;
     for (const key of keys) {
       void tryRequest<{ key: string; value: string | null }>(
@@ -453,7 +454,6 @@ function createDockStore() {
     collapsed = false;
     contentCount = 0;
     dockedCount = 0;
-    countScope = undefined;
     hidden = false;
     openedEmpty = false;
     lastDocked.clear();
@@ -465,12 +465,16 @@ function createDockStore() {
     get width() {
       return width;
     },
-    /** Drawn collapsed: by choice, or as the strip a put-away rail with docked processes becomes. */
+    /** Drawn collapsed: the strip of its cards' rings, by the user's choice. */
     get collapsed() {
-      return collapsed || isStrip();
+      return collapsed;
     },
     get visible() {
       return isVisible();
+    },
+    /** The user put the rail away (persisted; only the user's own asks bring it back). */
+    get hidden() {
+      return hidden;
     },
     get contentCount() {
       return contentCount;
@@ -491,6 +495,7 @@ function createDockStore() {
     takeReturn,
     reveal,
     open,
+    hide,
     toggleVisible,
     dockedFor,
     isDocked,

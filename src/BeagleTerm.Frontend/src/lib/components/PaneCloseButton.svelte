@@ -1,0 +1,59 @@
+<script lang="ts">
+  /**
+   * The × on a desktop process's own header: the one Close (process-close.ts) — the same act and
+   * the same name as the rail's menu, its ⋯ menu and a docked card's ×. Asks first when closing
+   * ends running work.
+   */
+  import { closeActFor } from '$lib/stores/process-close';
+
+  interface Props {
+    desktopId: string;
+    processId: string;
+    /** Runs before the close (a modal presentation leaves first). */
+    beforeClose?: () => void;
+  }
+
+  let { desktopId, processId, beforeClose }: Props = $props();
+
+  const act = $derived(closeActFor(desktopId, processId));
+</script>
+
+{#if act}
+  <button
+    type="button"
+    class="pane-close"
+    data-testid="pane-close"
+    title={act.title}
+    aria-label={act.label}
+    onclick={(e) => {
+      e.stopPropagation();
+      beforeClose?.();
+      // Read at the press, not at render: what Close does follows the process's state.
+      closeActFor(desktopId, processId)?.run();
+    }}
+  >
+    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+      <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+    </svg>
+  </button>
+{/if}
+
+<style>
+  .pane-close {
+    display: inline-flex;
+    align-items: center;
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
+    padding: 2px 4px;
+    line-height: 1;
+  }
+
+  .pane-close:hover,
+  .pane-close:focus-visible {
+    border-color: var(--border-color);
+    color: var(--intent-error);
+  }
+</style>

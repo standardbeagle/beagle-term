@@ -178,4 +178,62 @@ test.describe('desktop-level PTY tile', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // The tile's own header closes it: the × and the ⋯ menu's Close are the rail's Close
+  // (process-close.ts), which asks before it ends a program that is still running.
+  test('the header × asks before ending a running tile: No keeps it, Yes ends it', async ({ browser }) => {
+    const token = randomUUID().slice(0, 8);
+    const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-tile-close-'));
+    const pidPath = join(dir, 'tile.pid');
+    const script = `[IO.File]::WriteAllText(${psQuote(pidPath)}, [string]$PID); Write-Output 'tile-ready-${token}'`;
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    let pid: number | undefined;
+
+    try {
+      await closeAllSessions();
+      await page.goto('/?auto-session');
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+
+      await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${encoded}`);
+      await textarea(page).press('Enter');
+      await expect(processTabs(page), 'the tile did not become a desktop process').toHaveCount(2, { timeout: 30_000 });
+      await expect.poll(() => readXtermContent(page), { timeout: 30_000 }).toContain(`tile-ready-${token}`);
+      await expect.poll(() => existsSync(pidPath), { timeout: 10_000 }).toBe(true);
+      pid = Number(readFileSync(pidPath, 'utf8').trim());
+      expect(isAlive(pid)).toBe(true);
+
+      // ⋯ ends with the rail menu's own Close.
+      const header = page.locator(`${active} .execution-block`).filter({ has: page.locator('[data-testid="pane-close"]') }).first();
+      await header.locator('[data-testid="pane-more"]').click();
+      const menuClose = page.locator('[data-testid="pane-menu"] [data-testid="pane-menu-close"]');
+      await expect(menuClose).toHaveText('Close');
+      await page.keyboard.press('Escape');
+      await expect(menuClose).toHaveCount(0);
+
+      // No: nothing is ended.
+      const x = header.locator('[data-testid="pane-close"]');
+      let asked = '';
+      page.once('dialog', (d) => { asked = d.message(); void d.dismiss(); });
+      await x.click();
+      await expect.poll(() => asked, { timeout: 5_000 }).toMatch(/^Close ".+"\? This ends what it is running\.$/);
+      await expect(processTabs(page)).toHaveCount(2);
+      expect(isAlive(pid), 'a declined close ended the tile').toBe(true);
+
+      // Yes: the tile goes, and so does its program.
+      page.once('dialog', (d) => void d.accept());
+      await x.click();
+      await expect.poll(() => processTabs(page).count(), { timeout: 15_000 }).toBeLessThan(2);
+      const closedPid = pid;
+      await expect.poll(() => isAlive(closedPid), { timeout: 20_000, message: 'Close left the tile running' }).toBe(false);
+    } finally {
+      if (pid !== undefined && isAlive(pid)) {
+        try { process.kill(pid); } catch { /* already gone */ }
+      }
+      await context.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

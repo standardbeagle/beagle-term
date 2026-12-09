@@ -31,6 +31,7 @@
   import { portal } from '$lib/actions/portal';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import PaneSplitButtons from './PaneSplitButtons.svelte';
+  import { closeActFor } from '$lib/stores/process-close';
 
   interface Props {
     desktopId: string;
@@ -106,6 +107,17 @@
         action: () => modal.set(!modal.active)
       });
     }
+    // Close, last: the rail's Close, same name and same act (process-close.ts). A block inside a
+    // shell's transcript is not a process of its own; its Stop is on its header.
+    const close = inline ? null : closeActFor(desktopId, processId);
+    if (close) {
+      out.push({
+        label: close.label,
+        title: close.title,
+        testId: 'pane-menu-close',
+        action: () => { leaveModal(); closeActFor(desktopId, processId)?.run(); }
+      });
+    }
     return out;
   });
 
@@ -162,7 +174,7 @@
       bind:this={moreButton}
       aria-haspopup="menu"
       aria-expanded={menu !== null}
-      title="More: move to another desktop, and other placements"
+      title="More: move to another desktop, other placements, and Close"
       aria-label="More placement actions"
       onclick={() => (menu ? closeMenu() : openMenu())}
     >

@@ -54,7 +54,7 @@ export interface ProcessStateDeps {
    * Puts a process on the dock (dock.svelte). Backgrounding is docking: a process sent out of the
    * way lands on the rail, where its card shows what it is doing, rather than in a second panel.
    */
-  dock(desktopId: string, processId: string): void;
+  dock(desktopId: string, processId: string, opts?: { reveal?: boolean }): void;
   /** On the dock now (dock.svelte `isDocked`). Absent: nothing is ever docked. */
   isDocked?(desktopId: string, processId: string): boolean;
   /** Off the dock, to the end of its desktop's list (dock.svelte `undock`). */
@@ -358,14 +358,14 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
    * called "background" (and the Shift+Alt+Down binding "Background current process") while it
    * already docked; the process state `backgrounded` still only means "not in front".
    */
-  function dockProcess(desktopId: string, processId: string): void {
+  function dockProcess(desktopId: string, processId: string, opts?: { reveal?: boolean }): void {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop) return;
     const proc = desktop.processes.find((p) => p.id === processId);
     if (!proc) return;
 
     ctx.updateProcess(desktopId, processId, (p) => ({ ...p, state: 'backgrounded' }));
-    deps.dock(desktopId, processId);
+    deps.dock(desktopId, processId, opts);
 
     // Read again: docking a pane that had the front hands it to a neighbouring pane (desktop.svelte
     // onPlacement), and that choice must not be overridden here.
@@ -512,6 +512,23 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       const session = ctx.getLiveInlinePtySession(e.id);
       return !!session && interruptions.reasonFor(session) !== 'daemon-restarted';
     });
+  }
+
+  /**
+   * True when closing `processId` would end work that is still running — what Close asks about
+   * before it ends it (process-close.ts). An agent that has not exited and a terminal tile that has
+   * not exited are running work by being there; a shell only while a command or an inline terminal
+   * in it is still going. A browser page, a connect still in flight and anything already gone
+   * (canDismissProcess) are not: closing them costs nothing that is running.
+   */
+  function processHoldsRunningWork(desktopId: string, processId: string): boolean {
+    const proc = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
+    if (!proc || proc.state === 'exited' || proc.connectionStatus === 'Connecting...') return false;
+    if (canDismissProcess(desktopId, processId)) return false;
+    if (proc.type === 'agent' || proc.type === 'pty') return true;
+    if (proc.type !== 'powershell') return false;
+    return (ctx.getProcessState(processId)?.executions ?? []).some((e) =>
+      (!e.endTime && !e.dismissed && !e.lostSessionId) || !!ctx.getLiveInlinePtySession(e.id));
   }
 
   /**
@@ -729,6 +746,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     foregroundProcess,
     killProcess,
     canDismissProcess,
+    processHoldsRunningWork,
     dismissProcess,
     renameProcess,
     closePtySession,

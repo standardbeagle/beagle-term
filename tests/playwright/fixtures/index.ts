@@ -58,9 +58,19 @@ export const statusBar = (page: Page): Locator => page.locator(".status-bar");
  * The DOCK — the right rail that holds docked processes, background commands, PowerShell
  * jobs and backgrounded chats (it absorbed the old "Background Tasks" panel, `aside.sidebar`).
  * Not the desktop switcher `<nav class="sidebar">` ({@link desktopSidebar}). `resetAppState`
- * puts it away; new work (a dock, a job, a background command) brings it back.
+ * puts it away, and put away it stays away (dock.svelte.ts) until the user asks: DOCK in the status
+ * bar ({@link showDock}), Ctrl+Shift+F, or docking something from the UI. A job, a task or a
+ * background command arriving does not bring it back.
  */
 export const sidebar = (page: Page): Locator => page.locator("aside.dock-sidebar");
+
+/** Brings the dock out the way a user does — DOCK in the status bar — unless it is already showing. */
+export async function showDock(page: Page): Promise<void> {
+  const rail = sidebar(page);
+  if (await rail.isVisible().catch(() => false)) return;
+  await page.locator(".status-btn.dock-toggle").click();
+  await expect(rail).toBeVisible({ timeout: 5_000 });
+}
 
 /** The desktop switcher — `<nav class="sidebar">`, the thing the prefix key then b (Ctrl+B b) collapses. */
 export const desktopSidebar = (page: Page): Locator => page.locator("nav.sidebar");
@@ -1079,10 +1089,9 @@ export async function resetAppState(page: Page): Promise<void> {
   if (await page.locator(".plugins-panel").isVisible().catch(() => false))
     await page.locator(".status-btn.plg-btn").click();
 
-  // Put the dock away (aside.dock-sidebar, not the desktop switcher nav.sidebar). Docking
-  // something, or new background work, brings it back. With processes still docked a put-away
-  // rail never leaves the window: it becomes the collapsed strip of their rings (dockStore.isStrip),
-  // so "put away" is hidden OR that strip — a spec that left a card docked must not fail the next.
+  // Put the dock away (aside.dock-sidebar, not the desktop switcher nav.sidebar). It stays away —
+  // persisted — until a spec asks for it (showDock) or docks something from the UI. A collapsed
+  // strip a spec left is counted as away too: it is the user's collapse, not a showing rail.
   const dockRail = page.locator("aside.dock-sidebar");
   if (await dockRail.isVisible().catch(() => false)
       && !(await dockRail.evaluate((el) => el.classList.contains("collapsed")).catch(() => false))) {

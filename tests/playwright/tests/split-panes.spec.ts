@@ -33,9 +33,16 @@ test.afterAll(async ({ localPage: page }) => {
   await resetAppState(page);
   await unfoldActiveDesktop(page);
   const others = page.locator('.children[data-active] [data-testid="process-row"]:not([data-foreground])');
-  for (let n = await others.count(); n > 0; n = await others.count()) {
-    await others.first().click({ button: 'middle' });
-    await expect.poll(() => others.count(), { timeout: 10_000 }).toBeLessThan(n);
+  // Closing a terminal that is still running asks first (process-close.ts): yes.
+  const accept = (d: { accept: () => Promise<void> }) => { void d.accept().catch(() => {}); };
+  page.on('dialog', accept);
+  try {
+    for (let n = await others.count(); n > 0; n = await others.count()) {
+      await others.first().click({ button: 'middle' });
+      await expect.poll(() => others.count(), { timeout: 10_000 }).toBeLessThan(n);
+    }
+  } finally {
+    page.off('dialog', accept);
   }
   await expect(page.locator('.desktop-content:not(.hidden) [data-testid="split-panes"]')).toHaveCount(0, { timeout: 5_000 });
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });

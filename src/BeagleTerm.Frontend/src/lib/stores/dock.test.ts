@@ -44,11 +44,12 @@ async function reply(key: string, value: string | null) {
   await vi.advanceTimersByTimeAsync(0);
 }
 
-/** Reply to all three pref gets, which is what flips the store into "loaded". */
-async function completeLoad(docked: Record<string, string[]> | null = null) {
+/** Reply to every pref get, which is what flips the store into "loaded". */
+async function completeLoad(docked: Record<string, string[]> | null = null, hidden: string | null = null) {
   await reply('dock.docked', docked ? JSON.stringify(docked) : null);
   await reply('dock.width', null);
   await reply('dock.collapsed', null);
+  await reply('dock.hidden', hidden);
 }
 
 function setCalls(key: string) {
@@ -229,6 +230,7 @@ describe('dockStore', () => {
     emit('ui:pref:error', { error: 'db locked', correlationId: getId('dock.docked') });
     await reply('dock.width', null);
     await reply('dock.collapsed', null);
+    await reply('dock.hidden', null);
 
     dockStore.setCollapsed(true);
     expect(setCalls('dock.collapsed').length).toBeGreaterThan(0);
@@ -248,8 +250,8 @@ describe('dockStore', () => {
 
 /**
  * The dock absorbed the "Background Tasks" panel, so it is the one rail for work running out of
- * the way: it shows itself when it holds something, the status bar toggles it, and new work
- * brings it back after the user put it away.
+ * the way: it shows itself when it holds something and the status bar toggles it. Put away, it
+ * stays away until the user asks for it — new work, a restore or an agent's dock never brings it back.
  */
 describe('dockStore visibility', () => {
   it('is on screen when it holds something, and off when empty', () => {
@@ -265,32 +267,58 @@ describe('dockStore visibility', () => {
     expect(dockStore.visible).toBe(true);
     dockStore.toggleVisible();
     expect(dockStore.visible).toBe(false);
-
-    // Put away while empty: new work still brings it back.
-    dockStore.setContentCount(1);
-    expect(dockStore.visible).toBe(true);
-
     dockStore.toggleVisible();
-    // Put away while it holds work: stays away while that work merely continues or ends...
-    expect(dockStore.visible).toBe(false);
-    dockStore.setContentCount(1);
-    dockStore.setContentCount(0);
-    expect(dockStore.visible).toBe(false);
-    // ...and comes back when something new arrives.
-    dockStore.setContentCount(1);
     expect(dockStore.visible).toBe(true);
   });
 
-  it('switching to a fuller desktop does not bring a put-away rail back', () => {
+  it('put away, it stays away however much work arrives, on this desktop or another', () => {
     dockStore.setContentCount(1, 'd1');
+    dockStore.hide();
+    expect(dockStore.visible).toBe(false);
+    expect(dockStore.hidden).toBe(true);
+    dockStore.setContentCount(2, 'd1', 1);
+    dockStore.setContentCount(0, 'd1');
+    dockStore.setContentCount(4, 'd1', 2);
+    dockStore.setContentCount(3, 'd2', 1);
+    expect(dockStore.visible).toBe(false);
+    // Still counted: the status bar's DOCK says there is something there.
+    expect(dockStore.contentCount).toBe(3);
     dockStore.toggleVisible();
-    expect(dockStore.visible).toBe(false);
-    // Desktop d2 holds more: that is not new work arriving.
-    dockStore.setContentCount(3, 'd2');
-    expect(dockStore.visible).toBe(false);
-    // Something new on d2 is.
-    dockStore.setContentCount(4, 'd2');
     expect(dockStore.visible).toBe(true);
+  });
+
+  it('a restore or another window docking something does not bring a hidden rail back', () => {
+    dockStore.setContentCount(1, 'd1');
+    dockStore.hide();
+    dockStore.applyPlacement('d1', 'p1', 'drawer');
+    dockStore.setContentCount(2, 'd1', 1);
+    expect(dockStore.visible).toBe(false);
+  });
+
+  it('a dock nobody here asked for (reveal: false) leaves a hidden rail hidden', () => {
+    dockStore.setContentCount(1, 'd1');
+    dockStore.hide();
+    dockStore.dock('d1', 'p1', { reveal: false });
+    expect(dockStore.isDocked('d1', 'p1')).toBe(true);
+    expect(dockStore.visible).toBe(false);
+  });
+
+  it('hidden is persisted, and a reload brings it back hidden', async () => {
+    dockStore.initialize();
+    await completeLoad();
+    dockStore.setContentCount(1, 'd1');
+    dockStore.hide();
+    expect(setCalls('dock.hidden').at(-1)?.[1]).toMatchObject({ value: 'true' });
+
+    dockStore.cleanup();
+    dockStore.initialize();
+    await completeLoad(null, 'true');
+    dockStore.setContentCount(2, 'd1', 1);
+    expect(dockStore.visible).toBe(false);
+
+    dockStore.open();
+    expect(dockStore.visible).toBe(true);
+    expect(setCalls('dock.hidden').at(-1)?.[1]).toMatchObject({ value: 'false' });
   });
 
   it('reveal() takes a put-away rail out of hiding', () => {
@@ -384,23 +412,24 @@ describe('dockStore visibility', () => {
 });
 
 /**
- * The dock is a drawer for background processes that never fully leaves the window: put away while
- * processes are docked, it is the collapsed strip of their rings, not gone.
+ * Collapse and hide are two controls: » collapses the rail to the strip of its cards' rings, × (and
+ * the status bar's DOCK) hides it — docked processes or not, since a hide that left a strip behind
+ * was a hide the user could not do.
  */
 describe('dockStore strip', () => {
-  it('put away with docked processes, it stays on screen collapsed', () => {
+  it('collapse draws the strip; hide takes it away even with docked processes', () => {
     dockStore.setContentCount(2, 'd1', 1);
     expect(dockStore.visible).toBe(true);
     expect(dockStore.collapsed).toBe(false);
-    dockStore.toggleVisible();
+    dockStore.toggleCollapsed();
     expect(dockStore.visible).toBe(true);
     expect(dockStore.collapsed).toBe(true);
-    // The strip's expand control, or the toggle again, brings the full rail back.
     dockStore.toggleCollapsed();
     expect(dockStore.collapsed).toBe(false);
     dockStore.toggleVisible();
-    expect(dockStore.collapsed).toBe(true);
+    expect(dockStore.visible).toBe(false);
     dockStore.toggleVisible();
+    expect(dockStore.visible).toBe(true);
     expect(dockStore.collapsed).toBe(false);
   });
 

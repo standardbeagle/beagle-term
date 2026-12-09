@@ -38,7 +38,7 @@
   import BackgroundJobList from './BackgroundJobList.svelte';
   import { taskStore } from '$lib/stores/tasks.svelte';
   import { clearActionFor } from '$lib/stores/process-clear';
-  import { processTitle } from '$lib/stores/process-title';
+  import { endProcess } from '$lib/stores/process-close';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import StateRing from './StateRing.svelte';
   import { readonlyTerminals } from '$lib/stores/readonly-terminals.svelte';
@@ -122,10 +122,9 @@
     return action ? { onClear: action.run, clearLabel: action.label } : {};
   }
 
-  /** The × for a running card: the same end as the rail row's ×, asked first since it is a stop. */
+  /** The × for a running card: the one Close (process-close.ts), which asks first when it ends running work. */
   function shutDown(proc: DesktopProcess) {
-    if (!confirm(`Shut down "${processTitle(proc)}"? This ends what it is running.`)) return;
-    desktopStore.killProcess(desktop.id, proc.id);
+    endProcess(desktop.id, proc.id);
   }
 
   // Terminals running on a connected host that no desktop shows (unplaced.svelte.ts). Listed under
@@ -451,10 +450,27 @@
       <button
         type="button"
         class="dock-collapse"
-        title={narrow ? 'Expand dock' : 'Collapse dock'}
+        data-testid="dock-collapse"
+        title={narrow ? 'Expand the dock' : 'Collapse the dock to a strip'}
         aria-label={narrow ? 'Expand dock' : 'Collapse dock'}
         onclick={() => dockStore.toggleCollapsed()}
       >{narrow ? '«' : '»'}</button>
+      {#if !dropOnly}
+        <!-- Put the dock away. It stays away — across a reload and whatever arrives — until you ask
+             for it: DOCK in the status bar, Ctrl+Shift+F, or docking something yourself. -->
+        <button
+          type="button"
+          class="dock-hide"
+          data-testid="dock-hide"
+          title="Hide the dock (DOCK in the status bar brings it back)"
+          aria-label="Hide dock"
+          onclick={() => dockStore.hide()}
+        >
+          <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+            <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+        </button>
+      {/if}
     </div>
 
     <div class="dock-cards">
@@ -679,6 +695,32 @@
 
   .dock-collapse:hover {
     opacity: 1;
+  }
+
+  .dock-hide {
+    display: inline-flex;
+    align-items: center;
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
+    opacity: 0.8;
+    padding: 2px 3px;
+    line-height: 1;
+  }
+
+  .dock-hide:hover,
+  .dock-hide:focus-visible {
+    opacity: 1;
+    border-color: var(--border-color);
+  }
+
+  /* The strip is 40px wide: its header's controls stack. */
+  .dock-sidebar.collapsed .dock-header {
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 2px;
   }
 
   .dock-cards {

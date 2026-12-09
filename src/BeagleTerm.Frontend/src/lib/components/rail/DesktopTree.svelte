@@ -55,6 +55,7 @@
   import { desktopBadges } from '$lib/terminal/activity-badges';
   import { clearActionFor } from '$lib/stores/process-clear';
   import { buildProcessMenu } from '$lib/utils/process-menu';
+  import { closeActFor, endProcess, processMenuFacts } from '$lib/stores/process-close';
 
   interface Props {
     collapsed: boolean;
@@ -313,25 +314,19 @@
     return node.kind === 'agent' && proc.type !== 'agent' ? undefined : id;
   }
 
+  /** Middle-click on a row: the same Close its menu offers (process-close.ts — asks before ending running work). */
   function closeProcess(desktopId: string, processId: string) {
-    desktopStore.killProcess(desktopId, processId);
+    closeActFor(desktopId, processId)?.run();
   }
 
   function processMenuItems(desktopId: string, node: RailNode, processId: string): ContextMenuItem[] {
     const proc = desktopStore.desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
-    if (!proc) return [];
-    const docked = dockStore.isDocked(desktopId, processId);
-    const smState = sessionManagerStore.getStateForProcess(proc);
+    const facts = processMenuFacts(desktopId, processId);
+    if (!proc || !facts) return [];
+    const docked = facts.docked;
     const clear = clearActionFor(desktopId, processId);
     return buildProcessMenu(
-      {
-        type: proc.type,
-        docked,
-        remote: sessionManagerStore.isRemoteProcess(proc),
-        disconnected: smState === 'disconnected' || smState === 'failed',
-        connecting: proc.connectionStatus === 'Connecting...',
-        ...(clear ? { clear: { label: clear.label, removesProcess: clear.removesProcess } } : {})
-      },
+      facts,
       {
         rename: () => { renamingKey = node.key; },
         toggleDock: () => {
@@ -346,7 +341,7 @@
         },
         detach: () => { if (proc.sessionManagerId) void sessionManagerStore.disconnect(proc.sessionManagerId, endingOf(desktopId, proc)); },
         clear: () => clear?.run(),
-        close: () => closeProcess(desktopId, processId)
+        close: () => { endProcess(desktopId, processId); }
       }
     );
   }

@@ -66,6 +66,11 @@
      */
     placementControls?: Snippet;
     /**
+     * The × that closes the process this block is the terminal of (a tile's PaneCloseButton), last
+     * on the header. Shown while the terminal runs; an ended tile's Close is the pane's own bar.
+     */
+    closeControl?: Snippet;
+    /**
      * The block's whole header is its process's handle (a terminal tile's): a press that moves past
      * the drag slop picks the tile up (process-drag.svelte.ts) — onto another pane, the dock or a
      * desktop — the way a Visual Studio tool window is dragged by its title bar. A press on a
@@ -82,7 +87,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, closeControl, onHeaderDrag, fillsPane = false, hiddenAttention = 0
   }: Props = $props();
 
   // Drawn full size: the user's Fullscreen, or a pane the block fills.
@@ -363,6 +368,9 @@
             Fullscreen
           </button>
         {/if}
+      {/if}
+      {#if hasPty && closeControl && !execution.endTime}
+        {@render closeControl()}
       {/if}
     </div>
   </div>
