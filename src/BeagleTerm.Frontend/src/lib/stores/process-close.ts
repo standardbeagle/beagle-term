@@ -66,6 +66,22 @@ export interface CloseAct {
   run: () => void;
 }
 
+/**
+ * Close for a running terminal block in a shell's transcript (a `claude` typed at a prompt): it is
+ * not a desktop process, so its × ends its terminal and takes the block out of the transcript —
+ * asking first, since a live terminal is running work.
+ */
+export function closeTerminalBlockAct(executionId: string, title: string, confirm: Confirm = browserConfirm): CloseAct {
+  return {
+    label: 'Close (ends the terminal)',
+    title: 'Close: end this terminal and remove its block',
+    run: () => {
+      if (!confirm(closeQuestion(title, 'pty'))) return;
+      desktopStore.closeTerminalBlock(executionId);
+    }
+  };
+}
+
 /** Close for one process, or null when the process is not there. */
 export function closeActFor(desktopId: string, processId: string, confirm: Confirm = browserConfirm): CloseAct | null {
   const facts = processMenuFacts(desktopId, processId);

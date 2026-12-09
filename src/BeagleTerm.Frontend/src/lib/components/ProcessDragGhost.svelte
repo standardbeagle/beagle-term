@@ -24,6 +24,7 @@
     : drag.desktop ? `Release: move to ${desktopName}` : 'Drag to a pane, the dock or a desktop · Esc cancels');
   const name = $derived.by(() => {
     if (!drag) return '';
+    if (drag.label) return drag.label;
     const proc = desktopStore.desktops.find((d) => d.id === drag.desktopId)?.processes.find((p) => p.id === drag.processId);
     return proc ? processTitle(proc) : '';
   });

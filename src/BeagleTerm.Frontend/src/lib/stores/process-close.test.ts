@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { DesktopProcess } from '$lib/types/desktop';
 
-const { state, killProcess, clearRun } = vi.hoisted(() => ({
+const { state, killProcess, clearRun, closeTerminalBlock } = vi.hoisted(() => ({
   state: {
     processes: [] as Partial<DesktopProcess>[],
     running: new Set<string>(),
@@ -9,14 +9,16 @@ const { state, killProcess, clearRun } = vi.hoisted(() => ({
     docked: false
   },
   killProcess: vi.fn(),
-  clearRun: vi.fn()
+  clearRun: vi.fn(),
+  closeTerminalBlock: vi.fn()
 }));
 
 vi.mock('$lib/stores/desktop.svelte', () => ({
   desktopStore: {
     get desktops() { return [{ id: 'd1', processes: state.processes }]; },
     processHoldsRunningWork: (_d: string, p: string) => state.running.has(p),
-    killProcess: (...a: unknown[]) => killProcess(...a)
+    killProcess: (...a: unknown[]) => killProcess(...a),
+    closeTerminalBlock: (...a: unknown[]) => closeTerminalBlock(...a)
   }
 }));
 vi.mock('$lib/stores/dock.svelte', () => ({ dockStore: { isDocked: () => state.docked } }));
@@ -28,7 +30,7 @@ vi.mock('$lib/stores/process-clear', () => ({
 }));
 vi.mock('$lib/stores/process-title', () => ({ processTitle: (p: DesktopProcess) => p.name }));
 
-import { closeActFor, endProcess } from './process-close';
+import { closeActFor, closeTerminalBlockAct, endProcess } from './process-close';
 
 function proc(over: Partial<DesktopProcess>): Partial<DesktopProcess> {
   return { id: 'p1', name: 'claude', type: 'pty', state: 'running', ...over };
@@ -103,5 +105,19 @@ describe('endProcess', () => {
     expect(endProcess('d1', 'p1', () => false)).toBe(false);
     expect(endProcess('d1', 'p1', () => true)).toBe(true);
     expect(endProcess('d1', 'missing', () => true)).toBe(false);
+  });
+});
+
+describe('closeTerminalBlockAct (a running block\'s × in a shell\'s transcript)', () => {
+  it('asks first, then ends the terminal and removes its block; told no, it ends nothing', () => {
+    const no = vi.fn(() => false);
+    closeTerminalBlockAct('e1', 'claude -c', no).run();
+    expect(no).toHaveBeenCalledWith('Close "claude -c"? This ends what it is running.');
+    expect(closeTerminalBlock).not.toHaveBeenCalled();
+
+    const act = closeTerminalBlockAct('e1', 'claude -c', () => true);
+    expect(act.label).toBe('Close (ends the terminal)');
+    act.run();
+    expect(closeTerminalBlock).toHaveBeenCalledWith('e1');
   });
 });

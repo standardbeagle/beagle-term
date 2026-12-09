@@ -39,6 +39,7 @@
   import PaneControls from './PaneControls.svelte';
   import PaneCloseButton from './PaneCloseButton.svelte';
   import { processProjectName } from '$lib/stores/process-identity';
+  import { closeTerminalBlockAct } from '$lib/stores/process-close';
   import { processDrag } from '$lib/stores/process-drag-live';
   import PaneSplitButtons from './PaneSplitButtons.svelte';
   import EndedProcessBar from './EndedProcessBar.svelte';
@@ -1586,6 +1587,13 @@ import type { Execution } from '$lib/types';
     const outcome = desktopStore.moveTerminal(executionId, toDesktopId);
     if (!outcome.ok) desktopStore.addSystemError('move', outcome.reason);
   }
+  /** A block carried by its grip becomes a tile at the release; the drop places it. */
+  function liftBlock(executionId: string): string | null {
+    const outcome = desktopStore.liftTerminal(executionId);
+    if (outcome.ok) return outcome.processId;
+    desktopStore.addSystemError('move', outcome.reason);
+    return null;
+  }
   function mergeTile(processId: string) {
     if (!desktopId) return;
     const outcome = desktopStore.mergeTerminal(desktopId, processId);
@@ -1992,7 +2000,7 @@ import type { Execution } from '$lib/types';
         onStop={() => desktopStore.stopExecution(execution.id)}
         onDock={() => dockBlock(execution.id)}
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}
-        closeControl={tile ? tileClose : undefined}
+        closeControl={tile ? tileClose : inline ? inlineClose : undefined}
         onHeaderDrag={tile ? (e, el) => processDrag.press(e, desktopId!, tile, { el }) : undefined}
       />
       {#snippet tileControls()}
@@ -2009,10 +2017,16 @@ import type { Execution } from '$lib/types';
         <!-- The tile's ×: the rail's Close, the same act (process-close.ts). -->
         <PaneCloseButton desktopId={desktopId!} processId={tile!} />
       {/snippet}
+      {#snippet inlineClose()}
+        <!-- A running block's ×: ends its terminal and removes the block (process-close.ts). -->
+        <PaneCloseButton desktopId={desktopId!} processId={inline!}
+          close={closeTerminalBlockAct(execution.id, execution.command)} />
+      {/snippet}
       {#snippet inlineControls()}
         <PaneControls desktopId={desktopId!} processId={inline!} inline={{
           dock: () => dockBlock(execution.id),
-          move: (to) => moveBlock(execution.id, to)
+          move: (to) => moveBlock(execution.id, to),
+          drag: { id: `block:${execution.id}`, label: execution.command, lift: () => liftBlock(execution.id) }
         }} />
       {/snippet}
       </div>
