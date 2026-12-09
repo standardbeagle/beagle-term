@@ -51,25 +51,63 @@ public sealed class FleetProvenanceTests
         Assert.Null(source.FindRun(null, "a;rm -rf"));        // not a plain word: never looked up
     }
 
-    [Fact]
-    public async Task TheProbe_RunsOverTheMachinesOwnTransport_WithTheScriptOnStdin()
+    [SkippableFact]
+    public async Task TheProbe_OnThisHost_RunsShWithTheScriptOnStdin()
     {
+        // This host is the machine here. A Windows host has no /proc and no sh: it is not readable by design,
+        // and the probe never runs (the ssh test below is the path a Windows window takes to a Linux runner).
         using var alloc = await NewAllocations();
+        var called = false;
         string? file = null, stdin = null;
         IReadOnlyList<string>? args = null;
         var source = new FleetProvenanceSource(alloc)
         {
-            Run = (f, a, s, _) => { (file, args, stdin) = (f, a, s); return Task.FromResult<string?>("B 4321\nP 4321 1 bash\nE SSH_CLIENT=10.0.0.1 40002 22\n"); },
+            Run = (f, a, s, _) => { called = true; (file, args, stdin) = (f, a, s); return Task.FromResult<string?>("B 4321\nP 4321 1 bash\nE SSH_CLIENT=10.0.0.1 40002 22\n"); },
         };
-        Assert.True(source.Reads("testbox"));
         Assert.False(source.Reads("nowhere"));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.False(source.Reads("testbox"));
+            Assert.Null(await source.ReadChainAsync("testbox", [4321], CancellationToken.None));
+            Assert.False(called);
+            Skip.If(true, "this host is Windows: it has no /proc, so it is not read (by design)");
+        }
+        Assert.True(source.Reads("testbox"));
         var chains = await source.ReadChainAsync("testbox", [4321, 4300], CancellationToken.None);
-
-        if (OperatingSystem.IsWindows()) { Assert.Null(chains); return; } // this host has no sh
         Assert.Equal("sh", file);
         Assert.Equal(["-s", "--", "4321", "4300"], args);
         Assert.Equal(ProcChain.Script, stdin);
         Assert.Equal("10.0.0.1 40002 22", chains![0][0].Get("SSH_CLIENT"));
+    }
+
+    [Fact]
+    public async Task TheProbe_ToALinuxRunner_RunsOverItsSsh_FromAnyHostOs()
+    {
+        // The production shape on every OS, a Windows window included: an inventory runner reached over ssh.
+        var dir = Directory.CreateTempSubdirectory("bt-prov-inv-");
+        try
+        {
+            var inv = Path.Combine(dir.FullName, "fleet.kdl");
+            await File.WriteAllTextAsync(inv, "machine \"build3\" { ssh \"build3\"; role \"runner\"; host \"build3\"; os \"linux\"; surface \"native\" }\n");
+            using var alloc = new FleetAllocations(aggregates: true, inventoryPath: inv, new FleetAllocationRpcTests.FakeLauncher(),
+                transportOf: spec => spec.Name == "build3" ? new SshTmanTransport("build3", "build3") : new LocalTmanTransport(spec.Name),
+                startPolling: false, localName: "testbox", isMe: _ => false);
+            string? file = null, stdin = null;
+            IReadOnlyList<string>? args = null;
+            var source = new FleetProvenanceSource(alloc)
+            {
+                Run = (f, a, s, _) => { (file, args, stdin) = (f, a, s); return Task.FromResult<string?>("B 4321\nP 4321 1 bash\nE SSH_CLIENT=10.0.0.1 40002 22\n"); },
+            };
+            Assert.True(source.Reads("build3"));
+            var chains = await source.ReadChainAsync("build3", [4321, 4300], CancellationToken.None);
+            Assert.Equal(TmanExec.SshClient, file);
+            Assert.Equal("build3", args![^2]);
+            Assert.Equal("sh -s -- 4321 4300", args[^1]);
+            Assert.Equal(ProcChain.Script, stdin);
+            Assert.DoesNotContain('\r', stdin);   // POSIX sh on the far side: never CRLF, whatever this host checks out
+            Assert.Equal("10.0.0.1 40002 22", chains![0][0].Get("SSH_CLIENT"));
+        }
+        finally { dir.Delete(recursive: true); }
     }
 
     [Fact]

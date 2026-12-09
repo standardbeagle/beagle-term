@@ -355,6 +355,27 @@ internal sealed class EventBridge : IDisposable
                 () => manager.OlderServerReplacing += onReplacing,
                 () => manager.OlderServerReplacing -= onReplacing);
 
+            // An automatic live upgrade (nothing cut off): a STATUS for the host's badge — upgrading, upgraded, or did
+            // not happen — never a toast, a notice or an inbox entry. A failure's words travel its own error path.
+            EventHandler<LiveUpgradeStatusEventArgs> onLiveUpgrade = (_, e) =>
+            {
+                try
+                {
+                    _sender.Send("connection:liveUpgrade", new
+                    {
+                        connectionKey = e.ConnectionKey,
+                        phase = e.PhaseWord,
+                        fromVersion = e.FromVersion,
+                        toVersion = e.ToVersion,
+                        detail = e.Detail,
+                    });
+                }
+                catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:liveUpgrade for {e.ConnectionKey}: {ex.Message}"); }
+            };
+            _tracker.Track(
+                () => manager.LiveUpgradeStatusChanged += onLiveUpgrade,
+                () => manager.LiveUpgradeStatusChanged -= onLiveUpgrade);
+
             // Which daemon answers on the bridge that came back. A different one than before
             // means every session on the host died with the old daemon — a fact about the HOST,
             // said once here, instead of being rediscovered by each process's re-verify.

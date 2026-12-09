@@ -101,7 +101,7 @@ internal sealed class LiveUpgradeAdopter : IDisposable
         {
             using var step = CancellationTokenSource.CreateLinkedTokenSource(ct);
             step.CancelAfter(StepTimeout);
-            await channel.SendAsync("hello", new { format = HandoverManifest.ReadableFormats, pid = Environment.ProcessId }, step.Token).ConfigureAwait(false);
+            await channel.SendAsync("hello", new { format = HandoverManifest.ReadableFormats, pid = Environment.ProcessId, slots = HandoverManifest.SlotTransfer }, step.Token).ConfigureAwait(false);
             var doc = await channel.ExpectAsync("manifest", step.Token).ConfigureAwait(false);
             var manifest = doc.Deserialize<HandoverManifest>(HandoverManifest.Json)
                 ?? throw new InvalidDataException("empty manifest");

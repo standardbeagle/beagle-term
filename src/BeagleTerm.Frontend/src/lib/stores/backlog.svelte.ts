@@ -1,0 +1,313 @@
+/**
+ * Each host's agent backlog (the daemon's `backlog.*`), mirrored per host. The daemon owns the
+ * queue — what is in it, its order, when an item starts, why one waits — and this store only holds
+ * what each host said, merges its pushes, and is the window's door to the user's acts on it.
+ *
+ * On `sm:connected` it asks `backlog:list` of a host it is not already listing, which also
+ * subscribes this window to that host's `backlog:changed` / `backlog:removed` / `backlog:state`
+ * (each stamped with the `sessionManagerId` the relay heard it on). A host whose last session
+ * manager is gone, or whose connection drops, takes its rows with it: they would be a picture of
+ * a queue this window can no longer see or act on. The next connect lists it again.
+ *
+ * Every act resolves to the daemon's refusal text, or null when it was done.
+ */
+import { flushSync } from 'svelte';
+import { on } from './messages';
+import { onSessionManagerGone } from './session-manager-gone';
+import { tryRequest } from './rpc';
+import { sessionManagerStore } from './session-manager.svelte';
+import { managerConnectionKey } from '$lib/utils/connection';
+import {
+  isEnded,
+  parseBacklogHostState,
+  parseBacklogItem,
+  type BacklogAgent,
+  type BacklogHostState,
+  type BacklogItem,
+  type BacklogPriority,
+  type ReorderTarget
+} from '$lib/utils/backlog';
+
+export interface BacklogHost extends BacklogHostState {
+  /** The window's host key; `local` is this computer. */
+  hostKey: string;
+  items: Record<string, BacklogItem>;
+  daemonInstanceId: string | null;
+  persistent: boolean;
+}
+
+export interface BacklogAddRequest {
+  hostKey: string;
+  /** The daemon's project key (or a name / a path inside a checkout: the daemon resolves it). */
+  project?: string;
+  cwd?: string;
+  agent?: BacklogAgent;
+  prompt: string;
+  title?: string;
+  priority?: BacklogPriority;
+}
+
+/** Bounds what one window holds from one host. */
+export const MAX_BACKLOG_ITEMS_PER_HOST = 2000;
+/** Deadline on silence for the user's acts; a list may wait on a cold daemon. */
+const ACT_TIMEOUT_MS = 15_000;
+const LIST_TIMEOUT_MS = 30_000;
+
+const hostOf = (connectionKey: string | null | undefined) => connectionKey || 'local';
+
+/** The host a session manager is on, as `managersOn` keys it; undefined for one this page does not know. */
+function hostOfKnownManager(id: string): string | undefined {
+  const sm = sessionManagerStore.getSessionManager(id);
+  return sm ? hostOf(managerConnectionKey(sm)) : undefined;
+}
+
+interface Stamped { sessionManagerId?: string; sessionId?: string }
+
+function createBacklogStore() {
+  let byHost = $state<Record<string, BacklogHost>>({});
+  /** Which host each session manager is on, learned when it was listed. */
+  const hostOfManager = new Map<string, string>();
+  /** Hosts with a list in flight, so a burst of connects lists a host once. */
+  const listing = new Set<string>();
+  let unsubs: Array<() => void> = [];
+
+  function hostOfStamp(p: Stamped): string | undefined {
+    const id = p.sessionManagerId ?? p.sessionId;
+    if (!id) return undefined;
+    const known = hostOfManager.get(id);
+    if (known) return known;
+    return hostOfKnownManager(id);
+  }
+
+  /** A connected session manager on the host, to address its daemon through. */
+  function managerOn(host: string): string | undefined {
+    const ms = sessionManagerStore.managersOn(host);
+    return (ms.find((m) => m.state === 'connected') ?? ms[0])?.id;
+  }
+
+  function putItem(host: string, item: BacklogItem) {
+    const h = byHost[host];
+    if (!h) return; // not listed yet: the list will carry it
+    if (!(item.id in h.items) && Object.keys(h.items).length >= MAX_BACKLOG_ITEMS_PER_HOST) return;
+    byHost = { ...byHost, [host]: { ...h, items: { ...h.items, [item.id]: item } } };
+  }
+
+  function dropItem(host: string, id: string): boolean {
+    const h = byHost[host];
+    if (!h || !(id in h.items)) return false;
+    const { [id]: _gone, ...rest } = h.items;
+    byHost = { ...byHost, [host]: { ...h, items: rest } };
+    return true;
+  }
+
+  function dropHost(host: string) {
+    if (!(host in byHost)) return;
+    const { [host]: _gone, ...rest } = byHost;
+    byHost = rest;
+    flushSync();
+  }
+
+  function changed(p: Stamped & { item?: unknown }) {
+    const host = hostOfStamp(p);
+    const item = parseBacklogItem(p.item);
+    if (!host || !item) return;
+    putItem(host, item);
+    flushSync();
+  }
+
+  function removed(p: Stamped & { id?: unknown }) {
+    const host = hostOfStamp(p);
+    if (!host || typeof p.id !== 'string') return;
+    if (dropItem(host, p.id)) flushSync();
+  }
+
+  function stateChanged(p: Stamped & Record<string, unknown>) {
+    const host = hostOfStamp(p);
+    const h = host ? byHost[host] : undefined;
+    if (!host || !h) return;
+    byHost = { ...byHost, [host]: { ...h, ...parseBacklogHostState(p, h) } };
+    flushSync();
+  }
+
+  /** Lists (and subscribes to) the host a session manager is on. */
+  async function refresh(sessionManagerId: string, connectionKey?: string | null): Promise<void> {
+    const host = connectionKey ? connectionKey : (hostOfKnownManager(sessionManagerId) ?? 'local');
+    hostOfManager.set(sessionManagerId, host);
+    listing.add(host);
+    try {
+      const outcome = await tryRequest<Record<string, unknown>>('backlog:list', { sessionManagerId }, { timeoutMs: LIST_TIMEOUT_MS });
+      // A host whose daemon predates the backlog simply has none.
+      if (!outcome.ok) return;
+      const v = outcome.value;
+      const items: Record<string, BacklogItem> = {};
+      for (const raw of Array.isArray(v.items) ? v.items : []) {
+        const item = parseBacklogItem(raw);
+        if (item && Object.keys(items).length < MAX_BACKLOG_ITEMS_PER_HOST) items[item.id] = item;
+      }
+      byHost = {
+        ...byHost,
+        [host]: {
+          hostKey: host,
+          items,
+          ...parseBacklogHostState(v),
+          daemonInstanceId: typeof v.daemonInstanceId === 'string' ? v.daemonInstanceId : null,
+          persistent: v.persistent !== false
+        }
+      };
+      flushSync();
+    } finally {
+      listing.delete(host);
+    }
+  }
+
+  /** `sm:connected`: list a host this window is not already listing through a live manager. */
+  function connected(p: { sessionManagerId?: string; connectionKey?: string | null }) {
+    if (!p.sessionManagerId) return;
+    const host = p.connectionKey ? p.connectionKey : (hostOfKnownManager(p.sessionManagerId) ?? 'local');
+    const listedThrough = [...hostOfManager.entries()].some(([id, h]) => h === host && id !== p.sessionManagerId);
+    hostOfManager.set(p.sessionManagerId, host);
+    if (listing.has(host) || (host in byHost && listedThrough)) return;
+    void refresh(p.sessionManagerId, p.connectionKey);
+  }
+
+  function managerGone(id: string) {
+    const host = hostOfManager.get(id);
+    hostOfManager.delete(id);
+    if (!host) return;
+    const others = [...hostOfManager.values()].includes(host)
+      || sessionManagerStore.managersOn(host).some((m) => m.id !== id && m.state === 'connected');
+    if (!others) dropHost(host);
+  }
+
+  function connectionState(p: { connectionKey?: string; state?: string }) {
+    if (!p.connectionKey || (p.state !== 'disconnected' && p.state !== 'failed')) return;
+    for (const [id, h] of [...hostOfManager.entries()]) if (h === p.connectionKey) hostOfManager.delete(id);
+    dropHost(p.connectionKey);
+  }
+
+  /** Sends an act to a host's daemon; resolves to the refusal text, or null. */
+  async function act<T = Record<string, unknown>>(host: string, method: string, params: Record<string, unknown>): Promise<{ refused: string } | { value: T }> {
+    const sessionManagerId = managerOn(host);
+    if (!sessionManagerId) return { refused: 'That host is not connected' };
+    hostOfManager.set(sessionManagerId, host);
+    const outcome = await tryRequest<T>(method, { sessionManagerId, ...params }, { timeoutMs: ACT_TIMEOUT_MS });
+    return outcome.ok ? { value: outcome.value } : { refused: outcome.error.message };
+  }
+
+  /** An act whose reply is `{item}`: the item is applied at once, the push confirms it. */
+  async function itemAct(host: string, method: string, params: Record<string, unknown>): Promise<string | null> {
+    const r = await act<{ item?: unknown }>(host, method, params);
+    if ('refused' in r) return r.refused;
+    const item = parseBacklogItem(r.value.item);
+    if (item) {
+      putItem(host, item);
+      flushSync();
+    }
+    return null;
+  }
+
+  async function pauseAct(host: string, method: 'backlog:pause' | 'backlog:resume', project?: string): Promise<string | null> {
+    const r = await act<{ paused?: unknown }>(host, method, project ? { project } : {});
+    if ('refused' in r) return r.refused;
+    const h = byHost[host];
+    if (h && r.value.paused && typeof r.value.paused === 'object') {
+      byHost = { ...byHost, [host]: { ...h, paused: parseBacklogHostState({ paused: r.value.paused }, h).paused } };
+      flushSync();
+    }
+    return null;
+  }
+
+  return {
+    /** Every listed host, this computer first. */
+    get hosts(): BacklogHost[] {
+      return Object.values(byHost).sort((a, b) => (a.hostKey === 'local' ? -1 : b.hostKey === 'local' ? 1 : a.hostKey.localeCompare(b.hostKey)));
+    },
+    host(hostKey: string): BacklogHost | undefined {
+      return byHost[hostOf(hostKey)];
+    },
+    /** Every item on a host, unordered. */
+    itemsOn(hostKey: string): BacklogItem[] {
+      return Object.values(byHost[hostOf(hostKey)]?.items ?? {});
+    },
+    get count(): number {
+      return Object.values(byHost).reduce((n, h) => n + Object.keys(h.items).length, 0);
+    },
+    /** Whether some session manager can reach the host's daemon. */
+    canReach(hostKey: string | null | undefined): boolean {
+      return !!managerOn(hostOf(hostKey));
+    },
+    async add(req: BacklogAddRequest): Promise<string | null> {
+      const { hostKey, ...params } = req;
+      const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== ''));
+      return itemAct(hostOf(hostKey), 'backlog:add', clean);
+    },
+    async remove(hostKey: string, id: string): Promise<string | null> {
+      const host = hostOf(hostKey);
+      const r = await act(host, 'backlog:remove', { id });
+      if ('refused' in r) return r.refused;
+      if (dropItem(host, id)) flushSync();
+      return null;
+    },
+    reorder(hostKey: string, id: string, target: ReorderTarget): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:reorder', { id, ...target });
+    },
+    setPriority(hostKey: string, id: string, priority: BacklogPriority): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:update', { id, priority });
+    },
+    update(hostKey: string, id: string, fields: { priority?: BacklogPriority; title?: string; prompt?: string }): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:update', { id, ...fields });
+    },
+    retry(hostKey: string, id: string): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:retry', { id });
+    },
+    /** "Clear finished": forgets the host's ended items (one project's when `project` is given). */
+    async clearEnded(hostKey: string, project?: string): Promise<string | null> {
+      const host = hostOf(hostKey);
+      const r = await act(host, 'backlog:clear', project ? { project } : {});
+      if ('refused' in r) return r.refused;
+      const h = byHost[host];
+      if (h) {
+        const ended = Object.values(h.items).filter((i) => isEnded(i) && (!project || i.project === project));
+        let dropped = false;
+        for (const i of ended) dropped = dropItem(host, i.id) || dropped;
+        if (dropped) flushSync();
+      }
+      return null;
+    },
+    /** Pauses the host's whole backlog, or one project's when `project` is given. */
+    pause(hostKey: string, project?: string): Promise<string | null> {
+      return pauseAct(hostOf(hostKey), 'backlog:pause', project);
+    },
+    resume(hostKey: string, project?: string): Promise<string | null> {
+      return pauseAct(hostOf(hostKey), 'backlog:resume', project);
+    },
+    refresh,
+    changed,
+    removed,
+    stateChanged,
+    start() {
+      if (unsubs.length) return;
+      unsubs = [
+        on<Stamped & { item?: unknown }>('backlog:changed', changed),
+        on<Stamped & { id?: unknown }>('backlog:removed', removed),
+        on<Stamped & Record<string, unknown>>('backlog:state', stateChanged),
+        on<{ sessionManagerId?: string; connectionKey?: string | null }>('sm:connected', connected),
+        on<{ connectionKey?: string; state?: string }>('connection:stateChanged', connectionState),
+        onSessionManagerGone(managerGone)
+      ];
+    },
+    stop() {
+      for (const u of unsubs) u();
+      unsubs = [];
+    },
+    /** Test seam. */
+    reset() {
+      byHost = {};
+      hostOfManager.clear();
+      listing.clear();
+    }
+  };
+}
+
+export const backlogStore = createBacklogStore();
+backlogStore.start();

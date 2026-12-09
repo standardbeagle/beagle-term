@@ -37,6 +37,7 @@
   import { RAIL_KEYS_ATTR, isTextEntry, recoverFocus } from '$lib/utils/rail-keys';
   import type { Desktop } from '$lib/types/desktop';
   import DesktopRow, { type DesktopRowHost } from './DesktopRow.svelte';
+  import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
   import NodeRow from './NodeRow.svelte';
   import HostNoteRow from './HostNoteRow.svelte';
   import {
@@ -468,7 +469,7 @@
   // --- Desktop row facts (unchanged from the card list) -------------------------------------------
 
   /** Where a desktop runs: its first remote session manager's host, else the kind (never empty). */
-  function connectionInfo(desktop: Desktop): { host?: Omit<DesktopRowHost, 'state'>; color?: string } {
+  function connectionInfo(desktop: Desktop): { host?: Omit<DesktopRowHost, 'state'>; color?: string; key?: string } {
     for (const proc of desktop.processes) {
       const sm = proc.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
       const kind = sm?.connectionKind ?? 'local';
@@ -482,7 +483,8 @@
         : undefined;
       return {
         host: { label: label || kind, title: label ? `${kind} ${tip}` : kind, color: profile?.color },
-        color: profile?.color
+        color: profile?.color,
+        key
       };
     }
     return {};
@@ -711,7 +713,10 @@
       unreadCount={desktopStore.getDesktopUnreadCount(desktop.id)}
       canClose={desktopStore.desktops.length > 1}
       connectionIndicator={connection}
-      host={hasRemote && connInfo.host ? { ...connInfo.host, state: connection } : undefined}
+      host={hasRemote && connInfo.host
+        ? { ...connInfo.host, state: connection, upgrade: liveUpgradeStore.statusOf(connInfo.key) }
+        : undefined}
+      localUpgrade={hasRemote ? null : liveUpgradeStore.statusOf('local')}
       profileColor={connInfo.color}
       gitBranch={isActive ? fgEnv?.gitBranch : undefined}
       cwd={isActive

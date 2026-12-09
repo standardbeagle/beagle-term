@@ -79,10 +79,22 @@ panes; and custom events (`beaglectl events emit`). See the beagleterm-operation
     beaglectl notice post --title "Which database?" --option pg=Postgres --option sqlite=SQLite --recommend pg
 
 Status updates, finished reports, direct answers, questions and anything the user must act on go to
-the project's notice queue in the window (MCP: notice_post, notice_wait, notice_list). The same
+the project's notice queue in the window (MCP: notice_post, notice_wait, notice_list). When an update
+needs a decision, post the decision as the question: `--option` for one (recommended first), an
+interview (`beaglectl interview ask`, one card per decision) for several - never a "Decide" list in a
+body. The same
 `--key` updates a notice in place; `--html report.html` posts a full page; `--option` makes it a
 question the user answers in place, read back with `beaglectl notice wait <id>`. See the
 beagleterm-notices skill.
+
+## Queue work for another agent
+
+    beaglectl backlog add -- Fix the flaky login test in tests/auth.spec.ts
+    beaglectl backlog list
+
+Queues an agent session (claude or agy) for the project instead of starting it now; the session
+server starts it in its own terminal when there is room, highest priority first, unless the user
+paused the backlog (MCP: backlog_add, backlog_list). See the beagleterm-backlog skill.
 
 ## Say what you are doing
 
@@ -105,7 +117,7 @@ outside a terminal that offers resume.
 
 exposes the same verbs as tools (terminal_list, terminal_read, terminal_send, terminal_key,
 terminal_wait, terminal_kill, run_command, operation_*, process_list, message_send,
-message_read, message_ack, events_watch, events_emit, notice_post, notice_wait, notice_list, shutdown_status, provenance_of, beagleterm_capabilities) plus PowerShell objects as JSON, and one `ui` tool for the window's
+message_read, message_ack, events_watch, events_emit, notice_post, notice_wait, notice_list, backlog_add, backlog_list, shutdown_status, provenance_of, beagleterm_capabilities) plus PowerShell objects as JSON, and one `ui` tool for the window's
 editors, viewers, panels, chats, dock and browser panels (`ui {domain: "help"}` lists its verbs).
 
 ## More
@@ -130,5 +142,5 @@ Inside BeagleTerm, also:
   (skills and the MCP server) with an agent CLI; `beaglectl plugin install` does it for Claude Code.
 
 The beagleterm plugin splits this into focused skills: beagleterm-terminals,
-beagleterm-desktops, beagleterm-agent-teams, beagleterm-messaging, beagleterm-notices, beagleterm-browser, beagleterm-operations, beagleterm-secrets, beagleterm-fleet,
+beagleterm-desktops, beagleterm-agent-teams, beagleterm-messaging, beagleterm-notices, beagleterm-backlog, beagleterm-browser, beagleterm-operations, beagleterm-secrets, beagleterm-fleet,
 beagleterm-widgets and beagleterm-window.

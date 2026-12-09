@@ -87,6 +87,18 @@ func TestNoticePostSendsTheParamsAndPrintsTheID(t *testing.T) {
 	}
 }
 
+func TestNoticePostPrintsTheDaemonsHintOnStderr_AndOnlyTheIDOnStdout(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"notice.post": {
+		`{"notice":{"id":"n-2"},"replaced":false,"hint":"use interview_ask for several decisions"}`}}}
+	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--kind", "action", "--title", "Decide these")
+	if code != 0 || out != "n-2\n" {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+	if errOut != "hint: use interview_ask for several decisions\n" {
+		t.Fatalf("stderr %q", errOut)
+	}
+}
+
 func TestNoticePostOmitsWhatWasNotGiven_AndAlwaysSendsCwd(t *testing.T) {
 	c := &fakeCaller{}
 	code, _, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "hi")
@@ -348,3 +360,24 @@ func TestNoticeWaitPrintsTheChosenOptionsThenTheUsersWords(t *testing.T) {
 	}
 }
 
+
+func TestNoticePostSendsScopeAndDemand_AndRefusesBadOnesUnsent(t *testing.T) {
+	c := &fakeCaller{}
+	code, _, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "Disk 95% full", "--scope", "host", "--demand", "ambient")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if p := c.last("notice.post"); p["scope"] != "host" || p["demand"] != "ambient" {
+		t.Fatalf("params %v", p)
+	}
+	for _, bad := range [][]string{
+		{"post", "--title", "x", "--scope", "galaxy"},
+		{"post", "--title", "x", "--demand", "urgent"},
+		{"post", "--title", "x", "--scope", "host", "--project", "app"},
+	} {
+		c := &fakeCaller{}
+		if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), bad...); code == 0 || c.last("notice.post") != nil {
+			t.Fatalf("%v: exit %d, sent %v", bad, code, c.last("notice.post"))
+		}
+	}
+}

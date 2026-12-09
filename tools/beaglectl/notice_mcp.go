@@ -13,7 +13,12 @@ import (
 
 const noticeUseWhen = "Use it for whatever must not get lost in your terminal's scrollback: a status update on long " +
 	"work, a direct answer to something the user asked, a finished report, and anything the user must do " +
-	"(kind action). "
+	"(kind action). When an update needs a decision, the update IS the question: one decision -> question.options " +
+	"(recommended first, a one-line consequence in each option's detail, a preview when it is visual); a list of " +
+	"decisions -> interview_ask, one card each. Never put a \"Decide\" list in a body: an action notice with no " +
+	"options and no actions can only be answered in free text, and the reply's hint says so. Kind update is only " +
+	"for news that needs nothing from the user. Title: the question itself, under ~80 characters; summary: one " +
+	"sentence; body: at most ~5 short lines of context, no stacked bold headings, findings in a separate update. "
 
 func noticeMCPTools() []mcpTool {
 	return []mcpTool{
@@ -29,8 +34,9 @@ func noticeMCPTools() []mcpTool {
 				"free_text for their own words; they answer it in the window, in place, and wait_seconds waits for it " +
 				"(else call notice_wait); a plain question (no project, severity, category, summary, html or actions) " +
 				"goes through the terminal's Program Question Protocol where it offers one, and its id is then the round's " +
-				"q_… (notice_wait takes it the same way). A plain kind-action notice that asks in words (\"Should I squash?\") takes a " +
-				"reply too, which arrives in your mailbox (message_read). Returns {notice, replaced} and, when you " +
+				"q_… (notice_wait takes it the same way). A kind-action notice with no question and no actions takes a free-text " +
+				"reply (to notice_wait and your mailbox), and only that reply resolves it - the fallback, not a shape to " +
+				"choose. Returns {notice, replaced, hint?} (hint: the daemon's note when the post asks without options) and, when you " +
 				"waited, the answer: {choices, labels, text} for a question, {actionId} for a pressed action.",
 			InputSchema: schema(map[string]map[string]any{
 				"title":     str("One line the queue shows (up to 200 characters)."),
@@ -43,6 +49,8 @@ func noticeMCPTools() []mcpTool {
 				"category":  str("<tool>.<kind>, lowercase, e.g. kw.verify or ci.build."),
 				"key":       str("A stable key (up to 128): posting it again replaces that notice instead of adding one."),
 				"project":   str("A project key, name or path. Default: the project of your working directory."),
+				"scope":     {"type": "string", "enum": []string{"project", "host"}, "description": "project (default) | host: about this machine as a whole (its server, its disk), filed in the host's own queue. A host notice names no project."},
+				"demand":    {"type": "string", "enum": []string{"ambient", "outcome", "decide", "blocked"}, "description": "What it asks of the user, which decides where the window shows it: ambient (only in its queue and history), outcome (To review), decide or blocked (Needs you). Default: from kind."},
 				"question": map[string]any{
 					"type": "object",
 					"description": "Makes it a question (kind action). {options: [{id, label, detail?, preview?, previewMarkdown?}] (up to 8; id like an " +
@@ -63,8 +71,8 @@ func noticeMCPTools() []mcpTool {
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				p := noticePost{Project: strArg(a, "project"), Kind: strArg(a, "kind"), Severity: strArg(a, "severity"),
 					Category: strArg(a, "category"), Key: strArg(a, "key"), Title: strArg(a, "title"),
-					Summary: strArg(a, "summary"),
-					Body:    strArg(a, "body"), HTML: strArg(a, "html")}
+					Summary: strArg(a, "summary"), Scope: strArg(a, "scope"), Demand: strArg(a, "demand"),
+					Body: strArg(a, "body"), HTML: strArg(a, "html")}
 				if f := strArg(a, "html_file"); f != "" {
 					if p.HTML != "" {
 						return "", errors.New("pass html or html_file, not both")

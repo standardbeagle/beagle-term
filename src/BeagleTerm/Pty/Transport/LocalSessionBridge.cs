@@ -506,7 +506,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
     ///   2. Framework-dependent DLL in app directory (production)
     ///   3. Self-contained apphost in app directory (production)
     /// </summary>
-    private static string? FindServerBinary()
+    internal static string? FindServerBinary()
     {
         var baseDir = AppContext.BaseDirectory;
 
@@ -549,6 +549,35 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
 
         return null;
     }
+
+    /// <summary>
+    /// The build this app would start as its local daemon: the informational version (version + commit) of the server
+    /// binary <see cref="FindServerBinary"/> finds — the same string the daemon reports as <c>server.capabilities</c>'s
+    /// <c>version</c>. Null when there is no binary or it carries no version.
+    /// </summary>
+    internal static string? ExpectedServerVersion()
+    {
+        try
+        {
+            return FindServerBinary() is { } path
+                ? System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductVersion is { Length: > 0 } v ? v : null
+                : null;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[LocalSessionBridge] Could not read the local server's version: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The head of the command line a live upgrade asks the running local daemon to become (<c>server.upgrade
+    /// {program}</c>; it appends its own arguments): this app's server binary, run as <see cref="BuildServerStartInfo"/>
+    /// runs it. Null when there is none.
+    /// </summary>
+    internal static string[]? SuccessorProgram()
+        => FindServerBinary() is not { } path ? null
+            : path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? ["dotnet", "exec", path] : [path];
 
     /// <summary>
     /// Builds the start info for the local daemon. Separated from <see cref="StartServerProcess"/>

@@ -91,7 +91,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     [
         _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
         _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler, _webDeviceHandler,
-        _projectHandler, _noticeHandler,
+        _projectHandler, _noticeHandler, _backlogHandler,
         _browserWatchHandler, _provenanceHandler,
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
@@ -195,6 +195,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Events.EventRpcHandler _eventHandler = null!;
     /// <summary>A pending stop or replace of this daemon: the warning every terminal gets (Shutdown/).</summary>
     private Shutdown.ShutdownPlanner _shutdown = null!;
+    /// <summary>The daemon's own notices about this host (shutdown, upgrade, busy), in the host's post queue.</summary>
+    private Posts.HostNotices _hostNotices = null!;
     private Shutdown.ShutdownRpcHandler _shutdownHandler = null!;
 
     /// <summary>
@@ -223,6 +225,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private IDisposable? _autoContinueRegistration;
     private readonly Projects.ProjectRpcHandler _projectHandler;
     private readonly Posts.PostRpcHandler _noticeHandler;
+    /// <summary><c>backlog.*</c>: this host's queue of agent sessions, started as capacity frees (docs/design/backlog/DESIGN.md).</summary>
+    private Backlog.BacklogRpcHandler _backlogHandler = null!;
     // The open Program Question / Edit protocol over the posts (docs/protocols), and its endpoint (production only).
     private ProgramQuestion.ProgramQuestionService? _pqService;
     private ProgramQuestion.ProgramQuestionListener? _pqListener;
@@ -809,12 +813,18 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A command's terminal the user was at (typed into, or it waits on them) makes the command interactive: never re-run.
         _smHandler.TerminalIsInteractive = pid => _processHandler.TryGetLiveProcess(pid, out var terminal)
             && (terminal.Draft.UserInputSeq > 0 || terminal.CurrentActivity(DateTime.UtcNow)?.State == ActivityClassifier.NeedsInput);
+        // The host's own notices are posts the daemon writes; the window renders them from the post feed.
+        _hostNotices = new Posts.HostNotices(_noticeHandler.Store) { ShutdownChoice = ChooseShutdownAsync };
+        var pressedBefore = _noticeHandler.Pressed;
+        _noticeHandler.Pressed = post => _hostNotices.OnPressed(post) || (pressedBefore?.Invoke(post) ?? false);
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,
             () => _clients.Values.ToArray(), FinalStopAsync,
             // Not terminals, cut off all the same: PowerShell commands still running, and agent chats.
             () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats(), .. _copilotHandler.LiveChats()],
             // What a live upgrade would hand over: the plan waits for nothing that keeps running (LiveUpgradeReadiness).
-            ReadinessForLiveUpgrade), ledger: ledger);
+            ReadinessForLiveUpgrade, _hostNotices.Shutdown), ledger: ledger);
+        // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
+        _hostNotices.ClearStale();
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;
@@ -822,6 +832,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _desktopHandler.Feed.Bus = _events;
         WireChecks();
         WireProjectSummary();
+        WireBacklog();
         WireFleet();
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
         _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
@@ -936,8 +947,33 @@ public sealed partial class SessionServer : IAsyncDisposable
             HolderOf = _processHandler.HolderClientIdOf,
         };
         _processHandler.Allocations = allocations;
+        if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);
         allocations?.StartOveruseCheck(_processHandler, _messageHandler, _surfaceHandler, _events);
         allocations?.StartProvenance(_provenanceHandler);
+    }
+
+    /// <summary>
+    /// The backlog (docs/design/backlog/DESIGN.md): <c>backlog.db</c> beside this daemon's other data (a test daemon's in
+    /// its temp root), starting items as terminals through the process handler and finishing them when they exit. A
+    /// capacity provider, when one is installed, registers itself on <see cref="Backlog.BacklogService.Capacity"/>.
+    /// </summary>
+    private void WireBacklog()
+    {
+        var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
+        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")))
+        {
+            Start = _processHandler.StartBacklogItemAsync,
+            IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _),
+            ActivityOf = _processHandler.ActivityStateOf,
+            ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key)),
+            Worktrees = new Backlog.GitBacklogWorktrees(),
+        };
+        _backlogHandler = new Backlog.BacklogRpcHandler(service, _projectHandler.Registry)
+        {
+            ResolveRepo = cwd => _smHandler.Repos.Get(cwd),
+            Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
+        };
+        _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
     }
 
     /// <summary>
@@ -960,6 +996,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private void StartAbandonedSweep()
     {
         StartActivityPublisher();
+        _backlogHandler.Service.StartLoop();
         _abandonedSweepTimer ??= new Timer(_ =>
         {
             SweepAbandonedSessionManagers();
@@ -1777,6 +1814,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("browser", () => _browserWatchHandler.CleanupClient(client.Id));
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
         RunCleanupStep("project", () => _projectHandler.CleanupClient(client.Id));
+        RunCleanupStep("backlog", () => _backlogHandler.CleanupClient(client.Id));
         RunCleanupStep("notice", () => _noticeHandler.CleanupClient(client.Id));
         RunCleanupStep("inbox", () => _inboxFollow?.CleanupClient(client.Id));
         RunCleanupStep("secret", () => _secretHandler.CleanupClient(client.Id));
@@ -1861,10 +1899,16 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private readonly DispatchCapacity _dispatchCapacity = new();
 
-    private static Task ReplyBusyAsync(ServerClient client, JsonRpcRequest request,
+    private Task ReplyBusyAsync(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
         ServerLog.Log($"!! busy: {request.Method} id={request.Id} client={client.Id[..8]} not admitted");
+        // The user hears of a dropped notification from the host's notice (HostNotices.Busy), written off the read loop.
+        if (request.IsNotification && _hostNotices is { } notices)
+        {
+            var method = request.Method;
+            ThreadPool.QueueUserWorkItem(_ => notices.Busy(method));
+        }
         // A notification carries no id, so an error REPLY would name nothing — but sending
         // nothing is how a refused keystroke or permission answer died silently. Answer with a
         // notification of its own so the GUI can say what was dropped and why.
@@ -1873,6 +1917,22 @@ public sealed partial class SessionServer : IAsyncDisposable
                 new { method = request.Method }), cancellationToken)
             : client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
                 ClientDispatchScheduler.BusyMessage, cancellationToken);
+    }
+
+    /// <summary>
+    /// A button on the shutdown notice (<see cref="Posts.HostNotices"/>): the same choices the window's bar sends as
+    /// <c>server.announceShutdown</c> / <c>server.cancelShutdown</c>, for the plan the notice was about and no other.
+    /// </summary>
+    private async Task ChooseShutdownAsync(string action, Shutdown.ShutdownNotice plan)
+    {
+        if (action == Posts.HostNotices.ActCancel) { _shutdown.Cancel(plan.Id, "window", null); return; }
+        if (action is not (Posts.HostNotices.ActNow or Posts.HostNotices.ActIdle)) return;
+        // Never starts a plan: a press that lands after the plan ended does nothing.
+        if (_shutdown.Current() is not { State: Shutdown.ShutdownPlanner.StatePending } current || current.Id != plan.Id) return;
+        var announced = await _shutdown.AnnounceAsync(new Shutdown.ShutdownRequest(plan.Action, plan.Reason, TimeSpan.Zero,
+            WhenIdle: false, Immediately: action == Posts.HostNotices.ActNow, ReplaceWith: null, RequestedBy: "window",
+            UntilIdle: action == Posts.HostNotices.ActIdle)).ConfigureAwait(false);
+        if (announced.FinalStop is { } finalStop) await finalStop().ConfigureAwait(false);
     }
 
     /// <param name="progress">
@@ -2170,6 +2230,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
+        _backlogHandler?.Service.Dispose();
         _pqService?.Dispose();
         if (_pqListener is not null) await _pqListener.DisposeAsync();
         _activityPublisher?.Dispose();

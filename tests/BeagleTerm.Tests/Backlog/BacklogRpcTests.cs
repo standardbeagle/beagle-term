@@ -1,0 +1,175 @@
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Projects;
+using BeagleTerm.Terminal;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Backlog;
+
+/// <summary>
+/// <c>backlog.*</c>: clients pass facts and the daemon decides — which project a reference names, whether the agent and
+/// priority are ones it knows — and a subscribed window hears every change. In memory: never a real backlog.db.
+/// </summary>
+public sealed class BacklogRpcTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-backlog-rpc-" + Guid.NewGuid().ToString("N")[..12]);
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 8, 9, 0, 0, TimeSpan.Zero));
+    private readonly ProjectRegistry _projects;
+    private readonly BacklogRpcHandler _handler;
+
+    public BacklogRpcTests()
+    {
+        Directory.CreateDirectory(_root);
+        _projects = new ProjectRegistry(null, _time, home: Path.Combine(_root, "home"));
+        _projects.Record("/w/bt", Repo("/w/bt", "github.com/acme/beagle-term"), opened: false);
+        _projects.Record("/w/one/app", Repo("/w/one/app", "github.com/acme/app"), opened: false);
+        _projects.Record("/w/two/app", Repo("/w/two/app", "github.com/jdoe/app"), opened: false);
+        var service = new BacklogService(new BacklogStore(null), _time, maxRunning: 2) { NudgeOnChange = false };
+        _handler = new BacklogRpcHandler(service, _projects);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    private static RepoIdentity Repo(string root, string origin) =>
+        new(RepoIdentityStates.Repo, root, root, "main", false, origin);
+
+    private sealed record Peer(ServerClient Client, MemoryStream Sink);
+
+    private static Peer NewPeer(bool window = false)
+    {
+        var sink = new MemoryStream();
+        var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+        if (window) Assert.True(client.TryDeclareWindow());
+        return new Peer(client, sink);
+    }
+
+    private async Task<JsonElement> CallAsync(Peer peer, string method, object args)
+    {
+        peer.Sink.SetLength(0);
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, args))!;
+        await _handler.HandleAsync(method, peer.Client, request, CancellationToken.None);
+        return Frames(peer).First(f => f.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number);
+    }
+
+    private static JsonElement[] Frames(Peer p) =>
+        Encoding.UTF8.GetString(p.Sink.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => JsonDocument.Parse(l).RootElement.Clone()).ToArray();
+
+    private static string? Reason(JsonElement reply) =>
+        reply.TryGetProperty("error", out var e) ? e.GetProperty("data").GetProperty("reason").GetString() : null;
+
+    [Fact]
+    public async Task Add_resolves_a_project_by_name_and_queues_a_claude_session_by_default()
+    {
+        var reply = await CallAsync(NewPeer(), "backlog.add", new { project = "beagle-term", prompt = "Fix the login bug\nDetails…" });
+
+        var item = reply.GetProperty("result").GetProperty("item");
+        Assert.Equal("origin:github.com/acme/beagle-term", item.GetProperty("project").GetString());
+        Assert.Equal("beagle-term", item.GetProperty("projectName").GetString());
+        Assert.Equal("claude", item.GetProperty("agent").GetString());
+        Assert.Equal("normal", item.GetProperty("priority").GetString());
+        Assert.Equal("queued", item.GetProperty("state").GetString());
+        Assert.Equal("Fix the login bug", item.GetProperty("title").GetString());
+        Assert.Equal("client", item.GetProperty("source").GetProperty("kind").GetString());
+        Assert.StartsWith("bl_", item.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task Add_refuses_what_it_cannot_place_or_does_not_know()
+    {
+        var peer = NewPeer();
+        Assert.Equal("unknown-project", Reason(await CallAsync(peer, "backlog.add", new { project = "nope", prompt = "x" })));
+        var ambiguous = await CallAsync(peer, "backlog.add", new { project = "app", prompt = "x" });
+        Assert.Equal("ambiguous-project", Reason(ambiguous));
+        Assert.Equal(2, ambiguous.GetProperty("error").GetProperty("data").GetProperty("candidates").GetArrayLength());
+        Assert.Equal("bad-agent", Reason(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", agent = "bash" })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", priority = "asap" })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "" })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.add",
+            new { project = "beagle-term", prompt = new string('x', BacklogRpcHandler.MaxPromptChars + 1) })));
+        Assert.Equal("bad-cwd", Reason(await CallAsync(peer, "backlog.add", new { prompt = "x", cwd = Path.Combine(_root, "missing") })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.add",
+            new { project = "beagle-term", prompt = "x", source = new { kind = "Not A Kind" } })));
+        Assert.Empty(_handler.Service.List());
+    }
+
+    [Fact]
+    public async Task Add_with_only_a_folder_resolves_its_project_from_the_path()
+    {
+        var folder = Path.Combine(_root, "scratch");
+        Directory.CreateDirectory(folder);
+        _handler.ResolveRepo = _ => new RepoIdentity(RepoIdentityStates.None, null, null, null, false, null);
+
+        var reply = await CallAsync(NewPeer(), "backlog.add", new { prompt = "tidy up", cwd = folder, agent = "agy" });
+
+        var item = reply.GetProperty("result").GetProperty("item");
+        Assert.Equal("folder:" + RepoPaths.Canonicalize(folder), item.GetProperty("project").GetString());
+        Assert.Equal(folder, item.GetProperty("cwd").GetString());
+        Assert.Equal("agy", item.GetProperty("agent").GetString());
+    }
+
+    [Fact]
+    public async Task A_subscribed_window_hears_adds_removals_and_pauses()
+    {
+        var window = NewPeer(window: true);
+        var listed = await CallAsync(window, "backlog.list", new { subscribe = true, window = true });
+        Assert.Empty(listed.GetProperty("result").GetProperty("items").EnumerateArray());
+        Assert.False(listed.GetProperty("result").GetProperty("paused").GetProperty("global").GetBoolean());
+
+        var cli = NewPeer();
+        window.Sink.SetLength(0);
+        var added = await CallAsync(cli, "backlog.add", new { project = "beagle-term", prompt = "a" });
+        var id = added.GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+        Assert.Contains(Frames(window), f => f.GetProperty("method").GetString() == "backlog.changed"
+            && f.GetProperty("params").GetProperty("item").GetProperty("id").GetString() == id);
+
+        window.Sink.SetLength(0);
+        var paused = await CallAsync(cli, "backlog.pause", new { project = "beagle-term" });
+        Assert.Equal("origin:github.com/acme/beagle-term",
+            Assert.Single(paused.GetProperty("result").GetProperty("paused").GetProperty("projects").EnumerateArray()).GetString());
+        Assert.Contains(Frames(window), f => f.GetProperty("method").GetString() == "backlog.state");
+
+        var list = await CallAsync(cli, "backlog.list", new { project = "beagle-term" });
+        var row = Assert.Single(list.GetProperty("result").GetProperty("items").EnumerateArray());
+        Assert.Equal("project-paused", row.GetProperty("waitingFor").GetString());
+
+        window.Sink.SetLength(0);
+        Assert.True((await CallAsync(cli, "backlog.remove", new { id })).GetProperty("result").GetProperty("removed").GetBoolean());
+        Assert.Contains(Frames(window), f => f.GetProperty("method").GetString() == "backlog.removed");
+        Assert.Equal("not-found", Reason(await CallAsync(cli, "backlog.remove", new { id })));
+
+        _handler.CleanupClient(window.Client.Id);
+        Assert.Equal(0, _handler.SubscriberCountForTest);
+    }
+
+    [Fact]
+    public async Task Reorder_and_update_check_their_arguments_and_resume_clears_a_global_pause()
+    {
+        var peer = NewPeer();
+        var a = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "a" })).GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+        var b = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "b" })).GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = b })));
+        await CallAsync(peer, "backlog.reorder", new { id = b, position = "top" });
+        Assert.Equal([b, a], BacklogOrder.WithinProject(_handler.Service.List()).Select(i => i.Id));
+
+        var updated = await CallAsync(peer, "backlog.update", new { id = a, priority = "urgent" });
+        Assert.Equal("urgent", updated.GetProperty("result").GetProperty("item").GetProperty("priority").GetString());
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.update", new { id = a, priority = "soon" })));
+        Assert.Equal("not-ended", Reason(await CallAsync(peer, "backlog.retry", new { id = a })));
+
+        await CallAsync(peer, "backlog.pause", new { });
+        Assert.True(_handler.Service.Pause.Global);
+        var resumed = await CallAsync(peer, "backlog.resume", new { });
+        Assert.False(resumed.GetProperty("result").GetProperty("paused").GetProperty("global").GetBoolean());
+        Assert.Equal("unknown-project", Reason(await CallAsync(peer, "backlog.pause", new { project = "nope" })));
+    }
+}

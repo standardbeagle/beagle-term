@@ -1,0 +1,92 @@
+/**
+ * An automatic live upgrade of a host's session server, as its connection badge shows it.
+ *
+ * The product rule: an upgrade that cuts nothing off just happens, with a status indicator and no message. The backend
+ * decides (the daemon's preview, `LiveUpgradePolicy`) and reports progress as `connection:liveUpgrade`; this is the pure
+ * half — what each report does to a host's status, and the words of the badge. No toast, no notice, no inbox entry: a
+ * failure's words travel its own error path (the older-server notice, the question), so here it only ends the status.
+ */
+
+export type LiveUpgradePhase = 'upgrading' | 'upgraded';
+
+export interface LiveUpgradeStatus {
+  phase: LiveUpgradePhase;
+  /** The build the server ran before, when known (a version or a payload hash). */
+  fromVersion?: string;
+  /** The build it runs now / is being upgraded to. */
+  toVersion?: string;
+  /** When the phase began (ms since epoch). */
+  since: number;
+}
+
+/** How long "upgraded" stays on the badge before it settles back to the plain host tag. */
+export const UPGRADED_SETTLE_MS = 6_000;
+
+/**
+ * An "upgrading" that never hears back is dropped after this long, so a lost report never leaves a badge spinning. Long:
+ * a cold deploy to a slow host takes minutes.
+ */
+export const UPGRADING_CAP_MS = 5 * 60_000;
+
+function str(v: unknown): string | undefined {
+  return typeof v === 'string' && v !== '' ? v : undefined;
+}
+
+/**
+ * The status a `connection:liveUpgrade` report leaves for its host. `null`: nothing to show (a failure, or an unknown
+ * phase). `undefined`: the payload is not one (no key), and nothing changes.
+ */
+export function applyLiveUpgrade(
+  raw: unknown,
+  now: number
+): { key: string; status: LiveUpgradeStatus | null } | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const p = raw as Record<string, unknown>;
+  const key = str(p.connectionKey);
+  if (!key) return undefined;
+  const fromVersion = str(p.fromVersion);
+  const toVersion = str(p.toVersion);
+  if (p.phase === 'upgrading' || p.phase === 'upgraded') {
+    return {
+      key,
+      status: {
+        phase: p.phase,
+        ...(fromVersion ? { fromVersion } : {}),
+        ...(toVersion ? { toVersion } : {}),
+        since: now
+      }
+    };
+  }
+  // 'failed' (or anything else): the badge goes back to the host's own state; the error path says why.
+  return { key, status: null };
+}
+
+/** The status still worth showing at `now`, or null once it has settled (or an upgrade never reported back). */
+export function visibleUpgrade(status: LiveUpgradeStatus | null | undefined, now: number): LiveUpgradeStatus | null {
+  if (!status) return null;
+  const age = now - status.since;
+  if (status.phase === 'upgraded') return age < UPGRADED_SETTLE_MS ? status : null;
+  return age < UPGRADING_CAP_MS ? status : null;
+}
+
+/** A build as a person reads it: a long hash cut to 8 characters, a version kept whole (up to the commit suffix). */
+export function shortBuild(v: string | undefined): string {
+  if (!v) return 'unknown';
+  if (/^[0-9a-f]{12,}$/i.test(v)) return v.slice(0, 8);
+  const plus = v.indexOf('+');
+  if (plus > 0) return `${v.slice(0, plus)}+${v.slice(plus + 1, plus + 9)}`;
+  return v;
+}
+
+/** The badge's word: "upgrading" / "upgraded". */
+export function upgradeLabel(status: LiveUpgradeStatus): string {
+  return status.phase === 'upgrading' ? 'upgrading' : 'upgraded';
+}
+
+/** The badge's tooltip line: what is happening and the version change. */
+export function upgradeTooltip(status: LiveUpgradeStatus): string {
+  const change = `${shortBuild(status.fromVersion)} → ${shortBuild(status.toVersion)}`;
+  return status.phase === 'upgrading'
+    ? `Upgrading the session server live (${change}); everything keeps running`
+    : `Session server upgraded live (${change}); nothing was interrupted`;
+}

@@ -107,6 +107,7 @@ src/BeagleTerm.SessionServer/SessionServer.cs::RunCleanupStep("fleet", () => _fl
 src/BeagleTerm.SessionServer/SessionServer.cs::table = new Fleet.FleetLeaseTable(resources: file.Load());  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::table.AddResource(new Fleet.FleetResource(m.Name, m.Kind!));  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::WireFleet();  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);  # phase 4: fleet registers on the backlog's generic capacity seam; moves with the plugin process
 tools/beaglectl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "beaglectl fleet hook pre-agent", "timeout": 900 }  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
 tools/beaglectl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "beaglectl fleet hook subagent-stop", "timeout": 30 },  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
 tools/beaglectl/agent-plugin/beagleterm/skills/beagleterm-fleet::**  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's

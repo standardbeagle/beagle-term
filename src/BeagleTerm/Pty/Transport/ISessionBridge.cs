@@ -173,6 +173,12 @@ public interface ISessionBridgeManager
     /// </summary>
     event EventHandler<OlderServerAttachedEventArgs>? OlderServerReplacing { add { } remove { } }
 
+    /// <summary>
+    /// An automatic live upgrade of a key's session server moved: started, done, or did not happen. What the window's
+    /// connection badge shows — a status, never a message (<see cref="LiveUpgradeStatusEventArgs"/>).
+    /// </summary>
+    event EventHandler<LiveUpgradeStatusEventArgs>? LiveUpgradeStatusChanged { add { } remove { } }
+
     /// <summary>Fired when a connection is re-established after a drop.</summary>
     event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
 
@@ -205,6 +211,39 @@ public enum ServerReplaceMode
 }
 
 /// <summary>A connection that came up on an older session server (<see cref="ISessionBridgeManager.OlderServerAttached"/>).</summary>
+/// <summary>Where an automatic live upgrade is (<see cref="ISessionBridgeManager.LiveUpgradeStatusChanged"/>).</summary>
+public enum LiveUpgradePhase
+{
+    /// <summary>The upgrade is running: the badge says "upgrading".</summary>
+    Upgrading,
+
+    /// <summary>It is done and nothing was cut off: the badge says so briefly, then settles.</summary>
+    Upgraded,
+
+    /// <summary>It did not happen (the old server kept serving). The error path and, when it needs one, the question say why.</summary>
+    Failed,
+}
+
+/// <summary>An automatic live upgrade's progress for one key, with the version change for the badge's tooltip.</summary>
+public sealed class LiveUpgradeStatusEventArgs(string connectionKey, LiveUpgradePhase phase, string? fromVersion, string? toVersion,
+    string? detail = null) : EventArgs
+{
+    public string ConnectionKey { get; } = connectionKey;
+    public LiveUpgradePhase Phase { get; } = phase;
+    public string? FromVersion { get; } = fromVersion;
+    public string? ToVersion { get; } = toVersion;
+
+    /// <summary>For <see cref="LiveUpgradePhase.Failed"/>: why, as a fixed user-facing phrase (never host output).</summary>
+    public string? Detail { get; } = detail;
+
+    public string PhaseWord => Phase switch
+    {
+        LiveUpgradePhase.Upgrading => "upgrading",
+        LiveUpgradePhase.Upgraded => "upgraded",
+        _ => "failed",
+    };
+}
+
 public sealed class OlderServerAttachedEventArgs(string connectionKey, Utilities.OlderServerNotice notice) : EventArgs
 {
     public string ConnectionKey { get; } = connectionKey;

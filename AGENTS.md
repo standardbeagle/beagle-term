@@ -1428,6 +1428,11 @@ needs a fleet hook, build the generic extension point instead.
   (`UiResponsivenessProbe`): a stalled UI thread is logged while it lasts and again with its length,
   with the outbound backlog and memory at that moment, and a `memory:` line every 15 minutes splits
   private bytes into GC heap per generation, committed-but-free GC memory, and the native rest.
+- **An older server that can be upgraded with nothing cut off is not asked about.** The GUI attaches,
+  asks the daemon's live preview, and upgrades live-only with a status on the host tag and no message;
+  anything cut off (pipes `/claude`, a running command, an agent chat, something busy) is the
+  `UpgradeImpact` question. The rule is `LiveUpgradePolicy` only; a refused live swap keeps the old
+  server and asks, never restarts. `BEAGLE_UPGRADE_ASK=always` asks every time (docs/design/live-upgrade.md §5.1b).
 - **A replace-the-server question nobody answered is not a decline.** `IServerReplacementConfirmer.AskReplaceAsync`
   says who decided (`Approved` / `Declined` / `Unanswered`); a connection that kept an older daemon
   records `OlderServer`, its manager raises `OlderServerAttached` after `Connected`
