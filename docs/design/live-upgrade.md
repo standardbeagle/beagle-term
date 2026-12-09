@@ -542,9 +542,24 @@ swap. It now leaves the daemons running, swaps the directory (the GUI and the ad
 stopped first), and then runs the NEW build's `--stop-local --all-instances --live-first
 --only-pids <the daemons it left>`. Each old daemon is asked to hand its terminals to the new
 build. A daemon that cannot (an older build, terminals outside the host) is stopped gracefully by
-the same command, with its cut-off work in the ledger; whichever of them still runs afterwards is
-killed. `-NoLiveUpgrade` restores the old order outright. The PTY host is outside the install
+the same command, with its cut-off work in the ledger. One from a server image that still runs
+afterwards is **left running** and reported: it holds nothing the install replaces, and it holds the
+user's terminals (the window attaches to it and offers "Replace now"). Only a daemon running out of
+the retired directory is still killed, since it would pin it against every later install. A swap
+refused because a daemon under the directory holds it stops those daemons, never the image ones.
+`-NoLiveUpgrade` restores the old order outright. The PTY host is outside the install
 directory, so the installer neither sees nor stops it.
+
+**The socket, not the discovery file, says who serves it.** `--stop-local` (and the window) find a
+daemon through `local-server.info`, which the daemon writes once at start. On the tablet
+(2026-12-09) a live upgrade's successor ended up with no entry naming it, so the window took the
+live daemon for "none" and started five daemons, one every ~13s, each refused the bind; the next
+install's `--live-first` printed "No running local session daemon" and then, after 15s, killed the
+daemon it had kept for the upgrade. Now: the daemon retries the write (on Windows a rename over a
+file someone is reading fails) and logs a failure to `server.log`, and while it serves the socket it
+checks the entry every 5s and rewrites one that names anyone else; every reader that finds no live
+entry asks the socket itself (`health` carries the pid — `LocalServerDiscovery.AskSocket`); and the
+window never starts a daemon into a socket something serves.
 
 **The daemon runs from a server image, not from the install** (`ServerImage`). Windows refuses to
 rename a directory while a process has a file in it mapped, and a daemon maps every assembly it has

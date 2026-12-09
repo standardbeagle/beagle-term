@@ -349,6 +349,58 @@ public class InstallWindowsScriptTests : IDisposable
         Assert.True(inPlaceHandover < inPlaceDone, "the in-place path never hands the kept daemons over");
     }
 
+    /// <summary>
+    /// A stand-in session daemon running from one of the install's server images (ServerImage.cs): an exe named
+    /// BeagleTerm.SessionServer.exe in <c>&lt;home&gt;\.config\beagleterm\server-images\&lt;id&gt;</c>, whose
+    /// <c>.image-source</c> names <paramref name="app"/> — what the installer keeps for a live upgrade.
+    /// </summary>
+    private Process StartStandInImageDaemon(string home, string app)
+    {
+        var image = Path.Combine(home, ".config", "beagleterm", "server-images", "0123456789abcdef");
+        Directory.CreateDirectory(image);
+        File.WriteAllText(Path.Combine(image, ".image-source"), app);
+        return StartStandIn(Path.Combine(image, "BeagleTerm.SessionServer.exe"), "--local");
+    }
+
+    /// <summary>
+    /// A daemon the install keeps for a live upgrade is never killed by it, handed over or not. On the tablet
+    /// (2026-12-09) the new build's --stop-local --live-first did not find the kept daemon ("No running local session
+    /// daemon"), and the install killed it 15s later as one that "neither handed over nor stopped" — with every terminal
+    /// and agent in it, the outcome a live upgrade exists to prevent. Here the package has no daemon to hand over to
+    /// at all, the bluntest case of "not handed over".
+    /// </summary>
+    [SkippableFact]
+    public void AKeptDaemonThatWasNotHandedOver_IsLeftRunning_NotKilled()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        var daemon = StartStandInImageDaemon(home, app);
+
+        var (code, output) = RunInstaller(home, source, "-LiveUpgradeExitWaitSec", "1");
+
+        Assert.True(code == 0, output);
+        Assert.Contains($"Leaving 1 session daemon(s) running for a live upgrade: BeagleTerm.SessionServer.exe (pid {daemon.Id})", output);
+        Assert.Contains($"Left the session daemon BeagleTerm.SessionServer.exe (pid {daemon.Id}) running", output);
+        Assert.DoesNotContain("killing", output);
+        Assert.False(daemon.HasExited, "the install killed the daemon it kept for the live upgrade");
+        Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
+    }
+
+    /// <summary>-NoLiveUpgrade still stops the daemons before the swap, image daemons included, as installs always did.</summary>
+    [SkippableFact]
+    public void NoLiveUpgrade_StillStopsTheImageDaemons()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        var daemon = StartStandInImageDaemon(home, app);
+
+        var (code, output) = RunInstaller(home, source, "-NoLiveUpgrade");
+
+        Assert.True(code == 0, output);
+        Assert.DoesNotContain("Leaving", output);
+        Assert.True(daemon.WaitForExit(TestTimeouts.Hang), "-NoLiveUpgrade left the daemon running");
+    }
+
     [SkippableFact]
     public void AnUnheldDirectoryIsStillSwapped()
     {
