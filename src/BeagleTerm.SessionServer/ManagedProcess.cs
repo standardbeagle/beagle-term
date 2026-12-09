@@ -463,6 +463,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // The last background work this process was held working for, and when: the grace after it ends.
     private ActivityClassifier.BackgroundWork? _heldFor;
     private DateTime _heldAt = DateTime.MinValue;
+    // When the turn last went into the background phase (null outside it): "since" on the wire, and the clock the
+    // stale rule (ActivityClassifier.IsStaleBackground) reads.
+    private DateTime? _backgroundSince;
+    // The newest write to the held work's shell output files, re-read at most every OutputProbeInterval.
+    private DateTime? _workOutputAt;
+    private DateTime _workOutputProbedAt = DateTime.MinValue;
+    private IReadOnlyList<string> _workOutputFiles = [];
+
+    /// <summary>How often the held work's output files are looked at for <see cref="ActivityClassifier.IsStaleBackground"/>.</summary>
+    internal static readonly TimeSpan OutputProbeInterval = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// The agent's own account of the work still running behind its turn — the authoritative one, which the
@@ -473,7 +483,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         lock (_activityLock)
         {
-            _reportedBackground = work is { Any: true } ? work : null;
+            // Work that holds nothing but names what finished subagents left (BackgroundWork.Left) is still kept.
+            _reportedBackground = work is { Any: true } or { Left: not null } ? work : null;
             _hasReportedBackground = true;
             _turnOverSinceReport = false;
         }
@@ -500,14 +511,50 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             _heldFor = work;
             _heldAt = utcNow;
+            _backgroundSince ??= utcNow;
+            var since = _backgroundSince.Value;
+            var stale = ActivityClassifier.IsStaleBackground(since, WorkOutputAt(work.OutputFiles, utcNow), utcNow);
+            return held with { BackgroundSince = since, Stale = stale };
         }
-        else if (verdict.Busy)
+        if (verdict.Busy)
         {
             // The agent woke: the grace was for exactly this, and is spent.
             _heldFor = null;
         }
+        if (!held.InBackground) _backgroundSince = null;
         return held;
     }
+
+    /// <summary>
+    /// The newest write to any of the held work's shell output files, or null when none can be read. A path is only
+    /// looked at — never opened — and only when it has the shape Claude Code gives one (an absolute
+    /// <c>…/tasks/&lt;id&gt;.output</c>); the report it came from is the terminal's own, token-checked. Under <c>_activityLock</c>.
+    /// </summary>
+    private DateTime? WorkOutputAt(IReadOnlyList<string> files, DateTime utcNow)
+    {
+        if (files.Count == 0) return null;
+        if (ReferenceEquals(files, _workOutputFiles) && utcNow - _workOutputProbedAt < OutputProbeInterval) return _workOutputAt;
+        _workOutputFiles = files;
+        _workOutputProbedAt = utcNow;
+        DateTime? newest = null;
+        foreach (var file in files)
+        {
+            if (!IsTaskOutputPath(file)) continue;
+            try
+            {
+                var info = new FileInfo(file);
+                if (info.Exists && (newest is null || info.LastWriteTimeUtc > newest)) newest = info.LastWriteTimeUtc;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+        }
+        return _workOutputAt = newest;
+    }
+
+    /// <summary>An absolute <c>…/tasks/&lt;id&gt;.output</c> path with no traversal: the only shape a shell's output file is looked at in.</summary>
+    internal static bool IsTaskOutputPath(string? path) =>
+        path is { Length: > 0 and <= 1024 } p && Path.IsPathFullyQualified(p) && !p.Contains("..", StringComparison.Ordinal)
+        && p.EndsWith(".output", StringComparison.Ordinal)
+        && string.Equals(Path.GetFileName(Path.GetDirectoryName(p)), "tasks", StringComparison.Ordinal);
 
     /// <summary>
     /// What this process is doing right now (see <see cref="ActivityClassifier"/>), or null once it
@@ -1803,6 +1850,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 TurnOverSinceReport = _turnOverSinceReport,
                 HeldFor = _heldFor,
                 HeldAt = _heldFor is null ? null : _heldAt,
+                BackgroundSince = _backgroundSince,
                 UserWaits = waits.Count == 0 ? null : waits,
                 LapsedWait = _userWaitLapsed is { } lapsed ? new LiveUpgrade.HandedUserWait(lapsed.Wait.Thread, lapsed.Wait.Evidence, lapsed.At) : null,
                 LastOutputAt = lastOutput,
@@ -1826,9 +1874,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 _lifecycle = new LifecycleReport(lc.State, lc.Source ?? "handover", Clip(lc.Evidence), lc.At, InputCount - Math.Max(0, lc.InputSinceMark));
             if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) _reported = (r.State, Clip(r.Evidence), r.At);
             _hasReportedBackground = state.HasReportedBackground;
-            _reportedBackground = state.ReportedBackground is { Any: true } work ? work : null;
+            _reportedBackground = state.ReportedBackground is { Any: true } or { Left: not null } ? state.ReportedBackground : null;
             _turnOverSinceReport = state.TurnOverSinceReport;
             if (state.HeldFor is { } held && state.HeldAt is { } heldAt) { _heldFor = held; _heldAt = heldAt; }
+            _backgroundSince = state.BackgroundSince;
             foreach (var w in state.UserWaits ?? [])
                 if (!string.IsNullOrEmpty(w.Thread) && !_handedWaits.Any(h => h.Wait.Thread == w.Thread))
                     _handedWaits.Add((new UserWait(w.Thread, Clip(w.Evidence) ?? ""), now + HandedUserWaitHold));

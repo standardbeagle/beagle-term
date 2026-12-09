@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -219,6 +221,7 @@ type hookCaller interface {
 
 // backgroundTask is one entry of Claude Code's Stop / SubagentStop `background_tasks`.
 type backgroundTask struct {
+	ID          string `json:"id"`
 	Type        string `json:"type"`
 	Status      string `json:"status"`
 	Description string `json:"description"`
@@ -234,28 +237,189 @@ const maxHookTasks = 256
 // payload carries no `background_tasks` at all (a Claude Code too old to say): then nothing is
 // reported, and the daemon keeps reading the agent's footer. An empty list IS a report — "nothing
 // is running" — and is sent. The daemon decides what counts as running; the CLI only relays.
+//
+// For each shell and monitor it also relays who launched it — the fact the daemon needs to tell a main agent's own
+// build (which holds its turn) from a shell a finished subagent left behind (which does not). Claude Code's entry
+// names no owner, so it is found where Claude Code wrote the launch: the main transcript (`transcript_path`) or one
+// of its subagents' (`<transcript>/subagents/agent-<id>.jsonl`). See taskLaunchers.
 func backgroundReportParams(processID string, in io.Reader) (map[string]any, bool) {
 	var h struct {
 		BackgroundTasks *[]backgroundTask `json:"background_tasks"`
+		TranscriptPath  string            `json:"transcript_path"`
+		HookEventName   string            `json:"hook_event_name"`
+		AgentID         string            `json:"agent_id"`
 	}
 	if err := json.NewDecoder(io.LimitReader(in, 4<<20)).Decode(&h); err != nil || h.BackgroundTasks == nil {
 		return nil, false
 	}
+	var shellIDs []string
+	for i, t := range *h.BackgroundTasks {
+		if i == maxHookTasks {
+			break
+		}
+		if isShellOrMonitor(t.Type) && t.ID != "" {
+			shellIDs = append(shellIDs, t.ID)
+		}
+	}
+	launches := taskLaunchers(h.TranscriptPath, shellIDs)
 	tasks := make([]map[string]any, 0, len(*h.BackgroundTasks))
 	for i, t := range *h.BackgroundTasks {
 		if i == maxHookTasks {
 			break
 		}
 		task := map[string]any{"type": clipCell(t.Type, 64), "status": clipCell(t.Status, 64)}
+		if t.ID != "" {
+			task["id"] = clipCell(t.ID, 128)
+		}
 		if d := firstNonEmpty(t.Description, t.Name); d != "" {
 			task["description"] = clipCell(d, 200)
 		}
 		if t.AgentType != "" {
 			task["agentType"] = clipCell(t.AgentType, 64)
 		}
+		if l, ok := launches[t.ID]; ok {
+			task["launchedBy"] = l.by
+			if l.output != "" {
+				task["outputFile"] = l.output
+			}
+		}
 		tasks = append(tasks, task)
 	}
-	return map[string]any{"processId": processID, "background": map[string]any{"tasks": tasks}}, true
+	background := map[string]any{"tasks": tasks}
+	// A SubagentStop lists the stopping agent itself as running; its turn is over, and the daemon is told whose it is.
+	if h.HookEventName == "SubagentStop" && h.AgentID != "" {
+		background["stoppingAgent"] = clipCell(h.AgentID, 128)
+	}
+	return map[string]any{"processId": processID, "background": background}, true
+}
+
+func isShellOrMonitor(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "shell", "bash", "local_bash", "monitor":
+		return true
+	}
+	return false
+}
+
+// launch is who started a background task and where its output goes, as its launch line in a transcript says.
+type launch struct {
+	by     string // "main", or the subagent's agent id
+	output string // the task's output file, or ""
+}
+
+// The most bytes of one transcript read, and the most subagent transcripts looked in. A transcript past the cap is
+// read up to it (launch lines of a long session are early, but a task still running was launched recently, so the
+// tail is what matters): the cap keeps a Stop hook bounded, and an id not found is left unattributed, which the
+// daemon counts as the main agent's — the safe side.
+const (
+	maxTranscriptBytes  = 96 << 20
+	maxSubagentFiles    = 400
+	launchOutputPreface = "Output is being written to: "
+)
+
+// taskLaunchers finds where each task id was launched. Claude Code answers a backgrounded command with
+// "Command running in background with ID: <id>. Output is being written to: <file>" (or "...manually backgrounded by
+// user with ID: <id>"), and a monitor with "Monitor started (task <id>": that line is in the transcript of the agent
+// that launched it. The main transcript is searched first, so a fork that copied its parent's history never claims
+// the parent's shell. Ids found nowhere are absent from the result.
+func taskLaunchers(transcriptPath string, ids []string) map[string]launch {
+	out := map[string]launch{}
+	if transcriptPath == "" || len(ids) == 0 || !strings.HasSuffix(transcriptPath, ".jsonl") {
+		return out
+	}
+	pending := map[string]bool{}
+	for _, id := range ids {
+		pending[id] = true
+	}
+	search := func(path, by string) {
+		data := readTranscriptTail(path, maxTranscriptBytes)
+		if len(data) == 0 {
+			return
+		}
+		for id := range pending {
+			if l, ok := findLaunch(data, id); ok {
+				l.by = by
+				out[id] = l
+				delete(pending, id)
+			}
+		}
+	}
+	search(transcriptPath, "main")
+	if len(pending) == 0 {
+		return out
+	}
+	dir := filepath.Join(strings.TrimSuffix(transcriptPath, ".jsonl"), "subagents")
+	files, _ := filepath.Glob(filepath.Join(dir, "agent-*.jsonl"))
+	if len(files) > maxSubagentFiles {
+		files = files[len(files)-maxSubagentFiles:]
+	}
+	for _, f := range files {
+		if len(pending) == 0 {
+			break
+		}
+		agent := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "agent-"), ".jsonl")
+		if agent == "" {
+			continue
+		}
+		search(f, agent)
+	}
+	return out
+}
+
+// findLaunch looks for a task's launch line in a transcript's bytes.
+func findLaunch(data []byte, id string) (launch, bool) {
+	for _, marker := range []string{"with ID: " + id, "Monitor started (task " + id} {
+		i := bytes.Index(data, []byte(marker))
+		for i >= 0 {
+			end := i + len(marker)
+			// The id must end there: "ID: b1" is not "ID: b12".
+			if end >= len(data) || !isIDByte(data[end]) {
+				l := launch{}
+				rest := data[end:]
+				if len(rest) > 600 {
+					rest = rest[:600]
+				}
+				if j := bytes.Index(rest, []byte(launchOutputPreface)); j >= 0 {
+					path := rest[j+len(launchOutputPreface):]
+					if k := bytes.Index(path, []byte(".output")); k > 0 && k < 1024 {
+						// The transcript is JSON: a Windows path's separators are escaped there.
+						l.output = strings.ReplaceAll(string(path[:k+len(".output")]), `\\`, `\`)
+					}
+				}
+				return l, true
+			}
+			next := bytes.Index(data[end:], []byte(marker))
+			if next < 0 {
+				break
+			}
+			i = end + next
+		}
+	}
+	return launch{}, false
+}
+
+func isIDByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-'
+}
+
+// readTranscriptTail reads a file's last max bytes (a task still running was launched recently); nil on any error.
+func readTranscriptTail(path string, max int64) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	if info.Size() > max {
+		if _, err := f.Seek(info.Size()-max, io.SeekStart); err != nil {
+			return nil
+		}
+	}
+	data, _ := io.ReadAll(io.LimitReader(f, max))
+	return data
 }
 
 // hookEvents maps `beaglectl activity hook <event>` to the Claude Code hook it is installed under.

@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, ActivityClassifier.BackgroundWork? Leftover, DateTime? BackgroundSince, bool Stale, TurnOutcome? Outcome, string? Agent, bool Ended, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -253,7 +253,9 @@ internal sealed class ActivityPublisher : IDisposable
                 // A read-only terminal's feed ending is news even when its state was already idle.
                 var ended = process.Feed is { IsEnded: true };
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
-                    && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent
+                    && previous.Background == verdict.Background && previous.Leftover == verdict.Leftover
+                    && previous.BackgroundSince == verdict.BackgroundSince && previous.Stale == verdict.Stale
+                    && previous.Outcome == outcome && previous.Agent == agent
                     && previous.Ended == ended;
                 // A read-only terminal is announced before it draws anything: the window marks it read-only.
                 if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface && agent is null && !process.IsReadOnly) continue;
@@ -268,7 +270,8 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, verdict.Leftover, verdict.BackgroundSince,
+                        verdict.Stale, outcome, agent, ended, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
                 var notification = JsonRpcProtocol.SerializeNotification("process.activity", new
@@ -300,7 +303,10 @@ internal sealed class ActivityPublisher : IDisposable
                     // The program's own status records (OSC 7501 and its aliases; ProgramStatus.cs): the documented
                     // public shape, root first. Untrusted display text — never markup.
                     programStatus = ProgramStatusActivity.Wire(surface.ProgramStatus),
-                    background = BackgroundPayload(verdict.Background),
+                    // What the turn waits on (with since and stale in the background phase), and what finished
+                    // subagents left running that nothing waits on (ActivityClassifier.BackgroundWork.Left).
+                    background = BackgroundPayload(verdict),
+                    leftover = BackgroundPayload(verdict.Leftover),
                     outcome = outcome is null ? null : new
                     {
                         at = new DateTimeOffset(DateTime.SpecifyKind(outcome.At, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
@@ -440,6 +446,24 @@ internal sealed class ActivityPublisher : IDisposable
                 subagents = w.Subagents.Select(a => new { kind = a.Kind, doing = a.Doing, waitingOn = a.WaitingOn }).ToArray(),
             }
             : null;
+
+    /// <summary>
+    /// A verdict's background work on the wire. In the background phase it also says since when the turn has waited
+    /// on it (<c>since</c>, epoch ms) and whether that work has gone stale (<see cref="ActivityClassifier.IsStaleBackground"/>).
+    /// </summary>
+    internal static object? BackgroundPayload(ActivityClassifier.Verdict? verdict)
+    {
+        if (verdict?.Background is not { Any: true } w) return null;
+        return new
+        {
+            agents = w.Agents, shells = w.Shells, monitors = w.Monitors, other = w.Other,
+            subagents = w.Subagents.Select(a => new { kind = a.Kind, doing = a.Doing, waitingOn = a.WaitingOn }).ToArray(),
+            since = verdict.InBackground && verdict.BackgroundSince is { } since
+                ? new DateTimeOffset(DateTime.SpecifyKind(since, DateTimeKind.Utc)).ToUnixTimeMilliseconds()
+                : (long?)null,
+            stale = verdict.InBackground && verdict.Stale ? true : (bool?)null,
+        };
+    }
 
     public void Dispose() { _timer?.Dispose(); _timer = null; }
 }

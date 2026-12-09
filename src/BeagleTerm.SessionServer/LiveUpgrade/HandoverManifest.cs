@@ -145,6 +145,8 @@ internal sealed record HandedActivity
     public bool TurnOverSinceReport { get; init; }
     public ActivityClassifier.BackgroundWork? HeldFor { get; init; }
     public DateTime? HeldAt { get; init; }
+    /// <summary>When the turn went into the background phase: its "since", and the stale rule's clock.</summary>
+    public DateTime? BackgroundSince { get; init; }
     /// <summary>Questions a wait was open on (a surface, a notice's answer thread).</summary>
     public List<HandedUserWait>? UserWaits { get; init; }
     /// <summary>The last wait that ran out unanswered, with when: the grace before its caller's next poll.</summary>

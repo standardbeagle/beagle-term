@@ -1132,7 +1132,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
 
     /// <summary>What <c>process:listActivity</c> relays of a daemon row: the fields <c>process:activity</c> also carries.</summary>
     private static readonly string[] ActivityRowFields =
-        ["processId", "sessionManagerId", "name", "state", "phase", "startedAt", "lastOutputAt", "evidence", "background",
+        ["processId", "sessionManagerId", "name", "state", "phase", "startedAt", "lastOutputAt", "evidence", "background", "leftover",
          "tags", "readonly", "ended", "badges", "programStatus", "agent", "title", "status", "progress", "progressState",
          "userVars", "outcome", "project"];
 
