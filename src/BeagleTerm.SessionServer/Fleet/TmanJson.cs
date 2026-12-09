@@ -28,7 +28,8 @@ internal sealed record TmanEntry(
     int? Pid,
     double? CurrentCores = null,   // cores the run's process tree kept busy over tman's latest 1s sample
     double? CpuSeconds = null,     // cpu the tree used since its first sample (ls --json); the mean over a poll interval is its delta
-    string? Repo = null);          // the run's repository: its `repo` label, else the last segment of its project root or cwd
+    string? Repo = null,           // the run's repository: its `repo` label, else the last segment of its project root or cwd
+    int? RunnerPid = null);        // the `tman run` process that supervises it (its environment is the starter's too)
 
 internal sealed record TmanQueue(
     string Name,
@@ -245,7 +246,8 @@ internal static class TmanJson
             Int(e, "pid") is int pid and > 0 ? pid : null,
             Num(e, "currentCores") is { } cc and >= 0 ? cc : null,
             Num(e, "cpuSeconds") is { } cs and >= 0 ? cs : null,
-            RepoOf(labels, Str(e, "projectRoot") ?? Str(e, "cwd")));
+            RepoOf(labels, Str(e, "projectRoot") ?? Str(e, "cwd")),
+            Int(e, "runnerPid") is int rp and > 0 ? rp : null);
     }
 
     /// <summary>

@@ -1,6 +1,6 @@
 ---
 name: beagleterm-fleet
-description: Take turns on shared machines with other agents - beaglectl fleet lease waits for a named machine or the first free one of a kind (the Windows E2E boxes, a mac), holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what and who is waiting; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; fleet stats shows the fleet's builds, tests and CI per host per day (runs, cpu-hours, queue waits, utilisation, trend); also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_stats, fleet_reserve, fleet_unreserve and fleet_cancel MCP tools. Use when you are about to run E2E, a build or anything heavy on a machine other agents also use, before touching a shared Windows E2E machine, or when a shared box seems busy or broken by someone else's run.
+description: Take turns on shared machines with other agents - beaglectl fleet lease waits for a named machine or the first free one of a kind (the Windows E2E boxes, a mac), holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what and who is waiting; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; fleet stats shows the fleet's builds, tests and CI per host per day (runs, cpu-hours, queue waits, utilisation, trend); also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_stats, fleet_reserve, fleet_unreserve and fleet_cancel MCP tools; beaglectl provenance (and provenance_of) says which terminal, agent and project started any run. Use when you are about to run E2E, a build or anything heavy on a machine other agents also use, before touching a shared Windows E2E machine, or when a shared box seems busy or broken by someone else's run.
 ---
 
 # Fleet leases
@@ -81,6 +81,29 @@ wait_seconds), `fleet_unreserve` and `fleet_cancel`.
 
 Subagents: with `BEAGLE_FLEET_SUBAGENTS=1` set, the beagleterm plugin's hooks take a subagent slot
 before each Agent/Task call and give it back when the subagent stops. Off by default.
+
+## Whose run is this: provenance
+
+Every run and hold in `fleet top` and the Fleet panel says who started it ("started by <project> ·
+<agent> %N"). To ask about one run or process:
+
+    beaglectl provenance build3 8fa04d6258edba86     # a tman run id (or a unique 6+ prefix)
+    beaglectl provenance build3 41234 --json         # a pid on that machine
+    beaglectl provenance . 41234                     # a pid on this machine
+
+It answers the terminal (host, process id, pane, agent, project, desktop), the host key to message it
+by (`beaglectl msg send <hostKey>/<processId> ...`), how it was found and the chain of steps:
+
+- `label` - the run's own labels. Every BeagleTerm terminal sets `TMAN_LABELS=origin=<host>/<processId>`
+  (and `BEAGLE_ORIGIN`), so a `tman run` or `fleet-run` from a terminal is labelled with no effort;
+- `ancestry` - the process's inherited environment on its host (`BEAGLE_ORIGIN`, `BEAGLE_PROCESS_ID`);
+- `ssh-socket` - it arrived over ssh (`ssh build3 'tman run ...'`, which carries no environment): its
+  `SSH_CLIENT` names the client's address and port, and the BeagleTerm host owning that connection
+  finds its ssh client and that client's terminal. ssh inside ssh is followed hop by hop;
+- `unknown` - none of these, with the chain read so far.
+
+MCP: `provenance_of` (host, pid or run_id). Still prefer `fleet-run`: it books the run; provenance
+only says whose it was.
 
 ## Builds, tests and CI: now and over time
 

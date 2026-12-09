@@ -284,9 +284,40 @@ export function allocationAgent(a: FleetAllocation): string {
   return a.agentLabel || a.labels?.agent || a.owner?.name || '';
 }
 
+/**
+ * "started by <project> · <agent> %N" for a run the daemon traced; "started by <terminal> on <host>" when it knows
+ * only the terminal; "origin unknown" when it looked and found nothing; '' before it has looked.
+ */
+export function allocationOrigin(a: FleetAllocation): string {
+  const o = a.origin;
+  if (!o) return '';
+  if (o.method === 'unknown' && !o.processId) return 'origin unknown';
+  const who = [o.project, o.agent].filter(Boolean).join(' · ');
+  const pane = o.pane ? ` ${o.pane}` : '';
+  if (who) return `started by ${who}${pane}`;
+  const name = o.name || o.processId?.slice(0, 8) || '';
+  if (!name) return 'origin unknown';
+  return `started by ${name}${pane}${o.host ? ` on ${o.host}` : ''}`;
+}
+
+/** How an origin was found, for its tooltip. */
+export function allocationOriginTitle(a: FleetAllocation): string {
+  const o = a.origin;
+  if (!o) return '';
+  const how: Record<string, string> = {
+    label: 'its labels',
+    ancestry: 'its environment on its host',
+    'ssh-socket': 'the ssh connection it arrived on',
+    unknown: 'nothing it carries'
+  };
+  const where = o.host ? ` · host ${o.host}` : '';
+  const term = o.processId ? ` · terminal ${o.processId}` : '';
+  return `Found by ${how[o.method] ?? o.method}${where}${term}`;
+}
+
 /** Labels to show as chips: the ones already in their own column are left out. */
 export function allocationChips(a: FleetAllocation): Array<[string, string]> {
-  const hidden = new Set(['kind', 'agent']);
+  const hidden = new Set(['kind', 'agent', 'origin']);
   return Object.entries(a.labels ?? {}).filter(([k]) => !hidden.has(k));
 }
 

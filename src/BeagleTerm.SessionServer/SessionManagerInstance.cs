@@ -1638,6 +1638,9 @@ internal sealed class SessionManagerInstance : IDisposable
             // no env executable). Before the process id, which a user assignment must not shadow.
             var (program, programArgs) = SpawnCommandResolver.ApplyEnvPrefix(command, args, env);
             env[ProcessIdEnvVar] = processId;
+            // Where anything started from this terminal came from: BEAGLE_ORIGIN, and the same as a tman label
+            // (docs/features/provenance.md). Replaces an inherited TMAN_LABELS, which describes someone else.
+            Provenance.OriginStamp.Apply((k, v) => env[k] = v, processId);
             // The secret that proves it (CallerIdentity): the id alone is public.
             env[ProcessTokens.EnvVar] = ProcessTokens.Issue(processId);
             // The open Program Question / Edit protocol: endpoint, this terminal's own token, the helper.

@@ -92,7 +92,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
         _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler, _webDeviceHandler,
         _projectHandler, _noticeHandler, _backlogHandler,
-        _browserWatchHandler,
+        _browserWatchHandler, _provenanceHandler,
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
@@ -220,6 +220,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private readonly SessionStore _desktopStore;
     private readonly MessageRpcHandler _messageHandler;
+    private readonly Provenance.ProvenanceRpcHandler _provenanceHandler;
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
     private IDisposable? _autoContinueRegistration;
     private readonly Projects.ProjectRpcHandler _projectHandler;
@@ -488,6 +489,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         // `beaglectl term create --readonly --desktop D`: the windows place the new terminal (desktop.placeRequested).
         _processHandler.NotifyWindows = _desktopHandler.Feed.NotifyWindows;
         _messageHandler.Feed = _desktopHandler.Feed;
+        // Where a process came from (docs/features/provenance.md): this host's terminals, and the window for the rest.
+        _provenanceHandler = new Provenance.ProvenanceRpcHandler(_processHandler, _messageHandler, _desktopHandler.DesktopsByDaemonProcess)
+        {
+            Feed = _desktopHandler.Feed,
+        };
         // A test daemon reads templates from its own temp root, never the developer's config.
         if (_isolatedStateRoot is { } templatesRoot)
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
@@ -587,6 +593,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         // `beaglectl term create --readonly --desktop D`: the windows place the new terminal (desktop.placeRequested).
         _processHandler.NotifyWindows = _desktopHandler.Feed.NotifyWindows;
         _messageHandler.Feed = _desktopHandler.Feed;
+        // Where a process came from (docs/features/provenance.md): this host's terminals, and the window for the rest.
+        _provenanceHandler = new Provenance.ProvenanceRpcHandler(_processHandler, _messageHandler, _desktopHandler.DesktopsByDaemonProcess)
+        {
+            Feed = _desktopHandler.Feed,
+        };
         // A test daemon reads templates from its own temp root, never the developer's config.
         if (_isolatedStateRoot is { } templatesRoot)
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
@@ -938,6 +949,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.Allocations = allocations;
         if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);
         allocations?.StartOveruseCheck(_processHandler, _messageHandler, _surfaceHandler, _events);
+        allocations?.StartProvenance(_provenanceHandler);
     }
 
     /// <summary>
@@ -1798,6 +1810,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
         RunCleanupStep("msg", () => _messageHandler.CleanupClient(client.Id));
+        RunCleanupStep("provenance", () => _provenanceHandler.CleanupClient(client.Id));
         RunCleanupStep("browser", () => _browserWatchHandler.CleanupClient(client.Id));
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
         RunCleanupStep("project", () => _projectHandler.CleanupClient(client.Id));

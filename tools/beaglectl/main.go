@@ -106,6 +106,7 @@ func init() {
 		{name: "secret", run: cmdSecret},
 		{name: "fleet", run: cmdFleet},
 		{name: "paths", run: cmdPaths},
+		{name: "provenance", run: cmdProvenance},
 		{name: "web", run: cmdWeb},
 		{name: "surface", run: cmdSurface},
 		{name: "notice", run: cmdNotice},
@@ -258,6 +259,7 @@ Usage:
   beaglectl fleet lease|renew|release|status|resources   Take turns on shared machines (E2E boxes): wait for one,
                                 hold it while this terminal lives, release it (beaglectl fleet --help)
   beaglectl fleet top|reserve|unreserve|cancel   What every machine's tman runs; book capacity before heavy work
+  beaglectl provenance <host> <pid|run-id>   Which terminal (project, agent, pane) started a process or tman run
   beaglectl tag <proc> team:x role:y   Label a terminal for --select tag:… (beaglectl tag --help)
   beaglectl surface pin|post|ask|wait|close|list   Show notes, tables, charts, forms or HTML beside this terminal and
                                 collect the user's answer (beaglectl surface --help)

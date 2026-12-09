@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  agentTree, ageText, allocationActions, barDescription, bytesText, cancelQuestion, filterAllocations, fleetSummary,
+  agentTree, ageText, allocationActions, allocationChips, allocationOrigin, barDescription, bytesText, cancelQuestion, filterAllocations, fleetSummary,
   groupHosts, hostBar, memText, shareText, sortAllocations, statsChart, toMs, waitText
 } from './fleet-view';
 import { fixtureSnapshot, NOW } from '$lib/components/fleet/fleet-fixtures';
@@ -83,6 +83,29 @@ describe('hostBar', () => {
     expect(bar.total).toBe(4 + 3 + 2); // booked + unattributed + what the queue still has free
     expect(barDescription(bar)).toMatch(/^Cores 9 budgeted:/);
     expect(hostBar({ name: 'b', surfaces: [fixtureSnapshot().machines[3]], standalone: true }, 'cores')).toBeNull();
+  });
+});
+
+describe('allocationOrigin', () => {
+  const a = (origin?: FleetAllocation['origin'], labels: Record<string, string> = {}) =>
+    ({ id: 'x', machine: 'm', kind: 'other', state: 'running', origin, labels }) as FleetAllocation;
+
+  it('names project, agent and pane when the daemon knows them', () => {
+    expect(allocationOrigin(a({ method: 'ssh-socket', project: 'story', agent: 'claude', pane: '%6', processId: 'p' }))).toBe(
+      'started by story · claude %6'
+    );
+    expect(allocationOrigin(a({ method: 'label', agent: 'codex', processId: 'p' }))).toBe('started by codex');
+  });
+
+  it('falls back to the terminal, then says unknown, and says nothing before it has looked', () => {
+    expect(allocationOrigin(a({ method: 'ancestry', name: 'bash', host: 'build3', processId: 'p' }))).toBe('started by bash on build3');
+    expect(allocationOrigin(a({ method: 'label', processId: '0123456789abcdef' }))).toBe('started by 01234567');
+    expect(allocationOrigin(a({ method: 'unknown' }))).toBe('origin unknown');
+    expect(allocationOrigin(a(undefined))).toBe('');
+  });
+
+  it('does not repeat the origin label as a chip', () => {
+    expect(allocationChips(a(undefined, { origin: 'hub/p', repo: 'x' }))).toEqual([['repo', 'x']]);
   });
 });
 
