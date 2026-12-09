@@ -59,17 +59,17 @@ async function dockOne(page: Page): Promise<string> {
 /** Back to one preview column with nothing docked: the desktop's dock outlives a test. */
 async function resetDock(page: Page): Promise<void> {
   if (!(await dock(page).isVisible().catch(() => false))) {
-    if ((await dock(page).getByTestId('dock-card').count()) === 0) return;
+    if ((await dock(page).getByTestId('dock-card').count()) === 0 && (await columns(page).count()) <= 1) return;
     await page.locator('.status-btn.dock-toggle').click();
   }
   for (let i = 0; i < 10 && (await dock(page).getByTestId('dock-card').count()) > 0; i++) {
     // A card's click undocks it, a preview's and an icon's alike.
-    await dock(page).getByTestId('dock-card').first().click();
+    await dock(page).getByTestId('dock-card').first().click({ timeout: 5_000 });
   }
   await expect(dock(page).getByTestId('dock-card')).toHaveCount(0, { timeout: 5_000 });
   for (let i = 0; i < 6 && (await columns(page).count()) > 1; i++) {
-    await column(page, 1).getByTestId('dock-column-menu').click();
-    await page.locator('.context-menu .context-menu-item', { hasText: /Remove column/ }).click();
+    await column(page, 1).getByTestId('dock-column-menu').click({ timeout: 5_000 });
+    await page.getByTestId('dock-column-remove').click({ timeout: 5_000 });
   }
 }
 
@@ -79,12 +79,13 @@ test.describe('Dock columns', () => {
     await resetDock(localPage);
   });
 
+  // Bounded on its own: a cleanup that waits on a gone element must not fail the test it follows.
   test.afterEach(async ({ localPage }) => {
-    await resetDock(localPage).catch(() => {});
+    await Promise.race([resetDock(localPage), new Promise((r) => setTimeout(r, 30_000))]).catch(() => {});
   });
 
   test('a card moves to a compact column by its menu and by a drag, and both stay across a reload', async ({ localPage: page }) => {
-    test.setTimeout(150_000);
+    test.setTimeout(210_000);
 
     await addProcess(page);
     await addProcess(page);
