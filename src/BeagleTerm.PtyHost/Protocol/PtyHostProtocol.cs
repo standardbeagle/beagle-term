@@ -51,7 +51,16 @@ public static class PtyHostProtocol
         /// <summary><c>detach</c>: give a session up without ending it.</summary>
         public const string Detach = "detach";
 
-        public static readonly string[] All = [List, KillTree, Detach];
+        /// <summary>
+        /// <c>spawn {stdio: true}</c>: a child over plain stdin/stdout/stderr pipes instead of a pseudoconsole (a
+        /// line-protocol agent such as <c>/claude</c>). Its stdout is the session's output, with the same offsets,
+        /// ring, <c>attach</c>/<c>gap</c>/<c>taken</c>/<c>detach</c>/<c>kill</c>; input frames go to its stdin; each
+        /// stderr line goes to the holder as <c>{op: "stderr", session, line}</c>; <c>resize</c> does nothing. A host
+        /// without it would start a PTY for the same request, so a daemon sends it only to a host that lists it.
+        /// </summary>
+        public const string Stdio = "stdio";
+
+        public static readonly string[] All = [List, KillTree, Detach, Stdio];
     }
 
     /// <summary>

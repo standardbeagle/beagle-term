@@ -91,17 +91,8 @@ internal sealed class PtyHostClient : IAsyncDisposable
     }
 
     /// <summary>Spawns a terminal in the host; it is attached to this client from its first byte.</summary>
-    public async Task<HostPtyConnection> SpawnAsync(PtyOptions options, CancellationToken ct)
+    public Task<HostPtyConnection> SpawnAsync(PtyOptions options, CancellationToken ct)
     {
-        // The child gets THIS daemon's environment, as a direct spawn's does — never the host's, which is
-        // whatever environment the daemon that started the host had, possibly builds and days ago.
-        var merged = new Dictionary<string, string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        if (options.InheritEnvironment)
-            foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables())
-                if (e.Key is string k && e.Value is string v) merged[k] = v;
-        foreach (var (k, v) in options.Environment) merged[k] = v;
-        var env = new JsonObject();
-        foreach (var (k, v) in merged) env[k] = v;
         var request = new JsonObject
         {
             ["op"] = "spawn",
@@ -113,8 +104,51 @@ internal sealed class PtyHostClient : IAsyncDisposable
             ["cols"] = options.Cols,
             ["rows"] = options.Rows,
             ["inheritEnv"] = false,
-            ["env"] = env,
+            ["env"] = EnvironmentFor(options.InheritEnvironment, options.Environment),
         };
+        return SpawnCoreAsync(request, ct);
+    }
+
+    /// <summary>
+    /// Spawns a child over stdio pipes in the host (<see cref="PtyHostProtocol.Features.Stdio"/>): a pipes process
+    /// (<c>process.spawn {usePty: false}</c>, <c>/claude</c>) that then outlives this daemon as a terminal does. Only
+    /// to a host that lists the feature — an older one would start a pseudoconsole for the same request.
+    /// </summary>
+    public Task<HostPtyConnection> SpawnStdioAsync(string app, IReadOnlyList<string> args, string? cwd,
+        IDictionary<string, string>? environment, CancellationToken ct)
+    {
+        if (!Has(PtyHostProtocol.Features.Stdio)) throw new PtyHostRequestException("the PTY host does not run pipes processes");
+        var request = new JsonObject
+        {
+            ["op"] = "spawn",
+            ["stdio"] = true,
+            ["app"] = app,
+            ["args"] = new JsonArray(args.Select(a => (JsonNode)JsonValue.Create(a)!).ToArray()),
+            ["cwd"] = string.IsNullOrEmpty(cwd) ? Environment.CurrentDirectory : cwd,
+            ["inheritEnv"] = false,
+            ["env"] = EnvironmentFor(inherit: true, environment ?? new Dictionary<string, string>()),
+        };
+        return SpawnCoreAsync(request, ct);
+    }
+
+    /// <summary>
+    /// The child gets THIS daemon's environment, as a direct spawn's does — never the host's, which is whatever
+    /// environment the daemon that started the host had, possibly builds and days ago.
+    /// </summary>
+    private static JsonObject EnvironmentFor(bool inherit, IEnumerable<KeyValuePair<string, string>> overlay)
+    {
+        var merged = new Dictionary<string, string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        if (inherit)
+            foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables())
+                if (e.Key is string k && e.Value is string v) merged[k] = v;
+        foreach (var (k, v) in overlay) merged[k] = v;
+        var env = new JsonObject();
+        foreach (var (k, v) in merged) env[k] = v;
+        return env;
+    }
+
+    private async Task<HostPtyConnection> SpawnCoreAsync(JsonObject request, CancellationToken ct)
+    {
         // The connection must be holding the session before the first output frame can arrive: the
         // host attaches the spawner at offset 0 and may send output right behind its reply.
         var req = Interlocked.Increment(ref _nextReq);
@@ -278,6 +312,9 @@ internal sealed class PtyHostClient : IAsyncDisposable
                             _holders.TryRemove(new KeyValuePair<uint, HostPtyConnection>(taken, target));
                             target.OnTaken();
                         }
+                        break;
+                    case "stderr":
+                        ServerLog.Log($"pipe-process pid={target?.Pid} stderr: {msg["line"]?.GetValue<string>()}");
                         break;
                     case "gap":
                         ServerLog.Log($"ptyhost: session {sessionId} lost output {msg["from"]}..{msg["to"]} (the host's ring wrapped)");

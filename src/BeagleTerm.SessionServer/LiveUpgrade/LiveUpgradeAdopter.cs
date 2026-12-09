@@ -31,23 +31,29 @@ internal sealed class AdoptionPackage : IDisposable
 {
     private readonly Porta.Pty.IPtyConnection[] _processes;
     private readonly Porta.Pty.IPtyConnection[] _sessions;
+    private readonly Porta.Pty.IPtyConnection[] _pipes;
     private readonly int[] _extra;
     private bool _adopted;
 
-    internal AdoptionPackage(HandoverManifest manifest, Porta.Pty.IPtyConnection[] processes, Porta.Pty.IPtyConnection[] sessions, int[] extra)
+    internal AdoptionPackage(HandoverManifest manifest, Porta.Pty.IPtyConnection[] processes, Porta.Pty.IPtyConnection[] sessions, int[] extra,
+        Porta.Pty.IPtyConnection[]? pipes = null)
     {
         Manifest = manifest;
         _processes = processes;
         _sessions = sessions;
+        _pipes = pipes ?? [];
         _extra = extra;
     }
 
     public HandoverManifest Manifest { get; }
 
-    public IEnumerable<Porta.Pty.IPtyConnection> Connections => _processes.Concat(_sessions);
+    public IEnumerable<Porta.Pty.IPtyConnection> Connections => _processes.Concat(_sessions).Concat(_pipes);
 
     /// <summary>The connection of <c>Manifest.Processes[index]</c>.</summary>
     public Porta.Pty.IPtyConnection ProcessConnection(int index) => _processes[index];
+
+    /// <summary>The connection of <c>Manifest.Pipes[index]</c>.</summary>
+    public Porta.Pty.IPtyConnection PipeConnection(int index) => _pipes[index];
 
     /// <summary>The connection of <c>Manifest.Sessions[index]</c>.</summary>
     public Porta.Pty.IPtyConnection SessionConnection(int index) => _sessions[index];
@@ -101,7 +107,13 @@ internal sealed class LiveUpgradeAdopter : IDisposable
         {
             using var step = CancellationTokenSource.CreateLinkedTokenSource(ct);
             step.CancelAfter(StepTimeout);
-            await channel.SendAsync("hello", new { format = HandoverManifest.ReadableFormats, pid = Environment.ProcessId, slots = HandoverManifest.SlotTransfer }, step.Token).ConfigureAwait(false);
+            await channel.SendAsync("hello", new
+            {
+                format = HandoverManifest.ReadableFormats,
+                features = HandoverManifest.ReadableFeatures,
+                pid = Environment.ProcessId,
+                slots = HandoverManifest.SlotTransfer,
+            }, step.Token).ConfigureAwait(false);
             var doc = await channel.ExpectAsync("manifest", step.Token).ConfigureAwait(false);
             var manifest = doc.Deserialize<HandoverManifest>(HandoverManifest.Json)
                 ?? throw new InvalidDataException("empty manifest");
@@ -200,8 +212,17 @@ internal sealed class LiveUpgradeAdopter : IDisposable
                 var s = manifest.Sessions[i];
                 sessions[i] = await Make(s.MasterFd, s.Pidfd, s.Pid, s.ExitCode, s.Host).ConfigureAwait(false);
             }
+            var handedPipes = manifest.Pipes ?? [];
+            var pipes = new Porta.Pty.IPtyConnection[handedPipes.Count];
+            for (var i = 0; i < pipes.Length; i++)
+            {
+                var p = handedPipes[i];
+                // Pipes move only in the PTY host: a pipes child a daemon spawned itself is a ledger record.
+                if (p.Host is null) throw new InvalidDataException("a pipes process in the manifest names no host session");
+                pipes[i] = await Make(-1, -1, p.Pid, p.ExitCode, p.Host).ConfigureAwait(false);
+            }
             var extra = Enumerable.Range(0, fds.Length).Where(i => !owned.Contains(i)).Select(i => fds[i]).ToArray();
-            return new AdoptionPackage(manifest, processes, sessions, extra);
+            return new AdoptionPackage(manifest, processes, sessions, extra, pipes);
         }
         catch
         {

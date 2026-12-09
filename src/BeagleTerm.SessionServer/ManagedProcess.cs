@@ -333,12 +333,27 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private readonly List<UserWait> _userWaits = [];
     // The last wait that ran out unanswered: the grace before the caller's next poll.
     private (UserWait Wait, DateTime At)? _userWaitLapsed;
+    // Waits a donor daemon had open when it handed this terminal over (RestoreActivity): no long-poll of this daemon's
+    // holds them, so each is held until its question is settled, its caller polls again, or HandedUserWaitHold passes.
+    private readonly List<(UserWait Wait, DateTime Until)> _handedWaits = [];
+
+    /// <summary>
+    /// How long a wait handed over by a live upgrade keeps the terminal at needs-input with no caller polling here: the
+    /// reconnect window of a caller that follows the daemon across a replace (beaglectl's 3 minutes), with room for its
+    /// grace. A question still unanswered after that is asked again by the caller's next poll, as any lapsed wait is.
+    /// </summary>
+    internal static readonly TimeSpan HandedUserWaitHold = TimeSpan.FromMinutes(3);
 
     /// <summary>This process began waiting for the user's answer to the question in <paramref name="thread"/>.</summary>
     internal UserWait BeginUserWait(string thread, string evidence)
     {
         var wait = new UserWait(thread, evidence);
-        lock (_activityLock) _userWaits.Add(wait);
+        lock (_activityLock)
+        {
+            _userWaits.Add(wait);
+            // The caller's long-poll is back (on this daemon, after a live upgrade): it holds the question now.
+            _handedWaits.RemoveAll(h => h.Wait.Thread == thread);
+        }
         return wait;
     }
 
@@ -366,6 +381,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_activityLock)
         {
             _userWaits.RemoveAll(w => w.Thread == thread);
+            _handedWaits.RemoveAll(h => h.Wait.Thread == thread);
             if (_userWaitLapsed?.Wait.Thread == thread) _userWaitLapsed = null;
         }
     }
@@ -516,10 +532,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             userWait ? ActivityClassifier.OverUserWait(v, userWaitEvidence) : v;
         lock (_activityLock)
         {
+            // A wait the donor held open at a live upgrade counts until its question is settled, its caller's
+            // long-poll comes back here, or the hold runs out — never longer than a reconnect could take.
+            _handedWaits.RemoveAll(h => utcNow >= h.Until);
             if (_userWaits.Count > 0)
             {
                 userWait = true;
                 userWaitEvidence = _userWaits[^1].Evidence;
+            }
+            else if (_handedWaits.Count > 0)
+            {
+                userWait = true;
+                userWaitEvidence = _handedWaits[^1].Wait.Evidence;
             }
             else if (_userWaitLapsed is { } lapsed && utcNow - lapsed.At < UserWaitGrace)
             {
@@ -1072,6 +1096,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     }
 
     private ClaudeInitScanner? _claudeInit;
+    // What BindClaudeResume was given, so a live upgrade can bind the same record on the next daemon.
+    private string[]? _claudeArgv;
+    private string? _claudeCwd;
 
     /// <summary>
     /// A <c>/claude</c> pipes chat's resume record, synthesised by the daemon: the CLI writes its
@@ -1085,6 +1112,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         _resume = tracker;
         var argv = spawnArgv.ToArray();
+        _claudeArgv = argv;
+        _claudeCwd = cwd;
         _claudeInit = new ClaudeInitScanner(id =>
         {
             if (ClaudeResumeArgv.Build(argv, id, keepPrint: true) is { } resume)
@@ -1746,6 +1775,127 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 .Select(b => b with { Value = ProcessBadges.CleanValue(b.Value) });
             _badges = System.Collections.Immutable.ImmutableList.CreateRange(badges);
             _programStatus.Restore(state.StatusRecords ?? [], state.AliasesMuted);
+        }
+    }
+
+    /// <summary>
+    /// The donor's half of what the daemon holds about this terminal's activity and that nothing re-derives: the
+    /// agent's lifecycle report with how much input has come since it (the mark is a per-process counter, so it moves
+    /// as a distance), an RPC report, the background work the agent reported and the hold it is under, the questions
+    /// waiting on the user, and when output last came. Null when there is none of it.
+    /// </summary>
+    internal LiveUpgrade.HandedActivity? DescribeActivity()
+    {
+        var lastOutput = _pump.LastOutputAt;
+        lock (_activityLock)
+        {
+            var waits = _userWaits.Select(w => new LiveUpgrade.HandedUserWait(w.Thread, w.Evidence))
+                .Concat(_handedWaits.Select(h => new LiveUpgrade.HandedUserWait(h.Wait.Thread, h.Wait.Evidence)))
+                .ToList();
+            var activity = new LiveUpgrade.HandedActivity
+            {
+                Lifecycle = _lifecycle is { } lc
+                    ? new LiveUpgrade.HandedLifecycle(lc.State, lc.Source, lc.Evidence, lc.At, Math.Max(0, InputCount - lc.InputMark))
+                    : null,
+                Reported = _reported is { } r ? new LiveUpgrade.HandedReport(r.State, r.Evidence, r.At) : null,
+                HasReportedBackground = _hasReportedBackground,
+                ReportedBackground = _reportedBackground,
+                TurnOverSinceReport = _turnOverSinceReport,
+                HeldFor = _heldFor,
+                HeldAt = _heldFor is null ? null : _heldAt,
+                UserWaits = waits.Count == 0 ? null : waits,
+                LapsedWait = _userWaitLapsed is { } lapsed ? new LiveUpgrade.HandedUserWait(lapsed.Wait.Thread, lapsed.Wait.Evidence, lapsed.At) : null,
+                LastOutputAt = lastOutput,
+            };
+            return activity.IsEmpty ? null : activity;
+        }
+    }
+
+    /// <summary>
+    /// The adopter's half, before the first live byte: the agent keeps the verdict it had (working, needs-input, held
+    /// for background work) instead of being read from its screen until its next hook. A question that was waiting on
+    /// the user still is (see <see cref="HandedUserWaitHold"/>); its answer settles it here as it would have there.
+    /// </summary>
+    internal void RestoreActivity(LiveUpgrade.HandedActivity? state, DateTime now)
+    {
+        if (state is null) return;
+        _pump.RestoreLastOutputAt(state.LastOutputAt);
+        lock (_activityLock)
+        {
+            if (state.Lifecycle is { } lc && !string.IsNullOrEmpty(lc.State))
+                _lifecycle = new LifecycleReport(lc.State, lc.Source ?? "handover", Clip(lc.Evidence), lc.At, InputCount - Math.Max(0, lc.InputSinceMark));
+            if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) _reported = (r.State, Clip(r.Evidence), r.At);
+            _hasReportedBackground = state.HasReportedBackground;
+            _reportedBackground = state.ReportedBackground is { Any: true } work ? work : null;
+            _turnOverSinceReport = state.TurnOverSinceReport;
+            if (state.HeldFor is { } held && state.HeldAt is { } heldAt) { _heldFor = held; _heldAt = heldAt; }
+            foreach (var w in state.UserWaits ?? [])
+                if (!string.IsNullOrEmpty(w.Thread) && !_handedWaits.Any(h => h.Wait.Thread == w.Thread))
+                    _handedWaits.Add((new UserWait(w.Thread, Clip(w.Evidence) ?? ""), now + HandedUserWaitHold));
+            if (state.LapsedWait is { At: { } at } lapsed && !string.IsNullOrEmpty(lapsed.Thread))
+                _userWaitLapsed = (new UserWait(lapsed.Thread, Clip(lapsed.Evidence) ?? ""), at);
+        }
+        SignalActivityChange();
+
+        static string? Clip(string? s) => s is null ? null : s.Length > MaxReportedEvidenceChars ? s[..MaxReportedEvidenceChars] : s;
+    }
+
+    /// <summary>
+    /// A pipes process's line-protocol state for a live upgrade (docs/design/live-upgrade.md §4): its ring — the
+    /// retained transcript, every chunk under its sequence — the /claude turn count, the partial line the turn reader
+    /// holds, and the claude init reader with the conversation id it found. Taken frozen: the adopter's first read is
+    /// the next byte of the same stream.
+    /// </summary>
+    internal LiveUpgrade.HandedPipeState DescribePipeState()
+    {
+        if (_pump.HasScreen) throw new InvalidOperationException("Only a pipes process has line-protocol state");
+        var (ring, lastOutput) = _pump.RingForHandover();
+        var assembler = _assembler?.ExportForHandover();
+        return new LiveUpgrade.HandedPipeState
+        {
+            Ring = ring,
+            LastOutputAt = lastOutput,
+            Turns = _turns?.ExportForHandover(),
+            TurnTrackingRequested = Volatile.Read(ref _turnTrackingRequested) == 1,
+            AtLineStart = _atLineStart,
+            AssemblerTail = assembler is { } a ? Convert.ToBase64String(a.Tail) : null,
+            AssemblerDiscarding = assembler?.Discarding ?? false,
+            ClaudeInit = _claudeInit?.ExportForHandover(),
+            ClaudeArgv = _claudeArgv,
+            ClaudeCwd = _claudeCwd,
+            TranscriptBound = _transcripts is not null,
+        };
+    }
+
+    /// <summary>
+    /// The adopter's half, before the first read. The ring is refilled under the donor's sequences without touching the
+    /// transcript file (it has those bytes); later chunks append to the same file. <paramref name="claudeResume"/> is
+    /// the record a /claude chat's conversation id is kept in, as at spawn.
+    /// </summary>
+    internal void RestorePipeState(LiveUpgrade.HandedPipeState state, TranscriptStore? transcripts, ProgramResumeTracker? claudeResume)
+    {
+        if (_pump.HasScreen) throw new InvalidOperationException("Only a pipes process has line-protocol state");
+        if (state.Ring is { } ring) _pump.RestoreRingFromHandover(ring, state.LastOutputAt);
+        if (state.Turns is { } turns) _turns?.RestoreFromHandover(turns);
+        Volatile.Write(ref _turnTrackingRequested, state.TurnTrackingRequested ? 1 : 0);
+        _atLineStart = state.AtLineStart;
+        if (state.AssemblerTail is { } tail)
+            _assembler = ResultLineAssembler.FromHandover(Convert.FromBase64String(tail), state.AssemblerDiscarding);
+        if (claudeResume is not null && state.ClaudeArgv is { Length: > 0 } argv)
+        {
+            BindClaudeResume(claudeResume, argv, state.ClaudeCwd);
+            if (state.ClaudeInit is { } init)
+            {
+                _claudeInit!.RestoreFromHandover(init);
+                if (_claudeInit.SessionId is { } id && ClaudeResumeArgv.Build(argv, id, keepPrint: true) is { } resume)
+                    claudeResume.Synthesize(new ResumeCommand(resume, state.ClaudeCwd));
+            }
+        }
+        if (state.TranscriptBound && transcripts is not null)
+        {
+            // Not Begin: that rewrites the file, and the file is this conversation.
+            _transcripts = transcripts;
+            _pump.Stored = MirrorToTranscript;
         }
     }
 

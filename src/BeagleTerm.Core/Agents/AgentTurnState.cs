@@ -70,6 +70,24 @@ public sealed record AgentTurnSnapshot(
     }
 }
 
+/// <summary>
+/// An <see cref="AgentTurnState"/> as a live upgrade carries it to the next daemon: the snapshot fields and the
+/// /claude bookkeeping a snapshot leaves out.
+/// </summary>
+public sealed record AgentTurnHandover(
+    long StateVersion,
+    long TurnOrdinal,
+    long CompletedOrdinal,
+    bool Uncertain,
+    bool ErrorReported,
+    AgentTurnLastOutcome? LastOutcome,
+    bool StartPending,
+    string? EarlyResultOutcome,
+    long? EarlyResultSeq,
+    int QueuedStart,
+    bool Latched,
+    bool Exited);
+
 /// <summary>What one queued notification announces: a turn <c>began</c>, or an <c>ended</c>-kind change.</summary>
 public static class AgentTurnKinds
 {
@@ -364,6 +382,39 @@ public sealed class AgentTurnState
             if (EndLocked(AgentTurnOutcomes.Exited) is not null) EnqueueLocked(sink, AgentTurnKinds.Ended);
         }
         DrainOutsideLock();
+    }
+
+    // ---- a live upgrade (docs/design/live-upgrade.md §4): the count moves with its process ----
+
+    /// <summary>
+    /// Everything this instance knows, for the next daemon to carry on from. Taken while the process's reads are
+    /// frozen, so no result line can land between it and the adopter's first read. Queued announcements are not
+    /// carried: they belong to the holder of the old connection, and every client re-reads the state on attach.
+    /// </summary>
+    public AgentTurnHandover ExportForHandover()
+    {
+        lock (_lock)
+            return new AgentTurnHandover(_version, _turn, _completed, _uncertain, _errorReported, _last,
+                _startPending, _earlyResult?.Outcome, _earlyResult?.OutputSeq, _queuedStart, _latched, _exited);
+    }
+
+    /// <summary>The adopter's half of <see cref="ExportForHandover"/>, before the first byte is read. Announces nothing.</summary>
+    public void RestoreFromHandover(AgentTurnHandover state)
+    {
+        lock (_lock)
+        {
+            _version = Math.Max(0, state.StateVersion);
+            _turn = Math.Max(0, state.TurnOrdinal);
+            _completed = Math.Clamp(state.CompletedOrdinal, 0, _turn);
+            _uncertain = state.Uncertain;
+            _errorReported = state.ErrorReported;
+            _last = state.LastOutcome;
+            _startPending = state.StartPending;
+            _earlyResult = state.EarlyResultSeq is { } seq ? (state.EarlyResultOutcome, seq) : null;
+            _queuedStart = Math.Max(0, state.QueuedStart);
+            _latched = state.Latched;
+            _exited = state.Exited;
+        }
     }
 
     // ---- under the lock ----

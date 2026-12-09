@@ -49,7 +49,9 @@ func cmdSurface(args []string) {
 		fatal(err.Error())
 	}
 	defer c.Close()
-	os.Exit(runSurface(c, args[0], rest, asJSON, readStdin, os.Stdout, os.Stderr))
+	f := followReplace(c, func() (*Client, error) { return connectForOp(host) })
+	defer f.Close()
+	os.Exit(runSurface(f, args[0], rest, asJSON, readStdin, os.Stdout, os.Stderr))
 }
 
 // takeAllFlag removes every "--name value" and returns the values in order.

@@ -44,6 +44,24 @@ internal sealed record HandoverManifest
     public List<HandedSession> Sessions { get; init; } = [];
     public List<HandedManager> Managers { get; init; } = [];
 
+    /// <summary>
+    /// Pipes processes (<c>process.spawn {usePty: false}</c>, a <c>/claude</c> chat) whose child the PTY host runs: each
+    /// names its host session (<see cref="HandedProcess.Host"/>, attached from the offset this daemon had read to) and
+    /// carries its line-protocol state (<see cref="HandedProcess.PipeState"/>). A list of its own, written only to an
+    /// adopter that said it reads it (<see cref="FeaturePipes"/>): an older one would adopt them as terminals with a
+    /// screen, or ignore them and leave them held by nobody.
+    /// </summary>
+    public List<HandedProcess>? Pipes { get; init; }
+
+    /// <summary>The surfaces (and the user's acts queued on them) of every terminal and pipes process handed over.</summary>
+    public List<HandedSurfaceOwner>? Surfaces { get; init; }
+
+    /// <summary>An adopter's <c>hello</c> lists this when it adopts <see cref="Pipes"/>.</summary>
+    internal const string FeaturePipes = "pipes";
+
+    /// <summary>What this build reads beyond its formats, offered in its <c>hello</c>.</summary>
+    internal static readonly string[] ReadableFeatures = [FeaturePipes];
+
     /// <summary>How many descriptors follow the manifest, in the order the entries index them.</summary>
     public int FdCount { get; init; }
 
@@ -106,7 +124,67 @@ internal sealed record HandedProcess
     public HandedAgentSlot? AgentSlot { get; init; }
     /// <summary>What the program said about itself (<see cref="HandedProgramState"/>); absent when it said nothing, and from an older donor.</summary>
     public HandedProgramState? Program { get; init; }
+    /// <summary>What the daemon holds about the agent's activity (<see cref="HandedActivity"/>); absent when nothing, and from an older donor.</summary>
+    public HandedActivity? Activity { get; init; }
+    /// <summary>A pipes process: its line-protocol state.</summary>
+    public HandedPipeState? PipeState { get; init; }
 }
+
+/// <summary>
+/// What the daemon holds about an agent's activity that no output re-derives (docs/design/live-upgrade.md §4): its
+/// lifecycle report and the input since it, an RPC report, the background work it reported and the hold that work put
+/// the verdict under, and the questions waiting on the user. Without it an adopted agent was read from its screen until
+/// its next hook, and an open question read "working" behind a spinner.
+/// </summary>
+internal sealed record HandedActivity
+{
+    public HandedLifecycle? Lifecycle { get; init; }
+    public HandedReport? Reported { get; init; }
+    public bool HasReportedBackground { get; init; }
+    public ActivityClassifier.BackgroundWork? ReportedBackground { get; init; }
+    public bool TurnOverSinceReport { get; init; }
+    public ActivityClassifier.BackgroundWork? HeldFor { get; init; }
+    public DateTime? HeldAt { get; init; }
+    /// <summary>Questions a wait was open on (a surface, a notice's answer thread).</summary>
+    public List<HandedUserWait>? UserWaits { get; init; }
+    /// <summary>The last wait that ran out unanswered, with when: the grace before its caller's next poll.</summary>
+    public HandedUserWait? LapsedWait { get; init; }
+    public DateTime? LastOutputAt { get; init; }
+
+    [JsonIgnore]
+    internal bool IsEmpty => Lifecycle is null && Reported is null && !HasReportedBackground && HeldFor is null
+        && UserWaits is null && LapsedWait is null && LastOutputAt is null;
+}
+
+/// <summary>A lifecycle report; <see cref="InputSinceMark"/> is how many writes reached the terminal after it.</summary>
+internal sealed record HandedLifecycle(string State, string Source, string? Evidence, DateTime At, long InputSinceMark);
+
+internal sealed record HandedReport(string State, string? Evidence, DateTime At);
+
+internal sealed record HandedUserWait(string Thread, string Evidence, DateTime? At = null);
+
+/// <summary>A pipes process's line-protocol state (<see cref="ManagedProcess.DescribePipeState"/>).</summary>
+internal sealed record HandedPipeState
+{
+    /// <summary>The retained transcript: every chunk under its sequence, and the counters behind it.</summary>
+    public RingHandover? Ring { get; init; }
+    public DateTime? LastOutputAt { get; init; }
+    public BeagleTerm.Agents.AgentTurnHandover? Turns { get; init; }
+    public bool TurnTrackingRequested { get; init; }
+    public bool AtLineStart { get; init; } = true;
+    /// <summary>The partial line the turn reader holds (base64), or null when it has not started.</summary>
+    public string? AssemblerTail { get; init; }
+    public bool AssemblerDiscarding { get; init; }
+    public HandedClaudeInit? ClaudeInit { get; init; }
+    /// <summary>The argv a /claude chat's resume record is built from, and its directory.</summary>
+    public string[]? ClaudeArgv { get; init; }
+    public string? ClaudeCwd { get; init; }
+    /// <summary>The ring is mirrored into a transcript file (kind <c>pipes</c>, keyed by the process id).</summary>
+    public bool TranscriptBound { get; init; }
+}
+
+/// <summary>One owner's surfaces and the user's acts queued on them, as a live upgrade carries them.</summary>
+internal sealed record HandedSurfaceOwner(string OwnerProcessId, List<Surfaces.SurfaceRecord> Records, List<Surfaces.SurfaceEvent> Events);
 
 /// <summary>
 /// What a terminal's program said about itself in-band and the daemon holds for it: its status line and progress,

@@ -152,6 +152,26 @@ internal sealed class PtyHostServer
                     _log.Write($"client {client.Name} connected");
                     break;
 
+                case "spawn" when msg["stdio"]?.GetValue<bool>() == true:
+                {
+                    // A pipes child (a line-protocol agent): only when this host lists the feature, which it does.
+                    var app = msg["app"]?.GetValue<string>() ?? throw new InvalidDataException("spawn without app");
+                    var argv = msg["args"]?.AsArray().Select(a => a?.GetValue<string>() ?? "").ToArray() ?? [];
+                    var env = msg["env"]?.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value?.GetValue<string>() ?? "") ?? [];
+                    _log.Write($"spawning {app} (stdio) for {client.Name}");
+                    var child = StdioChild.Start(app, argv, msg["cwd"]?.GetValue<string>(), env, msg["inheritEnv"]?.GetValue<bool>() ?? true);
+                    var id = (uint)Interlocked.Increment(ref _nextSession);
+                    var session = new HostSession(id, child, 0, 0, _log, s => _sessions.TryRemove(s.Id, out _), stdio: true);
+                    _sessions[id] = session;
+                    session.Attach(client, 0);
+                    child.StartStderr(session.Stderr);
+                    session.Start();
+                    await Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = child.Pid }).ConfigureAwait(false);
+                    session.Ready(client);
+                    _log.Write($"spawned session {id} pid {child.Pid} ({app}, stdio) for {client.Name}");
+                    break;
+                }
+
                 case "spawn":
                 {
                     var options = new PtyOptions
@@ -343,9 +363,10 @@ internal sealed class HostSession
     private HostClient? _exitToldTo;
     private int _closed;
 
-    public HostSession(uint id, IPtyConnection pty, int cols, int rows, HostLog log, Action<HostSession> forget)
+    public HostSession(uint id, IPtyConnection pty, int cols, int rows, HostLog log, Action<HostSession> forget, bool stdio = false)
     {
         Id = id;
+        Stdio = stdio;
         _pty = pty;
         Cols = cols;
         Rows = rows;
@@ -356,6 +377,8 @@ internal sealed class HostSession
 
     public uint Id { get; }
     public int Pid { get; }
+    /// <summary>A child over pipes (<c>spawn {stdio: true}</c>), not a pseudoconsole.</summary>
+    public bool Stdio { get; }
     public int Cols { get; private set; }
     public int Rows { get; private set; }
     private long RingStart => Math.Max(0, _end - RingBytes);
@@ -415,6 +438,7 @@ internal sealed class HostSession
 
     public void Resize(int cols, int rows)
     {
+        if (Stdio) return;
         if (cols < 1 || rows < 1 || cols > 2000 || rows > 1000) return;
         try { _pty.Resize(cols, rows); Cols = cols; Rows = rows; }
         catch (Exception ex) { _log.Write($"session {Id} resize failed: {ex.GetType().Name}"); }
@@ -458,8 +482,22 @@ internal sealed class HostSession
                 ["end"] = _end,
                 ["cols"] = Cols,
                 ["rows"] = Rows,
+                ["stdio"] = Stdio,
             };
         }
+    }
+
+    /// <summary>
+    /// One stderr line of a stdio child: logged here, and told to the holder (whose log is where people look). Not
+    /// kept for a later holder: it is diagnostics, never the protocol stream.
+    /// </summary>
+    public void Stderr(string line)
+    {
+        _log.Write($"session {Id} pid {Pid} stderr: {line}");
+        HostClient? client;
+        lock (_lock) client = _ready ? _attached : null;
+        if (client is not null)
+            _ = client.TrySendAsync(PtyHostFrames.Control(new JsonObject { ["op"] = "stderr", ["session"] = Id, ["line"] = line }));
     }
 
     private async Task ReadLoopAsync()

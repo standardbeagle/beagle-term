@@ -33,7 +33,7 @@ internal sealed class LiveUpgradeLaunch : IDisposable
         if (SocketArg(args) is not { } socket) return null;
         ServerLog.Log($"live-upgrade: adopting from {socket}");
         var (adopter, package) = await LiveUpgradeAdopter.ReceiveAsync(socket, CancellationToken.None).ConfigureAwait(false);
-        ServerLog.Log($"live-upgrade: received {package.Manifest.Processes.Count} terminal(s), {package.Manifest.Sessions.Count} session(s) from pid {package.Manifest.DonorPid}");
+        ServerLog.Log($"live-upgrade: received {package.Manifest.Processes.Count} terminal(s), {package.Manifest.Sessions.Count} session(s), {package.Manifest.Pipes?.Count ?? 0} pipes process(es) from pid {package.Manifest.DonorPid}");
         return new LiveUpgradeLaunch(adopter, package);
     }
 

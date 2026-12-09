@@ -87,3 +87,59 @@ func TestWaitAcrossReplace_ADaemonAnswerIsFinal(t *testing.T) {
 		t.Fatalf("err = %v, calls = %d", err, calls)
 	}
 }
+
+// A wait on the user's answer follows the daemon across a replace: the next daemon has the question (a live upgrade
+// hands the surface over), so asking it again there gets the answer instead of a broken pipe.
+func TestFollowingCaller_SurfaceWaitFollowsTheDaemon(t *testing.T) {
+	calls := 0
+	first := &fakeOpCaller{calls: &calls, answers: []func() (json.RawMessage, error){
+		func() (json.RawMessage, error) { return nil, errors.New("read: connection reset by peer") },
+	}}
+	second := &fakeOpCaller{calls: &calls, answers: []func() (json.RawMessage, error){
+		func() (json.RawMessage, error) {
+			return json.RawMessage(`{"events":[{"type":"action","actionId":"approve"}]}`), nil
+		},
+	}}
+	f := &followingCaller{c: first, first: first, sleep: func(time.Duration) {},
+		connect: func() (opCaller, error) { return second, nil }}
+	res, err := f.Call("surface.waitEvent", map[string]any{"surfaceId": "plan", "waitMs": 600_000})
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if string(res) != `{"events":[{"type":"action","actionId":"approve"}]}` {
+		t.Fatalf("res = %s", res)
+	}
+	if len(second.asked) != 1 || second.asked[0]["surfaceId"] != "plan" {
+		t.Fatalf("the next daemon was asked %v", second.asked)
+	}
+	if left, _ := second.asked[0]["waitMs"].(int); left <= 0 || left > 600_000 {
+		t.Fatalf("waitMs on the next daemon = %v, want what was left of the wait", second.asked[0]["waitMs"])
+	}
+	if !first.closed || second.closed {
+		t.Fatalf("expected the dead client closed and the live one kept")
+	}
+	if err := f.Close(); err != nil || !second.closed {
+		t.Fatalf("Close should close the client it reconnected")
+	}
+}
+
+// Only the long-poll follows: any other call's broken pipe is the caller's to see, and a daemon's own refusal is final.
+func TestFollowingCaller_OtherCallsAndRefusalsDoNotReconnect(t *testing.T) {
+	calls := 0
+	only := &fakeOpCaller{calls: &calls, answers: []func() (json.RawMessage, error){
+		func() (json.RawMessage, error) { return nil, errors.New("broken pipe") },
+		func() (json.RawMessage, error) { return nil, &RPCError{Code: -32000, Message: "not-you"} },
+	}}
+	connects := 0
+	f := &followingCaller{c: only, first: only, sleep: func(time.Duration) {},
+		connect: func() (opCaller, error) { connects++; return nil, errors.New("unused") }}
+	if _, err := f.Call("surface.post", map[string]any{"id": "plan"}); err == nil {
+		t.Fatal("expected surface.post's error")
+	}
+	if _, err := f.Call("surface.waitEvent", map[string]any{"surfaceId": "plan", "waitMs": 1000}); err == nil {
+		t.Fatal("expected the daemon's refusal")
+	}
+	if connects != 0 || only.closed {
+		t.Fatalf("connects = %d, closed = %v; want neither", connects, only.closed)
+	}
+}
