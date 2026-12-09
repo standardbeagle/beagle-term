@@ -1,7 +1,33 @@
+using System.Text.Json.Serialization;
+
 namespace BeagleTerm.SessionServer.Backlog;
 
-/// <summary>Where an item came from: <c>beaglectl</c>, <c>mcp</c>, <c>window</c>, or a source adapter's kind (<c>worktrack</c>, …).</summary>
-internal sealed record BacklogSource(string Kind, string? Ref, string? Url);
+/// <summary>
+/// Where an item came from: <c>beaglectl</c>, <c>mcp</c>, <c>window</c>, or a source adapter's kind (<c>worktrack</c>, …).
+/// <paramref name="SourceId"/> is the configured source (<see cref="BacklogSourceConfig"/>) that imported it; only such an
+/// item is claimed in that source before it starts (DESIGN.md §8). A client's <c>source</c> never carries one.
+/// </summary>
+internal sealed record BacklogSource(string Kind, string? Ref, string? Url, string? SourceId = null);
+
+/// <summary>
+/// The lease an item holds in its source while it runs (DESIGN.md §8): taken just before its terminal starts, renewed
+/// while it runs, completed or released when it ends.
+/// </summary>
+/// <param name="Holder">The holder name the lease was claimed under (<c>beagleterm@host/bl_…</c>).</param>
+/// <param name="Grant">The source's own handle on the lease, when it has one the agent can act under; never on the wire.</param>
+/// <param name="State"><c>held</c>, <c>lost</c>, <c>completed</c> or <c>released</c>.</param>
+/// <param name="Note">What became of it, or why it was lost (<c>done</c>, <c>review: …</c>).</param>
+internal sealed record BacklogLease(string Holder, string? Grant, DateTime? ExpiresAt, int RenewEverySeconds, DateTime ClaimedAt,
+    DateTime? RenewedAt, string State, string? Note = null)
+{
+    public const string Held = "held";
+    public const string Lost = "lost";
+    public const string Completed = "completed";
+    public const string Released = "released";
+
+    [JsonIgnore]
+    public bool IsHeld => State == Held;
+}
 
 /// <summary>What the item expects to cost while it runs; a capacity provider may read it, the core never does.</summary>
 internal sealed record BacklogEstimate(double? Cores, long? MemMb);
@@ -44,6 +70,12 @@ internal sealed record BacklogItem
     public BacklogWorktree? Worktree { get; init; }
     /// <summary>The worktree's state: <c>active</c>, <c>removed</c>, or <c>kept: …</c> (it holds work).</summary>
     public string? WorktreeState { get; init; }
+    /// <summary>Its lease in the source that imported it, from just before its start; null for an item of no adapter.</summary>
+    public BacklogLease? Lease { get; init; }
+
+    /// <summary>The configured source that imported it, when one did.</summary>
+    [JsonIgnore]
+    public string? SourceId => Source?.SourceId;
 
     /// <summary>Whether this (active) item is working in its checkout itself, so another item there needs a worktree.</summary>
     public bool HoldsCheckout => IsActive && Worktree is null && Checkout is not null;

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -41,6 +42,16 @@ const backlogUsage = `beaglectl backlog — queue agent sessions for a project; 
   beaglectl backlog retry ID        Queue a failed or finished item again
   beaglectl backlog clear [--project P]     Forget finished and failed items (their terminals and
                                     worktrees are left alone)
+  beaglectl backlog source add KIND [--project P] [--agent claude|agy] [NAME=VALUE…]
+                                    Import another tracker's ready work into a project's queue, e.g.
+                                    source add worktrack workspace=alpha tag=agent. Each item's lease
+                                    in that tracker is taken just before it starts, renewed while it
+                                    runs, and completed or given back when it ends.
+  beaglectl backlog source list     The sources, with what each last pull found, and the kinds
+                                    this host has with the settings each takes
+  beaglectl backlog source remove ID
+                                    Stop importing (its queued items leave the backlog; refused while
+                                    one of them runs)
 
 Every command takes --host and --json.`
 
@@ -184,6 +195,29 @@ type backlogItem struct {
 	ProcessID   *string `json:"processId"`
 	Activity    *string `json:"activity"`
 	ExitCode    *int    `json:"exitCode"`
+	Source      *struct {
+		Kind string  `json:"kind"`
+		Ref  *string `json:"ref"`
+	} `json:"source"`
+	Lease *struct {
+		State string  `json:"state"`
+		Note  *string `json:"note"`
+	} `json:"lease"`
+}
+
+// importedFrom names the tracker an item was imported from ("worktrack 019b…"), or "" for one typed here.
+func (it backlogItem) importedFrom() string {
+	if it.Source == nil {
+		return ""
+	}
+	switch it.Source.Kind {
+	case "", "window", "client", "beaglectl", "mcp":
+		return ""
+	}
+	if ref := deref(it.Source.Ref); ref != "" {
+		return it.Source.Kind + " " + ref
+	}
+	return it.Source.Kind
 }
 
 // backlogPaused is the pause state: everything, or the listed projects.
@@ -287,6 +321,15 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 					note += "; "
 				}
 				note += fmt.Sprintf("exit %d", *it.ExitCode)
+			}
+			if from := it.importedFrom(); from != "" {
+				if note != "" {
+					note += "; "
+				}
+				note += "from " + from
+				if it.Lease != nil {
+					note += " (lease " + it.Lease.State + ")"
+				}
 			}
 			proc := deref(it.ProcessID)
 			if note == "" {
@@ -428,6 +471,12 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		}
 		fmt.Fprintln(errOut, line)
 		return 0
+	}
+	if sub == "source" || sub == "sources" {
+		if hasDashes {
+			return fail("backlog source takes no -- (beaglectl backlog --help)")
+		}
+		return runBacklogSource(flags, asJSON, env, call, out, errOut, fail)
 	}
 	if hasDashes && sub != "add" {
 		return fail("backlog %s takes no -- (beaglectl backlog --help)", sub)
@@ -669,4 +718,194 @@ func pausedText(p backlogPaused) string {
 		return "paused projects: " + strings.Join(p.Projects, ", ")
 	}
 	return "not paused: queued items start when there is room"
+}
+
+// backlogSourceSetting is one NAME=VALUE of `source add`.
+var backlogSourceSetting = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_-]{0,31})=(.*)$`)
+
+type backlogSourceRow struct {
+	ID          string            `json:"id"`
+	Kind        string            `json:"kind"`
+	Project     string            `json:"project"`
+	ProjectName string            `json:"projectName"`
+	Settings    map[string]string `json:"settings"`
+	Agent       string            `json:"agent"`
+	Status      struct {
+		LastPullAt *string `json:"lastPullAt"`
+		LastError  *string `json:"lastError"`
+		Ready      int     `json:"ready"`
+		Imported   int     `json:"imported"`
+		Skipped    int     `json:"skipped"`
+		LastSkip   *string `json:"lastSkip"`
+		Queued     int     `json:"queued"`
+		Running    int     `json:"running"`
+	} `json:"status"`
+}
+
+type backlogSourcesReply struct {
+	Sources []backlogSourceRow `json:"sources"`
+	Kinds   []struct {
+		Kind     string `json:"kind"`
+		Settings []struct {
+			Name     string `json:"name"`
+			Required bool   `json:"required"`
+			Help     string `json:"help"`
+		} `json:"settings"`
+	} `json:"kinds"`
+}
+
+// settingsText is a source's settings as NAME=VALUE, sorted.
+func settingsText(m map[string]string) string {
+	var kv []string
+	for k, v := range m {
+		kv = append(kv, k+"="+v)
+	}
+	sort.Strings(kv)
+	return strings.Join(kv, " ")
+}
+
+func printBacklogSources(out io.Writer, r backlogSourcesReply) {
+	if len(r.Sources) == 0 {
+		fmt.Fprintln(out, "(no sources)")
+	} else {
+		w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "ID\tKIND\tPROJECT\tSETTINGS\tAGENT\tSTATUS")
+		for _, s := range r.Sources {
+			status := deref(s.Status.LastError)
+			if status == "" {
+				if s.Status.LastPullAt == nil {
+					status = "not pulled yet"
+				} else {
+					status = fmt.Sprintf("%d ready, %d queued, %d running, %d imported, %d skipped",
+						s.Status.Ready, s.Status.Queued, s.Status.Running, s.Status.Imported, s.Status.Skipped)
+				}
+			}
+			name := s.ProjectName
+			if name == "" {
+				name = s.Project
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, s.Kind, name, backlogShort(settingsText(s.Settings), 50), s.Agent, backlogShort(status, 70))
+		}
+		_ = w.Flush()
+	}
+	for _, k := range r.Kinds {
+		var names []string
+		for _, st := range k.Settings {
+			n := st.Name
+			if !st.Required {
+				n = "[" + n + "]"
+			}
+			names = append(names, n)
+		}
+		fmt.Fprintf(out, "\nkind %s: %s\n", k.Kind, strings.Join(names, " "))
+		for _, st := range k.Settings {
+			fmt.Fprintf(out, "  %s  %s\n", st.Name, st.Help)
+		}
+	}
+}
+
+func runBacklogSource(args []string, asJSON bool, env backlogEnv, call func(string, map[string]any) (json.RawMessage, int),
+	out, errOut io.Writer, fail func(string, ...any) int) int {
+	if len(args) == 0 {
+		return fail("usage: beaglectl backlog source add|list|remove (beaglectl backlog --help)")
+	}
+	verb, flags := args[0], args[1:]
+	switch verb {
+	case "add":
+		project, rest := takeStringFlag(flags, "--project")
+		agent, rest := takeStringFlag(rest, "--agent")
+		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") || strings.Contains(rest[0], "=") {
+			return fail("usage: beaglectl backlog source add KIND [--project P] [--agent claude|agy] [NAME=VALUE…]")
+		}
+		kind := rest[0]
+		if !backlogSourceKind.MatchString(kind) {
+			return fail("source kind %q: 1-32 of A-Z a-z 0-9 _ . -", kind)
+		}
+		if agent != "" && !oneOf(agent, backlogAgents) {
+			return fail("agent %q: one of %s", agent, strings.Join(backlogAgents, ", "))
+		}
+		settings := map[string]string{}
+		for _, a := range rest[1:] {
+			m := backlogSourceSetting.FindStringSubmatch(a)
+			if m == nil {
+				return fail("backlog source add: %q is not NAME=VALUE", a)
+			}
+			if _, dup := settings[m[1]]; dup {
+				return fail("backlog source add: %s is given twice", m[1])
+			}
+			if utf8.RuneCountInString(m[2]) > 512 {
+				return fail("backlog source add: %s is longer than 512 characters", m[1])
+			}
+			settings[m[1]] = m[2]
+		}
+		if len(settings) > 16 {
+			return fail("backlog source add: at most 16 settings")
+		}
+		if project == "" {
+			wd, err := env.getwd()
+			if err != nil {
+				return fail("backlog source add: no current directory (name a project with --project): %v", err)
+			}
+			project = wd
+		}
+		params := map[string]any{"project": project, "kind": kind, "settings": settings}
+		if agent != "" {
+			params["agent"] = agent
+		}
+		raw, code := call("backlog.addSource", params)
+		if code != 0 {
+			return code
+		}
+		if asJSON {
+			fmt.Fprintln(out, string(raw))
+			return 0
+		}
+		var r struct {
+			Source backlogSourceRow `json:"source"`
+		}
+		_ = json.Unmarshal(raw, &r)
+		fmt.Fprintln(out, r.Source.ID)
+		fmt.Fprintf(errOut, "importing from %s %s into %s; its ready items are queued at the next pull\n",
+			r.Source.Kind, settingsText(r.Source.Settings), r.Source.ProjectName)
+		return 0
+
+	case "list", "ls":
+		if len(flags) != 0 {
+			return fail("backlog source list: unexpected %q", strings.Join(flags, " "))
+		}
+		raw, code := call("backlog.sources", map[string]any{})
+		if code != 0 {
+			return code
+		}
+		if asJSON {
+			fmt.Fprintln(out, string(raw))
+			return 0
+		}
+		var r backlogSourcesReply
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return fail("backlog source list: unreadable reply: %v", err)
+		}
+		printBacklogSources(out, r)
+		return 0
+
+	case "remove", "rm":
+		if len(flags) != 1 || strings.HasPrefix(flags[0], "-") {
+			return fail("usage: beaglectl backlog source remove ID")
+		}
+		raw, code := call("backlog.removeSource", map[string]any{"id": flags[0]})
+		if code != 0 {
+			return code
+		}
+		if asJSON {
+			fmt.Fprintln(out, string(raw))
+			return 0
+		}
+		var r struct {
+			Dropped int `json:"dropped"`
+		}
+		_ = json.Unmarshal(raw, &r)
+		fmt.Fprintf(out, "removed %s (%d queued item(s) dropped)\n", flags[0], r.Dropped)
+		return 0
+	}
+	return fail("unknown backlog source command %q (add, list, remove)", verb)
 }

@@ -28,6 +28,7 @@ internal sealed class BacklogStore
     private readonly string? _path;
     private readonly object _lock = new();
     private readonly Dictionary<string, BacklogItem> _items = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, BacklogSourceConfig> _sources = new(StringComparer.Ordinal);
     private BacklogPause _pause = BacklogPause.None;
     private bool _persistent;
 
@@ -51,6 +52,8 @@ internal sealed class BacklogStore
             }
             Exec(db, "CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, item_json TEXT NOT NULL)");
             Exec(db, "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+            // Configured sources (DESIGN.md §8): a table an older build never reads, so no version move.
+            Exec(db, "CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, source_json TEXT NOT NULL)");
             Exec(db, $"PRAGMA user_version = {SchemaVersion}");
             using (var read = db.CreateCommand())
             {
@@ -65,12 +68,26 @@ internal sealed class BacklogStore
                     _items[item.Id] = item;
                 }
             }
+            using (var read = db.CreateCommand())
+            {
+                read.CommandText = "SELECT source_json FROM sources";
+                using var r = read.ExecuteReader();
+                while (r.Read())
+                {
+                    BacklogSourceConfig? source;
+                    try { source = JsonSerializer.Deserialize<BacklogSourceConfig>(r.GetString(0), Json); }
+                    catch (JsonException) { source = null; }
+                    if (source is null || string.IsNullOrEmpty(source.Id)) continue;
+                    _sources[source.Id] = source;
+                }
+            }
             _pause = ReadPause(db);
             _persistent = true;
         }
         catch (Exception ex)
         {
             _items.Clear();
+            _sources.Clear();
             _pause = BacklogPause.None;
             ServerLog.Log($"backlog: {path} could not be opened ({ex.GetType().Name}: {ex.Message}); " +
                 "keeping the backlog in memory for this daemon's life, the file is left as it is");
@@ -116,6 +133,44 @@ internal sealed class BacklogStore
                 {
                     using var cmd = db.CreateCommand();
                     cmd.CommandText = "DELETE FROM items WHERE id = $id";
+                    cmd.Parameters.AddWithValue("$id", id);
+                    cmd.ExecuteNonQuery();
+                });
+            return true;
+        }
+    }
+
+    public IReadOnlyList<BacklogSourceConfig> Sources() { lock (_lock) return _sources.Values.OrderBy(s => s.CreatedAt).ThenBy(s => s.Id, StringComparer.Ordinal).ToList(); }
+
+    public BacklogSourceConfig? Source(string id) { lock (_lock) return _sources.GetValueOrDefault(id); }
+
+    public void PutSource(BacklogSourceConfig source)
+    {
+        lock (_lock)
+        {
+            _sources[source.Id] = source;
+            if (!_persistent) return;
+            Write(db =>
+            {
+                using var cmd = db.CreateCommand();
+                cmd.CommandText = "INSERT INTO sources(id, source_json) VALUES($id, $j) ON CONFLICT(id) DO UPDATE SET source_json = $j";
+                cmd.Parameters.AddWithValue("$id", source.Id);
+                cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(source, Json));
+                cmd.ExecuteNonQuery();
+            });
+        }
+    }
+
+    public bool RemoveSource(string id)
+    {
+        lock (_lock)
+        {
+            if (!_sources.Remove(id)) return false;
+            if (_persistent)
+                Write(db =>
+                {
+                    using var cmd = db.CreateCommand();
+                    cmd.CommandText = "DELETE FROM sources WHERE id = $id";
                     cmd.Parameters.AddWithValue("$id", id);
                     cmd.ExecuteNonQuery();
                 });

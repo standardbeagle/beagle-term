@@ -46,6 +46,34 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         register("backlog:pause", p => RelayAsync("backlog:pause", "backlog.pause", p, PauseArgs));
         register("backlog:resume", p => RelayAsync("backlog:resume", "backlog.resume", p, PauseArgs));
         register("backlog:clear", p => RelayAsync("backlog:clear", "backlog.clear", p, PauseArgs));
+        register("backlog:listSources", p => RelayAsync("backlog:listSources", "backlog.sources", p, _ => new()));
+        register("backlog:addSource", p => RelayAsync("backlog:addSource", "backlog.addSource", p, AddSourceArgs));
+        register("backlog:removeSource", p => RelayAsync("backlog:removeSource", "backlog.removeSource", p, IdArgs));
+    }
+
+    private const int MaxSettings = 16;
+    private const int MaxSettingChars = 512;
+
+    /// <summary><c>{project, kind, settings: {name: string}, agent?}</c>, bounded; the daemon and the adapter judge the rest.</summary>
+    private static Dictionary<string, object?>? AddSourceArgs(JsonElement p)
+    {
+        if (Str(p, "project", MaxKeyChars) is not { } project || Str(p, "kind", 32) is not { } kind) return null;
+        if (Bad(p, "agent", 16)) return null;
+        var settings = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (p.TryGetProperty("settings", out var el) && el.ValueKind != JsonValueKind.Null)
+        {
+            if (el.ValueKind != JsonValueKind.Object) return null;
+            foreach (var prop in el.EnumerateObject())
+            {
+                if (settings.Count >= MaxSettings || prop.Name.Length is 0 or > 32 || prop.Value.ValueKind != JsonValueKind.String) return null;
+                var v = prop.Value.GetString() ?? "";
+                if (v.Length > MaxSettingChars || v.Contains('\0')) return null;
+                settings[prop.Name] = v;
+            }
+        }
+        var args = new Dictionary<string, object?> { ["project"] = project, ["kind"] = kind, ["settings"] = settings };
+        if (Str(p, "agent", 16) is { } agent) args["agent"] = agent;
+        return args;
     }
 
     private static string? Str(JsonElement p, string name, int max) =>

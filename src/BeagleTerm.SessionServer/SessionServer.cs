@@ -973,8 +973,12 @@ public sealed partial class SessionServer : IAsyncDisposable
             ActivityOf = _processHandler.ActivityStateOf,
             ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key)),
             Worktrees = new Backlog.GitBacklogWorktrees(),
+            HasSession = () => _processHandler.CanStartBacklogItem,
         };
-        _backlogHandler = new Backlog.BacklogRpcHandler(service, _projectHandler.Registry)
+        // Its sources (DESIGN.md §8): other systems' work, imported and leased just before each item starts. The adapter
+        // starts nothing until a source of its kind is configured.
+        var sources = new Backlog.BacklogSources(service, [new Backlog.WorktrackSource()]);
+        _backlogHandler = new Backlog.BacklogRpcHandler(service, _projectHandler.Registry, sources)
         {
             ResolveRepo = cwd => _smHandler.Repos.Get(cwd),
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
@@ -1003,6 +1007,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         StartActivityPublisher();
         _backlogHandler.Service.StartLoop();
+        _backlogHandler.Sources?.StartLoop();
         _abandonedSweepTimer ??= new Timer(_ =>
         {
             SweepAbandonedSessionManagers();
@@ -2236,6 +2241,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
+        _backlogHandler?.Sources?.Dispose();
         _backlogHandler?.Service.Dispose();
         _pqService?.Dispose();
         if (_pqListener is not null) await _pqListener.DisposeAsync();

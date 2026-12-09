@@ -343,6 +343,12 @@ func backlogDaemon(t *testing.T) (string, func() []map[string]any) {
 			return reply(req, `{"paused":{"global":false,"projects":["web"]}}`)
 		case "backlog.clear":
 			return reply(req, `{"removed":1}`)
+		case "backlog.sources":
+			return reply(req, strings.ReplaceAll(sourcesReplyJSON, "\n", ""))
+		case "backlog.addSource":
+			return reply(req, `{"source":{"id":"src_9"}}`)
+		case "backlog.removeSource":
+			return reply(req, `{"id":"src_9","removed":true,"dropped":0}`)
 		}
 		return []string{`{"jsonrpc":"2.0","id":` + string(id) + `,"error":{"code":-32601,"message":"Method not found"}}`}
 	})
@@ -361,6 +367,7 @@ func TestBacklogToolsAreListedWithSchemas(t *testing.T) {
 	required := map[string][]string{
 		"backlog_add": {"prompt"}, "backlog_list": nil, "backlog_remove": {"id"}, "backlog_reorder": {"id"},
 		"backlog_pause": nil, "backlog_resume": nil, "backlog_retry": {"id"}, "backlog_clear": nil,
+		"backlog_source_list": nil, "backlog_source_add": {"kind"}, "backlog_source_remove": {"id"},
 	}
 	for name, req := range required {
 		tool, ok := tools[name]
@@ -475,5 +482,131 @@ func TestBacklogToolsSendTheirParams(t *testing.T) {
 	}
 	if strings.Count(joined, "backlog.reorder") != 2 {
 		t.Errorf("an invalid reorder was sent:\n%s", joined)
+	}
+}
+
+const sourcesReplyJSON = `{"sources":[{"id":"src_1","kind":"worktrack","project":"k-web","projectName":"web",
+ "settings":{"workspace":"alpha","tag":"agent"},"agent":"claude","status":{"lastPullAt":"2026-12-09T09:00:00Z","ready":3,"imported":4,"skipped":1,"queued":2,"running":1}},
+ {"id":"src_2","kind":"worktrack","project":"k-api","projectName":"api","settings":{"workspace":"beta"},"agent":"agy",
+ "status":{"lastPullAt":"2026-12-09T09:00:00Z","lastError":"worktrack could not be started"}}],
+ "kinds":[{"kind":"worktrack","settings":[{"name":"workspace","required":true,"help":"the workspace"},{"name":"tag","required":false,"help":"tags"}]}]}`
+
+func TestBacklogSourceAdd_SendsKindSettingsAndTheCallersProject(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.addSource": {
+		`{"source":{"id":"src_9","kind":"worktrack","projectName":"proj","settings":{"workspace":"alpha"}}}`,
+		`{"source":{"id":"src_9"}}`}}}
+	code, out, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "source", "add", "worktrack", "workspace=alpha", "tag=a,b", "web=https://x.test/?q=1")
+	if code != 0 || strings.TrimSpace(out) != "src_9" || !strings.Contains(errOut, "importing from worktrack") {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+	p := c.last("backlog.addSource")
+	settings, _ := p["settings"].(map[string]any)
+	if p["kind"] != "worktrack" || p["project"] != "/work/proj/sub" || p["agent"] != nil ||
+		settings["workspace"] != "alpha" || settings["tag"] != "a,b" || settings["web"] != "https://x.test/?q=1" {
+		t.Fatalf("params %v", p)
+	}
+	if code, _, e := runBacklogTest(t, c, backlogTestEnv("", true, nil), "source", "add", "worktrack", "--project", "web", "--agent", "agy", "workspace=b"); code != 0 {
+		t.Fatalf("exit %d %q", code, e)
+	}
+	if p := c.last("backlog.addSource"); p["project"] != "web" || p["agent"] != "agy" {
+		t.Fatalf("params %v", p)
+	}
+}
+
+func TestBacklogSource_RefusesBadUsageUnsent(t *testing.T) {
+	for _, args := range [][]string{
+		{"source"},
+		{"source", "add"},
+		{"source", "add", "workspace=alpha"},
+		{"source", "add", "has space"},
+		{"source", "add", "worktrack", "notakv"},
+		{"source", "add", "worktrack", "a=1", "a=2"},
+		{"source", "add", "worktrack", "--agent", "gpt", "a=1"},
+		{"source", "add", "worktrack", "a=" + strings.Repeat("x", 513)},
+		{"source", "remove"},
+		{"source", "list", "extra"},
+		{"source", "frob"},
+		{"source", "list", "--", "x"},
+	} {
+		c := &fakeCaller{}
+		if code, _, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), args...); code == 0 || len(c.calls) != 0 {
+			t.Errorf("%v: exit %d, %d calls", args, code, len(c.calls))
+		}
+	}
+}
+
+func TestBacklogSourceList_PrintsSourcesAndKinds(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.sources": {sourcesReplyJSON, sourcesReplyJSON}}}
+	code, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "source", "list")
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range []string{"src_1", "tag=agent workspace=alpha", "3 ready, 2 queued, 1 running, 4 imported, 1 skipped",
+		"src_2", "worktrack could not be started", "kind worktrack: workspace [tag]", "workspace  the workspace"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	if code, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "source", "list", "--json"); code != 0 || !strings.Contains(out, `"lastError"`) {
+		t.Fatalf("json: exit %d %q", code, out)
+	}
+}
+
+func TestBacklogSourceRemove_SaysWhatWentAndWhyNot(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.removeSource": {
+		`{"id":"src_1","removed":true,"dropped":2}`,
+		`ERR:An item of that source is running|{"reason":"source-busy"}`}}}
+	code, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "source", "remove", "src_1")
+	if code != 0 || !strings.Contains(out, "removed src_1 (2 queued item(s) dropped)") {
+		t.Fatalf("exit %d out %q", code, out)
+	}
+	code, _, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "source", "rm", "src_1")
+	if code != 1 || !strings.Contains(errOut, "is running") {
+		t.Fatalf("exit %d err %q", code, errOut)
+	}
+}
+
+func TestBacklogListSaysWhereAnImportCameFrom(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {`{"items":[
+ {"id":"bl_1","project":"k","projectName":"web","title":"From wt","priority":"normal","state":"running","processId":"p1",
+  "source":{"kind":"worktrack","ref":"019b","url":"https://t/ui/tasks/019b","sourceId":"src_1"},"lease":{"state":"held"}},
+ {"id":"bl_2","project":"k","projectName":"web","title":"Typed","priority":"normal","state":"queued","source":{"kind":"beaglectl"}}],
+ "paused":{"global":false,"projects":[]},"maxRunning":2,"running":1}`}}}
+	code, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list")
+	if code != 0 || !strings.Contains(out, "from worktrack 019b (lease held)") || strings.Contains(out, "from beaglectl") {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+}
+
+func TestBacklogSourceToolsSendTheirParams(t *testing.T) {
+	sock, calls := backlogDaemon(t)
+	r := runMCP(t, sock,
+		call(1, "backlog_source_list", `{}`),
+		call(2, "backlog_source_add", `{"kind":"worktrack","project":"web","settings":{"workspace":"alpha"},"agent":"agy"}`),
+		call(3, "backlog_source_add", `{"kind":"worktrack","project":"web","settings":{"workspace":3}}`),
+		call(4, "backlog_source_remove", `{"id":"src_9"}`))
+	if text, _ := toolText(t, r["1"]); !strings.Contains(text, "src_1") {
+		t.Errorf("backlog_source_list: %q", text)
+	}
+	if _, isErr := toolText(t, r["3"]); !isErr {
+		t.Error("a non-string setting must be refused")
+	}
+	var got []string
+	for _, c := range calls() {
+		b, _ := json.Marshal(c["params"])
+		got = append(got, c["method"].(string)+" "+string(b))
+	}
+	joined := strings.Join(got, "\n")
+	for _, want := range []string{
+		`backlog.sources {}`,
+		`backlog.addSource {"agent":"agy","kind":"worktrack","project":"web","settings":{"workspace":"alpha"}}`,
+		`backlog.removeSource {"id":"src_9"}`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %s in\n%s", want, joined)
+		}
+	}
+	if strings.Count(joined, "backlog.addSource") != 1 {
+		t.Errorf("the refused add must not be sent:\n%s", joined)
 	}
 }

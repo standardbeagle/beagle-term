@@ -8,11 +8,23 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// start it in): the item stays queued, the attempt is not counted, and the backlog says what it is waiting for.
 /// </param>
 /// <param name="Final">The item can never start as it is (its project has no folder here): fail it at once.</param>
-internal sealed record BacklogStartResult(string? ProcessId, string? Reason, string? Wait = null, bool Final = false)
+/// <param name="Skipped">Its source gave the work to someone else: the item leaves the backlog, quietly.</param>
+/// <param name="RetryIn">Its source could not be asked: it stays queued, uncounted, and is tried again after this.</param>
+internal sealed record BacklogStartResult(string? ProcessId, string? Reason, string? Wait = null, bool Final = false,
+    bool Skipped = false, TimeSpan? RetryIn = null)
 {
     public static BacklogStartResult Started(string processId) => new(processId, null);
     public static BacklogStartResult Failed(string reason, bool final = false) => new(null, reason, Final: final);
     public static BacklogStartResult Waiting(string wait, string text) => new(null, text, wait);
+}
+
+/// <summary>
+/// What the source of an item said just before it started (DESIGN.md §8): go, with the lease it took (null for an item
+/// no adapter imported); skip it, someone else has the work; or wait, the source could not be asked.
+/// </summary>
+internal sealed record BacklogClaim(BacklogLease? Lease, string? Skip = null, string? Wait = null)
+{
+    public static readonly BacklogClaim None = new(Lease: null);
 }
 
 /// <summary>
@@ -97,6 +109,32 @@ internal sealed class BacklogService : IDisposable
         lock (_cleanups) return Task.WhenAll(_cleanups.ToArray());
     }
 
+    /// <summary>
+    /// Claims an item in its source just before it starts (<see cref="BacklogSources.ClaimAsync"/>); unset or
+    /// <see cref="BacklogClaim.None"/>: the item has no source to claim in.
+    /// </summary>
+    public Func<BacklogItem, CancellationToken, Task<BacklogClaim>>? Claim { get; set; }
+
+    /// <summary>
+    /// An item holding a lease in its source ended (outside the lock): <c>true</c> when its run succeeded (the work is
+    /// completed), <c>false</c> when it failed, was interrupted or removed (the work is released), with why.
+    /// </summary>
+    public Action<BacklogItem, bool, string>? LeaseEnded { get; set; }
+
+    /// <summary>Text appended to an item's first prompt as it starts (its source's note about the lease); never stored.</summary>
+    public Func<BacklogItem, string?> StartNote { get; set; } = _ => null;
+
+    /// <summary>The user removed a queued item a source imported (outside the lock): the source should not bring it back.</summary>
+    public Action<BacklogItem>? Dismissed { get; set; }
+
+    /// <summary>How long an item whose source could not be asked waits before it is tried again.</summary>
+    internal static readonly TimeSpan SourceRetry = TimeSpan.FromSeconds(30);
+
+    /// <summary>Whether this host has a session to start a terminal in (the start would answer no-session otherwise).</summary>
+    public Func<bool> HasSession { get; set; } = () => true;
+
+    internal const string NoSessionText = "Waiting for a session on this host (open BeagleTerm)";
+
     /// <summary>Whether a terminal is alive on this daemon.</summary>
     public Func<string, bool> IsLive { get; set; } = _ => false;
 
@@ -179,8 +217,17 @@ internal sealed class BacklogService : IDisposable
         {
             Changed?.Invoke(e);
             CleanUpWorktree(e);
+            EndLease(e, false, e.Reason ?? "its terminal is gone");
         }
         if (ended.Count > 0) TrimEnded();
+    }
+
+    /// <summary>Hands an ended item's lease to its source: completed on success, released otherwise.</summary>
+    private void EndLease(BacklogItem item, bool succeeded, string why)
+    {
+        if (item.Lease is not { IsHeld: true }) return;
+        try { LeaseEnded?.Invoke(item, succeeded, why); }
+        catch (Exception ex) { ServerLog.Log($"backlog: ending {item.Id}'s lease failed ({ex.GetType().Name})"); }
     }
 
     private async Task<bool> TryStartNextAsync(CancellationToken ct)
@@ -203,6 +250,13 @@ internal sealed class BacklogService : IDisposable
             if (candidate is null || start is null)
             {
                 SetBlocked(null, null);
+                return false;
+            }
+            // Nothing could start here now: say so without touching the item, so no source lease is taken and given
+            // back on every tick while the host waits for a session.
+            if (!HasSession())
+            {
+                SetBlocked(BacklogWaits.NoSession, NoSessionText);
                 return false;
             }
             BacklogRoom room;
@@ -243,7 +297,22 @@ internal sealed class BacklogService : IDisposable
                 cts.CancelAfter(AcquireTimeout);
                 grant = await capacity.AcquireAsync(next, cts.Token).ConfigureAwait(false);
             }
-            if (checkout is null || !Directory.Exists(checkout))
+            // Its source's lease, taken now and never earlier, so a queued item stays free for others in its source until
+            // it really starts (DESIGN.md §8). Taken elsewhere: skip it; source unreachable: it waits, uncounted.
+            var claimed = Claim is { } claim ? await claim(next, ct).ConfigureAwait(false) : BacklogClaim.None;
+            if (claimed.Lease is { } lease)
+            {
+                lock (_gate)
+                {
+                    next = (_store.Get(next.Id) ?? next) with { Lease = lease };
+                    _store.Put(next);
+                }
+            }
+            if (claimed.Skip is { } skip)
+                result = new BacklogStartResult(null, skip, Skipped: true);
+            else if (claimed.Wait is { } unreachable)
+                result = new BacklogStartResult(null, unreachable, RetryIn: SourceRetry);
+            else if (checkout is null || !Directory.Exists(checkout))
                 result = BacklogStartResult.Failed("no-folder: the project has no folder on this host", final: true);
             else
             {
@@ -264,7 +333,9 @@ internal sealed class BacklogService : IDisposable
                         }
                     }
                 }
-                result = await start(next, BacklogNames.TerminalName(next), worktree?.Path ?? checkout, ct).ConfigureAwait(false);
+                var note = StartNote(next);
+                var launched = string.IsNullOrEmpty(note) ? next : next with { Prompt = next.Prompt + note };
+                result = await start(launched, BacklogNames.TerminalName(next), worktree?.Path ?? checkout, ct).ConfigureAwait(false);
             }
         }
         catch (BacklogWorktreeException ex)
@@ -279,6 +350,17 @@ internal sealed class BacklogService : IDisposable
         {
             ServerLog.Log($"backlog: start of {next.Id} failed ({ex.GetType().Name}: {ex.Message})");
             result = BacklogStartResult.Failed($"start-failed: {ex.GetType().Name}");
+        }
+
+        if (result.Skipped)
+        {
+            // Normal contention: someone else took the work in its source. The item goes without a word to the user; the
+            // log and the source's own counters (backlog source list) say so for whoever asks.
+            lock (_gate) _store.Remove(next.Id);
+            try { grant?.Release("backlog-start-skipped"); } catch (Exception ex) { ServerLog.Log($"backlog: releasing a booking failed ({ex.GetType().Name})"); }
+            ServerLog.Log($"backlog: skipped {next.Id} ({next.Source?.Kind}:{next.Source?.Ref}): {result.Reason}");
+            Removed?.Invoke(next.Id);
+            return true;
         }
 
         BacklogItem after;
@@ -299,6 +381,14 @@ internal sealed class BacklogService : IDisposable
             {
                 after = current with { State = BacklogStates.Queued, Attempts = Math.Max(0, current.Attempts - 1) };
                 SetBlocked(wait, result.Reason);
+            }
+            else if (result.RetryIn is { } later)
+            {
+                after = current with
+                {
+                    State = BacklogStates.Queued, Attempts = Math.Max(0, current.Attempts - 1), Reason = result.Reason,
+                    NotBefore = Now + later,
+                };
             }
             else if (result.Final || current.Attempts >= MaxAttempts)
             {
@@ -325,10 +415,13 @@ internal sealed class BacklogService : IDisposable
             ServerLog.Log($"backlog: {after.Id} did not start ({result.Reason}); now {after.State}");
             // A worktree made for a start that did not happen holds nothing: cleaned up like any ended one.
             if (worktree is not null) CleanUpWorktree(after);
+            // A lease taken for a start that did not happen goes back at once: the work is free for others again.
+            EndLease(after, false, $"it did not start: {result.Reason}");
         }
         Changed?.Invoke(after);
-        // Only a start keeps the loop going this tick; a failure waits for the next one.
-        return result.ProcessId is not null;
+        // A start keeps the loop going this tick, and so does an item that only waits on its source (others may go);
+        // a failure waits for the next one.
+        return result.ProcessId is not null || result.RetryIn is not null;
     }
 
     private void SetBlocked(string? wait, string? text)
@@ -376,6 +469,7 @@ internal sealed class BacklogService : IDisposable
         if (done is null) return;
         Changed?.Invoke(done);
         CleanUpWorktree(done);
+        EndLease(done, exitCode == 0, exitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended");
         TrimEnded();
         Nudge();
     }
@@ -474,17 +568,73 @@ internal sealed class BacklogService : IDisposable
 
     public Outcome Remove(string id)
     {
+        BacklogItem item;
         lock (_gate)
         {
-            var item = _store.Get(id);
-            if (item is null) return Outcome.NotFound;
+            var found = _store.Get(id);
+            if (found is null) return Outcome.NotFound;
             // Mid-start the terminal may be about to exist: removing now would orphan it from its record.
-            if (item.State == BacklogStates.Starting) return Outcome.Busy;
+            if (found.State == BacklogStates.Starting) return Outcome.Busy;
+            item = found;
             _store.Remove(id);
         }
         Removed?.Invoke(id);
+        // The user took it out: a queued import is not brought back by the next pull, and a running one's lease is
+        // released (cancel = release; its terminal keeps running).
+        if (item.State == BacklogStates.Queued && item.SourceId is not null)
+        {
+            try { Dismissed?.Invoke(item); } catch (Exception ex) { ServerLog.Log($"backlog: dismissing {id} failed ({ex.GetType().Name})"); }
+        }
+        EndLease(item, false, "it was removed from the backlog");
         Nudge();
         return Outcome.Done;
+    }
+
+    /// <summary>
+    /// Queues an item a source pulled, unless one with the same <c>(kind, ref)</c> is already here in any state (the
+    /// identity rule: pulling twice adds nothing). Null with <c>duplicate</c> true for one already here; null with it
+    /// false when the queue is full.
+    /// </summary>
+    public BacklogItem? AddFromSource(AddRequest r, out bool duplicate)
+    {
+        duplicate = false;
+        if (r.Source is not { Ref: { } reference } source) return null;
+        lock (_gate)
+        {
+            if (_store.List().Any(i => i.Source is { } s && s.Kind == source.Kind && s.Ref == reference))
+            {
+                duplicate = true;
+                return null;
+            }
+        }
+        return Add(r);
+    }
+
+    /// <summary>Takes a QUEUED item out without the user's hand (its source no longer has it ready). False when it is not queued.</summary>
+    public bool RemoveQueued(string id, string why)
+    {
+        lock (_gate)
+        {
+            if (_store.Get(id) is not { State: BacklogStates.Queued }) return false;
+            _store.Remove(id);
+        }
+        ServerLog.Log($"backlog: {id} left the queue: {why}");
+        Removed?.Invoke(id);
+        return true;
+    }
+
+    /// <summary>Changes an item's lease (renewed, lost, completed, released); false when the item is gone.</summary>
+    public bool UpdateLease(string id, Func<BacklogLease?, BacklogLease?> change)
+    {
+        BacklogItem updated;
+        lock (_gate)
+        {
+            if (_store.Get(id) is not { } item) return false;
+            updated = item with { Lease = change(item.Lease) };
+            _store.Put(updated);
+        }
+        Changed?.Invoke(updated);
+        return true;
     }
 
     /// <summary>"Clear finished": forgets every ended (finished or failed) item, of one project or all. Returns how many.</summary>
@@ -572,7 +722,7 @@ internal sealed class BacklogService : IDisposable
             {
                 State = BacklogStates.Queued, Attempts = 0, NotBefore = null, Reason = null, ProcessId = null,
                 StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = null,
-                Checkout = null, RanIn = null, Worktree = null, WorktreeState = null,
+                Checkout = null, RanIn = null, Worktree = null, WorktreeState = null, Lease = null,
             };
             _store.Put(again);
         }
