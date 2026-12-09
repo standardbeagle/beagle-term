@@ -70,6 +70,11 @@ public sealed class FleetOveruseTests
             rig.Raised.Add((machine, pid, cores, memMb, incident));
             return Task.FromResult(true);
         }
+        public Task<(string Root, IReadOnlyList<string> Findings)?> ScanCapsAsync(string machine, string runId, CancellationToken ct)
+        {
+            rig.Scanned.Add(machine + "/" + runId);
+            return Task.FromResult(rig.Caps);
+        }
     }
 
     private sealed class Rig
@@ -88,6 +93,8 @@ public sealed class FleetOveruseTests
         public readonly List<(string Address, string Text)> SentRemote = [];
         public readonly List<(string Machine, int Pid, double Cores, long MemMb, string Incident)> Raised = [];
         public OveruseTrace? Trace;
+        public readonly List<string> Scanned = [];
+        public (string Root, IReadOnlyList<string> Findings)? Caps;
         public bool RemoteReachable = true;
         public int Waiting;
         public double Unattributed;
@@ -574,6 +581,74 @@ public sealed class FleetOveruseTests
         Assert.Contains("restart it fixed", note);
         Assert.Contains($"beaglectl fleet overuse reply {ep.Incident} --action killed|finishing|fixed-future|restarting|needs-user", note);
         Assert.Contains("fleet_overuse_reply", note);
+    }
+
+    [Fact]
+    public async Task TheNoteNamesWhatFleetCapsFoundInTheRunsProject_WithFileAndLine()
+    {
+        var rig = new Rig
+        {
+            Caps = ("/home/u/work/scratch/story/w1", [
+                "jest.config.js:83: jest maxWorkers '100%' [high]: a percentage of every CPU the host has. Fix: maxWorkers: ...",
+                "playwright.config.ts:12: playwright workers unset [high]: half of os.cpus(). Fix: workers: ...",
+            ]),
+        };
+        var run = new Run { Booked = 2, CoresNow = 7 };
+        run.Labels["btproc"] = Agent;
+        rig.AddAgent(Agent, "lead");
+        rig.Activity[Agent] = ActivityClassifier.Idle;
+        rig.Runs.Add(run);
+        await rig.PollForAsync(OveruseRule.SustainFor + Poll + Poll);
+        var note = rig.Sent[0].Text;
+        Assert.Contains("fleet-caps found what sizes its workers by the machine instead of the booking in /home/u/work/scratch/story/w1", note);
+        Assert.Contains("(a) jest.config.js:83: jest maxWorkers '100%'", note);
+        Assert.Contains("(b) playwright.config.ts:12", note);
+        Assert.Contains("fleet-caps /home/u/work/scratch/story/w1 --fix", note);
+        Assert.Equal([Box + "/r1"], rig.Scanned);   // once per incident, before the note
+    }
+
+    [Fact]
+    public async Task WithoutAScan_TheNoteStillNamesFleetCaps_AndNothingIsListed()
+    {
+        var rig = await OffendingAsync(ActivityClassifier.Idle);
+        var note = rig.Sent[0].Text;
+        Assert.Contains("fleet-caps <checkout> lists every setting that ignores the booking", note);
+        Assert.DoesNotContain("fleet-caps found", note);
+        Assert.Single(rig.Scanned);
+    }
+
+    [Fact]
+    public async Task ARunNobodyCanBeToldAbout_IsNotScanned()
+    {
+        var rig = new Rig();
+        rig.Runs.Add(new Run { Booked = 2, CoresNow = 7 });
+        await rig.PollForAsync(OveruseRule.SustainFor + Poll + Poll);
+        Assert.Empty(rig.Scanned);
+    }
+
+    [Fact]
+    public void FleetCaps_ParseDropsLowAndNoise_AndBoundsTheList()
+    {
+        var output = string.Join("\n", Enumerable.Range(1, 9).Select(i => $"f{i}.js:{i}: jest maxWorkers '100%' [high]: why. Fix: x")
+            .Prepend("Makefile:1: shell cpu count nproc [low]: no ceiling. Fix: y").Prepend("").Append("garbage"));
+        var found = FleetCaps.Parse(output + "\u001b[31m");
+        Assert.Equal(FleetCaps.MaxFindings + 1, found.Count);
+        Assert.StartsWith("f1.js:1: jest", found[0]);
+        Assert.DoesNotContain(found, f => f.Contains("[low]"));
+        Assert.Empty(FleetCaps.Parse(null));
+        Assert.Contains("(and more: run fleet-caps)", FleetCaps.Sentence(found, "/r"));
+        Assert.Equal("", FleetCaps.Sentence([], "/r"));
+    }
+
+    [Fact]
+    public void TmanJson_KeepsTheRunsProjectRoot_ElseItsCwd()
+    {
+        var ls = TmanJson.ParseLs("""
+            {"schema":1,"runs":[{"id":"a","state":"running","command":"jest","projectRoot":"/w/story/w1","cwd":"/w/story/w1/sub"},
+                                {"id":"b","state":"running","command":"jest","cwd":"/w/other"},
+                                {"id":"c","state":"running","command":"jest"}]}
+            """)!;
+        Assert.Equal(["/w/story/w1", "/w/other", null], ls.Select(r => r.ProjectRoot).ToArray());
     }
 
     [Theory]

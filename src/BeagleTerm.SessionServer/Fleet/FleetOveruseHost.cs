@@ -81,6 +81,21 @@ internal sealed class FleetOveruseHost(
     public Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct) =>
         messages.SendFromDaemonToHostAsync(hostKey, processId, FleetOveruse.SenderName, text, ct);
 
+    /// <summary>Test seam: runs the scan (program, arguments, stdin) and returns its stdout, or null.</summary>
+    internal Func<string, IReadOnlyList<string>, string, CancellationToken, Task<string?>> RunCaps { get; set; } =
+        (file, args, stdin, ct) => BeagleTerm.SessionServer.Provenance.ProcChain.RunShAsync(file, args, stdin, FleetCaps.Timeout, ct);
+
+    public async Task<(string Root, IReadOnlyList<string> Findings)?> ScanCapsAsync(string machine, string runId, CancellationToken ct)
+    {
+        if (allocations.Poller(machine) is not { } poller) return null;
+        var run = poller.Last.Runs?.FirstOrDefault(r => r.Id == runId);
+        // A plain absolute path only: it goes to the machine's shell as an argument.
+        if (run?.ProjectRoot is not { } root || !TmanExec.IsPlainWord(root) || !root.StartsWith('/')) return null;
+        if (poller.Transport.ShellFor(["-s", "--", root]) is not { } cmd) return null;
+        var output = await RunCaps(cmd.File, cmd.Args, FleetCaps.Script, ct).ConfigureAwait(false);
+        return output is null ? null : (root, FleetCaps.Parse(output));
+    }
+
     public async Task<bool> RaiseBookingAsync(string machine, string? queue, int pid, double cores, long memMb, string incident, CancellationToken ct)
     {
         if (allocations.Poller(machine) is not { } poller || pid <= 0 || cores <= 0) return false;
