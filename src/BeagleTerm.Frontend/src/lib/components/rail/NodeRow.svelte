@@ -39,7 +39,7 @@
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import type { DesktopProcess } from '$lib/types/desktop';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
-  import { processHoverRows, processIdentity, processRingState } from '$lib/stores/process-identity';
+  import { processHoverRows, processIdentity, processRingState, processRowName } from '$lib/stores/process-identity';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import DockHoverCard from '../DockHoverCard.svelte';
 
@@ -106,7 +106,10 @@
   // shell or a program keeps the name it has always shown (and that Rename edits).
   const identity = $derived(process ? processIdentity(process, chat) : null);
   const who = $derived(identity?.agent ? identity : null);
-  const title = $derived(who ? who.lead : node.title);
+  // A terminal named only after its command line leads with its project, as its pane title does
+  // (an alias such as `cdsp` hides that it runs an agent, so `who` alone cannot name it).
+  const placeName = $derived(!who && process ? processRowName(process, chat) : null);
+  const title = $derived(who ? who.lead : placeName ?? node.title);
   const whoLine = $derived(who ? [who.branch, who.task].filter(Boolean).join(' · ') : '');
 
   // ── The details card (the dock's, hover-card.svelte.ts) ────────────────────────────────────
@@ -168,12 +171,13 @@
     failure.forEach((text, i) => out.push({ key: `fail${i}`, text, tone: i === 0 ? 'err' : undefined }));
     if (who) {
       if (whoLine) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
-    } else if (node.detail) out.push({ key: 'detail', text: node.detail, title: node.detail, elide: true });
+    } else if (placeName) out.push({ key: 'detail', text: node.title, title: node.title, elide: true });
+    else if (node.detail) out.push({ key: 'detail', text: node.detail, title: node.detail, elide: true });
     if (crumb) out.push({ key: 'crumb', text: crumb, title: crumb });
     return out;
   });
   // A quiet row with nothing to add is one line; a host tag or a failure earns the second.
-  const twoLines = $derived(orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb || !!whoLine);
+  const twoLines = $derived(orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb || !!whoLine || !!placeName);
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events (the tree owns the keys) -->

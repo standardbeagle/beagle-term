@@ -26,7 +26,7 @@ import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { processConnectionKey } from '$lib/stores/connection.svelte';
 import { projectsStore } from '$lib/stores/projects.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
-import { pendingOf } from '$lib/utils/review-list';
+import { pendingOf, reviewPlaceName } from '$lib/utils/review-list';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { formatUserVars } from '$lib/terminal/user-vars';
 import { processActivityState } from '$lib/utils/process-activity-state';
@@ -56,6 +56,28 @@ export function processWhere(process: DesktopProcess, chat?: AgentChatSlot): Pro
   }
   const cwd = process.startCwd ?? process.source?.cwd;
   return { cwd, repo: process.startRepo ?? (cwd ? projectsStore().identityOf(hostKey, cwd) : undefined) };
+}
+
+/**
+ * The project a process is in, as a short name for its pane's title: the repository's project name
+ * as the Projects list names it (`projectNameOf`), else the last folder of where it runs —
+ * `reviewPlaceName`, the rule reviews are filed under. Null when nothing is known (a web page).
+ */
+export function processProjectName(process: DesktopProcess, chat?: AgentChatSlot): string | null {
+  if (process.type === 'browser') return null;
+  const where = processWhere(process, chat);
+  return reviewPlaceName(where.repo, where.cwd) || null;
+}
+
+/**
+ * The name a Sessions row shows for a process that is not a known agent: the name it has (and that
+ * Rename edits) when someone chose it, else — a terminal named only after the command line that
+ * started it (`cdsp -c`) — the project its pane title shows (`processProjectName`), else that name.
+ * One derivation for the row and the pane header, so they cannot name a terminal differently.
+ */
+export function processRowName(process: DesktopProcess, chat?: AgentChatSlot): string | null {
+  if (process.type !== 'pty' || givenName(process.name, process.command)) return null;
+  return processProjectName(process, chat);
 }
 
 /** Who runs in the process and what it is working on (`dockIdentity`, over the stores' facts). */
