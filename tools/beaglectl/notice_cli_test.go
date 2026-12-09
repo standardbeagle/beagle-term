@@ -348,3 +348,24 @@ func TestNoticeWaitPrintsTheChosenOptionsThenTheUsersWords(t *testing.T) {
 	}
 }
 
+
+func TestNoticePostSendsScopeAndDemand_AndRefusesBadOnesUnsent(t *testing.T) {
+	c := &fakeCaller{}
+	code, _, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "Disk 95% full", "--scope", "host", "--demand", "ambient")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if p := c.last("notice.post"); p["scope"] != "host" || p["demand"] != "ambient" {
+		t.Fatalf("params %v", p)
+	}
+	for _, bad := range [][]string{
+		{"post", "--title", "x", "--scope", "galaxy"},
+		{"post", "--title", "x", "--demand", "urgent"},
+		{"post", "--title", "x", "--scope", "host", "--project", "app"},
+	} {
+		c := &fakeCaller{}
+		if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), bad...); code == 0 || c.last("notice.post") != nil {
+			t.Fatalf("%v: exit %d, sent %v", bad, code, c.last("notice.post"))
+		}
+	}
+}
