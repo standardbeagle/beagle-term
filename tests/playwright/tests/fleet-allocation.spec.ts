@@ -107,7 +107,7 @@ test.describe('fleet allocation (fake tman)', () => {
     fs.rmSync(holdsLog, { force: true });
   });
 
-  test('the Fleet panel opens from the go-to overlay and the rail's Fleet lens, and shows the host and its bookings', async ({ localPage: page }) => {
+  test('the Fleet panel opens from the go-to overlay and the rail Fleet lens, and shows the host and its bookings', async ({ localPage: page }) => {
     test.setTimeout(POLL_BUDGET + 60_000);
 
     // The Fleet lens's lines appear once the daemon answers fleet.allocation: one line per host,
