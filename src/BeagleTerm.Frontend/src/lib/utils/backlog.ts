@@ -1,0 +1,351 @@
+/**
+ * The agent backlog as the window shows it: each host's daemon owns a queue of agent sessions
+ * (claude / agy terminals) per project, starts them as capacity frees, and tells this window what it
+ * did (`backlog:changed` / `backlog:removed` / `backlog:state`). The daemon decides — admission,
+ * order, which project a path is in. This module only reads its records: parse, order, group, and
+ * say them in the app's shared vocabulary.
+ *
+ * Pure and DOM-free, so the rules are tested without a component tree.
+ */
+import { resolveActivityState, ACTIVITY_STATE_LABEL, type ActivityState } from './activity-state';
+import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
+
+export type BacklogAgent = 'claude' | 'agy';
+export type BacklogPriority = 'urgent' | 'high' | 'normal' | 'low';
+export type BacklogState = 'queued' | 'starting' | 'running' | 'finished' | 'failed';
+export type BacklogActivity = 'working' | 'needs-input' | 'ready';
+
+export const BACKLOG_AGENTS: readonly BacklogAgent[] = ['claude', 'agy'];
+export const BACKLOG_PRIORITIES: readonly BacklogPriority[] = ['urgent', 'high', 'normal', 'low'];
+/** The daemon's bounds (wire contract): enforced here only so the form can say so before sending. */
+export const MAX_PROMPT_CHARS = 16_000;
+export const MAX_TITLE_CHARS = 120;
+
+export interface BacklogItem {
+  id: string;
+  /** The daemon's project key (`origin:…`, `repo:…`, `folder:…`). */
+  project: string;
+  projectName: string;
+  agent: BacklogAgent | string;
+  prompt: string;
+  title: string;
+  cwd: string | null;
+  priority: BacklogPriority;
+  rank: number;
+  state: BacklogState;
+  reason: string | null;
+  waitingFor: string | null;
+  waitingText: string | null;
+  /** The terminal (daemon process id) once started. */
+  processId: string | null;
+  activity: BacklogActivity | null;
+  attempts: number;
+  createdAt: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  exitCode: number | null;
+  /** The daemon's own name for its host (display only; the window keys hosts itself). */
+  host: string | null;
+  /** The folder its terminal ran in: the project's checkout, or its worktree. */
+  ranIn: string | null;
+  /** The worktree it got because another item of the project held the checkout (DESIGN.md §5.1). */
+  worktree: BacklogWorktree | null;
+}
+
+export interface BacklogWorktree {
+  path: string;
+  branch: string;
+  /** `active`, `removed`, or `kept: …` (it holds uncommitted or unpushed work). */
+  state: string | null;
+}
+
+export interface BacklogPaused {
+  global: boolean;
+  projects: string[];
+}
+
+export interface BacklogCapacity {
+  provider: string | null;
+  state: string | null;
+  text: string | null;
+}
+
+/** What one host's daemon said about its backlog as a whole. */
+export interface BacklogHostState {
+  paused: BacklogPaused;
+  maxRunning: number;
+  running: number;
+  capacity: BacklogCapacity | null;
+}
+
+const STATES: readonly BacklogState[] = ['queued', 'starting', 'running', 'finished', 'failed'];
+const ACTIVITIES: readonly BacklogActivity[] = ['working', 'needs-input', 'ready'];
+
+const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+const num = (v: unknown, fallback: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+
+/** A wire item made safe to hold, or null when it is not one. */
+export function parseBacklogItem(raw: unknown): BacklogItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const id = str(r.id);
+  const project = str(r.project);
+  if (!id || !project) return null;
+  const state = STATES.includes(r.state as BacklogState) ? (r.state as BacklogState) : 'queued';
+  const priority = BACKLOG_PRIORITIES.includes(r.priority as BacklogPriority) ? (r.priority as BacklogPriority) : 'normal';
+  const prompt = typeof r.prompt === 'string' ? r.prompt : '';
+  return {
+    id,
+    project,
+    projectName: str(r.projectName) ?? project,
+    agent: str(r.agent) ?? 'claude',
+    prompt,
+    title: str(r.title) ?? (prompt.split('\n')[0].slice(0, 60) || id),
+    cwd: str(r.cwd),
+    priority,
+    rank: num(r.rank, 0),
+    state,
+    reason: str(r.reason),
+    waitingFor: str(r.waitingFor),
+    waitingText: str(r.waitingText),
+    processId: str(r.processId),
+    activity: ACTIVITIES.includes(r.activity as BacklogActivity) ? (r.activity as BacklogActivity) : null,
+    attempts: Math.max(0, Math.trunc(num(r.attempts, 0))),
+    createdAt: str(r.createdAt) ?? '',
+    startedAt: str(r.startedAt),
+    endedAt: str(r.endedAt),
+    exitCode: typeof r.exitCode === 'number' ? r.exitCode : null,
+    host: str(r.host),
+    ranIn: str(r.ranIn),
+    worktree: parseWorktree(r.worktree)
+  };
+}
+
+function parseWorktree(raw: unknown): BacklogWorktree | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const w = raw as Record<string, unknown>;
+  const path = str(w.path);
+  const branch = str(w.branch);
+  return path && branch ? { path, branch, state: str(w.state) } : null;
+}
+
+/** "worktree bl/…" while it works there, then what became of it ("worktree kept: 2 unpushed commits"). */
+export function worktreeText(item: BacklogItem): string | null {
+  const w = item.worktree;
+  if (!w) return null;
+  if (!w.state || w.state === 'active') return `worktree ${w.branch}`;
+  return w.state === 'removed' ? 'worktree removed' : `worktree ${w.state}`;
+}
+
+/** Whether the item has ended (what "Clear finished" forgets). */
+export function isEnded(item: BacklogItem): boolean {
+  return item.state === 'finished' || item.state === 'failed';
+}
+
+/** `backlog.list`'s / `backlog.state`'s whole-backlog fields, with safe defaults. */
+export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): BacklogHostState {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const p = (r.paused && typeof r.paused === 'object' ? r.paused : null) as Record<string, unknown> | null;
+  const c = (r.capacity && typeof r.capacity === 'object' ? r.capacity : null) as Record<string, unknown> | null;
+  return {
+    paused: p
+      ? { global: p.global === true, projects: Array.isArray(p.projects) ? p.projects.filter((x): x is string => typeof x === 'string') : [] }
+      : (prior?.paused ?? { global: false, projects: [] }),
+    maxRunning: num(r.maxRunning, prior?.maxRunning ?? 0),
+    running: num(r.running, prior?.running ?? 0),
+    capacity: c ? { provider: str(c.provider), state: str(c.state), text: str(c.text) } : (r.capacity === null ? null : (prior?.capacity ?? null))
+  };
+}
+
+// --- Order --------------------------------------------------------------------------------------
+
+export const PRIORITY_ORDER: Record<BacklogPriority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
+
+/** The daemon's queue order: priority band (urgent first), then rank ascending; ties by age, then id. */
+export function compareBacklog(a: BacklogItem, b: BacklogItem): number {
+  return PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority]
+    || a.rank - b.rank
+    || a.createdAt.localeCompare(b.createdAt)
+    || a.id.localeCompare(b.id);
+}
+
+export function orderBacklog(items: readonly BacklogItem[]): BacklogItem[] {
+  return [...items].sort(compareBacklog);
+}
+
+/** Where a state sits in a project's list: live work first, then the queue, then what ended. */
+const PHASE: Record<BacklogState, number> = { starting: 0, running: 0, queued: 1, failed: 2, finished: 3 };
+
+/** A project's rows as shown: running/starting, queued (in queue order), failed, finished. */
+export function displayOrder(items: readonly BacklogItem[]): BacklogItem[] {
+  return [...items].sort((a, b) => PHASE[a.state] - PHASE[b.state] || compareBacklog(a, b));
+}
+
+export interface BacklogSection {
+  /** Unique in the window: host + the daemon's project key. */
+  key: string;
+  hostKey: string;
+  project: string;
+  name: string;
+  paused: boolean;
+  items: BacklogItem[];
+  queued: number;
+  running: number;
+}
+
+/**
+ * One section per project that has items, each in display order. Sections are ordered by the
+ * most urgent queued item they hold, then by name — the project whose next start is soonest leads.
+ * `nameOf` lets the caller prefer the project registry's name for a key.
+ */
+export function groupByProject(
+  hostKey: string,
+  items: readonly BacklogItem[],
+  pausedProjects: readonly string[] = [],
+  nameOf: (project: string) => string | undefined = () => undefined
+): BacklogSection[] {
+  const by = new Map<string, BacklogItem[]>();
+  for (const item of items) {
+    const list = by.get(item.project);
+    if (list) list.push(item);
+    else by.set(item.project, [item]);
+  }
+  const sections = [...by.entries()].map(([project, list]): BacklogSection => {
+    const ordered = displayOrder(list);
+    return {
+      key: `${hostKey}|${project}`,
+      hostKey,
+      project,
+      name: nameOf(project) ?? ordered[0].projectName,
+      paused: pausedProjects.includes(project),
+      items: ordered,
+      queued: list.filter((i) => i.state === 'queued').length,
+      running: list.filter((i) => i.state === 'running' || i.state === 'starting').length
+    };
+  });
+  const lead = (s: BacklogSection) => s.items.find((i) => i.state === 'queued' || i.state === 'running' || i.state === 'starting');
+  return sections.sort((a, b) => {
+    const la = lead(a), lb = lead(b);
+    if (la && lb) {
+      const c = compareBacklog(la, lb);
+      if (c !== 0) return c;
+    } else if (la || lb) return la ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/** What `backlog:reorder` needs to move an item: just above another, or to the bottom. */
+export type ReorderTarget = { beforeId: string } | { position: 'top' | 'bottom' };
+
+/**
+ * Moving a queued item one place within its project's queue. Up: above the queued item before it.
+ * Down: above the one two below it, or to the bottom when it would become the last. Null when it
+ * cannot move that way (not queued, already at that end).
+ */
+export function moveTarget(sectionItems: readonly BacklogItem[], id: string, direction: 'up' | 'down'): ReorderTarget | null {
+  const queue = orderBacklog(sectionItems.filter((i) => i.state === 'queued'));
+  const at = queue.findIndex((i) => i.id === id);
+  if (at < 0) return null;
+  if (direction === 'up') return at > 0 ? { beforeId: queue[at - 1].id } : null;
+  if (at >= queue.length - 1) return null;
+  return at + 2 < queue.length ? { beforeId: queue[at + 2].id } : { position: 'bottom' };
+}
+
+// --- State in the shared vocabulary -------------------------------------------------------------
+
+/**
+ * An item's {@link ActivityState}, or null for a queued one: queued is not activity — nothing is
+ * running, nothing is owed — so it gets a neutral chip, never a ring that would read as "ready" or
+ * "stalled". Starting is work; a running item is what its terminal reports; a failed one is
+ * disconnected (its reason says why); a finished one is ready (done).
+ */
+export function backlogActivityState(item: Pick<BacklogItem, 'state' | 'activity'>): ActivityState | null {
+  switch (item.state) {
+    case 'queued': return null;
+    case 'starting': return 'working';
+    case 'failed': return 'disconnected';
+    case 'finished': return 'ready';
+    case 'running': {
+      const now = Date.now();
+      return resolveActivityState({
+        connected: true,
+        busy: item.activity === 'working',
+        blockedOnUser: item.activity === 'needs-input',
+        // The daemon reported it working just now: the ring is about the report, not a silence measure.
+        lastActivityAt: now,
+        now
+      });
+    }
+  }
+}
+
+/** The rail's orb for an item (StateOrb), or null for a queued one (it shows a chip). */
+export function backlogOrb(item: Pick<BacklogItem, 'state' | 'activity'>): OrbState | null {
+  switch (item.state) {
+    case 'queued': return null;
+    case 'starting': return 'working';
+    case 'failed': return 'fail';
+    case 'finished': return 'done';
+    case 'running':
+      return item.activity === 'needs-input' ? 'needs' : item.activity === 'working' ? 'working' : 'running';
+  }
+}
+
+export const PRIORITY_LABEL: Record<BacklogPriority, string> = { urgent: 'Urgent', high: 'High', normal: 'Normal', low: 'Low' };
+
+/** The state word a row leads its meta line with. */
+export function backlogStateWord(item: Pick<BacklogItem, 'state' | 'activity'>): string {
+  switch (item.state) {
+    case 'queued': return 'queued';
+    case 'starting': return 'starting';
+    case 'failed': return 'failed';
+    case 'finished': return 'finished';
+    case 'running':
+      return item.activity === 'needs-input' ? 'needs you' : item.activity === 'ready' ? 'idle' : 'running';
+  }
+}
+
+/**
+ * What a row says after its state word: why a queued item waits (the daemon's sentence; a re-queued
+ * one's last failure when it gave none), a failure's reason, a finished item's exit code.
+ */
+export function backlogDetail(item: BacklogItem): string | null {
+  switch (item.state) {
+    case 'queued':
+      return item.waitingText ?? (item.reason ? `last try: ${item.reason}` : null);
+    case 'failed':
+      return item.reason ?? 'no reason given';
+    case 'finished':
+      return item.exitCode === null ? null : `exit ${item.exitCode}`;
+    case 'running':
+      return item.activity ? ACTIVITY_STATE_LABEL[backlogActivityState(item)!] : null;
+    case 'starting':
+      return null;
+  }
+}
+
+/** "2 attempts" — only once it has been tried more than once; a first try says nothing. */
+export function attemptsText(attempts: number): string | null {
+  return attempts > 1 ? `${attempts} attempts` : null;
+}
+
+/** The row's accessible name: title, priority, state, detail, attempts. */
+export function backlogItemLabel(item: BacklogItem): string {
+  return [item.title, `${PRIORITY_LABEL[item.priority]} priority`, item.agent, backlogStateWord(item), backlogDetail(item), worktreeText(item), attemptsText(item.attempts)]
+    .filter(Boolean).join(', ');
+}
+
+/** "running 2 of 3": the host's line under its header. A max of 0 means the daemon gave none. */
+export function runningText(s: Pick<BacklogHostState, 'running' | 'maxRunning'>): string {
+  return s.maxRunning > 0 ? `running ${s.running} of ${s.maxRunning}` : `running ${s.running}`;
+}
+
+/** Whether an item may be retried (the daemon: failed or finished → queued). */
+export function canRetry(item: Pick<BacklogItem, 'state'>): boolean {
+  return item.state === 'failed' || item.state === 'finished';
+}
+
+/** Whether the row can open its terminal. */
+export function hasTerminal(item: Pick<BacklogItem, 'state' | 'processId'>): boolean {
+  return !!item.processId && (item.state === 'running' || item.state === 'finished');
+}

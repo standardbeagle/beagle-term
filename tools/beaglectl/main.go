@@ -110,6 +110,7 @@ func init() {
 		{name: "web", run: cmdWeb},
 		{name: "surface", run: cmdSurface},
 		{name: "notice", run: cmdNotice},
+		{name: "backlog", run: cmdBacklog},
 		{name: "ask", run: cmdAsk},
 		{name: "edit", run: cmdEdit},
 		{name: "project", run: cmdProject},
@@ -265,6 +266,8 @@ Usage:
   beaglectl notice post|list|withdraw|wait   Post status updates, answers and "your action needed" to this
                                 project's notice queue in the window, so they are not lost in scrollback
                                 (beaglectl notice --help)
+  beaglectl backlog add|list|remove|move|pause|resume|retry   Queue agent sessions (claude, agy) for a project;
+                                this host's session server starts each when there is room (beaglectl backlog --help)
   beaglectl ask --title <q> [--option id=label[:detail]]... [--recommend id] [--multi|--text|--confirm]
                                 Ask the user and print their answer, through the open Program Question
                                 Protocol (any terminal that implements it); same as program-ask (--help)

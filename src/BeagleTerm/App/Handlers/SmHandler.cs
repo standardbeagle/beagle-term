@@ -83,6 +83,11 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // project. Only a client that subscribed with project.list hears these.
             ["project.changed"] = "project:changed",
             ["project.removed"] = "project:removed",
+            // The backlog (docs/design/backlog/DESIGN.md): this host's queue of agent sessions changed. Only a client
+            // that subscribed with backlog.list hears these.
+            ["backlog.changed"] = "backlog:changed",
+            ["backlog.removed"] = "backlog:removed",
+            ["backlog.state"] = "backlog:state",
             // notice. Only a client that subscribed with notice.list hears these.
             ["notice.changed"] = "notice:changed",
             ["notice.removed"] = "notice:removed",
@@ -111,13 +116,12 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // refused request is an error reply; a notification has no id to answer). The
             // payload names the method that was dropped, so the toast can say what was lost
             // instead of the loss passing in silence.
-            ["server.busy"] = "sm:server-busy",
         },
         // About the host, so every tab on it is told — not whichever connected first. A surface is
         // the daemon's, not one manager's: with two tabs on a host the bridge is ambiguous, nothing was
         // injected, and the page dropped every surface frame for naming no host — an interview asked
         // from a tile never drew. Each tab's copy is kept; the page shows one (surfaces.svelte.ts).
-        hostWideMethods: new HashSet<string> { "server.shuttingDown", "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved", "check.changed", "project.changed", "project.removed", "notice.changed", "notice.removed", "post.changed", "post.removed" },
+        hostWideMethods: new HashSet<string> { "server.shuttingDown", "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved", "check.changed", "project.changed", "project.removed", "backlog.changed", "backlog.removed", "backlog.state", "notice.changed", "notice.removed", "post.changed", "post.removed" },
         isLive: id => _registry.TryGet(id, out _),
         registry: _registry);
 

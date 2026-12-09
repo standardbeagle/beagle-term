@@ -334,6 +334,18 @@ public abstract class RemoteConnectionBase : ISessionBridge
         // remaining budget resumes with the answer. The caller's own token still cancels.
         using var suspension = ConnectDeadline?.Suspend();
 
+        // An upgrade that impacts nothing just happens (LiveUpgradePolicy). Nobody is asked HERE: the connect attaches
+        // to the running server, and its manager reads the daemon's upgrade preview over that bridge — upgrading live
+        // and silently when nothing would be cut off, asking when something would. Only for a confirmer that can ask
+        // that second question (the GUI's), with live upgrade on and BEAGLE_UPGRADE_ASK not "always".
+        if (ReplacementConfirmer.AutoUpgradesLive && LiveUpgradeEnabled && Utilities.LiveUpgradePolicy.AutoUpgradeEnabled)
+        {
+            LogBridge($"The session server on {Host} runs an older build ({ShortHash(remoteHash)}, this build " +
+                      $"{ShortHash(localHash)}) — attaching first; it is upgraded live if nothing would be cut off");
+            OlderServer = new Utilities.OlderServerNotice(localHash, remoteHash, Utilities.ServerReplacementAnswer.UpgradeLiveIfNoImpact);
+            return false;
+        }
+
         var answer = await ReplacementConfirmer
             .AskReplaceAsync(
                 ConnectionKey,
@@ -384,13 +396,23 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// </summary>
     /// <param name="localHash">The build that failed to install.</param>
     /// <param name="userPhrase">A user-facing phrase (<see cref="StagedDeploy.Report.UserPhrase"/>), never host output.</param>
-    private protected void RecordFailedUpgrade(string? localHash, string userPhrase)
+    /// <param name="liveRefused">The swap was live-only (<see cref="LiveUpgradeOnly"/>) and the daemon refused the handover: it is still serving.</param>
+    private protected void RecordFailedUpgrade(string? localHash, string userPhrase, bool liveRefused = false)
     {
         LogBridge($"Upgrade on {Host} failed ({userPhrase}); the previous session server " +
                   $"({ShortHash(LastKnownRemoteVersion)}) was kept and the connect continues on it");
         OlderServer = new Utilities.OlderServerNotice(
-            localHash, LastKnownRemoteVersion, Utilities.ServerReplacementAnswer.Approved, userPhrase);
+            localHash, LastKnownRemoteVersion, Utilities.ServerReplacementAnswer.Approved, userPhrase, liveRefused);
     }
+
+    /// <summary>
+    /// This connect's deploy may replace the serving daemon ONLY by a live upgrade: if the daemon refuses the handover
+    /// at swap time, the install is put back and the daemon keeps serving (<see cref="StagedDeploy.SwapScript"/>'s
+    /// <c>liveOnly</c>) instead of being stopped and restarted. Set by the manager for an upgrade the user was told
+    /// keeps everything running — an automatic one, or an "Upgrade now" over a live preview — so a refusal becomes a
+    /// question, never a restart nobody agreed to.
+    /// </summary>
+    internal bool LiveUpgradeOnly { get; set; }
 
     /// <summary>
     /// What a bootstrap probe reports about the daemon on the host, reduced to what the deploy

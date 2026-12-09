@@ -224,3 +224,34 @@ describe('a desktop row shows its terminals\' status badges', () => {
     expect(row.querySelector('[data-testid="activity-badges"]')).toBeNull();
   });
 });
+
+describe('a host whose session server is upgraded live shows it on its tag, and nowhere else', () => {
+  const remote = { label: 'devbox', title: 'ssh devbox', state: 'reconnecting', color: undefined };
+
+  it('says "upgrading" with the version change in the tooltip, not "reconnecting"', async () => {
+    await rowFor({ host: { ...remote, upgrade: { phase: 'upgrading', fromVersion: '1.0.0', toVersion: '1.1.0', since: Date.now() } } });
+    const tag = host!.querySelector<HTMLElement>('.connection-badge')!;
+    expect(tag.getAttribute('data-upgrade')).toBe('upgrading');
+    expect(tag.getAttribute('data-c')).toBe('ok');
+    expect(tag.querySelector('[data-testid="host-upgrade"]')?.textContent).toBe('upgrading');
+    expect(tag.title).toContain('1.0.0 → 1.1.0');
+  });
+
+  it('says "upgraded" once done', async () => {
+    await rowFor({ host: { ...remote, state: 'connected', upgrade: { phase: 'upgraded', since: Date.now() } } });
+    expect(host!.querySelector('[data-testid="host-upgrade"]')?.textContent).toBe('upgraded');
+  });
+
+  it('a plain host tag without one', async () => {
+    await rowFor({ host: { ...remote, state: 'connected' } });
+    expect(host!.querySelector('[data-testid="host-upgrade"]')).toBeNull();
+    expect(host!.querySelector('.connection-badge')!.getAttribute('data-upgrade')).toBeNull();
+  });
+
+  it("a local desktop shows this computer's own upgrade as a chip", async () => {
+    await rowFor({ localUpgrade: { phase: 'upgrading', fromVersion: 'a', toVersion: 'b', since: Date.now() } });
+    const chip = host!.querySelector<HTMLElement>('[data-testid="local-upgrade"]')!;
+    expect(chip.textContent?.trim()).toBe('upgrading');
+    expect(chip.title).toContain('a → b');
+  });
+});

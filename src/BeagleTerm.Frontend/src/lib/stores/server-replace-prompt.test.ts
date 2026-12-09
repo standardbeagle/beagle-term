@@ -34,6 +34,21 @@ describe('serverReplacePromptStore', () => {
     });
   });
 
+  it('an upgrade-impact question keeps what would be cut off, the recommendation and why it is not live', () => {
+    serverReplacePromptStore.request({
+      ...basePrompt,
+      question: 'UpgradeImpact',
+      impact: ['2 /claude chats would restart with --resume', 7, ''] as unknown as string[],
+      recommend: 'later',
+      detail: 'it cannot be upgraded live: too old'
+    });
+    const p = serverReplacePromptStore.current!;
+    expect(p.question).toBe('UpgradeImpact');
+    expect(p.impact).toEqual(['2 /claude chats would restart with --resume']);
+    expect(p.recommend).toBe('later');
+    expect(p.detail).toBe('it cannot be upgraded live: too old');
+  });
+
   it('keeps the host label the backend names on the question (B7)', () => {
     serverReplacePromptStore.request({ ...basePrompt, hostLabel: 'Ubuntu-24.04' });
     expect(serverReplacePromptStore.current?.hostLabel).toBe('Ubuntu-24.04');

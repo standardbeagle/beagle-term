@@ -539,7 +539,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             : null;
         if (live is null) await StopOrphansBeforeStartAsync(ct);
 
-        var swapped = StagedDeploy.Parse(await RunWslAsync(BuildSwapScript(token, server.UseFd, live), ct,
+        var swapped = StagedDeploy.Parse(await RunWslAsync(BuildSwapScript(token, server.UseFd, live, LiveUpgradeOnly), ct,
             live is null ? DeployTimeoutMs : LiveUpgradeSwapTimeoutMs, "deploy"));
         LogReport("swap", swapped);
         if (swapped.Upgraded)
@@ -620,7 +620,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             return false;
         }
 
-        RecordFailedUpgrade(step.Server.LocalHash, failure.UserPhrase());
+        RecordFailedUpgrade(step.Server.LocalHash, failure.UserPhrase(), failure.LiveUpgradeRefused);
         return true;
     }
 
@@ -793,11 +793,11 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// (<see cref="KillOrphanDaemonsScript"/>).
     /// </para>
     /// </summary>
-    internal static string BuildSwapScript(string token, bool useFd, string? liveUpgrade = null) =>
+    internal static string BuildSwapScript(string token, bool useFd, string? liveUpgrade = null, bool liveOnly = false) =>
         string.Join("; ",
             RemoteSocketPathPrologue,
             RecordDeployerScript,
-            StagedDeploy.SwapScript(RemoteHostLayout.Current, token, useFd, tarWord: null, liveUpgrade),
+            StagedDeploy.SwapScript(RemoteHostLayout.Current, token, useFd, tarWord: null, liveUpgrade, liveOnly),
             // The writing is done; nothing past here needs ending by a release.
             ClearDeployerScript,
             // Remove any stale PSGallery PsBash install — the version-matched module ships

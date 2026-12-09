@@ -158,7 +158,11 @@ public sealed partial class SessionServer
         command ??= DefaultSuccessorCommand();
 
         var start = StartAdopterForTests ?? StartAdopterProcess;
+        // What this upgrade will cut off, read before the handover (the successor sees only what moved). Posted after a
+        // handover only when something was cut: an upgrade that impacts nothing says nothing (LiveUpgradePolicy).
+        var cut = UpgradeCutLines(_shutdown);
         var outcome = await UpgradeAsync(path => start(command, path), CancellationToken.None);
+        if (outcome.Upgraded && cut.Count > 0) _hostNotices?.UpgradedWithCuts(cut);
 
         try
         {
@@ -172,6 +176,28 @@ public sealed partial class SessionServer
             // nothing any more, and one that stays is a second daemon still parent of every shell, holding every
             // master and its fleet holds. Ending the run loop disposes this daemon, whose terminals are no longer its own.
             if (outcome.Upgraded) EndAfterHandover();
+        }
+    }
+
+    /// <summary>
+    /// The lines a host notice names for what a live upgrade, starting now, cuts off: empty when it impacts nothing
+    /// (the daemon's own live preview, <see cref="Shutdown.ShutdownPreview.NoImpact"/>). Never throws: a preview that
+    /// cannot be read posts nothing rather than failing the upgrade.
+    /// </summary>
+    internal static IReadOnlyList<string> UpgradeCutLines(Shutdown.ShutdownPlanner? planner)
+    {
+        try
+        {
+            if (planner is null) return [];
+            var p = planner.Preview(liveUpgrade: true);
+            if (p.NoImpact) return [];
+            return new BeagleTerm.Utilities.UpgradeImpact(p.Live, p.LiveUnavailable, p.Moving, p.Total, p.Working, p.NeedsInput,
+                p.Commands, p.Chats, p.Shells, p.Cuts, StampedNoImpact: false).Phrases(past: true);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"live-upgrade: what the upgrade cuts off could not be read: {ex.GetType().Name}");
+            return [];
         }
     }
 
@@ -386,6 +412,9 @@ public sealed partial class SessionServer
             step.CancelAfter(AdopterReadyTimeout);
             var hello = await channel!.ExpectAsync("hello", step.Token).ConfigureAwait(false);
             var formats = hello["format"]?.AsArray().Select(n => n?.GetValue<int>() ?? 0).ToHashSet() ?? [];
+            // An adopter that claims agent slots handed in place says so; an older one books them again itself.
+            var adopterClaimsSlots = hello["slots"] is System.Text.Json.Nodes.JsonValue slotsNode
+                && slotsNode.TryGetValue<string>(out var slotsMode) && slotsMode == HandoverManifest.SlotTransfer;
             if (!formats.Contains(format))
             {
                 await channel.SendAsync("fail", new { reason = $"the donor writes format {format}" }, step.Token).ConfigureAwait(false);
@@ -459,8 +488,11 @@ public sealed partial class SessionServer
             _shutdown.RecordAtFinalStop();
             _processHandler.Ledger?.DropHandedOver(moved);
 
-            UpgradeOutcome LetGo(int? pid, string? instance)
+            async Task<UpgradeOutcome> LetGoAsync(int? pid, string? instance)
             {
+                // Their agent slots move to the successor first, so the booking never leaves the queue; what does not
+                // move is given back as each terminal is let go.
+                if (adopterClaimsSlots && pid is { } successor) await _processHandler.HandSlotsToAsync(processes, successor).ConfigureAwait(false);
                 // The successor holds every terminal now. Let go of them without a signal.
                 HandedOver = true;
                 foreach (var p in processes) _processHandler.ForgetHandedOver(p);
@@ -476,7 +508,7 @@ public sealed partial class SessionServer
                 using var serve = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 serve.CancelAfter(AdopterServingTimeout);
                 var serving = await channel.ExpectAsync("serving", serve.Token).ConfigureAwait(false);
-                return LetGo(serving["pid"]?.GetValue<int>(), serving["instanceId"]?.GetValue<string>());
+                return await LetGoAsync(serving["pid"]?.GetValue<int>(), serving["instanceId"]?.GetValue<string>()).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -492,7 +524,7 @@ public sealed partial class SessionServer
                     // The socket is held by a live daemon: the successor IS serving, and only its last
                     // message was lost. Thawing now would read every terminal twice; it has them.
                     ServerLog.Log("live-upgrade: the successor holds the endpoint; treating the handover as complete");
-                    return LetGo(adopterPid > 0 ? adopterPid : null, null);
+                    return await LetGoAsync(adopterPid > 0 ? adopterPid : null, null).ConfigureAwait(false);
                 }
                 return new UpgradeOutcome(false, "serving", "the new session server did not start serving; this one carries on");
             }
@@ -662,6 +694,8 @@ public sealed partial class SessionServer
         }
         package.MarkAdopted();
         _processHandler.BookAdoptedSlots(manifest.Processes, manifest.DonorPid);
+        // Nothing is posted here: the donor posted what the upgrade cut off, if anything, before it handed over. An
+        // upgrade that cut nothing off says nothing; the window's host tag shows it (LiveUpgradePolicy).
         var managers = ManagersToRebuild(manifest.Managers, byManager.ToDictionary(
             e => e.Key, e => (IReadOnlyList<string?>)e.Value.Select(p => p.LaunchCwd).ToList(), StringComparer.Ordinal));
         foreach (var m in managers)
