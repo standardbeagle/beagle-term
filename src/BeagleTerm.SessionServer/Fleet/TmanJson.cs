@@ -31,7 +31,9 @@ internal sealed record TmanEntry(
     string? Repo = null,           // the run's repository: its `repo` label, else the last segment of its project root or cwd
     int? RunnerPid = null,         // the `tman run` process that supervises it (its environment is the starter's too)
     long? CurrentMemMb = null,     // the tree's memory at tman's latest sample
-    string? ParentId = null);      // the run this one is nested in (a `tman run` inside another run's tree: the tman shims)
+    string? ParentId = null,       // the run this one is nested in (a `tman run` inside another run's tree: the tman shims)
+    string? ProjectRoot = null);   // its project root, else its cwd, on its machine: the daemon's own (the over-use
+                                   // incident's fleet-caps scan), never on the wire
 
 internal sealed record TmanQueue(
     string Name,
@@ -251,7 +253,8 @@ internal static class TmanJson
             RepoOf(labels, Str(e, "projectRoot") ?? Str(e, "cwd")),
             Int(e, "runnerPid") is int rp and > 0 ? rp : null,
             Long(e, "currentMemMb") is long cm and >= 0 ? cm : null,
-            Bound(Str(e, "parentId"), 128) is { Length: > 0 } parent ? parent : null);
+            Bound(Str(e, "parentId"), 128) is { Length: > 0 } parent ? parent : null,
+            (Str(e, "projectRoot") ?? Str(e, "cwd")) is { Length: > 0 and <= 1024 } root ? root : null);
     }
 
     /// <summary>

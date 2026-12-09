@@ -341,7 +341,20 @@ kill it (`tman kill <id>` on the machine, or `beaglectl fleet cancel`); let it f
 the tool to `$FLEET_RUN_CORES` — `dotnet -m:N`, xunit `maxParallelThreads`, vitest `--maxWorkers`, `jest -w N`,
 `cargo -j`, `go -p`; a `maxWorkers` in the project's jest or vitest config, such as `'100%'`, overrides the
 environment, so it is changed there or overridden by the flag — or book what it needs, `fleet-run --cores M --mem G`); kill and restart it fixed, which pays when
-most of the run is still ahead (the note says how long it has run). And how to answer:
+most of the run is still ahead (the note says how long it has run).
+
+**What in the project ignores the booking** (`FleetCaps`). Before the note goes out the daemon runs `fleet-caps`
+(dev-setup's scanner, beside fleet-run on every Linux machine) on the run's own machine, in the run's project
+root (tman's `projectRoot`, else its `cwd`; kept on `TmanEntry`, never on the wire), through that machine's tman
+transport (`ShellFor`, a fixed script on stdin, the root as its one argument, which must be a plain absolute
+path). Its findings — a jest `maxWorkers: '100%'`, Playwright's unset `workers` (half of `os.cpus()`), an xunit
+`-1`, each as `file:line: tool setting value [severity]: why. Fix: …`, the low ones dropped, at most six — ride
+in option (3) with `fleet-caps <root> --fix`, which applies the mechanical fixes; the user's question says how
+many were found. Once per incident, only when there is an agent to tell, bounded at
+`FleetCaps.Timeout`; no scanner, a Windows machine or any failure leaves the note as it was, still naming
+`fleet-caps <checkout>`. The scan is cached and recorded on that machine (origin `overuse`).
+
+And how to answer:
 
     beaglectl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note …]
 

@@ -154,7 +154,9 @@ inside them. Most tools take every core they see unless told otherwise. `fleet-r
 `DOTNET_PROCESSOR_COUNT`), xunit `maxParallelThreads`, `vitest --maxWorkers=$FLEET_RUN_CORES`,
 `jest -w $FLEET_RUN_CORES` (a `maxWorkers` in the project's jest or vitest config, such as `'100%'`,
 overrides the environment: change it there or pass the flag),
-`cargo -j`, `go -p`, `make -j`.
+`cargo -j`, `go -p`, `make -j`. `fleet-caps <checkout>` lists every setting in a project that
+sizes its workers by the machine instead (file:line, why, the fix) and `--fix` caps the mechanical
+ones; an over-use note lists what it found in your run's project.
 
 BeagleTerm measures every tman run; a `tman run` nested in yours (the tman shims make one for each
 `go`/`dotnet`) counts as part of your booking, never as a run of its own. When one keeps well over its booking for a few minutes (more

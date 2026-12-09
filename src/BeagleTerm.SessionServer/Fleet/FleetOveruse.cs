@@ -43,6 +43,12 @@ internal interface IFleetOveruseHost
     /// --pid</c>), so the queue stops admitting work into room it does not have. True when tman took it.
     /// </summary>
     Task<bool> RaiseBookingAsync(string machine, string? queue, int pid, double cores, long memMb, string incident, CancellationToken ct);
+
+    /// <summary>
+    /// The run's project scanned with fleet-caps on its machine (<see cref="FleetCaps"/>): its root and the settings
+    /// found that size workers by the host. Null when it could not be scanned (no root, no scanner, unreachable).
+    /// </summary>
+    Task<(string Root, IReadOnlyList<string> Findings)?> ScanCapsAsync(string machine, string runId, CancellationToken ct);
 }
 
 /// <summary>
@@ -356,6 +362,9 @@ internal sealed class FleetOveruse : IDisposable
         public string? Recommended { get; set; }
         public string? Decision { get; set; }        // cancel | leave | raise
         public bool Busy { get; set; }              // an action is in flight
+        public bool CapsScanned { get; set; }
+        public string? CapsRoot { get; set; }        // the run's project on its machine, as fleet-caps scanned it
+        public IReadOnlyList<string> CapFindings { get; set; } = [];
 
         public bool HasAgent => Owner is not null || RemoteOwner is not null;
         public string? OwnerAddress => RemoteOwner is { } r ? RemoteHost + "/" + r : Owner;
@@ -561,6 +570,12 @@ internal sealed class FleetOveruse : IDisposable
                 ep.Traced = true;
                 await TraceAsync(ep, snap, ct).ConfigureAwait(false);
             }
+            if (!ep.CapsScanned && ep.RunId is { } runId && ep.HasAgent)
+            {
+                // Before the note: what in the project ignores the booking, with file:line, rides in it.
+                ep.CapsScanned = true;
+                await ScanCapsAsync(ep, runId, ct).ConfigureAwait(false);
+            }
 
             if (ep.Owner is { } owner && !ep.Asked)
             {
@@ -661,6 +676,18 @@ internal sealed class FleetOveruse : IDisposable
         ep.OwnerHow = trace.How;
         ep.OwnerName = trace.Name;
         ServerLog.Log($"fleet.overuse: {ep.Incident} traced to {ep.OwnerAddress} by {trace.How}");
+    }
+
+    private async Task ScanCapsAsync(Episode ep, string runId, CancellationToken ct)
+    {
+        try
+        {
+            if (await _host.ScanCapsAsync(ep.Machine, runId, ct).ConfigureAwait(false) is not { } scan) return;
+            (ep.CapsRoot, ep.CapFindings) = (scan.Root, scan.Findings);
+            if (scan.Findings.Count > 0)
+                ServerLog.Log($"fleet.overuse: {ep.Incident} fleet-caps found {scan.Findings.Count} uncapped setting(s) in {ep.Machine}:{scan.Root}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { ServerLog.Log($"fleet.overuse: fleet-caps scan failed: {ex.GetType().Name}"); }
     }
 
     private void Ask(Episode ep, FleetSnapshotWire snap, DateTimeOffset now, string why)
@@ -851,8 +878,10 @@ internal sealed class FleetOveruse : IDisposable
             + "(2) let it finish, if it is nearly done; "
             + $"(3) fix future runs: cap the tool to $FLEET_RUN_CORES ({n}) (dotnet -m:{n} / DOTNET_PROCESSOR_COUNT={n}, xunit maxParallelThreads={n}, "
             + $"vitest --maxWorkers={n}, jest -w {n}, cargo -j {n}, go -p {n}; a maxWorkers in the project's jest or vitest config, "
-            + "such as '100%', overrides the environment: change it there or pass the flag) "
+            + "such as '100%', overrides the environment: change it there or pass the flag; "
+            + $"fleet-caps {ep.CapsRoot ?? "<checkout>"} lists every setting that ignores the booking and --fix caps them) "
             + $"or book what it needs (fleet-run --cores {m}{memFix}); "
+            + FleetCaps.Sentence(ep.CapFindings, ep.CapsRoot)
             + $"(4) kill it and restart it fixed - worth it when most of the run is still ahead{(ran is null ? "" : $" (it has run {ran})")}. "
             + $"Answer with: beaglectl fleet overuse reply {ep.Incident} --action killed|finishing|fixed-future|restarting|needs-user --note \"...\" "
             + $"(MCP: fleet_overuse_reply). With no answer in {MinutesOf(EscalateAfter)} while it stays over, the user is asked.";
@@ -882,6 +911,9 @@ internal sealed class FleetOveruse : IDisposable
             "no-reply" => $"Its agent ({who}) was told {Ago(ep.ToldAt, now)} and has not answered; the run is still over.",
             _ => ep.HasAgent ? $"Its agent ({who}) has been told" + (ep.Reply is { } r ? $" and answered “{r.Action}”." : ".") : "No agent could be told.",
         });
+        if (ep.CapFindings.Count > 0)
+            lines.Add($"fleet-caps found {ep.CapFindings.Count}{(ep.CapFindings.Count > FleetCaps.MaxFindings ? "+" : "")} setting(s) in its project that size "
+                + $"workers by the machine, first `{Md(ep.CapFindings[0].Split(':')[0])}`; its agent was told which.");
         if (Unattributed(snap, ep.Machine) is { } un && un.Cores >= OveruseRule.UnattributedThreshold(un.Capacity))
             lines.Add($"Also on {Md(ep.Machine)}: {Cores(un.Cores)} cores busy outside any tman run.");
         lines.Add(ep.Pid is null
@@ -947,6 +979,7 @@ internal sealed class FleetOveruse : IDisposable
             reply = ep.Reply?.Action,
             escalated = ep.Escalated,
             questionId = ep.QuestionId,
+            capFindings = ep.CapFindings.Count,
             detail = extra,
         });
 
