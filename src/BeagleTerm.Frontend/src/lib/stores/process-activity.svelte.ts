@@ -42,11 +42,6 @@ export interface ProcessActivity {
   agent?: string;
   /** What an agent CLI still has running behind its turn, as its footer counts it. */
   background?: BackgroundWork;
-  /**
-   * Work still running that nothing waits on: shells and monitors that subagents left behind when they finished.
-   * The daemon never holds a turn for it (`BackgroundWork.Left`), so a finished row can say it and still be finished.
-   */
-  leftover?: BackgroundWork;
   /** Its last turn ended and nobody has read it yet — the daemon keeps it (`turn-outcomes.svelte.ts`). */
   outcome?: ActivityOutcome;
   /**
@@ -87,10 +82,6 @@ export interface BackgroundWork {
   other?: number;
   /** The background agents its panel lists, top first (it may show fewer than `agents`). */
   subagents?: Subagent[];
-  /** In the background phase: since when the turn has waited on this work, epoch ms (daemon clock). */
-  since?: number;
-  /** In the background phase: the work has gone quiet — no wake and no output for half an hour (the daemon's rule). */
-  stale?: boolean;
 }
 
 /** One background agent: its type, what it is about, and what it is waiting on ("2 shells"). */
@@ -112,7 +103,6 @@ interface ActivityPayload {
   progress?: number | null;
   progressState?: string | null;
   background?: Partial<BackgroundWork> | null;
-  leftover?: Partial<BackgroundWork> | null;
   sessionManagerId?: string | null;
   outcome?: { at?: number | null; said?: string | null; kind?: string | null } | null;
   userVars?: unknown;
@@ -142,11 +132,9 @@ function backgroundOf(b: Partial<BackgroundWork> | null | undefined): Background
       }))
     : [];
   const other = n(b.other);
-  const since = typeof b.since === 'number' && b.since > 0 ? b.since : undefined;
   const work: BackgroundWork = {
     agents: n(b.agents), shells: n(b.shells), monitors: n(b.monitors),
-    ...(other ? { other } : {}), ...(subagents.length ? { subagents } : {}),
-    ...(since ? { since } : {}), ...(b.stale === true ? { stale: true } : {})
+    ...(other ? { other } : {}), ...(subagents.length ? { subagents } : {})
   };
   return work.agents || work.shells || work.monitors || other || subagents.length ? work : undefined;
 }
@@ -192,7 +180,7 @@ function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
   return a.lastOutputAt === b.lastOutputAt && a.evidence === b.evidence && a.phase === b.phase && a.status === b.status
     && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title
     && a.agent === b.agent
-    && sameBackground(a.background, b.background) && sameBackground(a.leftover, b.leftover) && a.outcome?.at === b.outcome?.at
+    && sameBackground(a.background, b.background) && a.outcome?.at === b.outcome?.at
     && sameUserVars(a.userVars, b.userVars) && sameBadges(a.badges, b.badges)
     && sameProgramStatus(a.programStatus, b.programStatus);
 }
@@ -306,7 +294,6 @@ function createProcessActivityStore() {
       title: payload.title ?? undefined,
       agent,
       background: backgroundOf(payload.background),
-      leftover: backgroundOf(payload.leftover),
       outcome: outcomeOf(payload),
       userVars,
       badges,

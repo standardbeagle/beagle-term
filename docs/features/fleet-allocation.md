@@ -304,6 +304,17 @@ only for a run's first reading. Memory is tman's `currentMemMb`. A reading is ov
   a 2-core one under 4, an 8-core one under 12 (and a run booked at 0 is held to 2); or
 - memory > `max(bookedMem × 1.25, bookedMem + 512 MB)` — only when it booked memory.
 
+**A nested run is charged to the booking it runs in** (`OveruseRule.Subjects`). A `tman run` started inside
+another run's tree — every `go`/`dotnet` of a fleet-run goes through the tman shims, which make one — carries
+tman's `parentId` and books nothing of its own. Judged alone it read "2.9 cores against 0 booked", an incident
+against a run that was well inside its fleet-run's 8 cores. So the check follows `parentId` to the outermost
+listed run and judges that booking with everything nested in it: its use is the larger of the outer run's own
+measure and the sum of its running nested runs' (cores, `cpuSeconds` and memory alike), so it does not matter
+whether tman's tree of the outer run holds the nested ones — nothing is counted twice. The outer booking may
+be an admitted hold (`fleet-run hold -- <cmd>`): tman measures nothing for a hold itself, so a hold is judged
+only once a run is nested in it. A run nested in an agent's slot belongs to that slot and is not judged; one
+whose parent tman no longer lists is judged on its own. The note to the agent says how many runs were nested.
+
 An episode (an **incident**, id `ov-<12 hex>`) starts when every reading has been over for at least
 **60 s** across at least 2 polls, and ends after 2 readings in a row under both, or when tman stops listing
 the run (an unreachable machine ends nothing). One incident per offence; it re-arms once it ends. A machine
@@ -327,8 +338,9 @@ typed line per incident). A terminal on another host: its mailbox, relayed throu
 (`MessageRpcHandler.SendFromDaemonToHostAsync`, the same relay as cross-host mail). The note gives the
 incident id, booked against used (cores and/or memory), how long, and the options with exact commands:
 kill it (`tman kill <id>` on the machine, or `beaglectl fleet cancel`); let it finish; fix future runs (cap
-the tool to `$FLEET_RUN_CORES` — `dotnet -m:N`, xunit `maxParallelThreads`, vitest `--maxWorkers`, `cargo -j`,
-`go -p` — or book what it needs, `fleet-run --cores M --mem G`); kill and restart it fixed, which pays when
+the tool to `$FLEET_RUN_CORES` — `dotnet -m:N`, xunit `maxParallelThreads`, vitest `--maxWorkers`, `jest -w N`,
+`cargo -j`, `go -p`; a `maxWorkers` in the project's jest or vitest config, such as `'100%'`, overrides the
+environment, so it is changed there or overridden by the flag — or book what it needs, `fleet-run --cores M --mem G`); kill and restart it fixed, which pays when
 most of the run is still ahead (the note says how long it has run). And how to answer:
 
     beaglectl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note …]

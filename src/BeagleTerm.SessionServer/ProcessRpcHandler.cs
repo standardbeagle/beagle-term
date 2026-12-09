@@ -782,8 +782,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             phase = ActivityPublisher.PhaseOf(verdict),
             startedAt = m.StartedAt.ToString("O"),
             evidence = verdict?.Evidence,
-            background = ActivityPublisher.BackgroundPayload(verdict),
-            leftover = ActivityPublisher.BackgroundPayload(verdict?.Leftover),
+            background = ActivityPublisher.BackgroundPayload(verdict?.Background),
             lastOutputAt = managed.LastOutputAt?.ToString("O"),
             tags = TagsOf(m.Id) is { Count: > 0 } tags ? tags : null,
             // A read-only terminal (process.createReadonly), and whether its feed has ended.
@@ -988,10 +987,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     new { reason = refusal.Reason }, cancellationToken);
                 return;
             }
-            // `stoppingAgent`: the subagent whose own SubagentStop this is (the hook's agent_id) — its turn is over.
-            var stopping = reported.TryGetProperty("stoppingAgent", out var sa) && sa.ValueKind == JsonValueKind.String
-                ? BoundedTaskField(sa.GetString(), 128) : null;
-            managed.ReportBackground(ActivityClassifier.FromReportedTasks(ReportedTasks(reported), stopping));
+            managed.ReportBackground(ActivityClassifier.FromReportedTasks(ReportedTasks(reported)));
             ActivityNudge?.Invoke();
         }
 
@@ -1052,15 +1048,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 continue;
             }
             if (t.ValueKind != JsonValueKind.Object) continue;
-            yield return new ActivityClassifier.ReportedTask(Str(t, "type"), Str(t, "status"), Str(t, "description"), Str(t, "agentType"),
-                Id: BoundedTaskField(Str(t, "id"), 128), LaunchedBy: BoundedTaskField(Str(t, "launchedBy"), 128),
-                OutputFile: ManagedProcess.IsTaskOutputPath(Str(t, "outputFile")) ? Str(t, "outputFile") : null);
+            yield return new ActivityClassifier.ReportedTask(Str(t, "type"), Str(t, "status"), Str(t, "description"), Str(t, "agentType"));
         }
     }
-
-    /// <summary>An id-like field of a reported task: short and printable, else null.</summary>
-    private static string? BoundedTaskField(string? value, int max) =>
-        value is { Length: > 0 } v && v.Length <= max && !v.Any(char.IsControl) ? v : null;
 
     /// <summary>Longest address <c>process.openUrl</c> carries; an OAuth URL is long, a megabyte is not one.</summary>
     internal const int MaxOpenUrlChars = 8192;

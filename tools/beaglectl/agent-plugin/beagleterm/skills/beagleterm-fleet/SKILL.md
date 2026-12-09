@@ -152,9 +152,12 @@ A booking is a limit, not a ticket: `fleet-run --cores N`, a reservation (`fleet
 inside them. Most tools take every core they see unless told otherwise. `fleet-run` exports
 `FLEET_RUN_CORES`; cap the tool to it: `dotnet build -m:$FLEET_RUN_CORES` (and
 `DOTNET_PROCESSOR_COUNT`), xunit `maxParallelThreads`, `vitest --maxWorkers=$FLEET_RUN_CORES`,
+`jest -w $FLEET_RUN_CORES` (a `maxWorkers` in the project's jest or vitest config, such as `'100%'`,
+overrides the environment: change it there or pass the flag),
 `cargo -j`, `go -p`, `make -j`.
 
-BeagleTerm measures every tman run. When one keeps well over its booking for a few minutes (more
+BeagleTerm measures every tman run; a `tman run` nested in yours (the tman shims make one for each
+`go`/`dotnet`) counts as part of your booking, never as a run of its own. When one keeps well over its booking for a few minutes (more
 than 1.5x the booked cores and at least one more, sustained), the terminal that started it gets a
 message from "BeagleTerm fleet": typed into your prompt when you are idle, otherwise in your mailbox
 (`beaglectl msg recv`) with a one-line nudge when your turn ends. It names the machine, the run, the
