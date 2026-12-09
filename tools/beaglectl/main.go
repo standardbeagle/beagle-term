@@ -199,7 +199,7 @@ Usage:
                                 Widget panels (git status, log, branches …) bound to a repository
   beaglectl chat open|list|close [<acp|copilot|claude|id>]   Agent chat overlays
   beaglectl overlay list|focus [<id>]       Everything shown over a desktop, and bring one forward
-  beaglectl dock list|show|hide             The dock drawer
+  beaglectl dock list|move|show|hide        The dock: its columns, and moving a terminal to one
   beaglectl screenshot [--out file.png] [--max-width N] [--desktop D]
                                 A PNG of the BeagleTerm window (that window only, never the screen) for
                                 diagnosing what it shows; default ./beagleterm-<time>.png, 1600 px wide.

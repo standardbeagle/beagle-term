@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_DOCK_COLUMNS,
   MAX_DOCK_COLUMNS,
+  findColumn,
   newColumnId,
   parseDockColumns,
   resolveColumnId,
@@ -45,5 +46,14 @@ describe('dock-columns', () => {
     const id = newColumnId([{ id: 'c-aaa', type: 'preview' }], () => ids.shift()!);
     expect(id).toBe('c-bbb');
     expect(id).toMatch(/^[A-Za-z0-9_-]{1,32}$/);
+  });
+
+  it('finds a column by id, 1-based position or type, as the daemon does', () => {
+    expect(findColumn(two, 'icons')?.id).toBe('icons');
+    expect(findColumn(two, '2')?.id).toBe('icons');
+    expect(findColumn(two, 'Compact')?.id).toBe('icons');
+    expect(findColumn(two, '3')).toBeNull();
+    expect(findColumn(two, 'nope')).toBeNull();
+    expect(findColumn([], 'preview')?.id).toBe('main');
   });
 });

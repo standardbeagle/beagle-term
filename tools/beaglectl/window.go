@@ -87,9 +87,10 @@ var windowVerbs = []windowVerb{
 	{domain: "overlay", name: "list", desc: "List everything shown over or beside a desktop — editors, viewers, panels, chats, browser panels, the dock — with its id and type.", fields: []string{"desktop"}, ro: true},
 	{domain: "overlay", name: "focus", desc: "Bring an overlay forward in the window.", primary: "id", fields: []string{"id"}, require: []string{"id"}},
 
-	{domain: "dock", name: "list", desc: "List the terminals docked in a desktop's drawer, and whether the drawer is showing.", fields: []string{"desktop"}, ro: true},
-	{domain: "dock", name: "show", desc: "Show the dock drawer."},
-	{domain: "dock", name: "hide", desc: "Hide the dock drawer."},
+	{domain: "dock", name: "list", desc: "List the terminals in a desktop's dock with the column each is in, each desktop's dock columns (id, type: preview shows a terminal's live screen, compact a small icon with badges), and whether the dock is showing.", fields: []string{"desktop"}, ro: true},
+	{domain: "dock", name: "move", desc: "Put a terminal in one of its desktop's dock columns (docking it if it was not): column is a column id, its 1-based position, or a type (preview or compact). Put work that needs watching in a preview column and work that can wait in a compact one.", primary: "process", fields: []string{"process", "column", "desktop"}, require: []string{"process", "column"}},
+	{domain: "dock", name: "show", desc: "Show the dock."},
+	{domain: "dock", name: "hide", desc: "Hide the dock."},
 
 	{domain: "window", name: "screenshot", desc: "A PNG of the BeagleTerm window (that window only, never the screen) for diagnosing what it shows. With desktop, the window shows that desktop for the capture and switches back. The user sees a toast saying who took it.", fields: []string{"maxWidth", "desktop"}, ro: true},
 }

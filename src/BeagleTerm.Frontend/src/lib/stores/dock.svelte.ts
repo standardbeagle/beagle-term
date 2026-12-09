@@ -49,6 +49,8 @@ import { sendLayoutCommand } from './layout-commands';
 import { flushSync } from 'svelte';
 import {
   DEFAULT_DOCK_COLUMNS,
+  DOCK_COLUMN_WIDTH,
+  clampColumnWidth,
   parseDockColumns,
   resolveColumnId,
   withColumnAdded,
@@ -64,6 +66,9 @@ const KEY_MIGRATED = 'dock.migrated';
 const KEY_WIDTH = 'dock.width';
 const KEY_COLLAPSED = 'dock.collapsed';
 const KEY_HIDDEN = 'dock.hidden';
+/** Per column id: the width this window draws it at, and whether it is collapsed. How, not what. */
+const KEY_COLUMN_WIDTHS = 'dock.columnWidths';
+const KEY_COLLAPSED_COLUMNS = 'dock.collapsedColumns';
 
 // Wide enough for the job and background-command cards, which used to live in a 350px panel.
 export const DOCK_DEFAULT_WIDTH = 300;
@@ -88,6 +93,10 @@ function createDockStore() {
   let columnsByDesktop = $state<Map<string, DockColumn[]>>(new Map());
   /** processId -> the dock column its placement names. Absent: the first column. */
   let columnByProcess = $state<Map<string, string>>(new Map());
+  /** columnId -> width this window draws it at (a window preference, like the rail's width). */
+  let columnWidths = $state<Record<string, number>>({});
+  /** Column ids this window draws collapsed. */
+  let collapsedColumns = $state<string[]>([]);
   let width = $state(DOCK_DEFAULT_WIDTH);
   let collapsed = $state(false);
 
@@ -224,6 +233,39 @@ function createDockStore() {
     if (current && current.length === columns.length && current.every((c, i) => c.id === columns[i].id && c.type === columns[i].type)) return;
     columnsByDesktop = new Map(columnsByDesktop).set(desktopId, columns);
     flushSync();
+  }
+
+  /** The width a column is drawn at: the user's, else its type's default. */
+  function columnWidth(column: DockColumn): number {
+    const w = columnWidths[column.id];
+    return typeof w === 'number' ? clampColumnWidth(column.type, w) : DOCK_COLUMN_WIDTH[column.type].default;
+  }
+
+  function setColumnWidth(column: DockColumn, width: number): void {
+    const next = clampColumnWidth(column.type, width);
+    if (columnWidths[column.id] === next) return;
+    columnWidths = { ...columnWidths, [column.id]: next };
+    flushSync();
+    if (loaded) send('ui:pref:set', { key: KEY_COLUMN_WIDTHS, value: JSON.stringify(columnWidths) });
+  }
+
+  function resetColumnWidth(column: DockColumn): void {
+    if (!(column.id in columnWidths)) return;
+    const { [column.id]: _gone, ...rest } = columnWidths;
+    columnWidths = rest;
+    flushSync();
+    if (loaded) send('ui:pref:set', { key: KEY_COLUMN_WIDTHS, value: JSON.stringify(columnWidths) });
+  }
+
+  function isColumnCollapsed(columnId: string): boolean {
+    return collapsedColumns.includes(columnId);
+  }
+
+  function setColumnCollapsed(columnId: string, next: boolean): void {
+    if (isColumnCollapsed(columnId) === next) return;
+    collapsedColumns = next ? [...collapsedColumns, columnId] : collapsedColumns.filter((id) => id !== columnId);
+    flushSync();
+    if (loaded) send('ui:pref:set', { key: KEY_COLLAPSED_COLUMNS, value: JSON.stringify(collapsedColumns) });
   }
 
   /** This window's edit of a desktop's columns: shown now, written to the daemon that owns the desktop. */
@@ -536,6 +578,26 @@ function createDockStore() {
       flushSync(() => {
         collapsed = value === 'true';
       });
+    } else if (key === KEY_COLUMN_WIDTHS) {
+      try {
+        const parsed: unknown = JSON.parse(value);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const next: Record<string, number> = {};
+          for (const [id, w] of Object.entries(parsed as Record<string, unknown>)) {
+            if (typeof w === 'number' && Number.isFinite(w)) next[id] = w;
+          }
+          columnWidths = next;
+          flushSync();
+        }
+      } catch { /* a corrupt entry keeps the defaults */ }
+    } else if (key === KEY_COLLAPSED_COLUMNS) {
+      try {
+        const parsed: unknown = JSON.parse(value);
+        if (Array.isArray(parsed)) {
+          collapsedColumns = parsed.filter((id): id is string => typeof id === 'string');
+          flushSync();
+        }
+      } catch { /* a corrupt entry keeps the defaults */ }
     } else if (key === KEY_HIDDEN) {
       hidden = value === 'true';
       flushSync();
@@ -552,7 +614,7 @@ function createDockStore() {
     // sidebar's width/collapsed pair documents. Settled, not replied: a key whose reply is lost or
     // fails keeps its default once rpc.ts's silence deadline ends it. Gating on replies alone
     // meant one dropped `ui:pref:value` left `loaded` false, and the rail was never saved again.
-    const keys = [KEY_DOCKED, KEY_WIDTH, KEY_COLLAPSED, KEY_HIDDEN];
+    const keys = [KEY_DOCKED, KEY_WIDTH, KEY_COLLAPSED, KEY_HIDDEN, KEY_COLUMN_WIDTHS, KEY_COLLAPSED_COLUMNS];
     let settled = 0;
     for (const key of keys) {
       void tryRequest<{ key: string; value: string | null }>(
@@ -578,6 +640,8 @@ function createDockStore() {
     byDesktop = new Map();
     columnsByDesktop = new Map();
     columnByProcess = new Map();
+    columnWidths = {};
+    collapsedColumns = [];
     width = DOCK_DEFAULT_WIDTH;
     collapsed = false;
     contentCount = 0;
@@ -642,6 +706,11 @@ function createDockStore() {
     setColumnType,
     moveColumn,
     moveToColumn,
+    columnWidth,
+    setColumnWidth,
+    resetColumnWidth,
+    isColumnCollapsed,
+    setColumnCollapsed,
     reconcile,
     forgetDesktop,
     setWidth,

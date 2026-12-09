@@ -63,6 +63,22 @@ export function resolveColumnId(columns: readonly DockColumn[], columnId: string
   return all.find((c) => c.id === columnId)?.id ?? all[0].id;
 }
 
+/**
+ * The column a CLI or agent names (`ui dock move`): an id, else a 1-based position, else a type
+ * (the first column of it). Mirrors `DockColumns.Find`, the rule `desktop.setPlacement` applies.
+ */
+export function findColumn(columns: readonly DockColumn[], ref: string | null | undefined): DockColumn | null {
+  if (!ref) return null;
+  const all = columns.length > 0 ? columns : DEFAULT_DOCK_COLUMNS;
+  const byId = all.find((c) => c.id === ref);
+  if (byId) return byId;
+  if (/^[0-9]+$/.test(ref)) {
+    const n = Number(ref);
+    return n >= 1 && n <= all.length ? all[n - 1] : null;
+  }
+  return all.find((c) => c.type === ref.toLowerCase()) ?? null;
+}
+
 /** A fresh column id, unique among `columns`. Short and path-safe, as the daemon requires. */
 export function newColumnId(columns: readonly DockColumn[], random: () => string = () => Math.random().toString(36).slice(2, 8)): string {
   for (;;) {
@@ -103,4 +119,18 @@ export function withColumnMoved(columns: readonly DockColumn[], columnId: string
 
 export function sameColumns(a: readonly DockColumn[], b: readonly DockColumn[]): boolean {
   return a.length === b.length && a.every((c, i) => c.id === b[i].id && c.type === b[i].type);
+}
+
+/** How wide each column type is drawn by default, and the range a drag may resize it to (px). */
+export const DOCK_COLUMN_WIDTH: Record<DockColumnType, { default: number; min: number; max: number }> = {
+  preview: { default: 340, min: 200, max: 760 },
+  compact: { default: 92, min: 76, max: 180 }
+};
+
+/** A collapsed column is a strip of its terminals' rings. */
+export const DOCK_COLUMN_COLLAPSED_WIDTH = 40;
+
+export function clampColumnWidth(type: DockColumnType, width: number): number {
+  const w = DOCK_COLUMN_WIDTH[type];
+  return Math.min(w.max, Math.max(w.min, Math.round(width)));
 }

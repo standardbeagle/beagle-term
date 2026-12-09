@@ -66,18 +66,18 @@ afterEach(() => {
 });
 
 describe('DockSidebar fleet summary', () => {
-  it('is pegged below the scrolling cards, never inside them', () => {
+  it('is pegged below the Background column\'s scrolling list, never inside it', () => {
     const root = render();
-    const rail = root.querySelector('aside.dock-sidebar')!;
+    const column = root.querySelector('[data-testid="dock-background"]')!;
     const summary = root.querySelector('[data-testid="dock-fleet-summary"]')!;
     expect(summary).not.toBeNull();
-    // In the rail's own footer, after the scrolling card list: the cards scroll, it does not.
+    // In the column's own footer, after its scrolling body: the body scrolls, it does not.
     const footer = summary.parentElement!;
     expect(footer.classList.contains('dock-footer')).toBe(true);
-    expect(footer.parentElement).toBe(rail);
-    expect(summary.closest('.dock-cards')).toBeNull();
-    const cards = rail.querySelector(':scope > .dock-cards')!;
-    expect(cards.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(footer.parentElement).toBe(column);
+    expect(summary.closest('.dock-column-body')).toBeNull();
+    const body = column.querySelector(':scope > .dock-column-body')!;
+    expect(body.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('is absent until the fleet answers', () => {

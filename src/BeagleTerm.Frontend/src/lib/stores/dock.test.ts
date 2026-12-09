@@ -50,6 +50,8 @@ async function completeLoad(docked: Record<string, string[]> | null = null, hidd
   await reply('dock.width', null);
   await reply('dock.collapsed', null);
   await reply('dock.hidden', hidden);
+  await reply('dock.columnWidths', null);
+  await reply('dock.collapsedColumns', null);
 }
 
 function setCalls(key: string) {
@@ -231,6 +233,8 @@ describe('dockStore', () => {
     await reply('dock.width', null);
     await reply('dock.collapsed', null);
     await reply('dock.hidden', null);
+    await reply('dock.columnWidths', null);
+    await reply('dock.collapsedColumns', null);
 
     dockStore.setCollapsed(true);
     expect(setCalls('dock.collapsed').length).toBeGreaterThan(0);
@@ -564,5 +568,27 @@ describe('dock columns', () => {
     dockStore.dock('d1', 'p1');
     dockStore.moveToColumn('d1', 'p1', 'nope');
     expect(dockStore.columnOf('d1', 'p1')).toBe('main');
+  });
+});
+
+describe('dock column widths and collapse (window preferences)', () => {
+  it('draws a column at its type\'s default, keeps a resize within the type\'s range, and saves it once loaded', async () => {
+    dockStore.initialize();
+    await completeLoad();
+    const col = { id: 'main', type: 'compact' as const };
+    expect(dockStore.columnWidth(col)).toBe(92);
+    dockStore.setColumnWidth(col, 5000);
+    expect(dockStore.columnWidth(col)).toBe(180);
+    expect(JSON.parse((setCalls('dock.columnWidths').at(-1)![1] as { value: string }).value)).toEqual({ main: 180 });
+    dockStore.resetColumnWidth(col);
+    expect(dockStore.columnWidth(col)).toBe(92);
+  });
+
+  it('collapses a column by id and restores the stored state on load', async () => {
+    dockStore.initialize();
+    await reply('dock.collapsedColumns', JSON.stringify(['c-1', 7]));
+    expect(dockStore.isColumnCollapsed('c-1')).toBe(true);
+    dockStore.setColumnCollapsed('c-1', false);
+    expect(dockStore.isColumnCollapsed('c-1')).toBe(false);
   });
 });
