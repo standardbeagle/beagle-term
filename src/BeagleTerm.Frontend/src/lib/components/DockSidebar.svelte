@@ -593,12 +593,12 @@
           {/if}
           {#if ci === 0 && !dropOnly && !collapsedCol}
             <!-- Put the dock away. It stays away — across a reload and whatever arrives — until you ask
-                 for it: DOCK in the status bar, Ctrl+Shift+F, or docking something yourself. -->
+                 for it: the status bar's ⋯ menu, Ctrl+Shift+F, or docking something yourself. -->
             <button
               type="button"
               class="dock-icon-btn dock-hide"
               data-testid="dock-hide"
-              title="Hide the dock (DOCK in the status bar brings it back)"
+              title="Hide the dock (⋯ > Show the dock in the status bar, or Ctrl+Shift+F, brings it back)"
               aria-label="Hide dock"
               onclick={() => dockStore.hide()}
             >

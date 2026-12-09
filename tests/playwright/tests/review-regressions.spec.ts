@@ -6,8 +6,7 @@ import { join } from 'node:path';
 import {
   addDesktop, checkSshFixture, cmContent, desktopSidebar, editorCloseBtn,
   editorSaveBtn, executionOutput, fileEditor, resetAppState, runCommand, tabs,
-  textarea, xtermContainer,
-} from '../fixtures';
+  textarea, xtermContainer, statusMenu} from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
@@ -87,7 +86,7 @@ test('local: editor saves to its original owner after a same-desktop foreground 
   try {
     await addDesktop(page, 'local');
     await runCommand(page, `Set-Location -LiteralPath ${psQuote(ownerDir)}`);
-    await page.locator('.status-bar .new-session-btn').click();
+    await statusMenu(page, 'new');
     const autocomplete = page.locator('.autocomplete-input');
     await expect(autocomplete).toBeVisible();
     await autocomplete.fill('local');

@@ -150,8 +150,8 @@
 
   // New background work (a backgrounded command, a discovered job, a backgrounded PTY) does NOT
   // bring a put-away dock back: the dock shows itself when it holds something unless the user hid
-  // it, and a hidden dock stays hidden until the user asks (dock.svelte.ts). The status bar's DOCK
-  // lights up to say there is something there.
+  // it, and a hidden dock stays hidden until the user asks (dock.svelte.ts). The status bar's ⋯
+  // carries a dot to say there is something there.
 
   // The attention store decides visibility from which desktop is the open tab, so it has to be
   // told when that changes: looking at a desktop puts its indicator down, and leaving one whose
@@ -180,6 +180,10 @@
   /** The help opened filtered to one section (the prefix key's `?` opens it on "Prefix"). */
   let keybindingsHelpQuery = $state('');
   let showPowerMenu = $state(false);
+  /** The status bar's ⋯ menu: what the bar carried before it was pared down to state and the main entries. */
+  let showMoreMenu = $state(false);
+  /** The foreground process's PowerShell, for the ⋯ menu's version line. */
+  const foregroundEnv = $derived(environmentStore.getInfo(desktopStore.activeForegroundProcess?.sessionId));
 
   // The window's own life, owned by the host (AppHost): Exit leaves sessions running in the
   // daemon; Close all stops the local daemon too, so it asks first.
@@ -1044,17 +1048,6 @@
       <UpdateButton />
       <button
         type="button"
-        class="status-btn filetree-btn"
-        class:active={showFileTree}
-        onclick={() => (showFileTree = !showFileTree)}
-        title="Toggle file tree"
-        aria-label="Toggle file tree"
-      >
-        FS
-      </button>
-      <span class="status-separator">|</span>
-      <button
-        type="button"
         class="status-btn ports-btn"
         class:active={showPorts}
         class:has-pending={portForwardStore.prompts.length > 0}
@@ -1068,47 +1061,81 @@
         {/if}
       </button>
       <span class="status-separator">|</span>
+      <!-- Fleet and Projects open their rail lens (the one view of each; DesktopSidebar). -->
       <button
         type="button"
-        class="status-btn plg-btn"
-        class:active={showPlugins}
-        onclick={() => (showPlugins = !showPlugins)}
-        title="View and manage widget plugins"
+        class="status-btn fleet-btn"
+        data-testid="status-fleet"
+        onclick={() => railStore.showLens('fleet')}
+        title="Fleet: shared machines, their load, and what agents hold or wait for"
       >
-        PLG
+        FLEET
       </button>
       <span class="status-separator">|</span>
       <button
         type="button"
-        class="status-btn mod-btn"
-        class:active={showModules}
-        onclick={() => (showModules = !showModules)}
-        title="View and manage PowerShell modules"
+        class="status-btn projects-btn"
+        data-testid="status-projects"
+        onclick={() => railStore.showLens('projects')}
+        title="Projects: your work by repository, with each project's live gauges"
       >
-        MOD
+        PROJECTS
       </button>
       <span class="status-separator">|</span>
-      <button
-        type="button"
-        class="status-btn env-btn"
-        class:active={showEnvVars}
-        onclick={() => (showEnvVars = !showEnvVars)}
-        title="View and edit environment variables"
+      <!-- Everything else the bar used to carry, one click away (status-menu.ts lists it). -->
+      <span
+        class="power-wrap"
+        role="presentation"
+        onfocusout={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) showMoreMenu = false; }}
       >
-        ENV
-      </button>
-      <span class="status-separator">|</span>
-      <button
-        type="button"
-        class="status-btn dock-toggle"
-        class:active={dockStore.visible}
-        class:has-processes={dockStore.contentCount > 0}
-        onclick={() => dockStore.toggleVisible()}
-        title="Toggle the dock: docked processes, background commands, jobs and chats"
-        aria-label="Toggle dock"
-      >
-        DOCK
-      </button>
+        <button
+          type="button"
+          class="status-btn more-btn"
+          class:active={showMoreMenu || showFileTree || showPlugins || showModules || showEnvVars}
+          data-testid="status-more"
+          onclick={() => { showMoreMenu = !showMoreMenu; }}
+          title="More: new session, file tree, dock, plugins, modules, environment"
+          aria-label="More"
+          aria-haspopup="menu"
+          aria-expanded={showMoreMenu}
+        >
+          &#x22EF;
+          {#if !dockStore.visible && dockStore.contentCount > 0}
+            <span class="more-dot" data-testid="status-more-dock-dot" title="The hidden dock holds {dockStore.contentCount}"></span>
+          {/if}
+        </button>
+        {#if showMoreMenu}
+          <div class="power-menu more-menu" role="menu" data-testid="status-more-menu">
+            <button type="button" role="menuitem" class="new-session-btn" data-testid="status-menu-new"
+              onclick={() => { showMoreMenu = false; showConnectionPopup = true; }}>
+              New session… <small>a terminal on this computer, WSL or SSH</small>
+            </button>
+            <button type="button" role="menuitemcheckbox" aria-checked={showFileTree} class="filetree-btn" data-testid="status-menu-filetree"
+              onclick={() => { showMoreMenu = false; showFileTree = !showFileTree; }}>
+              {showFileTree ? 'Hide' : 'Show'} file tree <small>FS</small>
+            </button>
+            <button type="button" role="menuitemcheckbox" aria-checked={dockStore.visible} class="dock-toggle" data-testid="status-menu-dock"
+              onclick={() => { showMoreMenu = false; dockStore.toggleVisible(); }}>
+              {dockStore.visible ? 'Hide' : 'Show'} the dock <small>docked terminals, tasks, background work · Ctrl+Shift+F</small>
+            </button>
+            <button type="button" role="menuitemcheckbox" aria-checked={showPlugins} class="plg-btn" data-testid="status-menu-plugins"
+              onclick={() => { showMoreMenu = false; showPlugins = !showPlugins; }}>
+              Widget plugins <small>PLG</small>
+            </button>
+            <button type="button" role="menuitemcheckbox" aria-checked={showModules} class="mod-btn" data-testid="status-menu-modules"
+              onclick={() => { showMoreMenu = false; showModules = !showModules; }}>
+              PowerShell modules <small>MOD</small>
+            </button>
+            <button type="button" role="menuitemcheckbox" aria-checked={showEnvVars} class="env-btn" data-testid="status-menu-env"
+              onclick={() => { showMoreMenu = false; showEnvVars = !showEnvVars; }}>
+              Environment variables <small>ENV</small>
+            </button>
+            <div class="more-info" role="none" data-testid="status-menu-ps-version">
+              PowerShell {foregroundEnv?.powerShellVersion ?? '…'}
+            </div>
+          </div>
+        {/if}
+      </span>
       <span class="status-separator">|</span>
       <button
         type="button"
@@ -1469,6 +1496,23 @@
   .power-menu button:hover,
   .power-menu button:focus-visible { background: var(--bg-hover, rgba(255, 255, 255, 0.08)); outline: none; }
   .power-menu small { color: var(--fg-muted); font-size: 0.8em; }
+  .more-btn { position: relative; }
+  .more-dot {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent-blue);
+  }
+  .more-info {
+    padding: 6px 10px 4px;
+    border-top: 1px solid var(--border-color);
+    margin-top: 2px;
+    color: var(--fg-muted);
+    font-size: 0.85em;
+  }
 
   .status-separator {
     color: var(--border-color);
@@ -1496,24 +1540,5 @@
     background-color: var(--bg-tertiary);
     color: var(--fg-primary);
     border-color: var(--accent-blue);
-  }
-
-  .dock-toggle.has-processes {
-    color: var(--accent-blue);
-  }
-
-  .env-btn.active {
-    border-color: var(--accent-cyan);
-    color: var(--accent-cyan);
-  }
-
-  .plg-btn.active {
-    border-color: var(--accent-green);
-    color: var(--accent-green);
-  }
-
-  .mod-btn.active {
-    border-color: var(--accent-purple);
-    color: var(--accent-purple);
   }
 </style>
