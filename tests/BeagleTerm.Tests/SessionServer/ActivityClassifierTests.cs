@@ -218,7 +218,11 @@ public class ActivityClassifierTests
         Assert.Equal(ActivityClassifier.Working, verdict.State);
         Assert.True(verdict.InBackground);
         Assert.False(verdict.Busy);
-        Assert.Equal("waiting on 2 subagents, 7 shells, 2 monitors", verdict.Evidence);
+        // One agent still running; the other row is an agent that finished and waits only on the two shells it
+        // left ("waiting on 2 shells"): those come off the footer's seven, and the agent is not counted as work.
+        Assert.Equal("waiting on 1 subagent, 5 shells, 2 monitors", verdict.Evidence);
+        Assert.Equal(new ActivityClassifier.BackgroundWork(1, 2, 0) { Subagents = verdict.Background!.Left!.Subagents },
+            verdict.Background.Left);
     }
 
     [Fact]
@@ -497,21 +501,24 @@ public class ActivityClassifierTests
         static (int, int, int) Counts(ActivityClassifier.Verdict v) =>
             (v.Background!.Agents, v.Background.Shells, v.Background.Monitors);
 
-        Assert.Equal((2, 7, 2), Counts(Decide("claude", ClaudeWorking, Quiet)));
-        Assert.Equal((2, 7, 2), Counts(Decide("claude", ClaudeIdleWithBackgroundAgents, TimeSpan.FromMinutes(5))));
+        // What the parked rows ("waiting on 3 shells, 1 monitor", "waiting on 2 shells") left is theirs, not the turn's.
+        Assert.Equal((1, 2, 1), Counts(Decide("claude", ClaudeWorking, Quiet)));
+        Assert.Equal((1, 5, 2), Counts(Decide("claude", ClaudeIdleWithBackgroundAgents, TimeSpan.FromMinutes(5))));
     }
 
     [Fact]
     public void ThePanelSays_WhatEachBackgroundAgentIsDoing_AndWaitingOn()
     {
-        var subs = Decide("claude", ClaudeWorking, Quiet).Background!.Subagents;
+        var background = Decide("claude", ClaudeWorking, Quiet).Background!;
 
+        Assert.Equal([new ActivityClassifier.Subagent("general-purpose", "Running RespRowCeilingTests after RESP fix", null)],
+            background.Subagents);
+        // The rows that wait on what they left are finished agents: Left, with what each waits on.
         Assert.Equal(
         [
             new ActivityClassifier.Subagent("general-purpose", "Decimal and JSON sent exact", "3 shells, 1 monitor"),
-            new ActivityClassifier.Subagent("general-purpose", "Running RespRowCeilingTests after RESP fix", null),
             new ActivityClassifier.Subagent("general-purpose", "Core correctness leftovers", "2 shells"),
-        ], subs);
+        ], background.Left!.Subagents);
     }
 
     [Fact]

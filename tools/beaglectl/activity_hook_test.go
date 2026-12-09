@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -175,5 +177,70 @@ func TestActivityHook_ASubagentsToolCalls_AreNotTheTerminalsTurn_ItsPermissionPr
 		io.Discard, func() (hookCaller, error) { return f, nil })
 	if p, _ := f.params.(map[string]any); p == nil || p["state"] != "needs-input" {
 		t.Fatalf("a subagent's permission prompt must still stop the terminal: %v", f.params)
+	}
+}
+
+// The Stop payload of a main agent after its subagent reported and left a shell running, as Claude Code 2.1.340
+// sent it (captured 2026-12-09 with a hook that saved stdin): the subagent is gone from the list, the shell stays,
+// and nothing in the entry says whose it is. The transcripts say: the launch line is in the subagent's.
+func TestBackgroundReport_NamesWhoLaunchedEachShell_FromTheTranscripts(t *testing.T) {
+	dir := t.TempDir()
+	main := filepath.Join(dir, "s1.jsonl")
+	sub := filepath.Join(dir, "s1", "subagents")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, body string) {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(main, `{"type":"user","message":{"content":[{"type":"tool_result","content":"Command running in background with ID: bown1. Output is being written to: /tmp/claude-1000/x/s1/tasks/bown1.output"}]}}`+"\n")
+	write(filepath.Join(sub, "agent-ae39b8105cfc135b7.jsonl"),
+		`{"type":"user","message":{"content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"Command running in background with ID: bvm18kyu9. Output is being written to: /tmp/claude-1000/x/s1/tasks/bvm18kyu9.output"}]}}`+"\n")
+	payload := `{"session_id":"s1","transcript_path":"` + main + `","hook_event_name":"Stop","background_tasks":[
+	  {"id":"bvm18kyu9","type":"shell","status":"running","description":"Start sleep 200 in background","command":"sleep 200"},
+	  {"id":"bown1","type":"shell","status":"running","description":"Build"},
+	  {"id":"bunknown","type":"shell","status":"running","description":"Nobody launched this"}]}`
+	params, ok := backgroundReportParams("p-1", strings.NewReader(payload))
+	if !ok {
+		t.Fatal("report expected")
+	}
+	tasks := params["background"].(map[string]any)["tasks"].([]map[string]any)
+	if tasks[0]["launchedBy"] != "ae39b8105cfc135b7" || tasks[0]["outputFile"] != "/tmp/claude-1000/x/s1/tasks/bvm18kyu9.output" {
+		t.Errorf("subagent's shell: %v", tasks[0])
+	}
+	if tasks[1]["launchedBy"] != "main" {
+		t.Errorf("main's shell: %v", tasks[1])
+	}
+	if _, named := tasks[2]["launchedBy"]; named {
+		t.Errorf("an id found nowhere must stay unattributed (the daemon then counts it as the main agent's): %v", tasks[2])
+	}
+	if _, has := params["background"].(map[string]any)["stoppingAgent"]; has {
+		t.Error("a main agent's Stop names no stopping agent")
+	}
+}
+
+func TestBackgroundReport_ASubagentStop_NamesTheAgentThatStopped(t *testing.T) {
+	payload := `{"hook_event_name":"SubagentStop","agent_id":"ae39b8105cfc135b7","background_tasks":[
+	  {"id":"ae39b8105cfc135b7","type":"subagent","status":"running","agent_type":"general-purpose"}]}`
+	params, _ := backgroundReportParams("p-1", strings.NewReader(payload))
+	bg := params["background"].(map[string]any)
+	if bg["stoppingAgent"] != "ae39b8105cfc135b7" {
+		t.Fatalf("background = %v", bg)
+	}
+	if bg["tasks"].([]map[string]any)[0]["id"] != "ae39b8105cfc135b7" {
+		t.Fatalf("the agent's id must be relayed: %v", bg["tasks"])
+	}
+}
+
+func TestFindLaunch_AnIdIsMatchedWhole(t *testing.T) {
+	data := []byte(`with ID: b12. Output is being written to: /t/tasks/b12.output`)
+	if _, ok := findLaunch(data, "b1"); ok {
+		t.Fatal("b1 is not b12")
+	}
+	l, ok := findLaunch(data, "b12")
+	if !ok || l.output != "/t/tasks/b12.output" {
+		t.Fatalf("launch = %+v ok=%v", l, ok)
 	}
 }

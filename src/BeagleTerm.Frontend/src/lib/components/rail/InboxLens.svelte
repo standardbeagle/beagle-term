@@ -42,7 +42,7 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { actGoes, performInboxAct } from '$lib/utils/inbox-open';
-  import { isStalled, LEAF_TONE, shortAge, STALLED_WORD, type LeafStatus } from '$lib/utils/rail-nodes';
+  import { isStalled, LEAF_TONE, shortAge, STALE_WORD, STALLED_WORD, type LeafStatus } from '$lib/utils/rail-nodes';
   import { lastOutputOf } from '$lib/stores/rail.svelte';
   import type { OrbState } from './StateOrb.svelte';
   import StateOrb from './StateOrb.svelte';
@@ -362,6 +362,7 @@
     aria-label={nameOf(entry)}
     data-inbox-key={entry.key}
     data-kind={entry.item.kind}
+    data-background={entry.background ? (entry.background.stale ? 'stale' : 'live') : undefined}
     onkeydown={(e) => handleKeydown(e, entry)}
     onfocus={() => { stopKey = entry.key; }}
     onclick={(e) => { if ((e.target as HTMLElement).closest('button')) return; run(entry.open ?? entry.act); }}
@@ -370,6 +371,9 @@
     <span class="tx">
       <span class="l1">
         <span class="t" title={entry.title}>{entry.title}</span>
+        {#if entry.background?.stale}
+          <span class="stale" data-testid="inbox-stale" title="No wake and no output from this work for half an hour: a watcher or server left running?">{STALE_WORD}</span>
+        {/if}
         {#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
       </span>
       <MetaLine phrases={metaOf(entry)} />
@@ -630,6 +634,14 @@
     text-overflow: ellipsis;
   }
 
+  .stale {
+    flex: none;
+    padding: 0 5px;
+    border-radius: 3px;
+    font-size: 0.85em;
+    color: var(--st-stalled);
+    border: 1px solid color-mix(in srgb, var(--st-stalled) 50%, transparent);
+  }
   .age {
     flex: none;
     margin-left: auto;

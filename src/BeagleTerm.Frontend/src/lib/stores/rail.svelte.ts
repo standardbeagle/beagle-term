@@ -57,7 +57,7 @@ export function lastOutputOf(node: RailNode): number | null {
 
 /**
  * The daemon holds this terminal working only for the background work its agent started
- * (`process:activity {phase: 'background'}`): drawn as "working in background" with the calm orb, in
+ * (`process:activity {phase: 'background'}`): drawn as "background" with the calm orb, in
  * the rail as in the Inbox, so a row reads the same in both.
  */
 export function inBackgroundOf(node: RailNode): boolean {

@@ -87,6 +87,11 @@ export interface InboxEntry {
   hostLine?: string[];
   /** An agent's background agents, under its row: what each is about, and what it waits on. */
   subagents?: Subagent[];
+  /**
+   * A row in the background phase: the turn is over and waits on work it started. `stale` when the daemon says
+   * that work has gone quiet (no wake, no output for half an hour) — drawn as a badge so a lingering watcher shows.
+   */
+  background?: { stale: boolean };
 }
 
 export interface InboxLists {
@@ -223,6 +228,8 @@ export interface InboxSources {
   projectNotices?: readonly InboxProjectNotice[];
   /** What an agent terminal still has running behind its turn, by daemon id. */
   backgroundOf?(activityId: string): BackgroundWork | undefined;
+  /** What finished subagents left running in an agent terminal, by daemon id: nothing waits on it. */
+  leftoverOf?(activityId: string): BackgroundWork | undefined;
   /**
    * The daemon holds this terminal working only for its background work (`phase: 'background'`): its
    * turn is over, and the work it started will wake it. Listed under Working as such, never as finished.
@@ -281,6 +288,32 @@ function isRunningPty(n: RailNode): boolean {
   return (n.kind === 'terminal' && n.pty) || (n.kind === 'process' && n.tile);
 }
 
+/**
+ * "2 shells, 1 monitor" — what finished subagents left running. Only the processes: the agents that left them
+ * are finished and are not named as work.
+ */
+export function leftoverPhrase(b: BackgroundWork | undefined): string | null {
+  if (!b) return null;
+  const parts: string[] = [];
+  const say = (count: number, one: string) => { if (count > 0) parts.push(`${count} ${one}${count === 1 ? '' : 's'}`); };
+  say(b.shells, 'shell');
+  say(b.monitors, 'monitor');
+  return parts.length ? parts.join(', ') : null;
+}
+
+/**
+ * "8:10 AM" today, "Tue 8:10 AM" this week, else "Dec 1": when a background wait began, in the words Claude
+ * Code's own panel uses ("since 8:10 AM"), so the Inbox and the agent agree.
+ */
+export function sinceClock(at: number, now: number): string {
+  const d = new Date(at);
+  const n = new Date(now);
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  if (d.toDateString() === n.toDateString()) return time;
+  if (now - at < 6 * 24 * 3600_000) return `${d.toLocaleDateString(undefined, { weekday: 'short' })} ${time}`;
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
 /** "2 subagents, 7 shells, 1 monitor" — what a row adds about work running behind the turn. */
 export function backgroundPhrase(b: BackgroundWork | undefined): string | null {
   if (!b) return null;
@@ -332,6 +365,8 @@ export function buildInbox(src: InboxSources): InboxLists {
   const needs: InboxEntry[] = [];
   const review: InboxEntry[] = [];
   const working: InboxEntry[] = [];
+  // Turns over and waiting on work they started: listed under Working after every live turn, as their own kind.
+  const waitingOnWork: InboxEntry[] = [];
 
   const hostByKey = new Map(src.hosts.map((h) => [h.key, h]));
   const labelOf = (key: string | null | undefined, label?: string | null): string | null =>
@@ -402,14 +437,19 @@ export function buildInbox(src: InboxSources): InboxLists {
         // with the live turn's spinning one — the user can tell "paused on its own work" from "busy".
         const waiting = n.status === 'working' && !!activityId && !!src.inBackground?.(activityId);
         if (waiting) {
-          const what = backgroundPhrase(src.backgroundOf?.(activityId));
-          working.push({
+          // "background: 2 shells · since 8:10 AM": the daemon's account of what the turn waits on and since when,
+          // and a stale badge when it says the work has gone quiet.
+          const work = src.backgroundOf?.(activityId);
+          const what = backgroundPhrase(work);
+          waitingOnWork.push({
             ...base,
             section: 'working',
             orb: 'running',
-            phrases: [IN_BACKGROUND_WORD, ...(what ? [`waiting on ${what}`] : []), ...detailOf(n)],
-            since: n.startedAt,
+            phrases: [what ? `${IN_BACKGROUND_WORD}: ${what}` : IN_BACKGROUND_WORD,
+              ...(work?.since ? [`since ${sinceClock(work.since, src.now)}`] : []), ...detailOf(n)],
+            since: work?.since ?? n.startedAt,
             act: null,
+            background: { stale: !!work?.stale },
             ...subagentsOf(activityId)
           });
           continue;
@@ -426,6 +466,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       }
     }
   }
+  working.push(...waitingOnWork);
 
   // --- Ended turns: an agent that finished, or finished on a question, unread -------------------
 
@@ -442,7 +483,8 @@ export function buildInbox(src: InboxSources): InboxLists {
     const said = o.said && o.said.length > OUTCOME_SAID_MAX ? `${o.said.slice(0, OUTCOME_SAID_MAX - 1)}…` : o.said;
     const open: InboxAct = { act: 'open', ref: node.activate, settles: o.daemonProcessId };
     // Finished, but a dev server or a watch it started is still going: said, so "finished" is not read as "nothing runs".
-    const still = backgroundPhrase(src.backgroundOf?.(o.daemonProcessId));
+    // What finished subagents left running is said the same way: the turn is done, those shells are not its work.
+    const still = backgroundPhrase(src.backgroundOf?.(o.daemonProcessId)) ?? leftoverPhrase(src.leftoverOf?.(o.daemonProcessId));
     review.push({
       key,
       item: { kind: 'outcome', key, daemonProcessId: o.daemonProcessId, outcome: o.kind, node },
@@ -764,7 +806,9 @@ export function buildInbox(src: InboxSources): InboxLists {
 
   needs.sort((a, b) => needsRank(a) - needsRank(b) || (a.since ?? Infinity) - (b.since ?? Infinity) || cmp(a.key, b.key));
   review.sort((a, b) => (b.since ?? 0) - (a.since ?? 0) || cmp(a.key, b.key));
-  working.sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity) || cmp(a.key, b.key));
+  // Live turns first, then turns waiting on their background work: the two are different states.
+  working.sort((a, b) => (a.background ? 1 : 0) - (b.background ? 1 : 0)
+    || (a.since ?? Infinity) - (b.since ?? Infinity) || cmp(a.key, b.key));
 
   return { needs, review, working };
 
