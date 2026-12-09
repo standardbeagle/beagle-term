@@ -94,7 +94,7 @@
   }
 
   .host[data-upgrade='upgraded'] .upgrade {
-    color: var(--st-ready, var(--text-subtle));
+    color: var(--st-done);
   }
 
   /* Upgrading: the dot breathes (no motion for those who asked for none). */

@@ -366,7 +366,7 @@
   }
 
   .local-upgrade[data-upgrade='upgraded'] {
-    color: var(--st-ready, var(--text-subtle));
+    color: var(--st-done);
   }
 
   .card {
