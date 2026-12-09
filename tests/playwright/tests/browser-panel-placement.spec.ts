@@ -180,7 +180,8 @@ test.describe('a browser panel is placed like a terminal tile', () => {
       await expect(pane(page, a)).toBeVisible({ timeout: 30_000 });
       await expect(pane(page, a)).toHaveAttribute('data-pane-mode', 'live', { timeout: 10_000 });
       await expect(slot(page, a)).toHaveAttribute('data-placement', 'pane');
-      expect((await pane(page, a).boundingBox())!.width).toBeGreaterThan(340);
+      // Its box animates to its size; a strip was 200px.
+      await expect.poll(async () => (await pane(page, a).boundingBox())!.width, { timeout: 5_000 }).toBeGreaterThan(300);
 
       // ---- three pages, the shell put away in the dock: what the user had ---------------------
       const b = await openPanel(page, url);
