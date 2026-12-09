@@ -69,6 +69,17 @@ export function processProjectName(process: DesktopProcess, chat?: AgentChatSlot
   return reviewPlaceName(where.repo, where.cwd) || null;
 }
 
+/**
+ * The name a Sessions row shows for a process that is not a known agent: the name it has (and that
+ * Rename edits) when someone chose it, else — a terminal named only after the command line that
+ * started it (`cdsp -c`) — the project its pane title shows (`processProjectName`), else that name.
+ * One derivation for the row and the pane header, so they cannot name a terminal differently.
+ */
+export function processRowName(process: DesktopProcess, chat?: AgentChatSlot): string | null {
+  if (process.type !== 'pty' || givenName(process.name, process.command)) return null;
+  return processProjectName(process, chat);
+}
+
 /** Who runs in the process and what it is working on (`dockIdentity`, over the stores' facts). */
 export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot): DockIdentity {
   const where = processWhere(process, chat);

@@ -12,7 +12,7 @@ vi.mock('$lib/stores/messages', () => ({
   getConnectionStatus: vi.fn(() => 'connected')
 }));
 
-import { processProjectName } from './process-identity';
+import { processProjectName, processRowName } from './process-identity';
 import type { DesktopProcess } from '$lib/types/desktop';
 
 const tile = (over: Partial<DesktopProcess>): DesktopProcess => ({
@@ -41,5 +41,21 @@ describe('processProjectName', () => {
   it('a web page, or a process that says nowhere, has none', () => {
     expect(processProjectName(tile({ type: 'browser', command: 'http://localhost:5173/' }))).toBeNull();
     expect(processProjectName(tile({}))).toBeNull();
+  });
+});
+
+describe('processRowName (a Sessions row, the same derivation as the pane title)', () => {
+  it('a terminal named only after its command line (an alias for claude) is named by its project', () => {
+    expect(processRowName(tile({
+      name: 'cdsp -c', command: 'cdsp -c', startCwd: '/home/u/work/track', startRepo: { state: 'none' }
+    }))).toBe('track');
+    expect(processRowName(tile({ name: 'cdsp -c', command: 'cdsp -c', startCwd: '/home/u/work/track' })))
+      .toBe(processProjectName(tile({ startCwd: '/home/u/work/track' })));
+  });
+
+  it('a name someone chose is kept; a shell, or a terminal that says nowhere, keeps its own', () => {
+    expect(processRowName(tile({ name: 'release build', command: 'cdsp -c', startCwd: '/home/u/work/track' }))).toBeNull();
+    expect(processRowName(tile({ type: 'powershell', name: 'PS', command: 'pwsh', startCwd: '/x/y' }))).toBeNull();
+    expect(processRowName(tile({ name: 'cdsp -c', command: 'cdsp -c' }))).toBeNull();
   });
 });
