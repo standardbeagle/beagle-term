@@ -144,7 +144,6 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       since: Date.parse(n.updatedAt) || railClock.now
     })),
     backgroundOf: (id) => processActivity.telemetryCell(id)?.background,
-    leftoverOf: (id) => processActivity.telemetryCell(id)?.leftover,
     inBackground: (id) => processActivity.telemetryCell(id)?.phase === 'background',
     returnedAt,
     now: railClock.now

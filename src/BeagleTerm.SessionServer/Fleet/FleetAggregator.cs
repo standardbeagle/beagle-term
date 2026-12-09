@@ -44,7 +44,9 @@ internal sealed record FleetAllocationWire(
     FleetOriginWire? Origin = null,
     // The over-use check's inputs too: the run's process (a raised booking is held for its life) and its memory now.
     [property: System.Text.Json.Serialization.JsonIgnore] int? Pid = null,
-    [property: System.Text.Json.Serialization.JsonIgnore] long? CurrentMemMb = null);
+    [property: System.Text.Json.Serialization.JsonIgnore] long? CurrentMemMb = null,
+    // The tman run this one is nested in, so the over-use check charges it to that booking (OveruseRule.Subjects).
+    [property: System.Text.Json.Serialization.JsonIgnore] string? TmanParentId = null);
 
 /// <summary>
 /// Where a run or hold came from: how it was traced (<c>label</c> | <c>ancestry</c> | <c>ssh-socket</c> | <c>unknown</c>),
@@ -145,7 +147,8 @@ internal static class FleetAggregator
                     e.Cores, e.MemMb, e.Slots, e.PeakCores, e.PeakMemMb,
                     e.QueuedAt?.ToUnixTimeMilliseconds(), e.AdmittedAt?.ToUnixTimeMilliseconds(), e.Position,
                     e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: e.State == "exited" ? null : ["cancel"],
-                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo, Pid: e.Pid, CurrentMemMb: e.CurrentMemMb));
+                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo, Pid: e.Pid, CurrentMemMb: e.CurrentMemMb,
+                    TmanParentId: e.ParentId));
             }
         }
 
@@ -280,6 +283,7 @@ internal static class FleetAggregator
         Repo = fromQueue.Repo ?? fromLs.Repo,
         RunnerPid = fromQueue.RunnerPid ?? fromLs.RunnerPid,
         CurrentMemMb = fromQueue.CurrentMemMb ?? fromLs.CurrentMemMb,
+        ParentId = fromQueue.ParentId ?? fromLs.ParentId,
         QueuedAt = fromQueue.QueuedAt ?? fromLs.QueuedAt,
         AdmittedAt = fromQueue.AdmittedAt ?? fromLs.AdmittedAt,
         Labels = fromQueue.Labels.Count > 0 ? fromQueue.Labels : fromLs.Labels,

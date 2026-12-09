@@ -112,10 +112,87 @@ internal static class OveruseRule
 
     /// <summary>A running tman run (not a hold, a reservation, or an agents-queue slot).</summary>
     public static bool Eligible(FleetAllocationWire a) =>
-        a.Source == "tman" && !a.Hold && a.State == "running"
-        && !string.Equals(a.Queue, FleetAllocations.AgentsQueue, StringComparison.Ordinal)
-        && a.Kind is not ("agent" or "subagent");
+        a.Source == "tman" && !a.Hold && a.State == "running" && !AgentSlot(a);
+
+    private static bool AgentSlot(FleetAllocationWire a) =>
+        string.Equals(a.Queue, FleetAllocations.AgentsQueue, StringComparison.Ordinal) || a.Kind is "agent" or "subagent";
+
+    /// <summary>How far up a chain of nested runs is followed (a chain longer than this is not a real one).</summary>
+    internal const int MaxNesting = 16;
+
+    /// <summary>
+    /// What the check judges on one machine: each BOOKING with everything that runs under it. A <c>tman run</c>
+    /// started inside another run's tree (the tman shims put every <c>go</c>/<c>dotnet</c> of a fleet-run through
+    /// one) is NESTED: tman records its <c>parentId</c>, it books nothing of its own, and it uses the booking it runs
+    /// in. Judged alone it is "N cores against 0 booked" — the false incident this exists to stop. So a nested run is
+    /// charged to its outermost listed ancestor, the subject's use is the larger of that ancestor's own measure and
+    /// the sum of its running nested runs' (whether tman's tree of the outer run includes the nested ones or not,
+    /// neither is counted twice), and only the outer booking is compared against it. The outer booking is a running
+    /// run, or an admitted hold that has a nested run running in it (a <c>fleet-run hold</c>; tman measures nothing
+    /// for a hold itself). A nested run under an agent's slot is that slot's, which this check does not judge; one
+    /// whose parent is not listed (it exited, or is another machine's) is judged on its own.
+    /// </summary>
+    public static IReadOnlyList<OveruseSubject> Subjects(IEnumerable<FleetAllocationWire> machineAllocations)
+    {
+        var tman = machineAllocations.Where(a => a.Source == "tman").ToList();
+        var byId = new Dictionary<string, FleetAllocationWire>(StringComparer.Ordinal);
+        foreach (var a in tman) byId.TryAdd(a.TmanId ?? a.Id, a);
+        var nestedOf = new Dictionary<string, List<FleetAllocationWire>>(StringComparer.Ordinal);
+        var roots = new List<FleetAllocationWire>();
+        foreach (var a in tman)
+        {
+            var root = RootOf(a, byId);
+            if (ReferenceEquals(root, a)) { roots.Add(a); continue; }
+            if (a.State != "running") continue;
+            var key = root.TmanId ?? root.Id;
+            (nestedOf.TryGetValue(key, out var l) ? l : nestedOf[key] = []).Add(a);
+        }
+        var subjects = new List<OveruseSubject>();
+        foreach (var root in roots)
+        {
+            var nested = nestedOf.GetValueOrDefault(root.TmanId ?? root.Id) ?? [];
+            var judged = Eligible(root) || (root.Hold && root.State == "held" && nested.Count > 0 && !AgentSlot(root));
+            if (!judged) continue;
+            subjects.Add(new OveruseSubject(root, nested.Count,
+                Larger(root.CpuSeconds, Sum(nested.Select(n => n.CpuSeconds))),
+                Larger(root.CurrentCores, Sum(nested.Select(n => n.CurrentCores))),
+                Larger(root.CurrentMemMb, Sum(nested.Select(n => n.CurrentMemMb)))));
+        }
+        return subjects;
+    }
+
+    private static FleetAllocationWire RootOf(FleetAllocationWire a, Dictionary<string, FleetAllocationWire> byId)
+    {
+        var at = a;
+        var seen = new HashSet<string>(StringComparer.Ordinal) { a.TmanId ?? a.Id };
+        for (var i = 0; i < MaxNesting && at.TmanParentId is { } p && byId.TryGetValue(p, out var parent) && seen.Add(p); i++)
+            at = parent;
+        return at;
+    }
+
+    private static double? Sum(IEnumerable<double?> xs)
+    {
+        double? sum = null;
+        foreach (var x in xs) if (x is { } v) sum = (sum ?? 0) + v;
+        return sum;
+    }
+
+    private static long? Sum(IEnumerable<long?> xs)
+    {
+        long? sum = null;
+        foreach (var x in xs) if (x is { } v) sum = (sum ?? 0) + v;
+        return sum;
+    }
+
+    private static double? Larger(double? a, double? b) => a is null ? b : b is null ? a : Math.Max(a.Value, b.Value);
+    private static long? Larger(long? a, long? b) => a is null ? b : b is null ? a : Math.Max(a.Value, b.Value);
 }
+
+/// <summary>
+/// One booking the check judges (<see cref="OveruseRule.Subjects"/>): its outer allocation, how many nested runs run
+/// in it, and its use, theirs included.
+/// </summary>
+internal sealed record OveruseSubject(FleetAllocationWire Run, int Nested, double? CpuSeconds, double? CurrentCores, long? CurrentMemMb);
 
 /// <summary>One subject's measurements: a run's cores, or a machine's unattributed load.</summary>
 internal sealed class OveruseMeter
@@ -258,6 +335,8 @@ internal sealed class FleetOveruse : IDisposable
         public bool Severe { get; set; }
         public string? SevereWhy { get; set; }
         public long? AdmittedAt { get; init; }
+        /// <summary>The most tman runs seen nested in it at once (their use is counted as its own).</summary>
+        public int Nested { get; set; }
         public required DateTimeOffset Since { get; init; }
         public string? Owner { get; set; }           // a terminal of this daemon
         public string? RemoteHost { get; set; }      // or one on another host: RemoteHost/RemoteOwner
@@ -356,23 +435,24 @@ internal sealed class FleetOveruse : IDisposable
             }
             var at = DateTimeOffset.FromUnixTimeMilliseconds(polledMs);
             var suspect = false;
-            foreach (var run in snap.Allocations.Where(a => string.Equals(a.Machine, machine.Name, StringComparison.OrdinalIgnoreCase) && OveruseRule.Eligible(a)))
+            foreach (var subject in OveruseRule.Subjects(snap.Allocations.Where(a => string.Equals(a.Machine, machine.Name, StringComparison.OrdinalIgnoreCase))))
             {
+                var run = subject.Run;
                 var key = machine.Name + "/" + run.Id;
                 seen.Add(key);
                 var meter = _meters.TryGetValue(key, out var mt) ? mt : _meters[key] = new OveruseMeter();
                 var booked = run.Cores ?? 0;
                 var threshold = OveruseRule.Threshold(booked);
                 _episodes.TryGetValue(key, out var ep);
-                var change = meter.Observe(at, run.CpuSeconds, run.CurrentCores, threshold, ep is not null,
-                    run.CurrentMemMb, OveruseRule.MemThreshold(run.MemMb));
+                var change = meter.Observe(at, subject.CpuSeconds, subject.CurrentCores, threshold, ep is not null,
+                    subject.CurrentMemMb, OveruseRule.MemThreshold(run.MemMb));
                 if (change == OveruseMeter.Change.Start)
                 {
                     ep = new Episode
                     {
                         Key = key, Incident = NewIncident(), Machine = machine.Name, RunId = run.Id, Name = run.Name ?? run.Program ?? run.Id,
                         Queue = run.Queue, Booked = booked, BookedMemMb = run.MemMb, Threshold = threshold, Since = now,
-                        AdmittedAt = run.AdmittedAt,
+                        AdmittedAt = run.AdmittedAt, Nested = subject.Nested,
                     };
                     _episodes[key] = ep;
                     started.Add(ep);
@@ -389,6 +469,7 @@ internal sealed class FleetOveruse : IDisposable
                     ep.MemMb = meter.MemMb ?? ep.MemMb;
                     if (meter.CoresOver || meter.MemOver) (ep.CoresOver, ep.MemOver) = (meter.CoresOver, meter.MemOver);
                     ep.Pid = run.Pid ?? ep.Pid;
+                    ep.Nested = Math.Max(ep.Nested, subject.Nested);
                     var waiting = machine.Queues.FirstOrDefault(q => string.Equals(q.Name, run.Queue ?? "default", StringComparison.Ordinal))?.WaitingCount ?? 0;
                     var severe = OveruseRule.RisksOom(ep.MemMb, run.MemMb, machine.Capacity?.MemMb) ? "oom-risk"
                         : OveruseRule.StarvesMachine(ep.Measured, machine.Capacity?.Cores, waiting) ? "starving" : null;
@@ -763,12 +844,15 @@ internal sealed class FleetOveruse : IDisposable
             : ep.MemOver
                 ? $"{Cores(ep.Measured)} cores and {Mem(ep.MemMb)} against {Cores(ep.Booked)} cores/{Mem(ep.BookedMemMb)} booked"
                 : $"{Cores(ep.Measured)} cores against {Cores(ep.Booked)} booked";
-        return $"BeagleTerm over-use incident {ep.Incident}: your tman run '{ep.Name}' ({ep.RunId}) on {ep.Machine} has used {over} for "
+        var nested = ep.Nested > 0 ? $", counting the {ep.Nested} tman run{(ep.Nested == 1 ? "" : "s")} nested in it," : "";
+        return $"BeagleTerm over-use incident {ep.Incident}: your tman run '{ep.Name}' ({ep.RunId}) on {ep.Machine}{nested} has used {over} for "
             + $"{Minutes(ep, now)}{(ep.Severe ? $" ({SevereText(ep.SevereWhy)} - the user is being asked as well)" : "")}. "
             + $"Options: (1) kill it: tman kill {ep.RunId} on {ep.Machine} (or beaglectl fleet cancel {ep.RunId} --machine {ep.Machine}); "
             + "(2) let it finish, if it is nearly done; "
             + $"(3) fix future runs: cap the tool to $FLEET_RUN_CORES ({n}) (dotnet -m:{n} / DOTNET_PROCESSOR_COUNT={n}, xunit maxParallelThreads={n}, "
-            + $"vitest --maxWorkers={n}, cargo -j {n}, go -p {n}) or book what it needs (fleet-run --cores {m}{memFix}); "
+            + $"vitest --maxWorkers={n}, jest -w {n}, cargo -j {n}, go -p {n}; a maxWorkers in the project's jest or vitest config, "
+            + "such as '100%', overrides the environment: change it there or pass the flag) "
+            + $"or book what it needs (fleet-run --cores {m}{memFix}); "
             + $"(4) kill it and restart it fixed - worth it when most of the run is still ahead{(ran is null ? "" : $" (it has run {ran})")}. "
             + $"Answer with: beaglectl fleet overuse reply {ep.Incident} --action killed|finishing|fixed-future|restarting|needs-user --note \"...\" "
             + $"(MCP: fleet_overuse_reply). With no answer in {MinutesOf(EscalateAfter)} while it stays over, the user is asked.";

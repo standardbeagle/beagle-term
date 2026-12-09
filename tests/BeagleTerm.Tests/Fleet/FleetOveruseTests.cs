@@ -36,6 +36,7 @@ public sealed class FleetOveruseTests
         public long BookedMem = 2048;
         public long? MemNow;
         public FleetOriginWire? Origin;
+        public string? Parent;           // tman's parentId: the run this one is nested in
     }
 
     private sealed class FakeHost(Rig rig) : IFleetOveruseHost
@@ -106,7 +107,8 @@ public sealed class FleetOveruseTests
             var allocs = Runs.Select(r => new FleetAllocationWire(r.Id, r.Machine, r.Queue, r.Kind, r.State, "dotnet-test", "dotnet",
                 new Dictionary<string, string>(r.Labels), r.AgentSession, r.Labels.GetValueOrDefault("agent"), null, null,
                 r.Booked, r.BookedMem, null, null, null, null, null, null, r.Hold, false, false, r.Source, TmanId: r.Id,
-                CurrentCores: r.CoresNow, CpuSeconds: r.Cpu, Origin: r.Origin, Pid: r.Pid, CurrentMemMb: r.MemNow)).ToList();
+                CurrentCores: r.CoresNow, CpuSeconds: r.Cpu, Origin: r.Origin, Pid: r.Pid, CurrentMemMb: r.MemNow,
+                TmanParentId: r.Parent)).ToList();
             return new FleetSnapshotWire(1, at, "inst", [], [Machine(Hub, "local"), Machine(Box, "ssh")], allocs, Agents.ToList());
         }
 
@@ -372,6 +374,10 @@ public sealed class FleetOveruseTests
         Assert.Contains("$FLEET_RUN_CORES", sent.Text);
         Assert.Contains("fleet-run --cores", sent.Text);
         Assert.Contains("basebox", sent.Text);
+        // jest sizes itself from its config, which no environment variable reaches
+        Assert.Contains("jest -w 2", sent.Text);
+        Assert.Contains("a maxWorkers in the project's jest or vitest config, such as '100%', overrides the environment", sent.Text);
+        Assert.DoesNotContain("nested", sent.Text);
         await rig.PollForAsync(TimeSpan.FromMinutes(2));
         Assert.Single(rig.Sent);
         Assert.Empty(rig.Asked);
@@ -730,6 +736,94 @@ public sealed class FleetOveruseTests
     }
 
     // ---- tman's fields ----------------------------------------------------------------------------
+
+    // ---- nested runs: charged to the booking they run in -----------------------------------------
+
+    /// <summary>A `tman run` nested in <paramref name="parent"/> (the tman shim's go/dotnet): it books nothing of its own.</summary>
+    private static Run Nested(string id, string parent, double cores, long? mem = null) =>
+        new() { Id = id, Parent = parent, Booked = 0, BookedMem = 0, CoresNow = cores, MemNow = mem, Queue = null!, Pid = null };
+
+    [Fact]
+    public async Task ANestedRunThatBooksNothing_IsChargedToTheFleetRunItRunsIn_NotAnIncidentOfItsOwn()
+    {
+        // build3, 2026-12-08: "tman run 'dotnet' used 2.9 cores against 0 booked", inside an 8-core fleet-run.
+        var rig = new Rig();
+        rig.Runs.Add(new Run { Id = "outer", Booked = 8, CoresNow = 0.2, BookedMem = 8192 });
+        rig.Runs.Add(Nested("shim-go", "outer", 2.9, mem: 900));
+        rig.Runs.Add(Nested("shim-dotnet", "shim-go", 3.5, mem: 1200)); // nested twice: still the outer booking's
+        await rig.PollForAsync(TimeSpan.FromMinutes(10));
+        Assert.Empty(rig.Check.Episodes);
+        Assert.Empty(rig.Sent);
+    }
+
+    [Fact]
+    public async Task NestedRunsThatTogetherOverrunTheOuterBooking_AreOneIncidentOfTheOuterRun()
+    {
+        var rig = new Rig();
+        rig.Runs.Add(new Run { Id = "outer", Booked = 2, CoresNow = 0.5, Labels = { ["btproc"] = Agent } });
+        rig.AddAgent(Agent, "lead");
+        rig.Activity[Agent] = ActivityClassifier.Idle;
+        rig.Runs.Add(Nested("n1", "outer", 4));
+        rig.Runs.Add(Nested("n2", "outer", 4));
+        await rig.PollForAsync(OveruseRule.SustainFor + Poll + Poll);
+        var ep = Assert.Single(rig.Check.Episodes);
+        Assert.Equal(("outer", 2.0, 8.0, 2), (ep.RunId, ep.Booked, ep.Measured, ep.Nested));
+        var sent = Assert.Single(rig.Sent);
+        Assert.Contains("'dotnet-test' (outer) on basebox, counting the 2 tman runs nested in it, has used 8 cores against 2 booked", sent.Text);
+    }
+
+    [Fact]
+    public async Task AnOuterTreeThatAlreadyHoldsItsNestedRuns_IsNotCountedTwice()
+    {
+        // tman's tree of the outer run includes the nested one: 7 cores in all, not 7 + 6, against a threshold of 12.
+        var rig = new Rig();
+        rig.Runs.Add(new Run { Id = "outer", Booked = 8, CoresNow = 7, BookedMem = 4096, MemNow = 3000 });
+        rig.Runs.Add(Nested("n1", "outer", 6, mem: 2800));
+        await rig.PollForAsync(TimeSpan.FromMinutes(10));
+        Assert.Empty(rig.Check.Episodes);
+    }
+
+    [Fact]
+    public async Task NestedRunsInAnAdmittedHold_AreJudgedAgainstTheHoldsBooking()
+    {
+        // `fleet-run hold -- <cmd>` books a hold; tman measures nothing for the hold, so its nested runs are its use.
+        var rig = new Rig();
+        rig.Runs.Add(new Run { Id = "hold", Hold = true, State = "held", Booked = 2, CoresNow = 0, BookedMem = 1024 });
+        rig.Runs.Add(Nested("n1", "hold", 7, mem: 3000));
+        await rig.PollForAsync(OveruseRule.SustainFor + Poll + Poll);
+        var ep = Assert.Single(rig.Check.Episodes);
+        Assert.Equal(("hold", 7.0, 3000L, 1), (ep.RunId, ep.Measured, ep.MemMb!.Value, ep.Nested));
+        Assert.True(ep.MemOver);
+    }
+
+    [Fact]
+    public void Subjects_AHoldWithNothingNestedAnAgentSlotAndAnUnlistedParent()
+    {
+        Run[] runs =
+        [
+            new() { Id = "idle-hold", Hold = true, State = "held", Booked = 2, CoresNow = 0 },     // nothing to judge
+            new() { Id = "slot", Hold = true, State = "held", Queue = FleetAllocations.AgentsQueue, Kind = "agent", CoresNow = 0 },
+            Nested("in-slot", "slot", 5),                                                        // the slot's, not judged here
+            Nested("orphan", "gone", 5),                                                         // its parent is not listed: its own
+            Nested("cycle-a", "cycle-b", 1), Nested("cycle-b", "cycle-a", 1),                    // a loop ends, judged nowhere
+        ];
+        var allocs = runs.Select(r => new FleetAllocationWire(r.Id, Box, r.Queue, r.Kind, r.State, null, null, [], null, null, null, null,
+            r.Booked, r.BookedMem, null, null, null, null, null, null, r.Hold, false, false, "tman", TmanId: r.Id,
+            CurrentCores: r.CoresNow, TmanParentId: r.Parent));
+        var subjects = OveruseRule.Subjects(allocs);
+        var only = Assert.Single(subjects);
+        Assert.Equal(("orphan", 0, 5.0), (only.Run.Id, only.Nested, only.CurrentCores!.Value));
+    }
+
+    [Fact]
+    public void TmanJson_ReadsTheParentANestedRunRunsIn()
+    {
+        var ls = TmanJson.ParseLs("""
+            {"schema":1,"runs":[{"id":"d7e8","state":"running","command":"go","parentId":"7c23","queue":null},
+                                {"id":"7c23","state":"running","command":"bash","queue":"default","admittedCores":8,"parentId":""}]}
+            """)!;
+        Assert.Equal(("7c23", (string?)null), (ls.Single(r => r.Id == "d7e8").ParentId, ls.Single(r => r.Id == "7c23").ParentId));
+    }
 
     [Fact]
     public void TmanJson_ReadsCurrentCoresAndCpuSeconds_AndTheSnapshotCarriesOnlyCurrentCores()

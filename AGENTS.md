@@ -1058,34 +1058,22 @@ measured from the last OUTPUT, never from when the request began (deadlines are 
 `demandsAttention` takes `idleAwaitsUser` rather than assuming: an idle AGENT is waiting for your
 next prompt, an idle widget panel is just a panel.
 
-**Three states for an agent turn: working, background, done — decided in the daemon.** *Working*: the
-agent's own turn runs (its busy marker, or its lifecycle hook). *Background*: the turn is over and it waits
-on work it started, which will wake it — `working` with `phase: "background"`, evidence "waiting on 2
-subagents, 1 shell", and `background.since` / `background.stale`; the Inbox lists it under Working after
-the live turns as "background: 1 shell · since 8:10 AM", with the calm orb, never stalled, and a **stale**
-badge when the daemon says the work has had no wake and no output for 30 minutes
-(`ActivityClassifier.IsStaleBackground`, reading the shells' output files when the transcript names them).
-*Done*: the turn is over and nothing it waits on runs — `idle`, a turn outcome, "finished" with its last
-reply in To review. One rule decides (`ActivityClassifier.HoldForBackground`); it is a phase of `working`,
-not a sixth state, because the vocabulary answers "must I act?".
-
-**A subagent that has reported is finished work, whatever shells it left running.** Claude Code says so
-itself: the agent's notification is `status: completed` with its report and "This agent stopped with
-background work of its own still running"; the main agent's next Stop drops the agent from
-`background_tasks` and lists only its shells, with no owner; and its own definition of busy excludes "a
-session that only waits for a background shell command" (all captured from 2.1.340 on 2026-12-09 with a
-hook that saved its stdin). Counting those shells as the main agent's listed a session whose five subagents
-had reported and merged as "working in background · waiting on 13 shells". So `beaglectl activity hook`
-relays who launched each shell — the launch line ("…in background with ID: <id>. Output is being written
-to: …") is in the transcript of the agent that started it, main (`transcript_path`) first, then
-`<transcript>/subagents/agent-<id>.jsonl` — and `FromReportedTasks` puts a shell launched by a subagent
-that is no longer running into `BackgroundWork.Left`, which never holds a turn (`leftover` on the wire: the
-finished row says "9 shells still running"). A shell the main agent launched, or one nobody could
-attribute, still holds: **a main agent waiting on its own build is never finished** (pinned in
-`BackgroundWorkTests`). A SubagentStop names its own agent (`stoppingAgent`), which it lists as running.
-The footer is the fallback: a panel row that says "waiting on 2 shells" is a parked subagent, and the
-footer's shells are its first. A new turn retires the hook's report. The process tree was rejected:
-Claude's subagents run in-process and leave nothing there, and Toolhelp on Windows has no command lines.
+**A turn paused on its own background work is `working`, never finished.** An agent whose turn has
+ended while its background agents, shells or monitors still run will be woken by each of them, so
+nothing is owed by the user. The daemon decides it in one place (`ActivityClassifier.HoldForBackground`):
+an idle verdict with work behind it becomes `working` with `phase: "background"` and evidence
+"waiting on 2 subagents, 1 shell", which the Inbox lists under Working as "working in background" with
+the calm orb, the rail never calls stalled (silence is expected), and no turn outcome is recorded
+until the work ends (plus `BackgroundEndGrace`, the moment before the wake). It is a phase of
+`working`, not a sixth state, because the vocabulary answers "must I act?" and the answer is the same
+no. The work comes from the agent's own word first: the beagleterm plugin's Stop / SubagentStop
+hooks run `beaglectl activity hook`, which relays Claude Code's `background_tasks` to
+`process.reportActivity {background}` (token-checked: only the terminal itself may say it); a new turn
+retires the report. The footer is the fallback, and its wording changes (`7 shells · ← 2 agents`
+became `9 background tasks`, which matched nothing and read as finished). The process tree was rejected: Claude's
+subagents run in-process and leave nothing there, and Toolhelp on Windows has no command lines. A
+dev server left running keeps its row in Working, saying so — the price of never calling a paused
+turn finished.
 
 **A program's own word is OSC 7501, and its precedence is written once.** The daemon implements the
 Program Status Protocol (`ProgramStatus.cs`, docs/features/program-status.md): a per-terminal record

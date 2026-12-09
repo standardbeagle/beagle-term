@@ -534,14 +534,9 @@ export const STALLED_WORD = 'no output for a while';
 
 /**
  * The state word of an agent whose turn is over while work it started still runs (the daemon's
- * `phase: 'background'`): its own state — not a live turn, never stalled (silence is expected), and
- * never finished. A turn whose only remaining work is what finished subagents left behind is not
- * this: the daemon calls it done.
+ * `phase: 'background'`): still working, never stalled — silence is expected — and never finished.
  */
-export const IN_BACKGROUND_WORD = 'background';
-
-/** The badge on background work the daemon calls stale: no wake and no output for half an hour. */
-export const STALE_WORD = 'stale';
+export const IN_BACKGROUND_WORD = 'working in background';
 
 /** A leaf's orb with stalled applied: the one function the row and the Inbox both draw. */
 export function liveLeafOrb(status: LeafStatus, lastOutputAt: number | null | undefined, now: number): OrbState | null {

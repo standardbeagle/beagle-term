@@ -1,6 +1,6 @@
 import { parsePost, postSection } from '$lib/stores/post-model';
 import { describe, expect, it } from 'vitest';
-import { backgroundPhrase, buildInbox, leftoverPhrase, sinceClock, eligibleOf, isEligible, MIN_TURN_MS, nextEligible, type InboxProjectNotice, type InboxReview, type InboxSources } from './inbox-items';
+import { backgroundPhrase, buildInbox, eligibleOf, isEligible, MIN_TURN_MS, nextEligible, type InboxProjectNotice, type InboxReview, type InboxSources } from './inbox-items';
 import { LEAF_ORB, type LeafStatus, type RailNode } from './rail-nodes';
 import type { HostCell } from '$lib/stores/rail-cells';
 
@@ -573,7 +573,7 @@ describe('ended turns in To review', () => {
     expect(lists.working[0].phrases).toContain('2 subagents, 7 shells');
   });
 
-  it('lists an agent paused on its own background work as background, never as finished', () => {
+  it('lists an agent paused on its own background work as working in background, never as finished', () => {
     const subagents = [{ kind: 'general-purpose', doing: 'Run the suites' }];
     const lists = buildInbox(sources({
       nodes: { d1: [claude({ status: 'working', tile: true } as Partial<RailNode>)] },
@@ -585,60 +585,11 @@ describe('ended turns in To review', () => {
     expect(lists.review).toEqual([]);
     expect(lists.needs).toEqual([]);
     const row = lists.working[0];
-    expect(row.phrases).toEqual(['background: 2 subagents, 1 shell']);
-    expect(row.background).toEqual({ stale: false });
+    expect(row.phrases).toEqual(['working in background', 'waiting on 2 subagents, 1 shell']);
     // The calm orb: not the live turn's spinning one, and nothing for the pulse.
     expect(row.orb).toBe('running');
     expect(row.subagents).toEqual(subagents);
     expect(eligibleOf(lists)).toEqual([]);
-  });
-
-  it('says background work as "background: N shells since <time>", after every live turn, with a stale badge', () => {
-    const since = NOW - 2 * 3600_000;
-    const lists = buildInbox(sources({
-      nodes: {
-        d1: [
-          claude({ key: 'process:waits', activityId: 'dp-wait', startedAt: NOW - 3 * 3600_000, status: 'working', tile: true } as Partial<RailNode>),
-          claude({ key: 'process:live', activityId: 'dp-live', startedAt: NOW - 60_000, status: 'working', tile: true } as Partial<RailNode>)
-        ]
-      },
-      backgroundOf: (id) => (id === 'dp-wait' ? { agents: 0, shells: 2, monitors: 0, since, stale: true } : undefined),
-      inBackground: (id) => id === 'dp-wait'
-    }));
-    expect(lists.working.map((e) => e.key)).toEqual(['thread:process:live', 'thread:process:waits']);
-    const row = lists.working[1];
-    expect(row.phrases).toEqual(['background: 2 shells', `since ${sinceClock(since, NOW)}`]);
-    expect(row.background).toEqual({ stale: true });
-    expect(row.since).toBe(since);
-    expect(lists.working[0].background).toBeUndefined();
-  });
-
-  it('lists a turn that is done, with only what finished subagents left running, as finished — not working', () => {
-    // The 2026-12-09 report: every subagent had reported and its PR had merged; their CI watchers still ran.
-    // The daemon calls that idle (its leftover is not work the turn waits on), so the row is To review.
-    const lists = buildInbox(sources({
-      nodes: { d1: [claude()] },
-      outcomes: [outcome()],
-      leftoverOf: (id) => (id === 'dp-1' ? { agents: 5, shells: 9, monitors: 0 } : undefined)
-    }));
-    expect(lists.working).toEqual([]);
-    expect(lists.review[0].orb).toBe('done');
-    expect(lists.review[0].phrases).toEqual(['finished', 'Done. All 14 tests pass.', '9 shells still running']);
-  });
-
-  it('names only the processes finished subagents left, never the agents', () => {
-    expect(leftoverPhrase({ agents: 5, shells: 9, monitors: 1 })).toBe('9 shells, 1 monitor');
-    expect(leftoverPhrase({ agents: 2, shells: 0, monitors: 0 })).toBeNull();
-    expect(leftoverPhrase(undefined)).toBeNull();
-  });
-
-  it('says when a wait began the way the agent\'s panel does', () => {
-    const now = new Date(2026, 11, 9, 9, 30).getTime();
-    const today = new Date(2026, 11, 9, 8, 10).getTime();
-    const tuesday = new Date(2026, 11, 8, 8, 10).getTime();
-    const time = new Date(today).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-    expect(sinceClock(today, now)).toBe(time);
-    expect(sinceClock(tuesday, now)).toBe(`${new Date(tuesday).toLocaleDateString(undefined, { weekday: 'short' })} ${time}`);
   });
 
   it('says the footer\'s bare task count when that is all there is', () => {
