@@ -38,6 +38,7 @@
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import PaneControls from './PaneControls.svelte';
   import PaneCloseButton from './PaneCloseButton.svelte';
+  import { processProjectName } from '$lib/stores/process-identity';
   import { processDrag } from '$lib/stores/process-drag-live';
   import PaneSplitButtons from './PaneSplitButtons.svelte';
   import EndedProcessBar from './EndedProcessBar.svelte';
@@ -1000,6 +1001,18 @@ import type { Execution } from '$lib/types';
     return owners.filter((x): x is string => !!x);
   }
 
+  /**
+   * The project a pane's process is in, for its title (process-identity `processProjectName`, the
+   * Projects list's naming): tiles showed only their command, so two `claude` panes on two repos
+   * read the same. Left out when the process's own name already says it.
+   */
+  function paneProjectOf(processId: string): string | null {
+    const p = processById.get(processId);
+    if (!p) return null;
+    const project = processProjectName(p, p.type === 'agent' ? overlay?.chatForProcess(processId) : undefined);
+    return project && project !== p.name ? project : null;
+  }
+
   const newestLivePty = (processId: string) => (paneLists.get(processId) ?? []).filter((e) => hasLivePty(e)).at(-1);
 
   /**
@@ -1896,7 +1909,9 @@ import type { Execution } from '$lib/types';
         data-process-id={processId}
         title={processById.get(processId)?.name ? `${processById.get(processId)?.name} · drag to a pane, the dock or another desktop` : ''}
         onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
-        ><span class="pane-name">{processById.get(processId)?.name ?? ''}</span>
+        >{#if paneProjectOf(processId)}<span class="pane-project" data-testid="pane-project"
+          title={`Project: ${paneProjectOf(processId)}`}>{paneProjectOf(processId)}</span>{/if}<span
+          class="pane-name">{processById.get(processId)?.name ?? ''}</span>
         {#if desktopId && splitsFromTitle(processId)}
           <PaneSplitButtons {desktopId} {processId} testIdPrefix="pane-title"
             zoom={lone ? undefined : { zoomed: paneLayout?.zoomed === processId, toggle: () => desktopStore.togglePaneZoom(desktopId!, processId) }} />
@@ -2153,6 +2168,10 @@ import type { Execution } from '$lib/types';
   .pane-title.focused { color: var(--fg-primary, inherit); }
   .pane-title { display: flex; align-items: center; gap: 4px; }
   .pane-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* The project gives way first (shrink 10 to the name's 1), down to a few letters, then the name. */
+  .pane-project { flex: 0 10 auto; min-width: 4ch; max-width: 40%; overflow: hidden; text-overflow: ellipsis;
+    padding: 0 5px; border-radius: 3px; font-weight: 600; color: var(--fg-secondary, inherit);
+    background: color-mix(in srgb, var(--fg-muted) 14%, transparent); }
   /* A shell shown alone keeps a header too (herdr's lone pane), a line above its transcript. */
   .pane-title.lone { flex: 0 0 auto; line-height: 22px; padding: 0 8px; border-bottom: 1px solid var(--border-color); }
   .split-handle { position: absolute; z-index: 2; width: 6px; margin-left: -3px; cursor: col-resize; background: var(--border-color, #444); border-radius: 3px; opacity: 0; }
