@@ -6,7 +6,7 @@
    * compact column a phone-sized icon with badges — so terminals sort by how closely they are
    * watched. The columns are the desktop's, held by its daemon (`desktop.setDockColumns`), and a
    * terminal's column is its placement's; widths and collapse are this window's. After the
-   * columns, the Background column: the desktop's tasks, unplaced terminals, fleet leases,
+   * columns, the Background column: the desktop's tasks, unplaced terminals,
    * background commands and PowerShell jobs.
    * An agent chat is a process, so a docked one is a card like any other. It replaced a second
    * right-hand panel ("Background Tasks") that listed the same kind of thing under another name —
@@ -54,12 +54,8 @@
   import { readonlyTerminals } from '$lib/stores/readonly-terminals.svelte';
   import { FEED_ENDED_EVIDENCE } from '$lib/utils/readonly-terminal';
   import { unplacedStore, unplacedLabel, type UnplacedHost, type UnplacedProcess } from '$lib/stores/unplaced.svelte';
-  import { fleetLeaseStore, fleetHolderLabel, fleetAge, leaseReleaseQuestion, type FleetLease } from '$lib/stores/fleet-leases.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
-  import { fleetAllocationStore, fleetPanel } from '$lib/stores/fleet-allocation.svelte';
-  import FleetDockLines from './fleet/FleetDockLines.svelte';
-  import ProjectDockLines from './project/ProjectDockLines.svelte';
-  import { projectSummaryStore, projectPanel } from '$lib/stores/project-summary.svelte';
+  import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import { send } from '$lib/stores/messages';
   import { processActivityState } from '$lib/utils/process-activity-state';
   import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
@@ -143,31 +139,8 @@
   const unplacedHosts = $derived(unplacedStore.hosts);
   const unplacedCount = $derived(unplacedStore.count);
 
-  // Leases on shared machines (fleet-leases.svelte.ts): who holds or waits for which, and the
-  // user's Release. The table is the local daemon's; this only draws it.
-  $effect(() => fleetLeaseStore.start());
-  const fleetLeases = $derived(fleetLeaseStore.leases);
-  let fleetNow = $state(Date.now());
-  $effect(() => {
-    if (fleetLeases.length === 0) return;
-    const t = setInterval(() => { fleetNow = Date.now(); }, 15_000);
-    return () => clearInterval(t);
-  });
-
-  // The fleet, one line per host (FleetDockLines), and the way into the Fleet panel. Shown once the
-  // daemon has answered: an older one has no `fleet.allocation`, and an entry that opens an empty panel is noise.
-  $effect(() => fleetAllocationStore.start());
-
-  // The mini project view (ProjectDockLines): each host's project.summary, merged. A line opens the
-  // project's detail panel. Shown once some host has a project with something in it.
+  // Each host's project.summary: the compact icons' CPU and memory badges read it (DockIcon).
   $effect(() => projectSummaryStore.start());
-  const dockProjects = $derived(projectSummaryStore.projects);
-
-  async function releaseLease(l: FleetLease) {
-    if (!confirm(leaseReleaseQuestion(l))) return;
-    const refused = await fleetLeaseStore.release(l.id);
-    if (refused) alert(refused);
-  }
 
   /** The window's session manager for a terminal, when it is connected to it. */
   function managerOf(p: UnplacedProcess) {
@@ -465,7 +438,7 @@
    *  docked process, so it is a card above, not a background item. */
   const backgroundCount = $derived(processTotal + jobTotal);
   /** Notifications are not counted: they have the bell, and they are not running work. */
-  const contentCount = $derived(dockedProcesses.length + taskCount + backgroundCount + unplacedCount + fleetLeases.length);
+  const contentCount = $derived(dockedProcesses.length + taskCount + backgroundCount + unplacedCount);
 
   // The store decides visibility from this, and the status bar reads it for its indicator.
   $effect(() => {
@@ -699,8 +672,7 @@
     <section
       class="dock-column dock-background"
       data-testid="dock-background"
-      class:hidden-section={narrow || (taskCount + backgroundCount + unplacedCount + fleetLeases.length === 0
-        && dockProjects.length === 0 && !fleetAllocationStore.available)}
+      class:hidden-section={narrow || taskCount + backgroundCount + unplacedCount === 0}
       aria-label="Background work"
       style:width="{dockStore.width}px"
     >
@@ -744,24 +716,6 @@
           </section>
         {/if}
 
-        {#if fleetLeases.length > 0}
-          <section class="dock-unplaced" aria-label="Fleet leases" data-testid="dock-fleet">
-            <div class="unplaced-title" title="Shared machines agents are holding or waiting for (beaglectl fleet)">Leases</div>
-            {#each fleetLeases as l (l.id)}
-              <div class="unplaced-row" data-testid="fleet-lease-row" data-lease-id={l.id}>
-                <div class="unplaced-text">
-                  <span class="unplaced-name" title={l.reason ?? ''}>
-                    {l.state === 'held' ? l.resource : `waiting #${l.position}: ${l.target}`}{l.reason ? ` - ${l.reason}` : ''}
-                  </span>
-                  <span class="unplaced-host">{fleetHolderLabel(l)} · {fleetAge(l, fleetNow)}</span>
-                </div>
-                <button type="button" class="dock-action" onclick={() => releaseLease(l)}
-                  title="Release it (asks first)">Release</button>
-              </div>
-            {/each}
-          </section>
-        {/if}
-
         <div class="dock-section">
           <BackgroundProcessList
             bind:this={processListRef}
@@ -777,22 +731,6 @@
           />
         </div>
       </div>
-
-      <!-- Pegged to the bottom, outside the scrolling list: a live gauge you have to scroll to find is not one. -->
-      {#if dockProjects.length > 0}
-        <div class="dock-footer">
-          <section class="dock-unplaced" aria-label="Projects" data-testid="dock-projects-summary">
-            <ProjectDockLines projects={dockProjects} onOpen={(key) => projectPanel.open(key)} limit={4} />
-          </section>
-        </div>
-      {/if}
-      {#if fleetAllocationStore.available}
-        <div class="dock-footer">
-          <section class="dock-unplaced" aria-label="Fleet" data-testid="dock-fleet-summary">
-            <FleetDockLines snapshot={fleetAllocationStore.snapshot} onOpen={(host) => fleetPanel.open(host)} />
-          </section>
-        </div>
-      {/if}
     </section>
   </div>
 </aside>
@@ -976,13 +914,6 @@
   .dock-unplaced {
     border-top: 1px solid var(--border-color);
     padding: 6px 4px;
-  }
-
-  /* Never scrolls and never shrinks: the list above gives way instead. */
-  .dock-footer {
-    flex-shrink: 0;
-    overflow: hidden;
-    padding: 0 6px;
   }
 
   .unplaced-title {
