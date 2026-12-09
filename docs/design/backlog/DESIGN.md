@@ -32,7 +32,7 @@ Where things live follows the tmux model and "core owns decisions":
 | host | Implicit: the daemon the item was added to. That host's backlog starts it on that host. Remote `/commands` use remote resources, so a WSL project's item runs in WSL. |
 | `agent` | `claude` or `agy`. Started interactive with the prompt as its first turn (`BacklogAgents.Argv`): `claude "<prompt>"`, and `agy -i "<prompt>"` (`--prompt-interactive`; agy's `-p` is non-interactive print mode). |
 | `prompt`, `title` | At most 16,000 characters. The title (at most 120) defaults to the prompt's first line, cut to 60. |
-| `cwd` | Optional absolute folder (a worktree, say). Null means the project's most recently active checkout on this host, read at start time (`ProjectRegistry.RootOf`). |
+| `cwd` | Optional absolute folder. Null means the project's most recently active checkout on this host, read at start time (`ProjectRegistry.RootOf`). Either way this is the item's **checkout**; §5.1 decides whether it runs there or in a worktree of it. |
 | `priority` | `urgent`, `high`, `normal` or `low`. |
 | `rank` | The user's order within a priority band (§3). |
 | `estimate` | Optional `{cores, memMb}`. The core never reads it; a capacity provider may. |
@@ -41,6 +41,7 @@ Where things live follows the tmux model and "core owns decisions":
 | `state` | `queued` → `starting` → `running` → `finished`, or `failed`. |
 | `reason` | Why the last start failed, or how a run ended (`interrupted: …`). |
 | `processId`, `attempts`, timestamps, `exitCode` | What the item became and when. |
+| `ranIn`, `worktree` | Where its terminal ran, and the worktree `{path, branch, state}` it was given when another item held its checkout (§5.1). `state` is `active`, `removed` or `kept: …`. |
 
 `waitingFor` / `waitingText` and `activity` are **derived on every read**, never stored, so every client
 says the same thing:
@@ -138,8 +139,8 @@ answer to a `plugin.backlogCapacity` call over the same seam. Core does not chan
 `ProcessRpcHandler.StartBacklogItemAsync` starts an **ordinary agent terminal**. Nothing about it is
 special once it runs.
 
-- **Program and folder.** It runs `claude "<prompt>"` or `agy -i "<prompt>"` in the item's `cwd`, or else
-  the project's checkout on this host.
+- **Program and folder.** It runs `claude "<prompt>"` or `agy -i "<prompt>"` in the folder §5.1 chose:
+  the item's checkout, or a worktree of it.
 - **Session manager.** It starts unheld in one of the daemon's live session managers, like "New
   terminal here". No client's disconnect ends it.
 - **Tokens.** It gets its `BEAGLE_PROCESS_TOKEN`, its question token and the agent plugin directory, as
@@ -162,6 +163,41 @@ special once it runs.
 
 **The end.** When the terminal exits, its item is `finished` with the exit code. The exit frees its
 place, and the next item is admitted at once.
+
+### 5.1 Worktrees: only when items of one project run at once
+
+Two agents editing one working tree trample each other, but a worktree for every item would leave a
+folder per task and hide the work from the user's own checkout. The rule (decided by the user) sits
+between: **the first running item of a project uses the checkout; an item that starts while another
+item still works in that checkout gets a fresh worktree.**
+
+- **Decided by the service** (`BacklogService.TryStartNextAsync`), under its lock, at the moment the item
+  is marked `starting`: its checkout is its `cwd`, else the project's root on this host. If another
+  `starting` or `running` item of the same project holds that same checkout (`HoldsCheckout`: active, no
+  worktree of its own), this item needs a worktree. An item already in a worktree does not hold the
+  checkout, so after the checkout's item exits the next item of the project is back in the checkout.
+- **Made by `IBacklogWorktrees`** (`GitBacklogWorktrees`, over the host's `git`):
+  `git worktree add -b bl/<id> <parent>/<repo>-bl-<id> <HEAD>`, beside the checkout rather than inside
+  it. The worktree is recorded on the item (`worktree {path, branch, baseSha, checkout}`, state
+  `active`) before the terminal starts, and the terminal starts in it. A checkout that is not a git
+  repository gets no worktree and the item shares the folder (logged). A failure to make one is an
+  ordinary failed start (`worktree-failed: …`, retried with backoff).
+- **Only the backlog's own items count.** A user's terminal or an agent started by hand in the
+  checkout is not tracked; the backlog cannot know whether it is editing.
+
+**Cleanup when the item ends** (exit, a start that did not happen, or a restart that found the terminal
+gone). Keep work, never keep clutter:
+
+- uncommitted changes, untracked files included (`git status --porcelain --untracked-files=all`) →
+  **kept**, `kept: uncommitted changes`;
+- commits reachable from nothing else, not the base it was made from and not any remote-tracking ref
+  (`git rev-list --count HEAD --not <base> --remotes`) → **kept**, `kept: N unpushed commits`;
+- otherwise → `git worktree remove` and `git branch -D bl/<id>`; the item says `removed`.
+
+A check that fails keeps the worktree (`kept: its state could not be read`): "could not tell" is never
+"nothing to lose". A kept worktree is the user's to finish, push or remove; "Clear finished" forgets the
+item, never its worktree. Cleanup runs off the admission loop and announces the item again when it
+settles.
 
 ## 6. Pause
 
@@ -348,6 +384,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 | `backlog.update` | `{id, priority?, title?, prompt?}` |
 | `backlog.pause` / `backlog.resume` | `{project?}` |
 | `backlog.retry` | `{id}` |
+| `backlog.clear` | `{project?}`: forgets ended items ("Clear finished"); replies `{removed}` |
 
 - Subscribers hear `backlog.changed {item}`, `backlog.removed {id}` and
   `backlog.state {paused, maxRunning, running, capacity}`.
@@ -359,9 +396,9 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 `SmHandler` forwards `backlog:changed`, `backlog:removed` and `backlog:state` host-wide, with
 `sessionManagerId` injected.
 
-**`beaglectl backlog`** has the verbs `add`, `list`, `remove`, `move`, `pause`, `resume` and `retry`.
+**`beaglectl backlog`** has the verbs `add`, `list`, `remove`, `move`, `pause`, `resume`, `retry` and `clear`.
 The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reorder`, `backlog_pause`,
-`backlog_resume` and `backlog_retry`. The agent-plugin skill `beagleterm-backlog` covers them. With no
+`backlog_resume`, `backlog_retry` and `backlog_clear`. The agent-plugin skill `beagleterm-backlog` covers them. With no
 `--project`, the caller's cwd decides the project.
 
 **The window.** The rail has a **Backlog** lens. It shows:
@@ -370,28 +407,23 @@ The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reor
 - one section per project, each with its own pause toggle and an Add form (prompt, agent, priority,
   title);
 - rows with a `StateRing`, the title, a priority badge, why it waits or why it failed, and actions to
-  move up or down, remove and retry;
+  move up or down, remove and retry, and "Clear finished" for the host;
 - for a running item, a link that focuses its terminal.
 
-## 10. Open decisions
+## 10. Decisions (resolved 2026-12-08)
 
-Each comes with a recommendation; see the PR.
-
-1. **When does a running item stop counting against capacity?** Both CLIs stay interactive after the
-   first answer, so "running" can last until the user closes the terminal. Recommended: phase 1 counts
-   until exit. Phase 2 adds an opt-in: an item whose agent has been `ready` (waiting for a prompt) for
-   10 minutes is `finished` for capacity, and its terminal stays open.
-2. **Default running cap with no capacity provider.** Recommended: 2 per host (`BEAGLE_BACKLOG_MAX_RUNNING`).
-3. **One backlog per host, or one home backlog that dispatches.** Recommended: per host, as built. A
-   cross-host "next free host" dispatcher can come later, on the same seam.
-4. **Who may pause, remove and reorder.** Recommended: any client, agents included, as built. The
-   alternative is window-only for remove and resume.
-5. **Fairness.** Recommended: priority, then round robin by last start, as built. Per-project caps and
-   weights belong in phase 2.
-6. **Worktrees.** Should an item be able to ask for a fresh git worktree, so parallel items in one
-   project do not collide? Recommended: yes in phase 2 (`worktree: new`, branch `bl/<id>`). Phase 1
-   takes an explicit `cwd`.
-7. **Ended items.** Recommended: keep the last 200 with Retry, plus a "Clear finished" action.
-8. **Linear agent sessions.** They need a webhook endpoint that answers within 10 seconds.
-   Recommended: polling with a personal key first, and agent sessions only through the web host or a
-   relay.
+1. **When a running item stops counting against capacity:** when its terminal exits, as built. An
+   idle-time release (an agent `ready` for a while counts as done) can come later.
+2. **Default running cap with no capacity provider:** 2 per host (`BEAGLE_BACKLOG_MAX_RUNNING`).
+3. **Scope:** one backlog per host. A cross-host "next free host" dispatcher can come later, on the same
+   seam.
+4. **Who may pause, remove and reorder:** any client, agents included.
+5. **Fairness:** priority, then round robin by last start. Per-project caps and weights can come later.
+6. **Worktrees:** not for the first item; only for an item that starts while another item of the
+   project is still working in the checkout (§5.1). A finished item's worktree is removed unless it
+   holds uncommitted or unpushed work, in which case it is kept and the item says why.
+7. **Ended items:** the last 200 are kept, with Retry, plus "Clear finished" (`backlog.clear`,
+   `beaglectl backlog clear`, `backlog_clear`, the lens button).
+8. **First adapter:** worktrack (§8.2), claiming the task's lease just before the item starts (phase 2).
+9. **Linear:** polling with a personal key first; agent sessions (a webhook answered within 10 seconds)
+   only through the web host or a relay.

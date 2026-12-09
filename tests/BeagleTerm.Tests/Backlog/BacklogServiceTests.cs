@@ -16,6 +16,8 @@ public sealed class BacklogServiceTests : IDisposable
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 8, 9, 0, 0, TimeSpan.Zero));
     private readonly List<string> _started = [];
     private readonly HashSet<string> _live = [];
+    /// <summary>The folder each started item's terminal was started in, by item id.</summary>
+    private readonly Dictionary<string, string> _ranIn = [];
     private Func<BacklogItem, BacklogStartResult>? _startResult;
 
     public void Dispose()
@@ -32,9 +34,11 @@ public sealed class BacklogServiceTests : IDisposable
             NudgeOnChange = false,
             InstanceId = instance,
             IsLive = pid => _live.Contains(pid),
+            ProjectRoot = Checkout,
         };
-        service.Start = (item, title, ct) =>
+        service.Start = (item, title, cwd, ct) =>
         {
+            _ranIn[item.Id] = cwd;
             var result = _startResult?.Invoke(item) ?? BacklogStartResult.Started("p-" + item.Id);
             if (result.ProcessId is { } pid)
             {
@@ -44,6 +48,35 @@ public sealed class BacklogServiceTests : IDisposable
             return Task.FromResult(result);
         };
         return service;
+    }
+
+    /// <summary>Each project's checkout: a real folder under the test's root.</summary>
+    private string Checkout(string project)
+    {
+        var dir = Path.Combine(_root, "checkouts", project);
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private sealed class FakeWorktrees(string root) : IBacklogWorktrees
+    {
+        public readonly List<string> Created = [];
+        public readonly List<string> CleanedUp = [];
+        public string CleanupState = "removed";
+
+        public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct)
+        {
+            var path = Path.Combine(root, "worktrees", itemId);
+            Directory.CreateDirectory(path);
+            Created.Add(itemId);
+            return Task.FromResult<BacklogWorktree?>(new BacklogWorktree(path, "bl/" + itemId, "base", checkout));
+        }
+
+        public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct)
+        {
+            lock (CleanedUp) CleanedUp.Add(worktree.Path);
+            return Task.FromResult(CleanupState);
+        }
     }
 
     private static BacklogItem Add(BacklogService s, string project, string prompt = "do it", string priority = BacklogPriority.Normal) =>
@@ -342,5 +375,111 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal("agy", agy);
         Assert.Equal(["-i", "fix the bug"], agyArgs);
         Assert.Equal(["-i", "-p looks like a flag"], BacklogAgents.Argv(BacklogAgents.Agy, "-p looks like a flag").Args);
+    }
+
+    [Fact]
+    public async Task One_item_runs_in_the_checkout_a_concurrent_one_gets_a_worktree_and_the_checkout_is_used_again_once_free()
+    {
+        var worktrees = new FakeWorktrees(_root);
+        var s = NewService(maxRunning: 3);
+        s.Worktrees = worktrees;
+        var first = Add(s, "a");
+
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(Checkout("a"), _ranIn[first.Id]);
+        Assert.Null(s.Store.Get(first.Id)!.Worktree);
+        Assert.Empty(worktrees.Created);
+
+        // Started while the first still works in the checkout: its own worktree, recorded on the item.
+        var second = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        var concurrent = s.Store.Get(second.Id)!;
+        Assert.Equal(BacklogStates.Running, concurrent.State);
+        Assert.NotNull(concurrent.Worktree);
+        Assert.Equal("bl/" + second.Id, concurrent.Worktree!.Branch);
+        Assert.Equal("active", concurrent.WorktreeState);
+        Assert.Equal(concurrent.Worktree.Path, _ranIn[second.Id]);
+        Assert.Equal(concurrent.Worktree.Path, concurrent.RanIn);
+
+        // Another project's item is not affected by project a's checkout.
+        var other = Add(s, "b");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(Checkout("b"), _ranIn[other.Id]);
+
+        // The first ends: the checkout is free, so the next item of the project runs there again.
+        s.OnExited("p-" + first.Id, 0);
+        var third = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(Checkout("a"), _ranIn[third.Id]);
+        Assert.Null(s.Store.Get(third.Id)!.Worktree);
+        Assert.Equal([second.Id], worktrees.Created);
+    }
+
+    [Fact]
+    public async Task A_finished_items_worktree_is_cleaned_up_and_the_item_says_what_became_of_it()
+    {
+        var worktrees = new FakeWorktrees(_root) { CleanupState = "kept: uncommitted changes" };
+        var s = NewService(maxRunning: 3);
+        s.Worktrees = worktrees;
+        var first = Add(s, "a");
+        var second = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        var wt = s.Store.Get(second.Id)!.Worktree!;
+
+        // The checkout's item ending touches no worktree.
+        s.OnExited("p-" + first.Id, 0);
+        await s.CleanupsSettled();
+        Assert.Empty(worktrees.CleanedUp);
+
+        s.OnExited("p-" + second.Id, 0);
+        await s.CleanupsSettled();
+        Assert.Equal([wt.Path], worktrees.CleanedUp);
+        Assert.Equal("kept: uncommitted changes", s.Store.Get(second.Id)!.WorktreeState);
+    }
+
+    [Fact]
+    public async Task A_worktree_made_for_a_start_that_failed_is_cleaned_up()
+    {
+        var worktrees = new FakeWorktrees(_root);
+        var s = NewService(maxRunning: 3);
+        s.Worktrees = worktrees;
+        var first = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        _startResult = _ => BacklogStartResult.Failed("spawn-failed: IOException");
+        var second = Add(s, "a");
+
+        await s.TickAsync(CancellationToken.None);
+        await s.CleanupsSettled();
+        Assert.Equal(BacklogStates.Queued, s.Store.Get(second.Id)!.State);
+        Assert.Single(worktrees.CleanedUp);
+        Assert.Equal("removed", s.Store.Get(second.Id)!.WorktreeState);
+        Assert.Equal(BacklogStates.Running, s.Store.Get(first.Id)!.State);
+    }
+
+    [Fact]
+    public async Task Clear_finished_forgets_ended_items_of_one_project_or_all_and_nothing_else()
+    {
+        var s = NewService(maxRunning: 3);
+        var removed = new List<string>();
+        s.Removed = removed.Add;
+        var doneA = Add(s, "a");
+        var doneB = Add(s, "b");
+        await s.TickAsync(CancellationToken.None);
+        s.OnExited("p-" + doneA.Id, 0);
+        s.OnExited("p-" + doneB.Id, 1);
+        var runningA = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        var queuedA = Add(s, "a");
+        s.SetPaused(null, true);
+
+        Assert.Equal(1, s.ClearEnded("a"));
+        Assert.Equal([doneA.Id], removed);
+        Assert.NotNull(s.Store.Get(doneB.Id));
+
+        Assert.Equal(1, s.ClearEnded(null));
+        Assert.Null(s.Store.Get(doneB.Id));
+        Assert.Equal(BacklogStates.Running, s.Store.Get(runningA.Id)!.State);
+        Assert.Equal(BacklogStates.Queued, s.Store.Get(queuedA.Id)!.State);
+        Assert.Equal(0, s.ClearEnded(null));
     }
 }

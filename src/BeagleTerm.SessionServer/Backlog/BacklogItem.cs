@@ -36,6 +36,17 @@ internal sealed record BacklogItem
     public DateTime? StartedAt { get; init; }
     public DateTime? EndedAt { get; init; }
     public int? ExitCode { get; init; }
+    /// <summary>The checkout the item was placed against (its cwd, else the project's root on this host), once started.</summary>
+    public string? Checkout { get; init; }
+    /// <summary>Where its terminal ran: the checkout, or its worktree.</summary>
+    public string? RanIn { get; init; }
+    /// <summary>The worktree it was given because another item held the checkout; null when it ran in the checkout.</summary>
+    public BacklogWorktree? Worktree { get; init; }
+    /// <summary>The worktree's state: <c>active</c>, <c>removed</c>, or <c>kept: …</c> (it holds work).</summary>
+    public string? WorktreeState { get; init; }
+
+    /// <summary>Whether this (active) item is working in its checkout itself, so another item there needs a worktree.</summary>
+    public bool HoldsCheckout => IsActive && Worktree is null && Checkout is not null;
 
     public bool IsActive => State is BacklogStates.Starting or BacklogStates.Running;
 }

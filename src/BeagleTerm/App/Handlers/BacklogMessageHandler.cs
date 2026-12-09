@@ -45,6 +45,7 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         register("backlog:update", p => RelayAsync("backlog:update", "backlog.update", p, UpdateArgs));
         register("backlog:pause", p => RelayAsync("backlog:pause", "backlog.pause", p, PauseArgs));
         register("backlog:resume", p => RelayAsync("backlog:resume", "backlog.resume", p, PauseArgs));
+        register("backlog:clear", p => RelayAsync("backlog:clear", "backlog.clear", p, PauseArgs));
     }
 
     private static string? Str(JsonElement p, string name, int max) =>

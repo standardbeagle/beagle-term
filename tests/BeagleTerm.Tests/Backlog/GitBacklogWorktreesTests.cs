@@ -1,0 +1,83 @@
+using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.Utilities;
+using Xunit;
+
+namespace BeagleTerm.Tests.Backlog;
+
+/// <summary>
+/// The real worktrees, over the host's git, in a temp repository: made beside the checkout on <c>bl/&lt;id&gt;</c>, removed
+/// when nothing in them would be lost, kept (saying why) when they hold uncommitted or unpushed work.
+/// </summary>
+public sealed class GitBacklogWorktreesTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-backlog-git-" + Guid.NewGuid().ToString("N")[..10]);
+    private readonly GitBacklogWorktrees _worktrees = new();
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    private static async Task<string> Git(string dir, params string[] args)
+    {
+        var all = new List<string> { "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false" };
+        all.AddRange(args);
+        var r = await ProcessRunner.RunCappedAsync("git", all, CancellationToken.None,
+            new ProcessRunner.Options { Timeout = TimeSpan.FromSeconds(60), NullStandardInput = true });
+        Assert.True(r.ExitCode == 0, $"git {string.Join(' ', args)}: {r.Stderr}");
+        return r.Stdout.Trim();
+    }
+
+    private async Task<string> NewRepo()
+    {
+        var repo = Path.Combine(_root, "app");
+        Directory.CreateDirectory(repo);
+        await Git(repo, "init", "-q", "-b", "main");
+        await File.WriteAllTextAsync(Path.Combine(repo, "README"), "hi\n");
+        await Git(repo, "add", "README");
+        await Git(repo, "commit", "-q", "-m", "first");
+        return repo;
+    }
+
+    [Fact]
+    public async Task A_worktree_is_made_beside_the_checkout_on_its_own_branch_and_removed_when_it_holds_nothing()
+    {
+        var repo = await NewRepo();
+        var wt = await _worktrees.CreateAsync(repo, "bl_0123456789", CancellationToken.None);
+
+        Assert.NotNull(wt);
+        Assert.Equal(Path.Combine(_root, "app-bl-0123456789"), wt!.Path);
+        Assert.Equal("bl/0123456789", wt.Branch);
+        Assert.True(File.Exists(Path.Combine(wt.Path, "README")));
+        Assert.Equal("bl/0123456789", await Git(wt.Path, "rev-parse", "--abbrev-ref", "HEAD"));
+
+        Assert.Equal("removed", await _worktrees.CleanupAsync(wt, CancellationToken.None));
+        Assert.False(Directory.Exists(wt.Path));
+        Assert.Equal("", await Git(repo, "branch", "--list", "bl/0123456789"));
+    }
+
+    [Fact]
+    public async Task A_worktree_with_uncommitted_or_unpushed_work_is_kept_and_says_why()
+    {
+        var repo = await NewRepo();
+        var dirty = (await _worktrees.CreateAsync(repo, "bl_aaaaaaaaaa", CancellationToken.None))!;
+        await File.WriteAllTextAsync(Path.Combine(dirty.Path, "notes.txt"), "work in progress\n");
+        Assert.Equal("kept: uncommitted changes", await _worktrees.CleanupAsync(dirty, CancellationToken.None));
+        Assert.True(Directory.Exists(dirty.Path));
+
+        var committed = (await _worktrees.CreateAsync(repo, "bl_bbbbbbbbbb", CancellationToken.None))!;
+        await File.WriteAllTextAsync(Path.Combine(committed.Path, "fix.txt"), "fixed\n");
+        await Git(committed.Path, "add", "fix.txt");
+        await Git(committed.Path, "commit", "-q", "-m", "fix");
+        Assert.Equal("kept: 1 unpushed commit", await _worktrees.CleanupAsync(committed, CancellationToken.None));
+        Assert.True(Directory.Exists(committed.Path));
+    }
+
+    [Fact]
+    public async Task A_folder_that_is_not_a_repository_gets_no_worktree()
+    {
+        var folder = Path.Combine(_root, "plain");
+        Directory.CreateDirectory(folder);
+        Assert.Null(await _worktrees.CreateAsync(folder, "bl_cccccccccc", CancellationToken.None));
+    }
+}

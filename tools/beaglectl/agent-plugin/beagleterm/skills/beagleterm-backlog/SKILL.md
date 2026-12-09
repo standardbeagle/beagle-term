@@ -1,6 +1,6 @@
 ---
 name: beagleterm-backlog
-description: Queue new agent sessions (claude or agy) for a project in BeagleTerm's backlog instead of starting them now - the session server starts each in its own terminal when there is room, in priority order, and the user can pause it - with beaglectl backlog add|list|remove|move|pause|resume|retry or the backlog_add, backlog_list, backlog_remove, backlog_reorder, backlog_pause, backlog_resume and backlog_retry MCP tools. Use when you find follow-up work that deserves its own agent, want to hand off a task without starting it yourself, are asked to queue work for later, or need to see what is waiting or why something has not started.
+description: Queue new agent sessions (claude or agy) for a project in BeagleTerm's backlog instead of starting them now - the session server starts each in its own terminal when there is room, in priority order, and the user can pause it - with beaglectl backlog add|list|remove|move|pause|resume|retry|clear or the backlog_add, backlog_list, backlog_remove, backlog_reorder, backlog_pause, backlog_resume, backlog_retry and backlog_clear MCP tools. Use when you find follow-up work that deserves its own agent, want to hand off a task without starting it yourself, are asked to queue work for later, or need to see what is waiting or why something has not started.
 ---
 
 # Backlog
@@ -53,14 +53,22 @@ are first).
 - **finished** - the agent exited (`exitCode`). Hidden from the list unless `--all`.
 - **failed** - it could not start (`reason`: `spawn-failed: …`, `no-folder`, `interrupted`).
 
+## Where it runs
+
+An item runs in its `cwd`, else the project's checkout on that host. If another backlog item of the
+same project is still working in that checkout, the new one gets its own git worktree beside it, on
+branch `bl/<id>` (`worktree` in the list). When the item ends, a worktree with nothing uncommitted or
+unpushed is removed; one that holds work is kept and its state says why (`kept: 2 unpushed commits`).
+
 ## See and change the queue
 
     beaglectl backlog list                # every project; --project P for one, --all adds finished
     beaglectl backlog move bl_3f9a0c1d2e --top            # or --bottom, or --before <id>
     beaglectl backlog remove bl_3f9a0c1d2e                # a running agent keeps running
     beaglectl backlog retry bl_3f9a0c1d2e                 # a failed or finished one, queued again
+    beaglectl backlog clear                               # forget finished and failed items
 
-MCP: `backlog_list`, `backlog_reorder` (`before_id` or `position`), `backlog_remove`, `backlog_retry`.
+MCP: `backlog_list`, `backlog_reorder` (`before_id` or `position`), `backlog_remove`, `backlog_retry`, `backlog_clear`.
 `--before` puts an item just above another and gives it that item's priority.
 
 ## Pause

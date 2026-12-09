@@ -32,7 +32,9 @@
     canRetry,
     groupByProject,
     hasTerminal,
+    isEnded,
     moveTarget,
+    worktreeText,
     runningText,
     type BacklogAgent,
     type BacklogItem,
@@ -169,6 +171,12 @@
     void run(item, section.hostKey, 'change the priority of', () => backlogStore.setPriority(section.hostKey, item.id, priority));
   }
 
+  async function clearEnded(hostKey: string) {
+    error = null;
+    const refused = await backlogStore.clearEnded(hostKey);
+    if (refused) error = `Couldn't clear finished items on ${hostLabelOf(hostKey)}: ${refused}.`;
+  }
+
   async function togglePause(hostKey: string, paused: boolean, project?: string, name?: string) {
     error = null;
     const refused = paused ? await backlogStore.resume(hostKey, project) : await backlogStore.pause(hostKey, project);
@@ -251,6 +259,15 @@
           title={h.paused.global ? 'Resume starting items on this host' : 'Stop starting new items on this host'}
           onclick={() => void togglePause(h.hostKey, h.paused.global)}
         ><RailIcon name={h.paused.global ? 'play' : 'pause'} /> {h.paused.global ? 'Resume' : 'Pause'}</button>
+        {#if Object.values(h.items).some(isEnded)}
+          <button
+            type="button"
+            class="toggle"
+            data-testid="backlog-clear-ended"
+            title="Forget finished and failed items on this host (their terminals and worktrees are not touched)"
+            onclick={() => void clearEnded(h.hostKey)}
+          >Clear finished</button>
+        {/if}
       </div>
       {#if h.paused.global || h.capacity?.text}
         <p class="host-line" data-testid="backlog-capacity">
@@ -334,7 +351,7 @@
                     {/if}
                   </span>
                   <span class="m" class:err={item.state === 'failed'}>
-                    {[item.agent, backlogStateWord(item), detail, tries].filter(Boolean).join(' · ')}
+                    {[item.agent, backlogStateWord(item), detail, worktreeText(item), tries].filter(Boolean).join(' · ')}
                   </span>
                   <span class="acts">
                     {#if item.state === 'queued'}

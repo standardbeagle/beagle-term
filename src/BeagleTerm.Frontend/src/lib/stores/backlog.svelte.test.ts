@@ -188,6 +188,17 @@ describe('backlogStore', () => {
     expect(backlogStore.host('local')!.items.bl_a).toBeUndefined();
   });
 
+  it('"Clear finished" forgets the ended items it asked about and keeps the rest', async () => {
+    manager('sm1');
+    answers['backlog:list'] = listing([wire('bl_q'), wire('bl_done', { state: 'finished' }), wire('bl_bad', { state: 'failed' })]);
+    await backlogStore.refresh('sm1');
+
+    answers['backlog:clear'] = async () => ({ ok: true, value: { removed: 2 } });
+    expect(await backlogStore.clearEnded('local')).toBeNull();
+    expect(asked.at(-1)).toMatchObject({ type: 'backlog:clear', payload: { sessionManagerId: 'sm1' } });
+    expect(Object.keys(backlogStore.host('local')!.items)).toEqual(['bl_q']);
+  });
+
   it('pauses and resumes globally or per project, applying the paused answer', async () => {
     manager('sm1');
     answers['backlog:list'] = listing([wire('bl_a')]);

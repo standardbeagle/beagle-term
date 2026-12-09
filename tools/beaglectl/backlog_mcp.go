@@ -144,6 +144,13 @@ func backlogMCPTools() []mcpTool {
 			InputSchema: schema(map[string]map[string]any{"id": id}, "id"),
 			handler:     backlogByID("backlog.retry"),
 		},
+		{
+			Name:        "backlog_clear",
+			Description: "Forget the backlog's finished and failed items, for every project or one. Their terminals and worktrees are left alone.",
+			InputSchema: schema(map[string]map[string]any{"project": str("Only this project. Default: every project.")}),
+			Annotations: destructive,
+			handler:     backlogByProject("backlog.clear"),
+		},
 	}
 }
 

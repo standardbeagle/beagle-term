@@ -39,6 +39,8 @@ const backlogUsage = `beaglectl backlog — queue agent sessions for a project; 
   beaglectl backlog pause [--project P]     Stop starting queued items (every project, or one);
   beaglectl backlog resume [--project P]    agents already running carry on
   beaglectl backlog retry ID        Queue a failed or finished item again
+  beaglectl backlog clear [--project P]     Forget finished and failed items (their terminals and
+                                    worktrees are left alone)
 
 Every command takes --host and --json.`
 
@@ -616,6 +618,30 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		}
 		_ = json.Unmarshal(raw, &r)
 		fmt.Fprintln(out, pausedText(r.Paused))
+		return 0
+
+	case "clear":
+		project, rest := takeStringFlag(flags, "--project")
+		if len(rest) != 0 {
+			return fail("usage: beaglectl backlog clear [--project P]")
+		}
+		params := map[string]any{}
+		if project != "" {
+			params["project"] = project
+		}
+		raw, code := call("backlog.clear", params)
+		if code != 0 {
+			return code
+		}
+		if asJSON {
+			fmt.Fprintln(out, string(raw))
+			return 0
+		}
+		var r struct {
+			Removed int `json:"removed"`
+		}
+		_ = json.Unmarshal(raw, &r)
+		fmt.Fprintf(out, "cleared %d finished item(s)\n", r.Removed)
 		return 0
 
 	case "retry":

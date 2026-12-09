@@ -178,6 +178,8 @@ func TestBacklogVerbsSendTheirParams(t *testing.T) {
 		{[]string{"pause", "--project", "web"}, "backlog.pause", map[string]any{"project": "web"}},
 		{[]string{"resume"}, "backlog.resume", map[string]any{}},
 		{[]string{"resume", "--project", "web"}, "backlog.resume", map[string]any{"project": "web"}},
+		{[]string{"clear"}, "backlog.clear", map[string]any{}},
+		{[]string{"clear", "--project", "web"}, "backlog.clear", map[string]any{"project": "web"}},
 		{[]string{"list"}, "backlog.list", map[string]any{}},
 		{[]string{"list", "--project", "web", "--all"}, "backlog.list", map[string]any{"project": "web"}},
 	}
@@ -185,7 +187,8 @@ func TestBacklogVerbsSendTheirParams(t *testing.T) {
 		c := &fakeCaller{answers: map[string][]string{
 			"backlog.remove": {`{"id":"bl_a","removed":true}`}, "backlog.retry": {item}, "backlog.reorder": {item},
 			"backlog.pause": {`{"paused":{"global":true,"projects":[]}}`}, "backlog.resume": {`{"paused":{"global":false,"projects":[]}}`},
-			"backlog.list": {`{"items":[],"paused":{"global":false,"projects":[]},"maxRunning":2,"running":0}`},
+			"backlog.list":  {`{"items":[],"paused":{"global":false,"projects":[]},"maxRunning":2,"running":0}`},
+			"backlog.clear": {`{"removed":2}`},
 		}}
 		code, _, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), tc.args...)
 		if code != 0 {
@@ -204,7 +207,7 @@ func TestBacklogVerbsSendTheirParams(t *testing.T) {
 func TestBacklogVerbsRefuseBadUsageUnsent(t *testing.T) {
 	for _, args := range [][]string{
 		{"remove"}, {"remove", "a", "b"}, {"retry", "--x"}, {"move", "bl_a"}, {"move", "bl_a", "--top", "--bottom"},
-		{"move", "--top"}, {"pause", "extra"}, {"list", "extra"}, {"remove", "--", "bl_a"}, {"frobnicate"},
+		{"move", "--top"}, {"pause", "extra"}, {"clear", "extra"}, {"list", "extra"}, {"remove", "--", "bl_a"}, {"frobnicate"},
 	} {
 		c := &fakeCaller{}
 		if code, _, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), args...); code == 0 || len(c.calls) != 0 {
@@ -338,6 +341,8 @@ func backlogDaemon(t *testing.T) (string, func() []map[string]any) {
 			return reply(req, `{"item":{"id":"bl_a"}}`)
 		case "backlog.pause", "backlog.resume":
 			return reply(req, `{"paused":{"global":false,"projects":["web"]}}`)
+		case "backlog.clear":
+			return reply(req, `{"removed":1}`)
 		}
 		return []string{`{"jsonrpc":"2.0","id":` + string(id) + `,"error":{"code":-32601,"message":"Method not found"}}`}
 	})
@@ -355,7 +360,7 @@ func TestBacklogToolsAreListedWithSchemas(t *testing.T) {
 	}
 	required := map[string][]string{
 		"backlog_add": {"prompt"}, "backlog_list": nil, "backlog_remove": {"id"}, "backlog_reorder": {"id"},
-		"backlog_pause": nil, "backlog_resume": nil, "backlog_retry": {"id"},
+		"backlog_pause": nil, "backlog_resume": nil, "backlog_retry": {"id"}, "backlog_clear": nil,
 	}
 	for name, req := range required {
 		tool, ok := tools[name]
@@ -442,7 +447,8 @@ func TestBacklogToolsSendTheirParams(t *testing.T) {
 		call(6, "backlog_pause", `{"project":"web"}`),
 		call(7, "backlog_resume", `{}`),
 		call(8, "backlog_retry", `{"id":"bl_a"}`),
-		call(9, "backlog_reorder", `{"id":"bl_a"}`))
+		call(9, "backlog_reorder", `{"id":"bl_a"}`),
+		call(0, "backlog_clear", `{"project":"web"}`))
 	if text, _ := toolText(t, r["1"]); strings.Contains(text, "bl_3") || !strings.Contains(text, "bl_4") {
 		t.Errorf("backlog_list must hide finished items: %q", text)
 	}
@@ -461,7 +467,7 @@ func TestBacklogToolsSendTheirParams(t *testing.T) {
 	for _, want := range []string{
 		`backlog.list {}`, `backlog.list {"project":"web"}`, `backlog.remove {"id":"bl_a"}`,
 		`backlog.reorder {"beforeId":"bl_b","id":"bl_a"}`, `backlog.reorder {"id":"bl_a","position":"top"}`,
-		`backlog.pause {"project":"web"}`, `backlog.resume {}`, `backlog.retry {"id":"bl_a"}`,
+		`backlog.pause {"project":"web"}`, `backlog.resume {}`, `backlog.retry {"id":"bl_a"}`, `backlog.clear {"project":"web"}`,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %s in\n%s", want, joined)

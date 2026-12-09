@@ -17,7 +17,8 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <item><c>backlog.list {project?, subscribe?, window?}</c> → <c>{items, paused, maxRunning, running, capacity, …}</c>;
 /// a subscriber then hears <c>backlog.changed {item}</c>, <c>backlog.removed {id}</c> and <c>backlog.state</c>.</item>
 /// <item><c>backlog.remove {id}</c>, <c>backlog.reorder {id, beforeId? | position?}</c>,
-/// <c>backlog.update {id, priority?, title?, prompt?}</c>, <c>backlog.retry {id}</c>.</item>
+/// <c>backlog.update {id, priority?, title?, prompt?}</c>, <c>backlog.retry {id}</c>,
+/// <c>backlog.clear {project?}</c> (forgets ended items: "Clear finished").</item>
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
 /// </list>
 ///
@@ -65,6 +66,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         Register("backlog.pause", RpcWork.Plumbing, (c, r, ct) => HandlePause(c, r, true, ct));
         Register("backlog.resume", RpcWork.Plumbing, (c, r, ct) => HandlePause(c, r, false, ct));
         Register("backlog.retry", RpcWork.Plumbing, HandleRetry);
+        Register("backlog.clear", RpcWork.Plumbing, HandleClear);
     }
 
     internal void CleanupClient(string clientId) => _subscribers.TryRemove(clientId, out _);
@@ -108,6 +110,8 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             startedAt = i.StartedAt,
             endedAt = i.EndedAt,
             exitCode = i.ExitCode,
+            ranIn = i.RanIn,
+            worktree = i.Worktree is { } w ? new { path = w.Path, branch = w.Branch, state = i.WorktreeState } : null,
             host = Service.Host,
         };
     }
@@ -369,26 +373,42 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     private async Task HandlePause(ServerClient client, JsonRpcRequest request, bool paused, CancellationToken ct)
     {
         if (request.IsNotification) return;
-        var reference = request.GetStringParam("project");
-        string? key = null;
-        if (reference is not null)
-        {
-            if (reference.Length > MaxKeyChars)
-            {
-                await RefuseAsync(client, request, "A project reference is too long", "bad-request", ct);
-                return;
-            }
-            var (entry, ambiguous) = _projects.Find(reference);
-            // A key the registry no longer lists may still own items (or be forgotten later): accept a key that items carry.
-            key = entry?.Key ?? (Service.List().Any(i => i.Project == reference) ? reference : null);
-            if (key is null)
-            {
-                await RefuseAsync(client, request, ambiguous.Count > 0 ? "More than one project has that name" : "No such project on this host",
-                    ambiguous.Count > 0 ? "ambiguous-project" : "unknown-project", ct);
-                return;
-            }
-        }
+        var (ok, key) = await OptionalProjectAsync(client, request, ct);
+        if (!ok) return;
         Service.SetPaused(key, paused);
         await client.ReplyAsync(request, new { paused = PausedWire() }, ct);
+    }
+
+    private async Task HandleClear(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        var (ok, key) = await OptionalProjectAsync(client, request, ct);
+        if (!ok) return;
+        await client.ReplyAsync(request, new { removed = Service.ClearEnded(key) }, ct);
+    }
+
+    /// <summary>
+    /// The optional <c>project</c> of pause, resume and clear: absent means every project. Refused (and false) when it
+    /// names none or several.
+    /// </summary>
+    private async Task<(bool Ok, string? Key)> OptionalProjectAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var reference = request.GetStringParam("project");
+        if (reference is null) return (true, null);
+        if (reference.Length > MaxKeyChars)
+        {
+            await RefuseAsync(client, request, "A project reference is too long", "bad-request", ct);
+            return (false, null);
+        }
+        var (entry, ambiguous) = _projects.Find(reference);
+        // A key the registry no longer lists may still own items (or be forgotten later): accept a key that items carry.
+        var key = entry?.Key ?? (Service.List().Any(i => i.Project == reference) ? reference : null);
+        if (key is null)
+        {
+            await RefuseAsync(client, request, ambiguous.Count > 0 ? "More than one project has that name" : "No such project on this host",
+                ambiguous.Count > 0 ? "ambiguous-project" : "unknown-project", ct);
+            return (false, null);
+        }
+        return (true, key);
     }
 }

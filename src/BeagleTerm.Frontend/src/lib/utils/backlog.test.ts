@@ -11,7 +11,9 @@ import {
   displayOrder,
   groupByProject,
   hasTerminal,
+  isEnded,
   moveTarget,
+  worktreeText,
   orderBacklog,
   parseBacklogHostState,
   parseBacklogItem,
@@ -41,6 +43,26 @@ describe('parseBacklogItem', () => {
     expect(i.state).toBe('queued');
     expect(i.priority).toBe('normal');
     expect(i.activity).toBeNull();
+  });
+});
+
+describe('worktrees', () => {
+  it('names the worktree a concurrent item works in, then what became of it', () => {
+    expect(worktreeText(item('a', { state: 'running' }))).toBeNull();
+    const wt = { path: '/w/app-bl-1', branch: 'bl/1', state: 'active' };
+    const running = item('b', { state: 'running', worktree: wt, ranIn: '/w/app-bl-1' });
+    expect(running.worktree).toEqual(wt);
+    expect(running.ranIn).toBe('/w/app-bl-1');
+    expect(worktreeText(running)).toBe('worktree bl/1');
+    expect(worktreeText(item('c', { state: 'finished', worktree: { ...wt, state: 'kept: 2 unpushed commits' } }))).toBe('worktree kept: 2 unpushed commits');
+    expect(worktreeText(item('d', { state: 'finished', worktree: { ...wt, state: 'removed' } }))).toBe('worktree removed');
+    expect(backlogItemLabel(running)).toContain('worktree bl/1');
+    expect(parseBacklogItem({ id: 'e', project: 'p', worktree: { path: '/x' } })!.worktree).toBeNull();
+  });
+
+  it('counts finished and failed items as ended', () => {
+    expect(['queued', 'starting', 'running', 'finished', 'failed'].map((s) => isEnded(item('x', { state: s as BacklogItem['state'] }))))
+      .toEqual([false, false, false, true, true]);
   });
 });
 

@@ -46,6 +46,17 @@ export interface BacklogItem {
   exitCode: number | null;
   /** The daemon's own name for its host (display only; the window keys hosts itself). */
   host: string | null;
+  /** The folder its terminal ran in: the project's checkout, or its worktree. */
+  ranIn: string | null;
+  /** The worktree it got because another item of the project held the checkout (DESIGN.md §5.1). */
+  worktree: BacklogWorktree | null;
+}
+
+export interface BacklogWorktree {
+  path: string;
+  branch: string;
+  /** `active`, `removed`, or `kept: …` (it holds uncommitted or unpushed work). */
+  state: string | null;
 }
 
 export interface BacklogPaused {
@@ -104,8 +115,31 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     startedAt: str(r.startedAt),
     endedAt: str(r.endedAt),
     exitCode: typeof r.exitCode === 'number' ? r.exitCode : null,
-    host: str(r.host)
+    host: str(r.host),
+    ranIn: str(r.ranIn),
+    worktree: parseWorktree(r.worktree)
   };
+}
+
+function parseWorktree(raw: unknown): BacklogWorktree | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const w = raw as Record<string, unknown>;
+  const path = str(w.path);
+  const branch = str(w.branch);
+  return path && branch ? { path, branch, state: str(w.state) } : null;
+}
+
+/** "worktree bl/…" while it works there, then what became of it ("worktree kept: 2 unpushed commits"). */
+export function worktreeText(item: BacklogItem): string | null {
+  const w = item.worktree;
+  if (!w) return null;
+  if (!w.state || w.state === 'active') return `worktree ${w.branch}`;
+  return w.state === 'removed' ? 'worktree removed' : `worktree ${w.state}`;
+}
+
+/** Whether the item has ended (what "Clear finished" forgets). */
+export function isEnded(item: BacklogItem): boolean {
+  return item.state === 'finished' || item.state === 'failed';
 }
 
 /** `backlog.list`'s / `backlog.state`'s whole-backlog fields, with safe defaults. */
@@ -297,7 +331,7 @@ export function attemptsText(attempts: number): string | null {
 
 /** The row's accessible name: title, priority, state, detail, attempts. */
 export function backlogItemLabel(item: BacklogItem): string {
-  return [item.title, `${PRIORITY_LABEL[item.priority]} priority`, item.agent, backlogStateWord(item), backlogDetail(item), attemptsText(item.attempts)]
+  return [item.title, `${PRIORITY_LABEL[item.priority]} priority`, item.agent, backlogStateWord(item), backlogDetail(item), worktreeText(item), attemptsText(item.attempts)]
     .filter(Boolean).join(', ');
 }
 

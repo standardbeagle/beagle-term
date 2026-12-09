@@ -18,6 +18,7 @@ import { tryRequest } from './rpc';
 import { sessionManagerStore } from './session-manager.svelte';
 import { managerConnectionKey } from '$lib/utils/connection';
 import {
+  isEnded,
   parseBacklogHostState,
   parseBacklogItem,
   type BacklogAgent,
@@ -258,6 +259,20 @@ function createBacklogStore() {
     },
     retry(hostKey: string, id: string): Promise<string | null> {
       return itemAct(hostOf(hostKey), 'backlog:retry', { id });
+    },
+    /** "Clear finished": forgets the host's ended items (one project's when `project` is given). */
+    async clearEnded(hostKey: string, project?: string): Promise<string | null> {
+      const host = hostOf(hostKey);
+      const r = await act(host, 'backlog:clear', project ? { project } : {});
+      if ('refused' in r) return r.refused;
+      const h = byHost[host];
+      if (h) {
+        const ended = Object.values(h.items).filter((i) => isEnded(i) && (!project || i.project === project));
+        let dropped = false;
+        for (const i of ended) dropped = dropItem(host, i.id) || dropped;
+        if (dropped) flushSync();
+      }
+      return null;
     },
     /** Pauses the host's whole backlog, or one project's when `project` is given. */
     pause(hostKey: string, project?: string): Promise<string | null> {

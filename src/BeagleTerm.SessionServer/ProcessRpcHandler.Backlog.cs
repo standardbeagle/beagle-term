@@ -42,10 +42,10 @@ internal sealed partial class ProcessRpcHandler
         catch (Exception) { return null; }
     }
 
-    internal async Task<BacklogStartResult> StartBacklogItemAsync(BacklogItem item, string title, CancellationToken ct)
+    /// <summary>Starts <paramref name="item"/>'s terminal in <paramref name="cwd"/>, which the backlog decided (its checkout or worktree).</summary>
+    internal async Task<BacklogStartResult> StartBacklogItemAsync(BacklogItem item, string title, string cwd, CancellationToken ct)
     {
-        var cwd = item.Cwd ?? ProjectRoot?.Invoke(item.Project);
-        if (cwd is null || !Directory.Exists(cwd))
+        if (!Directory.Exists(cwd))
             return BacklogStartResult.Failed("no-folder: the project has no folder on this host", final: true);
         var sm = _sessionManagers.Values.OrderBy(m => m.Id, StringComparer.Ordinal).FirstOrDefault();
         if (sm is null && SpawnBacklogOverride is null)

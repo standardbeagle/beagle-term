@@ -267,6 +267,22 @@ describe('BacklogLens', () => {
     expect(row('bl_f').getAttribute('data-state')).toBe('queued');
   });
 
+  it('offers "Clear finished" only while there are ended items, and clears them', async () => {
+    await seed([wire('bl_a')]);
+    await render();
+    expect(host!.querySelector('[data-testid="backlog-clear-ended"]')).toBeNull();
+
+    await seed([wire('bl_a'), wire('bl_d', { state: 'finished', exitCode: 0, worktree: { path: '/w/app-bl-d', branch: 'bl/d', state: 'kept: uncommitted changes' } })]);
+    expect(row('bl_d').textContent).toContain('worktree kept: uncommitted changes');
+    click(host!.querySelector('[data-testid="backlog-clear-ended"]'));
+    await settle();
+    expect(sent('backlog:clear').at(-1)).toMatchObject({ sessionManagerId: 'sm1' });
+    await answer('backlog:clear', { removed: 1 });
+    expect(host!.querySelector('[data-id="bl_d"]')).toBeNull();
+    expect(host!.querySelector('[data-id="bl_a"]')).not.toBeNull();
+    expect(host!.querySelector('[data-testid="backlog-clear-ended"]')).toBeNull();
+  });
+
   it('shows the daemon\'s refusal', async () => {
     await seed([wire('bl_a')]);
     await render();
