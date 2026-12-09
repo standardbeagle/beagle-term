@@ -292,6 +292,12 @@ public sealed partial class SessionServer : IAsyncDisposable
     public string LocalSocketPath { get; private set; } = string.Empty;
 
     /// <summary>
+    /// True while this daemon is the one serving its local socket: bound, not handed to a live upgrade's successor, not
+    /// disposed. Only then may it (re)write the discovery entry, which names whoever serves the socket.
+    /// </summary>
+    public bool ServesLocalSocket => _localMode && _boundSocket && !HandedOver && Volatile.Read(ref _disposed) == 0;
+
+    /// <summary>
     /// The authentication key that bridge clients must provide before issuing commands.
     /// In local mode this is unused because local clients are trusted.
     /// </summary>

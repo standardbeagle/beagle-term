@@ -347,6 +347,40 @@ static async Task<int> RunDaemonAsync(string[] args)
     return 0;
 }
 
+// The daemon serving the local socket keeps the discovery entry naming it. The entry is how a window, the installer's
+// --stop-local and --upgrade-daemon find the daemon, and it can stop naming it while the daemon runs: a write that failed
+// (on Windows a rename over a file someone is reading fails), a donor's entry a live upgrade left behind, a file removed
+// by hand. Checked every few seconds and rewritten only when it names anything else; stops for good once this daemon no
+// longer serves the socket (handed over, stopping).
+static async Task KeepDiscoveryPublishedAsync(BeagleTerm.SessionServer.SessionServer server, CancellationToken ct)
+{
+    var reported = false;
+    try
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            if (server.HandedOver) return;
+            // Between releasing the socket to a successor and knowing it serves (or taking it back), nobody's entry.
+            if (!server.ServesLocalSocket) continue;
+            try
+            {
+                if (BeagleTerm.Utilities.LocalServerDiscovery.EnsurePublished(server.LocalSocketPath) is { } replaced)
+                    ServerLog.Log(replaced < 0
+                        ? "discovery: there was no entry for this daemon; published it"
+                        : $"discovery: the entry named pid {replaced}, not this daemon; published this one");
+                reported = false;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (!reported) ServerLog.Log($"discovery: could not publish this daemon ({ex.GetType().Name}: {ex.Message}); still trying");
+                reported = true;
+            }
+        }
+    }
+    catch (OperationCanceledException) { }
+}
+
 // A daemon that handed its terminals to a successor must end: still running, it is parent of every shell, holds
 // every master and its fleet holds, and a host showed four of five such donors still alive hours later. Its
 // teardown is bounded, then the process ends anyway (every thread the daemon starts is a background thread): the
@@ -458,8 +492,16 @@ static async Task<int> RunLocalAsync(string[] args)
     // — a second GUI, a reattach after Dispose, the spawn-race retry — found no entry and reported
     // "another local SessionServer holds the socket, but it could not be discovered or reached"
     // against a daemon that was alive and healthy. Publish, then announce.
+    //
+    // A failure is LOGGED, not only printed: a live upgrade's successor has no reader on stderr (the donor started it,
+    // and the window that read the donor's is gone), and an entry that does not name the daemon serving the socket is
+    // what started a daemon every ~13s against a live one after an upgrade. The keeper below repairs it.
     try { BeagleTerm.Utilities.LocalServerDiscovery.Write(server.LocalSocketPath); }
-    catch (Exception ex) { Console.Error.WriteLine($"Failed to write local discovery file: {ex.Message}"); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Failed to write local discovery file: {ex.Message}");
+        ServerLog.Log($"discovery: could not publish this daemon ({ex.GetType().Name}: {ex.Message}); retrying in the background");
+    }
 
     // Print the bound socket path to stdout so the parent process can read it
     Console.WriteLine(server.LocalSocketPath);
@@ -519,6 +561,8 @@ static async Task<int> RunLocalAsync(string[] args)
 
     if (idleSeconds > 0)
         server.EnableIdleShutdown(TimeSpan.FromSeconds(idleSeconds), () => shutdownCts.Cancel());
+
+    _ = KeepDiscoveryPublishedAsync(server, shutdownCts.Token);
 
     try
     {
