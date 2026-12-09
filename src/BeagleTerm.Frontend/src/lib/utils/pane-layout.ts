@@ -476,6 +476,31 @@ export function neighbor(layout: PaneLayout, id: string, direction: Direction): 
   }
 }
 
+/**
+ * The pane that takes `id`'s place when it goes (`removePane` gives its space to its siblings): the
+ * nearest pane of its split, preferring the one before it. Null when `id` is not a pane or is alone.
+ * Closing the focused pane hands the focus here, so the layout stays on screen as it was, less one
+ * pane — a focus that left the layout showed some other process alone instead.
+ */
+export function heirOf(layout: PaneLayout | null | undefined, id: string): string | null {
+  const find = (node: PaneNode): string | null | undefined => {
+    if (node.kind === 'leaf') return undefined;
+    const i = node.children.findIndex((c) => c.kind === 'leaf' && c.id === id);
+    if (i >= 0) {
+      const before = node.children[i - 1];
+      if (before) return leaves(before).at(-1) ?? null;
+      const after = node.children[i + 1];
+      return after ? leaves(after)[0] ?? null : null;
+    }
+    for (const c of node.children) {
+      const found = find(c);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  return layout ? find(layout.root) ?? null : null;
+}
+
 // --- Persistence -----------------------------------------------------------------------------
 
 /** Reads a stored layout. Anything malformed, or past the bounds, is no layout — never a throw. */

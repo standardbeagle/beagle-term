@@ -1009,7 +1009,9 @@ import type { Execution } from '$lib/types';
    */
   function paneStateOf(processId: string): ActivityState | undefined {
     const p = processById.get(processId);
-    if (!p) return undefined;
+    // A web page has no activity of its own: no ring, and never shrunk to a strip as "ready" — a
+    // page drawn as a 200px strip showed only its title and address, its own bar parked with it.
+    if (!p || p.type === 'browser') return undefined;
     let daemon = processActivity.get(p.daemonProcessId ?? p.id)?.state;
     let executing = desktopStore.isProcessExecuting(processId);
     if (p.type !== 'pty' && !isViewProcess(p)) {
@@ -1040,7 +1042,9 @@ import type { Execution } from '$lib/types';
     return out;
   });
   /** The layout as drawn: unpinned splits sized from focus and states. */
-  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: foregroundId, states: paneStates, area: paneArea }));
+  /** Pages: a glance parks a page and shows only its address, so they keep a live size (pane-sizing). */
+  const livePanes = $derived(new Set(paneIds.filter((id) => isBrowser(id))));
+  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: foregroundId, states: paneStates, area: paneArea, live: livePanes }));
   const paneBoxes = $derived(new Map(rects(drawnLayout).map((r) => [r.id, r])));
   const paneHandles = $derived(handles(drawnLayout));
   /** Live xterm, the daemon's screen as text, or a strip — by the size each pane is drawn at. */
@@ -1900,6 +1904,11 @@ import type { Execution } from '$lib/types';
         {#if desktopId && splitsFromTitle(processId)}
           <PaneSplitButtons {desktopId} {processId} testIdPrefix="pane-title"
             zoom={lone ? undefined : { zoomed: paneLayout?.zoomed === processId, toggle: () => desktopStore.togglePaneZoom(desktopId!, processId) }} />
+        {/if}
+        <!-- A page drawn small is a glance (its page parked): its own bar, with the ✕, is not on
+             screen, so the title carries the one Close (process-close.ts). -->
+        {#if desktopId && !lone && isBrowser(processId) && modeOf(processId) !== 'live'}
+          <PaneCloseButton {desktopId} {processId} />
         {/if}</div>
     {/snippet}
 

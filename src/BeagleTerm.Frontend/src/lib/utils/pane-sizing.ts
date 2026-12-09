@@ -33,6 +33,11 @@ export interface PaneSizingInput {
   states: ReadonlyMap<string, ActivityState>;
   /** The panes area in CSS pixels. Defaults to a typical window when unknown (tests, first frame). */
   area?: PaneArea | null;
+  /**
+   * Panes that show nothing unless drawn live — a web page, whose glance parks the page and leaves
+   * a title and an address. Each is given at least `LIVE_MIN_PX` along a split, room permitting.
+   */
+  live?: ReadonlySet<string>;
 }
 
 /** How much room a pane asks for. */
@@ -52,6 +57,12 @@ export const MAX_STRIP_SHARE = 0.6;
 
 export const DEFAULT_AREA: PaneArea = { w: 1200, h: 800 };
 
+/** Below either of these (and not focused) a pane shows its screen as text, not an xterm. */
+export const TEXT_MAX_PX: PaneArea = { w: 340, h: 180 };
+
+/** The least a `live` pane is given along a split: past the size a pane turns to text. */
+export const LIVE_MIN_PX: Record<SplitDir, number> = { h: TEXT_MAX_PX.w + 20, v: TEXT_MAX_PX.h + 20 };
+
 export function paneDemand(id: string, input: Pick<PaneSizingInput, 'focus' | 'states'>): PaneDemand {
   if (id === input.focus) return 'focus';
   const state = input.states.get(id);
@@ -68,21 +79,26 @@ interface Demand {
   px: number;
   /** Weight for a share of what the strips leave. */
   w: number;
+  /** The least it must be given, in pixels (a `live` pane). */
+  min?: number;
 }
 
 function demandOf(node: PaneNode, axis: SplitDir, input: PaneSizingInput): Demand {
   if (node.kind === 'leaf') {
     const d = paneDemand(node.id, input);
-    return d === 'idle' ? { px: STRIP_PX[axis], w: 0 } : { px: 0, w: PANE_WEIGHT[d] };
+    const min = input.live?.has(node.id) ? LIVE_MIN_PX[axis] : 0;
+    return d === 'idle' ? { px: STRIP_PX[axis], w: 0, min } : { px: 0, w: PANE_WEIGHT[d], min };
   }
   const parts = node.children.map((c) => demandOf(c, axis, input));
   if (node.dir === axis) {
     // Laid out along the axis: the children's demands add up.
-    return parts.reduce((a, b) => ({ px: a.px + b.px, w: a.w + b.w }), { px: 0, w: 0 });
+    return parts.reduce((a, b) => ({ px: a.px + b.px, w: a.w + b.w, min: (a.min ?? 0) + (b.min ?? 0) }),
+      { px: 0, w: 0, min: 0 });
   }
   // Across the axis: the subtree is as long as its most demanding child needs.
   const w = Math.max(...parts.map((p) => p.w));
-  return w > 0 ? { px: 0, w } : { px: Math.max(...parts.map((p) => p.px)), w: 0 };
+  const min = Math.max(...parts.map((p) => p.min ?? 0));
+  return w > 0 ? { px: 0, w, min } : { px: Math.max(...parts.map((p) => p.px)), w: 0, min };
 }
 
 /** Shares (summing to 1) for a split's children from their demands along a length in pixels. */
@@ -101,7 +117,28 @@ export function sharesFor(demands: readonly Demand[], length: number): number[] 
     const rest = len - totalPx * squeeze;
     raw = demands.map((d) => (d.px * squeeze + (rest * d.w) / totalW) / len);
   }
-  return clampShares(raw);
+  return clampShares(withMinimums(raw, demands.map((d) => (d.min ?? 0) / len)));
+}
+
+/**
+ * Raises each share below its minimum to it, taking the difference from the others in proportion.
+ * When the minimums together leave too little for the rest, the shares are left as they were: a
+ * window too small for every page is drawn as before rather than squeezed to nothing.
+ */
+function withMinimums(shares: number[], mins: number[]): number[] {
+  if (!mins.some((m) => m > 0)) return shares;
+  const fixed = new Set<number>();
+  for (let pass = 0; pass < shares.length; pass++) {
+    let changed = false;
+    shares.forEach((s, i) => { if (!fixed.has(i) && mins[i] > 0 && s < mins[i]) { fixed.add(i); changed = true; } });
+    if (!changed) break;
+    const taken = [...fixed].reduce((a, i) => a + mins[i], 0);
+    const restBefore = shares.reduce((a, s, i) => (fixed.has(i) ? a : a + s), 0);
+    const rest = 1 - taken;
+    if (rest < MIN_SHARE * (shares.length - fixed.size) || (restBefore <= 0 && fixed.size < shares.length)) return shares;
+    shares = shares.map((s, i) => (fixed.has(i) ? mins[i] : restBefore > 0 ? (s / restBefore) * rest : s));
+  }
+  return shares;
 }
 
 /** Every share at least MIN_SHARE, the rest scaled down to keep the sum 1. */
@@ -139,9 +176,6 @@ export type PaneMode = 'live' | 'text' | 'strip';
 
 /** Below either of these a pane is a strip (pixels). */
 export const STRIP_MAX_PX: PaneArea = { w: 220, h: 64 };
-/** Below either of these (and not focused) a pane shows its screen as text, not an xterm. */
-export const TEXT_MAX_PX: PaneArea = { w: 340, h: 180 };
-
 /**
  * The focused pane is always live: it takes the keyboard. Any other pane is a strip or text when
  * it is drawn small — decided from the TARGET size, never the animated one, so it does not flap

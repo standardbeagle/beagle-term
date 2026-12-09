@@ -25,6 +25,11 @@
     data-testid="pane-close"
     title={act.title}
     aria-label={act.label}
+    onpointerdown={(e) => {
+      // Not a press on the pane: that focuses it (a glance grows to live, and this × goes with the
+      // glance before the click lands) or starts a header drag.
+      e.stopPropagation();
+    }}
     onclick={(e) => {
       e.stopPropagation();
       beforeClose?.();
