@@ -195,6 +195,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Events.EventRpcHandler _eventHandler = null!;
     /// <summary>A pending stop or replace of this daemon: the warning every terminal gets (Shutdown/).</summary>
     private Shutdown.ShutdownPlanner _shutdown = null!;
+    /// <summary>The daemon's own notices about this host (shutdown, upgrade, busy), in the host's post queue.</summary>
+    private Posts.HostNotices _hostNotices = null!;
     private Shutdown.ShutdownRpcHandler _shutdownHandler = null!;
 
     /// <summary>
@@ -800,12 +802,18 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A command's terminal the user was at (typed into, or it waits on them) makes the command interactive: never re-run.
         _smHandler.TerminalIsInteractive = pid => _processHandler.TryGetLiveProcess(pid, out var terminal)
             && (terminal.Draft.UserInputSeq > 0 || terminal.CurrentActivity(DateTime.UtcNow)?.State == ActivityClassifier.NeedsInput);
+        // The host's own notices are posts the daemon writes; the window renders them from the post feed.
+        _hostNotices = new Posts.HostNotices(_noticeHandler.Store) { ShutdownChoice = ChooseShutdownAsync };
+        var pressedBefore = _noticeHandler.Pressed;
+        _noticeHandler.Pressed = post => _hostNotices.OnPressed(post) || (pressedBefore?.Invoke(post) ?? false);
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,
             () => _clients.Values.ToArray(), FinalStopAsync,
             // Not terminals, cut off all the same: PowerShell commands still running, and agent chats.
             () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats(), .. _copilotHandler.LiveChats()],
             // What a live upgrade would hand over: the plan waits for nothing that keeps running (LiveUpgradeReadiness).
-            ReadinessForLiveUpgrade), ledger: ledger);
+            ReadinessForLiveUpgrade, _hostNotices.Shutdown), ledger: ledger);
+        // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
+        _hostNotices.ClearStale();
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;
@@ -1878,10 +1886,16 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private readonly DispatchCapacity _dispatchCapacity = new();
 
-    private static Task ReplyBusyAsync(ServerClient client, JsonRpcRequest request,
+    private Task ReplyBusyAsync(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
         ServerLog.Log($"!! busy: {request.Method} id={request.Id} client={client.Id[..8]} not admitted");
+        // The user hears of a dropped notification from the host's notice (HostNotices.Busy), written off the read loop.
+        if (request.IsNotification && _hostNotices is { } notices)
+        {
+            var method = request.Method;
+            ThreadPool.QueueUserWorkItem(_ => notices.Busy(method));
+        }
         // A notification carries no id, so an error REPLY would name nothing — but sending
         // nothing is how a refused keystroke or permission answer died silently. Answer with a
         // notification of its own so the GUI can say what was dropped and why.
@@ -1890,6 +1904,22 @@ public sealed partial class SessionServer : IAsyncDisposable
                 new { method = request.Method }), cancellationToken)
             : client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
                 ClientDispatchScheduler.BusyMessage, cancellationToken);
+    }
+
+    /// <summary>
+    /// A button on the shutdown notice (<see cref="Posts.HostNotices"/>): the same choices the window's bar sends as
+    /// <c>server.announceShutdown</c> / <c>server.cancelShutdown</c>, for the plan the notice was about and no other.
+    /// </summary>
+    private async Task ChooseShutdownAsync(string action, Shutdown.ShutdownNotice plan)
+    {
+        if (action == Posts.HostNotices.ActCancel) { _shutdown.Cancel(plan.Id, "window", null); return; }
+        if (action is not (Posts.HostNotices.ActNow or Posts.HostNotices.ActIdle)) return;
+        // Never starts a plan: a press that lands after the plan ended does nothing.
+        if (_shutdown.Current() is not { State: Shutdown.ShutdownPlanner.StatePending } current || current.Id != plan.Id) return;
+        var announced = await _shutdown.AnnounceAsync(new Shutdown.ShutdownRequest(plan.Action, plan.Reason, TimeSpan.Zero,
+            WhenIdle: false, Immediately: action == Posts.HostNotices.ActNow, ReplaceWith: null, RequestedBy: "window",
+            UntilIdle: action == Posts.HostNotices.ActIdle)).ConfigureAwait(false);
+        if (announced.FinalStop is { } finalStop) await finalStop().ConfigureAwait(false);
     }
 
     /// <param name="progress">

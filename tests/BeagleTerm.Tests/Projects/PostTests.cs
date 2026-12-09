@@ -142,6 +142,30 @@ public sealed class PostTests : IDisposable
     }
 
     [Fact]
+    public async Task A_host_notice_is_filed_under_the_host_with_its_demand_and_bad_ones_are_refused()
+    {
+        var rig = NewRig();
+        var posted = Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Repo("app"), title = "Disk 95% full", scope = "host", demand = "ambient",
+        })).GetProperty("notice");
+        Assert.Equal(Post.HostProjectKey, posted.GetProperty("projectKey").GetString());
+        Assert.Equal("host", posted.GetProperty("scope").GetString());
+        Assert.Equal("ambient", posted.GetProperty("demand").GetString());
+        var stored = rig.Handler.Store.Get(posted.GetProperty("id").GetString()!)!;
+        Assert.Equal(Post.HostScope, stored.Scope);
+
+        // A project notice says so on the wire, and carries no demand unless it was given one.
+        var plain = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), title = "Built" })).GetProperty("notice");
+        Assert.Equal("project", plain.GetProperty("scope").GetString());
+        Assert.False(plain.TryGetProperty("demand", out var d) && d.ValueKind != JsonValueKind.Null);
+
+        Assert.True((await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), title = "x", scope = "galaxy" })).TryGetProperty("error", out _));
+        Assert.True((await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), title = "x", demand = "urgent" })).TryGetProperty("error", out _));
+        Assert.True((await CallAsync(rig, rig.Agent, "notice.post", new { title = "x", scope = "host", project = "app" })).TryGetProperty("error", out _));
+    }
+
+    [Fact]
     public async Task An_option_preview_is_kept_and_sent_to_the_window_and_an_oversized_one_is_refused()
     {
         var rig = NewRig();
@@ -211,6 +235,58 @@ public sealed class PostTests : IDisposable
         Assert.Contains("yes, into one", text);
         Assert.Contains(id, text);
         Assert.Equal(Post.Answered, rig.Handler.Store.Get(id)!.State);
+    }
+
+    [Fact]
+    public async Task An_action_that_asks_without_options_is_told_the_better_shapes_and_only_it_is()
+    {
+        var rig = NewRig();
+        var repo = Repo("app");
+        // n-ee7229dc304f43af's shape: three decisions in a body, nothing to choose.
+        var posted = Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = repo, kind = "action", title = "Fix is on a branch: merge and deploy?",
+            body = "**Decide**\n1. Merge and deploy?\n2. Add UnsetEnvironment?\n3. Add a /tmp sweep?",
+        }));
+        var hint = posted.GetProperty("hint").GetString()!;
+        Assert.Contains("interview_ask", hint);
+        Assert.Contains("question.options", hint);
+        Assert.True(posted.GetProperty("notice").GetProperty("replyable").GetBoolean());
+        Assert.True(posted.GetProperty("notice").GetProperty("answerable").GetBoolean());
+
+        // A question, an action with buttons and an update are already the right shape: no hint.
+        Assert.False(Result(await CallAsync(rig, rig.Agent, "notice.post", Question(repo))).TryGetProperty("hint", out _));
+        Assert.False(Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = repo, kind = "action", title = "Sign in", actions = new[] { new { id = "done", label = "Done", effect = "event" } },
+        })).TryGetProperty("hint", out _));
+        Assert.False(Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, title = "Gate green" })).TryGetProperty("hint", out _));
+    }
+
+    [Fact]
+    public async Task A_reply_to_an_action_without_options_reaches_the_posters_wait_and_its_mailbox_once()
+    {
+        var rig = NewRig();
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), kind = "action", title = "Merge and deploy the fix?" }))
+            .GetProperty("notice").GetProperty("id").GetString()!;
+        var waiter = NewPeer(token: rig.Agent.Token);
+        var wait = CallAsync(rig, waiter, "notice.waitAction", new { id, timeoutMs = 60_000 });
+
+        var reply = Result(await CallAsync(rig, rig.Window, "notice.answer", new { id, text = "yes, deploy after the gate" }));
+        Assert.Equal("mailbox", reply.GetProperty("via").GetString());
+
+        var got = Result(await wait.WaitAsync(Bound));
+        Assert.Equal("answer", got.GetProperty("actionId").GetString());
+        Assert.Equal("yes, deploy after the gate", got.GetProperty("answer").GetProperty("text").GetString());
+        var (pid, text) = Assert.Single(rig.Mail);
+        Assert.Equal(Agent, pid);
+        Assert.Contains("yes, deploy after the gate", text);
+        // The wait took the queued answer: the poster hears it once there.
+        Assert.Equal(0, rig.Surfaces.EventCount(Agent));
+        var stored = rig.Handler.Store.Get(id)!;
+        Assert.Equal(Post.Answered, stored.State);
+        Assert.Equal(InboxRule.Answered, stored.Resolved!.Reason);
+        Assert.False(PostAsks.TakesAnswer(stored));
     }
 
     [Fact]

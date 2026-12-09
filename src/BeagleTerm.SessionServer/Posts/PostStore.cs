@@ -785,6 +785,8 @@ internal sealed class PostStore
         pressed = n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At } : null,
         resolved = n.Resolved is { } r ? new { reason = r.Reason, at = r.At } : null,
         routing = n.Routing,
+        scope = n.Scope ?? "project",
+        demand = n.Demand,
         state = n.State,
         dismissedAt = n.DismissedAt,
         thread = n.AnswerThread,

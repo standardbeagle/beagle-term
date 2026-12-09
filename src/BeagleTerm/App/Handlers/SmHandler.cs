@@ -116,7 +116,6 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // refused request is an error reply; a notification has no id to answer). The
             // payload names the method that was dropped, so the toast can say what was lost
             // instead of the loss passing in silence.
-            ["server.busy"] = "sm:server-busy",
         },
         // About the host, so every tab on it is told — not whichever connected first. A surface is
         // the daemon's, not one manager's: with two tabs on a host the bridge is ambiguous, nothing was

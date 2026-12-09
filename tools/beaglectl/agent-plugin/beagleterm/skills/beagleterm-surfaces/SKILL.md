@@ -25,13 +25,20 @@ Call it again to update it. Use a different `id` for a second note.
 
 ## Ask and wait for the answer
 
+Pick the shape by what you ask. A document to review or approve (a plan, a diff summary) or a form
+to fill: `surface_ask`. One decision between options: `notice_post` with `question.options`
+(beagleterm-notices), whose cards carry a recommendation, a consequence and a preview each. Several
+decisions: `interview_ask` (beagleterm-interview), one card per decision. Whatever the shape, the
+title is the question itself (under ~80 characters), the recommended choice comes first, and a
+"Decide" list in a markdown body is never the question - the user cannot answer it in place.
+
 `surface_ask` posts the question, waits up to `wait_seconds` (default and max 600), and returns
 `{answer, values}`. The answer is the pressed action's id, `dismissed`, or `timeout`.
 
     surface_ask {id: "plan", title: "Ship the migration?", markdown: "## Plan\n1. ..."}
     -> {"answer": "approve"}       # Approve / Request changes when you give no actions
 
-For a choice, give one action per option. For free text, use a form; its fields come back in `values`:
+For a choice inside a review, give one action per option (a standalone choice is a notice question). For free text, use a form; its fields come back in `values`:
 
     surface_ask {id: "naming", kind: "form", title: "Name the flag",
       data: {markdown: "Pick a name", fields: [{name: "flag", label: "Flag", type: "text"},
