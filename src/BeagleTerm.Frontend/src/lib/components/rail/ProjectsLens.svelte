@@ -557,6 +557,12 @@
               <span class="tx"><span class="l1"><span class="t">Other terminals</span>{#if !row.open}<span class="count" data-testid="projects-other-count">{row.count}</span>{/if}</span></span>
             </div>
           {:else if row.kind === 'leaf'}
+            <!-- The process it shows, so an agent's row is named as in Sessions (who runs, which project), not by
+                 its command line. -->
+            {@const memberNode = row.member.node}
+            {@const proc = memberNode.kind === 'process'
+              ? desktopStore.desktops.find((d) => d.id === memberNode.desktopId)?.processes.find((p) => p.id === memberNode.processId)
+              : undefined}
             <!-- svelte-ignore a11y_no_static_element_interactions (the treeitem inside owns the role) -->
             <div
               class="leaf-wrap"
@@ -568,6 +574,7 @@
             >
               <NodeRow
                 node={row.member.node}
+                process={proc}
                 now={railClock.now}
                 tabStop={row.key === stop}
                 level={row.level}

@@ -118,6 +118,39 @@ test('a pane header splits THAT pane: Split down opens a new terminal below it, 
   }, { timeout: 10_000 }).toBe(true);
 });
 
+test('a pane dragged by its title onto another pane\'s bottom band goes below it, with a preview while it is held', async ({ localPage: page }) => {
+  await runCommand(page, 'echo LEFT_MARK');
+  await addSecondProcess(page);
+  await page.keyboard.press('Control+Alt+s');
+  await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '2', { timeout: 5_000 });
+
+  const left = page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-main') });
+  const right = page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-split') });
+  const leftId = await left.getAttribute('data-process-id');
+  const rightId = await right.getAttribute('data-process-id');
+  const title = (await left.getByTestId('pane-title').boundingBox())!;
+  const target = (await right.boundingBox())!;
+
+  await page.mouse.move(title.x + 20, title.y + title.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x + target.width / 2, target.y + target.height - 10, { steps: 12 });
+  const preview = page.getByTestId('pane-drop-preview');
+  await expect(preview).toHaveAttribute('data-zone', 'bottom');
+  await expect(preview).toHaveAttribute('data-target', rightId!);
+  await page.mouse.up();
+  await expect(preview).toHaveCount(0);
+
+  // Still two panes, now stacked: the dragged one under the other, full width (tmux join-pane -v).
+  await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '2');
+  const moved = page.locator(`[data-testid="layout-pane"][data-process-id="${leftId}"]`);
+  const stays = page.locator(`[data-testid="layout-pane"][data-process-id="${rightId}"]`);
+  await expect.poll(async () => {
+    const a = (await moved.boundingBox())!;
+    const b = (await stays.boundingBox())!;
+    return a.y > b.y + 20 && Math.abs(a.x - b.x) < 4;
+  }, { timeout: 10_000 }).toBe(true);
+});
+
 test('the divider resizes the panes, and the split and its width survive a reload', async ({ localPage: page }) => {
   await runCommand(page, 'echo LEFT_MARK');
   await addSecondProcess(page);
