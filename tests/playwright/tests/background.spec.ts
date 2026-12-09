@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, sidebar, sidebarToggleBtn } from '../fixtures';
+import { resetAppState, textarea, sidebar, sidebarToggleBtn, showDock } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -47,8 +47,8 @@ test('BG sidebar shows PowerShell Jobs section header when Start-Job runs', asyn
   // Wait for command to complete
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
 
-  // The sidebar should auto-open when job:discovered fires.
-  await sidebar(page).waitFor({ state: 'visible', timeout: 15_000 });
+  // A job does not bring a put-away dock back (dock.svelte.ts): it is listed there for when it is opened.
+  await showDock(page);
 
   // The PowerShell Jobs section header should appear
   await expect(
@@ -65,7 +65,7 @@ test('completed Start-Job appears in sidebar with Completed state', async ({ loc
 
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
 
-  await sidebar(page).waitFor({ state: 'visible', timeout: 15_000 });
+  await showDock(page);
 
   await expect(sidebar(page).locator('.job-card').first()).toBeVisible({ timeout: 10_000 });
   await expect(sidebar(page).locator('.job-badge').first()).toContainText('Job #', { timeout: 5_000 });

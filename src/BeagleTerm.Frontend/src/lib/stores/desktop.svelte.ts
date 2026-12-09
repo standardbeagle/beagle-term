@@ -770,7 +770,7 @@ function createDesktopStore() {
     addPane: (desktopId, processId, targetId, opts) => panes.addPane(desktopId, processId, targetId, opts ?? { dir: 'h' }),
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
-    dock: (desktopId, processId) => dockStore.dock(desktopId, processId),
+    dock: (desktopId, processId, opts) => dockStore.dock(desktopId, processId, opts),
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId)
   });
@@ -799,7 +799,8 @@ function createDesktopStore() {
     moveProcess: moveProcessToDesktop,
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
-    dock: (desktopId, processId) => dockStore.dock(desktopId, processId),
+    // A tile swapped in for a docked one stays docked; nobody asked to see the drawer.
+    dock: (desktopId, processId) => dockStore.dock(desktopId, processId, { reveal: false }),
     windowFocused: () => typeof document === 'undefined' || document.hasFocus(),
     lightDesktop: (desktopId, reason) => attentionStore.request(desktopId, `tmux-window:${desktopId}`, reason, {
       durable: false, kind: 'finished', desktopName: desktops.find((d) => d.id === desktopId)?.name
@@ -2094,7 +2095,8 @@ function createDesktopStore() {
       },
       dock: (panelId) => {
         const d = desktops.find((x) => x.processes.some((p) => p.id === panelId));
-        if (d) proc.dockProcess(d.id, panelId);
+        // A script's dock (beaglectl browser): the panel goes to the drawer, which stays as the user left it.
+        if (d) proc.dockProcess(d.id, panelId, { reveal: false });
       }
     }));
     unsubscribes.push(dockStore.onPlacement(onPlacement));
@@ -2336,6 +2338,7 @@ function createDesktopStore() {
     addAgentProcess: proc.addAgentProcess,
     bindAgentChat: proc.bindAgentChat,
     canDismissProcess: proc.canDismissProcess,
+    processHoldsRunningWork: proc.processHoldsRunningWork,
     dismissProcess: proc.dismissProcess,
     closePtySession: proc.closePtySession,
     detachPtySession: proc.detachPtySession,

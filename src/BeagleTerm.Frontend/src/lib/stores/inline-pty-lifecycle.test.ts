@@ -1173,6 +1173,42 @@ describe('the front after a tile ends', () => {
  * only removal there was (killProcess) ends running work, so ended processes and "session lost"
  * cards piled up with nothing safe to click.
  */
+/**
+ * Close asks before it ends running work (process-close.ts); this is the store's answer to "would
+ * closing it end something still running".
+ */
+describe('processHoldsRunningWork', () => {
+  function spawnTile(tileId: string) {
+    desktopStore.createPtyProcess('d1', 'claude', [], 'sm-tile', undefined, tileId, tileId);
+    const executionId = desktopStore.executionsForDesktop('d1')
+      .find((e) => e.outputs.some((o) => o.type === 'pty'))!.id;
+    desktopStore.registerInlineSpawn(executionId, `corr-${tileId}`);
+    emit('process:spawned', { correlationId: `corr-${tileId}`, processId: `process:${tileId}`, pid: 1, sessionManagerId: 'sm-tile' });
+  }
+
+  beforeEach(() => interruptions.reset());
+
+  it('a live terminal tile holds running work; once it exits it does not', () => {
+    restoreTwoDesktops();
+    spawnTile('tile-1');
+    expect(desktopStore.processHoldsRunningWork('d1', 'tile-1')).toBe(true);
+    emit('process:exited', { processId: 'process:tile-1', exitCode: 0 });
+    expect(desktopStore.processHoldsRunningWork('d1', 'tile-1')).toBe(false);
+  });
+
+  it('an idle shell does not; a shell with a live inline terminal does', () => {
+    restoreTwoDesktops();
+    expect(desktopStore.processHoldsRunningWork('d1', 'd1-p0')).toBe(false);
+    startInlinePty('process:htop');
+    expect(desktopStore.processHoldsRunningWork('d1', 'd1-p0')).toBe(true);
+  });
+
+  it('a process that is not there holds nothing', () => {
+    restoreTwoDesktops();
+    expect(desktopStore.processHoldsRunningWork('d1', 'nope')).toBe(false);
+  });
+});
+
 describe('clearing a gone process off the desktop', () => {
   const tileOf = (id: string) => desktopStore.desktops.find((d) => d.id === 'd1')!.processes.find((p) => p.id === id);
 

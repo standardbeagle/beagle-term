@@ -20,9 +20,14 @@ const actions = vi.hoisted(() => ({
 }));
 vi.mock('$lib/stores/pane-actions-live', () => ({ paneActions: actions }));
 vi.mock('$lib/stores/process-drag-live', () => ({ processDrag: { press: vi.fn() } }));
+const closeRun = vi.hoisted(() => vi.fn());
+vi.mock('$lib/stores/process-close', () => ({
+  closeActFor: vi.fn(() => ({ label: 'Close (ends the agent)', title: 'Close: ends the agent', run: closeRun }))
+}));
 
 import { flushSync, mount, unmount } from 'svelte';
 import PaneControls from './PaneControls.svelte';
+import PaneCloseButton from './PaneCloseButton.svelte';
 
 /**
  * The placement controls a pane header carries: Split right / Split down (a new terminal in the new
@@ -180,9 +185,53 @@ describe('PaneControls on a terminal', () => {
     try {
       render({ processId: 'tile', noSplit: true });
       expect(q('[data-testid="pane-split-right"]')).toBeNull();
-      expect(q('[data-testid="pane-more"]')).toBeNull();
+      // Nothing to place under ⋯ but its Close.
+      openMenu();
+      expect(Array.from(document.querySelectorAll('[data-testid="pane-menu"] [role="menuitem"]'))
+        .map((b) => b.getAttribute('data-testid'))).toEqual(['pane-menu-close']);
     } finally {
       actions.state.mockImplementation(usual);
     }
+  });
+});
+
+describe('PaneControls Close', () => {
+  it('ends the ⋯ menu with the rail\'s Close, named and done by the one close act', () => {
+    render({ processId: 'agent-1' });
+    openMenu();
+    const all = Array.from(document.querySelectorAll('[data-testid="pane-menu"] [role="menuitem"]'));
+    expect(all.at(-1)!.getAttribute('data-testid')).toBe('pane-menu-close');
+    expect(all.at(-1)!.textContent?.trim()).toBe('Close (ends the agent)');
+    item('pane-menu-close')!.click();
+    expect(closeRun).toHaveBeenCalledOnce();
+  });
+
+  it('leaves a modal before it closes', () => {
+    const modal = { active: true, set: vi.fn() };
+    render({ processId: 'page', modal });
+    openMenu();
+    item('pane-menu-close')!.click();
+    expect(modal.set).toHaveBeenCalledWith(false);
+    expect(closeRun).toHaveBeenCalledOnce();
+  });
+
+  it('a terminal inline in a shell\'s transcript has no Close: it is not a process of its own', () => {
+    render({ inline: { dock: vi.fn(), move: vi.fn() } });
+    openMenu();
+    expect(item('pane-menu-close')).toBeNull();
+  });
+});
+
+describe('PaneCloseButton (a tile header\'s ×)', () => {
+  it('is named for the close act and runs it', () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(PaneCloseButton, { target: host, props: { desktopId: 'd1', processId: 'agent-1' } } as never) as Record<string, unknown>;
+    flushSync();
+    const x = q('[data-testid="pane-close"]')!;
+    expect(x.getAttribute('aria-label')).toBe('Close (ends the agent)');
+    expect(x.getAttribute('title')).toBe('Close: ends the agent');
+    x.click();
+    expect(closeRun).toHaveBeenCalledOnce();
   });
 });

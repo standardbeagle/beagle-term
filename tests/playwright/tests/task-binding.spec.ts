@@ -3,6 +3,7 @@ import {
   addDesktop,
   closeAllSessions,
   resetAppState,
+  showDock,
   desktopSidebar,
   getDefaultWslDistro,
   checkWslSessionServer,
@@ -166,6 +167,8 @@ function card(page: Page, host: string): Locator {
 }
 
 async function expectDiff(page: Page, host: string, files: number): Promise<void> {
+  // A task does not bring a put-away dock back (dock.svelte.ts); open it as a user would.
+  await showDock(page);
   const c = card(page, host);
   const diff = c.getByRole('button', { name: 'Diff' });
   await expect(diff, `the ${host} task never bound to its host`).toBeEnabled({ timeout: 150_000 });

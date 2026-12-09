@@ -37,6 +37,7 @@
   import { composeBlockCopy, copySourcesIn } from '$lib/utils/block-copy';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import PaneControls from './PaneControls.svelte';
+  import PaneCloseButton from './PaneCloseButton.svelte';
   import { processDrag } from '$lib/stores/process-drag-live';
   import PaneSplitButtons from './PaneSplitButtons.svelte';
   import EndedProcessBar from './EndedProcessBar.svelte';
@@ -1967,6 +1968,7 @@ import type { Execution } from '$lib/types';
         onStop={() => desktopStore.stopExecution(execution.id)}
         onDock={() => dockBlock(execution.id)}
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}
+        closeControl={tile ? tileClose : undefined}
         onHeaderDrag={tile ? (e, el) => processDrag.press(e, desktopId!, tile, { el }) : undefined}
       />
       {#snippet tileControls()}
@@ -1978,6 +1980,10 @@ import type { Execution } from '$lib/types';
              a shell on its session can hold it (inline-pty-dock.ts mergeTile). -->
         <PaneControls desktopId={desktopId!} processId={tile!} noSplit
           merge={desktopStore.canMergeTerminal(desktopId!, tile!) ? () => mergeTile(tile!) : undefined} />
+      {/snippet}
+      {#snippet tileClose()}
+        <!-- The tile's ×: the rail's Close, the same act (process-close.ts). -->
+        <PaneCloseButton desktopId={desktopId!} processId={tile!} />
       {/snippet}
       {#snippet inlineControls()}
         <PaneControls desktopId={desktopId!} processId={inline!} inline={{

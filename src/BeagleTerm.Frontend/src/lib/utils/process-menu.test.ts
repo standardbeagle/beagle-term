@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildProcessMenu, type ProcessMenuActs, type ProcessMenuFacts } from './process-menu';
+import { buildProcessMenu, closeItem, type ProcessMenuActs, type ProcessMenuFacts } from './process-menu';
 
 function facts(over: Partial<ProcessMenuFacts> = {}): ProcessMenuFacts {
   return { type: 'powershell', docked: false, remote: false, disconnected: false, connecting: false, ...over };
@@ -57,5 +57,22 @@ describe('buildProcessMenu', () => {
     items[2].action();
     items[3].action();
     expect(r.calls).toEqual(['clear', 'close']);
+  });
+});
+
+describe('closeItem', () => {
+  it('is the same line the menu ends with, for every kind', () => {
+    for (const f of [facts(), facts({ type: 'agent' }), facts({ connecting: true }),
+      facts({ clear: { label: 'Close — remove this ended process from the desktop', removesProcess: true } })]) {
+      expect(closeItem(f, recorder().acts).label).toBe(labels(f).at(-1));
+    }
+  });
+
+  it('clears an ended process and ends a live one', () => {
+    const r = recorder();
+    closeItem(facts({ clear: { label: 'x', removesProcess: true } }), r.acts).action();
+    closeItem(facts({ clear: { label: 'x', removesProcess: false } }), r.acts).action();
+    closeItem(facts(), r.acts).action();
+    expect(r.calls).toEqual(['clear', 'close', 'close']);
   });
 });

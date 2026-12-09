@@ -123,12 +123,6 @@
   import { startWindowCalls } from '$lib/stores/window-call-wiring';
   import { startDesktopSync } from '$lib/stores/desktop-sync';
   import { connectionKindFromString } from '$lib/utils/connection';
-  import { processStore } from '$lib/stores/process.svelte';
-  import type {
-    JobDiscoveredPayload,
-    JobListPayload,
-    PtyBackgroundedPayload
-  } from '$lib/types';
 
   // --- Panel toggles (the right rail's visibility is dockStore's) ---
   let showEnvVars = $state(false);
@@ -148,25 +142,16 @@
     return fg?.sessionManagerId;
   });
 
-  // --- Background command tracking (app-level) ---
-  let hasBackgroundProcesses = $derived(
-    Array.from(processStore.processes.values()).some(p => p.state === 'backgrounded')
-  );
-
   // --- Overlay manager (provides context to OverlayStack and descendants) ---
   // A chat sent to the background lands on the dock, so bring the dock out of hiding.
   const overlayManager = createOverlayManager(() => { dockStore.reveal(); });
   /** Every question waiting on the user, from every source: the pill and the queue read it. */
   const questions = questionsStore();
 
-  // Reveal the dock when background commands APPEAR — the edge, not the state, so putting the
-  // dock away is not undone for as long as anything is backgrounded.
-  let hadBackgroundProcesses = false;
-  $effect(() => {
-    const has = hasBackgroundProcesses;
-    if (has && !hadBackgroundProcesses) dockStore.reveal();
-    hadBackgroundProcesses = has;
-  });
+  // New background work (a backgrounded command, a discovered job, a backgrounded PTY) does NOT
+  // bring a put-away dock back: the dock shows itself when it holds something unless the user hid
+  // it, and a hidden dock stays hidden until the user asks (dock.svelte.ts). The status bar's DOCK
+  // lights up to say there is something there.
 
   // The attention store decides visibility from which desktop is the open tab, so it has to be
   // told when that changes: looking at a desktop puts its indicator down, and leaving one whose
@@ -873,12 +858,6 @@
         if (why) console.warn('[window:command]', why);
         flushSync();
       }),
-      // New background work brings the dock out of hiding (reveal flushes itself).
-      on<JobDiscoveredPayload>('job:discovered', () => dockStore.reveal()),
-      on<JobListPayload>('job:list', (payload) => {
-        if (payload.jobs.length > 0) dockStore.reveal();
-      }),
-      on<PtyBackgroundedPayload>('pty:backgrounded', () => dockStore.reveal()),
       // An embedded page a PTY asked for goes on the overlay of the desktop that PTY is on.
       ...subscribeIframeRouting(() => desktopStore.desktops, overlayManager),
       // Credential and replace-the-server questions (auth-prompts.svelte.ts).
