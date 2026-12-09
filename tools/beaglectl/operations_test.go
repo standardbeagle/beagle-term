@@ -16,7 +16,7 @@ import (
 // serve accepts one connection and answers each request line with whatever lines reply returns.
 func serve(t *testing.T, reply func(req map[string]any) []string) string {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "d.sock")
+	sock := filepath.Join(shortTempDir(t), "d.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -140,7 +140,7 @@ func TestDiscoverDaemonPrefersTheEnvironment(t *testing.T) {
 // A terminal's own daemon (BEAGLE_DAEMON_SOCKET, set by the daemon that started it) outranks a
 // discovery file naming another daemon, and its key is read from beside its socket.
 func TestDiscoverDaemonEnvironmentSocketReadsTheKeyBesideIt(t *testing.T) {
-	runtime := t.TempDir()
+	runtime := shortTempDir(t)
 	t.Setenv("XDG_RUNTIME_DIR", runtime)
 	t.Setenv("BEAGLETERM_INSTANCE", "")
 	t.Setenv("BEAGLE_DAEMON_KEY", "")
@@ -158,7 +158,7 @@ func TestDiscoverDaemonEnvironmentSocketReadsTheKeyBesideIt(t *testing.T) {
 }
 
 func TestDiscoverDaemonReadsTheDiscoveryFileAndKey(t *testing.T) {
-	runtime := t.TempDir()
+	runtime := shortTempDir(t)
 	t.Setenv("BEAGLE_DAEMON_SOCKET", "")
 	t.Setenv("XDG_RUNTIME_DIR", runtime)
 	t.Setenv("BEAGLETERM_INSTANCE", "")
@@ -180,7 +180,7 @@ func TestDiscoverDaemonReadsTheDiscoveryFileAndKey(t *testing.T) {
 }
 
 func TestNamedInstanceUsesItsOwnDirectory(t *testing.T) {
-	runtime := t.TempDir()
+	runtime := shortTempDir(t)
 	t.Setenv("XDG_RUNTIME_DIR", runtime)
 
 	t.Setenv("BEAGLETERM_INSTANCE", "")
@@ -205,11 +205,8 @@ func TestDiscoverDaemonFindsAHostDaemonByItsWellKnownSocket(t *testing.T) {
 	// A WSL/SSH host's daemon runs --daemon: a session-server socket and key, no local-server.info.
 	// A short directory, as a real runtime dir is: t.TempDir() is too long for a socket path, and
 	// the daemon (and so discovery) refuses one that does not fit.
-	runtime, err := os.MkdirTemp("", "bt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(runtime) })
+	runtime := shortTempDir(t)
+	var err error
 	t.Setenv("BEAGLE_DAEMON_SOCKET", "")
 	t.Setenv("XDG_RUNTIME_DIR", runtime)
 	t.Setenv("BEAGLETERM_INSTANCE", "")
@@ -233,7 +230,7 @@ func TestDiscoverDaemonFindsAHostDaemonByItsWellKnownSocket(t *testing.T) {
 
 func TestDiscoverDaemonSaysWhereItLooked(t *testing.T) {
 	t.Setenv("BEAGLE_DAEMON_SOCKET", "")
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", shortTempDir(t))
 	t.Setenv("BEAGLETERM_INSTANCE", "")
 
 	_, err := DiscoverDaemon()

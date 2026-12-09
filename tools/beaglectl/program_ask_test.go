@@ -25,11 +25,7 @@ type fakePQ struct {
 
 func newFakePQ(t *testing.T, reply func(string, map[string]any) (any, map[string]any)) *fakePQ {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "pq")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := shortTempDir(t)
 	f := &fakePQ{t: t, path: filepath.Join(dir, "pq.sock"), reply: reply}
 	l, err := net.Listen("unix", f.path)
 	if err != nil {
