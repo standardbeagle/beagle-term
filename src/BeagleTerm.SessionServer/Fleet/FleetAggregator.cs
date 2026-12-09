@@ -39,7 +39,16 @@ internal sealed record FleetAllocationWire(
     FleetOveruseWire? Overuse = null,
     // A run's group (build | test | ci | other) and its wait's attention state (FleetLiveRuns); absent on what is not a run.
     string? Group = null, string? Attention = null,
-    string? Repo = null);
+    string? Repo = null,
+    // Where the run came from (FleetOrigins, docs/features/provenance.md): the terminal that started it, when known.
+    FleetOriginWire? Origin = null);
+
+/// <summary>
+/// Where a run or hold came from: how it was traced (<c>label</c> | <c>ancestry</c> | <c>ssh-socket</c> | <c>unknown</c>),
+/// the host and terminal (its pane, its agent, its project), and the window's key for that host.
+/// </summary>
+internal sealed record FleetOriginWire(string Method, string? Host = null, string? ProcessId = null, string? Pane = null,
+    string? Agent = null, string? Project = null, string? Name = null, string? HostKey = null);
 
 /// <summary>
 /// A run using well over what it booked (<see cref="FleetOveruse"/>): since when, booked vs measured cores,
@@ -261,6 +270,7 @@ internal static class FleetAggregator
         CurrentCores = fromQueue.CurrentCores ?? fromLs.CurrentCores,
         CpuSeconds = fromQueue.CpuSeconds ?? fromLs.CpuSeconds,
         Repo = fromQueue.Repo ?? fromLs.Repo,
+        RunnerPid = fromQueue.RunnerPid ?? fromLs.RunnerPid,
         QueuedAt = fromQueue.QueuedAt ?? fromLs.QueuedAt,
         AdmittedAt = fromQueue.AdmittedAt ?? fromLs.AdmittedAt,
         Labels = fromQueue.Labels.Count > 0 ? fromQueue.Labels : fromLs.Labels,

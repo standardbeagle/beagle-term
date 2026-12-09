@@ -220,6 +220,25 @@ export interface FleetAllocation {
   attention?: 'stalled';
   /** The run's repository: its `repo` label, else its project root's last segment. */
   repo?: string;
+  /** Which terminal started it, once the daemon has traced it (docs/features/provenance.md). */
+  origin?: FleetOrigin;
+}
+
+/** Where a run or hold came from: the terminal that started it and how that was found. */
+export interface FleetOrigin {
+  /** label | ancestry | ssh-socket | unknown */
+  method: string;
+  host?: string;
+  processId?: string;
+  /** Its tmux-style pane address (`%6`). */
+  pane?: string;
+  /** The agent running in it (claude, codex, …). */
+  agent?: string;
+  project?: string;
+  /** The terminal's name. */
+  name?: string;
+  /** How the window reaches its host: `<hostKey>/<processId>` is a message address. */
+  hostKey?: string;
 }
 
 /** A run using well over what it booked (the daemon's `FleetOveruse`). */

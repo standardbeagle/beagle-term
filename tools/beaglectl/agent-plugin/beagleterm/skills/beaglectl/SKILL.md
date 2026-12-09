@@ -59,6 +59,11 @@ wait exits 0 when the state is reached, 124 on timeout, 125 when there is no suc
 
 Prefer the mailbox for an agent: typing interrupts it. See the beagleterm-messaging skill.
 
+Who started a process or tman run, here or on another machine (its terminal, agent, project, pane),
+traced through ssh hops too:
+
+    beaglectl provenance build3 8fa04d6258edba86   # host, then a pid or a tman run id
+
 ## Wait for what happens next
 
     beaglectl events watch --select pane:%2 --type process.exited --count 1 --timeout 600
@@ -100,7 +105,7 @@ outside a terminal that offers resume.
 
 exposes the same verbs as tools (terminal_list, terminal_read, terminal_send, terminal_key,
 terminal_wait, terminal_kill, run_command, operation_*, process_list, message_send,
-message_read, message_ack, events_watch, events_emit, notice_post, notice_wait, notice_list, shutdown_status, beagleterm_capabilities) plus PowerShell objects as JSON, and one `ui` tool for the window's
+message_read, message_ack, events_watch, events_emit, notice_post, notice_wait, notice_list, shutdown_status, provenance_of, beagleterm_capabilities) plus PowerShell objects as JSON, and one `ui` tool for the window's
 editors, viewers, panels, chats, dock and browser panels (`ui {domain: "help"}` lists its verbs).
 
 ## More

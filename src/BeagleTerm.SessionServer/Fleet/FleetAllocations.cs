@@ -100,9 +100,33 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         if (!Aggregates || !FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
         var overuse = new FleetOveruse(new FleetOveruseHost(this, processes, messages, surfaces.Store, bus));
-        Annotate = overuse.Annotate;
+        AddAnnotation(overuse.Annotate);
         _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
         _overuse = overuse;
+    }
+
+    /// <summary>Adds a snapshot annotation after the ones already set.</summary>
+    internal void AddAnnotation(Func<FleetSnapshotWire, FleetSnapshotWire> annotate)
+    {
+        var before = Annotate;
+        Annotate = before is null ? annotate : s => annotate(before(s));
+    }
+
+    private IDisposable? _provenance;
+
+    /// <summary>
+    /// Registers the inventory's machines and tman runs with core's provenance (<see cref="FleetProvenanceSource"/>),
+    /// and on the aggregating daemon marks every run with where it came from (<see cref="FleetOrigins"/>).
+    /// </summary>
+    internal void StartProvenance(Provenance.ProvenanceRpcHandler provenance)
+    {
+        if (_provenance is not null) return;
+        _provenance = provenance.RegisterSource(new FleetProvenanceSource(this));
+        if (!Aggregates) return;
+        // relayed: the source reads every machine this daemon polls, so a run it cannot find is not the window's to find.
+        var origins = new FleetOrigins(async (machine, id, ct) =>
+            (await provenance.OfAsync(machine, null, id, relayed: true, ct).ConfigureAwait(false)).Answer, MarkDirty, _time);
+        AddAnnotation(origins.Annotate);
     }
 
     /// <summary>A hold changed (queued/admitted/position/ended): the bus event; set by the handler.</summary>
@@ -529,6 +553,7 @@ internal sealed partial class FleetAllocations : IDisposable
     public void Dispose()
     {
         _overuseQuestions?.Dispose();
+        _provenance?.Dispose();
         _overuse?.Dispose();
         Runs?.Dispose();
         _push?.Dispose();

@@ -10,7 +10,7 @@
    */
   import type { FleetAllocation } from '$lib/types/fleet';
   import {
-    ageText, allocationActions, allocationAgent, allocationChips, allocationTitle, coresText, distinct,
+    ageText, allocationActions, allocationAgent, allocationChips, allocationOrigin, allocationOriginTitle, allocationTitle, coresText, distinct,
     filterAllocations, memText, sortAllocations, type AllocationSortKey
   } from '$lib/utils/fleet-view';
 
@@ -150,6 +150,10 @@
               {#each allocationChips(a) as [k, v] (k)}
                 <span class="chip" title="{k}={v}">{k}={v}</span>
               {/each}
+              {#if allocationOrigin(a)}
+                <span class="origin" class:unknown={a.origin?.method === 'unknown'} data-testid="fleet-origin"
+                  data-method={a.origin?.method} title={allocationOriginTitle(a)}>{allocationOrigin(a)}</span>
+              {/if}
             </td>
             <td data-label="Kind">{a.kind}</td>
             <td data-label="Machine">{a.machine}{a.queue ? ` / ${a.queue}` : ''}</td>
@@ -294,6 +298,18 @@
   .chip.warn {
     color: var(--tx-warn);
     border-color: var(--st-stalled);
+  }
+
+  .origin {
+    display: block;
+    font-size: var(--fs-label);
+    color: var(--text-secondary, var(--text-muted));
+    overflow-wrap: anywhere;
+  }
+
+  .origin.unknown {
+    color: var(--text-muted);
+    font-style: italic;
   }
 
   .state {
