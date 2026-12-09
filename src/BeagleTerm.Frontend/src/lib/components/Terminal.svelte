@@ -1059,6 +1059,32 @@ import type { Execution } from '$lib/types';
     return { fallback: last ? lastOutputLine(last.outputs) || last.command : '' };
   }
 
+  // --- Drops from a pane drag (process-drag.svelte.ts) -----------------------------------------
+  // This desktop's panes as drawn, measured at the moment of the drag (never stored): each layout
+  // pane's column, or the whole output for a process shown alone. Covered by an overlay, none.
+  $effect(() => {
+    const id = desktopId;
+    if (!id) return;
+    return processDrag.registerPanes({
+      desktopId: id,
+      isPane: (processId) => paneIds.includes(processId),
+      paneAt: (x, y) => {
+        if (layerHidden) return null;
+        const inside = (r: DOMRect) => r.width > 0 && r.height > 0 && x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        const boxOf = (r: DOMRect) => ({ left: r.left, top: r.top, width: r.width, height: r.height });
+        if (splitActive) {
+          for (const el of panesEl?.querySelectorAll<HTMLElement>(':scope > [data-testid="layout-pane"]') ?? []) {
+            const r = el.getBoundingClientRect();
+            if (inside(r) && el.dataset.processId) return { processId: el.dataset.processId, box: boxOf(r), inLayout: true };
+          }
+          return null;
+        }
+        const r = outputContainer?.getBoundingClientRect();
+        return r && foregroundId && inside(r) ? { processId: foregroundId, box: boxOf(r), inLayout: false } : null;
+      }
+    });
+  });
+
   /** A border drag is under way: boxes follow the pointer without animating. */
   let draggingBorder = $state(false);
 
@@ -1860,14 +1886,14 @@ import type { Execution } from '$lib/types';
 </script>
 
     <!-- A pane's header, herdr desktop's way: its name, and on hover or focus its layout buttons.
-         It is the pane's handle: dragged onto the dock it docks the pane
+         It is the pane's handle: dragged, it goes onto another pane, the dock or a desktop
          (process-drag.svelte.ts) — never the body, where a drag selects text. A shell pane's blocks
          carry no placement controls of their own (a tile's, a chat's and a page's headers do), so
          its splits are here; `lone` is the header of a shell shown alone, which has no zoom. -->
     {#snippet paneHeader(processId: string, focused: boolean, lone: boolean)}
       <div class="pane-title pane-reveal-host" class:focused class:lone data-testid={lone ? 'lone-pane-title' : 'pane-title'}
         data-process-id={processId}
-        title={processById.get(processId)?.name ? `${processById.get(processId)?.name} · drag to the dock` : ''}
+        title={processById.get(processId)?.name ? `${processById.get(processId)?.name} · drag to a pane, the dock or another desktop` : ''}
         onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
         ><span class="pane-name">{processById.get(processId)?.name ?? ''}</span>
         {#if desktopId && splitsFromTitle(processId)}
@@ -1941,6 +1967,7 @@ import type { Execution } from '$lib/types';
         onStop={() => desktopStore.stopExecution(execution.id)}
         onDock={() => dockBlock(execution.id)}
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}
+        onHeaderDrag={tile ? (e, el) => processDrag.press(e, desktopId!, tile, { el }) : undefined}
       />
       {#snippet tileControls()}
         <!-- A terminal tile is a desktop process like a chat or a browser panel: the same Move /
@@ -1980,8 +2007,6 @@ import type { Execution } from '$lib/types';
             style:width="{(box?.w ?? 0) * 100}%" style:height="{(box?.h ?? 0) * 100}%"
             onpointerdown={() => (mode === 'live' ? focusPane(processId) : focusGlance(processId))}>
             {#if paneState}<StateRing state={paneState} announce={false} />{/if}
-            <!-- The title is the pane's handle: dragged onto the dock it docks the pane
-                 (process-drag.svelte.ts). Never the body, where a drag selects text. -->
             {@render paneHeader(processId, processId === foregroundId, false)}
             {#if mode === 'live'}<SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} />{/if}
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}

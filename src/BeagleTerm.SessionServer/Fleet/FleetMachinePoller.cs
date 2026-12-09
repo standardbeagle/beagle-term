@@ -35,7 +35,10 @@ internal sealed class FleetMachinePoller : IDisposable
     private readonly object _gate = new();
     private MachinePoll _last = MachinePoll.Never;
     private DateTimeOffset _capsAt = DateTimeOffset.MinValue;
-    private bool _holdJson, _holdWait, _watch;
+
+    /// <summary>Test seam: the next poll asks tman what it supports again.</summary>
+    internal void ResetCapsForTests() => _capsAt = DateTimeOffset.MinValue;
+    private bool _holdJson, _holdWait, _holdRunning, _watch;
     private Process? _watcher;
     private Task? _loop;
 
@@ -131,11 +134,12 @@ internal sealed class FleetMachinePoller : IDisposable
                     _capsAt = now;
                     _holdJson = await HelpMentionsAsync(["help", "hold"], "--json", ct).ConfigureAwait(false);
                     _holdWait = _holdJson && await HelpMentionsAsync(["help", "hold"], "--wait", ct).ConfigureAwait(false);
+                    _holdRunning = await HelpMentionsAsync(["help", "hold"], "--running", ct).ConfigureAwait(false);
                     _watch = !_transport.ViaSsh && await HelpMentionsAsync(["help", "watch"], "watch", ct).ConfigureAwait(false);
                 }
                 var ls = await Run(_transport, ["ls", "--json"], CallTimeout, ct).ConfigureAwait(false);
                 var runs = ls.ExitCode == 0 ? TmanJson.ParseLs(ls.Stdout) : null;
-                next = new MachinePoll("ok", null, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait));
+                next = new MachinePoll("ok", null, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait, _holdRunning));
             }
         }
         bool changed;
