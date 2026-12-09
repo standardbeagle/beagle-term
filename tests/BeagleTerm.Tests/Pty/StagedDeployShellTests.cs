@@ -356,6 +356,39 @@ public sealed class StagedDeployShellTests : IDisposable
         GC.KeepAlive(socket);
     }
 
+    /// <summary>
+    /// Live only (an automatic upgrade, or an Upgrade now the user was told keeps everything running): a refused upgrade
+    /// is NOT a restart. The previous install goes back under the daemon, which keeps serving, and the report says
+    /// <c>upgrade</c> failed with rollback <c>kept</c> — the window then asks.
+    /// </summary>
+    [SkippableFact]
+    public async Task LiveOnlySwap_KeepsTheDaemonServing_AndPutsTheInstallBack_WhenTheUpgradeIsRefused()
+    {
+        var sh = RequireShell();
+        Skip.IfNot(OperatingSystem.IsLinux(), "a live upgrade is Linux-only");
+        await WriteOldFdInstallAsync();
+        WritePayload(Upload, ("BeagleTerm.SessionServer", FakeServer));
+        var daemon = FakeDaemon(out var socket);
+        var upgrade = FakeUpgradeCommand("echo 'BEAGLE_UPGRADE_FAILED=preflight a terminal cannot move'", endsDaemon: false);
+
+        var output = Run(sh, Prepare(useFd: false, "sc-hash") + "; " + "SOCK=\"$HOME/run/s.sock\"; " +
+            StagedDeploy.SwapScript(Layout, Token, useFd: false, InHome(Upload), upgrade, liveOnly: true));
+
+        var report = StagedDeploy.Parse(output);
+        Assert.False(report.Upgraded, output);
+        Assert.False(report.Installed, output);
+        Assert.True(report.LiveUpgradeRefused, output);
+        Assert.Equal("kept", report.Rollback);
+        Assert.DoesNotContain("restarting the server instead", output);
+        Assert.False(daemon.HasExited, "a refused live-only upgrade never stops the daemon");
+        Assert.True(File.Exists(Path.Combine(_home, "run", "s.pid")));
+        // The previous (FD) install is back in place, and the staged one is gone.
+        Assert.Equal("fd-hash", (await File.ReadAllTextAsync(Path.Combine(Install, ".version-fd"))).Trim());
+        Assert.False(File.Exists(Path.Combine(Install, ".version")));
+        Assert.Equal("the session server could not be upgraded live, so it was kept running", report.UserPhrase());
+        GC.KeepAlive(socket);
+    }
+
     /// <summary>With no daemon running there is nothing to upgrade: the plain swap, no upgrade call.</summary>
     [SkippableFact]
     public async Task LiveSwap_WithNoDaemon_IsThePlainSwap()

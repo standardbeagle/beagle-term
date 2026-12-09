@@ -1037,7 +1037,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             step.Progress?.Report(new ConnectionProgress(DeployStage, "Deploying session server..."));
             var result = await RunWithStageTimeoutAsync(ct, DaemonStartTimeoutMs, "bootstrap:deploy",
                 c => RunCommandAsync(BuildSwapAndStartScript(layout, token, tarWord, server.UseFd, BuildDaemonStart(),
-                    LiveUpgradeEnabled ? StagedDeploy.LiveUpgradeCommand(layout, server.UseFd, PosixShell.Quote(_dotnetPath ?? "dotnet")) : null), c))
+                    LiveUpgradeEnabled ? StagedDeploy.LiveUpgradeCommand(layout, server.UseFd, PosixShell.Quote(_dotnetPath ?? "dotnet")) : null,
+                    LiveUpgradeOnly), c))
                 .ConfigureAwait(false);
             var swapped = StagedDeploy.Parse(result);
             LogReport("swap", swapped);
@@ -1053,7 +1054,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             var startFailure = DaemonStartFailure(result, DaemonSocketWaitSeconds);
             if (swapped.Rollback == "kept" && startFailure is null)
             {
-                RecordFailedUpgrade(server.LocalHash, swapped.UserPhrase());
+                RecordFailedUpgrade(server.LocalHash, swapped.UserPhrase(), swapped.LiveUpgradeRefused);
                 return;
             }
             throw new ConnectionFailedException(ConnectionFailureReason.DeployFailed,
@@ -1392,18 +1393,19 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// flavor to start — the new one, or the previous one the swap put back.
     /// </summary>
     internal static string BuildSwapAndStartScript(RemoteHostLayout layout, string token, string tarWord, bool useFd,
-        string startScript, string? liveUpgrade = null) =>
+        string startScript, string? liveUpgrade = null, bool liveOnly = false) =>
         string.Join("; ",
             RemoteSocketPathPrologue,
             RecordDeployerScript,
-            StagedDeploy.SwapScript(layout, token, useFd, tarWord, liveUpgrade),
+            StagedDeploy.SwapScript(layout, token, useFd, tarWord, liveUpgrade, liveOnly),
             ClearDeployerScript,
             // Remove any stale PSGallery PsBash install — the version-matched module ships
             // embedded in the session server and is imported by path at runspace init. A
             // leftover gallery 0.1.0 shadows it and breaks ls/cat/etc.
             $"if [ \"$_DS\" = installed ]; then {Utilities.PsBashDeployment.GetCleanupScript()}; fi",
-            // Replaced live: the successor is serving the socket already, nothing to start.
-            $"if [ \"${{_UPG:-}}\" = 1 ] && [ -S \"$SOCK\" ]; then echo {DaemonStartedMarker}; " +
+            // Replaced live: the successor is serving the socket already, nothing to start. Refused live-only: the
+            // previous server is still serving it, and is attached to as it is.
+            $"if {{ [ \"${{_UPG:-}}\" = 1 ] || [ \"${{_LIVEKEPT:-}}\" = 1 ]; }} && [ -S \"$SOCK\" ]; then echo {DaemonStartedMarker}; " +
             $"elif [ \"$_DS\" = installed ] || {{ [ \"$_DS\" = kept ] && {StagedDeploy.StartableInstallTest(useFd)}; }}; " +
             $"then {startScript}; else echo '{DaemonStartFailedMarker}no session server is installed'; fi");
 

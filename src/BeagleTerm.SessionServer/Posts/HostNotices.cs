@@ -90,16 +90,21 @@ internal sealed class HostNotices
         Withdraw(ShutdownKey);
     }
 
-    /// <summary>This daemon took <paramref name="terminals"/> terminals over by live upgrade. A passing note, never a warning: nothing was lost.</summary>
-    public void Upgraded(int terminals)
-        => Write(UpgradedKey, "info", "ambient", "Session server upgraded",
-            $"The session server on {_hostName} was upgraded. " + terminals switch
-            {
-                0 => "No terminal was running.",
-                1 => "Your terminal kept running.",
-                _ => $"Your {terminals} terminals kept running.",
-            },
+    /// <summary>
+    /// This daemon handed its terminals to a newer build, and the handover cut some things off (<paramref name="cut"/>:
+    /// one line per kind, <see cref="BeagleTerm.Utilities.UpgradeImpact.Phrases(bool)"/> in the past tense). An upgrade
+    /// that cut NOTHING off is never posted: the window's host tag shows it, and that is all (LiveUpgradePolicy). What
+    /// was cut has no decision left at the host: each pane that held one marks it with Restart, and an agent chat comes
+    /// back with its conversation. So this is an outcome to read, not a question.
+    /// </summary>
+    public void UpgradedWithCuts(IReadOnlyList<string> cut)
+    {
+        if (cut.Count == 0) return;
+        Write(UpgradedKey, "warning", "outcome", "Session server upgraded — some work restarted",
+            $"The session server on {_hostName} was upgraded live; the terminals that could move kept running. Not carried over: "
+            + string.Join("; ", cut) + ". Each pane that held one offers Restart.",
             []);
+    }
 
     /// <summary>
     /// The daemon dropped a notification for lack of room (<c>server.busy</c>): lost live state, a keystroke or a

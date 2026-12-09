@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.Tests.Helpers;
@@ -92,19 +93,64 @@ public sealed class HostNoticesTests
     }
 
     [Fact]
-    public void ALiveUpgrade_IsAQuietHostNote_OnePerHost()
+    public void ALiveUpgradeThatCutSomethingOff_IsAnOutcomeNamingWhat_OnePerHost()
     {
         var store = new PostStore(null, _time);
         var notices = new HostNotices(store, _time, "box");
 
-        notices.Upgraded(3);
-        notices.Upgraded(2);
+        notices.UpgradedWithCuts(["1 terminal was ended"]);
+        notices.UpgradedWithCuts(["2 /claude chats were ended (Restart resumes with --resume)"]);
 
         var post = Assert.Single(Open(store));
         Assert.Equal(HostNotices.UpgradedKey, post.Key);
-        Assert.Equal("ambient", post.Demand);
-        Assert.Equal("info", post.Severity);
-        Assert.Contains("2 terminals kept running", post.Body);
+        Assert.Equal("outcome", post.Demand);
+        Assert.Equal("warning", post.Severity);
+        Assert.Contains("2 /claude chats were ended", post.Body);
+        Assert.Empty(post.Actions);
+    }
+
+    [Fact]
+    public void ALiveUpgradeThatCutNothingOff_PostsNothing()
+    {
+        var store = new PostStore(null, _time);
+        new HostNotices(store, _time, "box").UpgradedWithCuts([]);
+        Assert.Empty(Open(store));
+    }
+
+    private sealed class UpgradeHost : IShutdownHost
+    {
+        public readonly List<ShutdownTerminal> Live = [];
+        public readonly List<LedgerTerminal> Other = [];
+        public LiveUpgradeReadiness Readiness = LiveUpgradeReadiness.Unavailable("not asked");
+        public IReadOnlyList<ShutdownTerminal> Terminals() => Live.ToList();
+        public Task<bool> MailAsync(string processId, string text, CancellationToken ct) => Task.FromResult(true);
+        public void Emit(string type, object data) { }
+        public void NotifyClients(string method, object payload) { }
+        public Task FinalStopAsync(string reason, CancellationToken ct) => Task.CompletedTask;
+        public IReadOnlyList<LedgerTerminal> OtherWork() => Other.ToList();
+        public LiveUpgradeReadiness LiveUpgrade() => Readiness;
+    }
+
+    /// <summary>
+    /// The donor reads what the upgrade cuts off from its own live preview, before it hands over (the successor sees only
+    /// what moved): nothing when every terminal moves and nothing runs, else one past-tense line per kind.
+    /// </summary>
+    [Fact]
+    public void TheDonor_NamesWhatTheUpgradeCutOff_FromItsOwnPreview_AndNothingWhenItImpactsNothing()
+    {
+        var host = new UpgradeHost();
+        host.Live.Add(new ShutdownTerminal("pty", null, "shell", ActivityClassifier.Idle));
+        host.Live.Add(new ShutdownTerminal("pipes", null, "claude", ActivityClassifier.Idle, Agent: "claude"));
+        host.Readiness = new LiveUpgradeReadiness(true, null, new HashSet<string>(["pty", "pipes"], StringComparer.Ordinal), Shells: 1);
+        var planner = new ShutdownPlanner(host, _time, startTimer: false);
+
+        Assert.Empty(BeagleTerm.SessionServer.SessionServer.UpgradeCutLines(planner));
+
+        host.Readiness = new LiveUpgradeReadiness(true, null, new HashSet<string>(["pty"], StringComparer.Ordinal), Shells: 1);
+        host.Other.Add(new LedgerTerminal(LedgerKinds.ExecId("e1"), ActivityClassifier.Working, null, "make") { Kind = LedgerKinds.Exec });
+        Assert.Equal(
+            ["1 /claude chat was ended (Restart resumes with --resume)", "1 running PowerShell command was stopped"],
+            BeagleTerm.SessionServer.SessionServer.UpgradeCutLines(planner));
     }
 
     [Fact]

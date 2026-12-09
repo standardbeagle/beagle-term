@@ -20,6 +20,7 @@
    * The dot takes the connection profile's colour, so two hosts read apart without a word.
    */
   import RailIcon from './rail-icons.svelte';
+  import { upgradeLabel, upgradeTooltip, type LiveUpgradeStatus } from '$lib/utils/live-upgrade';
 
   interface Props {
     label: string;
@@ -27,20 +28,30 @@
     title?: string;
     state?: SessionManagerState;
     color?: string;
+    /**
+     * An automatic live upgrade of the host's server, running or just done (live-upgrade store): the tag says
+     * "upgrading" / "upgraded" and its tooltip the version change. A status only — it replaces the reconnecting look
+     * the upgrade's own reconnect would otherwise show.
+     */
+    upgrade?: LiveUpgradeStatus | null;
   }
 
-  let { label, title, state, color }: Props = $props();
+  let { label, title, state, color, upgrade = null }: Props = $props();
 
-  const condition = $derived(hostTagCondition(state));
+  const condition = $derived(upgrade ? 'ok' : hostTagCondition(state));
+  const tip = $derived(upgrade ? `${title ?? label} · ${upgradeTooltip(upgrade)}` : (title ?? label));
 </script>
 
-<span class="host connection-badge" data-c={condition} title={title ?? label} style:--hc={color}>
-  {#if condition === 'ok'}
+<span class="host connection-badge" data-c={condition} data-upgrade={upgrade?.phase} title={tip} style:--hc={color}>
+  {#if upgrade?.phase === 'upgrading'}
+    <i class="spin" aria-hidden="true"></i>
+  {:else if condition === 'ok'}
     <i aria-hidden="true"></i>
   {:else}
     <RailIcon name="retry" size={10} />
   {/if}
   <b>{label}</b>
+  {#if upgrade}<em class="upgrade" data-testid="host-upgrade">{upgradeLabel(upgrade)}</em>{/if}
 </span>
 
 <style>
@@ -74,6 +85,30 @@
     border-radius: 50%;
     background: var(--hc, var(--text-subtle));
     flex: none;
+  }
+
+  .upgrade {
+    font-style: normal;
+    color: var(--text-subtle);
+    white-space: nowrap;
+  }
+
+  .host[data-upgrade='upgraded'] .upgrade {
+    color: var(--st-done);
+  }
+
+  /* Upgrading: the dot breathes (no motion for those who asked for none). */
+  .host i.spin {
+    animation: host-upgrade-pulse 1.2s ease-in-out infinite;
+  }
+
+  @keyframes host-upgrade-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.25; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .host i.spin { animation: none; }
   }
 
   .host[data-c='re'] {

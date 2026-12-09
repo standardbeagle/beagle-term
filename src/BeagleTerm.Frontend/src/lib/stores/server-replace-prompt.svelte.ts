@@ -33,7 +33,7 @@ import { send } from '$lib/stores/messages';
  * Optional: a host that does not send it gets the version-mismatch wording, which is what every
  * prompt meant before the field existed.
  */
-export type ServerReplaceQuestion = 'VersionMismatch' | 'UnrecognizedHealth' | 'UnreachableRelay';
+export type ServerReplaceQuestion = 'VersionMismatch' | 'UnrecognizedHealth' | 'UnreachableRelay' | 'UpgradeImpact';
 
 export interface ServerReplacePrompt {
   requestId: string;
@@ -54,6 +54,15 @@ export interface ServerReplacePrompt {
   hostLabel?: string;
   /** When the backend stops waiting (ms since epoch), stamped on arrival. */
   deadline?: number;
+  /**
+   * `UpgradeImpact` only: what the upgrade would cut off, one line per kind, in the daemon's own account ("2 /claude
+   * chats would restart with --resume"). An upgrade that would cut nothing off is never asked about.
+   */
+  impact?: string[];
+  /** `UpgradeImpact` only: the recommended answer — `later` when what would be cut off is busy. */
+  recommend?: 'later' | 'now';
+  /** `UpgradeImpact` only: why it is not (or could not be) upgraded live; the question is then a restart. */
+  detail?: string;
 }
 
 /**
@@ -86,9 +95,14 @@ function normalize(payload: Partial<ServerReplacePrompt> | null | undefined): Se
     remoteVersion: payload.remoteVersion ?? '',
     prompt: payload.prompt ?? 'Replace the session server on this host?',
     question:
-      payload.question === 'UnrecognizedHealth' || payload.question === 'UnreachableRelay'
+      payload.question === 'UnrecognizedHealth' || payload.question === 'UnreachableRelay' || payload.question === 'UpgradeImpact'
         ? payload.question
         : 'VersionMismatch',
+    ...(Array.isArray(payload.impact)
+      ? { impact: payload.impact.filter((l): l is string => typeof l === 'string' && l !== '').slice(0, 16) }
+      : {}),
+    ...(payload.recommend === 'later' || payload.recommend === 'now' ? { recommend: payload.recommend } : {}),
+    ...(typeof payload.detail === 'string' && payload.detail !== '' ? { detail: payload.detail } : {}),
     timeoutMs:
       typeof payload.timeoutMs === 'number' && payload.timeoutMs > 0
         ? payload.timeoutMs
