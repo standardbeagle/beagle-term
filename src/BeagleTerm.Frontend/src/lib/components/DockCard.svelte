@@ -322,7 +322,9 @@
     hover.cancel();
     if (menuItems) {
       e.preventDefault();
-      openMenu(e.clientX, e.clientY);
+      // The menu key fires this at (0, 0): open by the card instead.
+      const r = e.clientX === 0 && e.clientY === 0 ? cardEl?.getBoundingClientRect() : undefined;
+      openMenu(r ? r.left + 12 : e.clientX, r ? r.top + 12 : e.clientY);
       return;
     }
     onContextMenu?.(e);
