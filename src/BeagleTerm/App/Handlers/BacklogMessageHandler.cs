@@ -1,0 +1,150 @@
+using System.Text.Json;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.App.Handlers;
+
+/// <summary>
+/// Relays the frontend's <c>backlog:*</c> requests to the daemon of the host a session manager runs on
+/// (docs/design/backlog/DESIGN.md §6). A thin forwarder: the queue, its order, pause and admission live on each host's
+/// daemon (<c>BacklogRpcHandler</c>). The daemon's <c>backlog.changed</c> / <c>backlog.removed</c> / <c>backlog.state</c>
+/// broadcasts reach the frontend through <see cref="SmHandler"/>'s router as <c>backlog:changed</c> / … .
+///
+/// Each request is bounded here before it crosses (the daemon checks it again): ids, keys, a prompt, a priority.
+/// </summary>
+internal sealed class BacklogMessageHandler : IMessageHandler
+{
+    private const int MaxIdChars = 64;
+    private const int MaxKeyChars = 4200;
+    private const int MaxPathChars = 4096;
+    private const int MaxPromptChars = 16000;
+    private const int MaxTitleChars = 120;
+    private const int MaxDesktopChars = 256;
+
+    private readonly MessageSender _sender;
+    private readonly BridgeRequestPipeline _pipeline;
+    private readonly Func<string?> _defaultSessionManagerId;
+
+    public BacklogMessageHandler(MessageSender sender, BridgeRequestPipeline pipeline, Func<string?> defaultSessionManagerId)
+    {
+        _sender = sender;
+        _pipeline = pipeline;
+        _defaultSessionManagerId = defaultSessionManagerId;
+    }
+
+    /// <summary>How this backend declares itself a window to a session server.</summary>
+    public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
+
+    public void Register(Action<string, Func<JsonElement, Task>> register)
+    {
+        register("backlog:list", p => RelayAsync("backlog:list", "backlog.list", p, ListArgs));
+        register("backlog:add", p => RelayAsync("backlog:add", "backlog.add", p, AddArgs));
+        register("backlog:remove", p => RelayAsync("backlog:remove", "backlog.remove", p, IdArgs));
+        register("backlog:retry", p => RelayAsync("backlog:retry", "backlog.retry", p, IdArgs));
+        register("backlog:reorder", p => RelayAsync("backlog:reorder", "backlog.reorder", p, ReorderArgs));
+        register("backlog:update", p => RelayAsync("backlog:update", "backlog.update", p, UpdateArgs));
+        register("backlog:pause", p => RelayAsync("backlog:pause", "backlog.pause", p, PauseArgs));
+        register("backlog:resume", p => RelayAsync("backlog:resume", "backlog.resume", p, PauseArgs));
+        register("backlog:clear", p => RelayAsync("backlog:clear", "backlog.clear", p, PauseArgs));
+    }
+
+    private static string? Str(JsonElement p, string name, int max) =>
+        p.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+            && v.GetString() is { Length: > 0 } s && s.Length <= max && !s.Contains('\0') ? s : null;
+
+    /// <summary>A property that is absent is fine; one that is present must pass.</summary>
+    private static bool Bad(JsonElement p, string name, int max) =>
+        p.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null && Str(p, name, max) is null;
+
+    private Dictionary<string, object?>? ListArgs(JsonElement p)
+    {
+        if (Bad(p, "project", MaxKeyChars)) return null;
+        var args = Window.Into(new Dictionary<string, object?> { ["subscribe"] = true });
+        if (Str(p, "project", MaxKeyChars) is { } project) args["project"] = project;
+        return args;
+    }
+
+    private static Dictionary<string, object?>? IdArgs(JsonElement p) =>
+        Str(p, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null;
+
+    private static Dictionary<string, object?>? PauseArgs(JsonElement p)
+    {
+        if (Bad(p, "project", MaxKeyChars)) return null;
+        return Str(p, "project", MaxKeyChars) is { } project ? new() { ["project"] = project } : new();
+    }
+
+    private static Dictionary<string, object?>? ReorderArgs(JsonElement p)
+    {
+        if (Str(p, "id", MaxIdChars) is not { } id) return null;
+        var args = new Dictionary<string, object?> { ["id"] = id };
+        if (Str(p, "beforeId", MaxIdChars) is { } before) args["beforeId"] = before;
+        else if (Str(p, "position", 8) is "top" or "bottom") args["position"] = Str(p, "position", 8);
+        else return null;
+        return args;
+    }
+
+    private static Dictionary<string, object?>? UpdateArgs(JsonElement p)
+    {
+        if (Str(p, "id", MaxIdChars) is not { } id) return null;
+        if (Bad(p, "priority", 16) || Bad(p, "title", MaxTitleChars) || Bad(p, "prompt", MaxPromptChars)) return null;
+        var args = new Dictionary<string, object?> { ["id"] = id };
+        if (Str(p, "priority", 16) is { } priority) args["priority"] = priority;
+        if (Str(p, "title", MaxTitleChars) is { } title) args["title"] = title;
+        if (Str(p, "prompt", MaxPromptChars) is { } prompt) args["prompt"] = prompt;
+        return args;
+    }
+
+    private static Dictionary<string, object?>? AddArgs(JsonElement p)
+    {
+        if (Str(p, "prompt", MaxPromptChars) is not { } prompt) return null;
+        if (Bad(p, "project", MaxKeyChars) || Bad(p, "cwd", MaxPathChars) || Bad(p, "agent", 16) || Bad(p, "priority", 16)
+            || Bad(p, "title", MaxTitleChars) || Bad(p, "desktop", MaxDesktopChars)) return null;
+        var args = new Dictionary<string, object?> { ["prompt"] = prompt, ["source"] = new Dictionary<string, object?> { ["kind"] = "window" } };
+        foreach (var (name, max) in new[] { ("project", MaxKeyChars), ("cwd", MaxPathChars), ("agent", 16), ("priority", 16),
+                     ("title", MaxTitleChars), ("desktop", MaxDesktopChars) })
+            if (Str(p, name, max) is { } v) args[name] = v;
+        if (p.TryGetProperty("estimate", out var e) && e.ValueKind == JsonValueKind.Object && e.GetRawText().Length <= 256)
+            args["estimate"] = e.Clone();
+        return args;
+    }
+
+    private async Task RelayAsync(string method, string rpcMethod, JsonElement payload,
+        Func<JsonElement, Dictionary<string, object?>?> argsOf)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ids.RoutingSessionId ?? _defaultSessionManagerId();
+        var scope = ReplyScope.ForMethod(_sender, method, ids).WithErrorContext("sessionManagerId", sessionManagerId);
+        if (argsOf(payload) is not { } args)
+        {
+            scope.Error("Invalid request", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, rpcMethod, args, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            var refusal = reply.Refusal!;
+            if (refusal.Code == JsonRpcProtocol.MethodNotFound)
+            {
+                scope.Error("This host does not keep a backlog yet", "unsupported");
+                return;
+            }
+            scope.Error(refusal.Message ?? $"{rpcMethod} failed", ReasonOf(refusal));
+            return;
+        }
+        if (!reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(BridgeRefusals.NoResult(rpcMethod));
+            return;
+        }
+        var payloadOut = new Dictionary<string, object?>(StringComparer.Ordinal) { ["sessionManagerId"] = sessionManagerId };
+        foreach (var prop in result.EnumerateObject())
+            if (prop.Name != "sessionManagerId") payloadOut[prop.Name] = prop.Value.Clone();
+        scope.Result(payloadOut);
+    }
+
+    private static string? ReasonOf(JsonRpcError refusal)
+        => refusal.Data is { ValueKind: JsonValueKind.Object } data
+            && data.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String
+            && r.GetString() is { Length: > 0 and <= 32 } reason ? reason : null;
+}

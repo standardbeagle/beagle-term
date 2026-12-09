@@ -237,6 +237,47 @@ is the full stop's, and the preview carries `liveUpgradeUnavailable` saying why.
 daemon can no longer move (something it cannot hand over started since) waits for every terminal
 again, because the deploy will fall back to a stop.
 
+### 5.1b An upgrade nobody would notice just happens
+
+The product rule: an upgrade that impacts no agent and no task runs without asking, with a status on
+the host's tag and no message; one that would cut something off is a question. "Impacts nothing" has
+ONE owner, `LiveUpgradePolicy` (`BeagleTerm.Core`): a live preview (`liveUpgrade: true`) with no cut
+terminal, no running PowerShell command, no agent chat, and nothing working or waiting for the user.
+A runspace rebuilt for an idle PowerShell tab is not impact, and neither is a `/claude` chat the PTY
+host runs: it is in the readiness's `Moving` with the terminals, so the preview counts it as moving. The daemon stamps the verdict on its
+preview (`noImpact`, with `cuts` — what is cut off grouped by kind/agent, and `recommendLater`); the GUI
+reads the stamp (`UpgradeImpact.FromPreview`) and applies the same rule to the counts only for a daemon
+too old to stamp it.
+
+The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transport:
+
+- **Remote.** A connect that finds a serving daemon on another build no longer asks in the connect when
+  the confirmer can ask the impact question (`IServerReplacementConfirmer.AutoUpgradesLive` — the GUI's
+  `CredentialPromptService`); it attaches (`ServerReplacementAnswer.UpgradeLiveIfNoImpact`) and its
+  manager (`RemoteConnectionManagerBase.StartAutoUpgrade`) asks the daemon for the live preview over the
+  new bridge. No impact → a replace with `LiveUpgradeOnly`: the swap script's live-only mode
+  (`StagedDeploy.SwapScript(liveOnly)`) puts the previous install back under a daemon that refuses the
+  handover and leaves it serving (`BEAGLE_DEPLOY_FAILED=upgrade`, rollback `kept`) instead of falling
+  back to stop-and-restart. A refusal then asks, naming what a restart would stop.
+- **Local.** `LocalSessionBridgeManager` compares the daemon's `server.capabilities` version with the
+  server binary the app would start; a different build runs the same sequence, upgrading with
+  `server.upgrade {program}` (no stop fallback exists there).
+- **The question** is `ServerReplacementQuestion.UpgradeImpact` on the existing replace dialog: one line
+  per kind cut off ("2 /claude chats would restart with --resume (1 working)"), Upgrade now / Later,
+  Later recommended when something cut off is busy. Upgrade now is the warned replace of §5.1a, live-only
+  when the preview was live. Only a "Later" is remembered (10 min); an approval is never reused.
+- **The UI.** `connection:liveUpgrade {connectionKey, phase, fromVersion, toVersion}` drives the host
+  tag (`HostTag`, a chip on a local desktop): "upgrading", then "upgraded" for a few seconds, tooltip
+  with the version change. No "Reconnected" toast is posted for a host the tag shows upgrading. The daemon
+  posts nothing for an upgrade that cut nothing off: the DONOR reads its own live preview before it hands
+  over (`SessionServer.UpgradeCutLines`) and, only when something was cut, posts the host notice
+  `beagleterm.server.upgraded` (`HostNotices.UpgradedWithCuts`, an outcome naming each kind — no decision
+  is left at the host: each pane that held one offers Restart). The successor posts nothing. A failure
+  keeps its own error path (the older-server notice, the question).
+- **Escape hatch.** `BEAGLE_UPGRADE_ASK=always` restores the question for every upgrade (remote: the
+  connect-time question as before; local: the impact question even when nothing is cut). A headless
+  auto-approve (`BEAGLE_AUTO_REPLACE_SERVER`) keeps its historical replace-in-the-connect.
+
 ### 5.2 The exchange
 
 The old daemon (the **donor**) listens on a fresh `SOCK_SEQPACKET` Unix socket in its private
@@ -336,8 +377,8 @@ lineage, newest first (the donor, then the donor's own lineage, carried in the m
 The GUI backend keeps them in `DaemonLineage` and every place that compared two instance ids asks
 `SessionReconciler.ChangeSince` instead, which answers `Same` / `Upgraded` / `Restarted` / `Unknown`:
 
-- the reconnect's `health` (`EventBridge`) sends `connection:daemonUpgraded` for a successor — a quiet
-  "Session server upgraded" note — and `connection:daemonRestarted` (the warning) only for a daemon
+- the reconnect's `health` (`EventBridge`) sends `connection:daemonUpgraded` for a successor (streams
+  reattach; no note — §5.1b) and `connection:daemonRestarted` (the warning) only for a daemon
   that is not one;
 - `SessionTransportRegistry.Supersession` no longer RETIRES a manager recorded under a predecessor (it
   did, for every manager but the first to reconnect: `sm:retired` tombstoned their panes and refused
@@ -345,7 +386,7 @@ The GUI backend keeps them in `DaemonLineage` and every place that compared two 
   (`sm.reconcile`) instead: a manager it holds is kept and re-stamped with the successor's id, one it
   does not hold (a runspace-only tab, which did not move) is retired;
 - `ForRecords` is unchanged on purpose: the successor lists every terminal it was handed (alive), and a
-  record it does NOT list was not handed (a pipes process, an agent) — cut off as by a restart, so it
+  record it does NOT list was not handed (a pipes process spawned outside the PTY host, an agent chat) — cut off as by a restart, so it
   stays `daemon-restarted` for the ledger to restart. Reading the lineage as "the same daemon" there
   would answer `exited` and forget the record.
 

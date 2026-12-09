@@ -158,7 +158,11 @@ public sealed partial class SessionServer
         command ??= DefaultSuccessorCommand();
 
         var start = StartAdopterForTests ?? StartAdopterProcess;
+        // What this upgrade will cut off, read before the handover (the successor sees only what moved). Posted after a
+        // handover only when something was cut: an upgrade that impacts nothing says nothing (LiveUpgradePolicy).
+        var cut = UpgradeCutLinesNow();
         var outcome = await UpgradeAsync(path => start(command, path), CancellationToken.None);
+        if (outcome.Upgraded && cut.Count > 0) _hostNotices?.UpgradedWithCuts(cut);
 
         try
         {
@@ -172,6 +176,31 @@ public sealed partial class SessionServer
             // nothing any more, and one that stays is a second daemon still parent of every shell, holding every
             // master and its fleet holds. Ending the run loop disposes this daemon, whose terminals are no longer its own.
             if (outcome.Upgraded) EndAfterHandover();
+        }
+    }
+
+    /// <summary>
+    /// The lines a host notice names for what a live upgrade, starting now, cuts off: empty when it impacts nothing
+    /// (the daemon's own live preview, <see cref="Shutdown.ShutdownPreview.NoImpact"/>). Never throws: a preview that
+    /// cannot be read posts nothing rather than failing the upgrade.
+    /// </summary>
+    internal IReadOnlyList<string> UpgradeCutLinesNow() => UpgradeCutLines(_shutdown);
+
+    /// <inheritdoc cref="UpgradeCutLinesNow"/>
+    internal static IReadOnlyList<string> UpgradeCutLines(Shutdown.ShutdownPlanner? planner)
+    {
+        try
+        {
+            if (planner is null) return [];
+            var p = planner.Preview(liveUpgrade: true);
+            if (p.NoImpact) return [];
+            return new BeagleTerm.Utilities.UpgradeImpact(p.Live, p.LiveUnavailable, p.Moving, p.Total, p.Working, p.NeedsInput,
+                p.Commands, p.Chats, p.Shells, p.Cuts, StampedNoImpact: false).Phrases(past: true);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"live-upgrade: what the upgrade cuts off could not be read: {ex.GetType().Name}");
+            return [];
         }
     }
 
@@ -258,7 +287,8 @@ public sealed partial class SessionServer
     /// <summary>
     /// Whether a replace of this daemon can be a live upgrade now, and which terminals would move
     /// (<see cref="Shutdown.LiveUpgradeReadiness"/>): the handover preflight over the terminals it would hand over.
-    /// What it does not list keeps the full stop: pipes processes, a command's terminal, agent chats, runspaces.
+    /// A pipes process (<c>/claude</c>) the PTY host runs is listed: it moves. What it does not list keeps the full stop:
+    /// a pipes process spawned directly (no host, or one without <c>stdio</c>), a command's terminal, agent chats, runspaces.
     /// </summary>
     internal Shutdown.LiveUpgradeReadiness ReadinessForLiveUpgrade()
     {
@@ -716,8 +746,8 @@ public sealed partial class SessionServer
         }
         package.MarkAdopted();
         _processHandler.BookAdoptedSlots(manifest.Processes.Concat(manifest.Pipes ?? []), manifest.DonorPid);
-        // The user is told by the daemon that now runs their terminals, from every window and whenever they look.
-        _hostNotices.Upgraded(manifest.Processes.Count + manifest.Sessions.Count + (manifest.Pipes?.Count ?? 0));
+        // Nothing is posted here: the donor posted what the upgrade cut off, if anything, before it handed over. An
+        // upgrade that cut nothing off says nothing; the window's host tag shows it (LiveUpgradePolicy).
         var managers = ManagersToRebuild(manifest.Managers, byManager.ToDictionary(
             e => e.Key, e => (IReadOnlyList<string?>)e.Value.Select(p => p.LaunchCwd).ToList(), StringComparer.Ordinal));
         foreach (var m in managers)

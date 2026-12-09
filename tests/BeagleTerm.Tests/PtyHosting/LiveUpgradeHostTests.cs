@@ -115,6 +115,43 @@ public sealed class LiveUpgradeHostTests : IAsyncLifetime
     /// The fake agent behind a <c>/claude</c> chat: a pipes process that streams numbered JSON lines once a prompt starts
     /// its turn, and ends the turn with a <c>result</c> line on <c>stop</c>.
     /// </summary>
+    [SkippableFact]
+    public async Task APipesChatTheHostRuns_IsNotCutOff_SoAnUpgradeWithNothingElse_HasNoImpact()
+    {
+        // A /claude chat the PTY host runs moves on an upgrade, so the live preview (what LiveUpgradePolicy and the
+        // window decide by) must count it as moving, not cut off, and the donor must post no "ended" note for it.
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the fake agent is a bash script");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(donor);
+            var smId = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect")
+                .GetProperty("sessionManagerId").GetString()!;
+            var spawned = LiveUpgradeTests.Result(await client.RequestAsync("process.spawn", new
+            {
+                sessionManagerId = smId, command = "bash", args = new[] { "-c", PipesAgent }, usePty = false, cols = 80, rows = 24,
+            }), "process.spawn (pipes)");
+            var chatId = spawned.GetProperty("processId").GetString()!;
+            Assert.NotNull(await HostSessionOfAsync(spawned.GetProperty("pid").GetInt32()));
+            LiveUpgradeTests.Result(await client.RequestAsync("process.input", new { processId = chatId, data = Convert.ToBase64String("go\n"u8.ToArray()), turnStart = true }), "process.input (turnStart)");
+            await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => LineNumbers(s).Count >= 2, "the chat's turn to stream");
+
+            var preview = LiveUpgradeTests.Result(await client.RequestAsync("server.shutdownPreview", new { liveUpgrade = true }), "server.shutdownPreview");
+            Assert.True(preview.GetProperty("liveUpgrade").GetBoolean(), preview.ToString());
+            Assert.Equal(1, preview.GetProperty("moving").GetInt32());
+            Assert.Equal(0, preview.GetProperty("total").GetInt32());
+            Assert.Equal(0, preview.GetProperty("chats").GetInt32());
+            Assert.Empty(preview.GetProperty("terminals").EnumerateArray());
+            Assert.True(preview.GetProperty("noImpact").GetBoolean(), preview.ToString());
+            Assert.Empty(donor.UpgradeCutLinesNow());
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+        }
+    }
+
     private const string PipesAgent =
         "loop() { i=0; while :; do echo \"{\\\"type\\\":\\\"assistant\\\",\\\"n\\\":$i}\"; i=$((i+1)); sleep 0.03; done; }\n" +
         "while IFS= read -r line; do\n" +

@@ -209,8 +209,20 @@ internal sealed record ShutdownPreview(IReadOnlyList<ShutdownTerminal> Terminals
     /// <summary>Nothing would be cut short or lose a question: replacing at once needs no warning.</summary>
     public bool Quiet => Working == 0 && NeedsInput == 0 && (!Live || Commands == 0);
 
+    /// <summary>What would be cut off, by kind (<c>agent</c> per agent program, <c>terminal</c>, <c>command</c>, <c>chat</c>).</summary>
+    public IReadOnlyList<BeagleTerm.Utilities.UpgradeCut> Cuts { get; init; } = [];
+
+    /// <summary>
+    /// The upgrade impacts nothing: live, and nothing at all cut off (<see cref="BeagleTerm.Utilities.LiveUpgradePolicy.IsNoImpact"/>,
+    /// the one rule). The window upgrades such a server without asking and without a message.
+    /// </summary>
+    public bool NoImpact => BeagleTerm.Utilities.LiveUpgradePolicy.IsNoImpact(Live, Total, Working, NeedsInput, Commands, Chats);
+
     public object Wire() => new
     {
+        noImpact = NoImpact,
+        recommendLater = BeagleTerm.Utilities.LiveUpgradePolicy.RecommendLater(Working, NeedsInput, Commands),
+        cuts = Cuts.Select(c => new { kind = c.Kind, agent = c.Agent, count = c.Count, working = c.Working, needsInput = c.NeedsInput }).ToArray(),
         liveUpgrade = Live,
         liveUpgradeUnavailable = LiveUnavailable,
         moving = Moving,
@@ -418,14 +430,34 @@ internal sealed class ShutdownPlanner : IDisposable
         if (live is null) return preview;
         if (!live.Available) return preview with { LiveUnavailable = live.Reason ?? "this session server cannot upgrade live" };
         var other = OtherWork();
+        var commands = other.Count(w => w.Kind == LedgerKinds.Exec);
+        var chats = other.Count(w => w.Kind is LedgerKinds.Acp or LedgerKinds.Copilot);
         return preview with
         {
             Live = true,
             Moving = all.Count - terminals.Count,
-            Commands = other.Count(w => w.Kind == LedgerKinds.Exec),
-            Chats = other.Count(w => w.Kind is LedgerKinds.Acp or LedgerKinds.Copilot),
+            Commands = commands,
+            Chats = chats,
             Shells = live.Shells,
+            Cuts = CutsOf(terminals, commands, chats),
         };
+    }
+
+    /// <summary>
+    /// What a live upgrade cuts off, by kind: the terminals that cannot move grouped by the agent they run (a terminal
+    /// with none is a plain <c>terminal</c>), then running commands and agent chats. Counts only, never a command line.
+    /// </summary>
+    internal static IReadOnlyList<BeagleTerm.Utilities.UpgradeCut> CutsOf(IReadOnlyList<ShutdownTerminal> cut, int commands, int chats)
+    {
+        var cuts = cut
+            .GroupBy(t => string.IsNullOrEmpty(t.Agent) ? null : t.Agent)
+            .OrderBy(g => g.Key is null).ThenBy(g => g.Key, StringComparer.Ordinal)
+            .Select(g => new BeagleTerm.Utilities.UpgradeCut(g.Key is null ? "terminal" : "agent", g.Key, g.Count(),
+                g.Count(t => t.IsWorking), g.Count(t => t.NeedsInput)))
+            .ToList();
+        if (commands > 0) cuts.Add(new BeagleTerm.Utilities.UpgradeCut("command", null, commands, commands));
+        if (chats > 0) cuts.Add(new BeagleTerm.Utilities.UpgradeCut("chat", null, chats));
+        return cuts;
     }
 
     /// <summary>The plan in force, or null. For the health reply, which lists no terminals.</summary>

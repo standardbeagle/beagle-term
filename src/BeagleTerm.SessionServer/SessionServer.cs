@@ -91,7 +91,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     [
         _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
         _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler, _webDeviceHandler,
-        _projectHandler, _noticeHandler,
+        _projectHandler, _noticeHandler, _backlogHandler,
         _browserWatchHandler,
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
@@ -224,6 +224,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private IDisposable? _autoContinueRegistration;
     private readonly Projects.ProjectRpcHandler _projectHandler;
     private readonly Posts.PostRpcHandler _noticeHandler;
+    /// <summary><c>backlog.*</c>: this host's queue of agent sessions, started as capacity frees (docs/design/backlog/DESIGN.md).</summary>
+    private Backlog.BacklogRpcHandler _backlogHandler = null!;
     // The open Program Question / Edit protocol over the posts (docs/protocols), and its endpoint (production only).
     private ProgramQuestion.ProgramQuestionService? _pqService;
     private ProgramQuestion.ProgramQuestionListener? _pqListener;
@@ -819,6 +821,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _desktopHandler.Feed.Bus = _events;
         WireChecks();
         WireProjectSummary();
+        WireBacklog();
         WireFleet();
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
         _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
@@ -933,7 +936,32 @@ public sealed partial class SessionServer : IAsyncDisposable
             HolderOf = _processHandler.HolderClientIdOf,
         };
         _processHandler.Allocations = allocations;
+        if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);
         allocations?.StartOveruseCheck(_processHandler, _messageHandler, _surfaceHandler, _events);
+    }
+
+    /// <summary>
+    /// The backlog (docs/design/backlog/DESIGN.md): <c>backlog.db</c> beside this daemon's other data (a test daemon's in
+    /// its temp root), starting items as terminals through the process handler and finishing them when they exit. A
+    /// capacity provider, when one is installed, registers itself on <see cref="Backlog.BacklogService.Capacity"/>.
+    /// </summary>
+    private void WireBacklog()
+    {
+        var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
+        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")))
+        {
+            Start = _processHandler.StartBacklogItemAsync,
+            IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _),
+            ActivityOf = _processHandler.ActivityStateOf,
+            ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key)),
+            Worktrees = new Backlog.GitBacklogWorktrees(),
+        };
+        _backlogHandler = new Backlog.BacklogRpcHandler(service, _projectHandler.Registry)
+        {
+            ResolveRepo = cwd => _smHandler.Repos.Get(cwd),
+            Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
+        };
+        _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
     }
 
     /// <summary>
@@ -956,6 +984,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private void StartAbandonedSweep()
     {
         StartActivityPublisher();
+        _backlogHandler.Service.StartLoop();
         _abandonedSweepTimer ??= new Timer(_ =>
         {
             SweepAbandonedSessionManagers();
@@ -1772,6 +1801,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("browser", () => _browserWatchHandler.CleanupClient(client.Id));
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
         RunCleanupStep("project", () => _projectHandler.CleanupClient(client.Id));
+        RunCleanupStep("backlog", () => _backlogHandler.CleanupClient(client.Id));
         RunCleanupStep("notice", () => _noticeHandler.CleanupClient(client.Id));
         RunCleanupStep("inbox", () => _inboxFollow?.CleanupClient(client.Id));
         RunCleanupStep("secret", () => _secretHandler.CleanupClient(client.Id));
@@ -2187,6 +2217,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
+        _backlogHandler?.Service.Dispose();
         _pqService?.Dispose();
         if (_pqListener is not null) await _pqListener.DisposeAsync();
         _activityPublisher?.Dispose();

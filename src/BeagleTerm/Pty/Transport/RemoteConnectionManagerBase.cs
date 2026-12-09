@@ -184,7 +184,84 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     private void ApplyReplaceApproval(string key, TConn connection)
     {
         if (_replaceApproved.TryRemove(key, out _))
+        {
             connection.ReplacementConfirmer = new ApprovedVersionReplacement(connection.ReplacementConfirmer);
+            // An upgrade the user was told keeps everything running may only BE a live upgrade (RemoteConnectionBase.LiveUpgradeOnly).
+            connection.LiveUpgradeOnly = _liveOnly.TryRemove(key, out _);
+        }
+    }
+
+    /// <summary>Keys whose approved replace may only be a live upgrade: a refusal keeps the server and asks (<see cref="AutoLiveUpgrade"/>).</summary>
+    private readonly ConcurrentDictionary<string, byte> _liveOnly = new();
+
+    /// <summary>Keys with an automatic upgrade in progress (one at a time per key: a reconnect storm starts one).</summary>
+    private readonly ConcurrentDictionary<string, byte> _autoUpgrades = new();
+
+    /// <inheritdoc cref="ISessionBridgeManager.LiveUpgradeStatusChanged"/>
+    public event EventHandler<LiveUpgradeStatusEventArgs>? LiveUpgradeStatusChanged;
+
+    private void RaiseLiveUpgradeStatus(string key, LiveUpgradePhase phase, Utilities.OlderServerNotice notice, string? detail)
+    {
+        try { LiveUpgradeStatusChanged?.Invoke(this, new LiveUpgradeStatusEventArgs(key, phase, notice.RemoteVersion, notice.LocalVersion, detail)); }
+        catch (Exception ex) { Console.Error.WriteLine($"[{LogPrefix}] LiveUpgradeStatusChanged handler failed for {key}: {ex.Message}"); }
+    }
+
+    /// <summary>
+    /// A connect found the key's server on an older build and attached without asking
+    /// (<see cref="Utilities.ServerReplacementAnswer.UpgradeLiveIfNoImpact"/>): upgrade it live when nothing would be cut
+    /// off, ask when something would (<see cref="AutoLiveUpgrade"/>).
+    /// </summary>
+    private void StartAutoUpgrade(string key, TConn attached, Utilities.OlderServerNotice notice)
+    {
+        if (IsDisposed || ConnectPolicy == RemoteConnectPolicy.AttachOnly || !_autoUpgrades.TryAdd(key, 0)) return;
+        var config = GetConfig(attached);
+        void Log(string m) => Console.Error.WriteLine($"[{LogPrefix}] {m}");
+        var steps = new AutoLiveUpgradeSteps(
+            key, attached.HostLabel, notice.RemoteVersion, notice.LocalVersion,
+            Preview: (live, ct) => PreviewReplaceAsync(key, ct, live),
+            UpgradeLiveOnly: async ct =>
+            {
+                _liveOnly[key] = 0;
+                _replaceApproved[key] = 0;
+                try { await ReplaceBridgeAsync(config, ct).ConfigureAwait(false); }
+                catch (Exception) when (!ct.IsCancellationRequested)
+                {
+                    return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Failed, "the host could not be reconnected after the upgrade");
+                }
+                finally
+                {
+                    _replaceApproved.TryRemove(key, out _);
+                    _liveOnly.TryRemove(key, out _);
+                }
+                var now = Connections.TryGetValue(key, out var c) ? c.OlderServer : null;
+                if (now is null) return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Upgraded);
+                // Not upgraded: the old server is still there.
+                return new LiveUpgradeAttempt(now.LiveUpgradeRefused ? LiveUpgradeAttemptOutcome.Refused : LiveUpgradeAttemptOutcome.Failed,
+                    now.UpgradeFailure);
+            },
+            Replace: (mode, liveOnly) =>
+                Connections.TryGetValue(key, out var current) && StartReplace(key, current, mode, liveOnly),
+            Later: () =>
+            {
+                // Kept, as a decline or an unanswered question always was: the tab and the header offer the replace.
+                if (Connections.TryGetValue(key, out var current) && current.OlderServer is { } kept)
+                {
+                    var shown = kept.Answer == Utilities.ServerReplacementAnswer.UpgradeLiveIfNoImpact
+                        ? kept with { Answer = Utilities.ServerReplacementAnswer.Declined } : kept;
+                    try { OlderServerAttached?.Invoke(this, new OlderServerAttachedEventArgs(key, shown)); }
+                    catch (Exception ex) { Log($"OlderServerAttached handler failed for {key}: {ex.Message}"); }
+                }
+            },
+            Confirmer: EffectiveReplacementConfirmer,
+            Status: (phase, detail) => RaiseLiveUpgradeStatus(key, phase, notice, detail),
+            Log: Log);
+        _ = Task.Run(async () =>
+        {
+            try { await AutoLiveUpgrade.RunAsync(steps, _disposeCts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Log($"{key}: the automatic upgrade failed: {ex.Message}"); }
+            finally { _autoUpgrades.TryRemove(key, out _); }
+        });
     }
 
     private sealed class ApprovedVersionReplacement(Utilities.IServerReplacementConfirmer inner)
@@ -230,6 +307,18 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     private void ReportOlderServer(string key, TConn connection, bool actOnAnswer = true)
     {
         if (connection.OlderServer is not { } notice) return;
+        // Nobody was asked: upgrade it live if that cuts nothing off, else ask what to do. Not while a replace the user
+        // already chose is waiting on this host (its own flow decides), and never twice at once.
+        if (notice.Answer == Utilities.ServerReplacementAnswer.UpgradeLiveIfNoImpact)
+        {
+            if (actOnAnswer && !_idleWaits.ContainsKey(key))
+            {
+                StartAutoUpgrade(key, connection, notice);
+                return;
+            }
+            if (_autoUpgrades.ContainsKey(key)) return;
+            notice = notice with { Answer = Utilities.ServerReplacementAnswer.Declined };
+        }
         if (actOnAnswer && notice.Answer is Utilities.ServerReplacementAnswer.ReplaceWhenIdle or Utilities.ServerReplacementAnswer.ReplaceAfterWarning)
         {
             var mode = notice.Answer == Utilities.ServerReplacementAnswer.ReplaceWhenIdle ? ServerReplaceMode.WhenIdle : ServerReplaceMode.Warned;
@@ -249,8 +338,11 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         return StartReplace(connectionKey, existing, mode);
     }
 
-    private bool StartReplace(string connectionKey, TConn attached, ServerReplaceMode mode)
+    private bool StartReplace(string connectionKey, TConn attached, ServerReplaceMode mode, bool liveOnly = false)
     {
+        // Live-only only when asked for: a user's own Replace now keeps the historical live-then-restart swap.
+        if (liveOnly) _liveOnly[connectionKey] = 0;
+        else _liveOnly.TryRemove(connectionKey, out _);
         // Replacing a server is the user's act at the computer; an attach-only manager never does it.
         if (IsDisposed || ConnectPolicy == RemoteConnectPolicy.AttachOnly) return false;
         var config = GetConfig(attached);
@@ -434,14 +526,18 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     }
 
     /// <inheritdoc cref="ISessionBridgeManager.PreviewReplaceAsync"/>
-    public async Task<System.Text.Json.JsonElement?> PreviewReplaceAsync(string connectionKey, CancellationToken ct)
+    public Task<System.Text.Json.JsonElement?> PreviewReplaceAsync(string connectionKey, CancellationToken ct)
+        => PreviewReplaceAsync(connectionKey, ct, live: true);
+
+    /// <param name="live">False: what a stop-and-restart would end (a live upgrade that was refused falls back to one).</param>
+    internal async Task<System.Text.Json.JsonElement?> PreviewReplaceAsync(string connectionKey, CancellationToken ct, bool live)
     {
         if (IsDisposed || string.IsNullOrEmpty(connectionKey) || !Connections.TryGetValue(connectionKey, out var attached)) return null;
         try
         {
             // The deploy tries a live upgrade first unless it is switched off: the daemon answers what THAT would cut off.
             var reply = await attached.SendRequestAsync("server.shutdownPreview",
-                new { liveUpgrade = RemoteConnectionBase.LiveUpgradeEnabled }, ct).ConfigureAwait(false);
+                new { liveUpgrade = live && RemoteConnectionBase.LiveUpgradeEnabled }, ct).ConfigureAwait(false);
             if (!reply.IsError && reply.Result is { } preview) return preview.Clone();
             // A daemon that predates the preview: the same answer, from what it can say.
             var list = await attached.SendRequestAsync("process.listActivity", null, ct).ConfigureAwait(false);
