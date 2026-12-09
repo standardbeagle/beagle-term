@@ -25,6 +25,12 @@ if ($FrontendPort -gt 0) {
     $env:BEAGLE_FRONTEND_PORT = (@("$FrontendPort") + @("$env:BEAGLE_FRONTEND_PORT" -split ',' | Where-Object { $_.Trim() })) -join ','
 }
 
+# Start from no UI preferences, as a CI runner's fresh database does (UiPreferencesHandler.ResetForE2eIfAsked;
+# ignored on the default instance). The e2e instance outlives every run on a box, so a test that stopped
+# half way through a toggle (sidebar.collapsed, dock.hidden) used to poison every later run there.
+# run-e2e.ps1 restarts this backend before every batch, so every batch starts clean.
+$env:BEAGLE_E2E_RESET_UI_PREFS = '1'
+
 & (Join-Path $PSScriptRoot 'start-backend.ps1') -Port $Port -NoWatch:$NoWatch -NoBuild:$NoBuild `
     -SshTestState -IsolatedRuntime -Instance $Instance -ClaudeMock -AcpMock -CopilotMock -FakeTman
 exit $LASTEXITCODE

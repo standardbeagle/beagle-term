@@ -211,6 +211,21 @@ public sealed partial class SessionStore
         }
     }
 
+    /// <summary>
+    /// Removes every preference row, plain and stamped, tombstones included: the store as a fresh
+    /// install has it. For a test instance only (<c>BEAGLE_E2E_RESET_UI_PREFS</c>, see
+    /// <c>UiPreferencesHandler.ResetForE2eIfAsked</c>). Returns how many rows went.
+    /// </summary>
+    public int ClearUiPreferences()
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "DELETE FROM ui_preferences";
+            return cmd.ExecuteNonQuery();
+        }
+    }
+
     // -- helpers --------------------------------------------------------------
 
     /// <summary>
